@@ -47,6 +47,15 @@ function planOf(revision: number, state: "pending" | "done" = "pending"): AgentP
   };
 }
 
+it("ignores older plan events while accepting a newer step update", () => {
+  const current = { ...planOf(2, "done"), updatedAt: 20 };
+  const parts = upsertPlanPart([], { taskId: "t1", plan: current });
+  expect(upsertPlanPart(parts, { taskId: "t1", plan: planOf(1) })).toBe(parts);
+  expect(upsertPlanPart(parts, { taskId: "t1", plan: { ...planOf(2), updatedAt: 19 } })).toBe(parts);
+  const next = upsertPlanPart(parts, { taskId: "t1", plan: { ...planOf(2), updatedAt: 21 } });
+  expect(next).not.toBe(parts);
+});
+
 it("内部纠错的标记跟着步骤落盘，重复事件不会丢", () => {
   let parts = upsertStep(partsOf({ id: "m1", text: "" }), {
     taskId: "task-1",

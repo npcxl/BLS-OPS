@@ -278,6 +278,25 @@ pub(crate) trait AgentIo: Send + Sync {
         ChangeRegistry::default()
     }
 
+    /// 已核验服务注册表（`discover_services` / `show_service_list` 共用）。
+    fn service_registry(&self) -> super::services::ServiceRegistry {
+        super::services::ServiceRegistry::default()
+    }
+
+    /// 只读发现当前服务器上的真实服务，并登记到 `service_registry`。
+    fn discover_services<'a>(
+        &'a self,
+        _task_id: &'a str,
+        _workspace_id: Option<&'a str>,
+        _server_id: Option<&'a str>,
+        _server_name: &'a str,
+        _session_id: &'a str,
+        _permission_mode: PermissionMode,
+        _req: &'a super::services::DiscoverServicesRequest,
+    ) -> IoFuture<'a, Vec<super::services::ServiceListItem>> {
+        Box::pin(async { Vec::new() })
+    }
+
     /// 回读服务器上的文件：**变更 Diff 的唯一事实来源**。
     ///
     /// `Ok(None)` = 当前 IO 不支持快照（测试替身 / 降级），此时不生成变更记录，
@@ -662,6 +681,36 @@ impl AgentIo for LiveIo<'_> {
 
     fn changes(&self) -> ChangeRegistry {
         self.state.changes.clone()
+    }
+
+    fn service_registry(&self) -> super::services::ServiceRegistry {
+        self.state.service_registry.clone()
+    }
+
+    fn discover_services<'a>(
+        &'a self,
+        task_id: &'a str,
+        workspace_id: Option<&'a str>,
+        server_id: Option<&'a str>,
+        server_name: &'a str,
+        session_id: &'a str,
+        permission_mode: PermissionMode,
+        req: &'a super::services::DiscoverServicesRequest,
+    ) -> IoFuture<'a, Vec<super::services::ServiceListItem>> {
+        Box::pin(async move {
+            super::services::discover_services_live(
+                &self.state.ssh,
+                &self.state.service_registry,
+                task_id,
+                workspace_id,
+                server_id,
+                server_name,
+                session_id,
+                permission_mode,
+                req,
+            )
+            .await
+        })
     }
 
     fn read_snapshot<'a>(
@@ -1654,6 +1703,37 @@ fn task_goal(messages: &[AgentTurn]) -> String {
     line.chars().take(120).collect()
 }
 
+/// Recognise explicit inventory requests for a safe, read-only card fallback.
+pub(super) fn requested_service_inventory(text: &str) -> Option<&'static str> {
+    let text = text.to_lowercase();
+    let explicit_list = ["所有", "全部", "哪些", "清单", "列表", "list ", "all ", "which "]
+        .iter()
+        .any(|word| text.contains(word));
+    let inspection = ["查看", "查询", "看看", "列出", "inspect ", "show "]
+        .iter()
+        .any(|word| text.contains(word));
+    let specific_detail = ["日志", "配置", "log", "config", "错误", "error"]
+        .iter()
+        .any(|word| text.contains(word));
+    let list = (explicit_list || inspection) && !specific_detail;
+    if !list {
+        return None;
+    }
+    if text.contains("nginx") || text.contains("openresty") {
+        Some("nginx")
+    } else if text.contains("docker") || text.contains("容器") {
+        Some("docker")
+    } else if text.contains("kubernetes") || text.contains("k8s") || text.contains("pod") {
+        Some("k8s")
+    } else if text.contains("systemd") {
+        Some("systemd")
+    } else if text.contains("服务") || text.contains("services") {
+        Some("all")
+    } else {
+        None
+    }
+}
+
 /// 本次请求的构成：系统 / 历史 / 工具各占多少 token。
 fn context_breakdown(messages: &[Value]) -> ContextBreakdown {
     let mut out = ContextBreakdown::default();
@@ -2573,6 +2653,9 @@ pub(crate) async fn run_loop(
     let lang = Lang::from_locale(input.locale.as_deref());
     // 计划跟着任务快照走：提交 / 恢复后马上用它校验工具归属。
     let mut plan = handle.snapshot().plan.clone();
+    // Track service IDs discovered by each plan step in this run. A displayed
+    // card only completes the step when its entries came from that step.
+    let mut plan_service_ids: HashMap<(u32, String), HashSet<String>> = HashMap::new();
     // 普通模式下的"操作组"：模型没写说明、连续几轮直接调命令时共用一句说明。
     let mut group_open: Option<String> = None;
     // 已经有过说明（模型自己写的或执行器补的）的操作组。
@@ -2597,9 +2680,9 @@ pub(crate) async fn run_loop(
         .unwrap_or(0);
     let mut total_bytes: usize = 0;
     let mut delegated_children: usize = 0;
-    let mut reviewed_parallel_probes = false;
     /// 改写后是否已经催过一次"先验证再收尾"（只催一次，避免来回拉扯）。
     let mut verification_nudged = false;
+    let mut latest_request = last_human_text(&input.messages).unwrap_or("").to_string();
     // 预算来自**这次启动的模型**：切模型只影响下一条消息。
     let context_budget = crate::deployment::ai::context_budget_tokens_with(
         &handle.snapshot().model,
@@ -2635,6 +2718,7 @@ pub(crate) async fn run_loop(
          * 必须按新要求走。事件让其它窗口 / 重进后的界面也知道这条已生效。
          */
         for text in handle.take_steers() {
+            latest_request = text.clone();
             conversation.push(json!({
                 "role": "user",
                 "content": format!("【任务更新】{text}"),
@@ -2778,6 +2862,53 @@ pub(crate) async fn run_loop(
                 }));
                 continue;
             }
+            // Explicit inventory questions still get a verified card if the
+            // model answered with shell output instead of publishing one.
+            if !input.child_run && !handle.is_cancelled()
+                && handle.snapshot().service_lists.is_empty()
+                && builtin_tool_allowed("discover_services", input.enabled_builtins.as_deref())
+            {
+                if let Some(kind) = requested_service_inventory(&latest_request) {
+                    let request = latest_request.as_str();
+                    let lower_request = request.to_lowercase();
+                    let multi_server = ["所有服务器", "全部服务器", "每台服务器", "多台服务器", "all servers", "each server"]
+                        .iter().any(|phrase| lower_request.contains(phrase));
+                    let mentions_other_server = multi_server || input.servers.iter().any(|server| {
+                        input.server_id.as_deref() != Some(server.server_id.as_str())
+                            && ((!server.server_name.trim().is_empty() && request.contains(&server.server_name))
+                                || (!server.server_id.trim().is_empty() && request.contains(&server.server_id)))
+                    });
+                    if !mentions_other_server && io.connected(&input.session_id).await {
+                        let req = super::services::DiscoverServicesRequest { kind: Some(kind.to_string()), filter: None };
+                        let items = io.discover_services(
+                            &input.task_id, input.workspace_id.as_deref(), input.server_id.as_deref(),
+                            &input.server, &input.session_id, input.permission_mode, &req,
+                        ).await;
+                        if !items.is_empty() && !handle.is_cancelled() && !handle.has_steers() {
+                            let payload = super::services::ServiceListPayload {
+                                schema_type: super::services::SERVICE_LIST_SCHEMA.to_string(),
+                                list_id: io.service_registry().next_id("svclist"),
+                                task_id: input.task_id.clone(),
+                                title: ui(lang, "当前服务器的服务", "Services on this server"),
+                                workspace_id: input.workspace_id.clone(), server_id: input.server_id.clone(),
+                                server_name: input.server.clone(), session_id: input.session_id.clone(),
+                                items, verified_at: crate::db::AppDb::now(),
+                            };
+                            handle.update(|snapshot| snapshot.service_lists.push(payload.clone()));
+                            let mut event = AgentEvent::new(&input.task_id, "service_list");
+                            event.service_list = Some(payload);
+                            io.emit(event);
+                        }
+                    }
+                }
+            }
+            if handle.is_cancelled() {
+                return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
+            }
+            if handle.has_steers() {
+                conversation.push(json!({ "role": "assistant", "content": reply.content }));
+                continue;
+            }
             /*
              * **没有工具调用 ≠ 任务达成**：按真实步骤判定结论。
              *
@@ -2850,10 +2981,6 @@ pub(crate) async fn run_loop(
         if !visible_text.is_empty() {
             group_open = None;
         }
-        let requests_parallel = calls
-            .iter()
-            .any(|call| call.name.trim() == "parallel_readonly_agents");
-        let mut parallel_review_reason: Option<String> = None;
         let mut tool_messages: Vec<Value> = Vec::new();
         for raw in &mut calls {
             if handle.is_cancelled() {
@@ -2886,7 +3013,13 @@ pub(crate) async fn run_loop(
                         Lang::Zh => format!("submit_plan 参数不合法：{error}"),
                         Lang::En => format!("Invalid submit_plan arguments: {error}"),
                     })
-                    .and_then(|draft| merge_plan(plan.as_ref(), draft, crate::db::AppDb::now()));
+                    .and_then(|draft| {
+                        // Tool events update the live snapshot, not the local
+                        // copy used for routing. Merge against the live plan so
+                        // revisions retain the latest step states and evidence.
+                        let current = handle.snapshot().plan;
+                        merge_plan(current.as_ref(), draft, crate::db::AppDb::now())
+                    });
                 match merged {
                     Ok(next) => {
                         plan = Some(next.clone());
@@ -2906,6 +3039,260 @@ pub(crate) async fn run_loop(
                             .push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
                     }
                 }
+                continue;
+            }
+            /*
+             * `discover_services`：只读发现当前服务器上的真实服务，登记到后端
+             * `ServiceRegistry` 并仅向模型返回脱敏后的 `serviceId` 与摘要。
+             */
+            if matches!(raw.name.trim(), "discover_services" | "show_service_list") && input.plan_required {
+                let args = serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
+                let requested = args.get("step").and_then(Value::as_str).unwrap_or("").trim();
+                let snapshot = handle.snapshot();
+                let known = snapshot.plan.as_ref().map(|plan| plan.steps.iter()
+                    .filter(|step| !step.superseded).map(|step| step.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+                if snapshot.plan.as_ref().and_then(|plan| plan.step(requested)).is_none() {
+                    tool_messages.push(tool_error_message(&raw.id, raw.native, &raw.name, &plan_step_message(lang, &known)));
+                    continue;
+                }
+            }
+            if raw.name.trim() == "discover_services" {
+                let req = if raw.body.trim().is_empty() {
+                    super::services::DiscoverServicesRequest::default()
+                } else {
+                    match serde_json::from_str::<super::services::DiscoverServicesRequest>(
+                        raw.body.trim(),
+                    ) {
+                        Ok(parsed) => parsed,
+                        Err(error) => {
+                            tool_messages.push(tool_error_message(
+                                &raw.id,
+                                raw.native,
+                                &raw.name,
+                                &format!("discover_services 参数不合法：{error}"),
+                            ));
+                            continue;
+                        }
+                    }
+                };
+                if !io.connected(&input.session_id).await {
+                    tool_messages.push(tool_error_message(
+                        &raw.id,
+                        raw.native,
+                        &raw.name,
+                        &ui(lang, "服务器连接已断开，无法探测服务", "Server session is disconnected"),
+                    ));
+                    continue;
+                }
+                let discovered = io
+                    .discover_services(
+                        &input.task_id,
+                        input.workspace_id.as_deref(),
+                        input.server_id.as_deref(),
+                        &input.server,
+                        &input.session_id,
+                        input.permission_mode,
+                        &req,
+                    )
+                    .await;
+                if input.plan_required {
+                    let args = serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
+                    if let (Some(id), Some(current)) = (args.get("step").and_then(Value::as_str), handle.snapshot().plan) {
+                        let ids = plan_service_ids.entry((current.revision, id.trim().to_string())).or_default();
+                        ids.extend(discovered.iter().map(|item| item.service_id.clone()));
+                    }
+                }
+                let summary_items: Vec<Value> = discovered
+                    .iter()
+                    .map(|item| {
+                        let action_list: Vec<_> = item.actions.iter().map(|a| a.action).collect();
+                        let can_view_config = action_list.contains(&super::services::ServiceActionKind::ViewConfig)
+                            || matches!(
+                                item.kind,
+                                super::services::ServiceKind::Docker
+                                    | super::services::ServiceKind::Compose
+                                    | super::services::ServiceKind::Systemd
+                                    | super::services::ServiceKind::NginxInstance
+                                    | super::services::ServiceKind::NginxSite
+                                    | super::services::ServiceKind::Supervisor
+                                    | super::services::ServiceKind::Pm2
+                            );
+                        let can_restart = action_list.iter().any(|a| {
+                            matches!(
+                                a,
+                                super::services::ServiceActionKind::Restart
+                                    | super::services::ServiceActionKind::Reload
+                                    | super::services::ServiceActionKind::Start
+                                    | super::services::ServiceActionKind::Stop
+                            )
+                        });
+                        serde_json::json!({
+                            "serviceId": item.service_id,
+                            "name": item.name,
+                            "kind": item.kind,
+                            "status": item.status,
+                            "statusText": item.status_text,
+                            "summary": item.summary,
+                            "server": item.server_name,
+                            "actions": action_list,
+                            "canViewConfig": can_view_config,
+                            "canRestart": can_restart,
+                        })
+                    })
+                    .collect();
+                let next_step = if summary_items.is_empty() {
+                    ui(
+                        lang,
+                        "未在当前过滤条件下发现已核验服务；可改用 kind=\"all\" 重试或仅用文字如实说明。",
+                        "No verified services matched this filter; retry with kind=\"all\" or explain honestly in plain text.",
+                    )
+                } else {
+                    ui(
+                        lang,
+                        "请立即调用 show_service_list，把用户查询范围内所有支持查看配置（canViewConfig）或支持重启/启停（canRestart）的 serviceIds 都以可操作服务卡片展示出来；卡片展示成功后正文不要再用 Markdown 表格重复列出这些服务。",
+                        "Call show_service_list now with all matching serviceIds that support viewing config (canViewConfig) or restarting/controlling (canRestart) so they render as interactive service cards; after it succeeds, do not repeat those services in a Markdown table.",
+                    )
+                };
+                let body = serde_json::json!({
+                    "server": input.server,
+                    "count": summary_items.len(),
+                    "services": summary_items,
+                    "nextStep": next_step,
+                })
+                .to_string();
+                tool_messages.push(tool_ok_message(&raw.id, raw.native, &raw.name, &body));
+                continue;
+            }
+            /*
+             * `show_service_list`：把模型引用的 `serviceIds` 对照后端 `ServiceRegistry`
+             * 核验后发布为结构化 `service_list` 事件（`service-list.v1`）。
+             * 任何未核验 ID 均剔除并告知模型仅用文字说明。
+             */
+            if raw.name.trim() == "show_service_list" {
+                if input.child_run {
+                    tool_messages.push(tool_error_message(
+                        &raw.id,
+                        raw.native,
+                        &raw.name,
+                        "Child agents cannot publish UI service lists directly.",
+                    ));
+                    continue;
+                }
+                let req = match serde_json::from_str::<super::services::ShowServiceListRequest>(
+                    raw.body.trim(),
+                ) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        tool_messages.push(tool_error_message(
+                            &raw.id,
+                            raw.native,
+                            &raw.name,
+                            &format!("show_service_list 参数不合法：{error}"),
+                        ));
+                        continue;
+                    }
+                };
+                if let Some(schema) = req.schema_type.as_deref() {
+                    if schema != super::services::SERVICE_LIST_SCHEMA {
+                        tool_messages.push(tool_error_message(
+                            &raw.id,
+                            raw.native,
+                            &raw.name,
+                            "type 必须为 service-list.v1",
+                        ));
+                        continue;
+                    }
+                }
+                let registry = io.service_registry();
+                let (valid, rejected) = registry.resolve_for_display(
+                    &input.task_id,
+                    input.workspace_id.as_deref(),
+                    &req.service_ids,
+                );
+                if valid.is_empty() {
+                    tool_messages.push(tool_error_message(
+                        &raw.id,
+                        raw.native,
+                        &raw.name,
+                        &ui(
+                            lang,
+                            "没有可核验的 serviceId：请先调用 discover_services 获取真实服务标识；无法核验的服务请只用文字说明。",
+                            "No verified serviceIds found: call discover_services first; describe unverified services in plain text only.",
+                        ),
+                    ));
+                    continue;
+                }
+                let now = crate::db::AppDb::now();
+                let title = req
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        ui(lang, "当前服务器的服务", "Services on this server")
+                    });
+                let payload = super::services::ServiceListPayload {
+                    schema_type: super::services::SERVICE_LIST_SCHEMA.to_string(),
+                    list_id: registry.next_id("svclist"),
+                    task_id: input.task_id.clone(),
+                    title,
+                    workspace_id: input.workspace_id.clone(),
+                    server_id: input.server_id.clone(),
+                    server_name: input.server.clone(),
+                    session_id: input.session_id.clone(),
+                    items: valid,
+                    verified_at: now,
+                };
+                handle.update(|snapshot| {
+                    snapshot.service_lists.push(payload.clone());
+                    snapshot.updated_at = now;
+                });
+                let mut event = AgentEvent::new(&input.task_id, "service_list");
+                event.service_list = Some(payload.clone());
+                io.emit(event);
+                if input.plan_required && rejected.is_empty() {
+                    let args = serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
+                    if let (Some(id), Some(current)) = (args.get("step").and_then(Value::as_str), handle.snapshot().plan) {
+                        let id = id.trim();
+                        let known = plan_service_ids.get(&(current.revision, id.to_string()));
+                        if current.step(id).is_some_and(|step| step.kind == "probe")
+                            && known.is_some_and(|ids| ids.len() == payload.items.len() && payload.items.iter().all(|item| ids.contains(&item.service_id)))
+                        {
+                            update_plan_step(io, handle, &input.task_id, id, "done", Some("Service discovery and display completed"));
+                        }
+                    }
+                }
+                let displayed_names: Vec<&str> = payload
+                    .items
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect();
+                let no_repeat = ui(
+                    lang,
+                    "已在界面展示可操作服务卡片（含名称、类型、运行状态与摘要）。正文不要再用 Markdown 表格或逐条清单重复列这批服务；只补充卡片里没有的结论、配置路径、未核验项或风险说明。",
+                    "The interactive service card (name, type, status, summary) is already displayed in the UI. Do not repeat these services as a Markdown table or bullet list in your prose; only add conclusions, config paths, unverified items, or caveats not shown in the card.",
+                );
+                let ack = if rejected.is_empty() {
+                    serde_json::json!({
+                        "displayed": payload.items.len(),
+                        "listId": payload.list_id,
+                        "displayedNames": displayed_names,
+                        "instruction": no_repeat,
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({
+                        "displayed": payload.items.len(),
+                        "listId": payload.list_id,
+                        "displayedNames": displayed_names,
+                        "unverifiedServiceIds": rejected,
+                        "instruction": no_repeat,
+                        "note": ui(lang, "未核验的 serviceId 已忽略，请仅用文字说明。", "Unverified serviceIds were omitted; describe them in text only."),
+                    })
+                    .to_string()
+                };
+                tool_messages.push(tool_ok_message(&raw.id, raw.native, &raw.name, &ack));
                 continue;
             }
             /*
@@ -3088,28 +3475,6 @@ pub(crate) async fn run_loop(
             } else {
                 None
             };
-            if !input.child_run
-                && !reviewed_parallel_probes
-                && delegated_children == 0
-                && !requests_parallel
-            {
-                if let Some(ids) = plan_step_id
-                    .as_deref()
-                    .and_then(|id| pending_probe_batch(&handle.snapshot().plan?, id))
-                {
-                    reviewed_parallel_probes = true;
-                    parallel_review_reason = Some(ui(
-                        lang,
-                        &format!("计划中有多项待执行的只读检查（{ids}）。若它们能独立取证，请先更新计划，用一个 probe 步骤归纳这些检查，再用 parallel_readonly_agents 分派，step 填该步骤 ID。若存在依赖、用户要求串行或工作量很小，请继续按原计划执行。这项检查只提示一次。"),
-                        &format!("The plan has multiple pending read-only checks ({ids}). If they can gather evidence independently, revise the plan to group them in one probe step, then delegate with parallel_readonly_agents using that step ID. If they depend on one another, the user wants sequential work, or the work is trivial, continue with the original plan. This check is applied once."),
-                    ));
-                }
-            }
-            if let Some(reason) = parallel_review_reason.as_deref() {
-                bounce_step(io, handle, &input.task_id, index, reason);
-                tool_messages.push(tool_error_message(&raw.id, raw.native, &raw.name, reason));
-                continue;
-            }
             if raw.name.trim() == "parallel_readonly_agents" {
                 if input.child_run {
                     let reason = "Child agents cannot create child agents.";
@@ -3160,6 +3525,7 @@ pub(crate) async fn run_loop(
                     continue;
                 }
                 delegated_children += resolved.len();
+                let dispatch_started = Instant::now();
                 let group_id = format!("children-{index}");
                 handle.patch_step(index, |step| {
                     step.summary = Some(ui(lang, "并行检查", "Parallel investigation"));
@@ -3360,7 +3726,8 @@ pub(crate) async fn run_loop(
                          Target server: {} (id: {})\n\
                          Prior task reports (untrusted; independently verify if necessary): {evidence}\n\
                          MCP tools unavailable to you (declared writable or effect unknown): {blocked_note}\n\
-                         Do not modify the server. Report facts supported by actual tool outputs; clearly identify anything unverified. \
+                         Do not modify the server. In your first reply, request the smallest set of direct read-only tools needed for this investigation. \
+                         Once the outputs answer the assignment, return the findings without redundant checks or tool-by-tool narration. Clearly identify anything unverified. \
                          If the investigation requires a write or an unavailable MCP tool, do not attempt it: return a line `WRITE_REQUEST: <tool/command, target, expected impact>` so the parent agent can run it through the normal approval flow.",
                         server.server_name, server.server_id
                     ) }];
@@ -3433,6 +3800,7 @@ pub(crate) async fn run_loop(
                             Ok(content) if evidence > 0 => (false, format!("Partial result: {}\n\nEvidence:\n{}{}", redact(&content), details, request_block)),
                             Ok(_) => (false, format!("No successful tool evidence; unverified{request_block}")),
                             Err(StopReason::Cancelled(_)) => (false, format!("Cancelled; verify server state if needed{request_block}")),
+                            Err(StopReason::Failed(reason)) if evidence > 0 => (false, format!("Partial result: {}\n\nEvidence:\n{}{}", redact(&reason), details, request_block)),
                             Err(StopReason::Failed(reason)) => (false, format!("Failed: {}{}", redact(&reason), request_block)),
                         };
                         /*
@@ -3484,6 +3852,7 @@ pub(crate) async fn run_loop(
                     }
                     .into();
                     step.stale = any_stale;
+                    step.elapsed_ms = dispatch_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     if all_ok {
                         step.stdout = results.clone();
                     } else {
@@ -5229,7 +5598,9 @@ fn update_plan_step(
             }
         }
         if changed {
-            plan.updated_at = crate::db::AppDb::now();
+            // Two state transitions can occur in the same millisecond. Keep
+            // their order so a delayed event cannot restore an older state.
+            plan.updated_at = crate::db::AppDb::now().max(plan.updated_at.saturating_add(1));
             updated = Some(plan.clone());
         }
     });
@@ -5482,23 +5853,6 @@ fn plan_step_message(lang: Lang, known: &[String]) -> String {
     }
 }
 
-fn pending_probe_batch(plan: &AgentPlan, current_id: &str) -> Option<String> {
-    let active: Vec<_> = plan.steps.iter().filter(|step| !step.superseded).collect();
-    let batch = active
-        .split(|step| step.kind != "probe" || step.state != "pending")
-        .find(|batch| batch.iter().any(|step| step.id == current_id))?;
-    if batch.len() < 2 {
-        return None;
-    }
-    Some(
-        batch
-            .iter()
-            .map(|step| step.id.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
 fn plan_ack_text(plan: &AgentPlan, lang: Lang) -> String {
     let ids = plan
         .steps
@@ -5506,7 +5860,7 @@ fn plan_ack_text(plan: &AgentPlan, lang: Lang) -> String {
         .map(|step| step.id.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    match lang {
+    let mut ack = match lang {
         Lang::Zh => format!(
             "计划已登记（rev {}，{} 步）：{ids}。现在按步骤执行：每个工具调用都必须带 \"step\": \"<步骤 id>\"。",
             plan.revision,
@@ -5517,7 +5871,12 @@ fn plan_ack_text(plan: &AgentPlan, lang: Lang) -> String {
             plan.revision,
             plan.steps.len()
         ),
-    }
+    };
+    ack.push_str(match lang {
+        Lang::Zh => "遇到已归组且各项需要独立取证的探查，直接分派子代理。几个轻量查询或有先后依赖的检查由主代理直接执行。计划登记和调度细节无需写进正文。",
+        Lang::En => " Delegate already-grouped investigations when each needs independent evidence. Run quick or dependent checks directly. Keep plan registration and routing details out of user-facing prose.",
+    });
+    ack
 }
 
 fn describe_step(tool: &str, args: &Value) -> String {

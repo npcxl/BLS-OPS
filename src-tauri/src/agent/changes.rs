@@ -145,7 +145,7 @@ impl FileSnapshot {
 ///
 /// 逐行脱敏只认 `key=value` 形态，`-----BEGIN PRIVATE KEY-----` 那种多行块
 /// 的 base64 正文不会被认出来 —— 但它恰恰是最不该进 Diff 的内容。
-fn mask_private_keys(text: &str) -> (String, bool) {
+pub(crate) fn mask_private_keys(text: &str) -> (String, bool) {
     let mut out = String::with_capacity(text.len());
     let mut masked = false;
     let mut inside = false;

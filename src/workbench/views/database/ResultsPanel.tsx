@@ -210,7 +210,7 @@ export function ResultsPanel({
       <div
         role="tablist"
         aria-label={t("执行结果")}
-        className="page-tabs"
+        className="page-tabs border-b border-line-strong/45"
       >
         <button
           type="button"
@@ -349,17 +349,17 @@ export function ResultsPanel({
           <table className="w-full table-fixed border-collapse text-11">
             <thead className="sticky top-0 z-[1] bg-surface-2 text-fg-subtle">
               <tr>
-                <th className="w-10 border-b border-line px-2 py-1 text-left font-normal">#</th>
-                <th className="w-14 border-b border-line px-2 py-1 text-left font-normal">
+                <th className="w-10 border-b border-line-strong px-2 py-1 text-left font-normal">#</th>
+                <th className="w-14 border-b border-line-strong px-2 py-1 text-left font-normal">
                   {t("状态")}
                 </th>
-                <th className="w-24 border-b border-line px-2 py-1 text-left font-normal">
+                <th className="w-24 border-b border-line-strong px-2 py-1 text-left font-normal">
                   {t("行数")}
                 </th>
-                <th className="w-20 border-b border-line px-2 py-1 text-left font-normal">
+                <th className="w-20 border-b border-line-strong px-2 py-1 text-left font-normal">
                   {t("耗时")}
                 </th>
-                <th className="border-b border-line px-2 py-1 text-left font-normal">
+                <th className="border-b border-line-strong px-2 py-1 text-left font-normal">
                   {t("语句")}
                 </th>
               </tr>
@@ -368,7 +368,7 @@ export function ResultsPanel({
               {summaryRows.map((row) => (
                 <tr
                   key={row.key}
-                  className="cursor-default border-b border-line/40 hover:bg-surface-hover"
+                  className="cursor-default border-b border-line-strong/45 hover:bg-surface-hover"
                   onClick={() => {
                     setActive(tabId, row.key);
                     setView("result");
@@ -397,7 +397,7 @@ export function ResultsPanel({
       ) : (
         <>
           {active?.error && (
-            <div className="border-b border-danger/30 bg-danger/10 px-2 py-1.5 text-[11px] text-danger">
+            <div className="border-b border-danger/30 bg-danger/10 px-2 py-1.5 text-10 text-danger">
               <div className="flex items-center gap-1.5 font-medium">
                 <AlertTriangle size={11} />
                 {active.error.stage}
@@ -423,12 +423,12 @@ export function ResultsPanel({
                   {t("影响 {{count}} 行", { count: active?.affectedRows ?? 0 })}
                 </span>
                 {active?.lastInsertId && (
-                  <span className="text-[11px]">
+                  <span className="text-10">
                     last_insert_id = {active.lastInsertId}
                   </span>
                 )}
                 {active?.info && (
-                  <span className="max-w-md text-center text-[11px]">{active.info}</span>
+                  <span className="max-w-md text-center text-10">{active.info}</span>
                 )}
               </div>
             )}
@@ -443,7 +443,7 @@ export function ResultsPanel({
           onCopy={(format,headers)=>void runCopy(format,headers)} onOpenCell={(cell,value)=>setDetail({column:result.columns[cell.col]?.name ?? "",value})} />
       </div>)}
       {pagination && (
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-3 py-1 text-11 text-fg-muted">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line-strong px-3 py-1 text-11 text-fg-muted">
           <Button
             variant="ghost"
             size="xs"
@@ -486,14 +486,14 @@ export function ResultsPanel({
         {detail && (
           <div className="flex flex-col gap-2">
             {(detail.value.kind === "text" || detail.value.kind === "json" || detail.value.kind === "binary") && detail.value.truncated && (
-              <p className="rounded border border-warning/30 bg-warning/10 px-2 py-1 text-[11px] text-warning">
+              <p className="rounded border border-warning/30 bg-warning/10 px-2 py-1 text-10 text-warning">
                 {t(
                   "该值在查询结果中已被截断（原始 {{bytes}} 字节），这里只显示已接收的预览。请从表数据页读取完整值。",
                   { bytes: detail.value.bytes },
                 )}
               </p>
             )}
-            <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded border border-line bg-surface-2/60 p-2 font-mono text-[11px] text-fg">
+            <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded border border-line-strong bg-surface-2/60 p-2 font-mono text-10 text-fg">
               {formatDetail(detail.value)}
             </pre>
           </div>

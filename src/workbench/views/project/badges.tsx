@@ -13,21 +13,27 @@ import type {
 // 服务分类配色
 // ---------------------------------------------------------------------------
 
-/** 每一类服务一种颜色，让"数据库 / 缓存 / 网关"在列表里一眼可分。label 存英文 key，渲染处 t()。 */
+/**
+ * 每一类服务一种色相，让"数据库 / 缓存 / 网关"在列表里一眼可分。
+ *
+ * 只用语义色（accent / success / warning / danger / ai）+ 低透明度底，
+ * 由主题自动换色 —— 写死 hex 的文字色在深色底上必然读不清。
+ * label 存英文 key，渲染处 t()。
+ */
 const GROUP_TONE: Record<ServiceGroup, { chip: string; labelKey: string }> = {
   application: { chip: "bg-accent/12 text-accent", labelKey: "Business app" },
-  database: { chip: "bg-[#f59e0b]/12 text-[#b45309]", labelKey: "Database" },
-  cache: { chip: "bg-[#ef4444]/12 text-[#b91c1c]", labelKey: "Cache" },
-  messaging: { chip: "bg-[#8b5cf6]/12 text-[#6d28d9]", labelKey: "Message queue" },
-  search: { chip: "bg-[#06b6d4]/12 text-[#0e7490]", labelKey: "Search engine" },
+  database: { chip: "bg-warning/14 text-warning", labelKey: "Database" },
+  cache: { chip: "bg-danger/12 text-danger", labelKey: "Cache" },
+  messaging: { chip: "bg-ai/12 text-ai", labelKey: "Message queue" },
+  search: { chip: "bg-accent/12 text-accent", labelKey: "Search engine" },
   gateway: { chip: "bg-success/12 text-success", labelKey: "Gateway" },
-  storage: { chip: "bg-[#14b8a6]/12 text-[#0f766e]", labelKey: "Object storage" },
-  coordination: { chip: "bg-[#6366f1]/12 text-[#4338ca]", labelKey: "Config & coordination" },
-  observability: { chip: "bg-[#a855f7]/12 text-[#7e22ce]", labelKey: "Observability" },
-  devops: { chip: "bg-[#0ea5e9]/12 text-[#0369a1]", labelKey: "DevOps platform" },
-  infrastructure: { chip: "bg-surface-2 text-fg-subtle", labelKey: "Container infrastructure" },
-  security: { chip: "bg-[#64748b]/12 text-[#475569]", labelKey: "Security & identity" },
-  ai_runtime: { chip: "bg-[#ec4899]/12 text-[#be185d]", labelKey: "AI runtime" },
+  storage: { chip: "bg-success/12 text-success", labelKey: "Object storage" },
+  coordination: { chip: "bg-ai/12 text-ai", labelKey: "Config & coordination" },
+  observability: { chip: "bg-ai/12 text-ai", labelKey: "Observability" },
+  devops: { chip: "bg-accent/12 text-accent", labelKey: "DevOps platform" },
+  infrastructure: { chip: "bg-fg/[0.06] text-fg-subtle", labelKey: "Container infrastructure" },
+  security: { chip: "bg-fg/[0.06] text-fg-muted", labelKey: "Security & identity" },
+  ai_runtime: { chip: "bg-ai/12 text-ai", labelKey: "AI runtime" },
 };
 
 export function serviceGroupLabel(group: ServiceGroup): string {
@@ -66,36 +72,36 @@ const WELL_KNOWN_PORTS: Record<number, string> = {
   8888: "Common app port",
 };
 
-/** 端口 chip 的配色：已知服务用暖色提醒"这是标准端口"，普通端口保持中性。 */
+/** 端口 chip 的配色：已知服务用语义色提醒"这是标准端口"，普通端口保持中性。 */
 function portTone(port: number) {
   const known = WELL_KNOWN_PORTS[port];
-  if (!known) return "border-line bg-surface-2 text-fg-muted";
+  if (!known) return "bg-fg/[0.055] text-fg-muted";
   switch (port) {
     case 3306:
     case 3307:
     case 5432:
     case 5433:
     case 27017:
-      return "border-[#f59e0b]/30 bg-[#f59e0b]/10 text-[#b45309]";
+      return "bg-warning/14 text-warning";
     case 6379:
     case 6380:
     case 11211:
-      return "border-[#ef4444]/30 bg-[#ef4444]/10 text-[#b91c1c]";
+      return "bg-danger/12 text-danger";
     case 5672:
     case 15672:
     case 9092:
     case 2181:
-      return "border-[#8b5cf6]/30 bg-[#8b5cf6]/10 text-[#6d28d9]";
+      return "bg-ai/12 text-ai";
     case 9200:
     case 9300:
-      return "border-[#06b6d4]/30 bg-[#06b6d4]/10 text-[#0e7490]";
+      return "bg-accent/12 text-accent";
     case 2379:
     case 2380:
-      return "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#4338ca]";
+      return "bg-ai/12 text-ai";
     case 22:
-      return "border-line bg-surface-2 text-fg-subtle";
+      return "bg-fg/[0.055] text-fg-subtle";
     default:
-      return "border-success/30 bg-success/10 text-success";
+      return "bg-success/12 text-success";
   }
 }
 
@@ -126,7 +132,7 @@ export function PortChips({
             key={port}
             title={hint ? t("{{port}} — {{hint}}", { port, hint: t(hint) }) : t("Port {{port}}", { port })}
             className={cn(
-              "inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-[1px] font-mono text-10 leading-[15px] tabular-nums",
+              "inline-flex items-center gap-1 rounded-[6px] px-1.5 py-[1px] font-mono text-10 leading-[15px] tabular-nums",
               portTone(port),
             )}
           >
@@ -151,7 +157,7 @@ export function ServiceBadge({ service }: { service?: DetectedService }) {
   const tone = GROUP_TONE[service.group] ?? GROUP_TONE.infrastructure;
   return (
     <span
-      className={cn("rounded px-1.5 py-0.5 text-10", tone.chip)}
+      className={cn("rounded-[6px] px-1.5 py-0.5 text-10", tone.chip)}
       title={t("Detected as {{service}} ({{group}})", { service: service.label, group: t(tone.labelKey) })}
     >
       {service.label}
@@ -163,9 +169,9 @@ const RUNTIME_META: Record<
   InstanceRuntime,
   { icon: typeof Box; labelKey: string; tone: string }
 > = {
-  host: { icon: Server, labelKey: "Host machine", tone: "bg-surface-2 text-fg-muted" },
-  container: { icon: Container, labelKey: "Docker container", tone: "bg-[#0ea5e9]/12 text-[#0369a1]" },
-  kubernetes: { icon: Ship, labelKey: "Kubernetes", tone: "bg-[#6366f1]/12 text-[#4338ca]" },
+  host: { icon: Server, labelKey: "Host machine", tone: "bg-fg/[0.06] text-fg-muted" },
+  container: { icon: Container, labelKey: "Docker container", tone: "bg-accent/12 text-accent" },
+  kubernetes: { icon: Ship, labelKey: "Kubernetes", tone: "bg-ai/12 text-ai" },
 };
 
 /**
@@ -185,7 +191,7 @@ export function RuntimeBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-10",
+        "inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-10",
         meta.tone,
         className,
       )}

@@ -323,7 +323,7 @@ export function Select({
     <div
       ref={listRef}
       tabIndex={-1}
-      className="select-menu fixed overflow-y-auto rounded-[14px] border border-line/75 p-1 text-fg outline-none backdrop-blur-md"
+      className="select-menu fixed overflow-y-auto rounded-[12px] border-0 p-1 text-fg outline-none ring-1 ring-hairline-strong ring-inset backdrop-blur-md"
       style={{
         left: position.left,
         width: position.width,
@@ -332,9 +332,9 @@ export function Select({
         bottom: position.bottom,
         // 高于所在弹窗（含嵌套），低于右键菜单与 tooltip。
         zIndex: OVERLAY_Z.select + Math.min(layer.depth, 8) * 2,
-        background: "rgb(var(--surface-2) / 0.96)",
+        background: "rgb(var(--overlay) / 0.96)",
         boxShadow:
-          "0 14px 36px -10px rgb(0 0 0 / 0.32), 0 2px 6px -1px rgb(0 0 0 / 0.1)",
+          "0 14px 36px -10px rgb(0 0 0 / 0.28), 0 2px 8px -1px rgb(0 0 0 / 0.1)",
         transformOrigin: position.dropUp ? "bottom left" : "top left",
         animation: position.dropUp
           ? "select-pop-up 180ms cubic-bezier(0.23, 1, 0.32, 1) both"
@@ -381,7 +381,7 @@ export function Select({
       <span
         ref={glowRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-1 rounded-[9px] bg-fg/8 opacity-0 [transition:top_220ms_cubic-bezier(0.23,1,0.32,1),height_220ms_cubic-bezier(0.23,1,0.32,1),opacity_150ms_ease] motion-reduce:[transition:opacity_150ms_ease]"
+        className="pointer-events-none absolute inset-x-1 rounded-[10px] bg-fg/8 opacity-0 [transition:top_220ms_cubic-bezier(0.23,1,0.32,1),height_220ms_cubic-bezier(0.23,1,0.32,1),opacity_150ms_ease] motion-reduce:[transition:opacity_150ms_ease]"
       />
       {/* listbox 只包选项，光晕与关键帧留在外层，语义树里不出现装饰元素。 */}
       <div id={listId} role="listbox" aria-label={ariaLabel}>
@@ -400,7 +400,7 @@ export function Select({
           return (
             <div key={option.value || index} role="none">
               {option.separatorBefore && index > 0 && (
-                <div role="separator" className="mx-1.5 my-1 h-px bg-line/60" />
+                <div role="separator" className="mx-2 my-1 h-px bg-fg/[0.06]" />
               )}
               <button
                 ref={(element) => {
@@ -415,7 +415,7 @@ export function Select({
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => choose(index, false)}
                 className={cn(
-                  "relative z-[1] flex w-full cursor-pointer gap-2 rounded-[9px] border-0 bg-transparent px-2.5 text-left text-inherit outline-none [font:inherit] [-webkit-tap-highlight-color:transparent]",
+                  "relative z-[1] flex w-full cursor-pointer gap-2 rounded-[10px] border-0 bg-transparent px-2.5 text-left text-inherit outline-none [font:inherit] [-webkit-tap-highlight-color:transparent]",
                   hasDesc ? "min-h-10 items-start py-2" : "min-h-9 items-center py-1.5",
                   option.disabled && "cursor-not-allowed opacity-40",
                 )}
@@ -499,30 +499,27 @@ export function Select({
         className={cn(
           variant === "menu"
             ? cn(
-                // Prompt Bar 的模型按钮：无边框、透明底，hover / 打开只上一层淡底。
-                "flex h-7 min-w-0 items-center rounded-[8px] text-11 font-medium transition-colors",
+                // 与超能模式 Prompt Bar 统一：无边框、透明底，hover / 打开上一层中性淡底。
+                "flex h-7 min-w-0 cursor-pointer items-center rounded-[8px] border-0 text-11 font-medium outline-none transition-colors duration-150",
                 iconOnly ? "w-7 shrink-0 justify-center px-0" : "w-full justify-between gap-1 px-2",
                 tone === "warning"
                   ? cn(
-                      "text-[rgb(var(--warning))] ring-1 ring-inset ring-warning/35",
-                      open ? "bg-warning/12" : "hover:bg-warning/12",
+                      "bg-warning/10 text-[rgb(var(--warning))]",
+                      open ? "bg-warning/18" : "hover:bg-warning/16",
                     )
                   : cn(
-                      open ? "bg-fg/8 text-fg" : "text-fg-muted hover:bg-fg/8 hover:text-fg",
+                      open ? "bg-fg/[0.09] text-fg" : "text-fg-muted hover:bg-fg/[0.08] hover:text-fg",
                     ),
                 disabled && "cursor-not-allowed opacity-50",
               )
             : cn(
-                // 触发器与 Input 同一份基类：高度、边框、圆角、焦点、禁用完全一致。
+                // 与超能模式统一：无边框、柔和表面底色区分控件，悬停与展开加深一层淡底。
                 controlBase,
                 CONTROL_HEIGHT[size],
                 CONTROL_TEXT[size],
-                "flex w-full items-center justify-between gap-1 px-2 text-left transition-colors",
-                open
-                  ? "border-accent/60 hover:border-accent/60"
-                  : invalid
-                    ? "border-danger/70"
-                    : "border-line",
+                "flex w-full cursor-pointer items-center justify-between gap-1.5 px-2.5 text-left font-medium",
+                open && "bg-fg/[0.09] text-fg",
+                invalid && "bg-danger/[0.08] text-danger ring-1 ring-danger/45",
                 disabled && "cursor-not-allowed",
               ),
         )}

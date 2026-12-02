@@ -38,6 +38,7 @@ import {
   upsertNote,
   upsertPlanPart,
   upsertQuestion,
+  upsertServiceListPart,
   upsertStep,
   type MessagePart,
 } from "../message-parts";
@@ -97,7 +98,7 @@ function messageOf(state: Store, ownerId: string, messageId: string) {
 }
 
 /**
- * 重进接回时，流式目标 = 发起消息之后**最后一条** assistant。
+ * 重进接回时，流式目标是属于该任务的最后一条 assistant。
  *
  * 续跑 / 平台动作会往同一个 taskId 上再写一条回复，取紧接着的那条会把
  * 结论写进已经结束的旧气泡。
@@ -105,12 +106,16 @@ function messageOf(state: Store, ownerId: string, messageId: string) {
 function replyAfter(
   messages: ExtremeMessage[],
   ownerIndex: number,
+  taskId: string,
 ): ExtremeMessage | undefined {
   if (ownerIndex < 0) return undefined;
   const tail = messages
     .slice(ownerIndex + 1)
-    .filter((message) => message.role === "assistant");
-  return tail.length > 0 ? tail[tail.length - 1] : messages[ownerIndex + 1];
+    .filter((message) => message.role === "assistant" && message.taskId === taskId);
+  if (tail.length > 0) return tail[tail.length - 1];
+  // Older histories may have no task ID on the immediate assistant reply.
+  const next = messages[ownerIndex + 1];
+  return next?.role === "assistant" && !next.taskId ? next : undefined;
 }
 
 export function useAgentStream(deps: AgentStreamDeps) {
@@ -540,6 +545,25 @@ export function useAgentStream(deps: AgentStreamDeps) {
           }
         }
       }
+    }
+
+    /*
+     * 结构化服务列表（`service-list.v1`）：先把前面的流式正文定稿，再把经后端核验的
+     * 服务列表接到时间线里，普通 Markdown 表格仍留在正文片段中互不干扰。
+     */
+    if (payload.kind === "service_list" && payload.serviceList) {
+      flushStreamText(payload.taskId, true);
+      if (reply?.role === "assistant") {
+        const state = useExtremeStore.getState();
+        const message = messageOf(state, ownerId, reply.id);
+        if (message) {
+          const parts = upsertServiceListPart(partsOf(message), payload.serviceList);
+          if (parts !== message.parts) {
+            state.patchMessageIn(ownerId, reply.id, { parts });
+          }
+        }
+      }
+      return;
     }
 
     if (payload.kind === "approval_required") {
@@ -1047,7 +1071,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
             // 重开时气泡可能是空的、也可能只有半截：success 用权威全文覆盖
             // （与实时终态同一原则）；cancelled / failed 只在空时兜底。
             const at = owner ? latest.messages.indexOf(owner) : -1;
-            const reply = replyAfter(latest.messages, at);
+            const reply = replyAfter(latest.messages, at, taskId);
             const text =
               stripPanelAction(parseActions(snapshot.content).clean) ||
               (snapshot.status === "cancelled" ? t("已停止。") : "");
@@ -1073,16 +1097,22 @@ export function useAgentStream(deps: AgentStreamDeps) {
                 }
               }
             }
-            // 计划跟着消息恢复：重开会话后计划卡仍是当时那一版。
-            if (reply?.role === "assistant" && snapshot.plan) {
+            // 计划与结构化服务列表跟着消息恢复：重开会话后仍是当时那一版。
+            if (reply?.role === "assistant" && (snapshot.plan || snapshot.serviceLists?.length)) {
               // 正文可能刚被权威全文覆盖过：从 store 读最新那条，别拿旧片段覆盖回去。
               const latestReply =
                 useExtremeStore.getState().messages.find((message) => message.id === reply.id) ??
                 reply;
-              const parts = upsertPlanPart(partsOf(latestReply), {
-                taskId,
-                plan: snapshot.plan,
-              });
+              let parts = partsOf(latestReply);
+              if (snapshot.plan) {
+                parts = upsertPlanPart(parts, {
+                  taskId,
+                  plan: snapshot.plan,
+                });
+              }
+              for (const svcList of snapshot.serviceLists ?? []) {
+                parts = upsertServiceListPart(parts, svcList);
+              }
               if (parts !== latestReply.parts) patchMessage(reply.id, { parts });
             }
             return;
@@ -1099,7 +1129,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
            */
           {
             const at = owner ? latest.messages.indexOf(owner) : -1;
-            const reply = replyAfter(latest.messages, at);
+            const reply = replyAfter(latest.messages, at, taskId);
             const prefix = visibleStream(snapshot.content ?? "");
             if (reply?.role === "assistant" && reply.parts?.length) {
               /*
@@ -1183,7 +1213,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
           // 问题卡也按快照恢复；草稿在选择时已经写进 parts，不会被这里覆盖。
           if (snapshot.pendingQuestion) {
             const at = owner ? latest.messages.indexOf(owner) : -1;
-            const target = replyAfter(latest.messages, at);
+            const target = replyAfter(latest.messages, at, taskId);
             if (target?.role === "assistant") {
               const state = useExtremeStore.getState();
               const message = state.messages.find((item) => item.id === target.id);

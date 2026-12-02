@@ -364,7 +364,7 @@ export function TerminalComposer({
 
   return (
     <div
-      className="shrink-0 bg-surface-1 px-3 pb-2 pt-2.5"
+      className="shrink-0 border-t border-line-strong/45 bg-surface-1 px-3 pb-2 pt-2.5"
       onFocusCapture={(event) => {
         if (event.target instanceof HTMLInputElement) setInputFocused(true);
       }}

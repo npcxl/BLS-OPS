@@ -38,7 +38,7 @@ interface ModalProps {
   /** Opt-in viewport layout; existing form dialogs retain their dimensions. */
   fullscreen?: boolean;
   /**
-   * 扁平卡片外观（确认框用）：无描边与分隔线、24px 圆角、更宽的留白、
+   * 扁平卡片外观（确认框用）：无描边与分隔线、12px 圆角、更宽的留白、
    * 标题放大一号，且不显示右上角关闭键（用底部的取消按钮 / Esc）。
    *
    * 参考 Material 3 的确认框：一张干净的卡 + 右下角两颗胶囊按钮，不做
@@ -137,8 +137,10 @@ export function Modal({
         tabIndex={-1}
         className={cn(
           "flex max-h-[85vh] flex-col overflow-hidden outline-none",
-          // 默认：带描边与分隔线的玻璃面板；bare：一张干净的确认卡。
-          bare ? "dialog-plain rounded-[20px]" : "glass-panel-strong rounded-[14px]",
+          // 两类弹窗共用同一档圆角（12px），区别只在投影与留白：
+          // 普通弹窗是玻璃面板，确认框是一张干净卡片。
+          "rounded-panel",
+          bare ? "dialog-plain" : "glass-panel-strong",
           className,
           exiting
             ? "opacity-0 translate-y-2 scale-[0.985] transition-[opacity,transform] duration-150 ease-out"
@@ -151,7 +153,7 @@ export function Modal({
         <div
           className={cn(
             "flex items-start",
-            bare ? "gap-3 px-6 pb-1 pt-6" : "gap-2 border-b border-line px-4 py-3",
+            bare ? "gap-3 px-6 pb-1 pt-6" : "gap-2 px-5 pb-2 pt-4",
           )}
         >
           {headerPrefix && <div className="shrink-0">{headerPrefix}</div>}
@@ -170,7 +172,7 @@ export function Modal({
                 id={descriptionId}
                 className={cn(
                   "text-fg-muted",
-                  bare ? "mt-2 text-[13.5px] leading-6" : "mt-0.5 text-11 leading-relaxed",
+                  bare ? "mt-2 text-12 leading-6" : "mt-0.5 text-11 leading-relaxed",
                 )}
               >
                 {description}
@@ -198,7 +200,7 @@ export function Modal({
         <div
           className={cn(
             "min-h-0 flex-1 overflow-y-auto",
-            bare ? "px-6 pb-5 pt-2" : "px-4 py-3",
+            bare ? "px-6 pb-5 pt-2" : "px-5 py-3",
           )}
         >
           <OverlayDepthContext.Provider value={layer.childDepth}>
@@ -210,7 +212,7 @@ export function Modal({
           <div
             className={cn(
               "flex shrink-0 items-center justify-end gap-2",
-              bare ? "px-6 pb-6 pt-1" : "border-t border-line px-4 py-3",
+              bare ? "px-6 pb-6 pt-1" : "px-5 pb-4 pt-2",
             )}
           >
             {footer}
@@ -293,7 +295,7 @@ export function ErrorText({
     <div
       role="alert"
       className={cn(
-        "max-h-40 overflow-y-auto rounded-[8px] border border-danger/30 bg-danger/10 px-2 py-1.5 text-11 leading-relaxed break-words text-danger",
+        "max-h-40 overflow-y-auto rounded-[10px] border-0 bg-danger/10 px-3 py-2 text-11 leading-relaxed break-words text-danger",
         className,
       )}
     >

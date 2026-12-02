@@ -45,12 +45,12 @@ export const CONTROL_TEXT: Record<ControlSize, string> = {
   lg: "text-13",
 };
 
-/** 所有输入类控件的共同外观（不含高度与字号）。 */
+/** 所有输入类控件的共同外观（不含高度与字号）：与超能模式统一，无描边线条，靠柔和底色区分。 */
 export const controlBase = cn(
-  "w-full min-w-0 rounded-[8px] border bg-surface-1/70 text-fg outline-none",
-  "placeholder:text-fg-subtle shadow-[var(--field-shadow)] transition-colors",
-  "hover:border-line-strong focus:border-accent focus:ring-1 focus:ring-accent/20",
-  "disabled:cursor-not-allowed disabled:opacity-60",
+  "w-full min-w-0 rounded-[8px] border-0 bg-fg/[0.045] text-fg outline-none",
+  "placeholder:text-fg-subtle transition-colors duration-150",
+  "hover:bg-fg/[0.07] focus:bg-fg/[0.06] focus:ring-2 focus:ring-accent/25",
+  "disabled:cursor-not-allowed disabled:opacity-55",
 );
 
 export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size"> {
@@ -75,9 +75,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
         controlBase,
         CONTROL_HEIGHT[size],
         CONTROL_TEXT[size],
-        leading ? "pl-7" : "px-2",
+        leading ? "pl-7" : "px-2.5",
         trailing ? "pr-7" : null,
-        invalid ? "border-danger/70 focus:border-danger focus:ring-danger/20" : "border-line",
+        invalid && "bg-danger/[0.08] ring-1 ring-danger/45 focus:ring-danger/35",
         className,
       )}
       {...props}
@@ -117,9 +117,9 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
       className={cn(
         controlBase,
         CONTROL_TEXT[size],
-        "px-2 py-1.5 leading-relaxed",
+        "px-2.5 py-1.5 leading-relaxed",
         resizable ? "resize-y" : "resize-none",
-        invalid ? "border-danger/70 focus:border-danger focus:ring-danger/20" : "border-line",
+        invalid && "bg-danger/[0.08] ring-1 ring-danger/45 focus:ring-danger/35",
         className,
       )}
       {...props}
@@ -219,8 +219,8 @@ export function SearchField({
           controlBase,
           CONTROL_HEIGHT[size],
           CONTROL_TEXT[size],
-          "border-line pl-7",
-          clearable && value ? "pr-7" : "pr-2",
+          "pl-7",
+          clearable && value ? "pr-7" : "pr-2.5",
           "[&::-webkit-search-cancel-button]:hidden",
           className,
         )}
@@ -229,7 +229,7 @@ export function SearchField({
         <button
           type="button"
           aria-label={t("清除")}
-          className="absolute right-1 flex items-center rounded-full p-0.5 text-fg-subtle hover:bg-surface-hover hover:text-fg"
+          className="absolute right-1 flex cursor-pointer items-center rounded-full p-0.5 text-fg-subtle hover:bg-fg/8 hover:text-fg"
           onClick={() => onChange("")}
         >
           <X size={11} />
@@ -247,7 +247,7 @@ export const fieldClass = cn(
   controlBase,
   CONTROL_HEIGHT.md,
   CONTROL_TEXT.md,
-  "border-line px-2",
+  "px-2.5",
 );
 
 export const selectClass = cn(fieldClass, "ops-select cursor-default !pr-7");

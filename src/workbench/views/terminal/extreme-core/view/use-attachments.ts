@@ -74,15 +74,53 @@ export function useAttachments({
   }, [attachments, permission, serverId, sessionId, setNotice, t, workspaceId]);
 
   /**
-   * 右栏「附件」里勾选「用于本次发送」的附件。
+   * 右栏「附件」里勾选「用于本次发送」的附件 —— **按对话隔离保留**。
    *
-   * 输入区不再自己列附件：它只显示数量，点 ＋ 打开右栏。勾选状态放在页面，
-   * 切右栏标签、拖窗口宽度都不会丢。
+   * 以前是单个扁平数组且在切对话时强制清零：A 里刚拖入大文件正在上传，
+   * 切到 B 看一眼再回到 A，输入框里的勾选就被清空了。按 workspaceId 分桶后，
+   * 切走再回来仍恢复原勾选，且 A 与 B 互不串扰。
    */
-  const [selectedAttachmentIds, setSelectedAttachmentIds] = useState<string[]>([]);
-  useEffect(() => {
-    setSelectedAttachmentIds([]);
-  }, [workspaceId]);
+  const [selectedByWorkspace, setSelectedByWorkspace] = useState<Record<string, string[]>>({});
+  const selectedAttachmentIds = useMemo(() => {
+    if (!workspaceId) return [];
+    const saved = selectedByWorkspace[workspaceId];
+    if (!saved?.length) return [];
+    const existing = new Set(attachments.map((item) => item.id));
+    return saved.filter((id) => existing.has(id));
+  }, [attachments, selectedByWorkspace, workspaceId]);
+
+  const setSelectedAttachmentIdsFor = useCallback(
+    (targetWorkspaceId: string | null, updater: string[] | ((prev: string[]) => string[])) => {
+      if (!targetWorkspaceId) return;
+      setSelectedByWorkspace((map) => {
+        const prev = map[targetWorkspaceId] ?? [];
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        if (
+          next.length === prev.length &&
+          next.every((id, index) => id === prev[index])
+        ) {
+          return map;
+        }
+        return { ...map, [targetWorkspaceId]: next };
+      });
+    },
+    [],
+  );
+
+  const setSelectedAttachmentIds = useCallback(
+    (updater: string[] | ((prev: string[]) => string[])) => {
+      const target = workspaceId ?? useExtremeStore.getState().workspaceId;
+      setSelectedAttachmentIdsFor(target, updater);
+    },
+    [setSelectedAttachmentIdsFor, workspaceId],
+  );
+
+  const clearSelectedAttachmentsFor = useCallback(
+    (targetWorkspaceId: string) => {
+      setSelectedAttachmentIdsFor(targetWorkspaceId, []);
+    },
+    [setSelectedAttachmentIdsFor],
+  );
 
   /**
    * 本次发送要带上的附件 = **右栏勾选的那几个**（按勾选顺序，重复只算一次）。
@@ -150,21 +188,21 @@ export function useAttachments({
       void Promise.all(list.map((entry) => readFile(entry.file, entry.path))).then((added) => {
         const current = useExtremeStore.getState();
         current.setAttachmentsIn(workspaceAtRead, (items) => [...items, ...added]);
+        /*
+         * 新加进来的文件默认勾选「用于本次发送」：即便读大文件期间用户先切到
+         * 别的对话，也写入原对话的勾选桶，切回来时不会丢。
+         */
+        const ready = added.filter((item) => item.state === "ready").map((item) => item.id);
+        if (ready.length > 0) {
+          setSelectedAttachmentIdsFor(workspaceAtRead, (ids) => [...new Set([...ids, ...ready])]);
+        }
         if (current.workspaceId === workspaceAtRead) {
-          /*
-           * 新加进来的文件默认勾选「用于本次发送」：用户拖进来就是想让模型
-           * 看到，不该再多一步去右栏点勾。读失败的不勾（它没有内容可发）。
-           */
-          const ready = added.filter((item) => item.state === "ready").map((item) => item.id);
-          if (ready.length > 0) {
-            setSelectedAttachmentIds((ids) => [...new Set([...ids, ...ready])]);
-          }
           // 拖进来的文件要看得见：直接展开右栏的附件标签。
           openPaneTab("attachments");
         }
       });
     },
-    [openPaneTab, permission, readFile, setNotice, t],
+    [openPaneTab, permission, readFile, setNotice, setSelectedAttachmentIdsFor, t],
   );
 
   /**
@@ -212,6 +250,7 @@ export function useAttachments({
       }
       // 只从工作区移除，服务器上的文件不动（那只能由清理动作改）。
       setAttachments((current) => current.filter((entry) => entry.id !== id));
+      setSelectedAttachmentIdsFor(workspaceId, (ids) => ids.filter((itemId) => itemId !== id));
       setPreview((current) => (current === id ? null : current));
       /*
        * 已经排队的那条消息还引用这份附件：**保留本机句柄**，否则派发时
@@ -226,7 +265,7 @@ export function useAttachments({
         if (workspaceId) dropStaleCleanup(workspaceId, id);
       }
     },
-    [setAttachments, setNotice, t, workspaceId],
+    [setAttachments, setNotice, setSelectedAttachmentIdsFor, t, workspaceId],
   );
 
   const handleRemoveAttachment = useCallback(
@@ -434,6 +473,7 @@ export function useAttachments({
     attachments,
     selectedAttachmentIds,
     setSelectedAttachmentIds,
+    clearSelectedAttachmentsFor,
     composerAttachments,
     preview,
     setPreview,

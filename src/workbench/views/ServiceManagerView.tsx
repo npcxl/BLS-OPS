@@ -380,7 +380,7 @@ function ServiceTable({
         {units.map((unit) => (
           <tr
             key={unit.unit}
-            className="cursor-default border-t border-line/70"
+            className="cursor-default transition-colors hover:bg-fg/[0.04]"
             onContextMenu={onRowContextMenu(unit)}
             onDoubleClick={() => onDetail(unit)}
           >

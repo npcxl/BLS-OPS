@@ -28,12 +28,12 @@ export function MonitorPicker({
           {t("No servers yet — add one under Servers in the sidebar first.")}
         </p>
       ) : (
-        <div className="flex max-h-[50vh] w-72 flex-col overflow-y-auto rounded-[8px] border border-line bg-surface-1">
+        <div className="flex max-h-[50vh] w-72 flex-col gap-0.5 overflow-y-auto rounded-[12px] bg-fg/[0.035] p-1">
           {servers.map((server) => (
             <button
               key={server.id}
               type="button"
-              className="flex flex-col items-start gap-0.5 border-b border-line px-3 py-2 text-left last:border-b-0 hover:bg-surface-hover"
+              className="flex cursor-pointer flex-col items-start gap-0.5 rounded-[8px] px-3 py-2 text-left transition-colors hover:bg-fg/[0.07]"
               onClick={() => attach(server)}
             >
               <span className="text-12 text-fg">{server.name}</span>

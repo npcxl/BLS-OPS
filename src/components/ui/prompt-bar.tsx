@@ -692,7 +692,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   return (
     <div
       ref={rootRef}
-      className={`group relative text-[14px] leading-[22px] [width:min(var(--pb-w),100%)] [color:var(--pb-ink)]${className ? ` ${className}` : ''}`}
+      className={`group relative text-13 leading-[22px] [width:min(var(--pb-w),100%)] [color:var(--pb-ink)]${className ? ` ${className}` : ''}`}
       data-busy={busy ? '' : undefined}
       data-max={maxed ? '' : undefined}
       style={
@@ -725,7 +725,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         >
           {open === 'effort' ? (
             <>
-              <div className="flex items-center gap-2 text-[13px] leading-[18px]">
+              <div className="flex items-center gap-2 text-12 leading-[18px]">
                 <span className="[color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">{t('Effort')}</span>
                 <span className="rounded-md px-1.5 py-0.5 font-semibold [color:var(--pb-spark)] [background:color-mix(in_srgb,var(--pb-spark)_10%,transparent)]">{level}</span>
                 <span
@@ -737,7 +737,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
               </div>
               {efforts.length > 1 ? (
                 <>
-                  <div className="mt-3 flex justify-between text-[12px] leading-4 [color:color-mix(in_srgb,var(--pb-ink)_60%,transparent)]">
+                  <div className="mt-3 flex justify-between text-11 leading-4 [color:color-mix(in_srgb,var(--pb-ink)_60%,transparent)]">
                     <span>{t('Faster')}</span>
                     <span>{t('Smarter')}</span>
                   </div>
@@ -776,8 +776,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
                         style={{ left: stepAt(i) }}
                       />
                     ))}
-                    <span className="absolute -top-[3px] -ml-[7px] h-7 w-3.5 rounded-[7px] shadow-[0_2px_6px_rgba(0,0,0,0.25)] [left:var(--pb-effort-x)] [background:var(--pb-ink)] [transition:left_220ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:[transition:none]">
-                      <span className="prompt-effort-pulse absolute inset-0 rounded-[7px] [background:var(--pb-spark)] [opacity:var(--effort-opacity)]" />
+                    <span className="absolute -top-[3px] -ml-[7px] h-7 w-3.5 rounded-[8px] shadow-[0_2px_6px_rgba(0,0,0,0.25)] [left:var(--pb-effort-x)] [background:var(--pb-ink)] [transition:left_220ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:[transition:none]">
+                      <span className="prompt-effort-pulse absolute inset-0 rounded-[8px] [background:var(--pb-spark)] [opacity:var(--effort-opacity)]" />
                     </span>
                   </div>
                 </>
@@ -786,7 +786,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                  * 能力表里没有这个模型：只有「默认」一档。渲染一根动不了的滑杆
                  * 会让人以为坏了，这里直接说明原因（请求按供应商默认值执行）。
                  */
-                <p className="mt-3 text-[12px] leading-[18px] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
+                <p className="mt-3 text-11 leading-[18px] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                   {t('This model has no adjustable reasoning effort; requests use the provider default.')}
                 </p>
               )}
@@ -817,20 +817,20 @@ const PromptBar: React.FC<PromptBarProps> = ({
                       {renderIcon(row.icon, 15)}
                     </span>
                   ) : null}
-                  <span className="flex-none text-[13px] font-medium">{row.name}</span>
+                  <span className="flex-none text-12 font-medium">{row.name}</span>
                   {row.description ? (
-                    <span className="min-w-0 flex-auto truncate text-[12px] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
+                    <span className="min-w-0 flex-auto truncate text-11 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                       {row.description}
                     </span>
                   ) : null}
                   {open === 'slash' ? (
-                    <span className="ml-auto flex-none rounded px-1.5 py-0.5 font-mono text-[11px] [background:color-mix(in_srgb,var(--pb-ink)_6%,transparent)] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
+                    <span className="ml-auto flex-none rounded px-1.5 py-0.5 font-mono text-10 [background:color-mix(in_srgb,var(--pb-ink)_6%,transparent)] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                       /{row.key}
                     </span>
                   ) : null}
                   {open === 'model' ? (
                     <>
-                      <span className="ml-auto flex-none text-[11px] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
+                      <span className="ml-auto flex-none text-10 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                         {row.tag}
                       </span>
                       <span
@@ -844,7 +844,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 </button>
               ))}
               {list.length === 0 ? (
-                <div className="flex h-9 items-center px-2 text-[12px] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
+                <div className="flex h-9 items-center px-2 text-11 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                   {t('No matches for “{{query}}”', { query })}
                 </div>
               ) : null}
@@ -867,7 +867,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
             {attachments.map((file, i) => (
               <span
                 key={`${file}-${i}`}
-                className="inline-flex h-[26px] items-center gap-1.5 rounded-lg pr-1 pl-2 text-[12px] [animation:prompt-bar-pop_200ms_cubic-bezier(0.23,1,0.32,1)_both] [background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] motion-reduce:[animation:none]"
+                className="inline-flex h-[26px] items-center gap-1.5 rounded-lg pr-1 pl-2 text-11 [animation:prompt-bar-pop_200ms_cubic-bezier(0.23,1,0.32,1)_both] [background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] motion-reduce:[animation:none]"
               >
                 {renderAttachmentIcon ? (
                   renderAttachmentIcon(file)
@@ -877,7 +877,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 <span className="max-w-[144px] truncate">{file}</span>
                 <button
                   type="button"
-                  className="inline-grid h-[18px] w-[18px] cursor-pointer place-items-center rounded-[5px] border-0 bg-transparent p-0 text-inherit opacity-60 outline-none [transition:opacity_120ms_ease,background-color_120ms_ease] hover:opacity-100 hover:[background:color-mix(in_srgb,var(--pb-ink)_10%,transparent)]"
+                  className="inline-grid h-[18px] w-[18px] cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent p-0 text-inherit opacity-60 outline-none [transition:opacity_120ms_ease,background-color_120ms_ease] hover:opacity-100 hover:[background:color-mix(in_srgb,var(--pb-ink)_10%,transparent)]"
                   aria-label={t('Remove {{file}}', { file })}
                   onClick={() => setAttachments(a => a.filter((_, j) => j !== i))}
                 >
@@ -890,7 +890,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
         <textarea
           ref={inputRef}
-          className="block w-full resize-none border-0 bg-transparent p-0 text-[14px] leading-[22px] text-inherit outline-none [font:inherit] [overflow-wrap:anywhere] placeholder:[color:color-mix(in_srgb,var(--pb-ink)_45%,transparent)] [@media(pointer:coarse)]:text-[16px]"
+          className="block w-full resize-none border-0 bg-transparent p-0 text-13 leading-[22px] text-inherit outline-none [font:inherit] [overflow-wrap:anywhere] placeholder:[color:color-mix(in_srgb,var(--pb-ink)_45%,transparent)] [@media(pointer:coarse)]:text-[16px]"
           rows={minRows}
           style={{ minHeight: LINE * minRows }}
           value={draft}
@@ -928,7 +928,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           {models.length > 0 ? (
             <button
               type="button"
-              className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
+              className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-11 font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
               aria-label={t('Choose model')}
               aria-expanded={modelOpen}
               data-on={modelOpen ? '' : undefined}
@@ -948,7 +948,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           {efforts.length > 0 ? (
             <button
               type="button"
-              className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
+              className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-11 font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
               aria-label={t('Choose effort')}
               aria-expanded={effortOpen}
               data-on={effortOpen ? '' : undefined}

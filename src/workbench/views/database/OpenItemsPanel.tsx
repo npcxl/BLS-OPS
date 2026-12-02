@@ -184,7 +184,7 @@ export function OpenItemsPanel({
         )}
         {groups.map(([connectionName, groupItems]) => (
           <div key={connectionName} className="mb-1">
-            <div className="px-2 py-1 text-[10px] uppercase tracking-wide text-fg-subtle">
+            <div className="px-2 py-1 text-10 uppercase tracking-wide text-fg-subtle">
               {connectionName}
             </div>
             {groupItems.map((item) => {

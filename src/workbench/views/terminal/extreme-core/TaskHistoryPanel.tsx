@@ -82,6 +82,8 @@ export function TaskHistoryPanel({
   /** 已经成功删除的记录：实时卡片可能还在 store 里，先在本面板隐藏。 */
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameState, setRenameState] = useState<"idle" | "saving" | "saved">("idle");
 
   useOverlayFocusTrap({ open, panelRef, layerId: layer.id, onRequestClose: onClose, initialFocus: "panel" });
 
@@ -135,6 +137,10 @@ export function TaskHistoryPanel({
     () => mergedAll.find((item) => item.id === selected) ?? null,
     [mergedAll, selected],
   );
+  useEffect(() => {
+    setRenameDraft(detail?.name ?? "");
+    setRenameState("idle");
+  }, [detail?.id, detail?.name]);
   const live = detail ? liveTasks[detail.id] : undefined;
   const liveActive = live
     ? live.status === "running" || live.status === "confirming" || live.status === "waiting"
@@ -151,16 +157,53 @@ export function TaskHistoryPanel({
       setNotice(t("任务仍在执行，停止后才能删除。"));
       return;
     }
-    void opsApi.extremeTaskDelete(record.id).then((deleted) => {
-      if (!deleted) {
-        setNotice(t("任务仍在执行，停止后才能删除。"));
-        return;
+    void opsApi
+      .extremeTaskDelete(record.id)
+      .then((deleted) => {
+        if (!deleted) {
+          setNotice(t("任务仍在执行，停止后才能删除。"));
+          return;
+        }
+        setNotice(null);
+        setHiddenIds((current) => new Set(current).add(record.id));
+        if (selected === record.id) setSelected(null);
+        void load(true);
+      })
+      .catch((cause) => {
+        const msg = cause instanceof Error ? cause.message : String(cause);
+        setNotice(t("删除任务记录失败：{{msg}}", { msg }));
+      });
+  };
+
+  const submitRename = async (record: ExtremeTaskRecord, rawValue: string) => {
+    const nextName = rawValue.trim().slice(0, 120);
+    setRenameState("saving");
+    setNotice(null);
+    try {
+      // 刚发起的实时任务可能还在 350ms 保存防抖窗口内：若数据库尚无记录，先落一条再改名，
+      // 避免 `UPDATE ... WHERE id = ?` 命中 0 行导致下次轮询/刷新恢复原样。
+      const persisted = records.some((item) => item.id === record.id);
+      if (!persisted) {
+        await opsApi.extremeTaskSave({ ...record, name: nextName });
       }
-      setNotice(null);
-      setHiddenIds((current) => new Set(current).add(record.id));
-      if (selected === record.id) setSelected(null);
+      await opsApi.extremeTaskRename(record.id, nextName);
+      setRecords((current) => {
+        const exists = current.some((item) => item.id === record.id);
+        if (exists) {
+          return current.map((item) =>
+            item.id === record.id ? { ...item, name: nextName } : item,
+          );
+        }
+        return [{ ...record, name: nextName }, ...current];
+      });
+      setRenameDraft(nextName);
+      setRenameState("saved");
       void load(true);
-    });
+    } catch (cause) {
+      setRenameState("idle");
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      setNotice(t("保存任务名称失败：{{msg}}", { msg }));
+    }
   };
 
   if (!open) return null;
@@ -349,20 +392,16 @@ export function TaskHistoryPanel({
                   className="flex items-center gap-1.5"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    const value = String(new FormData(event.currentTarget).get("name") ?? "");
-                    void opsApi.extremeTaskRename(detail.id, value).then(() => {
-                      setRecords((current) =>
-                        current.map((item) =>
-                          item.id === detail.id ? { ...item, name: value.trim() } : item,
-                        ),
-                      );
-                      void load(true);
-                    });
+                    void submitRename(detail, renameDraft);
                   }}
                 >
                   <input
                     name="name"
-                    defaultValue={detail.name ?? ""}
+                    value={renameDraft}
+                    onChange={(event) => {
+                      setRenameDraft(event.target.value);
+                      if (renameState === "saved") setRenameState("idle");
+                    }}
                     placeholder={t("给这个任务起个名字")}
                     aria-label={t("任务名称")}
                     maxLength={120}
@@ -370,9 +409,14 @@ export function TaskHistoryPanel({
                   />
                   <button
                     type="submit"
-                    className="shrink-0 rounded-[6px] border border-line px-2 py-1 text-11 text-fg-muted hover:bg-surface-hover hover:text-fg"
+                    disabled={renameState === "saving"}
+                    className="shrink-0 rounded-[6px] border border-line px-2 py-1 text-11 text-fg-muted hover:bg-surface-hover hover:text-fg disabled:opacity-50"
                   >
-                    {t("保存名称")}
+                    {renameState === "saving"
+                      ? t("保存中…")
+                      : renameState === "saved"
+                        ? t("已保存")
+                        : t("保存名称")}
                   </button>
                 </form>
                 <TaskCardView

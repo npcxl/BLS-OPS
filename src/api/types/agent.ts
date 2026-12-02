@@ -258,6 +258,8 @@ export interface AgentSnapshot {
   planRequired?: boolean;
   /** 实际发给供应商的思考强度（MAX 已按模型能力收敛，例如 high）。 */
   effort?: string | null;
+  /** 本轮已核验并展示的结构化服务列表（重进 / 恢复时回放）。 */
+  serviceLists?: ServiceListPayload[];
   updatedAt: number;
 }
 
@@ -272,6 +274,8 @@ export type AgentEventKind =
   /** AI 提问 / 用户已回答（带结构化问题与答案）。 */
   | "question_required"
   | "question_answered"
+  /** 经后端核验的结构化服务列表（`service-list.v1`）。 */
+  | "service_list"
   /** 计划提交 / 修订 / 步骤状态变化（带完整计划）。 */
   | "plan_updated"
   /** 文件变更记录新增 / 状态变化（只带摘要，正文按需加载）。 */
@@ -331,6 +335,8 @@ export interface AgentEvent {
   question?: AgentQuestion | null;
   /** `question_answered` 的用户回答。 */
   answer?: AgentQuestionAnswer | null;
+  /** `service_list`：经后端核验的结构化服务列表（`service-list.v1`）。 */
+  serviceList?: ServiceListPayload | null;
   /** 操作组：说明与工具事件共享。 */
   groupId?: string | null;
   /** 步骤类别；实时事件与快照使用同一套分类。 */
@@ -599,4 +605,216 @@ export interface FileChangeDetail {
   /** 可见的限制说明（二进制 / 过大 / 脱敏 / 回读失败…）。 */
   limits: string[];
   redacted: boolean;
+}
+
+/* ------------------------------------------------------------------------- *
+ * 超能模式：结构化服务列表（`service-list.v1`）与右侧服务详情（`service-detail.v1`）
+ * ------------------------------------------------------------------------- */
+
+export type ServiceKind =
+  | "docker"
+  | "compose"
+  | "systemd"
+  | "k8s"
+  | "nginx_instance"
+  | "nginx_site"
+  | "supervisor"
+  | "pm2"
+  | "unknown";
+
+export type ServiceStatus =
+  | "running"
+  | "stopped"
+  | "failed"
+  | "restarting"
+  | "degraded"
+  | "enabled"
+  | "disabled"
+  | "unknown";
+
+export type ServiceActionKind =
+  | "detail"
+  | "restart"
+  | "stop"
+  | "start"
+  | "reload"
+  | "test_config"
+  | "view_config"
+  | "view_logs";
+
+export interface ServiceActionSpec {
+  action: ServiceActionKind;
+  risk: AgentToolRisk | string;
+  enabled: boolean;
+  disabledReason?: "read_only" | "disconnected" | "history_unverified" | string | null;
+}
+
+export type ServiceTarget =
+  | {
+      kind: "docker";
+      containerId: string;
+      containerName: string;
+      image?: string | null;
+    }
+  | {
+      kind: "compose";
+      project: string;
+      service: string;
+      containerId?: string | null;
+      workingDir?: string | null;
+      configFiles?: string[];
+    }
+  | {
+      kind: "systemd";
+      unit: string;
+    }
+  | {
+      kind: "k8s";
+      context?: string | null;
+      namespace: string;
+      resourceKind: string;
+      resourceName: string;
+    }
+  | {
+      kind: "nginx_instance";
+      managedBy: string;
+      unit?: string | null;
+      containerId?: string | null;
+      configPath?: string | null;
+    }
+  | {
+      kind: "nginx_site";
+      siteName: string;
+      configPath: string;
+      enabled: boolean;
+      managedBy: string;
+      unit?: string | null;
+      containerId?: string | null;
+      serverNames?: string[];
+      listenPorts?: number[];
+    }
+  | {
+      kind: "supervisor";
+      program: string;
+      configPath?: string | null;
+    }
+  | {
+      kind: "pm2";
+      appName: string;
+      pmId?: number | null;
+      execPath?: string | null;
+      cwd?: string | null;
+    }
+  | {
+      kind: "unknown";
+      identifier: string;
+      detail?: string | null;
+    };
+
+export interface ServiceListItem {
+  serviceId: string;
+  workspaceId?: string | null;
+  serverId?: string | null;
+  serverName: string;
+  sessionId: string;
+  kind: ServiceKind;
+  name: string;
+  status: ServiceStatus;
+  statusText: string;
+  summary: string;
+  target: ServiceTarget;
+  actions: ServiceActionSpec[];
+  verifiedAt: number;
+  fromHistory?: boolean;
+}
+
+export interface ServiceListPayload {
+  type: "service-list.v1";
+  listId: string;
+  taskId: string;
+  title: string;
+  workspaceId?: string | null;
+  serverId?: string | null;
+  serverName: string;
+  sessionId: string;
+  items: ServiceListItem[];
+  verifiedAt: number;
+}
+
+export type ServiceDetailSectionKind =
+  | "overview"
+  | "runtime"
+  | "ports"
+  | "mounts"
+  | "config-files"
+  | "dependencies"
+  | "logs";
+
+export interface ServiceDetailField {
+  label: string;
+  value: string;
+  state?: "ok" | "unread" | "unavailable" | string | null;
+  mono?: boolean;
+}
+
+export interface ServiceDetailConfigItem {
+  label: string;
+  path: string;
+  source?: string | null;
+  readable?: boolean;
+  content?: string | null;
+  redacted?: boolean;
+  state?: "ok" | "unread" | "unavailable" | string | null;
+}
+
+export interface ServiceDetailSection {
+  kind: ServiceDetailSectionKind;
+  title: string;
+  state?: "ok" | "unread" | "unavailable" | string | null;
+  reason?: string | null;
+  fields?: ServiceDetailField[];
+  items?: ServiceDetailConfigItem[];
+}
+
+export interface ServiceDetailPayload {
+  type: "service-detail.v1";
+  serviceId: string;
+  workspaceId?: string | null;
+  serverId?: string | null;
+  serverName: string;
+  sessionId: string;
+  name: string;
+  kind: ServiceKind;
+  status: ServiceStatus;
+  statusText: string;
+  fetchedAt: number;
+  sections: ServiceDetailSection[];
+}
+
+export interface ServiceActionApproval {
+  approvalId: string;
+  serviceId: string;
+  serviceName: string;
+  serviceKind: ServiceKind;
+  server: string;
+  serverId?: string | null;
+  sessionId: string;
+  action: ServiceActionKind;
+  risk: AgentToolRisk | string;
+  command: string;
+  summary: string;
+  impact: string;
+  deadline: number;
+}
+
+export type ServiceActionDecision =
+  | { kind: "blocked"; reason: string; message: string }
+  | { kind: "confirm"; approval: ServiceActionApproval }
+  | { kind: "ready"; executionToken: string; summary: string };
+
+export interface ServiceActionResult {
+  state: "succeeded" | "failed" | "unverified" | "denied" | string;
+  message: string;
+  updatedItem?: ServiceListItem | null;
+  detailInvalidated: boolean;
 }

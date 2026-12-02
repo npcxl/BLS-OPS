@@ -25,27 +25,70 @@ export async function loadWorkspacesFromDb(): Promise<ExtremeWorkspace[] | null>
   }
 }
 
+function serializePayload(entries: ExtremeWorkspace[]): Record<string, unknown>[] {
+  /*
+   * 只存可恢复的持久字段：`context` 是当前镜像（计划 / executing 等运行时
+   * 状态），存下来会在重启后把"执行中"错误地恢复；消息里的 `tools` 也不进
+   * 历史，和 localStorage 的格式保持一致。
+   */
+  return entries.map((entry) => {
+    const { context: _context, ...rest } = entry;
+    return {
+      ...rest,
+      messages: entry.messages
+        // 只要还有正文或有序片段就保留（纯工具轮次也有顺序信息）。
+        .filter((message) => message.text || message.parts?.length)
+        .map(({ tools: _tools, ...message }) => message),
+    };
+  }) as unknown as Record<string, unknown>[];
+}
+
+/**
+ * 串行化数据库同步（latest-wins）：
+ * 避免前一次慢 IPC 在后一次重命名 / 删除之后落库，把新状态覆盖回旧值。
+ */
+let syncInFlight: Promise<boolean> | null = null;
+let queuedPayload: Record<string, unknown>[] | null = null;
+let queuedWaiters: Array<(ok: boolean) => void> = [];
+
+async function runSyncLoop(initialPayload: Record<string, unknown>[]): Promise<boolean> {
+  let payload: Record<string, unknown>[] | null = initialPayload;
+  let activeWaiters: Array<(ok: boolean) => void> = [];
+  let lastOk = true;
+  while (payload !== null) {
+    const current = payload;
+    const waiters = activeWaiters;
+    payload = null;
+    activeWaiters = [];
+    try {
+      await opsApi.extremeWorkspaceSync(current);
+      lastOk = true;
+    } catch {
+      lastOk = false;
+    }
+    for (const resolve of waiters) resolve(lastOk);
+    if (queuedPayload !== null) {
+      payload = queuedPayload;
+      queuedPayload = null;
+      activeWaiters = queuedWaiters;
+      queuedWaiters = [];
+    }
+  }
+  return lastOk;
+}
+
 /** 覆盖写入全部对话；失败时保留 localStorage，不阻断当前会话。 */
 export async function saveWorkspacesToDb(entries: ExtremeWorkspace[]): Promise<boolean> {
-  try {
-    /*
-     * 只存可恢复的持久字段：`context` 是当前镜像（计划 / executing 等运行时
-     * 状态），存下来会在重启后把"执行中"错误地恢复；消息里的 `tools` 也不进
-     * 历史，和 localStorage 的格式保持一致。
-     */
-    const payload = entries.map((entry) => {
-      const { context: _context, ...rest } = entry;
-      return {
-        ...rest,
-        messages: entry.messages
-          // 只要还有正文或有序片段就保留（纯工具轮次也有顺序信息）。
-          .filter((message) => message.text || message.parts?.length)
-          .map(({ tools: _tools, ...message }) => message),
-      };
+  const payload = serializePayload(entries);
+  if (syncInFlight) {
+    queuedPayload = payload;
+    return new Promise<boolean>((resolve) => {
+      queuedWaiters.push(resolve);
     });
-    await opsApi.extremeWorkspaceSync(payload as unknown as Record<string, unknown>[]);
-    return true;
-  } catch {
-    return false;
   }
+  const job = runSyncLoop(payload).finally(() => {
+    if (syncInFlight === job) syncInFlight = null;
+  });
+  syncInFlight = job;
+  return job;
 }

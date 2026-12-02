@@ -14,6 +14,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 /** 用户自己滚到距底这么多像素以内，算"回到最新"（只在用户滚动时判定）。 */
 const NEAR_BOTTOM = 24;
 
+/** 向下滚动超过此像素后显示顶部渐隐，回到阈值内隐藏。 */
+const TOP_FADE_THRESHOLD = 8;
+
 /**
  * 自动跟随的**最小内容增量**（px）。
  *
@@ -24,6 +27,9 @@ const FOLLOW_STEP = 28;
 
 /** 内容停止增长后，最多等这么久把最后一段补齐（ms）。 */
 const SETTLE_MS = 150;
+
+/** Keep the sticky message visible between successive wheel and touch events. */
+const USER_SCROLL_IDLE_MS = 650;
 
 const UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
 
@@ -38,8 +44,8 @@ export interface ChatScroll {
   restore: (top: number) => void;
   /** 当前是否在底部（滚到最下面按钮据此显隐）。 */
   atBottom: boolean;
-  /** 用户点「滚到最下面」：恢复跟随并直接落到底。 */
-  scrollToBottom: () => void;
+  /** 用户点「滚到最下面」：恢复跟随并落到底（按钮点击时平滑滚动，切会话时瞬时落底）。 */
+  scrollToBottom: (options?: { smooth?: boolean }) => void;
 }
 
 export function useChatScroll(enabled: boolean, followEnabled = true): ChatScroll {
@@ -51,15 +57,33 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
   const lastBottom = useRef(0);
   /** 内容增长不足一步时，等它停下来的收尾定时器。 */
   const settle = useRef<number | null>(null);
+  /** 顶部渐隐当前是否已显现：仅跨过阈值时写 DOM data 属性，避免滚动逐帧触发 React 重渲染。 */
+  const scrolledPastTop = useRef<boolean | null>(null);
+  /** 点击「回到底部」触发平滑滚动期间抑制中间帧把按钮闪回。 */
+  const smoothGliding = useRef(false);
+  const smoothTimer = useRef<number | null>(null);
   /** 是否在底部：滚到最下面的按钮据此显隐。 */
   const [atBottom, setAtBottom] = useState(true);
+
+  const syncTopFade = useCallback(() => {
+    const node = ref.current;
+    if (!node) return;
+    const scrolled = node.scrollTop > TOP_FADE_THRESHOLD;
+    if (scrolledPastTop.current === scrolled) return;
+    scrolledPastTop.current = scrolled;
+    const host = node.closest<HTMLElement>("[data-scrolled-top]");
+    if (host) host.dataset.scrolledTop = scrolled ? "true" : "false";
+  }, []);
 
   const syncAtBottom = useCallback(() => {
     const node = ref.current;
     if (!node) return;
-    const next = node.scrollHeight - node.scrollTop - node.clientHeight < NEAR_BOTTOM;
+    const near = node.scrollHeight - node.scrollTop - node.clientHeight < NEAR_BOTTOM;
+    if (near) smoothGliding.current = false;
+    const next = near || smoothGliding.current;
     setAtBottom((previous) => (previous === next ? previous : next));
-  }, []);
+    syncTopFade();
+  }, [syncTopFade]);
 
   const writeTop = useCallback((top: number) => {
     const node = ref.current;
@@ -126,14 +150,27 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
     if (!node) return undefined;
     previousTop.current = node.scrollTop;
     lastBottom.current = node.scrollHeight;
+    scrolledPastTop.current = null;
     syncAtBottom();
     clearSettle();
+    let userScrollTimer: number | undefined;
+    let draggingScrollbar = false;
+    const showStickyDuringScroll = () => {
+      node.dataset.userScrolling = "true";
+      if (userScrollTimer !== undefined) window.clearTimeout(userScrollTimer);
+      userScrollTimer = window.setTimeout(() => {
+        if (!draggingScrollbar) delete node.dataset.userScrolling;
+        userScrollTimer = undefined;
+      }, USER_SCROLL_IDLE_MS);
+    };
 
     /** 用户主动离开底部：立刻停止跟随（不等到下一次 `scroll`）。 */
     const release = () => {
       stick.current = false;
+      smoothGliding.current = false;
     };
     const onWheel = (event: WheelEvent) => {
+      if (event.deltaY !== 0) showStickyDuringScroll();
       // 往上滚才是"我要看历史"；往下滚交给 `scroll` 判到没到底。
       if (event.deltaY < 0) release();
     };
@@ -141,10 +178,14 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
     const onTouchStart = (event: TouchEvent) => { touchY = event.touches[0]?.clientY; };
     const onTouchMove = (event: TouchEvent) => {
       const next = event.touches[0]?.clientY;
+      if (next !== undefined && next !== touchY) showStickyDuringScroll();
       if (next !== undefined && touchY !== undefined && next > touchY) release();
       touchY = next;
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target === node && ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) {
+        showStickyDuringScroll();
+      }
       if (event.target === node && (UP_KEYS.has(event.key) || (event.key === " " && event.shiftKey))) {
         release();
       }
@@ -154,6 +195,10 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
      * 代码写的那些位置（贴底、还原阅读位置）在这里被认出来并跳过。
      */
     const onScroll = () => {
+      if (node.dataset.userScrolling === "true" &&
+        (draggingScrollbar || Math.abs(node.scrollTop - previousTop.current) > 1)) {
+        showStickyDuringScroll();
+      }
       const movedUp = node.scrollTop < previousTop.current - 1;
       previousTop.current = node.scrollTop;
       const gap = node.scrollHeight - node.scrollTop - node.clientHeight;
@@ -161,12 +206,26 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       else if (movedUp) release();
       syncAtBottom();
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target === node) {
+        draggingScrollbar = true;
+        showStickyDuringScroll();
+      }
+    };
+    const onPointerUp = () => {
+      if (!draggingScrollbar) return;
+      draggingScrollbar = false;
+      showStickyDuringScroll();
+    };
 
     node.addEventListener("wheel", onWheel, { passive: true });
     node.addEventListener("touchstart", onTouchStart, { passive: true });
     node.addEventListener("touchmove", onTouchMove, { passive: true });
     node.addEventListener("keydown", onKeyDown);
     node.addEventListener("scroll", onScroll, { passive: true });
+    node.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
 
     let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
@@ -191,25 +250,55 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       node.removeEventListener("touchmove", onTouchMove);
       node.removeEventListener("keydown", onKeyDown);
       node.removeEventListener("scroll", onScroll);
+      node.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      if (userScrollTimer !== undefined) window.clearTimeout(userScrollTimer);
+      delete node.dataset.userScrolling;
       observer?.disconnect();
       clearSettle();
     };
   }, [clearSettle, enabled, follow, syncAtBottom]);
 
-  const scrollToBottom = useCallback(() => {
-    stick.current = true;
-    const node = ref.current;
-    if (!node) return;
-    clearSettle();
-    lastBottom.current = node.scrollHeight;
-    writeTop(node.scrollHeight);
-  }, [clearSettle, writeTop]);
+  const scrollToBottom = useCallback(
+    (options?: { smooth?: boolean }) => {
+      stick.current = true;
+      const node = ref.current;
+      if (!node) return;
+      clearSettle();
+      const target = Math.max(0, node.scrollHeight - node.clientHeight);
+      lastBottom.current = node.scrollHeight;
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (options?.smooth && !reducedMotion && typeof node.scrollTo === "function") {
+        // 立刻标记已贴底让按钮丝滑淡出，并在平滑滚动途中抑制中间帧闪回。
+        smoothGliding.current = true;
+        if (smoothTimer.current !== null) window.clearTimeout(smoothTimer.current);
+        smoothTimer.current = window.setTimeout(() => {
+          smoothTimer.current = null;
+          smoothGliding.current = false;
+          if (stick.current) writeTop(node.scrollHeight);
+          else syncAtBottom();
+        }, 550);
+        setAtBottom(true);
+        node.scrollTo({ top: target, behavior: "smooth" });
+        return;
+      }
+      smoothGliding.current = false;
+      writeTop(node.scrollHeight);
+    },
+    [clearSettle, syncAtBottom, writeTop],
+  );
 
   // 卸载：还没跑的那一帧取消掉，别往已经不在的容器里写。
   useEffect(
     () => () => {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
       frame.current = null;
+      if (smoothTimer.current !== null) window.clearTimeout(smoothTimer.current);
+      smoothTimer.current = null;
       clearSettle();
     },
     [clearSettle],

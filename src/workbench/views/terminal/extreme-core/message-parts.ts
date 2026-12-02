@@ -17,6 +17,8 @@ import type {
   AgentPlan,
   AgentQuestion,
   AgentQuestionAnswer,
+  ServiceListItem,
+  ServiceListPayload,
 } from "@/api/types/agent";
 
 export interface MessageTextPart {
@@ -95,12 +97,21 @@ export interface MessageQuestionPart {
   error?: string | null;
 }
 
+/** 经后端核验的结构化可操作服务列表（`service-list.v1`）。 */
+export interface MessageServiceListPart {
+  kind: "service-list";
+  id: string;
+  taskId: string;
+  list: ServiceListPayload;
+}
+
 export type MessagePart =
   | MessageTextPart
   | MessageStepPart
   | MessageNotePart
   | MessagePlanPart
-  | MessageQuestionPart;
+  | MessageQuestionPart
+  | MessageServiceListPart;
 
 export interface MessageWithParts {
   id: string;
@@ -307,6 +318,10 @@ export function upsertPlanPart(
   const position = parts.findIndex((part) => part.kind === "plan");
   if (position >= 0) {
     const current = parts[position] as MessagePlanPart;
+    if (current.taskId === input.taskId && (
+      input.plan.revision < current.plan.revision ||
+      (input.plan.revision === current.plan.revision && input.plan.updatedAt < current.plan.updatedAt)
+    )) return parts;
     if (JSON.stringify(current.plan) === JSON.stringify(input.plan)) return parts;
     const copy = parts.slice();
     copy[position] = { ...current, plan: input.plan };
@@ -445,4 +460,54 @@ export function anchoredSteps(
     }
   }
   return keys;
+}
+
+/** 登记一份结构化服务列表（按 `listId` 幂等合并）。 */
+export function upsertServiceListPart(
+  parts: MessagePart[],
+  list: ServiceListPayload,
+): MessagePart[] {
+  const index = parts.findIndex(
+    (part) => part.kind === "service-list" && part.list.listId === list.listId,
+  );
+  if (index >= 0) {
+    const current = parts[index] as MessageServiceListPart;
+    if (JSON.stringify(current.list) === JSON.stringify(list)) return parts;
+    const copy = parts.slice();
+    copy[index] = { ...current, list };
+    return copy;
+  }
+  return [
+    ...parts,
+    {
+      kind: "service-list",
+      id: `service-list-${list.listId}`,
+      taskId: list.taskId,
+      list,
+    },
+  ];
+}
+
+/** 原地刷新某条服务的最新核验结果（如执行重启/停止或点击重新核验之后）。 */
+export function updateServiceListItem(
+  parts: MessagePart[],
+  updated: ServiceListItem,
+): MessagePart[] {
+  let changed = false;
+  const copy = parts.map((part) => {
+    if (part.kind !== "service-list") return part;
+    const itemIdx = part.list.items.findIndex((item) => item.serviceId === updated.serviceId);
+    if (itemIdx < 0) return part;
+    changed = true;
+    const nextItems = part.list.items.slice();
+    nextItems[itemIdx] = updated;
+    return {
+      ...part,
+      list: {
+        ...part.list,
+        items: nextItems,
+      },
+    };
+  });
+  return changed ? copy : parts;
 }

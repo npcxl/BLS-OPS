@@ -92,21 +92,28 @@ applyWindowTheme();
 export function DesktopNotificationWindow() {
   const [notification, setNotification] = useState<NotificationPayload | null>(null);
   const [phase, setPhase] = useState<DesktopNotificationPhase>("waiting");
+  /** 进入 leaving 前已落定的表面材质：退场淡出期间保留原背景，避免先抽底色再淡出。 */
+  const [settledSurface, setSettledSurface] = useState<"glass" | "solid">("solid");
   /** 是否已经收到过有效帧；false 时不挂 GlassSurface。 */
   const [hasFrame, setHasFrame] = useState(false);
   /** 系统"减少动画"：只保留简短淡入淡出。 */
   const [reducedMotion, setReducedMotion] = useState(false);
   /** 关闭请求去重：手动关闭与自动到期可能同一帧触发。 */
   const dismissingRef = useRef(false);
+  /** 退场延时句柄：同 id 原地更新、槽位重置或卸载时必须取消，避免误杀新通知。 */
+  const dismissTimerRef = useRef<number | null>(null);
+  /** 当前展示中的通知 id：用于区分"同 id 就地更新"和"换新通知重置渲染"。 */
+  const currentIdRef = useRef<string | null>(null);
+  /** 上次向原生上报的高度：避免 ResizeObserver / 渲染重复发相同高度。 */
+  const lastPresentedRef = useRef<{ id: string; height: number } | null>(null);
 
   const cardRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   /** 已画到 canvas 上的帧序号，作为下一次拉取的 `lastSeq`。 */
   const frameSeqRef = useRef(0);
-  /** 同一时间只允许一次拉取在飞。 */
-  const pullingRef = useRef(false);
-  /** 阶段 / 是否有帧的 ref 版本：回调里判断，避免闭包旧值。 */
+  /** 阶段 / 是否有帧 / 已落定材质的 ref 版本：回调里判断，避免闭包旧值。 */
   const phaseRef = useRef<DesktopNotificationPhase>("waiting");
+  const settledSurfaceRef = useRef<"glass" | "solid">("solid");
   const hasFrameRef = useRef(false);
   /** 通知开始渲染的时间点，用来量首帧与玻璃首帧的耗时。 */
   const shownAtRef = useRef(0);
@@ -114,21 +121,52 @@ export function DesktopNotificationWindow() {
   /** 最近的帧到达时间，用来算 P95 帧间隔（每 120 帧输出一次）。 */
   const frameTimesRef = useRef<number[]>([]);
 
+  const clearDismissTimer = useCallback(() => {
+    if (dismissTimerRef.current !== null) {
+      window.clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+  }, []);
+
   const resetState = useCallback(() => {
+    clearDismissTimer();
     frameSeqRef.current = 0;
     hasFrameRef.current = false;
     phaseRef.current = "waiting";
+    settledSurfaceRef.current = "solid";
     shownAtRef.current = performance.now();
     firstFrameLoggedRef.current = false;
     dismissingRef.current = false;
+    lastPresentedRef.current = null;
     setHasFrame(false);
+    setSettledSurface("solid");
     setPhase("waiting");
-  }, []);
+  }, [clearDismissTimer]);
 
   const enterPhase = useCallback((next: DesktopNotificationPhase) => {
+    if (next === "glass" || next === "solid") {
+      settledSurfaceRef.current = next;
+      setSettledSurface(next);
+    }
     if (phaseRef.current === next) return;
     phaseRef.current = next;
     setPhase(next);
+  }, []);
+
+  // 主窗口切换浅色/深色主题或系统主题变化时，同步已预热的通知槽主题。
+  useEffect(() => {
+    applyWindowTheme();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === "ops.theme") applyWindowTheme();
+    };
+    const query = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const onScheme = () => applyWindowTheme();
+    window.addEventListener("storage", onStorage);
+    query?.addEventListener("change", onScheme);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      query?.removeEventListener("change", onScheme);
+    };
   }, []);
 
   useEffect(() => {
@@ -140,13 +178,27 @@ export function DesktopNotificationWindow() {
         "desktop-notification:show",
         (event) => {
           if (!alive) return;
+          const incoming = event.payload;
+          // 同 id 就地更新（例如审批 pending → sending → allowed）：
+          // 保留已建立的 WebGL 玻璃与首帧状态，避免卡片瞬间透明并重等 700ms 退回实色。
+          if (currentIdRef.current === incoming.id) {
+            clearDismissTimer();
+            dismissingRef.current = false;
+            if (phaseRef.current === "leaving") {
+              enterPhase(hasFrameRef.current ? "glass" : settledSurfaceRef.current);
+            }
+            setNotification(incoming);
+            return;
+          }
           // 槽被复用：旧通知的帧和首帧回调不能影响新通知。
+          currentIdRef.current = incoming.id;
           resetState();
-          setNotification(event.payload);
+          setNotification(incoming);
         },
       );
       const offReset = await listen("desktop-notification:reset", () => {
         if (!alive) return;
+        currentIdRef.current = null;
         setNotification(null);
         resetState();
       });
@@ -161,7 +213,11 @@ export function DesktopNotificationWindow() {
         ).catch(() => null);
         if (!alive) return;
         if (pending) {
-          setNotification((current) => current ?? pending);
+          if (currentIdRef.current === null) {
+            currentIdRef.current = pending.id;
+            shownAtRef.current = performance.now();
+            setNotification(pending);
+          }
           return;
         }
         await new Promise((resolve) => window.setTimeout(resolve, 200));
@@ -172,18 +228,37 @@ export function DesktopNotificationWindow() {
 
     return () => {
       alive = false;
+      clearDismissTimer();
       for (const off of unlisteners) off();
     };
-  }, [resetState]);
+  }, [clearDismissTimer, enterPhase, resetState]);
 
-  // 内容变化后测高并上报：窗口先定位到最终位置，卡片此时仍然透明。
+  // 内容变化或字体/图片导致卡片高度变化时测高并上报：
+  // 窗口按真实高度定位，避免首帧被截断或原地更新后留白/裁切。
   useLayoutEffect(() => {
-    if (!notification || !cardRef.current) return;
-    const height = Math.ceil(cardRef.current.getBoundingClientRect().height);
-    if (height <= 0) return;
-    void invoke("desktop_notification_present", { height }).catch((error) => {
-      console.warn("[desktop-notification] present failed", error);
-    });
+    const node = cardRef.current;
+    if (!notification || !node) return;
+    const id = notification.id;
+    const reportHeight = () => {
+      const height = Math.ceil(node.getBoundingClientRect().height);
+      if (height <= 0) return;
+      const last = lastPresentedRef.current;
+      if (last && last.id === id && last.height === height) return;
+      lastPresentedRef.current = { id, height };
+      void invoke("desktop_notification_present", { height }).catch((error) => {
+        // 上报失败时清空记录，允许下一次布局变化重试。
+        if (lastPresentedRef.current?.id === id && lastPresentedRef.current.height === height) {
+          lastPresentedRef.current = null;
+        }
+        console.warn("[desktop-notification] present failed", error);
+      });
+    };
+
+    reportHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reportHeight);
+    observer.observe(node);
+    return () => observer.disconnect();
   }, [notification]);
 
   // 首帧等待上限：采集不支持 / WebGL 失败时，别让通知一直隐形。
@@ -197,18 +272,20 @@ export function DesktopNotificationWindow() {
     return () => window.clearTimeout(timer);
   }, [notification, phase, enterPhase]);
 
-  // 帧拉取：事件驱动 + 低频兜底轮询；单飞，慢帧直接跳过。
+  // 帧拉取：按 notification.id 绑定（同 id 原地更新不重建监听）；单飞状态收敛在本次 effect 内。
+  const notificationId = notification?.id ?? null;
   useEffect(() => {
-    if (!notification) return;
+    if (!notificationId) return;
     let alive = true;
+    let pulling = false;
 
     const pull = async () => {
-      if (!alive || pullingRef.current) return;
+      if (!alive || pulling) return;
       // 已经回退实色 / 正在退场：不再拉帧。
       if (phaseRef.current === "solid" || phaseRef.current === "leaving") return;
       // 冷启动（事件早于页面就绪）时没有 `show` 可 reset，这里补一个起点。
       if (shownAtRef.current === 0) shownAtRef.current = performance.now();
-      pullingRef.current = true;
+      pulling = true;
       try {
         const buffer = await invoke<ArrayBuffer>("desktop_notification_frame", {
           lastSeq: frameSeqRef.current,
@@ -265,7 +342,7 @@ export function DesktopNotificationWindow() {
         // 采集没就绪：保持主题底色，下一次继续拉。
         console.debug("[desktop-notification] frame pull skipped", error);
       } finally {
-        pullingRef.current = false;
+        pulling = false;
       }
     };
 
@@ -286,19 +363,21 @@ export function DesktopNotificationWindow() {
       window.clearInterval(fallback);
       offFrame?.();
     };
-  }, [notification]);
+  }, [notificationId]);
 
   /** 关闭：手动点 × 与自动到期走同一条路径（先淡出，再让原生释放槽位）。 */
   const requestDismiss = useCallback(() => {
     if (!notification || dismissingRef.current) return;
+    const id = notification.id;
     dismissingRef.current = true;
     enterPhase("leaving");
-    window.setTimeout(() => {
-      void invoke("desktop_notification_dismiss", { id: notification.id }).catch(
-        () => undefined,
-      );
+    clearDismissTimer();
+    dismissTimerRef.current = window.setTimeout(() => {
+      dismissTimerRef.current = null;
+      if (currentIdRef.current !== id) return;
+      void invoke("desktop_notification_dismiss", { id }).catch(() => undefined);
     }, EXIT_MS);
-  }, [notification, enterPhase]);
+  }, [notification, enterPhase, clearDismissTimer]);
 
   /**
    * 审批按钮：点一次就不再受理。
@@ -355,6 +434,12 @@ export function DesktopNotificationWindow() {
     enterPhase("glass");
   }, [enterPhase]);
 
+  /** WebGL 初始化/绘制失败或上下文丢失：立刻回退实色，不等 700ms 超时也不变空白。 */
+  const handleGlassError = useCallback(() => {
+    if (phaseRef.current === "leaving") return;
+    enterPhase("solid");
+  }, [enterPhase]);
+
   if (!notification) return null;
 
   return (
@@ -380,10 +465,12 @@ export function DesktopNotificationWindow() {
         }}
         canvasRef={canvasRef}
         phase={phase}
+        surface={settledSurface}
         showGlass={hasFrame}
         reduced={reducedMotion}
         onActivate={notification.action ? handleActivate : undefined}
         onFirstFrame={handleFirstFrame}
+        onGlassError={handleGlassError}
       />
     </div>
   );

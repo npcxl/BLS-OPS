@@ -9,6 +9,7 @@ import {
   Globe,
   ListOrdered,
   Maximize2,
+  Server,
   SquareTerminal,
   X,
 } from "@/components/icons";
@@ -80,6 +81,7 @@ export function WorkspacePanel({
   changes,
   pendingChanges = 0,
   browser,
+  services,
   attachments,
   selectedIds,
   onSelectedChange,
@@ -146,6 +148,7 @@ export function WorkspacePanel({
   /** 待确认的变更数量：标签上的角标。 */
   pendingChanges?: number;
   browser: ReactNode;
+  services?: ReactNode;
   attachments: ExtremeAttachment[];
   /** 勾选 = 用于本次发送；状态由页面持有（输入区要显示数量）。 */
   selectedIds: string[];
@@ -209,7 +212,7 @@ export function WorkspacePanel({
       icon: SquareTerminal,
       badge:
         outputCount > 0 ? (
-          <span className="shrink-0 rounded-[4px] bg-surface-3 px-1 text-[10px] leading-4 text-fg-subtle">
+          <span className="shrink-0 rounded-[4px] bg-surface-3 px-1 text-10 leading-4 text-fg-subtle">
             {outputCount}
           </span>
         ) : undefined,
@@ -227,7 +230,7 @@ export function WorkspacePanel({
       icon: FileUp,
       badge:
         attachments.length > 0 ? (
-          <span className="shrink-0 rounded-[4px] bg-surface-3 px-1 text-[10px] leading-4 text-fg-subtle">
+          <span className="shrink-0 rounded-[4px] bg-surface-3 px-1 text-10 leading-4 text-fg-subtle">
             {attachments.length}
           </span>
         ) : undefined,
@@ -237,7 +240,7 @@ export function WorkspacePanel({
       icon: ListOrdered,
       badge:
         steps.length > 0 ? (
-          <span className="shrink-0 rounded-[4px] bg-surface-3 px-1 text-[10px] leading-4 text-fg-subtle">
+          <span className="shrink-0 rounded-[4px] bg-surface-3 px-1 text-10 leading-4 text-fg-subtle">
             {steps.length}
           </span>
         ) : undefined,
@@ -248,12 +251,13 @@ export function WorkspacePanel({
       // 只有"待确认"才需要计数：已经执行完的不该一直挂着角标。
       badge:
         pendingChanges > 0 ? (
-          <span className="shrink-0 rounded-[4px] bg-warning/15 px-1 text-[10px] leading-4 text-warning">
+          <span className="shrink-0 rounded-[4px] bg-warning/15 px-1 text-10 leading-4 text-warning">
             {pendingChanges}
           </span>
         ) : undefined,
     },
     browser: { label: t("浏览器"), icon: Globe },
+    services: { label: t("服务详情"), icon: Server },
   };
   /*
    * 本版先隐藏「文件变更」入口（组件、数据与 Diff 逻辑都保留）。
@@ -580,6 +584,10 @@ export function WorkspacePanel({
         // 留出两边手柄的 10px：原生子 WebView 会盖住同位置的主 WebView 元素，
         // 不留缝的话右缘外拖 / 左缘内拖在浏览器标签下点不到。
         <div className="flex min-h-0 min-w-0 flex-1 flex-col px-3">{browser}</div>
+      )}
+
+      {activeTab === "services" && (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{services}</div>
       )}
 
       {activeTab === "attachments" && (

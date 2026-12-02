@@ -292,7 +292,7 @@ export function ShortcutSettingsGroup() {
                       keys.map((key) => (
                         <kbd
                           key={key}
-                          className="rounded-[3px] border border-line bg-surface-2 px-1 py-px font-mono text-[10px] leading-[14px] text-fg-muted"
+                          className="rounded-[3px] border border-line bg-surface-2 px-1 py-px font-mono text-10 leading-[14px] text-fg-muted"
                         >
                           {renderKey(key)}
                         </kbd>

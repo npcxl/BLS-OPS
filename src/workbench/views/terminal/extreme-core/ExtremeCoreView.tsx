@@ -70,6 +70,7 @@ import { ExtremeHeader } from "./ExtremeHeader";
 import { ServiceCandidates } from "./ServiceCandidates";
 import { WelcomeIntro } from "./WelcomeIntro";
 import { TaskSidebar, type RailPage } from "./TaskSidebar";
+import { NewTaskDialog } from "./NewTaskDialog";
 import { ExtremeSettingsPage } from "./view/ExtremeSettingsPage";
 import { MemorySettings } from "./view/MemorySettings";
 import { ExtremePageShell } from "./view/ExtremePageShell";
@@ -86,7 +87,7 @@ import {
   type ScopeWorld,
 } from "./action-scope";
 import { sendsFor, type QueuedSend } from "./send-queue";
-import { SendQueuePanel } from "./SendQueuePanel";
+import { ComposerDockTray, type DockChangedFile } from "./ComposerDockTray";
 import { useChatScroll } from "./use-chat-scroll";
 import { runReport } from "./execution-report";
 import type { CheckItem } from "./checks";
@@ -134,6 +135,7 @@ import { useDeployActions } from "./view/use-deploy-actions";
 import { useAsk } from "./view/use-ask";
 import { ChatColumn } from "./view/ChatColumn";
 import { FileChangesPane } from "./FileChangesPane";
+import { ServiceDetailPane } from "./ServiceDetailPane";
 import { StatusStack } from "./view/StatusStack";
 import { useAgentStream } from "./view/use-agent-stream";
 
@@ -161,6 +163,10 @@ export function ExtremeCoreView() {
   const workspaces = useExtremeStore((state) => state.workspaces);
   const workspaceId = useExtremeStore((state) => state.workspaceId);
   const openWorkspace = useExtremeStore((state) => state.openWorkspace);
+  const serviceDetailTargetByWorkspace = useExtremeStore(
+    (state) => state.serviceDetailTargetByWorkspace,
+  );
+  const openServiceDetail = useExtremeStore((state) => state.openServiceDetail);
   const [switchingWorkspace, setSwitchingWorkspace] = useState<string | null>(null);
   const switchFrame = useRef<number | null>(null);
   const switchRequest = useRef(0);
@@ -176,7 +182,6 @@ export function ExtremeCoreView() {
     });
     return () => cancelAnimationFrame(frame);
   }, [switchingWorkspace, workspaceId]);
-  const addWorkspace = useExtremeStore((state) => state.addWorkspace);
   const renameWorkspace = useExtremeStore((state) => state.renameWorkspace);
   const removeWorkspace = useExtremeStore((state) => state.removeWorkspace);
   const addFolders = useExtremeStore((state) => state.addFolders);
@@ -205,9 +210,42 @@ export function ExtremeCoreView() {
   const moveSendUp = useExtremeStore((state) => state.moveSendUp);
   const failSend = useExtremeStore((state) => state.failSend);
   const retrySend = useExtremeStore((state) => state.retrySend);
+  const updateSendText = useExtremeStore((state) => state.updateSendText);
   const patchWorkspaceContext = useExtremeStore((state) => state.patchWorkspaceContext);
   const connections = useExtremeStore((state) => state.connections);
+  const fileChanges = useExtremeStore((state) => state.fileChanges);
   const currentQueue = useMemo(() => sendsFor(queuedSends, workspaceId), [queuedSends, workspaceId]);
+  const workspaceChangedFiles = useMemo<DockChangedFile[]>(() => {
+    if (!workspaceId) return [];
+    const latestByPath = new Map<string, { item: DockChangedFile; at: number; step: number }>();
+    for (const item of Object.values(fileChanges)) {
+      if (item.workspaceId !== workspaceId || !item.path) continue;
+      const existing = latestByPath.get(item.path);
+      if (
+        !existing ||
+        item.createdAt > existing.at ||
+        (item.createdAt === existing.at && item.stepIndex >= existing.step)
+      ) {
+        latestByPath.set(item.path, {
+          item: {
+            id: item.id,
+            taskId: item.taskId,
+            path: item.path,
+            additions: item.additions,
+            deletions: item.deletions,
+            created: item.created,
+            status: item.status,
+          },
+          at: item.createdAt,
+          step: item.stepIndex,
+        });
+      }
+    }
+    return [...latestByPath.values()]
+      .sort((a, b) => b.at - a.at || b.step - a.step)
+      .map((entry) => entry.item);
+  }, [fileChanges, workspaceId]);
+  const workspaceChangedFilesCount = workspaceChangedFiles.length;
   /** 编辑排队项：取回队列、放回输入框与勾选，改完重新发送（会排到队尾）。 */
   const editQueuedSend = (item: QueuedSend) => {
     dropSend(item.id);
@@ -410,6 +448,7 @@ export function ExtremeCoreView() {
     attachments,
     selectedAttachmentIds,
     setSelectedAttachmentIds,
+    clearSelectedAttachmentsFor,
     composerAttachments,
     preview,
     setPreview,
@@ -554,6 +593,7 @@ export function ExtremeCoreView() {
   const staleTask = staleTaskId && tasks[staleTaskId]?.workspaceId === workspaceId ? staleTaskId : null;
   const [retryMessage, setRetryMessage] = useState<ExtremeMessage | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
   /**
    * 主内容区当前打开的管理页；null = 聊天。
    *
@@ -892,14 +932,16 @@ export function ExtremeCoreView() {
    * 全局一个布尔值会误伤：A 在跑时切到 B，B 明明空闲却发不出去。
    */
   const inFlightRef = useRef<Set<string>>(new Set());
+  /** 正在等待附件上传完成后发送的对话集合（用于区分「上传中」与「任务执行中」）。 */
+  const stagingWorkspacesRef = useRef<Set<string>>(new Set());
   /**
-   * 发送入口的**同步锁**：连点 / 回车重复触发时只受理一次。
+   * 发送入口的**按对话同步锁**：连点 / 回车重复触发时只受理一次，且**绝不跨对话互锁**。
    *
-   * `asking` 是 React state，第二次点击读到的还是旧值；附件暂存与 MCP 读取
-   * 之间还有等待，不能只靠它。锁在"消息被受理"或这次调用结束时释放。
+   * 以前是全局布尔值：A 对话正在等待 141MB 附件上传时，切到 B 对话也会被拦住报
+   * 「上一条消息正在发送：请稍候」。按 workspaceId 分桶后，A 上传不影响 B 正常发送。
    */
   const sendSeqRef = useRef(0);
-  const sendingRef = useRef(false);
+  const sendingByWorkspaceRef = useRef<Map<string, number>>(new Map());
   /**
    * 这一轮发起时用的上下文 / 输出 / 模型。
    *
@@ -1093,6 +1135,69 @@ export function ExtremeCoreView() {
     if (saved !== undefined) restoreScroll(saved);
     else scrollToBottom();
   }, [active, workspaceId, stickToBottom, scrollToBottom, restoreScroll]);
+
+  /** 计划步骤定位批次：切会话 / 连点会把上一批作废，迟到的回调不再动视图。 */
+  const focusPlanRunRef = useRef(0);
+  useEffect(
+    () => () => {
+      focusPlanRunRef.current += 1;
+      useExtremeStore.setState({ stepReveal: null });
+    },
+    [workspaceId],
+  );
+
+  /**
+   * 停靠托盘「任务列表」→ 聊天里的命令：按 `taskId + planStepId` 精确命中。
+   */
+  const focusPlanStep = useCallback(
+    (taskId: string, planStepId: string) => {
+      const root = scrollRef.current;
+      if (!root) return;
+      const run = (focusPlanRunRef.current += 1);
+      const alive = () => run === focusPlanRunRef.current;
+
+      const pick = () => pickPlanRow(root, taskId, planStepId);
+      const reveal = (node: HTMLElement) => {
+        if (!alive()) return;
+        stickToBottom.current = false;
+        const attempts = node.closest<HTMLDetailsElement>("details.extreme-core-attempts");
+        if (attempts) attempts.open = true;
+        node.scrollIntoView({ block: "center", behavior: "smooth" });
+        node.classList.add("extreme-core-locate-flash");
+        window.setTimeout(() => node.classList.remove("extreme-core-locate-flash"), 1400);
+      };
+
+      const hit = pick();
+      if (hit) {
+        reveal(hit);
+        return;
+      }
+      useExtremeStore.setState({
+        stepReveal: { workspaceId: workspaceId ?? "", taskId, planStepId },
+      });
+      let tries = 0;
+      const tick = () => {
+        if (!alive()) return;
+        const node = pick();
+        if (node) {
+          reveal(node);
+          window.setTimeout(() => {
+            if (alive()) useExtremeStore.setState({ stepReveal: null });
+          }, 300);
+          return;
+        }
+        tries += 1;
+        if (tries > 20) {
+          useExtremeStore.setState({ stepReveal: null });
+          setNotice(t("暂无执行记录"));
+          return;
+        }
+        window.setTimeout(tick, 30);
+      };
+      window.setTimeout(tick, 30);
+    },
+    [scrollRef, setNotice, stickToBottom, t, workspaceId],
+  );
 
   /**
    * 计划步骤定位：按 `taskId + 步骤 id` 精确命中聊天里的那条命令。
@@ -1511,6 +1616,7 @@ export function ExtremeCoreView() {
     setAsking,
     setFocusId,
     setSelectedAttachmentIds,
+    clearSelectedAttachmentsFor,
     setModel,
     setTaskUsage,
     upsertTask,
@@ -1542,6 +1648,7 @@ export function ExtremeCoreView() {
     taskSelectionsRef,
     taskIdRef,
     inFlightRef,
+    stagingWorkspacesRef,
     askSeqRef,
     scopeTracker,
     planTaskIdRef,
@@ -2177,8 +2284,6 @@ export function ExtremeCoreView() {
     return first.trim().split("\n")[0] ?? "";
   }, [workspaces, workspaceId, messages]);
 
-  const handleNewWorkspace = useCallback(() => addWorkspace([]), [addWorkspace]);
-
   /**
    * 还有任务要处理的对话：删除会被拦下。
    *
@@ -2212,7 +2317,7 @@ export function ExtremeCoreView() {
 
   const targetRequest = useRef(0);
   const openWorkspaceTarget = useCallback(
-    async (target: WorkspaceTarget): Promise<boolean> => {
+    async (target: WorkspaceTarget, options?: { previewFile?: boolean }): Promise<boolean> => {
       const request = ++targetRequest.current;
       const state = useExtremeStore.getState();
       const owner = state.workspaceId;
@@ -2232,9 +2337,17 @@ export function ExtremeCoreView() {
         return targetRequest.current === request && current.workspaceId === owner && current.sessionId === session;
       };
       try {
-        const entry = await opsApi.sftpStat(session, target.path);
+        let entry = await opsApi.sftpStat(session, target.path);
+        if (entry.kind === "symlink" && options?.previewFile && stillHere()) {
+          const resolvedPath = await opsApi.sftpRealpath(session, entry.path);
+          if (!stillHere()) return true;
+          entry = await opsApi.sftpStat(session, resolvedPath);
+        }
         if (!stillHere()) return true;
-        if (entry.kind !== "directory" && entry.kind !== "file") return false;
+        if (entry.kind !== "directory" && entry.kind !== "file") {
+          if (options?.previewFile) setNotice(t("此路径不是可打开的目录或文件。"));
+          return false;
+        }
         setWorkspaceTarget((previous) => ({
           ...target,
           path: entry.path,
@@ -2244,6 +2357,9 @@ export function ExtremeCoreView() {
             : 1,
         }));
         openPaneTab("files");
+        if (options?.previewFile && entry.kind === "file") {
+          setFilePreview({ kind: "remote", sessionId: session, path: entry.path });
+        }
         return true;
       } catch (cause) {
         if (!stillHere()) return true;
@@ -2251,7 +2367,7 @@ export function ExtremeCoreView() {
         return false;
       }
     },
-    [openPaneTab, setBrowserUrl, t],
+    [openPaneTab, setBrowserUrl, setFilePreview, t],
   );
 
   /** 回退：只退出Work，SSH 会话、滚动位置与草稿都由底层终端自己保留。 */
@@ -2614,6 +2730,15 @@ export function ExtremeCoreView() {
       }}
     >
 
+      {newTaskOpen && <NewTaskDialog onClose={() => setNewTaskOpen(false)} onSelect={(target) => {
+        setNewTaskOpen(false);
+        const state = useExtremeStore.getState();
+        if (state.serverId === target.id && state.sessionId) {
+          state.addWorkspace([]);
+        } else {
+          void enterExtremeForServer(target, { newWorkspace: true });
+        }
+      }} />}
       <ExtremeHeader
         server={server}
         serverHost={serverHost}
@@ -2661,7 +2786,7 @@ export function ExtremeCoreView() {
               if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
               setSwitchingWorkspace(null);
               setMainView(null);
-              handleNewWorkspace();
+              setNewTaskOpen(true);
             }}
             onOpen={(id) => {
               if (id !== workspaceId) composerFocusOnReturn.current = null;
@@ -2676,13 +2801,16 @@ export function ExtremeCoreView() {
               const request = ++switchRequest.current;
               if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
               setSwitchingWorkspace(id);
+              /*
+               * 只等一帧：先让"加载中"占位绘制出来，再一次性把新对话 set 进来，
+               * 渲染完成后由下面的 effect 撤掉占位。以前等两帧，占位刚出现就被
+               * 正文顶掉，看起来像闪了一下。
+               */
               switchFrame.current = requestAnimationFrame(() => {
-                switchFrame.current = requestAnimationFrame(() => {
-                  switchFrame.current = null;
-                  if (switchRequest.current !== request) return;
-                  openWorkspace(id);
-                  if (useExtremeStore.getState().workspaceId !== id) setSwitchingWorkspace(null);
-                });
+                switchFrame.current = null;
+                if (switchRequest.current !== request) return;
+                openWorkspace(id);
+                if (useExtremeStore.getState().workspaceId !== id) setSwitchingWorkspace(null);
               });
             }}
             onRename={renameWorkspace}
@@ -2705,6 +2833,39 @@ export function ExtremeCoreView() {
               openManagementPage(page);
             }}
             onShowChat={() => setMainView(null)}
+            onOpenHistory={() => setHistoryOpen(true)}
+            onNewOnServer={(targetServerId) => {
+              const target = useDomainStore.getState().servers.find((item) => item.id === targetServerId);
+              composerFocusOnReturn.current = null;
+              switchRequest.current += 1;
+              if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
+              setSwitchingWorkspace(null);
+              setMainView(null);
+              if (!target) {
+                setNewTaskOpen(true);
+                return;
+              }
+              const state = useExtremeStore.getState();
+              if (state.serverId === target.id && state.sessionId) {
+                state.addWorkspace([]);
+              } else {
+                void enterExtremeForServer(target, { newWorkspace: true });
+              }
+            }}
+            onOpenWorkspacePane={(tab) => {
+              const wasManaging = Boolean(mainView);
+              setMainView(null);
+              if (!wasManaging && paneShown && paneTab === tab) {
+                collapsePane();
+                return;
+              }
+              if (tab === "terminal") openPaneTab("terminal", "manual");
+              else openPaneTab(tab);
+            }}
+            activePaneTab={paneTab}
+            paneShown={paneShown}
+            pendingChanges={pendingChangeCount}
+            logLive={logStream?.status === "connecting" || logStream?.status === "live"}
           />
         </div>
         <div className="extreme-core-workspace relative m-2 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[12px] bg-content">
@@ -2872,6 +3033,9 @@ export function ExtremeCoreView() {
             onDecideApproval={(allow, callId, taskId) =>
               void decideApprovalById(allow, callId, taskId)
             }
+            onOpenServiceDetail={(item) => {
+              openServiceDetail(workspaceId, item);
+            }}
           />
 
           <StatusStack
@@ -2896,30 +3060,45 @@ export function ExtremeCoreView() {
             executing={executing}
           />
 
-          <SendQueuePanel
-            items={currentQueue}
+          <ComposerDockTray
+            planCard={planCard}
+            planTaskStatus={planCard ? sessionTasks[planCard.taskId]?.status : undefined}
+            onFocusStep={focusPlanStep}
+            queueItems={currentQueue}
             running={asking || workspaceRunning}
             waitingLabel={activeTask?.goal?.trim() || activeTask?.title?.trim() || null}
             onMoveUp={moveSendUp}
             onEdit={editQueuedSend}
+            onInlineEdit={updateSendText}
             onDrop={dropSend}
             onRetry={retrySend}
             onSteerNow={(item) => void steerQueuedSend(item)}
+            changedFilesCount={workspaceChangedFilesCount}
+            changedFiles={workspaceChangedFiles}
+            onSelectChangedFile={(taskId, changeId) => openChanges(taskId, changeId)}
+            onOpenChangesPane={() => openPaneTab("changes")}
           />
 
           <ComposerPanel
             draft={draft}
             onDraftChange={setDraft}
             onSend={(text, selection, modeOverride) => {
-              if (sendingRef.current) {
-                setNotice(t("上一条消息正在发送：请稍候。"));
+              const ownerKey = useExtremeStore.getState().workspaceId ?? "__welcome__";
+              if (sendingByWorkspaceRef.current.has(ownerKey)) {
+                setNotice(
+                  stagingWorkspacesRef.current.has(ownerKey)
+                    ? t("正在上传附件，上传完成后将自动发送；你也可以先切换到其他对话操作。")
+                    : t("上一条消息正在发送：请稍候。"),
+                );
                 return;
               }
-              sendingRef.current = true;
               const seq = (sendSeqRef.current += 1);
+              sendingByWorkspaceRef.current.set(ownerKey, seq);
               const release = () => {
                 // 只释放自己这一代：上一次运行的收尾不能解开下一次的锁。
-                if (sendSeqRef.current === seq) sendingRef.current = false;
+                if (sendingByWorkspaceRef.current.get(ownerKey) === seq) {
+                  sendingByWorkspaceRef.current.delete(ownerKey);
+                }
               };
               void ask(text, 0, undefined, { selection, sendMode: modeOverride, onAccepted: release }).finally(release);
             }}
@@ -2931,7 +3110,7 @@ export function ExtremeCoreView() {
             onNewWorkspace={() => {
               composerFocusOnReturn.current = null;
               setMainView(null);
-              handleNewWorkspace();
+              setNewTaskOpen(true);
             }}
             hasContext={hasContext}
             contextUsage={contextUsage}
@@ -3006,7 +3185,7 @@ export function ExtremeCoreView() {
             />
           )}
           {mainView === "memory" && (
-            <ExtremePageShell title="记忆" description="管理所有对话共用的长期记忆" onBack={() => setMainView(null)}>
+            <ExtremePageShell title={t("记忆")} description={t("管理所有对话共用的长期记忆")} onBack={() => setMainView(null)}>
               <MemorySettings />
             </ExtremePageShell>
           )}
@@ -3183,6 +3362,27 @@ export function ExtremeCoreView() {
             manual={<ManualTerminal workspaceId={workspaceId} sessionId={sessionId} />}
             output={
               <CommandOutput key={outputTask?.id ?? workspaceId} task={outputTask} />
+            }
+            services={
+              <ServiceDetailPane
+                target={workspaceId ? serviceDetailTargetByWorkspace[workspaceId] : undefined}
+                fallbackSessionId={sessionId}
+                onOpenRemotePath={(path) => {
+                  const service = workspaceId ? serviceDetailTargetByWorkspace[workspaceId]?.service : undefined;
+                  if (!service) return;
+                  void openWorkspaceTarget({
+                    kind: "directory",
+                    path,
+                    sessionId: service.sessionId,
+                    serverId: service.serverId,
+                  }, { previewFile: true });
+                }}
+                onOpenLogs={(source) => {
+                  if (!workspaceId) return;
+                  setLogSource(workspaceId, source);
+                  openPaneTab("logs");
+                }}
+              />
             }
           />
         )}

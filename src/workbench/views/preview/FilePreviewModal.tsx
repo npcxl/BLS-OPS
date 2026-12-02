@@ -255,7 +255,7 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
           <button
             type="button"
             aria-label={t("Close")}
-            className="rounded-[5px] p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg"
+            className="rounded-[6px] p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg"
             onClick={onClose}
           >
             <X size={14} />

@@ -29,6 +29,8 @@ let installed = false;
  * 同一次收起只提醒一次，回到前台复位。真正的"状态变化"仍会更新那条通知。
  */
 let announced = false;
+/** 当前是否已推送过后台运行提醒，用于避免每次 store 变更都无意义地发 dismiss IPC。 */
+let noticeActive = false;
 
 function runningTasks() {
   const tasks = useExtremeStore.getState().tasks;
@@ -37,11 +39,18 @@ function runningTasks() {
   );
 }
 
+function dismissNotice(): void {
+  if (!noticeActive) return;
+  noticeActive = false;
+  dismissDesktopNotification(COLLAPSE_NOTICE_ID);
+}
+
 function notifyCollapsed(): void {
   if (announced) return;
   const running = runningTasks();
   if (running.length === 0) return;
   announced = true;
+  noticeActive = true;
 
   const first = running[0];
   pushDesktopNotification({
@@ -85,18 +94,21 @@ export function ensureCollapseNotice(): void {
       notifyCollapsed();
       return;
     }
-    // 回到前台：下一次收起重新提醒一次（而不是叠加）。
+    // 回到前台：下一次收起重新提醒一次，并收起可能仍在桌面的后台提醒。
     announced = false;
+    dismissNotice();
   });
   window.addEventListener("focus", () => {
     announced = false;
+    dismissNotice();
   });
 
-  // 任务全部结束：那条"还有任务"的提醒自动收回。
+  // 任务全部结束：仅当提醒确实发出过时才收回，避免每次 store 变更都发 IPC。
   useExtremeStore.subscribe((state) => {
+    if (!noticeActive) return;
     const running = Object.values(state.tasks).some(
       (task) => task.status === "running" || task.status === "waiting",
     );
-    if (!running) dismissDesktopNotification(COLLAPSE_NOTICE_ID);
+    if (!running) dismissNotice();
   });
 }

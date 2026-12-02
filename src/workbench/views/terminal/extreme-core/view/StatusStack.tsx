@@ -77,7 +77,7 @@ export function StatusStack({
     <>
           {showAskError && askError && (
             <div className="shrink-0 px-4 pt-2">
-              <div className="mx-auto w-full max-w-3xl">
+              <div className="mx-auto w-full max-w-[var(--extreme-chat-max-w)]">
                 <StatusNotice tone="danger" icon>
                   <span className="mr-1">{askError}</span>
                   {/没有配置|还没有配置/.test(askError) && (
@@ -140,16 +140,18 @@ export function StatusStack({
            * 明确说明并给出重连入口 —— 否则用户只会看到"发不出去"。
            */}
           {!sessionId && (
-            <div
-              role="status"
-              className="mx-auto mb-1 flex w-full max-w-[880px] flex-wrap items-center gap-2 rounded-md border border-danger/40 bg-danger/10 px-3 py-1.5 text-11 text-danger"
-            >
-              <span className="min-w-0 flex-1">
-                {t("服务器未连接：发送与执行都不可用。")}
-              </span>
-              <Button size="xs" variant="ghost" onClick={reconnect}>
-                {t("重新连接")}
-              </Button>
+            <div className="shrink-0 px-4">
+              <div
+                role="status"
+                className="mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] flex-wrap items-center gap-2 rounded-md border border-danger/40 bg-danger/10 px-3 py-1.5 text-11 text-danger"
+              >
+                <span className="min-w-0 flex-1">
+                  {t("服务器未连接：发送与执行都不可用。")}
+                </span>
+                <Button size="xs" variant="ghost" onClick={reconnect}>
+                  {t("重新连接")}
+                </Button>
+              </div>
             </div>
           )}
 
@@ -184,16 +186,18 @@ export function StatusStack({
            * 只在同一个对话里显示；用户切走时它不该跟着出现在别人的界面上。
            */}
           {showStopOverdue && (
-            <div
-              role="status"
-              className="mx-auto mb-1 flex w-full max-w-[880px] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-11 text-warning"
-            >
-              <span className="min-w-0 flex-1">
-                {t("停止还没有被后端确认：可以再点一次停止，或强制结束这次运行。")}
-              </span>
-              <Button size="xs" variant="ghost" onClick={() => void forceStop()}>
-                {t("强制结束")}
-              </Button>
+            <div className="shrink-0 px-4">
+              <div
+                role="status"
+                className="mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-11 text-warning"
+              >
+                <span className="min-w-0 flex-1">
+                  {t("停止还没有被后端确认：可以再点一次停止，或强制结束这次运行。")}
+                </span>
+                <Button size="xs" variant="ghost" onClick={() => void forceStop()}>
+                  {t("强制结束")}
+                </Button>
+              </div>
             </div>
           )}
 
@@ -205,16 +209,18 @@ export function StatusStack({
            * 「重新核对」；停止请求是否生效由按钮自己反映。
            */}
           {showStale && staleTask && (
-            <div
-              role="status"
-              className="mx-auto mb-1 flex w-full max-w-[880px] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-11 text-warning"
-            >
-              <span className="min-w-0 flex-1">
-                {t("状态待核对：这次运行的进度没有拿到，可能仍在服务器上执行。")}
-              </span>
-              <Button size="xs" variant="ghost" onClick={() => void recheckTask(staleTask)}>
-                {t("重新核对")}
-              </Button>
+            <div className="shrink-0 px-4">
+              <div
+                role="status"
+                className="mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-11 text-warning"
+              >
+                <span className="min-w-0 flex-1">
+                  {t("状态待核对：这次运行的进度没有拿到，可能仍在服务器上执行。")}
+                </span>
+                <Button size="xs" variant="ghost" onClick={() => void recheckTask(staleTask)}>
+                  {t("重新核对")}
+                </Button>
+              </div>
             </div>
           )}
 
@@ -226,14 +232,16 @@ export function StatusStack({
            * 「停止还没有被后端确认」，两句话并排只会让用户不知道该信哪条。
            */}
           {!hasApprovals && !showStopOverdue && (stopPending || executing) && statusLine && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="mx-auto mb-1 flex w-full max-w-[880px] items-center gap-2 px-1 text-11 text-fg-subtle"
-            >
-              <span className="min-w-0 flex-1 truncate" title={statusLine}>
-                {statusLine}
-              </span>
+            <div className="shrink-0 px-4">
+              <div
+                role="status"
+                aria-live="polite"
+                className="mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] items-center gap-2 px-1 text-11 text-fg-subtle"
+              >
+                <span className="min-w-0 flex-1 truncate" title={statusLine}>
+                  {statusLine}
+                </span>
+              </div>
             </div>
           )}
 

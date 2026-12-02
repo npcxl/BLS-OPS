@@ -31,6 +31,8 @@ export type ExtremeEntryServer = Pick<
 export interface EnterExtremeOptions {
   /** 直接打开这条对话（首页最近对话）。 */
   workspaceId?: string;
+  /** 创建一条绑定到目标服务器的新对话。 */
+  newWorkspace?: boolean;
   /**
    * 强制新建连接（超能里的「重新连接」）。
    *
@@ -51,11 +53,12 @@ export function connectedSessionFor(serverId: string): string | null {
   return null;
 }
 
-function openExtreme(server: ExtremeEntryServer, sessionId: string, workspaceId?: string) {
+function openExtreme(server: ExtremeEntryServer, sessionId: string, options: EnterExtremeOptions) {
   const detail = `${server.username}@${server.host}:${server.port}`;
   const store = useExtremeStore.getState();
   store.enter(server.id, server.name, sessionId, detail);
-  if (workspaceId) useExtremeStore.getState().openWorkspace(workspaceId);
+  if (options.workspaceId) useExtremeStore.getState().openWorkspace(options.workspaceId);
+  if (options.newWorkspace) useExtremeStore.getState().addWorkspace([]);
 }
 
 /** 同一台服务器的并发进入共用一个连接过程。 */
@@ -106,7 +109,7 @@ async function connectAndEnter(
     if (result.status === "connected") {
       useSessionStore.getState().setStatus(sessionId, "connected", { connectedAt: Date.now() });
       watchClose(sessionId, server.id);
-      openExtreme(server, sessionId, options.workspaceId);
+      openExtreme(server, sessionId, options);
       return true;
     }
 
@@ -165,7 +168,7 @@ export function enterExtremeForServer(
     void opsApi.sshDisconnect(ready).catch(() => undefined);
     useSessionStore.getState().remove(ready);
   } else if (ready) {
-    openExtreme(server, ready, options.workspaceId);
+    openExtreme(server, ready, options);
     return Promise.resolve(true);
   }
 
@@ -175,7 +178,7 @@ export function enterExtremeForServer(
       if (!ok) return false;
       const sessionId = connectedSessionFor(server.id);
       if (!sessionId) return false;
-      openExtreme(server, sessionId, options.workspaceId);
+      openExtreme(server, sessionId, options);
       return true;
     });
   }

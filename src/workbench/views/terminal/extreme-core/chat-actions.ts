@@ -79,8 +79,8 @@ export function visibleStream(raw: string): string {
   // 兼容模式会把工具参数放进正文本身。整段工具请求只在操作链里展示。
   const text = raw
     .replace(/<tool\b[^>]*>[\s\S]*?<\/tool>/gi, "")
-    .replace(/(?:<tool\b|<\||invoke name=)[\s\S]*$/i, "")
-    .replace(/(?:<t(?:o(?:o)?)?|<|invoke name)\s*$/i, "");
+    .replace(/(?:<tool\b|<\|[a-z0-9_]+\|>|invoke name=)[\s\S]*$/i, "")
+    .replace(/(?:<t(?:o(?:o)?)?|<\|[a-z0-9_]*|<|invoke name)\s*$/i, "");
   const lastOpen = text.lastIndexOf("[[");
   const head =
     lastOpen >= 0 && !text.slice(lastOpen).includes("]]") ? text.slice(0, lastOpen) : text;
@@ -101,10 +101,10 @@ export interface StreamFilter {
 
 /** 完整工具块：整段不上屏（与 `visibleStream` 的第一条规则一致）。 */
 const TOOL_BLOCK = /<tool\b[^>]*>[\s\S]*?<\/tool>/gi;
-/** 未闭合的工具开标记：从它到结尾都不上屏。 */
-const TOOL_OPEN = /<tool\b|<\||invoke name=/i;
-/** 末尾的半个标记（`<t` / `<` / `invoke name`）：先压住，等下一片。 */
-const TOOL_TAIL = /(?:<t(?:o(?:o)?)?|<|invoke name)\s*$/i;
+/** 未闭合的工具开标记：从它到结尾都不上屏（仅匹配完整 `<|token|>`，避免误伤表格里的 `<|`）。 */
+const TOOL_OPEN = /<tool\b|<\|[a-z0-9_]+\|>|invoke name=/i;
+/** 末尾的半个标记（`<t` / `<|im_st` / `<` / `invoke name`）：先压住，等下一片。 */
+const TOOL_TAIL = /(?:<t(?:o(?:o)?)?|<\|[a-z0-9_]*|<|invoke name)\s*$/i;
 /** 平台动作标记（与 `parseActions` 用同一张白名单表）。 */
 const ACTION_MARKER = /\[\[(upload|plan|start|terminal)(?::([^\]\n]*))?\]\]/gi;
 /** 面板动作标记（与 `stripPanelAction` 同一条规则）。 */
@@ -218,7 +218,10 @@ function stableLength(pending: string, relaxed: boolean): number {
   for (;;) {
     let next = cut;
     while (next > 0 && /\s/.test(pending[next - 1])) next -= 1;
-    next = Math.min(next, markerSuffixStart(pending.slice(0, next)));
+    const prefix = pending.slice(0, next);
+    next = Math.min(next, markerSuffixStart(prefix));
+    const tailMatch = TOOL_TAIL.exec(pending.slice(0, next));
+    if (tailMatch) next = Math.min(next, tailMatch.index);
     if (next === cut) break;
     cut = next;
     if (cut === 0) break;

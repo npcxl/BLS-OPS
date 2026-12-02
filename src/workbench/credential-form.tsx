@@ -189,7 +189,7 @@ export function CredentialForm({
                 type="button"
                 data-testid="credential-import-key"
                 disabled={importing}
-                className="rounded-[7px] border border-line px-2 py-1 text-11 text-fg-muted disabled:opacity-50"
+                className="rounded-[8px] border border-line px-2 py-1 text-11 text-fg-muted disabled:opacity-50"
                 onClick={() => void importKeyFile()}
               >
                 {importing ? t("Reading file") : t("Import from file")}

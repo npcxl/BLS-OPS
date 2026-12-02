@@ -11,15 +11,12 @@ type Variant = "primary" | "secondary" | "ghost" | "outline" | "danger" | "contr
 type Size = "xs" | "sm" | "md" | "lg";
 
 const variantClasses: Record<Variant, string> = {
-  contrast: "bg-fg text-surface-1 border border-transparent hover:bg-fg/90 active:bg-fg/80",
-  primary:
-    "bg-accent !text-white shadow-[0_1px_0_rgb(255_255_255/0.35)_inset,0_1px_2px_rgb(15_23_42/0.12)] hover:bg-accent/92 active:bg-accent/84",
-  secondary:
-    "bg-surface-2 text-fg border border-line shadow-[0_1px_0_rgb(255_255_255/0.45)_inset] hover:bg-surface-hover hover:border-line-strong",
-  ghost: "text-fg-muted hover:text-fg hover:bg-surface-hover",
-  outline: "text-fg border border-line-strong hover:bg-surface-hover hover:border-fg-subtle",
-  danger:
-    "bg-danger !text-white shadow-[0_1px_0_rgb(255_255_255/0.24)_inset,0_1px_2px_rgb(15_23_42/0.12)] hover:bg-danger/90 active:bg-danger/80",
+  contrast: "bg-fg text-surface-1 border-0 hover:bg-fg/90 active:bg-fg/82",
+  primary: "bg-accent !text-white border-0 hover:bg-accent/90 active:bg-accent/82",
+  secondary: "bg-fg/[0.06] text-fg border-0 hover:bg-fg/[0.11] active:bg-fg/[0.15]",
+  ghost: "border-0 bg-transparent text-fg-muted hover:bg-fg/[0.08] hover:text-fg active:bg-fg/[0.12]",
+  outline: "bg-fg/[0.04] text-fg border-0 hover:bg-fg/[0.09] active:bg-fg/[0.13]",
+  danger: "bg-danger !text-white border-0 hover:bg-danger/90 active:bg-danger/82",
 };
 
 const sizeClasses: Record<Size, string> = {
@@ -39,9 +36,9 @@ export function Button({ variant = "ghost", size = "md", className, type = "butt
     <button
       type={type}
       className={cn(
-        "inline-flex shrink-0 cursor-default items-center justify-center rounded-[8px] font-medium select-none",
+        "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[8px] font-medium select-none",
         "transition-colors duration-150 ease-out",
-        "disabled:pointer-events-none disabled:opacity-50",
+        "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-45",
         variantClasses[variant],
         sizeClasses[size],
         className,

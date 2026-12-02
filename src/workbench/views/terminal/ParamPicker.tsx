@@ -132,7 +132,7 @@ export function ParamPicker({
           }}
           placeholder={t("Filter…")}
           spellCheck={false}
-          className="h-[22px] w-full rounded-[5px] border border-line bg-surface-2 px-1.5 text-11 text-fg outline-none focus:border-accent"
+          className="h-[22px] w-full rounded-[6px] border border-line bg-surface-2 px-1.5 text-11 text-fg outline-none focus:border-accent"
         />
       </div>
       {loading && (

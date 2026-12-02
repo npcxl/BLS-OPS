@@ -97,7 +97,7 @@ function CapabilityRow({
           >
             {t(row.name)}
           </span>
-          <span className="rounded-full bg-fg/[0.05] px-1.5 py-0.5 text-[10px] leading-[14px] font-medium text-fg-subtle">
+          <span className="rounded-full bg-fg/[0.05] px-1.5 py-0.5 text-10 leading-[14px] font-medium text-fg-subtle">
             {t(row.source)}
           </span>
         </div>
@@ -191,14 +191,14 @@ export function ComposerMcpMenu({
           aria-label={t("MCP 能力")}
         >
           <div className="flex items-center justify-between px-2 pb-1 pt-0.5">
-            <span className="text-[11px] font-medium text-fg-subtle">
+            <span className="text-10 font-medium text-fg-subtle">
               {t("内置运维技能")}
             </span>
             <span className="flex items-center gap-1.5">
-              {state.probing && <span className="text-[10px] text-fg-subtle">{t("检查环境…")}</span>}
+              {state.probing && <span className="text-10 text-fg-subtle">{t("检查环境…")}</span>}
               <button
                 type="button"
-                className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-subtle transition-colors hover:bg-fg/[0.06] hover:text-fg"
+                className="rounded-md px-1.5 py-0.5 text-10 font-medium text-fg-subtle transition-colors hover:bg-fg/[0.06] hover:text-fg"
                 onClick={() => state.refresh()}
               >
                 {t("重新检测")}
@@ -217,12 +217,12 @@ export function ComposerMcpMenu({
             />
           ))}
 
-          <div className="mt-1.5 flex items-center justify-between border-t border-line/60 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-subtle">
+          <div className="mt-1.5 flex items-center justify-between border-t border-line/60 px-2 pb-1 pt-2 text-10 font-medium text-fg-subtle">
             <span>{t("已连接 MCP")}</span>
             <button
               type="button"
               disabled={state.checkingMcp}
-              className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-subtle transition-colors hover:bg-fg/[0.06] hover:text-fg disabled:opacity-50"
+              className="rounded-md px-1.5 py-0.5 text-10 font-medium text-fg-subtle transition-colors hover:bg-fg/[0.06] hover:text-fg disabled:opacity-50"
               onClick={() => void state.checkMcp?.()}
             >
               {state.checkingMcp ? t("检测中…") : t("检测连接")}

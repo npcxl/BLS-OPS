@@ -501,7 +501,7 @@ export function KnowledgePanel({ applicationId, environmentId }: Props) {
             </div>
 
             {/* 元数据（与内容分开保存：不产生新版本） */}
-            <div className="rounded-[7px] border border-line bg-surface-2 p-2">
+            <div className="rounded-[8px] border border-line bg-surface-2 p-2">
               <div className="mb-1 text-10 text-fg-subtle">{t("Metadata")}</div>
               <div className="flex flex-wrap items-center gap-2">
                 <Checkbox

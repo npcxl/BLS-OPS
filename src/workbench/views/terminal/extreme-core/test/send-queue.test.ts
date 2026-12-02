@@ -8,6 +8,7 @@ import {
   forgetSends,
   markSendError,
   moveSendUp,
+  updateSendText,
 } from "../send-queue";
 
 /**
@@ -78,5 +79,17 @@ describe("发送队列", () => {
     ];
     expect(removeSend(queue, "q2").map((entry) => entry.id)).toEqual(["q1", "q3"]);
     expect(forgetSends(queue, "ws-a").map((entry) => entry.id)).toEqual(["q3"]);
+  });
+
+  it("原地更新排队正文时保留队列顺序、清掉旧错误，并忽略空白", () => {
+    const base = [
+      markSendError([item("ws-a", "旧正文", "q1")], "q1", "网络抖动")[0],
+      item("ws-a", "第二条", "q2"),
+    ];
+    const updated = updateSendText(base, "q1", "  新正文  ");
+    expect(updated.map((entry) => entry.id)).toEqual(["q1", "q2"]);
+    expect(updated[0].text).toBe("新正文");
+    expect(updated[0].error).toBeNull();
+    expect(updateSendText(updated, "q1", "   ")).toBe(updated);
   });
 });

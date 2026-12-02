@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ContextUsage, FileChangeSummary } from "@/api/types/agent";
+import type { ContextUsage, FileChangeSummary, ServiceListItem } from "@/api/types/agent";
 import type { DeployStep } from "@/workbench/views/terminal/extreme-core/deploy-plan";
 import type { LogSource } from "@/workbench/views/terminal/extreme-core/panel-target";
 import type { ExecutionReport } from "@/workbench/views/terminal/extreme-core/execution-report";
@@ -8,6 +8,7 @@ import type { TaskCardModel } from "@/workbench/views/terminal/extreme-core/task
 import {
   partsText,
   replaceTrailingText,
+  updateServiceListItem,
   type MessagePart,
 } from "@/workbench/views/terminal/extreme-core/message-parts";
 import {
@@ -231,6 +232,7 @@ export type WorkspacePane =
   | "attachments"
   | "plan"
   | "changes"
+  | "services"
   | "browser";
 
 import type {
@@ -247,6 +249,7 @@ import {
   markSendError,
   moveSendUp,
   removeSend,
+  updateSendText,
   type QueuedSend,
 } from "@/workbench/views/terminal/extreme-core/send-queue";
 
@@ -476,6 +479,7 @@ const PANE_KINDS: WorkspacePane[] = [
   "attachments",
   "plan",
   "changes",
+  "services",
   "browser",
 ];
 
@@ -734,6 +738,8 @@ export interface ExtremeState {
   failSend: (id: string, reason: string) => void;
   /** 清掉错误，允许重新派发。 */
   retrySend: (id: string) => void;
+  /** 原地编辑队列消息正文，保留其排队位置与附件快照。 */
+  updateSendText: (id: string, text: string) => void;
 
   /**
    * 覆盖**指定对话**的上下文字段（后台动作回写用）。
@@ -801,6 +807,19 @@ export interface ExtremeState {
   /** 每条会话远程文件面板最后停留的目录。 */
   remotePathByWorkspace: Record<string, string>;
   setRemotePath: (workspaceId: string, path: string) => void;
+  /** 每条会话右侧「服务详情」当前查看的服务（绑定原服务器与点击批次 nonce）。 */
+  serviceDetailTargetByWorkspace: Record<
+    string,
+    { service: ServiceListItem; nonce: number; focusSection?: "config" } | undefined
+  >;
+  /** 点击服务列表「详情」或「查看配置」：打开右侧「服务详情」标签并绑定被点击服务的原服务器。 */
+  openServiceDetail: (
+    workspaceId: string | null,
+    service: ServiceListItem,
+    options?: { focusSection?: "config" },
+  ) => void;
+  /** 服务重新核验或执行动作后，刷新该工作区消息中的对应服务行及右侧服务详情目标。 */
+  updateServiceItemInWorkspace: (workspaceId: string | null, updated: ServiceListItem) => void;
   /**
    * 文件变更摘要（按 changeId）。
    *
@@ -980,6 +999,8 @@ export interface ExtremeState {
   setExecuting: (executing: boolean) => void;
   /** 草稿：同时写镜像与当前 workspace（切走再回来要还原）。 */
   setDraftText: (draft: string) => void;
+  /** 按对话更新草稿（后台发送受理后清空原对话草稿，不影响当前前台对话）。 */
+  setDraftTextFor: (workspaceId: string, draft: string) => void;
   /**
    * 按**对话**写执行标记。
    *
@@ -1274,6 +1295,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   browserByWorkspace: INITIAL_PANE.browser,
   logSourceByWorkspace: INITIAL_PANE.logs,
   remotePathByWorkspace: {},
+  serviceDetailTargetByWorkspace: {},
   fileChanges: {},
   changeViews: readChangeViews(),
   railCollapsed: LEGACY_RAIL_COLLAPSED,
@@ -1334,6 +1356,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         ? { ...state.lastWorkspaceByServer, [state.serverId]: entry.id }
         : state.lastWorkspaceByServer,
     });
+    persistWorkspaces();
   },
   addFolders: (folders) => {
     const state = get();
@@ -1345,6 +1368,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
           : entry,
       ),
     });
+    persistWorkspaces();
   },
   /**
    * 用户从左侧选中一条旧对话（可能属于另一台服务器）。
@@ -1593,19 +1617,43 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
 
   renameWorkspace: (id, title) => {
     const clean = title.trim().slice(0, 80);
+    const existing = get().workspaces.find((entry) => entry.id === id);
+    if (!existing) return;
+    const nextTitle = clean || undefined;
+    if ((existing.title ?? undefined) === nextTitle) return;
     set((state) => ({
       workspaces: state.workspaces.map((entry) =>
         entry.id === id
-          ? { ...entry, title: clean || undefined, updatedAt: Date.now() }
+          ? {
+              ...entry,
+              title: nextTitle,
+              // 重命名不改变活跃排序；仅旧记录无时间戳时补一次。
+              updatedAt: entry.updatedAt || Date.now(),
+            }
           : entry,
       ),
     }));
+    // 重命名必须立即落盘并同步 SQLite，避免 800ms+idle 防抖窗口内刷新被旧库覆盖。
+    persistWorkspaces();
   },
 
   removeWorkspace: (id) => {
     const state = get();
     const captured = captureWorkspace(state);
     const rest = captured.filter((entry) => entry.id !== id);
+    /** 清理指向已删对话的服务器指针（包括非当前对话）。 */
+    const nextLastWorkspaceByServer = () => {
+      let changed = false;
+      const next = { ...state.lastWorkspaceByServer };
+      for (const [srvId, wsId] of Object.entries(next)) {
+        if (wsId !== id) continue;
+        changed = true;
+        const fallback = mostRecentForServer(rest, srvId);
+        if (fallback) next[srvId] = fallback.id;
+        else delete next[srvId];
+      }
+      return changed ? next : state.lastWorkspaceByServer;
+    };
     /** 对话删了，它的右栏状态也一起清掉，免得 id 复用时恢复出旧标签。 */
     const forgetPane = () => {
       const drop = <T,>(map: Record<string, T>) => {
@@ -1631,6 +1679,10 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         paneMru: drop(state.paneMru),
         browserByWorkspace: drop(state.browserByWorkspace),
         logSourceByWorkspace: drop(state.logSourceByWorkspace),
+        remotePathByWorkspace: drop(state.remotePathByWorkspace),
+        terminalPaneByWorkspace: drop(state.terminalPaneByWorkspace),
+        serviceDetailTargetByWorkspace: drop(state.serviceDetailTargetByWorkspace),
+        unread: drop(state.unread),
         // 变更的阅读状态与摘要也一起清掉：id 复用时不至于恢复出别人的文件。
         changeViews: Object.fromEntries(
           Object.entries(state.changeViews).filter(([key]) => !key.startsWith(`${id}:`)),
@@ -1642,15 +1694,17 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     };
     // 对话删了，它排着的消息也没有"原对话"可发了。
     const queuedSends = forgetSends(state.queuedSends, id);
+    const lastWorkspaceByServer = nextLastWorkspaceByServer();
     if (state.workspaceId !== id) {
-      set({ workspaces: rest, queuedSends, ...forgetPane() });
+      set({ workspaces: rest, queuedSends, lastWorkspaceByServer, ...forgetPane() });
+      persistWorkspaces();
       return;
     }
     const next = mostRecentForServer(rest, state.serverId);
-    const lastWorkspaceByServer = { ...state.lastWorkspaceByServer };
+    const currentLast = { ...lastWorkspaceByServer };
     if (state.serverId) {
-      if (next) lastWorkspaceByServer[state.serverId] = next.id;
-      else delete lastWorkspaceByServer[state.serverId];
+      if (next) currentLast[state.serverId] = next.id;
+      else delete currentLast[state.serverId];
     }
     if (!next) {
       // 一条都不剩：回到欢迎态，**不新建**记录。
@@ -1661,9 +1715,10 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         ...emptyContext(),
         draft: "",
         chatPrefs: defaultChatPrefs(),
-        lastWorkspaceByServer,
+        lastWorkspaceByServer: currentLast,
         ...forgetPane(),
       });
+      persistWorkspaces();
       return;
     }
     const gone = forgetPane();
@@ -1692,8 +1747,9 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       railCollapsed: nextRails,
       railByWorkspace: nextRailMap,
       sessionId: state.sessionId,
-      lastWorkspaceByServer,
+      lastWorkspaceByServer: currentLast,
     });
+    persistWorkspaces();
   },
 
   exit: () => {
@@ -1708,11 +1764,22 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       state.exit();
       return;
     }
-    const rest = state.workspaces.filter((entry) => entry.id !== state.workspaceId);
+    const closedId = state.workspaceId;
+    const rest = state.workspaces.filter((entry) => entry.id !== closedId);
+    const lastWorkspaceByServer = { ...state.lastWorkspaceByServer };
+    if (closedId) {
+      for (const [srvId, wsId] of Object.entries(lastWorkspaceByServer)) {
+        if (wsId !== closedId) continue;
+        const fallback = mostRecentForServer(rest, srvId);
+        if (fallback) lastWorkspaceByServer[srvId] = fallback.id;
+        else delete lastWorkspaceByServer[srvId];
+      }
+    }
     set({
       active: false,
       workspaceId: null,
       workspaces: rest,
+      lastWorkspaceByServer,
       messages: [],
       attachments: [],
       draft: "",
@@ -1723,6 +1790,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       model: null,
       executing: false,
     });
+    persistWorkspaces();
   },
 
   markDisconnected: (serverId) => {
@@ -1808,7 +1876,24 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         messages: state.workspaceId === workspaceId ? apply(state.messages) : state.messages,
       };
     }),
-  setAttachments: (updater) => set((state) => ({ attachments: updater(state.attachments) })),
+  setAttachments: (updater) =>
+    set((state) => {
+      const next = updater(state.attachments);
+      if (!state.workspaceId) return { attachments: next };
+      return {
+        attachments: next,
+        workspaces: state.workspaces.map((entry) =>
+          entry.id === state.workspaceId
+            ? {
+                ...entry,
+                context: entry.context
+                  ? { ...entry.context, attachments: next }
+                  : { ...snapshot(state), attachments: next },
+              }
+            : entry,
+        ),
+      };
+    }),
   setAttachmentsIn: (workspaceId, updater) =>
     set((state) => {
       const isCurrent = state.workspaceId === workspaceId;
@@ -1819,8 +1904,16 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         attachments: isCurrent ? next : state.attachments,
         workspaces: state.workspaces.map((entry) =>
           entry.id === workspaceId
-            ? // 还没有 context 的对话（从没切走过）等 `captureWorkspace` 收编。
-            { ...entry, context: entry.context ? { ...entry.context, attachments: next } : entry.context }
+            ? {
+                ...entry,
+                context: entry.context
+                  ? { ...entry.context, attachments: next }
+                  : {
+                      ...(isCurrent ? snapshot(state) : emptyContext()),
+                      messages: entry.messages,
+                      attachments: next,
+                    },
+              }
             : entry,
         ),
       };
@@ -1858,6 +1951,8 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   failSend: (id, reason) =>
     set((state) => ({ queuedSends: markSendError(state.queuedSends, id, reason) })),
   retrySend: (id) => set((state) => ({ queuedSends: clearSendError(state.queuedSends, id) })),
+  updateSendText: (id, text) =>
+    set((state) => ({ queuedSends: updateSendText(state.queuedSends, id, text) })),
   patchWorkspaceContext: (workspaceId, patch) =>
     set((state) => {
       const isCurrent = state.workspaceId === workspaceId;
@@ -1897,9 +1992,11 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
           ? "files"
           : request.tab === "logs"
             ? "logs"
-            : request.tab === "output"
-              ? "terminal"
-              : "plan";
+            : request.tab === "services"
+              ? "services"
+              : request.tab === "output"
+                ? "terminal"
+                : "plan";
       const terminalPane: TerminalPane =
         request.tab === "output" ? "output" : state.terminalPane;
       const ws = state.workspaceId;
@@ -2085,6 +2182,93 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       if (state.remotePathByWorkspace[workspaceId] === path) return state;
       return {
         remotePathByWorkspace: { ...state.remotePathByWorkspace, [workspaceId]: path },
+      };
+    }),
+  openServiceDetail: (workspaceId, service, options) =>
+    set((state) => {
+      const ws = workspaceId ?? state.workspaceId;
+      if (!ws) return state;
+      const prev = state.serviceDetailTargetByWorkspace[ws];
+      const nextTarget = {
+        service,
+        nonce: (prev?.nonce ?? 0) + 1,
+        focusSection: options?.focusSection,
+      };
+      const targets = { ...state.serviceDetailTargetByWorkspace, [ws]: nextTarget };
+      const active = { ...state.paneByWorkspace, [ws]: "services" as WorkspacePane };
+      const lists = {
+        ...state.paneLists,
+        [ws]: [
+          ...(state.paneLists[ws] ?? []).filter((item) => item !== "services"),
+          "services" as WorkspacePane,
+        ],
+      };
+      const mru = {
+        ...state.paneMru,
+        [ws]: [
+          "services" as WorkspacePane,
+          ...(state.paneMru[ws] ?? []).filter((item) => item !== "services"),
+        ],
+      };
+      const view: WorkspacePaneView = state.paneView === "hidden" ? "split" : state.paneView;
+      writePaneState({
+        active,
+        lists,
+        mru,
+        browser: state.browserByWorkspace,
+        logs: state.logSourceByWorkspace,
+        width: state.paneWidth,
+      });
+      writePaneView(view);
+      const views = { ...state.paneViewByWorkspace, [ws]: view };
+      writePaneViews(views);
+      return {
+        serviceDetailTargetByWorkspace: targets,
+        paneView: view,
+        paneViewByWorkspace: views,
+        paneTab: "services",
+        paneByWorkspace: active,
+        paneLists: lists,
+        paneMru: mru,
+        rightTab: "panel" as const,
+        panelShown: true,
+        panelOpen: true,
+      };
+    }),
+  updateServiceItemInWorkspace: (workspaceId, updated) =>
+    set((state) => {
+      const ws = workspaceId ?? updated.workspaceId ?? state.workspaceId;
+      if (!ws) return state;
+      const patchMessages = (list: ExtremeMessage[]) => {
+        let changed = false;
+        const next = list.map((msg) => {
+          if (!msg.parts?.length) return msg;
+          const nextParts = updateServiceListItem(msg.parts, updated);
+          if (nextParts === msg.parts) return msg;
+          changed = true;
+          return { ...msg, parts: nextParts };
+        });
+        return changed ? next : list;
+      };
+      const nextWorkspaces = state.workspaces.map((entry) => {
+        if (entry.id !== ws) return entry;
+        const nextMsgs = patchMessages(entry.messages);
+        return nextMsgs === entry.messages ? entry : { ...entry, messages: nextMsgs };
+      });
+      const nextCurrentMessages =
+        state.workspaceId === ws ? patchMessages(state.messages) : state.messages;
+      const existingTarget = state.serviceDetailTargetByWorkspace[ws];
+      const nextTargets =
+        existingTarget && existingTarget.service.serviceId === updated.serviceId
+          ? {
+              ...state.serviceDetailTargetByWorkspace,
+              [ws]: { service: updated, nonce: existingTarget.nonce + 1 },
+            }
+          : state.serviceDetailTargetByWorkspace;
+      return {
+        workspaces: nextWorkspaces,
+        messages: nextCurrentMessages,
+        serviceDetailTargetByWorkspace: nextTargets,
       };
     }),
   mergeFileChange: (change) =>
@@ -2311,6 +2495,13 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   setExecuting: (executing) => set({ executing }),
   setFocusTaskId: (focusTaskId) => set({ focusTaskId }),
   setDraftText: (draft) => set({ draft }),
+  setDraftTextFor: (workspaceId, draft) =>
+    set((state) => ({
+      draft: state.workspaceId === workspaceId ? draft : state.draft,
+      workspaces: state.workspaces.map((entry) =>
+        entry.id === workspaceId ? { ...entry, draft } : entry,
+      ),
+    })),
   setExecutingFor: (workspaceId, executing) =>
     set((state) => {
       const workspaces = state.workspaces.map((entry) => {
@@ -2368,12 +2559,47 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     }),
 }));
 
+const DB_MIGRATED_KEY = "bls-ops.extreme-workspaces-db-migrated.v1";
+
+function hasDbMigrated(): boolean {
+  try {
+    return localStorage.getItem(DB_MIGRATED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markDbMigrated() {
+  try {
+    localStorage.setItem(DB_MIGRATED_KEY, "1");
+  } catch {
+    // 存不了就不强求。
+  }
+}
+
 let workspaceSave: ReturnType<typeof setTimeout> | undefined;
-function persistWorkspaces() {
+let workspaceIdle: number | undefined;
+let hydratingWorkspaces = false;
+
+function cancelScheduledPersist() {
   clearTimeout(workspaceSave);
+  workspaceSave = undefined;
+  if (workspaceIdle !== undefined && typeof window !== "undefined") {
+    const cancelIdle = (
+      window as unknown as { cancelIdleCallback?: (handle: number) => void }
+    ).cancelIdleCallback;
+    if (typeof cancelIdle === "function") cancelIdle(workspaceIdle);
+    workspaceIdle = undefined;
+  }
+}
+
+function persistWorkspaces() {
+  cancelScheduledPersist();
   const workspaces = captureWorkspace(useExtremeStore.getState());
   // 数据库是长期来源；localStorage 只做启动兜底 / 旧版本迁移。
-  void saveWorkspacesToDb(workspaces);
+  void saveWorkspacesToDb(workspaces).then((ok) => {
+    if (ok) markDbMigrated();
+  });
   // 失败**不再静默**：把原因放回 store，由界面明确提示"重启后可能丢失"。
   const error = writeWorkspaces(workspaces);
   if (error) console.warn("[extreme] 本地历史保存失败：", error);
@@ -2386,9 +2612,8 @@ let hydrateStarted = false;
 /**
  * 启动时从 SQLite 恢复对话。
  *
- * 数据库为空而本地有旧数据 → 先把本地这份迁进数据库（升级路径）；
- * 数据库有数据 → 直接覆盖内存里的旧 localStorage 快照。调用失败保持本地
- * 兜底，不阻塞应用启动。
+ * 尚未迁移且数据库为空、本地有旧数据 → 先把本地这份迁进数据库（升级路径）；
+ * 已迁移或数据库有数据 → 以数据库为准覆盖内存与 localStorage（避免删空后被旧缓存复活）。
  */
 export async function hydrateExtremeStore(): Promise<void> {
   if (hydrateStarted) return;
@@ -2397,10 +2622,38 @@ export async function hydrateExtremeStore(): Promise<void> {
   if (remote === null) return;
   const local = useExtremeStore.getState().workspaces;
   if (remote.length === 0) {
-    if (local.length > 0) await saveWorkspacesToDb(local);
+    if (!hasDbMigrated() && local.length > 0) {
+      const ok = await saveWorkspacesToDb(local);
+      if (ok) markDbMigrated();
+      return;
+    }
+    markDbMigrated();
+    if (local.length > 0) {
+      hydratingWorkspaces = true;
+      try {
+        useExtremeStore.setState({ workspaces: [] });
+        writeWorkspaces([]);
+      } finally {
+        hydratingWorkspaces = false;
+      }
+    }
     return;
   }
-  useExtremeStore.setState({ workspaces: remote });
+  markDbMigrated();
+  hydratingWorkspaces = true;
+  try {
+    const existingById = new Map(
+      useExtremeStore.getState().workspaces.map((entry) => [entry.id, entry]),
+    );
+    const merged = remote.map((entry) => {
+      const existing = existingById.get(entry.id);
+      return existing?.context ? { ...entry, context: existing.context } : entry;
+    });
+    useExtremeStore.setState({ workspaces: merged });
+    writeWorkspaces(merged);
+  } finally {
+    hydratingWorkspaces = false;
+  }
 }
 
 /**
@@ -2432,6 +2685,7 @@ if (typeof window !== "undefined") {
     }
     // 用量是小对象，直接写；不触发下面的全量历史序列化。
     if (state.taskUsage !== previous.taskUsage) writeTaskUsage(state.taskUsage);
+    if (hydratingWorkspaces) return;
     if (
       state.messages === previous.messages &&
       state.workspaces === previous.workspaces &&
@@ -2443,15 +2697,25 @@ if (typeof window !== "undefined") {
      * 落盘是**全量序列化**（所有对话的所有消息）。流式回答时每 250ms 就写一次
      * 会让打字和点击明显发涩，所以：延到 800ms，并且尽量在浏览器空闲时做。
      */
-    clearTimeout(workspaceSave);
+    cancelScheduledPersist();
     workspaceSave = setTimeout(() => {
+      workspaceSave = undefined;
       const idle = (
         window as unknown as {
           requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
         }
       ).requestIdleCallback;
-      if (typeof idle === "function") idle(() => persistWorkspaces(), { timeout: 2000 });
-      else persistWorkspaces();
+      if (typeof idle === "function") {
+        workspaceIdle = idle(
+          () => {
+            workspaceIdle = undefined;
+            persistWorkspaces();
+          },
+          { timeout: 2000 },
+        );
+      } else {
+        persistWorkspaces();
+      }
     }, 800);
   });
   window.addEventListener("pagehide", persistExtremeState);

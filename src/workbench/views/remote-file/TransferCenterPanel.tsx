@@ -202,7 +202,7 @@ export function TransferCenterPanel({
           <div
             role="tablist"
             aria-label={t("Transfer scope")}
-            className="flex items-center rounded-[5px] bg-surface-2 p-0.5 text-10"
+            className="flex items-center rounded-[6px] bg-surface-2 p-0.5 text-10"
           >
             {(
               [

@@ -617,7 +617,7 @@ export function ConnectionDialog({
                         type="button"
                         aria-label={showPassword ? t("隐藏密码") : t("显示密码")}
                         aria-pressed={showPassword}
-                        className="absolute right-0.5 rounded-[5px] p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg"
+                        className="absolute right-0.5 rounded-[6px] p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg"
                         onClick={() => setShowPassword((shown) => !shown)}
                       >
                         {showPassword ? <EyeOff size={12} /> : <Eye size={12} />}

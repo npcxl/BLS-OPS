@@ -280,7 +280,7 @@ const GridRow = memo(function GridRow({
       }}
     >
       <div
-        className="sticky left-0 z-[25] flex items-center justify-end border-b border-r border-line bg-surface-2 px-2 text-10 text-fg-subtle select-none"
+        className="sticky left-0 z-[25] flex items-center justify-end border-b border-r border-line-strong/45 bg-surface-2 px-2 text-10 text-fg-subtle select-none"
         style={{ width: GUTTER_WIDTH, height: ROW_HEIGHT }}
       >
         {displayIndex}
@@ -294,7 +294,7 @@ const GridRow = memo(function GridRow({
             key={colIndex}
             role="gridcell"
             className={cn(
-              "absolute top-0 flex items-center overflow-hidden border-b border-r border-line/40 px-2",
+              "absolute top-0 flex items-center overflow-hidden border-b border-r border-line-strong/45 px-2",
               modified && "bg-warning/10",
               value.kind === "null" && "text-fg-subtle",
             )}
@@ -943,7 +943,7 @@ export const VirtualDataGrid = memo(function VirtualDataGrid({
             style={{ width, height: HEADER_HEIGHT }}
           >
             <div
-              className="sticky left-0 top-0 z-10 flex items-center justify-center border-b border-r border-line bg-surface-2 text-10 text-fg-subtle"
+              className="sticky left-0 top-0 z-10 flex items-center justify-center border-b border-r border-line-strong/45 bg-surface-2 text-10 text-fg-subtle"
               style={{ width: GUTTER_WIDTH, height: HEADER_HEIGHT }}
               title={t("全选（Ctrl+A）")}
             >
@@ -957,7 +957,7 @@ export const VirtualDataGrid = memo(function VirtualDataGrid({
                 <div
                   key={index}
                   role="columnheader"
-                  className="absolute flex select-none flex-col justify-center border-b border-r border-line px-2"
+                  className="absolute flex select-none flex-col justify-center border-b border-r border-line-strong/45 px-2"
                   style={{
                     left: GUTTER_WIDTH + (starts[index] ?? 0),
                     top: 0,

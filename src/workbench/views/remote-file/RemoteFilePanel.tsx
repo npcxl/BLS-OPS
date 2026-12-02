@@ -159,7 +159,7 @@ function TransferEntry({ sessionId, onOpen }: { sessionId: string; onOpen: () =>
       title={label ? t("Transfers · {{label}}", { label }) : t("Transfers")}
       onClick={onOpen}
       className={cn(
-        "flex h-6 shrink-0 items-center gap-1 rounded-[5px] px-1.5 text-10",
+        "flex h-6 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-10",
         label
           ? "bg-accent/12 text-accent hover:bg-accent/20"
           : "text-fg-muted hover:bg-surface-hover hover:text-fg",
@@ -1027,7 +1027,7 @@ function RemoteFilePanelImpl({
       className={
         embedded
           ? "relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-surface-1"
-          : "relative flex h-full min-h-0 shrink-0 flex-col border-l border-line bg-surface-1"
+          : "relative flex h-full min-h-0 shrink-0 flex-col border-l border-line-strong/45 bg-inspector"
       }
       style={embedded ? undefined : { width }}
       aria-label={t("Remote files")}
@@ -1046,7 +1046,7 @@ function RemoteFilePanelImpl({
       {/* 身份条：服务器与环境始终可见 —— 路径再像，也不能搞错在哪台机器上。 */}
       {/* 嵌入时顶部已经有一处服务器名，不再重复。 */}
       {!embedded && server && (
-        <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-line bg-surface-2/40 px-2 text-10">
+        <div className="flex h-7 shrink-0 items-center gap-1.5 bg-fg/[0.03] px-2 text-10">
           <ServerIcon size={11} className="shrink-0 text-fg-subtle" />
           <span
             className="min-w-0 truncate text-fg-muted"
@@ -1065,7 +1065,7 @@ function RemoteFilePanelImpl({
         </div>
       )}
 
-      <div className="page-panel-header px-1.5">
+      <div className="page-panel-header border-b border-line-strong/45 px-1.5">
         {/* 上一级与"返回"合并为一个：文件树里最常用的后退就是回父目录。 */}
         <PanelButton
           label="Go up"
@@ -1098,7 +1098,7 @@ function RemoteFilePanelImpl({
             }
           }}
           onBlur={() => setPathDraft(null)}
-          className="h-[24px] min-w-0 flex-1 rounded-[5px] border border-transparent bg-transparent px-1.5 font-mono text-11 text-fg outline-none hover:border-line focus:border-accent focus:bg-surface-1"
+          className="h-[24px] min-w-0 flex-1 rounded-[8px] border-0 bg-transparent px-2 font-mono text-11 text-fg outline-none transition-colors hover:bg-fg/[0.06] focus:bg-fg/[0.06] focus:ring-2 focus:ring-accent/25"
         />
         {/* 传输入口：有任务时显示数量与简短进度，点开才展开面板。 */}
         <TransferEntry sessionId={sessionId} onOpen={() => setTransferOpen(true)} />
@@ -1112,7 +1112,7 @@ function RemoteFilePanelImpl({
             // 菜单右对齐到按钮，并保证不跑出窗口左边。
             toolMenu.openAt(Math.max(8, rect.right - 184), rect.bottom + 4, toolItems);
           }}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-fg-muted hover:bg-surface-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-fg-muted hover:bg-surface-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40"
         >
           <MoreHorizontal size={14} strokeWidth={1.75} />
         </button>
@@ -1128,7 +1128,7 @@ function RemoteFilePanelImpl({
       {notice && (
         <div
           className={cn(
-            "shrink-0 border-b border-line px-3 py-2 text-11",
+            "shrink-0 px-3 py-2 text-11",
             noticeTone === "danger"
               ? "bg-danger/10 text-danger"
               : "bg-surface-2/70 text-fg-muted",
@@ -1150,7 +1150,7 @@ function RemoteFilePanelImpl({
       >
 
         {uploadNotice && (
-          <div className="flex items-center justify-between border-b border-line bg-success/10 px-3 py-2 text-11 text-success">
+          <div className="flex items-center justify-between bg-success/10 px-3 py-2 text-11 text-success">
             <span>{uploadNotice}</span>
             <button type="button" className="text-success/70 hover:text-success" onClick={() => setUploadNotice(null)}>
               {t("Close")}

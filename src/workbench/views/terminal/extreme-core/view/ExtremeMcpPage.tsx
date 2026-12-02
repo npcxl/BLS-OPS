@@ -1186,7 +1186,7 @@ export function ExtremeMcpPage({
       <article
         key={entry.id}
         data-testid={`mcp-market-${entry.id}`}
-        className="min-w-0 overflow-hidden rounded-2xl border border-line/60 bg-surface-2 text-fg shadow-[0_2px_12px_rgb(0_0_0/0.04)] transition-colors duration-150 hover:border-line-strong"
+        className="min-w-0 overflow-hidden rounded-xl border border-line/60 bg-surface-2 text-fg transition-colors duration-150 hover:border-line-strong"
       >
         <div className="flex min-w-0 items-start gap-3 px-5 pb-2 pt-4">
           <MarketIcon key={entry.iconUrl ?? entry.id} entry={entry} />
@@ -1253,7 +1253,7 @@ export function ExtremeMcpPage({
   return (
     <ExtremePageShell
       title="MCP"
-      description="市场、连接与可用能力"
+      description={t("市场、连接与可用能力")}
       onBack={onBack}
       actions={
         <div className="flex shrink-0 items-center gap-1">
@@ -1289,7 +1289,7 @@ export function ExtremeMcpPage({
               <div className="mb-3 flex items-center gap-2">
                 <h2 className="text-13 font-medium text-fg">{t("官方 MCP Registry")}</h2>
               </div>
-              <div className="flex items-center gap-2 rounded-2xl border border-line/60 bg-surface-2 p-2 shadow-[0_2px_12px_rgb(0_0_0/0.04)] focus-within:border-accent/60">
+              <div className="flex items-center gap-2 rounded-xl border border-line/60 bg-surface-2 p-2 focus-within:border-accent/60">
                 <Search size={16} className="ml-2 shrink-0 text-fg-subtle" />
                 <input
                   className="h-8 min-w-0 flex-1 bg-transparent px-1 text-12 text-fg outline-none placeholder:text-fg-subtle"
@@ -1316,12 +1316,12 @@ export function ExtremeMcpPage({
                 </Button>
               </div>
               {registry.loading && !registry.loadingMore && (
-                <div className="mt-3 rounded-2xl border border-line/60 bg-surface-2 px-4 py-4 shadow-[0_2px_12px_rgb(0_0_0/0.04)]" role="status" aria-live="polite" data-testid="mcp-registry-loading">
+                <div className="mt-3 rounded-xl border border-line/60 bg-surface-2 px-4 py-4" role="status" aria-live="polite" data-testid="mcp-registry-loading">
                   <div className="mb-3 flex items-center gap-2 text-11 text-fg-muted"><Loader2 size={13} className="animate-spin motion-reduce:animate-none" />{t("正在搜索 MCP 服务…")}</div>
                   {[0, 1, 2].map((row) => <div key={row} className="flex items-center gap-3 py-2 motion-safe:animate-pulse"><span className="size-9 rounded-lg bg-surface-active/60" /><span className="flex flex-1 flex-col gap-2"><span className="h-2.5 w-1/3 rounded bg-surface-active/60" /><span className="h-2 w-2/3 rounded bg-surface-active/40" /></span></div>)}
                 </div>
               )}
-              {!registry.loading && !registry.error && registry.searched && visibleRegistryEntries.length === 0 && <p className="mt-3 rounded-2xl border border-line/60 bg-surface-2 px-5 py-6 text-12 text-fg-muted shadow-[0_2px_12px_rgb(0_0_0/0.04)]">{t("没有找到匹配的 MCP 服务，请尝试其他关键词。")}</p>}
+              {!registry.loading && !registry.error && registry.searched && visibleRegistryEntries.length === 0 && <p className="mt-3 rounded-xl border border-line/60 bg-surface-2 px-5 py-6 text-12 text-fg-muted">{t("没有找到匹配的 MCP 服务，请尝试其他关键词。")}</p>}
               {registry.error && (
                 <div className="mt-2 flex items-center gap-2 text-10 text-danger">
                   <span className="min-w-0 flex-1 break-words">
@@ -1374,7 +1374,7 @@ export function ExtremeMcpPage({
                   return (
                     <label
                       key={skill.id}
-                      className="flex cursor-pointer items-start gap-3 rounded-2xl border border-line/60 bg-surface-2 px-4 py-3 shadow-[0_2px_12px_rgb(0_0_0/0.04)] transition-colors hover:border-line-strong hover:bg-surface-hover/40"
+                      className="flex cursor-pointer items-start gap-3 rounded-xl border border-line/60 bg-surface-2 px-4 py-3 transition-colors hover:border-line-strong hover:bg-surface-hover/40"
                     >
                       <Checkbox
                         className="mt-0.5 cursor-pointer"
@@ -1428,7 +1428,7 @@ export function ExtremeMcpPage({
                   <section
                     key={server.id}
                     data-testid={`mcp-server-${server.id}`}
-                    className="overflow-hidden rounded-2xl border border-line/60 bg-surface-2 text-fg shadow-[0_2px_12px_rgb(0_0_0/0.04)]"
+                    className="overflow-hidden rounded-xl border border-line/60 bg-surface-2 text-fg"
                   >
                     <header className="flex items-start gap-3 px-5 py-4">
                       <span className="mt-1">

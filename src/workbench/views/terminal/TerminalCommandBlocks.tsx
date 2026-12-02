@@ -193,7 +193,7 @@ export function TerminalCommandBlocks({
       <div
         data-testid="terminal-command-block-actions"
         data-block-actions
-        className="absolute z-30 flex items-center gap-1 rounded-[9px] border border-line bg-surface-1 px-1.5 py-1 shadow-lg"
+        className="absolute z-30 flex items-center gap-1 rounded-[10px] border border-line bg-surface-1 px-1.5 py-1 shadow-lg"
         style={{ top: top < 28 ? top + 4 : top - 28, right: 12 }}
         onMouseDown={(event) => event.stopPropagation()}
       >

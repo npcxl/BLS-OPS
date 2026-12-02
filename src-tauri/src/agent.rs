@@ -19,6 +19,7 @@
 mod changes;
 mod protocol;
 mod runner;
+mod services;
 mod state;
 mod tools;
 
@@ -27,13 +28,23 @@ pub use changes::{
     FileChangeSummary, FileDiff, FileSnapshot, NetChangeSet, SnapshotView, StoredChange,
     MAX_SNAPSHOT_BYTES,
 };
+pub use services::{
+    build_adapter_action, compute_service_actions, discover_services_live, execute_adapter_plan,
+    fetch_service_detail_live, k8s_detail_sections_from_json, reverify_service_live,
+    sanitize_config_text, AdapterExecution, AdapterPlan, DiscoverServicesRequest,
+    ServiceActionApproval, ServiceActionDecision, ServiceActionKind, ServiceActionResult,
+    ServiceActionSpec, ServiceDetailConfigItem, ServiceDetailField, ServiceDetailPayload,
+    ServiceDetailSection, ServiceDetailSectionKind, ServiceKind, ServiceListItem,
+    ServiceListPayload, ServiceRegistry, ServiceStatus, ServiceTarget, ShowServiceListRequest,
+    SERVICE_DETAIL_SCHEMA, SERVICE_LIST_SCHEMA,
+};
 pub use protocol::{
     merge_plan, parse_tool_calls, plan_guidance, plan_status_block, preamble_guidance,
     preamble_text, redact, strip_tool_calls, tail_truncate, tool_prompt, AgentEvent, AgentOutcome,
     AgentPlan, AgentStep, AskUserDraft, Lang, PendingQuestion, PlanDraft, PlanStep, PlanStepDraft,
     QuestionAnswer, QuestionOption, StepCategory, ToolCall, ToolResult, ToolRisk,
     MAX_COMMAND_SECONDS, MAX_PLAN_STEPS, MAX_ROUNDS, MAX_TOTAL_SECONDS, MODEL_OUTPUT_LIMIT,
-    STEP_OUTPUT_LIMIT,
+    STEP_OUTPUT_LIMIT, APPROVAL_SECONDS,
 };
 pub use runner::{
     normalize_carried_steps, spawn_agent, AgentInput, AgentServerRef, AgentTurn, PermissionMode,

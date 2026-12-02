@@ -7,27 +7,27 @@ export type StatusTone = "success" | "warning" | "danger" | "info" | "neutral";
 const toneClasses: Record<StatusTone, { badge: string; notice: string; icon: string }> = {
   success: {
     badge: "bg-success/12 text-success",
-    notice: "border-success/25 bg-success/10 text-success",
+    notice: "bg-success/10 text-success",
     icon: "text-success",
   },
   warning: {
     badge: "bg-warning/14 text-warning",
-    notice: "border-warning/28 bg-warning/10 text-warning",
+    notice: "bg-warning/10 text-warning",
     icon: "text-warning",
   },
   danger: {
     badge: "bg-danger/12 text-danger",
-    notice: "border-danger/25 bg-danger/10 text-danger",
+    notice: "bg-danger/10 text-danger",
     icon: "text-danger",
   },
   info: {
     badge: "bg-accent/12 text-accent",
-    notice: "border-accent/25 bg-accent/10 text-accent",
+    notice: "bg-accent/10 text-accent",
     icon: "text-accent",
   },
   neutral: {
-    badge: "bg-surface-3 text-fg-muted",
-    notice: "border-line bg-surface-2 text-fg-muted",
+    badge: "bg-fg/[0.06] text-fg-muted",
+    notice: "bg-fg/[0.045] text-fg-muted",
     icon: "text-fg-subtle",
   },
 };
@@ -83,7 +83,7 @@ export function StatusNotice({
     <div
       role={tone === "danger" ? "alert" : "status"}
       className={cn(
-        "flex items-start gap-2 rounded-[9px] border px-2.5 py-2 text-11 leading-relaxed",
+        "flex items-start gap-2 rounded-[10px] border-0 px-3 py-2 text-11 leading-relaxed",
         toneClasses[tone].notice,
         className,
       )}

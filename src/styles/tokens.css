@@ -90,6 +90,12 @@
   --overlay: 255 255 255;
   --divider: 220 227 237;
   --focus-ring: 49 117 241;
+
+  /* ── 发丝分隔 / 极淡描边 ──
+   * Antigravity 语言里结构靠色阶，不靠线条；仍需要分隔的地方只允许这一档
+   * alpha 的"发丝线"（表格行、浮层边缘），禁止再写 `border-line` 那种实线。 */
+  --hairline: rgb(15 23 42 / 0.07);
+  --hairline-strong: rgb(15 23 42 / 0.11);
 }
 
 :root[data-theme="dark"] {
@@ -152,6 +158,10 @@
   --overlay: 30 34 43;
   --divider: 46 54 68;
   --focus-ring: 91 156 255;
+
+  /* 深色下的发丝线用白色低透明度：用深色只会"看不见"，用纯黑会成一道沟。 */
+  --hairline: rgb(255 255 255 / 0.07);
+  --hairline-strong: rgb(255 255 255 / 0.12);
 }
 
 @theme {
@@ -163,8 +173,12 @@
   --color-surface-hover: rgb(var(--surface-hover));
   --color-surface-active: rgb(var(--surface-active));
 
-  /* ── Borders / Dividers ── */
-  --color-line: rgb(var(--line));
+  /* ── Borders / Dividers ──
+   * Antigravity 语言里结构靠色阶层级，不靠描边：
+   *   `line`      = 发丝（7% 前景色），用于表格行、输入框边缘、卡片轮廓；
+   *   `line-strong` = 真正需要"隔离"的浮层边缘（菜单、Popover、独立窗口）。
+   * 页面里仍可写 `border border-line`，但视觉上只剩一层几乎看不见的边界。 */
+  --color-line: var(--hairline);
   --color-line-strong: rgb(var(--line-strong));
 
   /* ── Foreground ── */
@@ -204,11 +218,21 @@
   --color-content: rgb(var(--content));
   --color-inspector: rgb(var(--inspector));
   --color-overlay: rgb(var(--overlay));
-  --color-divider: rgb(var(--divider));
+  --color-divider: var(--hairline);
   --color-focus: rgb(var(--focus-ring));
+  --color-hairline: var(--hairline);
+  --color-hairline-strong: var(--hairline-strong);
 
-  /* ── Radius ── */
+  /* ── Radius ──
+   * 单一阶梯，页面不要再写 `rounded-[7px]` / `rounded-[13px]` 这类中间值：
+   *   control 8  按钮、输入、下拉、列表项
+   *   card   10  卡片、表单块、内嵌面板
+   *   panel  12  主工作区容器、弹窗、浮层
+   *   floating 16 独立窗口外壳（mac-window 等）
+   * 徽章与芯片用 badge 6 或 `rounded-full` 胶囊。 */
+  --radius-badge: 6px;
   --radius-control: 8px;
+  --radius-card: 10px;
   --radius-panel: 12px;
   --radius-floating: 16px;
 

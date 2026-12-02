@@ -206,12 +206,12 @@ export function ExtremePermissionsPage({
 
   return (
     <ExtremePageShell
-      title="权限"
-      description="操作权限与备份策略"
+      title={t("权限")}
+      description={t("操作权限与备份策略")}
       onBack={onBack}
     >
       <div className="flex flex-col gap-3">
-        <section className="rounded-lg border border-line/60 px-3 py-3">
+        <section className="rounded-card bg-fg/[0.028] px-3 py-3">
           <header className="mb-2">
             <h2 className="text-12 font-medium text-fg">{t("执行权限")}</h2>
             <p className="mt-0.5 text-10 leading-4 text-fg-subtle">
@@ -245,7 +245,7 @@ export function ExtremePermissionsPage({
                 <button
                   type="button"
                   onClick={() => workspaceId && resetWorkspaceMode(workspaceId)}
-                  className="shrink-0 rounded-[5px] border border-line/60 px-1.5 py-0.5 text-10 text-fg-subtle hover:bg-surface-hover hover:text-fg"
+                  className="shrink-0 rounded-[6px] border border-line/60 px-1.5 py-0.5 text-10 text-fg-subtle hover:bg-surface-hover hover:text-fg"
                 >
                   {t("跟随默认")}
                 </button>
@@ -274,15 +274,15 @@ export function ExtremePermissionsPage({
 
           <div className="mt-3 border-t border-line/50 pt-1">
             <ToggleRow
-              title="允许提权"
-              description="允许 Agent 执行 sudo；只读模式仍禁用。需要提权的操作按实际影响确认。"
+              title={t("允许提权")}
+              description={t("允许 Agent 执行 sudo；只读模式仍禁用。需要提权的操作按实际影响确认。")}
               checked={allowSudo}
               onChange={setAllowSudo}
             />
           </div>
         </section>
 
-        <section className="rounded-lg border border-line/60 px-3 py-3">
+        <section className="rounded-card bg-fg/[0.028] px-3 py-3">
           <header className="mb-2 flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <h2 className="text-12 font-medium text-fg">{t("外部工具")}</h2>
@@ -338,7 +338,7 @@ export function ExtremePermissionsPage({
           )}
         </section>
 
-        <section className="rounded-lg border border-line/60 px-3 py-3">
+        <section className="rounded-card bg-fg/[0.028] px-3 py-3">
           <header className="mb-2">
             <h2 className="text-12 font-medium text-fg">{t("备份与恢复")}</h2>
             <p className="mt-0.5 text-10 leading-4 text-fg-subtle">
@@ -347,14 +347,14 @@ export function ExtremePermissionsPage({
           </header>
 
           <ToggleRow
-            title="修改或覆盖前备份"
-            description="只保护本次会被覆盖 / 修改的文件，在同目录留旧版本（.bls-bak. 标记）；新建文件显示「无需备份」。"
+            title={t("修改或覆盖前备份")}
+            description={t("只保护本次会被覆盖 / 修改的文件，在同目录留旧版本（.bls-bak. 标记）；新建文件显示「无需备份」。")}
             checked={backup.beforeWrite}
             onChange={(next) => setBackup({ beforeWrite: next })}
           />
           <ToggleRow
-            title="删除前备份"
-            description="删除文件时保护该文件，删除目录时保护整个目标目录；目录同步只保护本次会被覆盖 / 删除的具体文件。"
+            title={t("删除前备份")}
+            description={t("删除文件时保护该文件，删除目录时保护整个目标目录；目录同步只保护本次会被覆盖 / 删除的具体文件。")}
             checked={backup.beforeDelete}
             onChange={(next) => setBackup({ beforeDelete: next })}
           />
@@ -436,7 +436,7 @@ export function ExtremePermissionsPage({
           </div>
         </section>
 
-        <section className="rounded-lg border border-line/60 px-3 py-3">
+        <section className="rounded-card bg-fg/[0.028] px-3 py-3">
           <header className="mb-2">
             <h2 className="text-12 font-medium text-fg">{t("应用范围")}</h2>
             <p className="mt-0.5 text-10 leading-4 text-fg-subtle">

@@ -163,7 +163,8 @@ export function AgentStepRow({
       ? durationText(step.elapsedMs, t)
       : "";
   // 只有真实执行失败才在收起状态露一行红色原因；内部纠错的原因留在展开详情里。
-  const reason = !denied && !internal ? failureReason(step) : "";
+  const childInvestigation = step?.sourceTool === "child_agent" || step?.sourceTool === "parallel_readonly_agents";
+  const reason = !denied && !internal && !childInvestigation ? failureReason(step) : "";
   const canExpand = Boolean(
     step?.command || step?.script || step?.stdout || step?.stderr || step?.rollback || step?.backupPath,
   );
@@ -363,8 +364,8 @@ export function AgentStepRow({
           )}
           {step?.stderr && (
             <div>
-              <p className="extreme-core-step-meta">{t("错误输出")}</p>
-              <pre className="extreme-core-step-code extreme-core-step-stderr">{step.stderr}</pre>
+              <p className="extreme-core-step-meta">{internal ? t("诊断详情") : t("错误输出")}</p>
+              <pre className={cn("extreme-core-step-code", !internal && "extreme-core-step-stderr")}>{step.stderr}</pre>
             </div>
           )}
           {step?.truncated && (
@@ -380,7 +381,7 @@ export function AgentStepRow({
               {t("回滚")} · <code>{step.rollback}</code>
             </p>
           )}
-          {onOpenOutput && (
+          {onOpenOutput && !internal && (
             <Button variant="ghost" size="xs" className="gap-1.5 rounded-full bg-surface-2 px-3 text-fg-muted hover:bg-surface-hover hover:text-fg" onClick={onOpenOutput}>
               <Terminal size={12} />
               {t("在右侧终端查看")}
@@ -486,10 +487,12 @@ export function AgentStepRun({
       (item.step?.category === "denied" || item.step?.category === "internal"));
   }).length;
   const settled = states.every((state) => SETTLED.has(state));
-  const totalMs = items.reduce((sum, item) => sum + (item.step?.elapsedMs ?? 0), 0);
-  const duration = settled && totalMs > 0 ? durationText(totalMs, t) : "";
-  const reason = !expanded && failed.length > 0 ? failureReason(failed[0].step) : "";
   const isChildGroup = items[0]?.part.groupId?.startsWith("children-") ?? false;
+  const elapsedMs = isChildGroup
+    ? items.find((item) => item.step?.sourceTool === "parallel_readonly_agents")?.step?.elapsedMs ?? 0
+    : items.reduce((sum, item) => sum + (item.step?.elapsedMs ?? 0), 0);
+  const duration = settled && elapsedMs > 0 ? durationText(elapsedMs, t) : "";
+  const reason = !isChildGroup && !expanded && failed.length > 0 ? failureReason(failed[0].step) : "";
   /*
    * 子任务分组按**真实状态**计数：等待确认、运行中、失败、未执行、完成分开，
    * 不把"被依赖 / 断线拦下"算成失败，也不把聚合步骤算成一个子任务。

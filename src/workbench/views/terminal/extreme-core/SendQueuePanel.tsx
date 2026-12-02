@@ -49,7 +49,7 @@ export function SendQueuePanel({
   return (
     <div className="extreme-core-send-queue w-full shrink-0">
       <div
-        className="extreme-core-queue-tray overflow-hidden rounded-2xl border border-line/65 bg-surface-1/95 backdrop-blur-md"
+        className="extreme-core-queue-tray overflow-hidden rounded-xl border border-line/65 bg-surface-1/95 backdrop-blur-md"
         data-testid="send-queue-panel"
       >
         <button
@@ -97,7 +97,7 @@ export function SendQueuePanel({
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-2">
                     <span
-                      className="min-w-0 truncate text-[13.5px] leading-6 text-fg"
+                      className="min-w-0 truncate text-12 leading-6 text-fg"
                       title={item.text}
                     >
                       {item.text}

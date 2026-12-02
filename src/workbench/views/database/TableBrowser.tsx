@@ -1648,7 +1648,7 @@ export function TableBrowser({
         )}
         {view === "data" && readOnlyReason && (
           <span
-            className="flex shrink-0 items-center gap-1 rounded-[5px] bg-surface-2 px-1.5 py-0.5 text-10 text-fg-subtle"
+            className="flex shrink-0 items-center gap-1 rounded-[6px] bg-surface-2 px-1.5 py-0.5 text-10 text-fg-subtle"
             title={readOnlyReason}
           >
             <Lock size={10} />
@@ -1700,7 +1700,7 @@ export function TableBrowser({
       {browseBlocked && (
         <div
           role="status"
-          className="shrink-0 border-b border-line bg-warning/10 px-3 py-1.5 text-11 leading-relaxed text-fg-muted"
+          className="shrink-0 bg-warning/10 px-3 py-1.5 text-11 leading-relaxed text-fg-muted"
         >
           {t("该引擎暂不支持浏览表数据：{{reason}}", {
             reason: browseReason ?? t("驱动尚未接入"),
@@ -1808,7 +1808,7 @@ export function TableBrowser({
       ) : (
         <>
           {showFilters && (
-          <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b border-line px-2 py-1">
+          <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 bg-fg/[0.025] px-2.5 py-1.5">
             <Filter size={11} className="shrink-0 text-fg-subtle" />
             <Select
               className="w-[140px] shrink-0"
@@ -1880,7 +1880,7 @@ export function TableBrowser({
             {filters.map((filter, index) => (
               <span
                 key={`${filter.column}-${index}`}
-                className="flex max-w-[min(320px,100%)] shrink-0 items-center gap-1 rounded-full border border-line bg-surface-2 px-2 py-0.5 text-11 text-fg-muted"
+                className="flex max-w-[min(320px,100%)] shrink-0 items-center gap-1 rounded-full bg-fg/[0.06] px-2.5 py-0.5 text-11 text-fg-muted"
                 title={`${filter.column} ${filter.op} ${filter.value ?? ""}`}
               >
                 <span className="min-w-0 truncate">
@@ -2060,7 +2060,7 @@ export function TableBrowser({
           </div>
 
           {/* 待提交操作 + 总数 + 分页 + 全局状态；窗口窄时换行，不互相压字。 */}
-          <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 border-t border-line px-2 py-1 text-11 text-fg-subtle">
+          <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 bg-fg/[0.025] px-2.5 py-1 text-11 text-fg-subtle">
             {pending.length > 0 && (
               <span className="flex shrink-0 items-center gap-2 whitespace-nowrap">
                 <span className="text-accent">
@@ -2363,7 +2363,7 @@ export function TableBrowser({
                 })}
               </p>
             )}
-            <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded border border-line bg-surface-2/60 p-2 font-mono text-[11px] text-fg">
+            <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-[10px] bg-fg/[0.04] p-2.5 font-mono text-10 text-fg">
               {formatValue(cellDetail.value)}
             </pre>
           </div>

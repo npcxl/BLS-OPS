@@ -55,7 +55,7 @@ export function AppTopBar() {
         src="/logo.png"
         alt="Ops Workbench"
         data-tauri-drag-region="false"
-        className="pointer-events-none h-[24px] w-[24px] shrink-0 rounded-[5px]"
+        className="pointer-events-none h-[24px] w-[24px] shrink-0 rounded-[6px]"
         draggable={false}
       />
       {canExpand && (
@@ -67,7 +67,7 @@ export function AppTopBar() {
           // is swallowed by the drag handler.
           data-tauri-drag-region="false"
           onClick={() => setSidebarCollapsed(false)}
-          className="ml-1 flex h-[18px] w-[18px] items-center justify-center rounded-[5px] text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+          className="ml-1 flex h-[18px] w-[18px] items-center justify-center rounded-[6px] text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
         >
           <PanelLeftOpen size={13} strokeWidth={1.8} />
         </button>

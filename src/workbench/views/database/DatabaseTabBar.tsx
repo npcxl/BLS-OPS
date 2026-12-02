@@ -51,7 +51,7 @@ function ItemBadges({ item }: { item: WorkItem }) {
     <>
       {item.pendingCount > 0 && (
         <span
-          className="shrink-0 rounded-[4px] bg-warning/20 px-1 text-[10px] leading-4 text-warning"
+          className="shrink-0 rounded-[4px] bg-warning/20 px-1 text-10 leading-4 text-warning"
           title={t("待提交修改 {{count}} 项", { count: item.pendingCount })}
         >
           {item.pendingCount}
@@ -126,7 +126,7 @@ export function DatabaseTabBar({
   return (
     <div
       className={cn(
-        "flex h-[var(--page-toolbar-height)] w-full min-w-0 max-w-full shrink-0 items-center gap-1 overflow-hidden border-b border-divider/70 bg-transparent px-[var(--page-inline)]",
+        "flex h-[var(--page-toolbar-height)] w-full min-w-0 max-w-full shrink-0 items-center gap-1 overflow-hidden border-b border-line-strong/45 bg-transparent px-[var(--page-inline)]",
       )}
     >
       <PaneTabBar

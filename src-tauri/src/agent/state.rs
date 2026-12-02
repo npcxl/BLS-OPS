@@ -104,6 +104,9 @@ pub struct AgentSnapshot {
     pub plan_required: bool,
     /// 实际发给供应商的思考强度（`max` 已按模型能力收敛，例如 high）。
     pub effort: Option<String>,
+    /// 本轮已核验并展示的结构化服务列表（重进 / 恢复时回放）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_lists: Vec<super::services::ServiceListPayload>,
     pub updated_at: i64,
 }
 
@@ -126,6 +129,7 @@ impl AgentSnapshot {
             plan: None,
             plan_required: false,
             effort: None,
+            service_lists: Vec::new(),
             updated_at: crate::db::AppDb::now(),
         }
     }

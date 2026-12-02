@@ -642,7 +642,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
             </div>
 
             {/* Detail categories: object tabs, not work tabs. */}
-            <div className="overflow-hidden rounded-[12px] border border-line bg-content">
+            <div className="overflow-hidden rounded-[12px] bg-fg/[0.03]">
               <PageTabs
                 value={detail}
                 onChange={setDetail}
@@ -673,7 +673,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
                 {detail === "process" && <ProcessTable processes={snapshot?.processes ?? []} />}
               </div>
               {/* 底部汇总：图例 + 聚合利用率 + 最后采集时间 */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-1.5 text-10 text-fg-subtle">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-fg/[0.025] px-3 py-1.5 text-10 text-fg-subtle">
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="flex items-center gap-1">
                     <span className="h-1.5 w-1.5 rounded-full bg-accent" />

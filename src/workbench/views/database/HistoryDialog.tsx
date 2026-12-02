@@ -115,7 +115,7 @@ export function HistoryDialog({
             <button
               key={entry.id}
               type="button"
-              className="flex flex-col gap-1 rounded-[7px] border border-line px-2 py-1.5 text-left hover:bg-surface-hover"
+              className="flex flex-col gap-1 rounded-[8px] border border-line px-2 py-1.5 text-left hover:bg-surface-hover"
               onClick={() => onPick(entry.sql)}
               title={t("点击填入编辑器")}
             >

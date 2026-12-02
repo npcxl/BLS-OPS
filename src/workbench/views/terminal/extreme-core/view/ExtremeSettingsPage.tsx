@@ -277,8 +277,8 @@ export function ExtremeSettingsPage({
 
   return (
     <ExtremePageShell
-      title="设置"
-      description="模型、对话、执行、通知与界面偏好"
+      title={t("设置")}
+      description={t("模型、对话、执行、通知与界面偏好")}
       onBack={onBack}
     >
       <div className="flex flex-col gap-3">

@@ -416,7 +416,7 @@ export function ProposalPanel({
             ) : (
               <ul className="space-y-1">
                 {proposal.risks.map((risk) => (
-                  <li key={risk.id} className="rounded-[7px] border border-line px-2 py-1.5">
+                  <li key={risk.id} className="rounded-[8px] border border-line px-2 py-1.5">
                     <div className="flex items-center gap-1.5">
                       <Chip tone={SEVERITY_TONES[risk.severity]}>{t(risk.severity)}</Chip>
                       <span className="text-11 text-fg">{risk.title}</span>
@@ -442,7 +442,7 @@ export function ProposalPanel({
                   {openQuestions.map((unknown) => (
                     <li
                       key={unknown.id}
-                      className="rounded-[7px] border border-line px-2 py-1.5"
+                      className="rounded-[8px] border border-line px-2 py-1.5"
                     >
                       <div className="flex items-center gap-1.5">
                         <Chip tone={SEVERITY_TONES.info}>
@@ -651,7 +651,7 @@ function StatementList({ statements }: { statements: ProposalStatement[] }) {
   return (
     <ul className="mt-1.5 space-y-1">
       {statements.map((statement) => (
-        <li key={statement.id} className="rounded-[7px] border border-line px-2 py-1.5">
+        <li key={statement.id} className="rounded-[8px] border border-line px-2 py-1.5">
           <div className="flex items-center gap-1.5">
             <Chip
               tone={
@@ -694,7 +694,7 @@ function TopologyCard({
   return (
     <div
       className={cn(
-        "rounded-[7px] border px-2 py-1.5",
+        "rounded-[8px] border px-2 py-1.5",
         recommended ? "border-accent/40 bg-accent/5" : "border-line",
       )}
     >

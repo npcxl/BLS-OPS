@@ -85,7 +85,7 @@ function Chip({ children, tone }: { children: React.ReactNode; tone?: string }) 
   return (
     <span
       className={cn(
-        "shrink-0 rounded-[5px] border border-line bg-surface-2 px-1.5 py-0.5 text-10 text-fg-muted",
+        "shrink-0 rounded-[6px] border border-line bg-surface-2 px-1.5 py-0.5 text-10 text-fg-muted",
         tone,
       )}
     >

@@ -626,7 +626,7 @@ export function SqlWorkspace({
         {switchingDb && (
           <Loader2 size={11} className="shrink-0 animate-spin text-accent" />
         )}
-        <span className="mx-1 h-5 w-px bg-line" />
+        <span className="mx-1 w-1 shrink-0" />
         <Button
           variant="primary"
           size="xs"
@@ -672,7 +672,7 @@ export function SqlWorkspace({
             {t("开启事务")}
           </Button>
         )}
-        <span className="mx-1 h-5 w-px bg-line" />
+        <span className="mx-1 w-1 shrink-0" />
         <Button
           variant="ghost"
           size="xs"
@@ -709,7 +709,7 @@ export function SqlWorkspace({
           <FileCode2 size={12} />
           {t("格式化")}
         </Button>
-        <span className="mx-1 h-5 w-px bg-line" />
+        <span className="mx-1 w-1 shrink-0" />
         {!detached && (
           <Button
             variant="ghost"
@@ -800,7 +800,7 @@ export function SqlWorkspace({
            * `z-20` 保证浮层盖在下方结果区之上。
            */
           "relative z-20 min-h-0 overflow-visible",
-          showResults ? "shrink-0 border-b border-line" : "flex-1",
+          showResults ? "shrink-0" : "flex-1",
         )}
         style={showResults ? { height: editorHeight } : undefined}
         onKeyDownCapture={(event) => {
@@ -852,14 +852,18 @@ export function SqlWorkspace({
             aria-orientation="horizontal"
             aria-label={t("Drag to resize")}
             className={cn(
-              "page-resizer h-[5px] shrink-0 cursor-row-resize",
-              dragging ? "bg-accent/40" : "bg-transparent hover:bg-accent/20",
+              // 编辑器与结果区是两块独立纸面：静止态也要看得见一条实色分隔线，
+              // 拖动时才用强调色提示可调整。
+              "page-resizer flex h-[5px] shrink-0 cursor-row-resize items-center",
+              dragging ? "bg-accent/40" : "hover:bg-accent/20",
             )}
             onMouseDown={(event) => {
               event.preventDefault();
               setDragging(true);
             }}
-          />
+          >
+            <div className="h-px w-full bg-line-strong" aria-hidden="true" />
+          </div>
 
           <div className="min-h-0 flex-1">
             <ResultsPanel tabId={tabId} onPage={goToPage} />

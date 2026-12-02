@@ -81,7 +81,7 @@ export function MacTitlebar({
   return (
     <header
       className={cn(
-        "flex min-h-11 shrink-0 items-center gap-3 border-b border-line bg-surface-2/75 px-3",
+        "flex min-h-11 shrink-0 items-center gap-3 bg-surface-2/65 px-3",
         "[--titlebar-height:44px]",
         className,
       )}
@@ -103,12 +103,11 @@ export interface MacToolbarProps extends HTMLAttributes<HTMLDivElement> {
   divided?: boolean;
 }
 
-export function MacToolbar({ children, divided = true, className, ...props }: MacToolbarProps) {
+export function MacToolbar({ children, divided: _divided = false, className, ...props }: MacToolbarProps) {
   return (
     <div
       className={cn(
         "flex min-h-10 items-center gap-1.5 bg-surface-1/65 px-3 py-1.5",
-        divided && "border-b border-line",
         className,
       )}
       {...props}
@@ -136,7 +135,7 @@ export function MacSegmentedControl({ value, onChange, options, className, ...pr
   return (
     <div
       role="radiogroup"
-      className={cn("inline-flex min-h-7 rounded-[7px] bg-surface-3 p-0.5 shadow-[inset_0_0_0_1px_rgb(var(--line)/0.7)]", className)}
+      className={cn("inline-flex min-h-7 rounded-[10px] bg-fg/[0.06] p-0.5", className)}
       {...props}
     >
       {options.map((option) => {
@@ -151,10 +150,10 @@ export function MacSegmentedControl({ value, onChange, options, className, ...pr
             title={option.title}
             disabled={option.disabled}
             className={cn(
-              "rounded-[5px] px-2.5 text-11 font-medium transition-[background-color,box-shadow,color] duration-150",
+              "cursor-pointer rounded-[8px] px-2.5 text-11 font-medium transition-[background-color,box-shadow,color] duration-150",
               "disabled:pointer-events-none disabled:opacity-45",
               selected
-                ? "bg-surface-1 text-fg shadow-[0_1px_2px_rgb(15_23_42/0.14),0_0_0_0.5px_rgb(var(--line)/0.9)]"
+                ? "bg-surface-1 text-fg shadow-[0_1px_3px_rgb(0_0_0/0.12)]"
                 : "text-fg-muted hover:text-fg",
             )}
             onClick={() => onChange(option.value)}
@@ -193,7 +192,7 @@ export function MacSearchField({ onClear, className, ...props }: MacSearchFieldP
           controlBase,
           CONTROL_HEIGHT.sm,
           CONTROL_TEXT.sm,
-          "border-line pl-7 pr-7",
+          "pl-7 pr-7",
           "[&::-webkit-search-cancel-button]:hidden",
           className,
         )}
@@ -203,7 +202,7 @@ export function MacSearchField({ onClear, className, ...props }: MacSearchFieldP
         <button
           type="button"
           aria-label={t("Clear search")}
-          className="absolute right-1 flex items-center rounded-full p-0.5 text-fg-subtle hover:bg-surface-hover hover:text-fg"
+          className="absolute right-1 flex cursor-pointer items-center rounded-full p-0.5 text-fg-subtle hover:bg-fg/8 hover:text-fg"
           onClick={onClear}
         >
           <X size={11} />
@@ -225,9 +224,9 @@ export function MacSwitch({ checked, onChange, className, ...props }: MacSwitchP
       role="switch"
       aria-checked={checked}
       className={cn(
-        "relative inline-flex h-5 w-8 shrink-0 rounded-full p-0.5 transition-colors duration-150",
+        "relative inline-flex h-5 w-8 shrink-0 cursor-pointer rounded-full p-0.5 transition-colors duration-150",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-        checked ? "bg-accent" : "bg-surface-3 shadow-[inset_0_0_0_1px_rgb(var(--line-strong)/0.9)]",
+        checked ? "bg-accent" : "bg-fg/[0.14]",
         className,
       )}
       onClick={() => onChange(!checked)}

@@ -123,7 +123,7 @@ export function RuntimeStatusStrip({
   const checked = details.length > 0;
   return (
     <section
-      className="rounded-2xl border border-line/60 bg-surface-2 px-4 py-2.5 shadow-[0_2px_12px_rgb(0_0_0/0.04)]"
+      className="rounded-xl border border-line/60 bg-surface-2 px-4 py-2.5"
       data-testid="mcp-runtime-strip"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-11">

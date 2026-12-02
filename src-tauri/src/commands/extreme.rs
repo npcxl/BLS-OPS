@@ -382,7 +382,7 @@ fn write_workspaces(
             .unwrap_or(0);
         let payload = serde_json::to_string(&workspace).map_err(db_error)?;
         tx.execute(
-            "INSERT INTO extreme_workspaces (id, payload_json, updated_at)
+            "INSERT OR REPLACE INTO extreme_workspaces (id, payload_json, updated_at)
              VALUES (?1, ?2, ?3)",
             params![id, payload, updated_at],
         )
@@ -415,6 +415,8 @@ pub fn extreme_task_save(state: State<'_, AppState>, task: ExtremeTaskRecord) ->
            server_id = COALESCE(excluded.server_id, extreme_tasks.server_id),
            workspace_id = COALESCE(excluded.workspace_id, extreme_tasks.workspace_id),
            status = excluded.status,
+           -- 自定义名称只在有值时更新：执行中的常规保存（空串）不能冲掉用户改好的名字。
+           name = CASE WHEN excluded.name = '' THEN extreme_tasks.name ELSE excluded.name END,
            goal = excluded.goal,
            risk = excluded.risk,
            summary = excluded.summary,

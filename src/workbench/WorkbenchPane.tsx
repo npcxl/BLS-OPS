@@ -17,7 +17,15 @@ export function WorkbenchPane({ pane }: { pane: WorkbenchPaneModel }) {
       <div className={cn("flex min-h-0 min-w-0 flex-1", vertical ? "flex-col" : "flex-row")}>
         {pane.children!.map((child, index) => (
           <Fragment key={child.id}>
-            {index > 0 && <div className={cn("shrink-0 bg-line", vertical ? "h-px w-full" : "h-full w-px")} />}
+            {index > 0 && (
+              <div
+                className={cn(
+                  // 分屏两侧同为实色纸面：只留一条发丝线，不画成有厚度的边框。
+                  "shrink-0 bg-hairline-strong",
+                  vertical ? "h-px w-full" : "h-full w-px",
+                )}
+              />
+            )}
             <WorkbenchPane pane={child} />
           </Fragment>
         ))}

@@ -19,7 +19,7 @@ export function ServiceCandidates({ candidates, onPick, onDismiss }: ServiceCand
 
   return (
     <div className="shrink-0 px-4 pb-1 pt-2 min-[1180px]:px-8">
-      <div className="extreme-core-column mx-auto w-full rounded-2xl border border-line/65 bg-surface-1/90 px-3.5 py-2.5 shadow-[0_4px_16px_-8px_rgb(0_0_0/0.12)] backdrop-blur-sm">
+      <div className="extreme-core-column mx-auto w-full rounded-xl border border-line/65 bg-surface-1/90 px-3.5 py-2.5 shadow-[0_4px_16px_-8px_rgb(0_0_0/0.12)] backdrop-blur-sm">
         <div className="mb-2 flex items-center gap-2 text-11 font-medium text-fg-muted">
           <span className="grid size-5 shrink-0 place-items-center rounded-md bg-accent/10 text-accent">
             <Container size={12} />

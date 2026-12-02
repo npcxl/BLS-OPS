@@ -92,4 +92,29 @@ describe("对话写入数据库", () => {
     listMock.mockRejectedValue(new Error("no tauri"));
     await expect(loadWorkspacesFromDb()).resolves.toBeNull();
   });
+
+  it("并发同步串行落库且 latest-wins，避免旧快照反盖新重命名", async () => {
+    const resolvers: Array<() => void> = [];
+    syncMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const first = saveWorkspacesToDb([{ ...workspace(), title: "旧标题" }]);
+    const middle = saveWorkspacesToDb([{ ...workspace(), title: "中间标题" }]);
+    const latest = saveWorkspacesToDb([{ ...workspace(), title: "最终标题" }]);
+
+    // 第一笔在途期间，后续合并为一笔等待，不会并发打进 SQLite。
+    expect(syncMock).toHaveBeenCalledTimes(1);
+    expect((syncMock.mock.calls[0][0] as Array<Record<string, unknown>>)[0].title).toBe("旧标题");
+
+    resolvers[0]();
+    await vi.waitFor(() => expect(syncMock).toHaveBeenCalledTimes(2));
+    expect((syncMock.mock.calls[1][0] as Array<Record<string, unknown>>)[0].title).toBe("最终标题");
+
+    resolvers[1]();
+    await expect(Promise.all([first, middle, latest])).resolves.toEqual([true, true, true]);
+  });
 });

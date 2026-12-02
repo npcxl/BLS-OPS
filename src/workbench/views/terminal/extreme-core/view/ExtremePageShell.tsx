@@ -29,7 +29,7 @@ export function ExtremePageShell({
           type="button"
           aria-label={t("返回对话")}
           onClick={onBack}
-          className="grid size-7 shrink-0 place-items-center rounded-[7px] text-fg-subtle transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+          className="grid size-7 shrink-0 place-items-center rounded-[8px] text-fg-subtle transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
         >
           <ChevronLeft size={14} />
         </button>
@@ -42,7 +42,7 @@ export function ExtremePageShell({
         {actions}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        <div className="mx-auto w-full max-w-3xl">{children}</div>
+        <div className="mx-auto w-full max-w-4xl">{children}</div>
       </div>
     </section>
   );

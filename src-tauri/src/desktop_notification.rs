@@ -45,6 +45,8 @@ pub const LABEL_PREFIX: &str = "desktop-notification";
 
 /// 同时可见的通知上限，同时也是窗口池的大小。
 const MAX_VISIBLE: usize = 3;
+/// 排队等待上限：防止后台风暴时无界堆积，超出后丢弃最旧一条。
+const MAX_QUEUE: usize = 32;
 /// 排队等待超过这个时长就不再显示：前后台切换 / 审批处理完之后补显旧结果
 /// 只会让用户以为"又发生了一次"。
 const QUEUE_MAX_AGE: Duration = Duration::from_secs(20);
@@ -129,6 +131,11 @@ struct Slot {
     notification: Option<NotificationPayload>,
     /// 卡片高度（CSS 像素），由前端测量后上报。
     height: f64,
+    /// 前端是否已经测量并上报过本条通知的真实高度。
+    ///
+    /// 未测量前绝不能被其他槽的 `commit()` 提前按占位高度（96px）显示出来，
+    /// 否则卡片会被裁切、队列补位还会触发一段错位动画。
+    measured: bool,
     visible: bool,
     geometry: Option<PresentGeometry>,
     /**
@@ -146,6 +153,159 @@ struct NotificationManager {
     queue: VecDeque<(Instant, NotificationPayload)>,
     /// 可见通知的槽序号，**从新到旧**（index 0 = 最新 = 最底部）。
     order: Vec<usize>,
+}
+
+impl NotificationManager {
+    fn new(labels: Vec<String>) -> Self {
+        Self {
+            slots: labels
+                .into_iter()
+                .map(|label| Slot {
+                    label,
+                    notification: None,
+                    height: ESTIMATED_HEIGHT,
+                    measured: false,
+                    visible: false,
+                    geometry: None,
+                    version: 0,
+                })
+                .collect(),
+            queue: VecDeque::new(),
+            order: Vec::new(),
+        }
+    }
+
+    /// 推入一条通知：同 id 就地更新；有空槽直接分配；满槽进入有界去重队列。
+    fn push_payload(
+        &mut self,
+        payload: NotificationPayload,
+        now: Instant,
+    ) -> Option<(String, NotificationPayload)> {
+        // 同一 id 已占槽：复用原槽，内容就地替换（位置与已测量状态不变、不重建窗口）。
+        let existing = self.order.iter().copied().find(|index| {
+            self.slots[*index]
+                .notification
+                .as_ref()
+                .is_some_and(|current| current.id == payload.id)
+        });
+        if let Some(index) = existing {
+            self.queue.retain(|(_, queued)| queued.id != payload.id);
+            let slot = &mut self.slots[index];
+            slot.notification = Some(payload.clone());
+            return Some((slot.label.clone(), payload));
+        }
+
+        let free = self
+            .slots
+            .iter()
+            .position(|slot| slot.notification.is_none());
+        match (free, self.order.len() < MAX_VISIBLE) {
+            (Some(index), true) => {
+                self.queue.retain(|(_, queued)| queued.id != payload.id);
+                let slot = &mut self.slots[index];
+                slot.notification = Some(payload.clone());
+                // 高度未知：先占位并标 `measured = false`，等前端测高 present 后再显示。
+                slot.height = ESTIMATED_HEIGHT;
+                slot.measured = false;
+                slot.visible = false;
+                slot.geometry = None;
+                self.order.insert(0, index);
+                Some((slot.label.clone(), payload))
+            }
+            _ => {
+                // 队列先清过期与同 id 旧项，再做容量封顶，防止后台通知风暴无限堆积。
+                self.queue.retain(|(queued_at, queued)| {
+                    queued.id != payload.id
+                        && now.saturating_duration_since(*queued_at) <= QUEUE_MAX_AGE
+                });
+                while self.queue.len() >= MAX_QUEUE {
+                    self.queue.pop_front();
+                }
+                self.queue.push_back((now, payload));
+                None
+            }
+        }
+    }
+
+    /// 关掉一条通知（无论在槽位里还是仍在队列中等待）。
+    ///
+    /// 若在槽位里且队列仍有未过期条目，立刻把队首补进该槽（标记 `measured = false`，
+    /// 等前端测出真实高度后再由 `present` 显示）。
+    fn dismiss_id(
+        &mut self,
+        id: &str,
+        now: Instant,
+    ) -> (Option<String>, Option<(String, NotificationPayload)>) {
+        // 队列中未展示的同 id 条目必须同步移除，否则槽位空出后会"复活"已取消的通知。
+        self.queue.retain(|(_, queued)| queued.id != id);
+
+        let Some(index) = self.order.iter().copied().find(|index| {
+            self.slots[*index]
+                .notification
+                .as_ref()
+                .is_some_and(|current| current.id == id)
+        }) else {
+            return (None, None);
+        };
+
+        self.order.retain(|slot_index| *slot_index != index);
+        let label = {
+            let slot = &mut self.slots[index];
+            slot.notification = None;
+            slot.height = ESTIMATED_HEIGHT;
+            slot.measured = false;
+            slot.visible = false;
+            slot.geometry = None;
+            slot.version += 1;
+            slot.label.clone()
+        };
+
+        // 排太久的旧结果直接丢掉：那是"历史"，不该在槽位空出来时补显。
+        let mut emit = None;
+        while let Some((queued_at, next)) = self.queue.pop_front() {
+            if now.saturating_duration_since(queued_at) > QUEUE_MAX_AGE {
+                continue;
+            }
+            let slot = &mut self.slots[index];
+            slot.notification = Some(next.clone());
+            slot.height = ESTIMATED_HEIGHT;
+            slot.measured = false;
+            slot.visible = false;
+            slot.geometry = None;
+            self.order.insert(0, index);
+            emit = Some((slot.label.clone(), next));
+            break;
+        }
+        (Some(label), emit)
+    }
+
+    /// 按 id 前缀清理所有可见槽位与等待队列。
+    fn clear_prefix(&mut self, prefix: &str) -> Vec<String> {
+        self.queue.retain(|queued| !queued.1.id.starts_with(prefix));
+
+        let mut hidden_labels = Vec::new();
+        let order = std::mem::take(&mut self.order);
+        for index in order {
+            let matches = self
+                .slots
+                .get(index)
+                .and_then(|slot| slot.notification.as_ref())
+                .is_some_and(|payload| payload.id.starts_with(prefix));
+            if matches {
+                let slot = &mut self.slots[index];
+                slot.notification = None;
+                slot.height = ESTIMATED_HEIGHT;
+                slot.measured = false;
+                slot.visible = false;
+                slot.geometry = None;
+                slot.version += 1;
+                hidden_labels.push(slot.label.clone());
+            } else {
+                self.order.push(index);
+            }
+        }
+        hidden_labels
+    }
 }
 
 static MANAGER: Mutex<Option<NotificationManager>> = Mutex::new(None);
@@ -221,6 +381,8 @@ fn create_slot_window(app: &tauri::AppHandle, label: &str) -> Result<WebviewWind
 /// `desktop_notification_pending`（也要这把锁）—— 持锁建窗就是
 /// "后台等 UI、UI 等锁" 的死锁。
 fn ensure_slots(app: &tauri::AppHandle) -> Result<(), String> {
+    // 无论由 prepare 还是首次 push 触发初始化，采集线程都必须先拿到 AppHandle。
+    capture::set_app_handle(app.clone());
     if SLOTS_READY.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -242,28 +404,30 @@ fn ensure_slots(app: &tauri::AppHandle) -> Result<(), String> {
         labels.push(label);
     }
 
-    // 锁内只写内存状态。
-    {
+    // 锁内只写内存状态，并在同一把 `PENDING_PUSH` 锁下排空建窗前积压的推送再翻
+    // `SLOTS_READY = true`：保证新推不会插队到旧推送前面，也不会在 `prepare` 先完成
+    // 时把 `PENDING_PUSH` 遗漏在队列里。
+    let emissions: Vec<(String, NotificationPayload)> = {
+        let mut pending = PENDING_PUSH
+            .lock()
+            .map_err(|_| "通知初始化队列已损坏".to_string())?;
         let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
-        if guard.is_none() {
-            *guard = Some(NotificationManager {
-                slots: labels
-                    .into_iter()
-                    .map(|label| Slot {
-                        label,
-                        notification: None,
-                        height: ESTIMATED_HEIGHT,
-                        visible: false,
-                        geometry: None,
-                        version: 0,
-                    })
-                    .collect(),
-                queue: VecDeque::new(),
-                order: Vec::new(),
-            });
+        let manager = guard.get_or_insert_with(|| NotificationManager::new(labels));
+        let now = Instant::now();
+        let mut out = Vec::new();
+        for payload in pending.drain(..) {
+            if let Some(item) = manager.push_payload(payload, now) {
+                out.push(item);
+            }
         }
+        SLOTS_READY.store(true, Ordering::Release);
+        out
+    };
+
+    // 锁外派发：窗口建好前积压的通知现在一次性送往对应槽位。
+    for (label, payload) in emissions {
+        let _ = app.emit_to(&label, "desktop-notification:show", &payload);
     }
-    SLOTS_READY.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -278,7 +442,7 @@ fn current_monitor(app: &tauri::AppHandle) -> Result<(tauri::Monitor, f64), Stri
     Ok((monitor, scale))
 }
 
-/// 纯几何：从右下角往上排。最新（order[0]）在最底部。
+/// 纯几何：从右下角往上排。最新（order[0]）在最底部；尚未完成前端测高的槽不参与排布。
 fn plan_layout(
     order: &[usize],
     slots: &[Slot],
@@ -294,6 +458,9 @@ fn plan_layout(
     let mut plans = Vec::with_capacity(order.len());
     for index in order {
         let slot = &slots[*index];
+        if !slot.measured || slot.notification.is_none() {
+            continue;
+        }
         let height = (slot.height.clamp(1.0, MAX_CARD_HEIGHT) * scale)
             .round()
             .max(1.0) as u32;
@@ -381,7 +548,7 @@ fn capture_plan(app: &tauri::AppHandle) -> Option<CapturePlan> {
     })
 }
 
-fn apply_capture_plan(plan: CapturePlan) {
+fn apply_capture_plan(plan: CapturePlan, kick_if_idle: bool) {
     if plan.targets.is_empty() {
         capture::stop();
         capture::set_targets(Vec::new());
@@ -393,13 +560,14 @@ fn apply_capture_plan(plan: CapturePlan) {
         plan.monitor_x,
         plan.monitor_y,
         plan.scale,
+        kick_if_idle,
     );
 }
 
 /// 读当前布局状态刷新采集裁剪目标（补位动画的每一帧都会调）。
-fn refresh_capture(app: &tauri::AppHandle) {
+fn refresh_capture(app: &tauri::AppHandle, kick_if_idle: bool) {
     if let Some(plan) = capture_plan(app) {
-        apply_capture_plan(plan);
+        apply_capture_plan(plan, kick_if_idle);
     }
 }
 
@@ -473,6 +641,7 @@ fn commit(app: &tauri::AppHandle) -> Result<Vec<MovePlan>, String> {
     };
 
     // 锁外：首次显示。`set_geometry` 会取 HWND 并投递到 UI 线程。
+    let mut newly_shown = false;
     for item in shows {
         let applied = app.get_webview_window(&item.label).is_some_and(|window| {
             desktop_surface::set_geometry(&window, rect_of(&item.geometry), true).is_ok()
@@ -480,6 +649,7 @@ fn commit(app: &tauri::AppHandle) -> Result<Vec<MovePlan>, String> {
         if !applied {
             continue;
         }
+        newly_shown = true;
         // 只写回同一版本：期间若有新的增删，这次结果作废。
         if let Ok(mut guard) = MANAGER.lock() {
             if let Some(manager) = guard.as_mut() {
@@ -493,12 +663,25 @@ fn commit(app: &tauri::AppHandle) -> Result<Vec<MovePlan>, String> {
         }
     }
 
-    refresh_capture(app);
+    refresh_capture(app, newly_shown);
     Ok(moves)
 }
 
 fn lerp(from: i32, to: i32, progress: f64) -> i32 {
     (from as f64 + (to - from) as f64 * progress).round() as i32
+}
+
+/// 按底边锚定插值几何：卡片原地增高/变矮时底边不跳到半空。
+fn interpolate_geometry(from: PresentGeometry, to: PresentGeometry, eased: f64) -> PresentGeometry {
+    let from_bottom = from.y + from.height as i32;
+    let to_bottom = to.y + to.height as i32;
+    PresentGeometry {
+        x: lerp(from.x, to.x, eased),
+        y: lerp(from_bottom, to_bottom, eased) - to.height as i32,
+        width: to.width,
+        height: to.height,
+        scale: to.scale,
+    }
 }
 
 /// 补位动画：把窗口逐帧移到目标位置。
@@ -530,7 +713,7 @@ fn start_move_animation(app: &tauri::AppHandle, moves: Vec<MovePlan>) {
                 }
             }
         }
-        refresh_capture(app);
+        refresh_capture(app, false);
         return;
     }
 
@@ -546,13 +729,7 @@ fn start_move_animation(app: &tauri::AppHandle, moves: Vec<MovePlan>) {
             let eased = 1.0 - (1.0 - progress).powi(3);
 
             for plan in &moves {
-                let geometry = PresentGeometry {
-                    x: lerp(plan.from.x, plan.to.x, eased),
-                    y: lerp(plan.from.y, plan.to.y, eased),
-                    width: plan.to.width,
-                    height: plan.to.height,
-                    scale: plan.to.scale,
-                };
+                let geometry = interpolate_geometry(plan.from, plan.to, eased);
                 if let Some(window) = app.get_webview_window(&plan.label) {
                     let _ = desktop_surface::set_geometry(&window, rect_of(&geometry), false);
                 }
@@ -568,7 +745,7 @@ fn start_move_animation(app: &tauri::AppHandle, moves: Vec<MovePlan>) {
                     }
                 }
             }
-            refresh_capture(&app);
+            refresh_capture(&app, false);
 
             if progress >= 1.0 {
                 break;
@@ -602,9 +779,20 @@ pub async fn desktop_notification_push(
     payload: NotificationPayload,
 ) -> Result<(), String> {
     if !SLOTS_READY.load(Ordering::Acquire) {
-        if let Ok(mut queue) = PENDING_PUSH.lock() {
-            queue.retain(|queued| queued.id != payload.id);
-            queue.push(payload);
+        let mut deferred = None;
+        {
+            let mut queue = PENDING_PUSH
+                .lock()
+                .map_err(|_| "通知初始化队列已损坏".to_string())?;
+            if !SLOTS_READY.load(Ordering::Acquire) {
+                queue.retain(|queued| queued.id != payload.id);
+                queue.push(payload);
+            } else {
+                deferred = Some(payload);
+            }
+        }
+        if let Some(payload) = deferred {
+            return push_ready(&app, payload);
         }
         build_in_background(app);
         return Ok(());
@@ -612,69 +800,24 @@ pub async fn desktop_notification_push(
     push_ready(&app, payload)
 }
 
-/// 后台建窗，再补发排队中的通知。重复调用只会有一次真正建窗。
+/// 后台建窗，再由 `ensure_slots` 在持锁切换 `SLOTS_READY` 时原子补发排队中的通知。
 fn build_in_background(app: tauri::AppHandle) {
     if SLOTS_BUILDING.swap(true, Ordering::AcqRel) {
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let result = ensure_slots(&app);
+        let _ = ensure_slots(&app);
         SLOTS_BUILDING.store(false, Ordering::Release);
-        if result.is_err() {
-            return;
-        }
-        let queued: Vec<NotificationPayload> = PENDING_PUSH
-            .lock()
-            .map(|mut queue| queue.drain(..).collect())
-            .unwrap_or_default();
-        for payload in queued {
-            let _ = push_ready(&app, payload);
-        }
     });
 }
 
 /// 窗口池就绪后的推送：先改内存，锁外再通知窗口。
 fn push_ready(app: &tauri::AppHandle, payload: NotificationPayload) -> Result<(), String> {
-    let mut emit: Option<(String, NotificationPayload)> = None;
-    {
+    let emit = {
         let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
         let manager = guard.as_mut().ok_or("通知管理器未初始化")?;
-
-        // 同一 id 重复弹出：复用原槽，内容就地替换（位置不变、不重建窗口）。
-        let existing = manager.order.iter().copied().find(|index| {
-            manager.slots[*index]
-                .notification
-                .as_ref()
-                .is_some_and(|current| current.id == payload.id)
-        });
-        if let Some(index) = existing {
-            let slot = &mut manager.slots[index];
-            slot.notification = Some(payload.clone());
-            emit = Some((slot.label.clone(), payload));
-        } else {
-            let free = manager
-                .slots
-                .iter()
-                .position(|slot| slot.notification.is_none());
-            match (free, manager.order.len() < MAX_VISIBLE) {
-                (Some(index), true) => {
-                    let slot = &mut manager.slots[index];
-                    slot.notification = Some(payload.clone());
-                    // 高度未知：先占位，前端测量后 present 再统一排。
-                    slot.height = ESTIMATED_HEIGHT;
-                    slot.visible = false;
-                    slot.geometry = None;
-                    manager.order.insert(0, index);
-                    emit = Some((slot.label.clone(), payload));
-                }
-                _ => {
-                    // 队列里同一 id 也去重：连续推送同一件事只留最新一条。
-                    manager.queue.retain(|queued| queued.1.id != payload.id);
-                    manager.queue.push_back((Instant::now(), payload));
-                }
-            }
-        }
-    }
+        manager.push_payload(payload, Instant::now())
+    };
 
     if let Some((label, payload)) = emit {
         app.emit_to(&label, "desktop-notification:show", &payload)
@@ -710,6 +853,7 @@ pub async fn desktop_notification_present(
             return Err("槽位空闲".into());
         }
         slot.height = height.clamp(1.0, MAX_CARD_HEIGHT);
+        slot.measured = true;
     }
 
     // 第二段：锁外查显示器、提交几何、同步采集。
@@ -845,71 +989,39 @@ pub fn desktop_notification_debug_texture(step: u32) {
     capture::debug_texture(step);
 }
 
-/// 关掉一条：其余通知只补位，队列里的补上来。
+/// 关掉一条：清理待初始化队列、等待队列或可见槽位；槽位空出后其余通知补位，队列里的补上来。
 #[tauri::command]
 pub fn desktop_notification_dismiss(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let mut emit: Option<(String, NotificationPayload)> = None;
-    let hidden: Option<String>;
+    if let Ok(mut pending) = PENDING_PUSH.lock() {
+        pending.retain(|payload| payload.id != id);
+    }
 
     // 第一段：锁内只改内存状态，不碰窗口。
-    {
+    let (hidden, emit) = {
         let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
-        let manager = guard.as_mut().ok_or("通知管理器未初始化")?;
-
-        let Some(index) = manager.order.iter().copied().find(|index| {
-            manager.slots[*index]
-                .notification
-                .as_ref()
-                .is_some_and(|current| current.id == id)
-        }) else {
+        let Some(manager) = guard.as_mut() else {
             return Ok(());
         };
+        manager.dismiss_id(&id, Instant::now())
+    };
 
-        manager.order.retain(|slot_index| *slot_index != index);
-        let label = {
-            let slot = &mut manager.slots[index];
-            slot.notification = None;
-            slot.height = ESTIMATED_HEIGHT;
-            slot.visible = false;
-            slot.geometry = None;
-            slot.version += 1;
-            slot.label.clone()
-        };
-        hidden = Some(label);
+    let Some(label) = hidden else {
+        return Ok(());
+    };
 
-        // 队列里还有：占用刚空出来的槽，等它 present 时统一排。
-        // 排太久的旧结果直接丢掉：那是"历史"，不该在槽位空出来时补显。
-        while let Some((queued_at, next)) = manager.queue.pop_front() {
-            if queued_at.elapsed() > QUEUE_MAX_AGE {
-                continue;
-            }
-            let slot = &mut manager.slots[index];
-            slot.notification = Some(next.clone());
-            slot.height = ESTIMATED_HEIGHT;
-            slot.visible = false;
-            slot.geometry = None;
-            manager.order.insert(0, index);
-            emit = Some((slot.label.clone(), next));
-            break;
-        }
+    // 第二段：锁外隐藏窗口并通知页面重置。
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = desktop_surface::hide(&window);
     }
+    let _ = app.emit_to(&label, "desktop-notification:reset", ());
 
-    // 第二段：锁外隐藏窗口、通知页面、清帧。
-    if let Some(label) = hidden {
-        if let Some(window) = app.get_webview_window(&label) {
-            let _ = desktop_surface::hide(&window);
-        }
-        let _ = app.emit_to(&label, "desktop-notification:reset", ());
-        // 槽会被下一条通知复用：旧帧必须清掉，否则新通知会先看到上一条的画面。
-        capture::clear_frame(&label);
-    }
-
-    // 第三段：锁外补位（commit 内部再分阶段拿锁），只移动受影响的窗口。
+    // 第三段：先提交新布局（同步更新采集 TARGETS，使该槽不再被采集），再清旧帧并补位。
     let moves = commit(&app)?;
+    capture::clear_frame(&label);
     start_move_animation(&app, moves);
 
-    if let Some((label, payload)) = emit {
-        app.emit_to(&label, "desktop-notification:show", &payload)
+    if let Some((next_label, payload)) = emit {
+        app.emit_to(&next_label, "desktop-notification:show", &payload)
             .map_err(|error| format!("无法通知通知窗口：{error}"))?;
     }
     Ok(())
@@ -930,47 +1042,185 @@ pub fn desktop_notification_clear_extreme(app: tauri::AppHandle) -> Result<(), S
         pending.retain(|payload| !payload.id.starts_with(PREFIX));
     }
 
-    let mut hidden_labels: Vec<String> = Vec::new();
-    {
+    let hidden_labels = {
         let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
         let Some(manager) = guard.as_mut() else {
             return Ok(());
         };
-
-        manager
-            .queue
-            .retain(|queued| !queued.1.id.starts_with(PREFIX));
-
-        let order = std::mem::take(&mut manager.order);
-        for index in order {
-            let is_extreme = manager
-                .slots
-                .get(index)
-                .and_then(|slot| slot.notification.as_ref())
-                .is_some_and(|payload| payload.id.starts_with(PREFIX));
-            if is_extreme {
-                let slot = &mut manager.slots[index];
-                slot.notification = None;
-                slot.height = ESTIMATED_HEIGHT;
-                slot.visible = false;
-                slot.geometry = None;
-                slot.version += 1;
-                hidden_labels.push(slot.label.clone());
-            } else {
-                manager.order.push(index);
-            }
-        }
-    }
+        manager.clear_prefix(PREFIX)
+    };
 
     for label in &hidden_labels {
         if let Some(window) = app.get_webview_window(label) {
             let _ = desktop_surface::hide(&window);
         }
         let _ = app.emit_to(label, "desktop-notification:reset", ());
-        capture::clear_frame(label);
     }
 
     let moves = commit(&app)?;
+    for label in &hidden_labels {
+        capture::clear_frame(label);
+    }
     start_move_animation(&app, moves);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(id: &str, title: &str) -> NotificationPayload {
+        NotificationPayload {
+            id: id.to_string(),
+            title: title.to_string(),
+            body: None,
+            source: None,
+            meta: None,
+            time: None,
+            tone: None,
+            duration_ms: None,
+            action: None,
+            buttons: Vec::new(),
+        }
+    }
+
+    fn make_manager() -> NotificationManager {
+        NotificationManager::new((0..MAX_VISIBLE).map(label_for).collect())
+    }
+
+    #[test]
+    fn queue_promotes_fifo_and_skips_expired() {
+        let mut manager = make_manager();
+        let t0 = Instant::now();
+        for i in 0..MAX_VISIBLE {
+            assert!(manager
+                .push_payload(sample(&format!("n-{i}"), "ok"), t0)
+                .is_some());
+        }
+        // 第 4、5 条进入等待队列。
+        assert!(manager.push_payload(sample("q-old", "old"), t0).is_none());
+        let t_fresh = t0 + Duration::from_secs(15);
+        assert!(manager
+            .push_payload(sample("q-fresh", "fresh"), t_fresh)
+            .is_none());
+
+        // 25s 后关闭 n-0：q-old 已超过 20s 被丢弃，q-fresh（10s）正常补位。
+        let t_dismiss = t0 + Duration::from_secs(25);
+        let (hidden, promoted) = manager.dismiss_id("n-0", t_dismiss);
+        assert_eq!(hidden.as_deref(), Some("desktop-notification-0"));
+        let (label, next) = promoted.expect("fresh queued notification should promote");
+        assert_eq!(label, "desktop-notification-0");
+        assert_eq!(next.id, "q-fresh");
+        assert!(!manager.slots[0].measured);
+        assert!(!manager.slots[0].visible);
+    }
+
+    #[test]
+    fn dismiss_removes_queued_notification_before_it_can_promote() {
+        let mut manager = make_manager();
+        let now = Instant::now();
+        for i in 0..MAX_VISIBLE {
+            manager.push_payload(sample(&format!("v-{i}"), "visible"), now);
+        }
+        manager.push_payload(sample("queued-cancel", "cancel"), now);
+        manager.push_payload(sample("queued-keep", "keep"), now);
+
+        // 取消仍在队列里的条目：不隐藏任何可见窗口，也不应再在后续补位中复活。
+        let (hidden, promoted) = manager.dismiss_id("queued-cancel", now);
+        assert!(hidden.is_none());
+        assert!(promoted.is_none());
+
+        let (_, promoted) = manager.dismiss_id("v-0", now);
+        assert_eq!(promoted.map(|(_, p)| p.id).as_deref(), Some("queued-keep"));
+    }
+
+    #[test]
+    fn same_id_in_place_update_preserves_measured_and_geometry() {
+        let mut manager = make_manager();
+        let now = Instant::now();
+        manager.push_payload(sample("approval-1", "pending"), now);
+        manager.slots[0].height = 140.0;
+        manager.slots[0].measured = true;
+        manager.slots[0].visible = true;
+        let geom = PresentGeometry {
+            x: 1000,
+            y: 800,
+            width: 360,
+            height: 140,
+            scale: 1.0,
+        };
+        manager.slots[0].geometry = Some(geom);
+
+        let emit = manager.push_payload(sample("approval-1", "allowed"), now);
+        assert_eq!(
+            emit.as_ref()
+                .map(|(label, p)| (label.as_str(), p.title.as_str())),
+            Some(("desktop-notification-0", "allowed"))
+        );
+        assert!(manager.slots[0].measured);
+        assert!(manager.slots[0].visible);
+        assert_eq!(manager.slots[0].geometry, Some(geom));
+    }
+
+    #[test]
+    fn plan_layout_skips_unmeasured_slots() {
+        let mut manager = make_manager();
+        let now = Instant::now();
+        manager.push_payload(sample("a", "A"), now);
+        manager.slots[0].height = 120.0;
+        manager.slots[0].measured = true;
+        // 第二个槽刚分配/补位，前端尚未测高：绝不能被其他槽的 commit 提前显示。
+        manager.push_payload(sample("b", "B"), now);
+
+        let plans = plan_layout(&manager.order, &manager.slots, (0, 0, 1920, 1080), 1.0);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].0, 0);
+        assert_eq!(plans[0].1.height, 120);
+    }
+
+    #[test]
+    fn clear_prefix_clears_slots_and_queue_only_for_matching_prefix() {
+        let mut manager = make_manager();
+        let now = Instant::now();
+        manager.push_payload(sample("extreme-1", "E1"), now);
+        manager.push_payload(sample("updater-1", "U1"), now);
+        manager.push_payload(sample("extreme-2", "E2"), now);
+        manager.push_payload(sample("extreme-queued", "EQ"), now);
+        manager.push_payload(sample("other-queued", "OQ"), now);
+
+        let hidden = manager.clear_prefix("extreme-");
+        assert_eq!(hidden.len(), 2);
+        assert_eq!(manager.order.len(), 1);
+        assert_eq!(
+            manager.slots[manager.order[0]]
+                .notification
+                .as_ref()
+                .map(|p| p.id.as_str()),
+            Some("updater-1")
+        );
+        assert_eq!(manager.queue.len(), 1);
+        assert_eq!(manager.queue[0].1.id, "other-queued");
+    }
+
+    #[test]
+    fn bottom_anchored_interpolation_does_not_jump_on_in_place_shrink() {
+        let from = PresentGeometry {
+            x: 1544,
+            y: 860,
+            width: 360,
+            height: 140,
+            scale: 1.0,
+        };
+        let to = PresentGeometry {
+            x: 1544,
+            y: 920,
+            width: 360,
+            height: 80,
+            scale: 1.0,
+        };
+        // 底边都在 y=1000，卡片原地变矮时首帧也应直接贴齐 y=920，不往上跳 60px。
+        let start = interpolate_geometry(from, to, 0.0);
+        assert_eq!(start.y, 920);
+        assert_eq!(start.height, 80);
+    }
 }

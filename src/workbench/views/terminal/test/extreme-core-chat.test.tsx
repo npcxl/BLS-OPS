@@ -5,6 +5,7 @@ import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import type { AgentEvent, AgentSnapshot, AgentStep } from "@/api/types/agent";
 import { useExtremeStore } from "@/stores/extreme-store";
+import { emptyServer, useDomainStore } from "@/stores/domain-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { ExtremeCoreView } from "../extreme-core/ExtremeCoreView";
 
@@ -491,6 +492,45 @@ it("执行中补一句交给正在跑的任务，不再被挡回", async () => {
     expect(holder.textContent).toContain("只看容器里的");
 
     // 收尾：后端确认终态，避免测试结束时还有运行中的卡片。
+    await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
+    await flushAgent();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    run.mockRestore();
+    snap.mockRestore();
+    steer.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("状态查询失败时保留运行中的任务和待发送草稿", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
+    () => new Promise<AgentSnapshot>(() => undefined),
+  );
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ status: "running" }));
+  const steer = vi.spyOn(opsApi, "aiAgentSteer").mockResolvedValue(true);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const sessionId = "extreme-snapshot-error";
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.90");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "检查服务");
+    const taskId = run.mock.calls[0][0].taskId;
+    snap.mockRejectedValue(new Error("snapshot unavailable"));
+    await submit(holder, "继续检查");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(steer).not.toHaveBeenCalled();
+    expect(holder.textContent).toContain("无法确认当前任务状态");
+    expect(useExtremeStore.getState().draft).toBe("继续检查");
     await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
     await flushAgent();
   } finally {
@@ -1008,6 +1048,8 @@ it("重进时发现任务已结束：补上结论与卡片", async () => {
   const store = useExtremeStore.getState();
   store.pushMessage({ id: "m-user", role: "user", text: "看看这台机器", taskId: "task-done" });
   store.pushMessage({ id: "m-reply", role: "assistant", text: "" });
+  store.pushMessage({ id: "m-later-user", role: "user", text: "后来问的问题" });
+  store.pushMessage({ id: "m-later-reply", role: "assistant", text: "后来问题的回答" });
   try {
     await act(async () => root.render(<ExtremeCoreView />));
     await flushAgent();
@@ -1017,6 +1059,8 @@ it("重进时发现任务已结束：补上结论与卡片", async () => {
     expect(card.steps).toHaveLength(1);
     // 重进后恢复结论和已完成的工具记录。
     expect(holder.textContent).toContain("机器正常，nginx 在跑。");
+    expect(useExtremeStore.getState().messages.find((message) => message.id === "m-reply")?.text).toContain("机器正常");
+    expect(useExtremeStore.getState().messages.find((message) => message.id === "m-later-reply")?.text).toBe("后来问题的回答");
     expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("处理过程");
     // 计数说的是"执行了几个操作"，不再暴露"工具调用"这类内部说法。
     expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("1 个操作");
@@ -1032,7 +1076,7 @@ it("重进时发现任务已结束：补上结论与卡片", async () => {
   }
 });
 
-it("新建任务直接建空白任务进欢迎态，不弹窗", async () => {
+it("新建任务选择服务器后创建空白对话", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -1040,6 +1084,8 @@ it("新建任务直接建空白任务进欢迎态，不弹窗", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   channels.clear();
+  const previousServers = useDomainStore.getState().servers;
+  useDomainStore.setState({ servers: [{ ...emptyServer(), id: `server-${sessionId}`, name: "server", host: "203.0.113.71" }] });
   useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.71");
   // 先有一条消息，才不是"本来就在欢迎态"。
   useExtremeStore.getState().ensureWorkspace();
@@ -1056,17 +1102,23 @@ it("新建任务直接建空白任务进欢迎态，不弹窗", async () => {
     expect(create).toBeTruthy();
     await act(async () => create!.click());
 
+    expect(useExtremeStore.getState().workspaceId).toBe(before);
+    const serverOption = Array.from(document.body.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("root@203.0.113.71:22"),
+    );
+    expect(serverOption).toBeTruthy();
+    await act(async () => serverOption!.click());
+
     const after = useExtremeStore.getState();
     // 新任务当场分配 id、对话清空、进入欢迎态。
     expect(after.workspaceId).not.toBe(before);
     expect(after.messages).toHaveLength(0);
-    // 不能有弹窗，文件夹选择只是欢迎页里的可选项。
-    expect(holder.querySelector(".ant-modal")).toBeNull();
     expect(holder.textContent).toContain("选择本机文件夹（可选）");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
+    useDomainStore.setState({ servers: previousServers });
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);
@@ -2550,7 +2602,7 @@ it("气泡下有复制 / 引用 / 编辑，编辑与引用把文本送回输入�
 
 /* ---------------- MAX 强制计划 / 执行前说明 ---------------- */
 
-it("MAX：计划卡在右上角，说明在命令上方；同组重复事件只留一条说明", async () => {
+it("MAX：任务列表显示计划，说明在命令上方；同组重复事件只留一条说明", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
   const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot());
   const providers = vi.spyOn(opsApi, "aiProviderList").mockResolvedValue([
@@ -2647,7 +2699,7 @@ it("MAX：计划卡在右上角，说明在命令上方；同组重复事件只�
     await flushAgent();
 
     const text = holder.textContent ?? "";
-    expect(text).toContain("执行计划");
+    expect(text).toContain("任务列表");
     expect(text).toContain("检查 Nginx 配置");
     // 说明必须排在命令上方。
     expect(text.indexOf("先看看站点配置指向哪个目录。")).toBeGreaterThanOrEqual(0);

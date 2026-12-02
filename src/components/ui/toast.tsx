@@ -79,9 +79,10 @@ interface ToastItem {
   actions?: ToastAction[];
 }
 
-/** 错误最多堆 3 条、轻提示 2 条：够看见，又不至于糊满屏幕。 */
+/** 错误最多堆 3 条、普通轻提示 2 条、复制胶囊 1 条：互不挤占，又不至于糊满屏幕。 */
 const MAX_ALERTS = 3;
 const MAX_NOTES = 2;
+const MAX_COPY_NOTES = 1;
 /** 错误默认常驻；临时性错误（扫描失败之类）显式 persist:false，给 8s。 */
 const ERROR_TTL_MS = 8000;
 const NOTE_TTL_MS = 3200;
@@ -89,6 +90,7 @@ const NOTE_TTL_MS = 3200;
 const DETAIL_COLLAPSE_AT = 160;
 
 let items: ToastItem[] = [];
+const timers = new Map<string, number>();
 const listeners = new Set<(next: ToastItem[]) => void>();
 
 const emit = () => {
@@ -96,9 +98,35 @@ const emit = () => {
   for (const listener of listeners) listener(next);
 };
 
+function clearTimer(id: string): void {
+  const handle = timers.get(id);
+  if (handle !== undefined) {
+    window.clearTimeout(handle);
+    timers.delete(id);
+  }
+}
+
+function clearAllTimers(): void {
+  for (const handle of timers.values()) {
+    window.clearTimeout(handle);
+  }
+  timers.clear();
+}
+
+function scheduleDismiss(id: string, ttl: number): void {
+  clearTimer(id);
+  const handle = window.setTimeout(() => {
+    timers.delete(id);
+    dismissToast(id);
+  }, ttl);
+  timers.set(id, handle);
+}
+
 export function dismissToast(id: string): void {
+  clearTimer(id);
+  const before = items.length;
   items = items.filter((item) => item.id !== id);
-  emit();
+  if (items.length !== before) emit();
 }
 
 /**
@@ -109,20 +137,25 @@ export function dismissToast(id: string): void {
  * 与已渲染的组件拿到两份模块状态）。
  */
 export function clearToasts(): void {
+  clearAllTimers();
   items = [];
   emit();
 }
 
-/** 同一条提示的指纹：标题 + 文案 + 详情都相同才算重复。 */
-function fingerprint(item: Pick<ToastItem, "tone" | "message" | "title" | "detail">): string {
-  return [item.tone, item.title ?? "", item.message, item.detail ?? ""].join("\u0000");
+/** 同一条提示的指纹：形态 + 标题 + 文案 + 详情都相同才算重复。 */
+function fingerprint(
+  item: Pick<ToastItem, "variant" | "tone" | "message" | "title" | "detail">,
+): string {
+  return [item.variant ?? "", item.tone, item.title ?? "", item.message, item.detail ?? ""].join(
+    "\u0000",
+  );
 }
 
 /**
  * 弹一条提示。
  *
  * 完全相同的一条已经在屏幕上时不再堆叠（用户连点几次「重试」失败时，
- * 屏幕上只留一条而不是一墙）。
+ * 屏幕上只留一条而不是一墙），同时真正重置其自动关闭计时器并刷新可变操作。
  */
 export function pushToast(
   message: string,
@@ -154,23 +187,50 @@ export function pushToast(
         : NOTE_TTL_MS;
 
   const key = fingerprint(next);
-  const duplicate = items.find((item) => fingerprint(item) === key);
-  if (duplicate) {
-    // 已存在：把它的计时器重置（用户刚又触发了一次，说明还需要看）。
-    if (!persist) {
-      window.setTimeout(() => dismissToast(duplicate.id), ttl);
+  const duplicateIndex = items.findIndex((item) => fingerprint(item) === key);
+  if (duplicateIndex !== -1) {
+    const duplicate = items[duplicateIndex];
+    // 刷新可变元数据（例如重试回调、label、persist），并真正重置/取消旧计时器。
+    items = items.map((entry, idx) =>
+      idx === duplicateIndex
+        ? {
+            ...entry,
+            label: next.label ?? entry.label,
+            persist: next.persist,
+            outcomeUnknown: next.outcomeUnknown ?? entry.outcomeUnknown,
+            copyText: next.copyText ?? entry.copyText,
+            actions: next.actions ?? entry.actions,
+          }
+        : entry,
+    );
+    if (persist) {
+      clearTimer(duplicate.id);
+    } else {
+      scheduleDismiss(duplicate.id, ttl);
     }
+    emit();
     return;
   }
 
-  items = [...items, next];
-  // 分池裁剪：错误不会被轻提示挤掉，反之亦然。
-  const alerts = items.filter((entry) => entry.tone === "error" || entry.tone === "warning").slice(-MAX_ALERTS);
-  const notes = items.filter((entry) => entry.tone !== "error" && entry.tone !== "warning").slice(-MAX_NOTES);
-  items = [...alerts, ...notes];
+  const combined = [...items, next];
+  const isAlert = (entry: ToastItem) => entry.tone === "error" || entry.tone === "warning";
+  // 分池裁剪：顶部告警、底部复制胶囊、右下角轻提示互不挤占。
+  const alerts = combined.filter(isAlert).slice(-MAX_ALERTS);
+  const copyNotes = combined
+    .filter((entry) => !isAlert(entry) && entry.variant === "copy")
+    .slice(-MAX_COPY_NOTES);
+  const notes = combined
+    .filter((entry) => !isAlert(entry) && entry.variant !== "copy")
+    .slice(-MAX_NOTES);
+  const kept = [...alerts, ...copyNotes, ...notes];
+  const keptIds = new Set(kept.map((entry) => entry.id));
+  for (const entry of combined) {
+    if (!keptIds.has(entry.id)) clearTimer(entry.id);
+  }
+  items = kept;
   emit();
-  if (!persist) {
-    window.setTimeout(() => dismissToast(next.id), ttl);
+  if (!persist && keptIds.has(next.id)) {
+    scheduleDismiss(next.id, ttl);
   }
 }
 
@@ -338,7 +398,7 @@ function AlertCard({ item }: { item: ToastItem }) {
           <button
             type="button"
             aria-label="dismiss"
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
             onClick={() => dismissToast(item.id)}
           >
             <X size={11} />

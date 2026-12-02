@@ -129,14 +129,14 @@ export function CommandResultPanel({ result }: { result: CommandExecutionResult 
           {result.raw.command_executed}
         </code>
         <span className="text-10 tabular-nums text-fg-subtle">{result.raw.duration_ms} ms</span>
-        <div className="flex items-center gap-0.5 rounded-[7px] bg-surface-2 p-0.5">
+        <div className="flex items-center gap-0.5 rounded-[8px] bg-surface-2 p-0.5">
           {headerOptions.map((option) => (
             <button
               key={option.id}
               type="button"
               onClick={() => setTab(option.id)}
               className={cn(
-                "rounded-[5px] px-2 py-0.5 text-10 transition-colors",
+                "rounded-[6px] px-2 py-0.5 text-10 transition-colors",
                 tab === option.id ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg",
               )}
             >

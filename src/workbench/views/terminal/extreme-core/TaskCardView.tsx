@@ -83,7 +83,7 @@ export function TaskCardView({
   const elapsed = task.updatedAt - task.createdAt;
 
   return (
-    <section className="min-w-0 overflow-hidden rounded-2xl border border-line/60 bg-surface-2 text-fg shadow-[0_2px_12px_rgb(0_0_0/0.04)]">
+    <section className="min-w-0 overflow-hidden rounded-xl border border-line/60 bg-surface-2 text-fg">
       <header className="flex flex-wrap items-center gap-2 px-5 pb-1 pt-4">
         <Icon size={14} className="shrink-0 text-fg-subtle" />
         <span className="min-w-0 flex-1 break-words text-13 font-medium leading-5">{task.title}</span>

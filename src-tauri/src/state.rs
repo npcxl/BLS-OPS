@@ -41,6 +41,8 @@ pub struct AppState {
     /// 内存态、按 taskId / workspaceId 归属；重启后清空（历史 Diff 不会随服务器
     /// 再次修改而变，但也不跨进程持久化）。
     pub changes: crate::agent::ChangeRegistry,
+    /// 超能模式已核验服务注册表与单次确认/执行令牌。
+    pub service_registry: crate::agent::ServiceRegistry,
     /// 命令检索的收藏/使用快照：避免每次按键都开库查两张表。
     pub command_search: crate::command_center::CommandSearchCache,
     /// 文件传输任务中心（上传 / 下载队列，内存态 + 可取消）。
@@ -68,6 +70,7 @@ impl AppState {
             ai_reviews: AiReviewRegistry::default(),
             agents: crate::agent::AgentRegistry::default(),
             changes: crate::agent::ChangeRegistry::default(),
+            service_registry: crate::agent::ServiceRegistry::default(),
             command_search: crate::command_center::CommandSearchCache::default(),
             transfers: Arc::new(crate::transfer::TransferCenter::new()),
             database: DatabaseManager::default(),

@@ -53,7 +53,7 @@ export function NewGroupInput({
         }}
         placeholder={t("Group name, press Enter to save")}
         spellCheck={false}
-        className="h-[24px] min-w-0 flex-1 rounded-[5px] border border-accent bg-surface-2 px-1.5 text-11 text-fg outline-none placeholder:text-fg-subtle"
+        className="h-[24px] min-w-0 flex-1 rounded-[6px] border border-accent bg-surface-2 px-1.5 text-11 text-fg outline-none placeholder:text-fg-subtle"
       />
       <button
         type="button"

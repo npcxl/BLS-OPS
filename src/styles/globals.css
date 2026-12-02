@@ -38,6 +38,13 @@
   *::before,
   *::after {
     box-sizing: border-box;
+    /*
+     * Tailwind v4 的 `border-*` / `divide-*` 默认颜色是 `currentColor`，
+     * 于是一个裸 `border-b` 就是一条**文字色**实线 —— 全仓上百处"多余描边"
+     * 大多来自这里。统一兜底成发丝档：显式写了 `border-danger` 之类的仍然生效，
+     * 没写颜色的边框自动降到几乎看不见，符合"靠色阶分层"的视觉语言。
+     */
+    border-color: var(--hairline);
   }
 
   ::selection {
@@ -252,13 +259,71 @@
     background: transparent;
   }
 
+  /*
+   * 焦点环：必须看得见（键盘可达性），但在 Antigravity 语言里不做粗硬描边 ——
+   * 用半透明强调色外环 + 1px 偏移，落在任何底色上都能分辨。
+   * 单个组件若已有内联 focus 样式，仍以组件的为准（就近覆盖）。
+   */
   :focus-visible {
-    outline: 2px solid rgb(var(--accent));
-    outline-offset: 2px;
+    outline: 2px solid rgb(var(--accent) / 0.6);
+    outline-offset: 1px;
   }
 }
 
 @layer components {
+  /* ── Antigravity 视觉原语 ───────────────────────────────────────────────
+   * 这些类是全应用的"最小语法"，业务页面只组合它们，不再自造一套标题 /
+   * 徽章 / 分隔线写法。全部随 `data-theme` 自动换色，不出现写死色值。
+   */
+
+  /*
+   * eyebrow：区块的极简标题。
+   * 11px、半粗、低饱和度、轻微字距 —— 用来分隔区块而不画粗分割线。
+   * 中文不做 uppercase（会把数字和字母拉得不协调），只给西文加字距。
+   */
+  .ops-eyebrow {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.5;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: rgb(var(--fg-subtle));
+  }
+
+  /* 分组标题右侧常挂的计数 / 操作，视觉上跟随 eyebrow。 */
+  .ops-eyebrow-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 22px;
+  }
+
+  /*
+   * chip：键值行里的类型徽标、端口映射、标签。
+   * 柔和填充 + 6px 圆角，等宽数字，长内容可截断。
+   */
+  .ops-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 1px 6px;
+    border-radius: var(--radius-badge);
+    background: rgb(var(--fg) / 0.055);
+    color: rgb(var(--fg-muted));
+    font-size: 11px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .ops-chip--mono {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: -0.01em;
+  }
+
   /*
    * 原生 select 的箭头由我们自己画。
    *
@@ -319,44 +384,38 @@
     background: rgb(var(--shell));
   }
 
-  /* 浮层面板：足够遮蔽度的实色（菜单/弹窗/抽屉不能透出背后的表格）。
-     透明度写在 `--overlay` 里成对定义，这里只引用。 */
+  /* 浮层面板：无描边线条，靠柔和投影与实色表面承托层次。 */
   .glass-panel {
     background: rgb(var(--overlay));
-    border: 1px solid rgb(var(--divider) / 0.9);
-    box-shadow: 0 20px 60px rgb(15 23 42 / 0.08);
+    border: 0;
+    box-shadow: 0 20px 60px rgb(15 23 42 / 0.12), 0 2px 10px rgb(15 23 42 / 0.06);
   }
 
   .glass-panel-strong {
     background: rgb(var(--overlay));
-    border: 1px solid rgb(var(--divider));
-    box-shadow: 0 24px 64px rgb(15 23 42 / 0.18);
+    border: 0;
+    box-shadow: 0 24px 64px -8px rgb(15 23 42 / 0.2), 0 4px 16px -4px rgb(15 23 42 / 0.08);
   }
 
   /*
-   * 扁平确认卡（`Modal bare`）。
-   *
-   * 参考 Material 3 / Gemini 的确认框：**不画描边、不切分隔线**，靠一层
-   * 大投影把卡片从遮罩上"托起来"，圆角 24px；危险色只出现在一行提示与
-   * 确认按钮上。底色仍用 `--overlay`，背后的表格不会透出来。
+   * 扁平确认卡（`Modal bare`）：无描边、无分隔线，靠大投影托起。
    */
   .dialog-plain {
     background: rgb(var(--overlay));
-    border: 1px solid rgb(var(--line) / 0.65);
-    box-shadow: 0 24px 64px -12px rgb(15 23 42 / 0.2), 0 4px 16px -4px rgb(15 23 42 / 0.08);
+    border: 0;
+    box-shadow: 0 24px 64px -12px rgb(15 23 42 / 0.22), 0 4px 16px -4px rgb(15 23 42 / 0.08);
   }
 
   :root[data-theme="dark"] .glass-panel {
-    box-shadow: 0 20px 60px rgb(0 0 0 / 0.42);
+    box-shadow: 0 20px 60px rgb(0 0 0 / 0.48);
   }
 
   :root[data-theme="dark"] .dialog-plain {
-    border-color: rgb(var(--line) / 0.55);
-    box-shadow: 0 28px 72px -12px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.04) inset;
+    box-shadow: 0 28px 72px -12px rgb(0 0 0 / 0.68);
   }
 
   :root[data-theme="dark"] .glass-panel-strong {
-    box-shadow: 0 24px 64px rgb(0 0 0 / 0.55);
+    box-shadow: 0 24px 64px rgb(0 0 0 / 0.6);
   }
 
   /* liquid-glass-react 是照"绝对居中的胶囊"设计的：它的外壳 div 自带
@@ -500,10 +559,9 @@
   }
 
   :root[data-theme="dark"] .ops-tooltip {
-    background: rgb(var(--surface-2));
-    border-color: rgb(var(--line-strong) / 0.75);
+    background: rgb(var(--overlay));
     color: rgb(var(--fg));
-    box-shadow: 0 10px 28px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.18);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.42), 0 2px 8px rgb(0 0 0 / 0.22);
   }
 
   @keyframes ops-tooltip-in {

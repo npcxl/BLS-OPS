@@ -597,6 +597,32 @@ fn english_tool_schemas_are_fully_english() {
 }
 
 #[test]
+fn explicit_service_inventory_routes_to_the_matching_discovery() {
+    use super::runner::requested_service_inventory;
+    assert_eq!(requested_service_inventory("查看所有Nginx服务"), Some("nginx"));
+    assert_eq!(requested_service_inventory("看看 Docker 服务"), Some("docker"));
+    assert_eq!(requested_service_inventory("查看 Nginx 配置"), None);
+    assert_eq!(requested_service_inventory("查看所有 Nginx 日志"), None);
+    assert_eq!(requested_service_inventory("列出所有 Docker 容器"), Some("docker"));
+    assert_eq!(requested_service_inventory("List all Kubernetes pods"), Some("k8s"));
+    assert_eq!(requested_service_inventory("Nginx 配置怎么写？"), None);
+}
+
+#[test]
+fn service_tools_bind_to_plan_steps_only_in_plan_mode() {
+    for required in [true, false] {
+        let schemas = super::tools::tool_schemas_lang(required, Lang::En);
+        for name in ["discover_services", "show_service_list"] {
+            let tool = schemas.as_array().unwrap().iter()
+                .find(|tool| tool.pointer("/function/name").and_then(serde_json::Value::as_str) == Some(name))
+                .unwrap();
+            let fields = tool.pointer("/function/parameters/required").and_then(serde_json::Value::as_array).unwrap();
+            assert_eq!(fields.iter().any(|field| field.as_str() == Some("step")), required);
+        }
+    }
+}
+
+#[test]
 fn approval_exposes_readable_command_summary_and_impact() {
     let planned = plan_tool(
         "run_shell",
@@ -1786,11 +1812,9 @@ mod loop_tests {
     }
 
     #[tokio::test]
-    async fn child_delegation_is_reconsidered_before_serial_probes_start() {
+    async fn child_delegation_uses_the_initial_plan_without_a_review_round() {
         let io = ParallelIo {
             base: FakeIo::new(&[
-                r#"<tool name="submit_plan">{"steps":[{"id":"disk","title":"磁盘","action":"查磁盘","verify":"使用量","kind":"probe"},{"id":"memory","title":"内存","action":"查内存","verify":"使用量","kind":"probe"}]}</tool>"#,
-                r#"<tool name="run_shell">{"step":"disk","command":"df -h"}</tool><tool name="run_shell">{"step":"memory","command":"free -h"}</tool>"#,
                 r#"<tool name="submit_plan">{"steps":[{"id":"health","title":"健康检查","action":"核查磁盘和内存","verify":"各项有输出","kind":"probe"}]}</tool>"#,
                 r#"<tool name="parallel_readonly_agents">{"step":"health","tasks":[{"title":"磁盘","goal":"check disk"},{"title":"内存","goal":"check memory"}]}</tool>"#,
                 "健康检查完成。",
@@ -1827,17 +1851,16 @@ mod loop_tests {
                 .iter()
                 .filter(|step| step.category == Some(crate::agent::StepCategory::Internal))
                 .count(),
-            2
+            0
         );
         assert_eq!(snapshot.plan.unwrap().step("health").unwrap().state, "done");
     }
 
     #[tokio::test]
-    async fn child_delegation_review_allows_serial_fallback_after_one_round() {
+    async fn dependent_probes_run_directly_without_a_delegation_review_round() {
         let lookup = r#"<tool name="run_shell">{"step":"service","command":"systemctl status nginx"}</tool>"#;
         let io = FakeIo::new(&[
             r#"<tool name="submit_plan">{"steps":[{"id":"service","title":"定位服务","action":"获取服务信息","verify":"找到服务","kind":"probe"},{"id":"logs","title":"查日志","action":"读取已定位服务的日志","verify":"取得日志","kind":"probe"}]}</tool>"#,
-            lookup,
             lookup,
             r#"<tool name="run_shell">{"step":"logs","command":"journalctl -u nginx -n 10"}</tool>"#,
             "已定位服务并读取日志。",
@@ -1857,6 +1880,9 @@ mod loop_tests {
             .steps
             .iter()
             .any(|step| step.tool == "child_agent"));
+        assert!(!handle.snapshot().steps.iter().any(|step| {
+            step.category == Some(crate::agent::StepCategory::Internal)
+        }));
     }
 
     #[tokio::test]
@@ -3884,6 +3910,19 @@ mod loop_tests {
         r#"<tool name="run_shell">{"command":"uname -a","step":"s1"}</tool>"#;
     const STEP_WRITE_CALL: &str =
         r#"<tool name="run_shell">{"command":"systemctl restart nginx","step":"s1"}</tool>"#;
+
+    #[tokio::test]
+    async fn revising_a_plan_keeps_the_latest_tool_result() {
+        let io = FakeIo::new(&[PLAN_CALL, STEP_READ_CALL, PLAN_CALL, "检查完成。"]);
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        let mut input = loop_input(None);
+        input.plan_required = true;
+
+        run_loop(&handle, &input, &io, None).await.unwrap();
+        let plan = handle.snapshot().plan.expect("plan should be present");
+        assert_eq!(plan.revision, 2);
+        assert_eq!(plan.steps[0].state, "done");
+    }
 
     /// MAX：计划之前任何工具都不下发；提交后带 step 的工具才执行。
     #[tokio::test]

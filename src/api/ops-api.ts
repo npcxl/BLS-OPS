@@ -25,6 +25,11 @@ import type {
   FileChangeDetail,
   FileChangeSummary,
   NetChangeSet,
+  ServiceActionDecision,
+  ServiceActionKind,
+  ServiceActionResult,
+  ServiceDetailPayload,
+  ServiceListItem,
 } from "@/api/types/agent";
 
 import type {
@@ -1463,6 +1468,42 @@ export const opsApi = {
   /** 取一条变更的实际 Diff（用的是记录当时保存的快照，不随服务器再变）。 */
   aiAgentFileChangeDetail: (changeId: string) =>
     invoke<FileChangeDetail>("agent_file_change_detail", { changeId }),
+  /** 超能服务列表：只读复查历史或断连后的服务，刷新能力与实时状态。 */
+  extremeServiceReverify: (request: {
+    service: ServiceListItem;
+    sessionId: string;
+    permissionMode?: string;
+    autoApproveWrites?: boolean;
+  }) => invoke<ServiceListItem>("extreme_service_reverify", { request }),
+  /** 超能服务列表：类型化动作准备（后端重解目标 + 权限判定 + 确认卡/执行令牌）。 */
+  extremeServiceActionPrepare: (request: {
+    serviceId: string;
+    service?: ServiceListItem;
+    action: ServiceActionKind;
+    workspaceId?: string | null;
+    serverId?: string | null;
+    sessionId: string;
+    permissionMode?: string;
+    autoApproveWrites?: boolean;
+    locale?: string;
+  }) => invoke<ServiceActionDecision>("extreme_service_action_prepare", { request }),
+  /** 超能服务列表：执行经批准的固定适配器动作，并只读复查目标状态。 */
+  extremeServiceActionExecute: (request: {
+    approvalId?: string | null;
+    executionToken?: string | null;
+    serviceId: string;
+    action: ServiceActionKind;
+    sessionId: string;
+    approved: boolean;
+    permissionMode?: string;
+    autoApproveWrites?: boolean;
+  }) => invoke<ServiceActionResult>("extreme_service_action_execute", { request }),
+  /** 超能服务详情：按需读取 `service-detail.v1`（严格脱敏）。 */
+  extremeServiceDetail: (request: {
+    serviceId: string;
+    service?: ServiceListItem;
+    sessionId: string;
+  }) => invoke<ServiceDetailPayload>("extreme_service_detail", { request }),
   /**
    * 把这轮运行的变更（摘要 + 脱敏 Diff）写进任务历史。
    *

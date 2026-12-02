@@ -349,4 +349,38 @@ describe("重命名与删除", () => {
     store().removeWorkspace(a);
     expect(store().lastWorkspaceByServer["srv-a"]).toBeUndefined();
   });
+
+  it("重命名立即落盘且不打乱排序（无需等待 800ms 防抖）", () => {
+    enter("srv-a", "aliyun", "sess-1");
+    const a = store().ensureWorkspace()!;
+    store().pushMessage({ id: "m-1", role: "user", text: "旧任务" });
+    store().addWorkspace([]);
+    const b = store().workspaceId!;
+    // 明确拉开 updatedAt
+    useExtremeStore.setState((state) => ({
+      workspaces: state.workspaces.map((item) =>
+        item.id === a ? { ...item, updatedAt: 1000 } : { ...item, updatedAt: 2000 },
+      ),
+    }));
+
+    store().renameWorkspace(a, "巡检记录");
+    // 不调用 persistExtremeState，直接读 localStorage 应已落盘。
+    const saved = readWorkspaces().find((entry) => entry.id === a);
+    expect(saved?.title).toBe("巡检记录");
+    expect(saved?.updatedAt).toBe(1000);
+    expect(store().workspaces.find((entry) => entry.id === b)?.updatedAt).toBe(2000);
+  });
+
+  it("删除非当前服务器的对话时也会清理该服务器的 lastWorkspaceByServer 指针并立即落盘", () => {
+    enter("srv-a", "aliyun", "sess-a");
+    const a = store().ensureWorkspace()!;
+    enter("srv-b", "jd", "sess-b", "root@10.0.0.2:22");
+    const b = store().ensureWorkspace()!;
+    expect(store().lastWorkspaceByServer["srv-a"]).toBe(a);
+    expect(store().workspaceId).toBe(b);
+
+    store().removeWorkspace(a);
+    expect(store().lastWorkspaceByServer["srv-a"]).toBeUndefined();
+    expect(readWorkspaces().map((entry) => entry.id)).toEqual([b]);
+  });
 });

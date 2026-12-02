@@ -38,7 +38,7 @@ export function ExtremeIconButton({
         disabled={disabled}
         onClick={onClick}
         className={cn(
-          "grid size-7 shrink-0 place-items-center rounded-[8px] text-fg-subtle transition-colors",
+          "grid size-7 shrink-0 cursor-pointer place-items-center rounded-[8px] text-fg-subtle transition-colors",
           "hover:bg-fg/8 hover:text-fg",
           "focus-visible:outline-2 focus-visible:outline-accent",
           "disabled:pointer-events-none disabled:opacity-40",

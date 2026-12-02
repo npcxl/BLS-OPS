@@ -167,7 +167,7 @@ export function ComboInput({
       ref={listRef}
       role="listbox"
       aria-label={ariaLabel}
-      className="select-menu fixed min-w-[168px] overflow-y-auto rounded-[8px] border border-line bg-surface-2 p-1 shadow-xl shadow-black/40 outline-none animate-[ops-pop_120ms_ease-out]"
+      className="select-menu fixed min-w-[168px] overflow-y-auto rounded-[12px] border-0 p-1 text-fg outline-none ring-1 ring-hairline-strong ring-inset backdrop-blur-md animate-[ops-pop_160ms_cubic-bezier(0.23,1,0.32,1)_both]"
       style={{
         left: position.left,
         width: position.width,
@@ -175,12 +175,15 @@ export function ComboInput({
         top: position.top,
         bottom: position.bottom,
         zIndex: OVERLAY_Z.popover,
+        background: "rgb(var(--overlay) / 0.96)",
+        boxShadow:
+          "0 14px 36px -10px rgb(0 0 0 / 0.28), 0 2px 8px -1px rgb(0 0 0 / 0.1)",
       }}
       // 面板内的按键交给输入框处理：焦点始终留在输入框，用户接着打字不会丢。
       onMouseDown={(event) => event.preventDefault()}
     >
       {visible.length === 0 && (
-        <p className="px-2 py-1.5 text-11 text-fg-subtle">—</p>
+        <p className="px-2.5 py-2 text-11 text-fg-subtle">—</p>
       )}
       {visible.map((option, index) => (
         <button
@@ -190,9 +193,9 @@ export function ComboInput({
           data-index={index}
           aria-selected={option.value === value}
           className={cn(
-            "flex w-full items-center gap-2 rounded-[5px] px-2 py-[6px] text-left font-mono text-12 transition-colors",
-            option.value === value ? "text-accent" : "text-fg",
-            index === activeOptionsIndex ? "bg-surface-hover" : null,
+            "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-[10px] border-0 px-2.5 py-1.5 text-left font-mono text-12 transition-colors duration-150",
+            option.value === value ? "font-medium text-fg" : "text-fg",
+            index === activeOptionsIndex ? "bg-fg/[0.08]" : "hover:bg-fg/[0.08]",
           )}
           onMouseEnter={() => setActiveIndex(index)}
           onClick={() => choose(index)}
@@ -201,7 +204,14 @@ export function ComboInput({
           {option.hint && (
             <span className="shrink-0 text-10 text-fg-subtle">{option.hint}</span>
           )}
-          {option.value === value && <Check size={11} className="shrink-0 text-accent" />}
+          <span
+            className={cn(
+              "inline-flex w-4 shrink-0 justify-center text-accent transition-opacity duration-150",
+              option.value === value ? "opacity-100" : "opacity-0",
+            )}
+          >
+            <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+          </span>
         </button>
       ))}
     </div>
@@ -212,7 +222,7 @@ export function ComboInput({
       <input
         ref={inputRef}
         className={cn(
-          "w-full rounded border border-line bg-surface-2 py-0.5 pl-1 pr-5 font-mono text-12 text-fg outline-none focus:border-accent",
+          "w-full rounded-[8px] border-0 bg-fg/[0.045] py-1 pl-2 pr-6 font-mono text-12 text-fg outline-none transition-colors duration-150 hover:bg-fg/[0.07] focus:bg-fg/[0.06] focus:ring-2 focus:ring-accent/25",
           inputClassName,
         )}
         role="combobox"

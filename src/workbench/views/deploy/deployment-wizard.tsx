@@ -154,7 +154,7 @@ function Notice({
   return (
     <p
       className={cn(
-        "flex items-start gap-1.5 rounded-[7px] border px-2 py-1.5 text-11 leading-relaxed",
+        "flex items-start gap-1.5 rounded-[8px] border px-2 py-1.5 text-11 leading-relaxed",
         tone === "warn"
           ? "border-line bg-surface-2 text-fg-muted"
           : "border-line text-fg-subtle",
@@ -314,7 +314,7 @@ export function DeploymentWizard({
                   data-testid={`wizard-source-${option.id}`}
                   onClick={() => setSourceKind(option.id)}
                   className={cn(
-                    "rounded-[7px] border px-2 py-1 text-11",
+                    "rounded-[8px] border px-2 py-1 text-11",
                     sourceKind === option.id
                       ? "border-fg-subtle bg-surface-2 text-fg"
                       : "border-line text-fg-muted",
@@ -460,7 +460,7 @@ export function DeploymentWizard({
                 <button
                   key={option}
                   type="button"
-                  className="rounded-[7px] border border-line px-2 py-1 text-11 text-fg-muted"
+                  className="rounded-[8px] border border-line px-2 py-1 text-11 text-fg-muted"
                   onClick={() => setAnswer(option)}
                 >
                   {option}

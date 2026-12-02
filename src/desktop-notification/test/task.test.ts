@@ -93,4 +93,16 @@ describe("任务结果通知", () => {
     expect(bridge.push).toHaveBeenCalledTimes(2);
     expect(bridge.push.mock.calls[1][0].body).toContain("续跑完成");
   });
+
+  it("主窗口可见时被忽略的终态不会污染去重窗口，切到后台后的真实完成仍能弹出", async () => {
+    const done = card("visible-then-hidden", "done");
+    visibility.hidden = false;
+    await notifyTaskOutcome(done, { now: 10_000 });
+    expect(bridge.push).not.toHaveBeenCalled();
+
+    // 2 秒后收起应用再完成一轮：因为上一次根本没弹过，不能被 10s 窗口吞掉。
+    visibility.hidden = true;
+    await notifyTaskOutcome(done, { now: 12_000 });
+    expect(bridge.push).toHaveBeenCalledTimes(1);
+  });
 });

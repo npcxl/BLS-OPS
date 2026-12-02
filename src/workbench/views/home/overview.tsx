@@ -41,7 +41,7 @@ export function OverviewSection({ stats, liveLabel }: { stats: OverviewStat[]; l
               </span>
               <span className="min-w-0 truncate text-11 text-fg-muted">{stat.label}</span>
               {stat.live && (
-                <span className="ml-auto flex shrink-0 items-center gap-1 rounded-[5px] bg-success/12 px-1.5 py-0.5 text-10 font-medium text-success">
+                <span className="ml-auto flex shrink-0 items-center gap-1 rounded-[6px] bg-success/12 px-1.5 py-0.5 text-10 font-medium text-success">
                   <span className="h-1 w-1 rounded-full bg-current" />
                   {liveLabel}
                 </span>

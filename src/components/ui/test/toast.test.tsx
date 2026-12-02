@@ -118,4 +118,48 @@ describe("toast / alert", () => {
 
     unmount();
   });
+
+  it("重复推送同一轻提示会真正重置倒计时，不会被旧定时器提前关掉", async () => {
+    const { toast, unmount } = await mountHost();
+
+    act(() => {
+      toast.pushToast("同步完成", "success");
+    });
+
+    // 2500ms 后再次触发同一条提示：计时器应重新按 3200ms 算（到 5700ms 才消失）。
+    act(() => {
+      vi.advanceTimersByTime(2_500);
+      toast.pushToast("同步完成", "success");
+    });
+
+    // 推进到首次推送的 3200ms 之后（累计 3500ms）：仍应可见！
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(document.body.textContent).toContain("同步完成");
+
+    // 再推进 2500ms（距第二次推送已超 3200ms）：此时正常消失。
+    act(() => {
+      vi.advanceTimersByTime(2_500);
+    });
+    expect(document.body.textContent).not.toContain("同步完成");
+
+    unmount();
+  });
+
+  it("复制胶囊单独限流，不会挤掉右下角普通轻提示", async () => {
+    const { toast, unmount } = await mountHost();
+
+    act(() => {
+      toast.pushToast("配置已保存", "success");
+      toast.pushToast("已复制第一项", "success", { variant: "copy" });
+      toast.pushToast("已复制第二项", "success", { variant: "copy" });
+    });
+
+    expect(document.body.textContent).toContain("配置已保存");
+    expect(document.body.textContent).toContain("已复制第二项");
+    expect(document.body.textContent).not.toContain("已复制第一项");
+
+    unmount();
+  });
 });

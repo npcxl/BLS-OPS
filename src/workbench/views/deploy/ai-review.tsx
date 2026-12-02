@@ -194,7 +194,7 @@ export function AiReviewRow({ applicationId, proposal, onProposalUpdated }: Prop
          */}
         <span
           data-testid="ai-go-to-settings"
-          className="rounded-[7px] border border-line px-2 py-0.5 text-10"
+          className="rounded-[8px] border border-line px-2 py-0.5 text-10"
         >
           {t("Add models in Extreme mode → Settings")}
         </span>
@@ -223,7 +223,7 @@ export function AiReviewRow({ applicationId, proposal, onProposalUpdated }: Prop
           data-testid="ai-primary-action"
           disabled={primary.disabled}
           onClick={primary.onClick}
-          className="rounded-[7px] border border-line px-2 py-0.5 text-10 disabled:opacity-50"
+          className="rounded-[8px] border border-line px-2 py-0.5 text-10 disabled:opacity-50"
         >
           {primary.label}
         </button>

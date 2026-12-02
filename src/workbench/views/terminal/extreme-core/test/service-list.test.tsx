@@ -1,0 +1,1060 @@
+import { act, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "@/i18n";
+import type {
+  ServiceActionDecision,
+  ServiceActionResult,
+  ServiceDetailPayload,
+  ServiceListItem,
+  ServiceListPayload,
+} from "@/api/types/agent";
+import { opsApi } from "@/api/ops-api";
+import { useExtremePermissionsStore } from "@/stores/extreme-permissions-store";
+import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
+import { MessageList } from "../MessageList";
+import { ServiceDetailPane } from "../ServiceDetailPane";
+import { ServiceListCard } from "../ServiceListCard";
+import { stripDuplicateServiceTables } from "../service-list-dedup";
+import { WorkspacePanel } from "../WorkspacePanel";
+
+vi.mock("@/api/ops-api", () => ({
+  opsApi: {
+    sftpStat: vi.fn().mockRejectedValue(new Error("not mocked")),
+    extremeServiceReverify: vi.fn(),
+    extremeServiceActionPrepare: vi.fn(),
+    extremeServiceActionExecute: vi.fn(),
+    extremeServiceDetail: vi.fn(),
+  },
+}));
+
+const mockedApi = vi.mocked(opsApi);
+
+let mountedRoots: { holder: HTMLElement; root: Root }[] = [];
+
+async function mount(node: ReactElement) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  mountedRoots.push({ holder, root });
+  await act(async () => {
+    root.render(node);
+  });
+  return {
+    holder,
+    rerender: async (next: ReactElement) => {
+      await act(async () => {
+        root.render(next);
+      });
+    },
+  };
+}
+
+async function flushMicrotasks() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function byTestId(root: ParentNode, id: string): HTMLElement {
+  const el = root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  if (!el) throw new Error(`Element not found: [data-testid="${id}"]`);
+  return el;
+}
+
+function queryTestId(root: ParentNode, id: string): HTMLElement | null {
+  return root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+}
+
+function makeItem(overrides: Partial<ServiceListItem> = {}): ServiceListItem {
+  return {
+    serviceId: "svc_docker_01",
+    workspaceId: "ws-1",
+    serverId: "srv-a",
+    serverName: "prod-a",
+    sessionId: "sess-a",
+    kind: "docker",
+    name: "api-gateway",
+    status: "running",
+    statusText: "Up 3 hours",
+    summary: "ghcr.io/bls/api:1.2 · 8080->8080/tcp",
+    target: {
+      kind: "docker",
+      containerId: "c123456789ab",
+      containerName: "api-gateway",
+      image: "ghcr.io/bls/api:1.2",
+    },
+    actions: [
+      { action: "detail", risk: "read", enabled: true },
+      { action: "restart", risk: "write", enabled: true },
+      { action: "stop", risk: "danger", enabled: true },
+      { action: "view_logs", risk: "read", enabled: true },
+    ],
+    verifiedAt: 1730000000000,
+    fromHistory: false,
+    ...overrides,
+  };
+}
+
+function makeList(
+  items: ServiceListItem[],
+  overrides: Partial<ServiceListPayload> = {},
+): ServiceListPayload {
+  return {
+    type: "service-list.v1",
+    listId: "svclist_01",
+    taskId: "task-1",
+    title: "当前服务器的服务",
+    workspaceId: "ws-1",
+    serverId: "srv-a",
+    serverName: "prod-a",
+    sessionId: "sess-a",
+    verifiedAt: 1730000000000,
+    items,
+    ...overrides,
+  };
+}
+
+beforeEach(async () => {
+  await i18n.changeLanguage("zh-CN");
+  vi.clearAllMocks();
+  vi.stubGlobal("IntersectionObserver", undefined);
+  useExtremePermissionsStore.setState({
+    defaultMode: "ask",
+    byWorkspace: {},
+  });
+  useExtremeStore.setState({
+    workspaceId: "ws-1",
+    sessionId: "sess-a",
+    serverId: "srv-a",
+    server: "prod-a",
+    messages: [],
+    serviceDetailTargetByWorkspace: {},
+  });
+});
+
+afterEach(async () => {
+  for (const entry of mountedRoots) {
+    await act(async () => entry.root.unmount());
+    entry.holder.remove();
+  }
+  mountedRoots = [];
+  vi.unstubAllGlobals();
+});
+
+describe("结构化服务列表与右侧服务详情（service-list.v1 / service-detail.v1）", () => {
+  it("普通 Markdown 表格与结构化服务列表共存：普通表格不出现操作列，服务列表带可操作按钮", async () => {
+    const list = makeList([makeItem()]);
+    const messages: ExtremeMessage[] = [
+      {
+        id: "m-1",
+        role: "assistant",
+        text: "| 指标 | 当前值 |\n| --- | --- |\n| CPU | 12% |\n| 内存 | 41% |",
+        parts: [
+          {
+            id: "p-text",
+            kind: "text",
+            text: "| 指标 | 当前值 |\n| --- | --- |\n| CPU | 12% |\n| 内存 | 41% |",
+          },
+          {
+            id: "p-svc",
+            kind: "service-list",
+            taskId: "task-1",
+            list,
+          },
+        ],
+      },
+    ];
+
+    const { holder } = await mount(
+      <MessageList
+        messages={messages}
+        asking={false}
+        attachments={[]}
+        tasks={{}}
+        sessionId="sess-a"
+        onPreview={vi.fn()}
+      />,
+    );
+
+    const mdTable = byTestId(holder, "reply-table");
+    expect(mdTable.textContent).toContain("41%");
+    expect(mdTable.textContent).not.toContain("操作");
+    expect(mdTable.querySelector("button")).toBeNull();
+
+    const card = byTestId(holder, "service-list-card");
+    expect(card.textContent).toContain("api-gateway");
+    expect(byTestId(card, "service-detail-btn-svc_docker_01")).toBeTruthy();
+    expect(byTestId(card, "service-action-svc_docker_01-restart")).toBeTruthy();
+    expect(byTestId(card, "service-action-svc_docker_01-stop")).toBeTruthy();
+    expect(queryTestId(card, "service-more-btn-svc_docker_01")).toBeNull();
+  });
+
+  it("按类型能力矩阵渲染动作：Docker/systemd/Nginx/K8s Deployment/K8s Pod/未知服务各只显示支持操作", async () => {
+    const items: ServiceListItem[] = [
+      makeItem({ serviceId: "svc_docker", name: "web-docker" }),
+      makeItem({
+        serviceId: "svc_systemd",
+        kind: "systemd",
+        name: "postgresql.service",
+        target: { kind: "systemd", unit: "postgresql.service" },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "restart", risk: "write", enabled: true },
+          { action: "stop", risk: "danger", enabled: true },
+          { action: "reload", risk: "write", enabled: true },
+        ],
+      }),
+      makeItem({
+        serviceId: "svc_nginx_site_ro",
+        kind: "nginx_site",
+        name: "docs.example.com",
+        status: "enabled",
+        statusText: "enabled",
+        target: {
+          kind: "nginx_site",
+          siteName: "docs",
+          configPath: "/etc/nginx/conf.d/docs.conf",
+          enabled: true,
+          managedBy: "unknown",
+          serverNames: ["docs.example.com"],
+          listenPorts: [443],
+        },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "view_config", risk: "read", enabled: true },
+          { action: "test_config", risk: "read", enabled: true },
+        ],
+      }),
+      makeItem({
+        serviceId: "svc_k8s_deploy",
+        kind: "k8s",
+        name: "prod/checkout",
+        target: {
+          kind: "k8s",
+          context: "prod-cluster",
+          namespace: "prod",
+          resourceKind: "Deployment",
+          resourceName: "checkout",
+        },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "restart", risk: "write", enabled: true },
+          { action: "view_logs", risk: "read", enabled: true },
+        ],
+      }),
+      makeItem({
+        serviceId: "svc_k8s_pod",
+        kind: "k8s",
+        name: "prod/checkout-7f9b",
+        target: {
+          kind: "k8s",
+          context: "prod-cluster",
+          namespace: "prod",
+          resourceKind: "Pod",
+          resourceName: "checkout-7f9b",
+        },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "view_logs", risk: "read", enabled: true },
+        ],
+      }),
+      makeItem({
+        serviceId: "svc_unknown",
+        kind: "unknown",
+        name: "legacy-daemon",
+        target: { kind: "unknown", identifier: "legacy-daemon" },
+        actions: [{ action: "detail", risk: "read", enabled: true }],
+      }),
+    ];
+
+    const { holder } = await mount(<ServiceListCard list={makeList(items)} sessionId="sess-a" />);
+
+    // K8s Deployment 有重启但绝不能有停止
+    expect(byTestId(holder, "service-action-svc_k8s_deploy-restart")).toBeTruthy();
+    expect(queryTestId(holder, "service-action-svc_k8s_deploy-stop")).toBeNull();
+
+    // K8s Pod 与未定位管理实例的 Nginx 站点不提供重启/停止
+    expect(queryTestId(holder, "service-action-svc_k8s_pod-restart")).toBeNull();
+    expect(queryTestId(holder, "service-action-svc_k8s_pod-stop")).toBeNull();
+    expect(queryTestId(holder, "service-action-svc_nginx_site_ro-reload")).toBeNull();
+    expect(byTestId(holder, "service-action-svc_nginx_site_ro-view_config")).toBeTruthy();
+
+    // 未知服务只保留详情
+    expect(byTestId(holder, "service-detail-btn-svc_unknown")).toBeTruthy();
+    expect(queryTestId(holder, "service-action-svc_unknown-restart")).toBeNull();
+    expect(queryTestId(holder, "service-more-btn-svc_unknown")).toBeNull();
+  });
+
+  it("跨服务器同名服务精确指向各自目标，点击详情或操作不串台", async () => {
+    const onOpenDetail = vi.fn();
+    mockedApi.extremeServiceActionPrepare.mockResolvedValue({
+      kind: "confirm",
+      approval: {
+        approvalId: "svc_apr_b",
+        serviceId: "svc_b",
+        serviceName: "nginx.service",
+        serviceKind: "systemd",
+        server: "prod-b",
+        serverId: "srv-b",
+        sessionId: "sess-b",
+        action: "restart",
+        risk: "write",
+        command: "systemctl restart nginx.service",
+        summary: "重启 systemd 服务 nginx.service",
+        impact: "服务将短暂中断",
+        deadline: Date.now() + 60_000,
+      },
+    } satisfies ServiceActionDecision);
+
+    const itemA = makeItem({
+      serviceId: "svc_a",
+      serverId: "srv-a",
+      serverName: "prod-a",
+      sessionId: "sess-a",
+      kind: "systemd",
+      name: "nginx.service",
+      target: { kind: "systemd", unit: "nginx.service" },
+    });
+    const itemB = makeItem({
+      serviceId: "svc_b",
+      serverId: "srv-b",
+      serverName: "prod-b",
+      sessionId: "sess-b",
+      kind: "systemd",
+      name: "nginx.service",
+      target: { kind: "systemd", unit: "nginx.service" },
+    });
+
+    const { holder } = await mount(
+      <ServiceListCard
+        list={makeList([itemA, itemB], { serverName: "prod-b", sessionId: "sess-b" })}
+        sessionId="sess-b"
+        onOpenDetail={onOpenDetail}
+      />,
+    );
+
+    await act(async () => {
+      byTestId(holder, "service-detail-btn-svc_a").click();
+    });
+    expect(onOpenDetail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceId: "svc_a",
+        serverId: "srv-a",
+        serverName: "prod-a",
+        sessionId: "sess-a",
+      }),
+    );
+
+    await act(async () => {
+      byTestId(holder, "service-action-svc_b-restart").click();
+    });
+    await flushMicrotasks();
+    expect(mockedApi.extremeServiceActionPrepare).toHaveBeenCalledTimes(1);
+    expect(mockedApi.extremeServiceActionPrepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceId: "svc_b",
+        serverId: "srv-b",
+        sessionId: "sess-b",
+        action: "restart",
+      }),
+    );
+  });
+
+  it("防连点重复触发 + 确认卡允许/拒绝 + 执行后复查与 unverified（结果待核实）", async () => {
+    let resolvePrepare!: (d: ServiceActionDecision) => void;
+    mockedApi.extremeServiceActionPrepare.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePrepare = resolve;
+        }),
+    );
+
+    const item = makeItem({ serviceId: "svc_01" });
+    const list = makeList([item]);
+    useExtremeStore.setState({
+      workspaceId: "ws-1",
+      messages: [
+        {
+          id: "m1",
+          role: "assistant",
+          text: "",
+          parts: [{ id: "p1", kind: "service-list", taskId: "task-1", list }],
+        },
+      ],
+      serviceDetailTargetByWorkspace: {
+        "ws-1": { service: item, nonce: 1 },
+      },
+    });
+
+    const { holder } = await mount(<ServiceListCard list={list} sessionId="sess-a" />);
+    const restartBtn = byTestId(holder, "service-action-svc_01-restart");
+
+    // 连续双击：仅发起一次 prepare
+    await act(async () => {
+      restartBtn.click();
+      restartBtn.click();
+    });
+    expect(mockedApi.extremeServiceActionPrepare).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvePrepare({
+        kind: "confirm",
+        approval: {
+          approvalId: "apr-1",
+          serviceId: "svc_01",
+          serviceName: "api-gateway",
+          serviceKind: "docker",
+          server: "prod-a",
+          serverId: "srv-a",
+          sessionId: "sess-a",
+          action: "restart",
+          risk: "write",
+          command: "docker restart c123456789ab",
+          summary: "重启 Docker 容器 api-gateway",
+          impact: "容器将短暂重启",
+          deadline: Date.now() + 60_000,
+        },
+      });
+    });
+
+    const approvalDialog = byTestId(document.body, "service-approval-svc_01");
+    expect(approvalDialog.closest('[role="dialog"]')).toBeTruthy();
+    expect(approvalDialog.textContent).toContain("docker restart c123456789ab");
+
+    // 场景 A：拒绝
+    mockedApi.extremeServiceActionExecute.mockResolvedValueOnce({
+      state: "denied",
+      message: "已拒绝：重启 Docker 容器 api-gateway",
+      detailInvalidated: false,
+    } satisfies ServiceActionResult);
+    await act(async () => {
+      byTestId(document.body, "service-approval-deny-svc_01").click();
+    });
+    await flushMicrotasks();
+    expect(byTestId(holder, "service-row-phase-svc_01").textContent).toContain("已拒绝");
+    expect(mockedApi.extremeServiceActionExecute).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalId: "apr-1", approved: false }),
+    );
+
+    // 场景 B：再次点击 -> 确认 -> 后端返回 unverified（「结果待核实」）并推进详情 nonce
+    mockedApi.extremeServiceActionPrepare.mockResolvedValueOnce({
+      kind: "confirm",
+      approval: {
+        approvalId: "apr-2",
+        serviceId: "svc_01",
+        serviceName: "api-gateway",
+        serviceKind: "docker",
+        server: "prod-a",
+        serverId: "srv-a",
+        sessionId: "sess-a",
+        action: "restart",
+        risk: "write",
+        command: "docker restart c123456789ab",
+        summary: "重启 Docker 容器 api-gateway",
+        impact: "容器将短暂重启",
+        deadline: Date.now() + 60_000,
+      },
+    });
+    mockedApi.extremeServiceActionExecute.mockResolvedValueOnce({
+      state: "unverified",
+      message: "命令已执行但复查连接超时",
+      updatedItem: { ...item, status: "restarting", statusText: "Restarting" },
+      detailInvalidated: true,
+    } satisfies ServiceActionResult);
+
+    await act(async () => {
+      byTestId(holder, "service-action-svc_01-restart").click();
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      byTestId(document.body, "service-approval-allow-svc_01").click();
+    });
+    await flushMicrotasks();
+
+    expect(byTestId(holder, "service-row-phase-svc_01").textContent).toContain("结果待核实");
+    expect(useExtremeStore.getState().serviceDetailTargetByWorkspace["ws-1"]?.nonce).toBe(2);
+  });
+
+  it("只读模式受限 & 历史记录重开不自动触发操作且需要重新核验", async () => {
+    useExtremePermissionsStore.setState({ defaultMode: "readonly", byWorkspace: {} });
+    const liveItem = makeItem({ serviceId: "svc_ro" });
+    const onOpenDetail = vi.fn();
+
+    const { holder, rerender } = await mount(
+      <ServiceListCard list={makeList([liveItem])} sessionId="sess-a" onOpenDetail={onOpenDetail} />,
+    );
+
+    const restartBtn = byTestId(holder, "service-action-svc_ro-restart") as HTMLButtonElement;
+    expect(restartBtn.disabled).toBe(true);
+    expect(restartBtn.title).toContain("只读模式");
+    await act(async () => {
+      byTestId(holder, "service-detail-btn-svc_ro").click();
+    });
+    expect(onOpenDetail).toHaveBeenCalledTimes(1);
+
+    // 切回 ask 模式并挂载历史记录：写按钮禁用且出现「重新核验」按钮，且不会自动触发任何命令
+    await act(async () => {
+      useExtremePermissionsStore.setState({ defaultMode: "ask", byWorkspace: {} });
+    });
+    const histItem = makeItem({ serviceId: "svc_hist", fromHistory: true });
+    await rerender(<ServiceListCard list={makeList([histItem])} sessionId="sess-a" />);
+
+    expect(mockedApi.extremeServiceActionPrepare).not.toHaveBeenCalled();
+    expect(mockedApi.extremeServiceActionExecute).not.toHaveBeenCalled();
+    expect((byTestId(holder, "service-action-svc_hist-restart") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    mockedApi.extremeServiceReverify.mockResolvedValueOnce({
+      ...histItem,
+      fromHistory: false,
+      statusText: "Up 5 minutes",
+    });
+    await act(async () => {
+      byTestId(holder, "service-reverify-btn-svc_hist").click();
+    });
+    await flushMicrotasks();
+    expect(mockedApi.extremeServiceReverify).toHaveBeenCalledTimes(1);
+  });
+
+  it("窄窗口优先保留「详情」，其余操作收进更多菜单", async () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    class MockRO {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", MockRO);
+
+    const { holder } = await mount(
+      <ServiceListCard list={makeList([makeItem({ serviceId: "svc_narrow" })])} sessionId="sess-a" />,
+    );
+    await act(async () => {
+      callbacks.forEach((cb) =>
+        cb([{ contentRect: { width: 420 } } as ResizeObserverEntry], {} as ResizeObserver),
+      );
+    });
+
+    expect(byTestId(holder, "service-detail-btn-svc_narrow")).toBeTruthy();
+    expect(queryTestId(holder, "service-action-svc_narrow-restart")).toBeNull();
+
+    await act(async () => {
+      byTestId(holder, "service-more-btn-svc_narrow").click();
+    });
+    expect(byTestId(holder, "service-menu-action-svc_narrow-restart")).toBeTruthy();
+    expect(byTestId(holder, "service-menu-action-svc_narrow-stop")).toBeTruthy();
+  });
+
+  it("右侧服务详情：切换服务忽略迟到响应、展示脱敏配置与远程文件入口、挂入 WorkspacePanel 标签", async () => {
+    let resolveA!: (payload: ServiceDetailPayload) => void;
+    let resolveB!: (payload: ServiceDetailPayload) => void;
+
+    const svcA = makeItem({
+      serviceId: "svc_a",
+      name: "svc-alpha",
+      serverName: "prod-a",
+      sessionId: "sess-a",
+    });
+    const svcB = makeItem({
+      serviceId: "svc_b",
+      name: "svc-beta",
+      serverName: "prod-b",
+      sessionId: "sess-b",
+    });
+
+    mockedApi.extremeServiceDetail
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
+
+    const onOpenRemotePath = vi.fn();
+    const makePanel = (target: { service: ServiceListItem; nonce: number }) => (
+      <WorkspacePanel
+        sessionId="sess-b"
+        serverName="prod-b"
+        view="split"
+        width={420}
+        tab="services"
+        tabs={["files", "services"]}
+        terminalTab="output"
+        onTabChange={vi.fn()}
+        onOpenPaneTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onTerminalTabChange={vi.fn()}
+        onWidthChange={vi.fn()}
+        onOuterDragStart={vi.fn()}
+        onDraggingChange={vi.fn()}
+        onCollapse={vi.fn()}
+        onExpand={vi.fn()}
+        onRestore={vi.fn()}
+        files={<div />}
+        output={<div />}
+        manual={<div />}
+        logs={<div />}
+        changes={<div />}
+        browser={<div />}
+        attachments={[]}
+        selectedIds={[]}
+        onSelectedChange={vi.fn()}
+        onPreviewAttachment={vi.fn()}
+        onRetryAttachment={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onOpenRemotePath={onOpenRemotePath}
+        runLabel="空闲"
+        steps={[]}
+        onFocusStep={vi.fn()}
+        outputCount={0}
+        services={
+          <ServiceDetailPane
+            target={target}
+            fallbackSessionId={target.service.sessionId}
+            onOpenRemotePath={onOpenRemotePath}
+          />
+        }
+      />
+    );
+
+    const { holder, rerender } = await mount(makePanel({ service: svcA, nonce: 1 }));
+    // 切换到服务 B，服务 A 的请求仍在飞行中
+    await rerender(makePanel({ service: svcB, nonce: 2 }));
+
+    // 服务 B 先返回
+    await act(async () => {
+      resolveB({
+        type: "service-detail.v1",
+        serviceId: "svc_b",
+        serverName: "prod-b",
+        serverId: "srv-b",
+        sessionId: "sess-b",
+        kind: "nginx_site",
+        name: "svc-beta",
+        status: "running",
+        statusText: "active (running)",
+        fetchedAt: Date.now(),
+        sections: [
+          {
+            kind: "overview",
+            title: "基本信息",
+            state: "ok",
+            fields: [{ label: "所属服务器", value: "prod-b" }],
+          },
+          {
+            kind: "config-files",
+            title: "配置文件",
+            state: "ok",
+            items: [
+              {
+                label: "主配置",
+                path: "/etc/nginx/conf.d/beta.conf",
+                redacted: true,
+                content:
+                  "server_name beta.example.com;\nproxy_set_header Authorization [REDACTED];",
+              },
+            ],
+          },
+          {
+            kind: "logs",
+            title: "最近日志",
+            state: "unread",
+            reason: "当前未拉取日志",
+          },
+        ],
+      });
+    });
+
+    // 服务 A 迟到返回：必须被忽略，不能覆盖服务 B
+    await act(async () => {
+      resolveA({
+        type: "service-detail.v1",
+        serviceId: "svc_a",
+        serverName: "prod-a",
+        serverId: "srv-a",
+        sessionId: "sess-a",
+        kind: "docker",
+        name: "svc-alpha",
+        status: "running",
+        statusText: "Up 1h",
+        fetchedAt: Date.now(),
+        sections: [
+          {
+            kind: "overview",
+            title: "基本信息",
+            state: "ok",
+            fields: [{ label: "所属服务器", value: "prod-a" }],
+          },
+        ],
+      });
+    });
+    await flushMicrotasks();
+
+    const pane = byTestId(holder, "service-detail-pane");
+    expect(pane.getAttribute("data-service-id")).toBe("svc_b");
+    expect(pane.textContent).toContain("svc-beta");
+    expect(pane.textContent).not.toContain("svc-alpha");
+    expect(pane.textContent).toContain("已脱敏");
+    expect(pane.textContent).toContain("未读取");
+
+    // 展开脱敏配置预览并点击打开远程文件
+    const buttons = Array.from(pane.querySelectorAll("button"));
+    const expandBtn = buttons.find((b) => b.textContent?.includes("主配置"));
+    expect(expandBtn).toBeTruthy();
+    await act(async () => {
+      expandBtn!.click();
+    });
+    expect(pane.textContent).toContain("[REDACTED]");
+
+    const openFileBtn = buttons.find((b) => b.textContent?.includes("打开文件"));
+    expect(openFileBtn).toBeTruthy();
+    await act(async () => {
+      openFileBtn!.click();
+    });
+    expect(onOpenRemotePath).toHaveBeenCalledWith("/etc/nginx/conf.d/beta.conf");
+  });
+
+  it("opens the host mount, project directory and unread config at their exact paths", async () => {
+    const service = makeItem({ serviceId: "svc_paths", kind: "compose" });
+    const open = vi.fn();
+    mockedApi.extremeServiceDetail.mockResolvedValueOnce({
+      type: "service-detail.v1",
+      serviceId: service.serviceId,
+      serverName: service.serverName,
+      sessionId: service.sessionId,
+      kind: service.kind,
+      name: service.name,
+      status: "running",
+      statusText: "running",
+      fetchedAt: Date.now(),
+      sections: [
+        { kind: "overview", title: "概览", fields: [{ label: "项目目录", value: "/opt/project" }] },
+        { kind: "mounts", title: "挂载", fields: [{ label: "bind", value: "/opt/dist → /usr/share/nginx/html" }] },
+        { kind: "config-files", title: "配置", items: [
+          { label: "Compose 配置", path: "/opt/docker-compose.yml", state: "unread" },
+          { label: "未定位的配置", path: "../unknown.yml", state: "unavailable" },
+        ] },
+      ],
+    });
+    const { holder } = await mount(<ServiceDetailPane target={{ service, nonce: 1 }} fallbackSessionId={null} onOpenRemotePath={open} />);
+    await flushMicrotasks();
+    const button = (label: string) => [...holder.querySelectorAll("button")].find((item) => item.textContent?.trim() === label);
+    expect(button("/usr/share/nginx/html")).toBeUndefined();
+    expect(button("未定位的配置")).toBeUndefined();
+    await act(async () => {
+      button("/opt/dist")!.click();
+      button("/opt/project")!.click();
+      button("Compose 配置")!.click();
+    });
+    expect(open.mock.calls).toEqual([["/opt/dist"], ["/opt/project"], ["/opt/docker-compose.yml"]]);
+  });
+
+  it("英文界面：后端生成的分组标题、字段名与空状态说明跟随语言", async () => {
+    await i18n.changeLanguage("en");
+    const service = makeItem({
+      serviceId: "svc_en",
+      kind: "compose",
+      name: "bls-db",
+      statusText: "Up 5 minutes",
+    });
+    mockedApi.extremeServiceDetail.mockResolvedValueOnce({
+      type: "service-detail.v1",
+      serviceId: "svc_en",
+      serverName: "prod-a",
+      serverId: "srv-a",
+      sessionId: "sess-a",
+      kind: "compose",
+      name: "bls-db",
+      status: "running",
+      statusText: "Up 5 minutes",
+      fetchedAt: Date.now(),
+      sections: [
+        {
+          kind: "overview",
+          title: "概览",
+          state: "ok",
+          fields: [
+            { label: "Compose 项目", value: "bls" },
+            { label: "镜像 (mysql)", value: "mysql:8.4" },
+            { label: "重启策略", value: "无" },
+          ],
+        },
+        {
+          kind: "ports",
+          title: "端口",
+          state: "unavailable",
+          reason: "未暴露宿主机端口",
+        },
+        {
+          kind: "config-files",
+          title: "配置",
+          state: "unread",
+          reason: "安全摘要已隐藏环境变量与启动命令；可查看挂载路径中的配置文件",
+        },
+      ],
+    } as ServiceDetailPayload);
+
+    const { holder } = await mount(
+      <ServiceDetailPane
+        target={{ service, nonce: 1 }}
+        fallbackSessionId="sess-a"
+        onOpenRemotePath={vi.fn()}
+      />,
+    );
+    await flushMicrotasks();
+
+    const pane = byTestId(holder, "service-detail-pane");
+    expect(pane.textContent).toContain("Overview");
+    expect(pane.textContent).toContain("Ports");
+    expect(pane.textContent).toContain("Configuration");
+    expect(pane.textContent).toContain("Compose project");
+    // 复合字段名只翻译前缀，镜像名保持真实值。
+    expect(pane.textContent).toContain("Image (mysql)");
+    expect(pane.textContent).toContain("mysql:8.4");
+    expect(pane.textContent).toContain("None");
+    expect(pane.textContent).toContain("No host ports exposed");
+    expect(pane.textContent).toContain(
+      "The safe summary hides environment variables and the start command",
+    );
+    expect(pane.textContent).not.toContain("概览");
+    expect(pane.textContent).not.toContain("未暴露宿主机端口");
+  });
+
+  it("重复服务表兜底去重：仅省略同轮同批服务且无新增字段的 Markdown 表，保留结论/检测表/对比表与无服务卡时的表格", async () => {
+    const fourContainers = [
+      makeItem({
+        serviceId: "svc_1",
+        kind: "compose",
+        name: "bls-web",
+        target: { kind: "compose", project: "bls", service: "web", containerId: "aaa111222333" },
+      }),
+      makeItem({
+        serviceId: "svc_2",
+        kind: "compose",
+        name: "bls-api",
+        target: { kind: "compose", project: "bls", service: "api", containerId: "bbb111222333" },
+      }),
+      makeItem({
+        serviceId: "svc_3",
+        kind: "compose",
+        name: "bls-redis",
+        target: { kind: "compose", project: "bls", service: "redis", containerId: "ccc111222333" },
+      }),
+      makeItem({
+        serviceId: "svc_4",
+        kind: "compose",
+        name: "bls-db",
+        target: { kind: "compose", project: "bls", service: "db", containerId: "ddd111222333" },
+      }),
+    ];
+    const list = makeList(fourContainers);
+
+    const dupMarkdown = [
+      "| 容器 | 类型 | 运行状态 | 镜像 / 端口 |",
+      "| --- | --- | --- | --- |",
+      "| bls-web | Compose | running | nginx:1.25 · 80->80 |",
+      "| bls-api | Compose | running | node:20 · 8080->8080 |",
+      "| bls-redis | Compose | running | redis:7 |",
+      "| bls-db | Compose | running | postgres:16 |",
+      "",
+      "4 个容器均在运行，属于同一个 Compose 项目。业务接口和证书有效期尚未验证。",
+    ].join("\n");
+
+    // 1. 同一轮存在服务卡且表格重复列这 4 个容器：省略重复表格，保留下方结论
+    const { holder } = await mount(
+      <MessageList
+        messages={[
+          {
+            id: "m-dup",
+            role: "assistant",
+            text: dupMarkdown,
+            parts: [
+              { id: "p-svc", kind: "service-list", taskId: "task-1", list },
+              { id: "p-text", kind: "text", text: dupMarkdown },
+            ],
+          },
+        ]}
+        asking={false}
+        attachments={[]}
+        tasks={{}}
+        sessionId="sess-a"
+        onPreview={vi.fn()}
+      />,
+    );
+    expect(byTestId(holder, "service-list-card")).toBeTruthy();
+    expect(queryTestId(holder, "reply-table")).toBeNull();
+    expect(holder.textContent).toContain("4 个容器均在运行，属于同一个 Compose 项目");
+
+    // 2. 带新增检测字段（HTTP 探测 / 证书剩余天数）的表格必须保留
+    const checkTable = [
+      "| 容器 | 运行状态 | HTTP 探测 | 证书剩余天数 |",
+      "| --- | --- | --- | --- |",
+      "| bls-web | running | 200 OK | 68 天 |",
+      "| bls-api | running | 200 OK | — |",
+    ].join("\n");
+    expect(stripDuplicateServiceTables(checkTable, [list])).toBe(checkTable);
+
+    // 3. 普通对比表必须保留
+    const compareTable = [
+      "| 配置项 | 变更前 | 变更后 |",
+      "| --- | --- | --- |",
+      "| worker_connections | 1024 | 4096 |",
+    ].join("\n");
+    expect(stripDuplicateServiceTables(compareTable, [list])).toBe(compareTable);
+
+    // 4. 服务卡未生成时（serviceLists 为空），Markdown 服务表必须保留
+    expect(stripDuplicateServiceTables(dupMarkdown, [])).toBe(dupMarkdown);
+  });
+
+  it("长列表支持搜索与状态筛选、右栏当前选中行高亮，以及「查看日志」直达日志标签", async () => {
+    const items = Array.from({ length: 6 }, (_, i) =>
+      makeItem({
+        serviceId: `svc_0${i + 1}`,
+        kind: i === 0 ? "systemd" : "docker",
+        name: i === 5 ? "failed-worker" : i === 0 ? "mysql.service" : `app-service-${i + 1}`,
+        status: i === 5 ? "failed" : "running",
+        statusText: i === 5 ? "Exited (1)" : "Up 2 hours",
+        target:
+          i === 0
+            ? { kind: "systemd", unit: "mysql.service" }
+            : {
+                kind: "docker",
+                containerId: `cid00000000${i + 1}`,
+                containerName: i === 5 ? "failed-worker" : `app-service-${i + 1}`,
+              },
+      }),
+    );
+    const list = makeList(items);
+    useExtremeStore.setState({
+      workspaceId: "ws-1",
+      paneView: "split",
+      paneTab: "services",
+      serviceDetailTargetByWorkspace: {
+        "ws-1": { service: items[0], nonce: 1 },
+      },
+    });
+
+    const { holder } = await mount(<ServiceListCard list={list} sessionId="sess-a" />);
+
+    // 1. 超过 6 条展示轻量筛选栏，且当前在右栏查看的行有 data-selected="true"
+    expect(byTestId(holder, "service-list-filter-bar")).toBeTruthy();
+    const firstRow = holder.querySelector('[data-service-id="svc_01"]')!;
+    expect(firstRow.getAttribute("data-selected")).toBe("true");
+
+    // 2. 切到「异常/停止」只剩 failed-worker
+    await act(async () => {
+      byTestId(holder, "service-filter-issue").click();
+    });
+    expect(holder.querySelectorAll('[role="listitem"]')).toHaveLength(1);
+    expect(holder.textContent).toContain("failed-worker");
+
+    // 3. 切回「全部」，通过菜单点「查看日志」直达右栏 logs 标签并写入 journald logSource
+    await act(async () => {
+      byTestId(holder, "service-filter-all").click();
+    });
+    await act(async () => {
+      byTestId(holder, "service-more-btn-svc_01").click();
+    });
+    await act(async () => {
+      byTestId(holder, "service-menu-action-svc_01-view_logs").click();
+    });
+    const state = useExtremeStore.getState();
+    expect(state.paneTab).toBe("logs");
+    expect(state.logSourceByWorkspace["ws-1"]).toMatchObject({
+      kind: "journal",
+      unit: "mysql.service",
+    });
+  });
+
+  it("右侧服务详情：Docker bind(rw) 挂载可点击、单配置默认展开、提供快捷操作条与实时日志入口", async () => {
+    const svc = makeItem({
+      serviceId: "svc_docker_1",
+      name: "bls-nginx",
+      target: { kind: "docker", containerId: "abc123def456", containerName: "bls-nginx" },
+    });
+    mockedApi.extremeServiceDetail.mockResolvedValueOnce({
+      type: "service-detail.v1",
+      serviceId: "svc_docker_1",
+      workspaceId: "ws-1",
+      serverId: "srv-a",
+      serverName: "prod-a",
+      sessionId: "sess-a",
+      name: "bls-nginx",
+      kind: "docker",
+      status: "running",
+      statusText: "running",
+      fetchedAt: Date.now(),
+      sections: [
+        {
+          kind: "mounts",
+          title: "挂载",
+          state: "ok",
+          fields: [
+            { label: "bind (rw)", value: "/opt/nginx/conf.d → /etc/nginx/conf.d", mono: true },
+          ],
+          items: [],
+        },
+        {
+          kind: "config-files",
+          title: "配置",
+          state: "ok",
+          fields: [],
+          items: [
+            {
+              label: "挂载配置 (/etc/nginx/nginx.conf)",
+              path: "/opt/nginx/nginx.conf",
+              readable: true,
+              content: "worker_processes auto;",
+              redacted: false,
+              state: "ok",
+            },
+          ],
+        },
+        {
+          kind: "logs",
+          title: "日志",
+          state: "ok",
+          fields: [{ label: "来源", value: "docker logs bls-nginx", mono: true }],
+          items: [],
+        },
+      ],
+    } satisfies ServiceDetailPayload);
+
+    const onOpenRemotePath = vi.fn();
+    const onOpenLogs = vi.fn();
+    const { holder } = await mount(
+      <ServiceDetailPane
+        target={{ service: svc, nonce: 1, focusSection: "config" }}
+        fallbackSessionId="sess-a"
+        onOpenRemotePath={onOpenRemotePath}
+        onOpenLogs={onOpenLogs}
+      />,
+    );
+    await flushMicrotasks();
+
+    // 快捷操作条存在重启/停止/实时日志
+    expect(byTestId(holder, "service-detail-quick-actions")).toBeTruthy();
+    expect(byTestId(holder, "service-detail-action-restart")).toBeTruthy();
+    await act(async () => {
+      byTestId(holder, "service-detail-open-logs").click();
+    });
+    expect(onOpenLogs).toHaveBeenCalledWith({
+      kind: "docker",
+      container: "bls-nginx",
+      label: "bls-nginx",
+    });
+
+    // Docker 的 `bind (rw)` 宿主机路径可点击打开远程文件
+    const mountBtn = Array.from(holder.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("/opt/nginx/conf.d"),
+    );
+    expect(mountBtn).toBeTruthy();
+    await act(async () => mountBtn!.click());
+    expect(onOpenRemotePath).toHaveBeenCalledWith("/opt/nginx/conf.d");
+
+    // 仅有一份可读配置时自动展开预览内容，且有复制按钮
+    expect(holder.textContent).toContain("worker_processes auto;");
+    expect(holder.querySelector('button[aria-label="复制配置内容"]')).toBeTruthy();
+  });
+});

@@ -242,7 +242,7 @@ export function PlanCard({
 
         {plan.prerequisites.length > 0 && (
           <div className="extreme-core-plan-notes">
-            <p className="extreme-core-plan-note-title text-10 font-medium">{t("需要确认的前提")}</p>
+            <p className="extreme-core-plan-note-title text-10 font-medium">{t("执行前提")}</p>
             <ul className="mt-0.5 space-y-0.5">
               {plan.prerequisites.map((item) => (
                 <li key={item} className="extreme-core-plan-note text-10 leading-4">

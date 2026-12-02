@@ -74,6 +74,71 @@ async function render(
   };
 }
 
+it("将每条用户消息与后续回复组织为独立的粘性轮次", async () => {
+  const view = await render([
+    { id: "u1", role: "user", text: "第一问" },
+    { id: "a1", role: "assistant", text: "第一答" },
+    { id: "u2", role: "user", text: "第二问" },
+    { id: "a2", role: "assistant", text: "第二答" },
+  ]);
+  try {
+    const turns = view.holder.querySelectorAll("[data-chat-turn]");
+    expect(turns).toHaveLength(2);
+    expect(turns[0].querySelectorAll("[data-message-id]")).toHaveLength(2);
+    expect(turns[0].querySelector('[data-message-id="u1"]')).toBeTruthy();
+    expect(turns[1].querySelector('[data-message-id="a2"]')).toBeTruthy();
+  } finally {
+    await view.cleanup();
+  }
+});
+
+it("长消息使用完整对话宽度，短消息保留原有宽度", async () => {
+  const view = await render([
+    { id: "short", role: "user", text: "你好" },
+    { id: "long", role: "user", text: "部署内容".repeat(40) },
+    { id: "multiline", role: "user", text: "第一行\n第二行\n第三行\n第四行" },
+  ]);
+  try {
+    expect(view.holder.querySelector('#extreme-message-short')?.classList.contains("extreme-core-message-user-wide")).toBe(false);
+    expect(view.holder.querySelector('#extreme-message-long')?.classList.contains("extreme-core-message-user-wide")).toBe(true);
+    expect(view.holder.querySelector('#extreme-message-multiline')?.classList.contains("extreme-core-message-user-wide")).toBe(true);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+it("原消息滚过顶部时显示摘要状态，回到原位置时恢复", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let callback: IntersectionObserverCallback | undefined;
+  class Observer {
+    constructor(next: IntersectionObserverCallback) { callback = next; }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("IntersectionObserver", Observer);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  try {
+    await act(async () => root.render(
+      <div className="extreme-core-chat">
+        <MessageList messages={[{ id: "u1", role: "user", text: "第一行\n第二行\n第三行\n第四行" }]} asking={false} tasks={{}} />
+      </div>,
+    ));
+    const preview = holder.querySelector<HTMLElement>(".extreme-core-turn-preview")!;
+    expect(preview.dataset.past).toBe("false");
+    await act(async () => callback?.([{ isIntersecting: true, boundingClientRect: { top: 10, bottom: 80 }, rootBounds: { top: 28 } } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(preview.dataset.past).toBe("false");
+    await act(async () => callback?.([{ isIntersecting: false, boundingClientRect: { top: -50, bottom: 20 }, rootBounds: { top: 28 } } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(preview.dataset.past).toBe("true");
+    await act(async () => callback?.([{ isIntersecting: true, boundingClientRect: { top: 10, bottom: 80 }, rootBounds: { top: 28 } } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(preview.dataset.past).toBe("false");
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("renders the AI question card inline after its prose", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
@@ -190,6 +255,41 @@ it("counts a successful and a blocked operation separately in the group header",
     const group = view.holder.querySelector(".extreme-core-step-group-head");
     expect(group?.textContent).toContain("2 个操作 · 1 个完成 · 1 个未执行");
     expect(group?.querySelector(".extreme-core-step-icon .text-success")).toBeNull();
+  } finally {
+    await view.cleanup();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("shows parallel wall time and keeps child diagnostics behind the individual step", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const view = await render([{
+    id: "parallel-investigation",
+    role: "assistant",
+    taskId: "task-1",
+    text: "",
+    parts: [
+      { kind: "step", id: "s0", taskId: "task-1", stepIndex: 0, groupId: "children-0", label: "并行检查" },
+      { kind: "step", id: "s1", taskId: "task-1", stepIndex: 1, groupId: "children-0", label: "检查磁盘" },
+      { kind: "step", id: "s2", taskId: "task-1", stepIndex: 2, groupId: "children-0", label: "检查日志" },
+    ],
+  }], {
+    steps: [
+      stepOf({ sourceTool: "parallel_readonly_agents", state: "failed", elapsedMs: 5000, stderr: "internal batch details" }),
+      stepOf({ id: "agent-1", sourceTool: "child_agent", elapsedMs: 4000 }),
+      stepOf({ id: "agent-2", sourceTool: "child_agent", state: "failed", elapsedMs: 3500, stderr: "internal child details" }),
+    ],
+  });
+  try {
+    const group = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    expect(group.textContent).toContain("2 个子任务 · 1 个失败 · 1 个完成");
+    expect(group.querySelector(".extreme-core-step-duration")?.textContent).toBe("5 秒");
+    await act(async () => group.click());
+    expect(view.holder.textContent).not.toContain("internal child details");
+    const child = view.holder.querySelector<HTMLButtonElement>('[data-step-index="2"] .extreme-core-step-head')!;
+    await act(async () => child.click());
+    expect(view.holder.textContent).toContain("internal child details");
   } finally {
     await view.cleanup();
     await i18n.changeLanguage(language);

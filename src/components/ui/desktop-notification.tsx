@@ -61,16 +61,20 @@ export function DesktopNotificationCard({
   item,
   canvasRef,
   phase = "solid",
+  surface,
   showGlass = false,
   reduced = false,
   onActivate,
   onFirstFrame,
+  onGlassError,
 }: {
   item: DesktopNotificationItem;
   /** 实时纹理源：窗口侧每帧把裁剪好的桌面画进去。 */
   canvasRef?: RefObject<HTMLCanvasElement | null>;
   /** 当前阶段；`waiting` / `leaving` 时整卡透明。 */
   phase?: DesktopNotificationPhase;
+  /** 进入 `leaving` 前已落定的表面材质：退场淡出时保留原底色/玻璃，避免背景瞬间消失只剩浮字。 */
+  surface?: "glass" | "solid";
   /** 是否已经收到有效帧（决定要不要挂 GlassSurface）。 */
   showGlass?: boolean;
   /** 系统"减少动画"：只保留简短淡入淡出，不做位移。 */
@@ -78,9 +82,16 @@ export function DesktopNotificationCard({
   /** 点击整张卡片：由窗口侧把 action 转给主窗口。 */
   onActivate?: () => void;
   onFirstFrame?: () => void;
+  /** WebGL 初始化/绘制失败或上下文丢失时触发，立即回退实色。 */
+  onGlassError?: () => void;
 }) {
   const hidden = phase === "waiting" || phase === "leaving";
   const leaving = phase === "leaving";
+  const effectiveSurface: "glass" | "solid" =
+    surface ?? (phase === "solid" ? "solid" : showGlass ? "glass" : "solid");
+  const renderSolid = phase === "solid" || (leaving && effectiveSurface === "solid");
+  const renderGlass =
+    showGlass && (phase === "waiting" || phase === "glass" || (leaving && effectiveSurface === "glass"));
 
   return (
     <div
@@ -94,11 +105,14 @@ export function DesktopNotificationCard({
       )}
     >
       {/*
-       * 实色底只属于 `solid` 阶段。玻璃阶段这层必须不存在：浅色主题下
-       * `bg-surface-1` 是白的，玻璃 canvas 圆角边缘会透出 1px 白线。
+       * 实色底只属于 `solid` 阶段（及其退场淡出过程）。玻璃阶段这层必须不存在：
+       * 浅色主题下 `bg-surface-1` 是白的，玻璃 canvas 圆角边缘会透出 1px 白线。
        */}
-      {phase === "solid" && (
-        <div aria-hidden="true" className="absolute inset-0 bg-surface-1" />
+      {renderSolid && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 rounded-[16px] border border-line/70 bg-surface-1"
+        />
       )}
 
       {/* 纹理源：不可见，只给 GlassSurface 上传纹理用。 */}
@@ -109,7 +123,7 @@ export function DesktopNotificationCard({
         className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
       />
 
-      {showGlass && phase !== "solid" && phase !== "leaving" && (
+      {renderGlass && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-[1]"
@@ -144,6 +158,7 @@ export function DesktopNotificationCard({
             // 组件内层内容槽写死 p-2，这里没有真实内容，收掉即可。
             className="[&>div:last-child]:!p-0"
             onFirstFrame={onFirstFrame}
+            onError={onGlassError}
           >
             <span className="block h-full w-full" />
           </GlassSurface>
@@ -157,7 +172,7 @@ export function DesktopNotificationCard({
        */}
       <div
         className={cn(
-          "relative z-[2] flex w-full items-start gap-2.5 px-3 py-2.5",
+          "relative z-[2] flex w-full items-start gap-2.5 px-3 py-2.5 text-fg",
           !reduced && "transition-transform duration-200 ease-out",
           !reduced && phase === "waiting" ? "translate-y-1" : "translate-y-0",
         )}
@@ -172,29 +187,29 @@ export function DesktopNotificationCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             {item.source && (
-              <span className="min-w-0 truncate text-11 font-semibold tracking-[0.04em] uppercase text-black">
+              <span className="min-w-0 truncate text-11 font-semibold tracking-[0.04em] uppercase text-fg-muted">
                 {item.source}
               </span>
             )}
             {item.time && (
-              <span className="ml-auto shrink-0 text-11 tabular-nums text-black">
+              <span className="ml-auto shrink-0 text-11 tabular-nums text-fg-muted">
                 {item.time}
               </span>
             )}
           </div>
 
-          <p className="mt-0.5 break-words text-12 font-semibold leading-snug text-black">
+          <p className="mt-0.5 break-words text-12 font-semibold leading-snug text-fg">
             {item.title}
           </p>
           {item.body && (
-            <p className="mt-0.5 line-clamp-3 break-words text-11 leading-relaxed text-black">
+            <p className="mt-0.5 line-clamp-3 break-words text-11 leading-relaxed text-fg/90">
               {item.body}
             </p>
           )}
-          {item.meta && <p className="mt-1 text-11 text-black">{item.meta}</p>}
+          {item.meta && <p className="mt-1 text-11 text-fg-muted">{item.meta}</p>}
 
           {item.actions && item.actions.length > 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5 [&_button]:!text-black">
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {item.actions.map((action) => (
                 <Button
                   key={action.label}
@@ -216,7 +231,7 @@ export function DesktopNotificationCard({
           <button
             type="button"
             aria-label={i18n.t("关闭通知")}
-            className="-mr-0.5 -mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[5px] text-black transition-colors hover:bg-black/8"
+            className="-mr-0.5 -mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[6px] text-fg-muted transition-colors hover:bg-fg/10 hover:text-fg"
             onClick={(event) => {
               event.stopPropagation();
               item.onDismiss?.();

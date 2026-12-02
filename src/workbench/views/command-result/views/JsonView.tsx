@@ -54,12 +54,12 @@ export function JsonView({ value }: { value: unknown }) {
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface-1">
       {/* 工具条 */}
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-2.5 py-1.5">
-        <div className="flex shrink-0 items-center gap-0.5 rounded-[7px] bg-surface-2 p-0.5">
+        <div className="flex shrink-0 items-center gap-0.5 rounded-[8px] bg-surface-2 p-0.5">
           <button
             type="button"
             onClick={() => setMode("tree")}
             className={cn(
-              "flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-10 transition-colors",
+              "flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-10 transition-colors",
               mode === "tree" ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg",
             )}
           >
@@ -70,7 +70,7 @@ export function JsonView({ value }: { value: unknown }) {
             type="button"
             onClick={() => setMode("text")}
             className={cn(
-              "flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-10 transition-colors",
+              "flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-10 transition-colors",
               mode === "text" ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg",
             )}
           >
@@ -106,14 +106,14 @@ export function JsonView({ value }: { value: unknown }) {
             <button
               type="button"
               onClick={() => setCollapsed(new Set(containerPaths))}
-              className="rounded-[5px] px-1.5 py-0.5 text-10 text-fg-subtle hover:bg-surface-2 hover:text-fg"
+              className="rounded-[6px] px-1.5 py-0.5 text-10 text-fg-subtle hover:bg-surface-2 hover:text-fg"
             >
               {t("Collapse all")}
             </button>
             <button
               type="button"
               onClick={() => setCollapsed(new Set())}
-              className="rounded-[5px] px-1.5 py-0.5 text-10 text-fg-subtle hover:bg-surface-2 hover:text-fg"
+              className="rounded-[6px] px-1.5 py-0.5 text-10 text-fg-subtle hover:bg-surface-2 hover:text-fg"
             >
               {t("Expand all")}
             </button>
@@ -240,7 +240,7 @@ function JsonTree({
         return (
           <div
             key={row.path}
-            className="group flex items-center gap-1 rounded-[5px] px-2 font-mono text-11 leading-[1.55] hover:bg-surface-2"
+            className="group flex items-center gap-1 rounded-[6px] px-2 font-mono text-11 leading-[1.55] hover:bg-surface-2"
             style={{ paddingLeft: 10 + row.depth * 16 }}
           >
             <span className="flex w-3.5 shrink-0 items-center justify-center">
@@ -405,7 +405,7 @@ function SearchResultRow({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="group flex items-center gap-2 rounded-[5px] px-3 py-1 font-mono text-11 leading-[1.55] hover:bg-surface-2">
+    <div className="group flex items-center gap-2 rounded-[6px] px-3 py-1 font-mono text-11 leading-[1.55] hover:bg-surface-2">
       <button
         type="button"
         data-testid="json-search-row"

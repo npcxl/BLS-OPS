@@ -48,7 +48,7 @@ export function DiskTable({ disks }: { disks: DiskMetrics[] }) {
         {disks.map((disk) => {
           const hint = mountHint(disk.mount_point, t);
           return (
-            <tr key={`${disk.device}-${disk.mount_point}`} className="border-t border-line/70">
+            <tr key={`${disk.device}-${disk.mount_point}`} className="transition-colors hover:bg-fg/[0.04]">
               <td className="whitespace-nowrap">
                 <div className="flex items-center gap-1.5">
                   <HardDrive size={11} strokeWidth={1.75} className="shrink-0 text-fg-subtle" />
@@ -112,7 +112,7 @@ export function NetworkTable({ network }: { network: NetworkMetrics[] }) {
       </thead>
       <tbody>
         {network.map((nic) => (
-          <tr key={nic.interface} className="border-t border-line/70">
+          <tr key={nic.interface} className="transition-colors hover:bg-fg/[0.04]">
             <td className="font-mono text-fg">{nic.interface}</td>
             <td className="text-fg-muted">{formatBytes(nic.received_bytes)}</td>
             <td className="text-fg-muted">{formatBytes(nic.transmitted_bytes)}</td>
@@ -149,7 +149,7 @@ export function ProcessTable({ processes }: { processes: ProcessInfo[] }) {
       </thead>
       <tbody>
         {processes.map((process) => (
-          <tr key={process.pid} className="border-t border-line/70">
+          <tr key={process.pid} className="transition-colors hover:bg-fg/[0.04]">
             <td className="font-mono text-fg">{process.pid}</td>
             <td className="text-fg-muted">{process.user}</td>
             <td className="font-mono text-fg">{process.cpu_percent.toFixed(1)}%</td>

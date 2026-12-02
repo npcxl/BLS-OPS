@@ -1,0 +1,387 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { i18n } from "@/i18n";
+import type { AgentPlan } from "@/api/types/agent";
+import {
+  DEFAULT_EXTREME_SETTINGS,
+  useExtremeSettingsStore,
+} from "@/stores/extreme-settings-store";
+import { queuedSend, type QueuedSend } from "../send-queue";
+import { ComposerDockTray, resetComposerDockMemory } from "../ComposerDockTray";
+
+function samplePlan(doneFirst = true): { taskId: string; plan: AgentPlan } {
+  return {
+    taskId: "task-plan-1",
+    plan: {
+      understanding: "统一 UI 风格",
+      summary: "分批统一",
+      prerequisites: [],
+      revision: 1,
+      createdAt: 1,
+      updatedAt: 2,
+      steps: [
+        {
+          id: "s1",
+          title: "收口设计 Token 与全局工具类",
+          action: "整理 CSS 变量",
+          verify: "构建通过",
+          state: doneFirst ? "done" : "running",
+        },
+        {
+          id: "s2",
+          title: "统一基础 UI 组件",
+          action: "更新 Button / Select / Input",
+          verify: "单测通过",
+          state: doneFirst ? "running" : "pending",
+        },
+        {
+          id: "s3",
+          title: "第一批：窗口壳层与任务栏",
+          action: "调整侧栏",
+          verify: "视觉一致",
+          state: "pending",
+        },
+      ],
+    },
+  };
+}
+
+function makeQueueItem(id: string, text: string): QueuedSend {
+  return queuedSend({
+    id,
+    workspaceId: "ws-1",
+    text,
+    attachments: [],
+    selection: { providerId: "p1", model: "m", effort: "auto", contextBudget: null },
+    context: "session",
+    output: "auto",
+    picked: [],
+  });
+}
+
+describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
+  beforeAll(async () => {
+    await i18n.changeLanguage("zh-CN");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetComposerDockMemory();
+    useExtremeSettingsStore.setState({ ...DEFAULT_EXTREME_SETTINGS });
+    document.body.innerHTML = "";
+  });
+
+  it("展示任务列表与变更文件胶囊，点击步骤可定位，手动收起后更新不重新弹开", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const onFocusStep = vi.fn();
+    const onOpenChangesPane = vi.fn();
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const props = {
+      planCard: samplePlan(true),
+      planTaskStatus: "running" as const,
+      onFocusStep,
+      queueItems: [] as QueuedSend[],
+      running: true,
+      onMoveUp: vi.fn(),
+      onEdit: vi.fn(),
+      onDrop: vi.fn(),
+      onRetry: vi.fn(),
+      changedFilesCount: 2,
+      onOpenChangesPane,
+    };
+
+    try {
+      await act(async () => {
+        root.render(<ComposerDockTray {...props} />);
+      });
+
+      const planTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
+      expect(planTab.textContent).toContain("任务列表");
+      expect(planTab.textContent).toContain("1/3");
+      expect(planTab.getAttribute("aria-expanded")).toBe("true");
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
+
+      // 点击步骤定位
+      const stepBtn = Array.from(holder.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes("统一基础 UI 组件"),
+      )!;
+      await act(async () => stepBtn.click());
+      expect(onFocusStep).toHaveBeenCalledWith("task-plan-1", "s2");
+
+      // 点击变更文件胶囊
+      const changesTab = holder.querySelector<HTMLButtonElement>(
+        '[data-testid="dock-tab-changes"]',
+      )!;
+      expect(changesTab.textContent).toContain("变更文件");
+      expect(changesTab.textContent).toContain("2");
+      await act(async () => changesTab.click());
+      expect(onOpenChangesPane).toHaveBeenCalledTimes(1);
+
+      // 点击任务列表胶囊收起，步骤推进时保持收起不抢焦点
+      await act(async () => planTab.click());
+      expect(planTab.getAttribute("aria-expanded")).toBe("false");
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
+
+      await act(async () => {
+        root.render(<ComposerDockTray {...props} planCard={samplePlan(false)} />);
+      });
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("按任务状态自动开合，并持久保留手动选择", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const holder = document.body.appendChild(document.createElement("div"));
+    let root = createRoot(holder);
+    const props = {
+      planCard: samplePlan(), queueItems: [] as QueuedSend[],
+      onMoveUp: vi.fn(), onEdit: vi.fn(), onDrop: vi.fn(), onRetry: vi.fn(),
+    };
+    try {
+      await act(async () => root.render(<ComposerDockTray {...props} planTaskStatus="running" />));
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
+      await act(async () => root.render(<ComposerDockTray {...props} planTaskStatus="done" />));
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
+      await act(async () => holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!.click());
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
+      await act(async () => root.unmount());
+      root = createRoot(holder);
+      await act(async () => root.render(<ComposerDockTray {...props} planTaskStatus="done" />));
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
+      await act(async () => root.render(<ComposerDockTray {...props} planTaskStatus="running" />));
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("队列消息优先级高于任务列表：发送队列消息时自动切到并展开队列 Tab，支持手动切换与清空回退", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const onSteerNow = vi.fn();
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const base = {
+      planCard: samplePlan(true),
+      planTaskStatus: "running" as const,
+      onFocusStep: vi.fn(),
+      running: true,
+      waitingLabel: "统一 UI 组件",
+      onMoveUp: vi.fn(),
+      onEdit: vi.fn(),
+      onDrop: vi.fn(),
+      onRetry: vi.fn(),
+      onSteerNow,
+    };
+
+    try {
+      // 初始只有任务列表，手动收起它
+      await act(async () => {
+        root.render(<ComposerDockTray {...base} queueItems={[]} />);
+      });
+      const planTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
+      await act(async () => planTab.click());
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
+
+      // 用户发送第一条队列消息：自动切到队列消息 Tab 并展开
+      const q1 = makeQueueItem("q1", "顺便检查 Nginx 监听端口");
+      await act(async () => {
+        root.render(<ComposerDockTray {...base} queueItems={[q1]} />);
+      });
+      const tray = holder.querySelector<HTMLElement>('[data-testid="composer-dock-tray"]')!;
+      expect(tray.getAttribute("data-active-tab")).toBe("queue");
+      expect(holder.querySelector('[data-testid="send-queue-panel"]')).toBeTruthy();
+      expect(holder.textContent).toContain("顺便检查 Nginx 监听端口");
+      expect(holder.querySelector('[data-testid="dock-tab-queue"]')?.textContent).toContain("1");
+
+      // 用户可以点击「任务列表」Tab 手动切回看进度
+      await act(async () => {
+        holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!.click();
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("plan");
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
+      expect(holder.querySelector('[data-testid="send-queue-panel"]')).toBeNull();
+
+      // 再发送第二条队列消息：再次优先切回「队列消息」并展开
+      const q2 = makeQueueItem("q2", "再查一下证书有效期");
+      await act(async () => {
+        root.render(<ComposerDockTray {...base} queueItems={[q1, q2]} />);
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("queue");
+      expect(holder.querySelector('[data-testid="send-queue-panel"]')).toBeTruthy();
+      expect(holder.querySelector('[data-testid="dock-tab-queue"]')?.textContent).toContain("2");
+
+      // 点击队列项「立即补充」正常工作
+      const steerBtn = holder.querySelector<HTMLButtonElement>(
+        'button[aria-label="立即补充给当前任务"]',
+      )!;
+      await act(async () => steerBtn.click());
+      expect(onSteerNow).toHaveBeenCalledWith(q1);
+
+      // 队列全部派发清空后：队列 Tab 消失，自动回退到任务列表 Tab
+      await act(async () => {
+        root.render(<ComposerDockTray {...base} queueItems={[]} />);
+      });
+      expect(holder.querySelector('[data-testid="dock-tab-queue"]')).toBeNull();
+      expect(tray.getAttribute("data-active-tab")).toBe("plan");
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("变更文件支持托盘内联展开预览与点击直达 Diff，队列消息支持行内原地编辑", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const onSelectChangedFile = vi.fn();
+    const onOpenChangesPane = vi.fn();
+    const onInlineEdit = vi.fn();
+    const q1 = makeQueueItem("q-inline", "检查 nginx 配置");
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+
+    try {
+      await act(async () => {
+        root.render(
+          <ComposerDockTray
+            planCard={samplePlan(true)}
+            planTaskStatus="running"
+            queueItems={[q1]}
+            running
+            onMoveUp={vi.fn()}
+            onEdit={vi.fn()}
+            onInlineEdit={onInlineEdit}
+            onDrop={vi.fn()}
+            onRetry={vi.fn()}
+            changedFiles={[
+              {
+                id: "chg-1",
+                taskId: "task-plan-1",
+                path: "/etc/nginx/conf.d/app.conf",
+                additions: 12,
+                deletions: 3,
+                status: "proposed",
+              },
+              {
+                id: "chg-2",
+                taskId: "task-plan-1",
+                path: "/etc/systemd/system/app.service",
+                additions: 4,
+                deletions: 0,
+                created: true,
+              },
+            ]}
+            onSelectChangedFile={onSelectChangedFile}
+            onOpenChangesPane={onOpenChangesPane}
+          />,
+        );
+      });
+
+      // 队列消息点击编辑进入行内输入框，回车直接原地保存
+      const editBtn = holder.querySelector<HTMLButtonElement>('button[aria-label="编辑"], button[aria-label="Edit"]')!;
+      await act(async () => editBtn.click());
+      const inlineInput = holder.querySelector<HTMLInputElement>(
+        '[data-testid="queue-inline-input-q-inline"]',
+      )!;
+      expect(inlineInput).toBeTruthy();
+      expect(inlineInput.value).toBe("检查 nginx 配置");
+
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      await act(async () => {
+        setter.call(inlineInput, "检查 nginx 配置并校验语法");
+        inlineInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        inlineInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(onInlineEdit).toHaveBeenCalledWith("q-inline", "检查 nginx 配置并校验语法");
+      expect(holder.querySelector('[data-testid="queue-inline-input-q-inline"]')).toBeNull();
+
+      // 点击「变更文件」胶囊在托盘内展开文件列表
+      const changesTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-changes"]')!;
+      await act(async () => changesTab.click());
+      expect(changesTab.getAttribute("aria-expanded")).toBe("true");
+      const changesBody = holder.querySelector('[data-testid="dock-changes-body"]')!;
+      expect(changesBody).toBeTruthy();
+      expect(changesBody.textContent).toContain("app.conf");
+      expect(changesBody.textContent).toContain("+12");
+      expect(changesBody.textContent).toContain("-3");
+      expect(changesBody.textContent).toContain("待确认");
+
+      // 点击具体文件直达右侧 Diff 对应项
+      const firstFile = holder.querySelector<HTMLButtonElement>('[data-testid="dock-change-item-chg-1"]')!;
+      await act(async () => firstFile.click());
+      expect(onSelectChangedFile).toHaveBeenCalledWith("task-plan-1", "chg-1");
+
+      // 点击「打开全部 Diff」打开右侧变更面板
+      const openAllBtn = holder.querySelector<HTMLButtonElement>('[data-testid="dock-changes-open-all"]')!;
+      await act(async () => openAllBtn.click());
+      expect(onOpenChangesPane).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("任务列表只展示纯步骤，前置与结束说明收纳在右侧「说明」浮层中", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const planWithNotes = samplePlan(true);
+    planWithNotes.plan.prerequisites = [
+      "/opt/bls-ops/dist 为当前线上产物，不会被删除",
+      "保留项为最新备份 dist.bak-20261202-1105",
+    ];
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+
+    try {
+      await act(async () => {
+        root.render(
+          <ComposerDockTray
+            planCard={planWithNotes}
+            planTaskStatus="done"
+            queueItems={[]}
+            onMoveUp={vi.fn()}
+            onEdit={vi.fn()}
+            onDrop={vi.fn()}
+            onRetry={vi.fn()}
+          />,
+        );
+      });
+
+      // 展开任务列表：列表正文里只有步骤，不再堆砌说明文字
+      await act(async () => {
+        holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!.click();
+      });
+      const planBody = holder.querySelector('[data-testid="dock-plan-body"]')!;
+      expect(planBody.textContent).toContain("统一基础 UI 组件");
+      expect(planBody.textContent).not.toContain("不会被删除");
+      expect(planBody.textContent).not.toContain("状态待核对");
+
+      // 点击底部右侧「说明」胶囊弹出清晰分条浮层，按 Esc 收起
+      const trigger = holder.querySelector<HTMLButtonElement>('[data-testid="dock-plan-notes-trigger"]')!;
+      expect(trigger).toBeTruthy();
+      expect(trigger.textContent).toContain("说明");
+      expect(trigger.textContent).toContain("3");
+      await act(async () => trigger.click());
+
+      const popover = holder.querySelector('[data-testid="dock-plan-notes-popover"]')!;
+      expect(popover).toBeTruthy();
+      expect(popover.textContent).toContain("任务已结束，部分步骤状态待核对");
+      expect(popover.textContent).toContain("/opt/bls-ops/dist 为当前线上产物，不会被删除");
+      expect(popover.textContent).toContain("保留项为最新备份 dist.bak-20261202-1105");
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      });
+      expect(holder.querySelector('[data-testid="dock-plan-notes-popover"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+});

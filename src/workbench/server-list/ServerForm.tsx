@@ -15,7 +15,7 @@ import { PageScroll } from "@/workbench/page-layout";
 import { CredentialPicker } from "@/workbench/credential-picker";
 
 /** Full server editor. Shared by every sidebar and the workbench home. */
-export function ServerForm({ server, onClose, variant = "modal" }: { server: ServerRecord; onClose: () => void; variant?: "modal" | "inline" }) {
+export function ServerForm({ server, onClose, onSaved, variant = "modal" }: { server: ServerRecord; onClose: () => void; onSaved?: (server: ServerRecord) => void; variant?: "modal" | "inline" }) {
   const { t } = useTranslation();
   const groups = useDomainStore((s) => s.groups);
   const servers = useDomainStore((s) => s.servers);
@@ -39,13 +39,17 @@ export function ServerForm({ server, onClose, variant = "modal" }: { server: Ser
   const save = () =>
     submit.run(async () => {
       if (creatingCredential) throw new Error(t("Save or cancel the new credential first"));
-      await saveServer({
+      const saved = await saveServer({
         ...form,
         tags: tagText
           .split(",")
           .map((tag) => tag.trim())
           .filter(Boolean),
       });
+      if (onSaved) {
+        onSaved(saved);
+        return;
+      }
       // 存 i18n key，渲染处 t()：语言切换后残留的提示也跟随当前语言。
       setSaveMessage("Saved");
     });
@@ -156,7 +160,7 @@ export function ServerForm({ server, onClose, variant = "modal" }: { server: Ser
           </Field>
         </div>
 
-        {variant === "inline" && <div className="page-form-heading border-t border-line/60 pt-4">{t("Authentication")}</div>}
+        {variant === "inline" && <div className="page-form-heading pt-3">{t("Authentication")}</div>}
         <Field label={t("Username")}>
           <Input
             disabled={creatingCredential}
@@ -170,7 +174,7 @@ export function ServerForm({ server, onClose, variant = "modal" }: { server: Ser
           onChange={id=>setForm(current=>({...current,credential_id:id||null}))}
           onCreated={credential=>setForm(current=>({...current,credential_id:credential.id,username:credential.username}))} />
 
-        {variant === "inline" && <div className="page-form-heading border-t border-line/60 pt-4">{t("Asset details")}</div>}
+        {variant === "inline" && <div className="page-form-heading pt-3">{t("Asset details")}</div>}
         <Field label={t("Group")}>
           <Select
             value={form.group_id ?? ""}
@@ -224,7 +228,7 @@ export function ServerForm({ server, onClose, variant = "modal" }: { server: Ser
   if (variant === "inline") return <form className="flex min-h-0 min-w-0 flex-1 flex-col"
     onSubmit={event => {event.preventDefault();void save();}}>
     <PageScroll width="reading">{body}</PageScroll>
-    <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-4 py-3">{footer}</div>
+    <div className="flex shrink-0 items-center justify-end gap-2 px-4 py-3">{footer}</div>
   </form>;
   return <Modal open size="md" title={isNew ? t("Add server") : t("Edit server — {{name}}", {name:server.name || server.host})}
     onClose={onClose} footer={footer} busy={submit.pending}>{body}</Modal>;

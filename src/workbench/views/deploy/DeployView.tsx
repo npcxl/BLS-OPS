@@ -182,7 +182,7 @@ export function DeployView(_props: { tab: WorkspaceTab }) {
         )}
         context={
           <>
-            <span className="rounded-[5px] border border-line bg-surface-2 px-1.5 py-0.5 text-10 text-fg-subtle">
+            <span className="rounded-[6px] border border-line bg-surface-2 px-1.5 py-0.5 text-10 text-fg-subtle">
               {t("Plans are not executed automatically")}
             </span>
             {selectedApplication && (

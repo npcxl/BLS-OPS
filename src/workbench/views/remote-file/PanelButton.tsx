@@ -27,7 +27,7 @@ export function PanelButton({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "flex h-6 w-6 items-center justify-center rounded-[5px] text-fg-muted hover:bg-surface-hover hover:text-fg",
+        "flex h-6 w-6 items-center justify-center rounded-[6px] text-fg-muted hover:bg-surface-hover hover:text-fg",
         disabled && "pointer-events-none opacity-40",
         className,
       )}

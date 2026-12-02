@@ -33,7 +33,7 @@ export function FavoritesSection({
             <button
               key={server.id}
               type="button"
-              className="flex h-[32px] items-center gap-1.5 rounded-[9px] border border-line bg-surface-1/70 px-3 text-12 text-fg shadow-[0_1px_2px_rgb(15_23_42/0.05)] transition-colors hover:border-line-strong hover:bg-surface-hover hover:shadow-[0_2px_6px_rgb(15_23_42/0.08)]"
+              className="flex h-[32px] items-center gap-1.5 rounded-[10px] border border-line bg-surface-1/70 px-3 text-12 text-fg shadow-[0_1px_2px_rgb(15_23_42/0.05)] transition-colors hover:border-line-strong hover:bg-surface-hover hover:shadow-[0_2px_6px_rgb(15_23_42/0.08)]"
               onClick={() => onOpen(server)}
             >
               <Star size={12} className="fill-current text-accent" />

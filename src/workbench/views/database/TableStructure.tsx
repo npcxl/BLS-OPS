@@ -545,7 +545,7 @@ export function TableStructure({
         ) : editBlockedReason ? (
           // 明确说明为什么不能改，而不是给一个沉默的禁用按钮。
           <span
-            className="rounded-[5px] bg-surface-2 px-1.5 py-0.5 text-10 text-fg-subtle"
+            className="rounded-[6px] bg-surface-2 px-1.5 py-0.5 text-10 text-fg-subtle"
             title={editBlockedReason}
           >
             {t("结构编辑不可用：{{reason}}", { reason: editBlockedReason })}

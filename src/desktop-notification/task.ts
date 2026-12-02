@@ -24,6 +24,8 @@ const DUPLICATE_WINDOW_MS = 10_000;
 const RETENTION_MS = 60_000;
 
 const notified = new Map<string, number>();
+/** 防止同一任务终态在 `await isMainWindowHidden()` 期间并发穿透去重窗口。 */
+const inFlight = new Set<string>();
 
 function prune(now: number): void {
   for (const [key, at] of notified) {
@@ -46,11 +48,23 @@ export async function notifyTaskOutcome(
   const previous = notified.get(key);
   // 只在时间窗内压重：持久 Set 会把续跑的第二轮永久吞掉。
   if (previous !== undefined && now - previous < DUPLICATE_WINDOW_MS) return;
+  if (inFlight.has(key)) return;
+  // 设置里关掉这一类：只更新会话内状态，不弹桌面通知，也不污染去重窗口。
+  if (!notificationAllowed(task.status === "done" ? "success" : "failed")) return;
+
+  inFlight.add(key);
+  let hidden = false;
+  try {
+    hidden = await isMainWindowHidden();
+  } finally {
+    inFlight.delete(key);
+  }
+  if (!hidden) return;
+
+  const after = notified.get(key);
+  if (after !== undefined && now - after < DUPLICATE_WINDOW_MS) return;
   notified.set(key, now);
   prune(now);
-  // 设置里关掉这一类：只更新会话内状态，不弹桌面通知。
-  if (!notificationAllowed(task.status === "done" ? "success" : "failed")) return;
-  if (!(await isMainWindowHidden())) return;
 
   pushDesktopNotification({
     id: `extreme-${task.id}`,

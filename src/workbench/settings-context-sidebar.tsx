@@ -86,10 +86,10 @@ function CollapsibleList<T>({
   }, [load, open]);
 
   return (
-    <div className="overflow-hidden rounded-[10px] border border-line bg-surface-1/70">
+    <div className="overflow-hidden rounded-[12px] bg-fg/[0.03] p-1">
       <button
         type="button"
-        className="flex w-full items-center justify-between px-3 py-2.5 text-left transition-colors hover:bg-surface-hover/60"
+        className="flex w-full cursor-pointer items-center justify-between rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-fg/[0.06]"
         onClick={() => setOpen((value) => !value)}
       >
         <span className="flex items-center gap-1.5 text-12 text-fg">
@@ -97,11 +97,11 @@ function CollapsibleList<T>({
           {title}
         </span>
         {rows && rows.length > 0 && (
-          <span className="rounded-[6px] bg-surface-2 px-1.5 py-0.5 text-10 text-fg-muted">{rows.length}</span>
+          <span className="rounded-[6px] bg-fg/[0.06] px-1.5 py-0.5 text-10 text-fg-muted">{rows.length}</span>
         )}
       </button>
       {open && (
-        <div className="divide-y divide-line/60 border-t border-line">
+        <div className="mt-1 flex flex-col gap-0.5">
           {rows === null ? (
             <EmptyRow>{t("正在加载…")}</EmptyRow>
           ) : rows.length === 0 ? (

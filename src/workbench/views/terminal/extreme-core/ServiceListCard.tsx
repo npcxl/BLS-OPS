@@ -1,0 +1,1041 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  FileCode2,
+  Loader2,
+  MoreHorizontal,
+  Play,
+  RefreshCw,
+  RotateCw,
+  ScrollText,
+  Search,
+  Server,
+  ShieldAlert,
+  Square,
+  X,
+} from "@/components/icons";
+import { opsApi } from "@/api/ops-api";
+import { Modal } from "@/components/ui/modal";
+import type {
+  ServiceActionApproval,
+  ServiceActionKind,
+  ServiceActionSpec,
+  ServiceKind,
+  ServiceListItem,
+  ServiceListPayload,
+  ServiceStatus,
+} from "@/api/types/agent";
+import { cn } from "@/lib/cn";
+import {
+  effectivePermission,
+  useExtremePermissionsStore,
+} from "@/stores/extreme-permissions-store";
+import { useExtremeStore } from "@/stores/extreme-store";
+import { serviceStatusLabel, serviceSummaryText } from "./service-i18n";
+import { logSourceForService } from "./service-log-source";
+
+type RowActionPhase =
+  | "idle"
+  | "verifying"
+  | "waiting_approval"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "unverified"
+  | "denied";
+
+interface RowActionState {
+  phase: RowActionPhase;
+  message?: string;
+}
+
+function kindLabel(kind: ServiceKind, t: (k: string) => string): string {
+  switch (kind) {
+    case "docker":
+      return "Docker";
+    case "compose":
+      return "Compose";
+    case "systemd":
+      return "systemd";
+    case "k8s":
+      return "Kubernetes";
+    case "nginx_instance":
+      return t("Nginx 实例");
+    case "nginx_site":
+      return t("Nginx 站点");
+    case "supervisor":
+      return "Supervisor";
+    case "pm2":
+      return "PM2";
+    default:
+      return t("其他服务");
+  }
+}
+
+function statusTone(status: ServiceStatus): string {
+  switch (status) {
+    case "running":
+    case "enabled":
+      return "bg-success/12 text-success";
+    case "failed":
+      return "bg-danger/12 text-danger";
+    case "restarting":
+    case "degraded":
+      return "bg-warning/14 text-warning";
+    default:
+      return "bg-fg/[0.06] text-fg-muted";
+  }
+}
+
+function statusDotTone(status: ServiceStatus): string {
+  switch (status) {
+    case "running":
+    case "enabled":
+      return "bg-success";
+    case "failed":
+      return "bg-danger";
+    case "restarting":
+    case "degraded":
+      return "bg-warning";
+    default:
+      return "bg-fg-subtle/50";
+  }
+}
+
+function actionLabel(action: ServiceActionKind, t: (k: string) => string): string {
+  switch (action) {
+    case "detail":
+      return t("详情");
+    case "restart":
+      return t("重启");
+    case "stop":
+      return t("停止");
+    case "start":
+      return t("启动");
+    case "reload":
+      return t("重载配置");
+    case "test_config":
+      return t("校验配置");
+    case "view_config":
+      return t("查看配置");
+    case "view_logs":
+      return t("查看日志");
+  }
+}
+
+function phaseBadge(state: RowActionState, t: (k: string) => string) {
+  switch (state.phase) {
+    case "verifying":
+      return {
+        text: t("核验中…"),
+        cls: "bg-accent/12 text-accent",
+      };
+    case "waiting_approval":
+      return {
+        text: t("等待确认"),
+        cls: "bg-warning/15 text-warning",
+      };
+    case "running":
+      return {
+        text: t("运行中"),
+        cls: "bg-accent/15 text-accent",
+      };
+    case "succeeded":
+      return {
+        text: t("已成功"),
+        cls: "bg-success/15 text-success",
+      };
+    case "failed":
+      return {
+        text: t("失败"),
+        cls: "bg-danger/15 text-danger",
+      };
+    case "unverified":
+      return {
+        text: t("结果待核实"),
+        cls: "bg-warning/15 text-warning",
+      };
+    case "denied":
+      return {
+        text: t("已拒绝"),
+        cls: "bg-fg/[0.07] text-fg-subtle",
+      };
+    default:
+      return null;
+  }
+}
+
+function disabledReasonText(reason: string | null | undefined, t: (k: string) => string): string {
+  switch (reason) {
+    case "read_only":
+      return t("只读模式受限");
+    case "disconnected":
+      return t("连接已断开");
+    case "history_unverified":
+      return t("历史记录需先重新核验");
+    default:
+      return t("当前不可操作");
+  }
+}
+
+function isMutatingAction(action: ServiceActionKind): boolean {
+  return action === "restart" || action === "stop" || action === "start" || action === "reload";
+}
+
+function ActionIcon({ action }: { action: ServiceActionKind }) {
+  switch (action) {
+    case "restart":
+    case "reload":
+      return <RotateCw size={11} className="shrink-0" />;
+    case "stop":
+      return <Square size={10} className="shrink-0" />;
+    case "start":
+      return <Play size={10} className="shrink-0" />;
+    case "view_config":
+    case "test_config":
+      return <FileCode2 size={11} className="shrink-0" />;
+    case "view_logs":
+      return <ScrollText size={11} className="shrink-0" />;
+    default:
+      return <ChevronRight size={11} className="shrink-0" />;
+  }
+}
+
+/**
+ * 经后端核验的结构化可操作服务列表（`service-list.v1`）。
+ *
+ * - 只展示后端能力矩阵允许的动作；普通 Markdown 表格绝不走这里。
+ * - 所有写操作统一提交类型化请求，经后端重解目标、权限模式、确认卡与执行后只读复查。
+ * - 窄窗口优先保留「详情」按钮，其余操作自动收进菜单。
+ */
+export const ServiceListCard = memo(function ServiceListCard({
+  list,
+  sessionId,
+  onOpenDetail,
+  onOpenRemotePath,
+}: {
+  list: ServiceListPayload;
+  sessionId?: string;
+  onOpenDetail?: (item: ServiceListItem) => void;
+  onOpenRemotePath?: (path: string, targetSessionId?: string) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
+  const permissionMode = useExtremePermissionsStore((s) =>
+    effectivePermission(s, list.workspaceId ?? currentWorkspaceId),
+  );
+  const updateServiceItem = useExtremeStore((s) => s.updateServiceItemInWorkspace);
+  const activeDetailServiceId = useExtremeStore((s) => {
+    const ws = list.workspaceId ?? s.workspaceId;
+    if (!ws || s.paneView === "hidden" || s.paneTab !== "services") return null;
+    return s.serviceDetailTargetByWorkspace[ws]?.service.serviceId ?? null;
+  });
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [openMenu, setOpenMenu] = useState<{ id: string; flipUp: boolean } | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "running" | "issue">("all");
+  const [rowStates, setRowStates] = useState<Record<string, RowActionState>>({});
+  const [pendingApprovals, setPendingApprovals] = useState<Record<string, ServiceActionApproval>>(
+    {},
+  );
+  /** 同步防双击锁：点击瞬间立即置位，避免等待 await 期间二次提交。 */
+  const inFlightRef = useRef(new Set<string>());
+  /** 成功/取消等瞬态徽标的自动消退定时器。 */
+  const rowFadeTimersRef = useRef<Map<string, number>>(new Map());
+  /** 卸载 / 切会话守卫：迟到的异步响应不再写回当前组件。 */
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(`${list.listId}:${list.workspaceId ?? ""}`);
+  scopeRef.current = `${list.listId}:${list.workspaceId ?? ""}`;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const timers = rowFadeTimersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      setCompact(width > 0 && width < 520);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!openMenu) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    const onDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpenMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [openMenu]);
+
+  const setRowState = useCallback((serviceId: string, state: RowActionState) => {
+    if (!mountedRef.current) return;
+    const prevTimer = rowFadeTimersRef.current.get(serviceId);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      rowFadeTimersRef.current.delete(serviceId);
+    }
+    setRowStates((prev) => ({ ...prev, [serviceId]: state }));
+    if (state.phase === "succeeded" || state.phase === "denied") {
+      const timer = window.setTimeout(() => {
+        rowFadeTimersRef.current.delete(serviceId);
+        if (!mountedRef.current) return;
+        setRowStates((prev) => {
+          const cur = prev[serviceId];
+          if (!cur || cur.phase !== state.phase) return prev;
+          return { ...prev, [serviceId]: { phase: "idle" } };
+        });
+      }, 3600);
+      rowFadeTimersRef.current.set(serviceId, timer);
+    }
+  }, []);
+
+  const targetSessionFor = useCallback(
+    (item: ServiceListItem) => {
+      // 历史记录或旧连接：若当前对话已重新连接，复查时使用当前活连接；写操作仍以后端核验为准。
+      return item.sessionId || sessionId || "";
+    },
+    [sessionId],
+  );
+
+  const needsReverify = useCallback(
+    (item: ServiceListItem) => {
+      if (item.fromHistory) return true;
+      if (!sessionId) return true;
+      if (item.sessionId && item.sessionId !== sessionId) return true;
+      return false;
+    },
+    [sessionId],
+  );
+
+  const handleReverify = useCallback(
+    async (item: ServiceListItem) => {
+      if (inFlightRef.current.has(item.serviceId)) return;
+      if (!sessionId) {
+        setRowState(item.serviceId, {
+          phase: "failed",
+          message: t("服务器未连接，无法重新核验。"),
+        });
+        return;
+      }
+      const scope = scopeRef.current;
+      inFlightRef.current.add(item.serviceId);
+      setOpenMenu(null);
+      setRowState(item.serviceId, { phase: "verifying" });
+      try {
+        const fresh = await opsApi.extremeServiceReverify({
+          service: item,
+          sessionId,
+          permissionMode,
+          autoApproveWrites: permissionMode === "full",
+        });
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        updateServiceItem(list.workspaceId ?? currentWorkspaceId, fresh);
+        setRowState(item.serviceId, {
+          phase: "succeeded",
+          message: t("已核验当前状态"),
+        });
+      } catch (err) {
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        setRowState(item.serviceId, {
+          phase: "failed",
+          message: err instanceof Error ? err.message : t("重新核验失败"),
+        });
+      } finally {
+        inFlightRef.current.delete(item.serviceId);
+      }
+    },
+    [currentWorkspaceId, list.workspaceId, permissionMode, sessionId, setRowState, t, updateServiceItem],
+  );
+
+  const runExecute = useCallback(
+    async (
+      item: ServiceListItem,
+      params: {
+        approvalId?: string;
+        executionToken?: string;
+        action: ServiceActionKind;
+        approved: boolean;
+        execSessionId: string;
+      },
+    ) => {
+      const scope = scopeRef.current;
+      setRowState(item.serviceId, {
+        phase: params.approved ? "running" : "denied",
+      });
+      try {
+        const result = await opsApi.extremeServiceActionExecute({
+          approvalId: params.approvalId ?? null,
+          executionToken: params.executionToken ?? null,
+          serviceId: item.serviceId,
+          action: params.action,
+          sessionId: params.execSessionId,
+          approved: params.approved,
+          permissionMode,
+          autoApproveWrites: permissionMode === "full",
+        });
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        if (result.updatedItem) {
+          updateServiceItem(list.workspaceId ?? currentWorkspaceId, result.updatedItem);
+        }
+        const phase: RowActionPhase =
+          result.state === "succeeded"
+            ? "succeeded"
+            : result.state === "unverified"
+              ? "unverified"
+              : result.state === "denied"
+                ? "denied"
+                : "failed";
+        setRowState(item.serviceId, { phase, message: result.message });
+      } catch (err) {
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        setRowState(item.serviceId, {
+          phase: "unverified",
+          message: err instanceof Error ? err.message : t("执行结果未知，请复查状态"),
+        });
+      }
+    },
+    [currentWorkspaceId, list.workspaceId, permissionMode, setRowState, t, updateServiceItem],
+  );
+
+  const handleAction = useCallback(
+    async (item: ServiceListItem, spec: ServiceActionSpec) => {
+      setOpenMenu(null);
+      if (spec.action === "detail") {
+        onOpenDetail?.(item);
+        return;
+      }
+      if (spec.action === "view_config") {
+        if (item.target.kind === "nginx_site" && item.target.configPath && onOpenRemotePath) {
+          onOpenRemotePath(item.target.configPath, targetSessionFor(item));
+          return;
+        }
+        if (
+          item.target.kind === "nginx_instance" &&
+          item.target.managedBy !== "docker" &&
+          item.target.configPath &&
+          onOpenRemotePath
+        ) {
+          onOpenRemotePath(item.target.configPath, targetSessionFor(item));
+          return;
+        }
+        if (item.target.kind === "supervisor" && item.target.configPath && onOpenRemotePath) {
+          onOpenRemotePath(item.target.configPath, targetSessionFor(item));
+          return;
+        }
+        const ws = item.workspaceId ?? list.workspaceId ?? currentWorkspaceId;
+        if (onOpenDetail) {
+          onOpenDetail(item);
+          if (ws) {
+            useExtremeStore.setState((state) => {
+              const cur = state.serviceDetailTargetByWorkspace[ws];
+              if (!cur || cur.service.serviceId !== item.serviceId) return state;
+              return {
+                serviceDetailTargetByWorkspace: {
+                  ...state.serviceDetailTargetByWorkspace,
+                  [ws]: { ...cur, focusSection: "config" },
+                },
+              };
+            });
+          }
+        } else if (ws) {
+          useExtremeStore.getState().openServiceDetail(ws, item, { focusSection: "config" });
+        }
+        return;
+      }
+      if (spec.action === "view_logs") {
+        const source = logSourceForService(item);
+        const ws = item.workspaceId ?? list.workspaceId ?? currentWorkspaceId;
+        if (source && ws && sessionId && (!item.sessionId || item.sessionId === sessionId)) {
+          const store = useExtremeStore.getState();
+          store.setLogSource(ws, source);
+          store.openPane("logs");
+          return;
+        }
+        onOpenDetail?.(item);
+        return;
+      }
+
+      // 防双击与重复提交：同一 serviceId 正在处理中直接忽略。
+      if (inFlightRef.current.has(item.serviceId)) return;
+      if (pendingApprovals[item.serviceId]) return;
+
+      const scope = scopeRef.current;
+      const execSession = targetSessionFor(item);
+      inFlightRef.current.add(item.serviceId);
+      setRowState(item.serviceId, { phase: "running" });
+
+      try {
+        const decision = await opsApi.extremeServiceActionPrepare({
+          serviceId: item.serviceId,
+          service: item,
+          action: spec.action,
+          workspaceId: item.workspaceId ?? list.workspaceId ?? currentWorkspaceId,
+          serverId: item.serverId ?? list.serverId ?? null,
+          sessionId: execSession,
+          permissionMode,
+          autoApproveWrites: permissionMode === "full",
+          locale: i18n.language,
+        });
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+
+        if (decision.kind === "blocked") {
+          setRowState(item.serviceId, {
+            phase: "failed",
+            message: decision.message,
+          });
+          return;
+        }
+        if (decision.kind === "confirm") {
+          setPendingApprovals((prev) => ({
+            ...prev,
+            [item.serviceId]: decision.approval,
+          }));
+          setRowState(item.serviceId, {
+            phase: "waiting_approval",
+            message: decision.approval.summary,
+          });
+          return;
+        }
+        // Full 模式下允许直接执行的常规写动作（单次执行令牌）。
+        await runExecute(item, {
+          executionToken: decision.executionToken,
+          action: spec.action,
+          approved: true,
+          execSessionId: execSession,
+        });
+      } catch (err) {
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        setRowState(item.serviceId, {
+          phase: "failed",
+          message: err instanceof Error ? err.message : t("操作准备失败"),
+        });
+      } finally {
+        inFlightRef.current.delete(item.serviceId);
+      }
+    },
+    [
+      currentWorkspaceId,
+      i18n.language,
+      list.serverId,
+      list.workspaceId,
+      onOpenDetail,
+      onOpenRemotePath,
+      pendingApprovals,
+      permissionMode,
+      runExecute,
+      sessionId,
+      setRowState,
+      t,
+      targetSessionFor,
+    ],
+  );
+
+  const handleDecideApproval = useCallback(
+    async (item: ServiceListItem, approval: ServiceActionApproval, allow: boolean) => {
+      if (inFlightRef.current.has(item.serviceId)) return;
+      inFlightRef.current.add(item.serviceId);
+      setPendingApprovals((prev) => {
+        const next = { ...prev };
+        delete next[item.serviceId];
+        return next;
+      });
+      try {
+        await runExecute(item, {
+          approvalId: approval.approvalId,
+          action: approval.action,
+          approved: allow,
+          execSessionId: approval.sessionId || targetSessionFor(item),
+        });
+      } finally {
+        inFlightRef.current.delete(item.serviceId);
+      }
+    },
+    [runExecute, targetSessionFor],
+  );
+
+  const showFilterBar = list.items.length >= 6;
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return list.items.filter((item) => {
+      if (statusFilter === "running" && item.status !== "running" && item.status !== "enabled") {
+        return false;
+      }
+      if (
+        statusFilter === "issue" &&
+        item.status !== "failed" &&
+        item.status !== "degraded" &&
+        item.status !== "stopped" &&
+        item.status !== "disabled"
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q) ||
+        item.kind.toLowerCase().includes(q)
+      );
+    });
+  }, [list.items, searchQuery, statusFilter]);
+
+  const activeApprovals = list.items
+    .map((item) => ({ item, approval: pendingApprovals[item.serviceId] }))
+    .filter((entry): entry is { item: ServiceListItem; approval: ServiceActionApproval } =>
+      Boolean(entry.approval),
+    );
+
+  return (
+    <div
+      ref={rootRef}
+      data-testid="service-list-card"
+      data-list-id={list.listId}
+      data-compact={compact ? "true" : "false"}
+      className="my-2.5 w-full min-w-0 rounded-[12px] bg-fg/[0.03] p-1.5"
+    >
+      {/* 卡片顶栏：标题 + 计数 + 绑定服务器 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Server size={13} className="shrink-0 text-accent" />
+          <span className="truncate text-12 font-semibold text-fg">{list.title}</span>
+          <span className="shrink-0 rounded-full bg-fg/[0.06] px-1.5 py-0.5 text-10 tabular-nums text-fg-subtle">
+            {showFilterBar && visibleItems.length !== list.items.length
+              ? `${visibleItems.length}/${list.items.length}`
+              : list.items.length}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 text-11 text-fg-subtle">
+          <span className="truncate" title={list.serverName}>
+            {list.serverName}
+          </span>
+          {permissionMode === "readonly" && (
+            <span className="rounded-full bg-fg/[0.06] px-2 py-0.5 text-10 text-fg-muted">
+              {t("只读模式")}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* 长列表轻量筛选栏（仅 ≥ 6 项时出现，保持短列表极简） */}
+      {showFilterBar && (
+        <div
+          data-testid="service-list-filter-bar"
+          className="mb-1 flex flex-wrap items-center gap-1.5 px-2 pb-1"
+        >
+          <div className="relative flex min-w-[140px] flex-1 items-center">
+            <Search size={11} className="pointer-events-none absolute left-2.5 text-fg-subtle" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("搜索服务名或摘要…")}
+              aria-label={t("搜索服务")}
+              className="h-7 w-full rounded-[8px] bg-fg/[0.045] pl-7 pr-6 text-11 text-fg placeholder:text-fg-subtle outline-none transition-colors focus:bg-fg/[0.07]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label={t("清除搜索")}
+                onClick={() => setSearchQuery("")}
+                className="absolute right-1.5 grid size-4 cursor-pointer place-items-center rounded text-fg-subtle hover:text-fg"
+              >
+                <X size={10} />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ["all", t("全部")],
+                ["running", t("运行中")],
+                ["issue", t("异常/停止")],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                data-testid={`service-filter-${key}`}
+                aria-pressed={statusFilter === key}
+                onClick={() => setStatusFilter(key)}
+                className={cn(
+                  "h-5 cursor-pointer rounded-full px-2 text-10 font-medium leading-none transition-colors",
+                  statusFilter === key
+                    ? "bg-fg/[0.085] text-fg hover:bg-fg/[0.105]"
+                    : "text-fg-subtle hover:bg-fg/[0.055] hover:text-fg",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 结构化服务列表：紧凑双行信息 + 右侧固定操作区，杜绝长名称竖排挤压 */}
+      <div role="list" className="mt-0.5 flex flex-col gap-0.5">
+        {visibleItems.length === 0 && (
+          <p className="px-3 py-3 text-center text-11 text-fg-subtle">
+            {t("没有匹配当前筛选条件的服务")}
+          </p>
+        )}
+        {visibleItems.map((item) => {
+          const isSelected = activeDetailServiceId === item.serviceId;
+          const rowState = rowStates[item.serviceId] ?? { phase: "idle" as RowActionPhase };
+          const badge = phaseBadge(rowState, t);
+          const busy =
+            rowState.phase === "running" ||
+            rowState.phase === "verifying" ||
+            rowState.phase === "waiting_approval";
+          const stale = needsReverify(item);
+
+          const effectiveActions = item.actions.map((spec) => {
+            if (!isMutatingAction(spec.action)) return spec;
+            if (stale) {
+              return {
+                ...spec,
+                enabled: false,
+                disabledReason: !sessionId ? "disconnected" : "history_unverified",
+              };
+            }
+            if (permissionMode === "readonly") {
+              return { ...spec, enabled: false, disabledReason: "read_only" };
+            }
+            return spec;
+          });
+
+          const detailSpec = effectiveActions.find((a) => a.action === "detail") ?? {
+            action: "detail" as ServiceActionKind,
+            risk: "read",
+            enabled: true,
+          };
+          const isDocker = item.kind === "docker" || item.kind === "compose";
+          const otherSpecs = effectiveActions.filter((a) => a.action !== "detail" && !(isDocker && a.action === "view_logs"));
+          // 常规宽度仅把最高频 1~2 个主动作直接外露，其余收进 ⋯ 菜单，避免挤占名称与摘要宽度；
+          // 窄窗口仅保留「详情」，其余全部收进菜单。
+          const inlineCount = isDocker ? 2 : 1;
+          const inlineSpecs = compact ? [] : otherSpecs.slice(0, inlineCount);
+          const overflowSpecs = compact ? otherSpecs : otherSpecs.slice(inlineCount);
+
+          return (
+            <div
+              key={item.serviceId}
+              role="listitem"
+              data-service-id={item.serviceId}
+              data-service-server={item.serverName}
+              data-selected={isSelected ? "true" : undefined}
+              className={cn(
+                "group flex items-center justify-between gap-3 rounded-[10px] px-2.5 py-2 transition-colors duration-150",
+                isSelected
+                  ? "bg-fg/[0.085] text-fg hover:bg-fg/[0.105]"
+                  : "hover:bg-fg/[0.055]",
+              )}
+            >
+              {/* 左侧信息区：第一行 名称 + 类型 + 状态；第二行 单行省略摘要；点击非选区空白可直达详情 */}
+              <div
+                className="min-w-0 flex-1 cursor-pointer"
+                onClick={() => {
+                  const sel = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+                  if (sel && sel.length > 0) return;
+                  void handleAction(item, detailSpec);
+                }}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={cn("size-1.5 shrink-0 rounded-full", statusDotTone(item.status))}
+                    aria-hidden="true"
+                  />
+                  <span
+                    title={item.name}
+                    className="min-w-0 truncate font-mono text-12 font-semibold text-fg select-text"
+                  >
+                    {item.name}
+                  </span>
+                  <span className="shrink-0 rounded-[6px] bg-fg/[0.06] px-1.5 py-0.5 text-10 font-medium text-fg-muted">
+                    {kindLabel(item.kind, t)}
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-10 font-medium",
+                      statusTone(item.status),
+                    )}
+                  >
+                    {serviceStatusLabel(item.status, item.statusText, t)}
+                  </span>
+                  {item.serverName !== list.serverName && (
+                    <span className="shrink-0 rounded-[6px] bg-fg/[0.05] px-1.5 py-0.5 text-10 text-fg-subtle">
+                      {item.serverName}
+                    </span>
+                  )}
+                  {badge && (
+                    <span
+                      data-testid={`service-row-phase-${item.serviceId}`}
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-10 font-medium",
+                        badge.cls,
+                      )}
+                      title={rowState.message}
+                    >
+                      {(rowState.phase === "running" || rowState.phase === "verifying") && (
+                        <Loader2 size={10} className="animate-spin" />
+                      )}
+                      {rowState.phase === "succeeded" && <Check size={10} />}
+                      {badge.text}
+                    </span>
+                  )}
+                </div>
+
+                {item.summary && (
+                  <p
+                    title={serviceSummaryText(item, t)}
+                    className="mt-0.5 truncate pl-3 text-11 text-fg-subtle select-text"
+                  >
+                    {serviceSummaryText(item, t)}
+                  </p>
+                )}
+
+                {rowState.message &&
+                  (rowState.phase === "failed" ||
+                    rowState.phase === "unverified" ||
+                    rowState.phase === "denied") && (
+                    <p className="mt-1 pl-3 text-10 leading-snug text-fg-muted select-text">
+                      {rowState.message}
+                    </p>
+                  )}
+              </div>
+
+              {/* 最右侧「操作」区：始终垂直居中对齐，窄窗口优先保留「详情」 */}
+              <div className="relative flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-testid={`service-detail-btn-${item.serviceId}`}
+                  onClick={() => void handleAction(item, detailSpec)}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[8px] bg-fg/[0.06] px-2.5 text-11 font-medium text-fg transition-colors hover:bg-fg/[0.11]"
+                >
+                  {t("详情")}
+                </button>
+
+                {stale && sessionId && (
+                  <button
+                    type="button"
+                    data-testid={`service-reverify-btn-${item.serviceId}`}
+                    disabled={busy}
+                    onClick={() => void handleReverify(item)}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[8px] bg-accent/12 px-2.5 text-11 font-medium text-accent transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RefreshCw size={10} className={cn(rowState.phase === "verifying" && "animate-spin")} />
+                    {t("重新核验")}
+                  </button>
+                )}
+
+                {inlineSpecs.map((spec) => {
+                  const isDisabled = busy || !spec.enabled;
+                  const tip = !spec.enabled
+                    ? disabledReasonText(spec.disabledReason, t)
+                    : actionLabel(spec.action, t);
+                  return (
+                    <button
+                      key={spec.action}
+                      type="button"
+                      data-testid={`service-action-${item.serviceId}-${spec.action}`}
+                      disabled={isDisabled}
+                      title={tip}
+                      onClick={() => void handleAction(item, spec)}
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-11 font-medium transition-colors",
+                        isDisabled
+                          ? "cursor-not-allowed bg-fg/[0.03] text-fg-subtle opacity-50"
+                          : spec.action === "stop"
+                            ? "cursor-pointer bg-danger/10 text-danger hover:bg-danger/18"
+                            : "cursor-pointer bg-fg/[0.06] text-fg hover:bg-fg/[0.11]",
+                      )}
+                    >
+                      <ActionIcon action={spec.action} />
+                      <span>{actionLabel(spec.action, t)}</span>
+                    </button>
+                  );
+                })}
+
+                {overflowSpecs.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={openMenu?.id === item.serviceId}
+                      aria-label={t("更多操作")}
+                      data-testid={`service-more-btn-${item.serviceId}`}
+                      onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        const flipUp =
+                          typeof window !== "undefined" &&
+                          window.innerHeight - rect.bottom < 180 &&
+                          rect.top > 180;
+                        setOpenMenu((cur) =>
+                          cur?.id === item.serviceId ? null : { id: item.serviceId, flipUp },
+                        );
+                      }}
+                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[8px] bg-fg/[0.06] text-fg-muted transition-colors hover:bg-fg/[0.11] hover:text-fg"
+                    >
+                      <MoreHorizontal size={13} />
+                    </button>
+                    {openMenu?.id === item.serviceId && (
+                      <div
+                        role="menu"
+                        className={cn(
+                          "absolute right-0 z-30 min-w-[152px] rounded-[12px] bg-overlay p-1 text-left shadow-[0_14px_36px_-10px_rgb(0_0_0/0.28),0_2px_8px_-1px_rgb(0_0_0/0.1)]",
+                          openMenu.flipUp ? "bottom-[calc(100%+4px)]" : "top-[calc(100%+4px)]",
+                        )}
+                      >
+                        {overflowSpecs.map((spec) => {
+                          const isDisabled = busy || !spec.enabled;
+                          return (
+                            <button
+                              key={spec.action}
+                              type="button"
+                              role="menuitem"
+                              data-testid={`service-menu-action-${item.serviceId}-${spec.action}`}
+                              disabled={isDisabled}
+                              title={
+                                !spec.enabled
+                                  ? disabledReasonText(spec.disabledReason, t)
+                                  : undefined
+                              }
+                              onClick={() => void handleAction(item, spec)}
+                              className={cn(
+                                // `text-left` 必须显式声明：button 默认居中，
+                                // 否则 flex-1 的标签会在整行里居中，和左侧图标脱开。
+                                "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-11 transition-colors",
+                                isDisabled
+                                  ? "cursor-not-allowed text-fg-subtle opacity-55"
+                                  : spec.action === "stop"
+                                    ? "cursor-pointer text-danger hover:bg-danger/10"
+                                    : "cursor-pointer text-fg hover:bg-fg/[0.08]",
+                              )}
+                            >
+                              {/* 固定图标槽，保证各条目的文字起始位置对齐 */}
+                              <span className="flex w-3 shrink-0 items-center justify-center">
+                                <ActionIcon action={spec.action} />
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">
+                                {actionLabel(spec.action, t)}
+                              </span>
+                              {!spec.enabled && (
+                                <span className="text-10 text-fg-subtle">
+                                  {disabledReasonText(spec.disabledReason, t)}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 弹窗确认：居中展示目标服务器、服务、风险影响与固定适配器命令，避免沉在长列表底部看不清 */}
+      {(() => {
+        const current = activeApprovals[0];
+        if (!current) return null;
+        const { item, approval } = current;
+        const danger = approval.risk === "danger";
+        return (
+          <Modal
+            open
+            bare
+            width={468}
+            className="max-w-[calc(100vw-32px)]"
+            title={approval.summary}
+            headerPrefix={
+              <span
+                className={cn(
+                  "grid size-9 place-items-center rounded-[10px]",
+                  danger
+                    ? "bg-danger/12 text-danger"
+                    : "bg-warning/14 text-warning",
+                )}
+                aria-hidden="true"
+              >
+                {danger ? <ShieldAlert size={18} /> : <AlertTriangle size={18} />}
+              </span>
+            }
+            onClose={() => void handleDecideApproval(item, approval, false)}
+          >
+            <div
+              data-testid={`service-approval-${item.serviceId}`}
+              className="flex flex-col gap-3"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 text-11 text-fg-muted">
+                <span className="rounded-full bg-fg/[0.06] px-2.5 py-0.5 font-medium text-fg">
+                  {approval.server}
+                </span>
+                <span className="rounded-full bg-fg/[0.06] px-2.5 py-0.5">
+                  {kindLabel(approval.serviceKind, t)}
+                </span>
+                <span className="rounded-full bg-fg/[0.06] px-2.5 py-0.5 font-mono text-fg">
+                  {approval.serviceName}
+                </span>
+              </div>
+
+              <p className="text-12 leading-[1.6] text-fg-muted">{approval.impact}</p>
+
+              <pre className="overflow-x-auto rounded-[10px] bg-fg/[0.045] px-3 py-2.5 font-mono text-11 leading-relaxed text-fg select-text">
+                {approval.command}
+              </pre>
+
+              <div className="mt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid={`service-approval-deny-${item.serviceId}`}
+                  onClick={() => void handleDecideApproval(item, approval, false)}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] bg-fg/[0.06] px-3.5 text-12 font-medium text-fg-muted transition-colors hover:bg-fg/[0.11] hover:text-fg"
+                >
+                  <X size={12} />
+                  {t("拒绝")}
+                </button>
+                <button
+                  type="button"
+                  data-testid={`service-approval-allow-${item.serviceId}`}
+                  onClick={() => void handleDecideApproval(item, approval, true)}
+                  className={cn(
+                    "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] px-3.5 text-12 font-medium text-white transition-colors",
+                    danger
+                      ? "bg-danger hover:bg-danger/90"
+                      : "bg-accent hover:bg-accent/90",
+                  )}
+                >
+                  <Check size={12} />
+                  {t("允许执行")}
+                </button>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
+    </div>
+  );
+});

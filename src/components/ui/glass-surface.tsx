@@ -86,6 +86,8 @@ export interface GlassSurfaceProps {
    * 自己的可读底色。
    */
   onFirstFrame?: () => void;
+  /** WebGL 初始化失败、纹理上传报错或上下文丢失时触发，调用方可立刻切回实色底。 */
+  onError?: () => void;
 }
 
 const FAR = 1e20;
@@ -441,7 +443,8 @@ const GlassSurface = ({
   className = '',
   style = {},
   showFrame = true,
-  onFirstFrame
+  onFirstFrame,
+  onError
 }: GlassSurfaceProps) => {
   const uniqueId = useId().replace(/:/g, '-');
   const filterId = `glass-filter-${uniqueId}`;
@@ -471,6 +474,8 @@ const GlassSurface = ({
   /** 首帧回调走 ref：效果重建（尺寸/路径切换）不应因为回调换了身份而重跑。 */
   const firstFrameRef = useRef<(() => void) | undefined>(onFirstFrame);
   firstFrameRef.current = onFirstFrame;
+  const errorRef = useRef<(() => void) | undefined>(onError);
+  errorRef.current = onError;
   settingsRef.current = {
     backdrop,
     displace,
@@ -641,6 +646,7 @@ const GlassSurface = ({
     const program = gl ? compileGlass(gl) : null;
     if (!canvas || !element || !gl || !program) {
       setWebglFailed(true);
+      errorRef.current?.();
       return undefined;
     }
 
@@ -757,6 +763,7 @@ const GlassSurface = ({
           upload(node);
         } catch {
           setWebglFailed(true);
+          errorRef.current?.();
           return;
         }
         picture.node = node;
@@ -846,6 +853,7 @@ const GlassSurface = ({
     const onLost = (event: Event) => {
       event.preventDefault();
       setWebglFailed(true);
+      errorRef.current?.();
     };
     const intersection = new IntersectionObserver(entries => {
       visible = entries.some(entry => entry.isIntersecting);

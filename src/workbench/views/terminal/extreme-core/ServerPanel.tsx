@@ -191,7 +191,7 @@ export function ServerPanel({
             <Stat
               label={t("磁盘")}
               value={disk ? `${disk.usage_percent.toFixed(0)}%` : "—"}
-              detail={disk ? `${disk.mount_point} · ${formatBytes(disk.available)} 可用` : undefined}
+              detail={disk ? `${disk.mount_point} · ${t("{{size}} 可用", { size: formatBytes(disk.available) })}` : undefined}
             />
             <Stat label={t("网络 ↓")} value={formatSpeed(net.rx)} />
             <Stat label={t("网络 ↑")} value={formatSpeed(net.tx)} />

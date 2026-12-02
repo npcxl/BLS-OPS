@@ -278,7 +278,7 @@ export function CommandCenterView({ tab }: { tab: WorkspaceTab }) {
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => requestExecute(hit)}
                   className={cn(
-                    "flex w-full flex-col gap-0.5 rounded-[7px] px-2.5 py-1.5 text-left transition-colors",
+                    "flex w-full flex-col gap-0.5 rounded-[8px] px-2.5 py-1.5 text-left transition-colors",
                     index === activeIndex ? "bg-accent/10" : "hover:bg-surface-hover",
                     !state.ok && "opacity-60",
                   )}

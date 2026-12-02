@@ -62,7 +62,10 @@ function RailButton({ item, active, onClick }: { item: NavItem; active: boolean;
       aria-current={active ? "page" : undefined}
       className={cn(
         "group relative flex h-10 w-10 items-center justify-center rounded-[10px] outline-none transition-colors",
-        active ? "text-accent" : "text-fg-subtle hover:text-fg",
+        // 悬停轻填充、激活再深一档：层次靠底色，不靠描边或高光。
+        active
+          ? "bg-fg/[0.06] text-accent"
+          : "text-fg-subtle hover:bg-fg/[0.05] hover:text-fg",
       )}
     >
       {/* active indicator bar (left) */}
@@ -73,7 +76,7 @@ function RailButton({ item, active, onClick }: { item: NavItem; active: boolean;
         )}
       />
       <Icon size={19} className="transition-transform duration-200 group-hover:scale-110" color="currentColor" />
-      <span className="pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-[7px] border border-line bg-surface-3 px-2 py-1 text-11 text-fg opacity-0 shadow-lg transition-opacity duration-100 group-hover:opacity-100">
+      <span className="pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-[8px] bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 shadow-lg transition-opacity duration-100 group-hover:opacity-100">
         {label}
       </span>
     </button>
@@ -91,7 +94,7 @@ export function NavigationRail() {
     >
       {NAV_ITEMS.map((item) =>
         item.divider ? (
-          <div key="divider" className="my-1.5 h-px w-5 bg-line" />
+          <div key="divider" className="my-1.5 h-1" />
         ) : (
           <RailButton key={item.id} item={item} active={activeModule === item.id} onClick={() => openModuleTab(item.id)} />
         ),

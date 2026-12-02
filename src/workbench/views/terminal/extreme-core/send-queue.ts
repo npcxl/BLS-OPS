@@ -148,6 +148,15 @@ export function clearSendError(queue: QueuedSend[], id: string): QueuedSend[] {
   return queue.map((item) => (item.id === id ? { ...item, error: null } : item));
 }
 
+/** 原地更新排队消息正文：保持队列位置、附件与模型快照不变，并清掉旧错误。 */
+export function updateSendText(queue: QueuedSend[], id: string, text: string): QueuedSend[] {
+  const next = text.trim();
+  if (!next) return queue;
+  return queue.map((item) =>
+    item.id === id ? { ...item, text: next, error: null } : item,
+  );
+}
+
 /** 一条对话被删除：它的队列项一并清掉（没有对话就没有"在原对话发送"）。 */
 export function forgetSends(queue: QueuedSend[], workspaceId: string): QueuedSend[] {
   return queue.filter((item) => item.workspaceId !== workspaceId);

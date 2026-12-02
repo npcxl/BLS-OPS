@@ -7,7 +7,7 @@ import { cn } from "@/lib/cn";
 /**
  * 通用标签栏。
  *
- * 外观与交互沿用数据库工作区那套：26px 高、7px 圆角、选中态（`bg-tab-active`
+ * 外观与交互沿用数据库工作区那套：26px 高、8px 圆角、选中态（`bg-tab-active`
  * + 阴影 + 强调色图标）、两端渐隐的横向溢出、滚轮横滚、←/→/Home/End 键盘导航。
  *
  * **不带业务状态**：关闭、固定、预览、拖拽排序、右键菜单都由调用方通过每项上的
@@ -136,8 +136,7 @@ export function PaneTabBar({
   return (
     <div
       className={cn(
-        "flex w-full min-w-0 shrink-0 items-center gap-1",
-        size === "md" && "border-b border-divider/70",
+        "flex w-full min-w-0 shrink-0 items-center gap-1 py-1",
         className,
       )}
     >
@@ -240,11 +239,11 @@ export function PaneTabBar({
                   if (from && from !== tab.id) onReorder?.(from, tab.id);
                 }}
                 className={cn(
-                  "group relative flex max-w-[200px] min-w-0 shrink-0 cursor-default items-center gap-1.5 rounded-[7px] text-[12px] outline-none transition-colors",
+                  "group relative flex max-w-[200px] min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] text-11 outline-none transition-colors duration-150",
                   size === "md" ? "min-w-[96px] px-2.5" : "min-w-[72px] justify-center px-2",
                   active
-                    ? "bg-tab-active text-tab-active-fg shadow-[var(--tab-active-shadow)]"
-                    : "text-fg-muted hover:bg-tab-hover hover:text-fg",
+                    ? "bg-fg/[0.09] font-medium text-fg"
+                    : "text-fg-muted hover:bg-fg/[0.055] hover:text-fg",
                   tab.disabled && "cursor-not-allowed opacity-40",
                   isDropTarget &&
                     "before:absolute before:inset-y-1 before:left-0 before:w-[2px] before:rounded-full before:bg-accent",

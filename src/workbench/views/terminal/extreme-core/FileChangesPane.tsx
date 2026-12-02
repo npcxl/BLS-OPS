@@ -664,7 +664,7 @@ export function FileChangesPane({
         >
           <span className="min-w-0 truncate">{chipLabel}</span>
           {mode === "pending" && pending.length > 0 && (
-            <span className="shrink-0 rounded-full bg-accent/15 px-1.5 text-[10px] leading-4 text-accent tabular-nums">
+            <span className="shrink-0 rounded-full bg-accent/15 px-1.5 text-10 leading-4 text-accent tabular-nums">
               {pending.length}
             </span>
           )}
@@ -712,7 +712,7 @@ export function FileChangesPane({
             <span className="min-w-0 truncate">
               {selectedChange ? fileLabel(selectedChange) : t("选择文件")}
             </span>
-            <span className="shrink-0 rounded-full bg-fg/8 px-1.5 text-[10px] leading-4 text-fg-subtle tabular-nums">
+            <span className="shrink-0 rounded-full bg-fg/8 px-1.5 text-10 leading-4 text-fg-subtle tabular-nums">
               {visible.length}
             </span>
             <ChevronDown
@@ -1184,7 +1184,7 @@ function FileChangeHeader({
         )}
         <span
           className={cn(
-            "rounded-full border px-1.5 py-0.5 text-[10px] leading-none",
+            "rounded-full border px-1.5 py-0.5 text-10 leading-none",
             change.status === "proposed"
               ? "border-accent/40 bg-accent/10 text-accent"
               : "border-line/65 bg-surface-1/60 text-fg-subtle",

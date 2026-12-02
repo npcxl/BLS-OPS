@@ -135,6 +135,7 @@ export interface AskDeps {
   setAsking: Dispatch<SetStateAction<boolean>>;
   setFocusId: Dispatch<SetStateAction<string | null>>;
   setSelectedAttachmentIds: Dispatch<SetStateAction<string[]>>;
+  clearSelectedAttachmentsFor?: (workspaceId: string) => void;
   setModel: Store["setModel"];
   setTaskUsage: Store["setTaskUsage"];
   upsertTask: Store["upsertTask"];
@@ -170,6 +171,8 @@ export interface AskDeps {
   taskSelectionsRef: MutableRefObject<Map<string, ModelSelection>>;
   taskIdRef: MutableRefObject<string | null>;
   inFlightRef: MutableRefObject<Set<string>>;
+  /** 正在等待附件上传完成后发送的对话集合（与真正执行中的任务区分开）。 */
+  stagingWorkspacesRef?: MutableRefObject<Set<string>>;
   askSeqRef: MutableRefObject<Record<string, number>>;
   scopeTracker: MutableRefObject<ScopeTracker | null>;
   planTaskIdRef: MutableRefObject<string | null>;
@@ -237,6 +240,7 @@ export function useAsk(deps: AskDeps) {
     setAsking,
     setFocusId,
     setSelectedAttachmentIds,
+    clearSelectedAttachmentsFor,
     setModel,
     setTaskUsage,
     upsertTask,
@@ -268,6 +272,7 @@ export function useAsk(deps: AskDeps) {
     taskSelectionsRef,
     taskIdRef,
     inFlightRef,
+    stagingWorkspacesRef,
     askSeqRef,
     scopeTracker,
     planTaskIdRef,
@@ -606,7 +611,11 @@ export function useAsk(deps: AskDeps) {
      */
     if (interactive && busy) {
       if (!runningTask) {
-        setNotice(t("任务仍在执行：等它结束或点「停止」后再发送。"));
+        if (stagingWorkspacesRef?.current.has(askWorkspace)) {
+          setNotice(t("正在上传附件，上传完成后将自动发送；你也可以先切换到其他对话操作。"));
+        } else {
+          setNotice(t("任务仍在执行：等它结束或点「停止」后再发送。"));
+        }
         return false;
       }
       /*
@@ -615,11 +624,20 @@ export function useAsk(deps: AskDeps) {
        * 是"永远发不出去"。先问一次快照：拿不到 / 已是终态就收敛卡片，
        * 这句话按**新任务**照常发送。
        */
-      let alive = await opsApi.aiAgentSnapshot(runningTask.id).catch(() => null);
-      if (!alive) {
-        // 刚启动 / 注册尚未落定的极短窗口：再确认一次，避免误判成僵尸。
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        alive = await opsApi.aiAgentSnapshot(runningTask.id).catch(() => null);
+      let alive: Awaited<ReturnType<typeof opsApi.aiAgentSnapshot>>;
+      try {
+        alive = await opsApi.aiAgentSnapshot(runningTask.id);
+        if (!alive) {
+          // 刚启动 / 注册尚未落定的极短窗口：再确认一次，避免误判成僵尸。
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          alive = await opsApi.aiAgentSnapshot(runningTask.id);
+        }
+      } catch {
+        // 查询失败并不代表任务已结束，不能因此启动第二个任务。
+        if (useExtremeStore.getState().workspaceId === askWorkspace) {
+          setNotice(t("无法确认当前任务状态，请稍后重试。"));
+        }
+        return false;
       }
       const zombie =
         !alive ||
@@ -756,9 +774,18 @@ export function useAsk(deps: AskDeps) {
         report(t("只读模式下无法暂存附件。请调整权限或取消勾选。"));
         return false;
       }
-      if (inFlightRef.current.has(workspaceAtRequest)) return false;
+      if (inFlightRef.current.has(workspaceAtRequest)) {
+        if (stagingWorkspacesRef?.current.has(workspaceAtRequest)) {
+          report(t("正在上传附件，上传完成后将自动发送；你也可以先切换到其他对话操作。"));
+        }
+        return false;
+      }
       inFlightRef.current.add(workspaceAtRequest);
-      if (useExtremeStore.getState().workspaceId === workspaceAtRequest) setNotice(t("等待附件上传…"));
+      stagingWorkspacesRef?.current.add(workspaceAtRequest);
+      const uploadingNames = needsStage.map((item) => item.name).join("、");
+      useExtremeStore.getState().patchWorkspaceContext(workspaceAtRequest, {
+        notice: t("正在上传附件（{{names}}），上传完成后将自动发送…", { names: uploadingNames }),
+      });
       try {
         for (const item of needsStage) {
           const result = await stageWorkspaceAttachment({
@@ -776,6 +803,7 @@ export function useAsk(deps: AskDeps) {
         }
       } finally {
         inFlightRef.current.delete(workspaceAtRequest);
+        stagingWorkspacesRef?.current.delete(workspaceAtRequest);
       }
       const failed = needsStage
         .map((item) => readyOutgoing.find((entry) => entry.id === item.id) ?? item)
@@ -792,7 +820,7 @@ export function useAsk(deps: AskDeps) {
         report(t("连接已切换，请在原任务中重新发送。"));
         return false;
       }
-      if (now.workspaceId === workspaceAtRequest) setNotice(null);
+      useExtremeStore.getState().patchWorkspaceContext(workspaceAtRequest, { notice: null });
     }
     // 快照统一用**核验过 / 刚传完**的那一份（含自动暂存先完成的情形）。
     const refreshedById = new Map(readyOutgoing.map((item) => [item.id, item]));
@@ -918,12 +946,19 @@ export function useAsk(deps: AskDeps) {
         });
         pushMessageTo(workspaceAtRequest, message);
         options?.onAccepted?.();
+        if (!queued) {
+          // 即使在等待附件上传期间切去了别的对话，受理后也清掉原对话草稿与勾选，防止切回重复发送。
+          useExtremeStore.getState().setDraftTextFor(workspaceAtRequest, "");
+          clearSelectedAttachmentsFor?.(workspaceAtRequest);
+        }
         if (foregroundHere()) {
-          setDraft("");
-          // 焦点文件只对**这一条消息**有效，发完就清。
-          setFocusId(null);
-          // 消息已受理：这次勾选消费掉（附件已经写进气泡快照）。
-          setSelectedAttachmentIds([]);
+          if (!queued) {
+            setDraft("");
+            // 焦点文件只对**这一条消息**有效，发完就清。
+            setFocusId(null);
+            // 消息已受理：这次勾选消费掉（附件已经写进气泡快照）。
+            setSelectedAttachmentIds([]);
+          }
           setAskError(null);
           setRetryMessage(null);
         }
@@ -964,13 +999,20 @@ export function useAsk(deps: AskDeps) {
       pushMessageTo(workspaceAtRequest, userMessage);
       // 受理点：队列项从这里起就该消失（失败由 return false 走另一条路）。
       options?.onAccepted?.();
+      if (!queued) {
+        // 即使在等待附件上传期间切去了别的对话，受理后也清掉原对话草稿与勾选，防止切回重复发送。
+        useExtremeStore.getState().setDraftTextFor(workspaceAtRequest, "");
+        clearSelectedAttachmentsFor?.(workspaceAtRequest);
+      }
       if (foregroundHere()) {
         stickToBottom.current = true;
-        setDraft("");
-        // 焦点文件只对**这一条消息**有效，发完就清；右栏的勾选同样消费掉。
-        setFocusId(null);
-        // 消息已受理：这次勾选消费掉（附件已经在气泡快照里）。
-        setSelectedAttachmentIds([]);
+        if (!queued) {
+          setDraft("");
+          // 焦点文件只对**这一条消息**有效，发完就清；右栏的勾选同样消费掉。
+          setFocusId(null);
+          // 消息已受理：这次勾选消费掉（附件已经在气泡快照里）。
+          setSelectedAttachmentIds([]);
+        }
       }
     }
     if (foregroundHere()) {

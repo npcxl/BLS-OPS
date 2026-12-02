@@ -663,7 +663,7 @@ export function ComposerPanel({
           color="rgb(var(--fg))"
           menuBackground="rgb(var(--surface-2))"
           sparkColor="rgb(var(--ai))"
-          width={880}
+          width={1200}
           radius={16}
           minRows={minRows}
           maxRows={maxRows}

@@ -147,7 +147,7 @@ export function Sheet({
               aria-label={t("Close")}
               aria-disabled={busy || undefined}
               className={cn(
-                "shrink-0 rounded-[5px] p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg",
+                "shrink-0 rounded-[6px] p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg",
                 busy && "pointer-events-none opacity-40",
               )}
               onClick={requestClose}

@@ -68,7 +68,6 @@
 
   .page-header--bordered {
     padding-bottom: 12px;
-    border-bottom: 1px solid rgb(var(--divider) / 0.7);
   }
 
   .page-heading {
@@ -122,7 +121,6 @@
     gap: 6px;
     min-height: var(--page-toolbar-height);
     padding: 0 var(--page-inline);
-    border-bottom: 1px solid rgb(var(--divider) / 0.7);
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
@@ -148,7 +146,7 @@
 
   .page-toolbar--secondary {
     min-height: var(--page-toolbar-height-secondary);
-    background: rgb(var(--inspector) / 0.55);
+    background: rgb(var(--fg) / 0.025);
   }
 
   .page-toolbar--overflow {
@@ -156,10 +154,10 @@
   }
 
   .page-toolbar-divider {
-    width: 1px;
+    width: 6px;
     height: 16px;
     flex-shrink: 0;
-    background: rgb(var(--divider));
+    background: transparent;
   }
 
   /* Header of a docked panel (inspector, field card, sub-pane). */
@@ -171,7 +169,6 @@
     min-height: var(--page-toolbar-height-secondary);
     padding: 0 var(--page-inline);
     overflow: hidden;
-    border-bottom: 1px solid rgb(var(--divider) / 0.7);
   }
 
   .page-panel-header--muted {
@@ -245,9 +242,10 @@
 
   .page-section-title {
     margin: 0;
-    font-size: 13px;
+    font-size: 12px;
     line-height: 1.45;
     font-weight: 600;
+    letter-spacing: 0.01em;
     color: rgb(var(--fg-muted));
   }
 
@@ -265,8 +263,7 @@
     align-items: center;
     gap: 4px;
     min-height: var(--page-toolbar-height);
-    padding: 0 var(--page-inline);
-    border-bottom: 1px solid rgb(var(--divider) / 0.7);
+    padding: 4px var(--page-inline);
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
@@ -283,37 +280,30 @@
     position: relative;
     flex-shrink: 0;
     gap: 6px;
-    min-height: var(--page-toolbar-height);
-    padding: 7px 12px;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
     color: rgb(var(--fg-muted));
     font-size: 12px;
     white-space: nowrap;
+    cursor: pointer;
     outline: none;
+    transition: background-color 150ms ease, color 150ms ease;
   }
 
   .page-tabs > [role="tab"]:hover {
-    background: rgb(var(--surface-hover) / 0.6);
+    background: rgb(var(--fg) / 0.06);
     color: rgb(var(--fg));
   }
 
   .page-tabs > [role="tab"][aria-selected="true"] {
+    background: rgb(var(--fg) / 0.09);
     color: rgb(var(--fg));
     font-weight: 500;
   }
 
-  .page-tabs > [role="tab"][aria-selected="true"]::after {
-    content: "";
-    position: absolute;
-    bottom: 0;
-    left: 10px;
-    right: 10px;
-    height: 2px;
-    border-radius: 2px;
-    background: rgb(var(--accent));
-  }
-
   .page-tabs > [role="tab"]:focus-visible {
-    border-radius: 5px;
+    border-radius: 8px;
     box-shadow: inset 0 0 0 2px rgb(var(--focus-ring) / 0.7);
   }
 
@@ -323,8 +313,8 @@
 
   .page-tab-count {
     padding: 0 5px;
-    border-radius: 5px;
-    background: rgb(var(--surface-3));
+    border-radius: var(--radius-badge);
+    background: rgb(var(--fg) / 0.07);
     color: rgb(var(--fg-subtle));
     font-size: 10px;
     line-height: 18px;
@@ -333,10 +323,10 @@
 
   .page-tabs__divider {
     flex-shrink: 0;
-    width: 1px;
+    width: 6px;
     height: 16px;
-    margin: 0 4px;
-    background: rgb(var(--divider));
+    margin: 0 2px;
+    background: transparent;
   }
 
   .page-tabs__trailing {
@@ -353,22 +343,18 @@
     padding: 3px;
     gap: 3px;
     border: 0;
-    border-radius: 7px;
-    background: rgb(var(--surface-3));
+    border-radius: var(--radius-card);
+    background: rgb(var(--fg) / 0.055);
   }
 
   .page-tabs--segmented > [role="tab"] {
     min-height: 28px;
-    border-radius: 5px;
+    border-radius: var(--radius-control);
   }
 
   .page-tabs--segmented > [role="tab"][aria-selected="true"] {
     background: rgb(var(--content));
-    box-shadow: var(--tab-active-shadow);
-  }
-
-  .page-tabs--segmented > [role="tab"][aria-selected="true"]::after {
-    display: none;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.1);
   }
 
   /* ── Segmented control (mutually exclusive display modes) ────────────── */
@@ -378,8 +364,8 @@
     align-items: center;
     gap: 2px;
     padding: 2px;
-    border-radius: 7px;
-    background: rgb(var(--surface-3));
+    border-radius: var(--radius-card);
+    background: rgb(var(--fg) / 0.055);
   }
 
   .page-segmented > button {
@@ -388,12 +374,14 @@
     justify-content: center;
     gap: 4px;
     min-height: var(--page-control-height);
-    padding: 0 8px;
-    border-radius: 5px;
+    padding: 0 9px;
+    border-radius: var(--radius-control);
     color: rgb(var(--fg-muted));
     font-size: 11px;
     white-space: nowrap;
+    cursor: pointer;
     outline: none;
+    transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
   }
 
   .page-segmented > button:hover {
@@ -403,7 +391,8 @@
   .page-segmented > button[aria-pressed="true"] {
     background: rgb(var(--content));
     color: rgb(var(--fg));
-    box-shadow: var(--tab-active-shadow);
+    font-weight: 500;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.1);
   }
 
   .page-segmented > button:focus-visible {
@@ -423,8 +412,7 @@
     max-height: 150px;
     padding: 9px var(--page-inline);
     overflow: auto;
-    border-bottom: 1px solid rgb(var(--divider) / 0.7);
-    background: rgb(var(--inspector));
+    background: rgb(var(--fg) / 0.035);
     color: rgb(var(--fg-muted));
     font-size: 12px;
     line-height: 1.5;
@@ -460,19 +448,16 @@
   }
 
   .page-notice--info {
-    background: rgb(var(--accent) / 0.06);
-    border-color: rgb(var(--accent) / 0.2);
+    background: rgb(var(--accent) / 0.08);
   }
 
   .page-notice--warning {
-    background: rgb(var(--warning) / 0.08);
-    border-color: rgb(var(--warning) / 0.25);
+    background: rgb(var(--warning) / 0.1);
     color: rgb(var(--fg-muted));
   }
 
   .page-notice--danger {
-    background: rgb(var(--danger) / 0.07);
-    border-color: rgb(var(--danger) / 0.2);
+    background: rgb(var(--danger) / 0.09);
     color: rgb(var(--danger));
   }
 
@@ -485,8 +470,7 @@
     min-height: var(--page-status-height);
     padding: 4px var(--page-inline);
     overflow-x: auto;
-    border-top: 1px solid rgb(var(--divider) / 0.7);
-    background: rgb(var(--inspector));
+    background: rgb(var(--fg) / 0.025);
     color: rgb(var(--fg-subtle));
     font-size: 11px;
     white-space: nowrap;
@@ -513,6 +497,8 @@
     width: 100%;
     border-collapse: collapse;
     font-size: 12px;
+    /* 端口、耗时、计数都在表格里：等宽数字，行与行之间小数点才对得齐。 */
+    font-variant-numeric: tabular-nums;
   }
 
   .page-table thead {
@@ -539,6 +525,11 @@
     height: var(--page-row-height);
   }
 
+  /* 行与行之间只留一层发丝线，不画竖线、不加外框。 */
+  .page-table tbody tr + tr > td {
+    box-shadow: inset 0 1px 0 var(--hairline);
+  }
+
   .page-table tbody tr:hover {
     background: rgb(var(--surface-hover) / 0.65);
   }
@@ -554,7 +545,6 @@
     min-height: 0;
     width: min(var(--page-inspector-width), 40%);
     min-width: 220px;
-    border-left: 1px solid rgb(var(--divider) / 0.7);
     background: rgb(var(--inspector));
   }
 
@@ -565,7 +555,6 @@
     gap: 8px;
     min-height: var(--page-toolbar-height);
     padding: 0 var(--page-inline);
-    border-bottom: 1px solid rgb(var(--divider) / 0.7);
     font-size: 12px;
     font-weight: 500;
   }
@@ -590,9 +579,10 @@
 
   .page-form-list {
     overflow: hidden;
-    border: 1px solid rgb(var(--divider) / 0.8);
-    border-radius: 8px;
-    background: rgb(var(--content));
+    border: 0;
+    border-radius: var(--radius-card);
+    padding: 4px;
+    background: rgb(var(--fg) / 0.03);
   }
 
   .page-form-row {
@@ -602,11 +592,7 @@
     gap: 12px;
     min-height: 40px;
     padding: 8px var(--page-inline);
-    border-top: 1px solid rgb(var(--divider) / 0.6);
-  }
-
-  .page-form-row:first-child {
-    border-top: 0;
+    border-radius: var(--radius-control);
   }
 
   .page-form-label {
@@ -636,7 +622,7 @@
     gap: 6px;
     min-height: var(--page-tree-height);
     padding: 0 10px;
-    border-radius: 5px;
+    border-radius: var(--radius-control);
     outline: none;
     /* 悬停 / 选中 / 右键菜单按住 三种底色都走这一条过渡，切换不闪。 */
     transition: background-color 120ms ease;
@@ -674,11 +660,12 @@
     align-items: flex-start;
     gap: 12px;
     padding: 8px var(--page-inline);
-    border-bottom: 1px solid rgb(var(--divider) / 0.6);
+    /* 行与行之间只留发丝线：不用实线分割，也不画成一张张卡片。 */
+    box-shadow: inset 0 -1px 0 var(--hairline);
   }
 
   .page-list-row:last-child {
-    border-bottom: 0;
+    box-shadow: none;
   }
 
   .page-list-row:hover {
@@ -690,8 +677,9 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid var(--glass-menu-border);
-    border-radius: 14px;
+    /* 浮层是唯一允许发丝边框的一层：边界不清会让弹窗"糊"在背景上。 */
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-panel);
     background: rgb(var(--overlay) / 0.98);
     box-shadow: var(--glass-menu-shadow);
   }
@@ -702,7 +690,7 @@
     align-items: flex-start;
     gap: 8px;
     padding: 12px 16px;
-    border-bottom: 1px solid rgb(var(--divider) / 0.7);
+    box-shadow: inset 0 -1px 0 var(--hairline);
   }
 
   .page-overlay-title {
@@ -729,7 +717,7 @@
     justify-content: flex-end;
     gap: 8px;
     padding: 12px 16px;
-    border-top: 1px solid rgb(var(--divider) / 0.7);
+    box-shadow: inset 0 1px 0 var(--hairline);
   }
 
   /* Compact shell for popovers and search panels (same material, tighter rows). */

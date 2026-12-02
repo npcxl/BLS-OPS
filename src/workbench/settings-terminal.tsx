@@ -61,7 +61,7 @@ export function TerminalSettingsGroup() {
           <pre
             data-testid="terminal-font-preview"
             aria-hidden
-            className="overflow-x-auto whitespace-pre rounded-[8px] border border-line bg-surface-2 px-2 py-1.5 text-11 leading-relaxed text-fg-muted"
+            className="overflow-x-auto whitespace-pre rounded-[10px] bg-fg/[0.045] px-2.5 py-2 text-11 leading-relaxed text-fg-muted"
             style={{ fontFamily: resolveFontStack(fontId) }}
           >
             {PREVIEW_LINES.join("\n")}

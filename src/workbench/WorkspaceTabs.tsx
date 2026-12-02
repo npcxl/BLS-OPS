@@ -179,7 +179,7 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
     ]);
 
   return (
-    <div className="flex h-[var(--page-toolbar-height)] shrink-0 items-center gap-1.5 border-b border-line/80 bg-transparent px-[var(--page-inline)]">
+    <div className="flex h-[var(--page-toolbar-height)] shrink-0 items-center gap-1.5 border-b border-line-strong/45 bg-transparent px-[var(--page-inline)]">
       <div
         ref={tabStripRef}
         onWheel={onWheel}
@@ -207,10 +207,10 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
               tabIndex={active ? 0 : -1}
               title={tab.subtitle ? `${label} · ${tab.subtitle}` : label}
               className={cn(
-                "group relative flex h-[26px] max-w-[200px] shrink-0 cursor-default items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] select-none outline-none transition-colors duration-100",
+                "group relative flex h-[26px] max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-11 select-none outline-none transition-colors duration-150",
                 active
-                  ? "bg-tab-active text-tab-active-fg shadow-[var(--tab-active-shadow)]"
-                  : "text-fg-muted hover:bg-tab-hover hover:text-fg",
+                  ? "bg-fg/[0.09] font-medium text-fg"
+                  : "text-fg-muted hover:bg-fg/[0.055] hover:text-fg",
               )}
               onClick={() => setActiveTab(pane.id, tab.id)}
               onKeyDown={(event) => {
@@ -268,7 +268,7 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
       <button
         type="button"
         aria-label={t("New terminal tab")}
-        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px] text-fg-subtle hover:bg-tab-hover hover:text-fg"
+        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] text-fg-subtle hover:bg-tab-hover hover:text-fg"
         onClick={() => openTab({ id: crypto.randomUUID(), type: "terminal", title: t("New Terminal") })}
       >
         <Plus size={14} />

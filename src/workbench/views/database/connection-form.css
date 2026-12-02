@@ -5,12 +5,12 @@
 .db-connection-modal .db-connection-form { padding: 8px 6px; }
 .db-connection-endpoint { grid-template-columns: minmax(0, 1fr) minmax(110px, .32fr); }
 .db-connection-section-heading { margin-bottom: 2px; }
-.db-connection-auth, .db-connection-advanced { border-top: 1px solid rgb(var(--line) / .65); padding-top: 14px; }
+.db-connection-auth, .db-connection-advanced { border-top: 1px solid var(--hairline); padding-top: 14px; }
 .db-connection-auth > .page-form-heading { margin-bottom: 10px; }
 .db-connection-advanced > button { justify-content: flex-start; gap: 8px; }
 .db-connection-advanced > button > span:first-of-type { color: rgb(var(--fg-muted)); font-size: 13px; font-weight: 600; }
 .db-connection-footer > button:last-child { min-width: 112px; }
-.db-engine-popover { position: fixed; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid rgb(var(--line) / .8); border-radius: 16px; background: rgb(var(--surface-1) / .94); backdrop-filter: blur(24px) saturate(125%); box-shadow: 0 14px 40px rgb(0 0 0 / .14), inset 0 1px 0 rgb(255 255 255 / .12); }
+.db-engine-popover { position: fixed; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--hairline); border-radius: 12px; background: rgb(var(--surface-1) / .94); backdrop-filter: blur(24px) saturate(125%); box-shadow: 0 14px 40px rgb(0 0 0 / .14), inset 0 1px 0 rgb(255 255 255 / .12); }
 .db-engine-popover [aria-selected="true"] { border-color: rgb(var(--accent) / .2); }
 @container (max-width: 440px) {
   .db-connection-columns { grid-template-columns: minmax(0, 1fr); }

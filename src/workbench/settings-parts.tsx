@@ -29,11 +29,11 @@ export function Group({
   );
 }
 
-/** Grouped inset list — one surface, rows divided by a hairline. */
+/** Grouped inset list — borderless soft tonal card matching Extreme Mode. */
 export function ListGroup({ children }: { children: React.ReactNode }) {
   return (
     <div className="page-form-list">
-      <div className="divide-y divide-line/60">{children}</div>
+      <div className="flex flex-col gap-0.5">{children}</div>
     </div>
   );
 }

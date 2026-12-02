@@ -237,3 +237,4 @@ export function attachmentReadState(
   if (typeof item.text === "string") return "text";
   return "pending";
 }
+

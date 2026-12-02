@@ -200,7 +200,7 @@ export function AgentApprovalCard({
     >
       <div
         className={cn(
-          "mx-auto w-full min-w-0 overflow-hidden rounded-2xl border bg-surface-1/95 text-fg shadow-[0_6px_24px_-10px_rgb(0_0_0/0.18)] backdrop-blur-sm",
+          "mx-auto w-full min-w-0 overflow-hidden rounded-xl border bg-surface-1/95 text-fg shadow-[0_6px_24px_-10px_rgb(0_0_0/0.18)] backdrop-blur-sm",
           danger ? "border-danger/45" : "border-line/70",
         )}
       >

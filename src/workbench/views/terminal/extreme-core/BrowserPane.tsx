@@ -372,7 +372,7 @@ export function BrowserPane({
             placeholder={t("输入网址，回车打开")}
             aria-label={t("浏览器地址")}
             spellCheck={false}
-            className="min-w-0 flex-1 rounded-[5px] border border-line bg-surface-1 px-2 py-0.5 font-mono text-10 text-fg outline-none focus:border-accent"
+            className="min-w-0 flex-1 rounded-[6px] border border-line bg-surface-1 px-2 py-0.5 font-mono text-10 text-fg outline-none focus:border-accent"
           />
         </form>
         <ExtremeIconButton

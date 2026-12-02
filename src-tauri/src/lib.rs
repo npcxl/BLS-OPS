@@ -485,6 +485,11 @@ pub fn run() {
             commands::agent_file_change_record,
             commands::agent_file_change_detail,
             commands::agent_task_changes_save,
+            // 超能服务列表：复查 / 类型化动作准备与执行 / 脱敏服务详情
+            commands::extreme_service_reverify,
+            commands::extreme_service_action_prepare,
+            commands::extreme_service_action_execute,
+            commands::extreme_service_detail,
             commands::extreme_task_save,
             commands::extreme_workspace_list,
             commands::extreme_workspace_sync,

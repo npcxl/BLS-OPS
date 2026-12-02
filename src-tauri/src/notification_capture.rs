@@ -79,8 +79,12 @@ static SEQ: AtomicU64 = AtomicU64::new(1);
 /// 会话代数：换显示器/重启时 +1，旧会话在下一帧看到代数不匹配就自己退出。
 /// 只靠 `RUNNING` 会有竞态：旧线程还没停、新会话已经置 true，两个会话会同时写帧。
 static GENERATION: AtomicU64 = AtomicU64::new(1);
-/// 当前采集会话对应的显示器原点 + 缩放；`None` 表示没有会话。
-static ACTIVE_MONITOR: Mutex<Option<(i32, i32, f64)>> = Mutex::new(None);
+/// 当前采集会话状态（串行化启停，避免并发 `present` 重复拉起两套 WGC 会话）。
+static CAPTURE_STATE: Mutex<Option<(i32, i32, f64)>> = Mutex::new(None);
+/// 最近一次真实出帧时刻：静态桌面上新开槽位时据此判断是否需要轻推一次会话以立刻拿到首帧。
+static LAST_FRAME_AT: Mutex<Option<Instant>> = Mutex::new(None);
+/// 静态桌面判定阈值：超过这段时间没出帧，说明屏幕静止，新开通知槽位时重启会话拿即时首帧。
+const IDLE_FRAME_KICK: Duration = Duration::from_millis(120);
 /// 上次启动失败（显示器名 + 时间）。布局更新会频繁调 `ensure_started`，
 /// 不冷却会在同一块屏上反复重试、反复刷同一条错误。
 static START_FAILED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
@@ -122,6 +126,9 @@ pub fn set_app_handle(app: AppHandle) {
 
 /// 更新裁剪目标（几何变化、补位、增删通知时调）。
 pub fn set_targets(targets: Vec<CaptureTarget>) {
+    if let Ok(mut store) = frames().lock() {
+        store.retain(|label, _| targets.iter().any(|target| &target.label == label));
+    }
     if let Ok(mut guard) = TARGETS.lock() {
         *guard = targets;
     }
@@ -141,24 +148,50 @@ pub fn clear_frame(label: &str) {
 
 /// 停止采集会话（全部通知关闭、或换显示器前）。
 pub fn stop() {
-    RUNNING.store(false, Ordering::Relaxed);
-    if let Ok(mut active) = ACTIVE_MONITOR.lock() {
+    if let Ok(mut active) = CAPTURE_STATE.lock() {
+        stop_locked();
         *active = None;
     }
 }
 
-/// 确保采集会话跑在指定显示器上；已经在采同一块屏就什么都不做。
+fn stop_locked() {
+    RUNNING.store(false, Ordering::Relaxed);
+    if let Ok(mut last) = LAST_FRAME_AT.lock() {
+        *last = None;
+    }
+}
+
+/// 确保采集会话跑在指定显示器上；已经在采同一块屏时默认复用，
+/// 若 `kick_if_idle` 为真且屏幕静止超过阈值（静态桌面下新开通知槽位），
+/// 重启一次会话让 WGC 立刻送出新包围盒的首帧，避免新槽位 700ms 超时退回实色。
 ///
 /// 只枚举一次显示器，**直接使用匹配到的 `Monitor` 对象**：`Monitor::from_index`
 /// 用的是另一套索引（不是 enumerate 的顺序），按位置反查会打不开目标显示器
 /// （日志里表现为"无法打开显示器 \\.\DISPLAY1（index 0）"）。
-pub fn ensure_started(monitor_name: &str, monitor_x: i32, monitor_y: i32, scale: f64) {
+pub fn ensure_started(
+    monitor_name: &str,
+    monitor_x: i32,
+    monitor_y: i32,
+    scale: f64,
+    kick_if_idle: bool,
+) {
     let wanted = (monitor_x, monitor_y, scale);
-    if RUNNING.load(Ordering::Relaxed) {
-        if let Ok(active) = ACTIVE_MONITOR.lock() {
-            if *active == Some(wanted) {
-                return;
-            }
+    let mut active = match CAPTURE_STATE.lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+
+    if RUNNING.load(Ordering::Relaxed) && *active == Some(wanted) {
+        if !kick_if_idle {
+            return;
+        }
+        let idle = LAST_FRAME_AT
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+            .is_some_and(|at| at.elapsed() >= IDLE_FRAME_KICK);
+        if !idle {
+            return;
         }
     }
     // 同一块屏刚失败过：先别再试，让布局更新不要每次都重扫显示器/刷错误。
@@ -198,12 +231,11 @@ pub fn ensure_started(monitor_name: &str, monitor_x: i32, monitor_y: i32, scale:
         return;
     };
 
-    stop();
+    stop_locked();
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     RUNNING.store(true, Ordering::Relaxed);
-    if let Ok(mut active) = ACTIVE_MONITOR.lock() {
-        *active = Some(wanted);
-    }
+    *active = Some(wanted);
+    drop(active);
 
     let name = monitor_name.to_string();
     std::thread::spawn(move || {
@@ -234,9 +266,9 @@ pub fn ensure_started(monitor_name: &str, monitor_x: i32, monitor_y: i32, scale:
             }
         }
         // 只清理**自己这一代**的运行状态：新会话可能已经启动，不能把它标停。
-        if GENERATION.load(Ordering::Relaxed) == generation {
-            RUNNING.store(false, Ordering::Relaxed);
-            if let Ok(mut active) = ACTIVE_MONITOR.lock() {
+        if let Ok(mut active) = CAPTURE_STATE.lock() {
+            if GENERATION.load(Ordering::Relaxed) == generation {
+                stop_locked();
                 *active = None;
             }
         }
@@ -283,6 +315,9 @@ impl GraphicsCaptureApiHandler for FrameHandler {
                 frame.width(),
                 frame.height()
             );
+        }
+        if let Ok(mut last) = LAST_FRAME_AT.lock() {
+            *last = Some(Instant::now());
         }
 
         let targets = match TARGETS.lock() {
@@ -376,14 +411,18 @@ fn dispatch_cropped(
     if produced.is_empty() {
         return;
     }
+    let mut updated_labels = Vec::with_capacity(produced.len());
     if let Ok(mut store) = frames().lock() {
         for (label, frame) in produced {
+            updated_labels.push(label.clone());
             store.insert(label, frame);
         }
     }
-    // 轻量通知：像素留在 Rust 侧，前端按 seq 自己拉。
+    // 轻量通知：像素留在 Rust 侧，只发给本次有新帧的通知槽，避免每 33ms 唤醒主窗口。
     if let Some(app) = APP.get() {
-        let _ = app.emit(FRAME_EVENT, ());
+        for label in updated_labels {
+            let _ = app.emit_to(&label, FRAME_EVENT, ());
+        }
     }
 }
 
@@ -457,23 +496,32 @@ pub fn debug_texture(step: u32) {
         return;
     }
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut store = match frames().lock() {
-        Ok(guard) => guard,
-        Err(_) => return,
-    };
-    for target in targets {
-        let pixels = debug_pixels(target.out_width, target.out_height, step);
-        store.insert(
-            target.label,
-            SlotFrame {
-                seq,
-                notification_id: target.notification_id,
-                geometry: (target.x, target.y, target.width, target.height),
-                width: target.out_width,
-                height: target.out_height,
-                pixels: Arc::new(pixels),
-            },
-        );
+    let mut updated_labels = Vec::with_capacity(targets.len());
+    {
+        let mut store = match frames().lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        for target in targets {
+            let pixels = debug_pixels(target.out_width, target.out_height, step);
+            updated_labels.push(target.label.clone());
+            store.insert(
+                target.label,
+                SlotFrame {
+                    seq,
+                    notification_id: target.notification_id,
+                    geometry: (target.x, target.y, target.width, target.height),
+                    width: target.out_width,
+                    height: target.out_height,
+                    pixels: Arc::new(pixels),
+                },
+            );
+        }
+    }
+    if let Some(app) = APP.get() {
+        for label in updated_labels {
+            let _ = app.emit_to(&label, FRAME_EVENT, ());
+        }
     }
 }
 

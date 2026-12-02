@@ -71,7 +71,7 @@ export function MetricCard({
   const barTone = tone ?? (percent !== undefined ? usageMetricTone(percent) : "accent");
 
   return (
-    <div className="flex min-w-0 flex-col gap-2.5 rounded-[12px] border border-line bg-surface-1 p-3.5">
+    <div className="flex min-w-0 flex-col gap-2.5 rounded-card bg-fg/[0.03] p-3.5">
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-fg-subtle">
           <Icon size={13} strokeWidth={1.75} className={cn("shrink-0", ICON[barTone])} />
@@ -90,7 +90,7 @@ export function MetricCard({
       </div>
 
       <div className="flex items-baseline gap-1">
-        <span className="font-mono text-[26px] leading-none tracking-tight text-fg">{value}</span>
+        <span className="font-mono text-[26px] leading-none tracking-tight text-fg tabular-nums">{value}</span>
         {unit && <span className="text-11 text-fg-subtle">{unit}</span>}
       </div>
 

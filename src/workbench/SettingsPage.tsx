@@ -49,7 +49,7 @@ export function SettingsPage() {
         </nav>
       </aside>
       <section className={`settings-detail${category === "release-notes" ? " settings-detail--release-notes" : ""}`} aria-label={t(active.title)}>
-        {category !== "release-notes" && <PageHeader title={t(active.title)} bordered />}
+        {category !== "release-notes" && <PageHeader title={t(active.title)} />}
         <PageScroll width={category === "release-notes" ? "full" : "reading"} viewportRef={viewport}>
           {category === "release-notes" ? <ReleaseNotesPanel /> : <SettingsContextSidebar category={category} />}
         </PageScroll>

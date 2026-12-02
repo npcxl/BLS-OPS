@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Pause, Play, Search, Square } from "@/components/icons";
+import { Copy, Pause, Play, Search, Square } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import type { LogSource } from "@/api/types/panel";
 import { filterLines, visibleLines } from "./log-buffer";
@@ -51,12 +52,34 @@ export function LiveLogPanel({
     [stream?.lines, query],
   );
 
-  // 跟随：新行到达后滚到底。
+  // 跟随：新行到达后滚到底；若用户正在日志内划选文本，先保持当前位置以免打断选区。
   useEffect(() => {
     if (!follow) return;
     const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (
+      sel &&
+      !sel.isCollapsed &&
+      sel.anchorNode &&
+      el.contains(sel.anchorNode)
+    ) {
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
   }, [lines, follow]);
+
+  const copyLogs = () => {
+    const el = listRef.current;
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    const selected =
+      el && sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode)
+        ? sel.toString()
+        : "";
+    const payload = selected || lines.join("\n");
+    if (!payload) return;
+    void copyTextWithFeedback(payload);
+  };
 
   const paused = stream?.paused ?? false;
   const status = stream?.status ?? "connecting";
@@ -74,6 +97,13 @@ export function LiveLogPanel({
             {t("切换日志来源")}
           </Button>
         )}
+        <ExtremeIconButton
+          label={t("复制日志")}
+          icon={Copy}
+          iconSize={12}
+          disabled={lines.length === 0}
+          onClick={copyLogs}
+        />
         <ExtremeIconButton
           label={paused ? t("继续跟随") : t("暂停滚动")}
           icon={paused ? Play : Pause}
@@ -129,6 +159,7 @@ export function LiveLogPanel({
       <div
         ref={listRef}
         role="log"
+        data-selectable=""
         aria-live={paused ? "off" : "polite"}
         onScroll={(event) => {
           const el = event.currentTarget;
@@ -136,16 +167,19 @@ export function LiveLogPanel({
           setFollow(atBottom);
           if (atBottom && paused && stream) resume(stream.id);
         }}
-        className="min-h-0 flex-1 overflow-auto px-2 py-1 font-mono text-10 leading-relaxed text-fg-muted"
+        className="extreme-core-live-log min-h-0 flex-1 overflow-auto px-2 py-1 font-mono text-10 leading-relaxed text-fg-muted select-text cursor-text"
       >
         {lines.length === 0 ? (
-          <p className="text-fg-subtle">
+          <p className="select-none cursor-default text-fg-subtle">
             {status === "connecting" ? t("正在连接日志…") : t("还没有日志")}
           </p>
         ) : (
           lines.map((line, index) => (
             // 日志行可以重复，index 是唯一稳定的键（行会被上限裁掉）。
-            <div key={`${index}-${line.slice(0, 12)}`} className="whitespace-pre-wrap break-all">
+            <div
+              key={`${index}-${line.slice(0, 12)}`}
+              className="whitespace-pre-wrap break-all select-text cursor-text"
+            >
               {line}
             </div>
           ))

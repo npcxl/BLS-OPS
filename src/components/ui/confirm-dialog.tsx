@@ -135,7 +135,7 @@ export function ConfirmDialog({
       closeOnBackdrop={!pending}
     >
       <div className="flex flex-col gap-3" onKeyDown={onContentKeyDown}>
-        <div className="text-[13.5px] leading-[1.65] break-words text-fg-muted">
+        <div className="text-12 leading-[1.65] break-words text-fg-muted">
           {description}
           {level === "irreversible" && !confirmPhrase && (
             <span className="ml-1 text-fg-subtle">{t("This action cannot be undone.")}</span>
@@ -147,7 +147,7 @@ export function ConfirmDialog({
         )}
 
         {consequences && consequences.length > 0 && (
-          <ul className="flex flex-col gap-1 rounded-xl border border-line/55 bg-surface-2/55 px-3.5 py-2.5 text-12 leading-5 text-fg-muted">
+          <ul className="flex flex-col gap-1 rounded-xl bg-fg/[0.04] px-3.5 py-2.5 text-12 leading-5 text-fg-muted">
             {consequences.map((item) => (
               <li key={item} className="flex items-start gap-2 break-words">
                 <span
@@ -166,7 +166,7 @@ export function ConfirmDialog({
         {children}
 
         {confirmPhrase && (
-          <label className="flex flex-col gap-1.5 rounded-xl border border-line/55 bg-surface-2/45 p-3">
+          <label className="flex flex-col gap-1.5 rounded-xl bg-fg/[0.04] p-3">
             <div className="flex items-center justify-between gap-2 text-11 text-fg-muted">
               <span className="min-w-0 break-words">
                 {t("Type {{phrase}} to confirm", { phrase: confirmPhrase })}
@@ -178,7 +178,7 @@ export function ConfirmDialog({
               )}
             </div>
             <div className="flex items-center gap-1.5">
-              <code className="select-text rounded-md border border-line/65 bg-surface-1 px-1.5 py-0.5 font-mono text-11 text-fg">
+              <code className="select-text rounded-md bg-fg/[0.06] px-1.5 py-0.5 font-mono text-11 text-fg">
                 {confirmPhrase}
               </code>
             </div>
@@ -186,7 +186,7 @@ export function ConfirmDialog({
               className={cn(
                 fieldClass,
                 "font-mono text-12 transition-colors",
-                phraseOk && typed.length > 0 && "border-success/60 focus:border-success",
+                phraseOk && typed.length > 0 && "ring-1 ring-success/55",
               )}
               data-confirm-phrase
               value={typed}

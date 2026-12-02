@@ -1,7 +1,10 @@
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { opsApi } from "@/api/ops-api";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { readAttachment } from "../attachments";
+import { useAttachments } from "../view/use-attachments";
 import {
   hasActiveTransfers,
   isAttachmentUploading,
@@ -308,5 +311,108 @@ describe("清理范围", () => {
       }),
     ).rejects.toThrow(/不匹配|does not match/);
     expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe("切换对话时附件上传、勾选与后台草稿隔离", () => {
+  it("对话 A 尚未有 context 时后台写入附件与上传进度，切到 B 再切回 A 不会丢失", async () => {
+    const wsA = enter();
+    useExtremeStore.getState().addWorkspace([]);
+    const wsB = useExtremeStore.getState().workspaceId!;
+    // 模拟从数据库恢复、尚未建立 context 的对话 A
+    useExtremeStore.setState((state) => ({
+      workspaces: state.workspaces.map((entry) =>
+        entry.id === wsA ? { ...entry, context: undefined } : entry,
+      ),
+    }));
+
+    const file = new File([new Uint8Array(2048)], "dist.zip");
+    const attachment = await readAttachment(file, { id: "att-bg", t });
+
+    // 用户当前在 B，A 后台收到异步读完的附件并开始上传
+    useExtremeStore.getState().setAttachmentsIn(wsA, (items) => [...items, attachment]);
+    mockRemote();
+    const staged = await stageWorkspaceAttachment({
+      workspaceId: wsA,
+      serverId: "srv-1",
+      sessionId: "sess-1",
+      attachment,
+    });
+    expect(staged.uploadState).toBe("uploaded");
+
+    // 切回对话 A：附件与已上传路径完整保留
+    useExtremeStore.getState().openWorkspace(wsA);
+    const restored = useExtremeStore.getState().attachments;
+    expect(restored).toHaveLength(1);
+    expect(restored[0].id).toBe("att-bg");
+    expect(restored[0].uploadState).toBe("uploaded");
+    expect(restored[0].remotePath).toBe(staged.remotePath);
+    expect(wsB).not.toBe(wsA);
+  });
+
+  it("切走再切回保留附件勾选状态，且后台清空原对话草稿不影响当前对话", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const wsA = enter();
+    const attachment = await readAttachment(new File([new Uint8Array(1024)], "dist.zip"), {
+      id: "att-sel",
+      t,
+    });
+    useExtremeStore.getState().setAttachments(() => [attachment]);
+    useExtremeStore.getState().setDraftText("更新下 ops 前端服务");
+    useExtremeStore.getState().addWorkspace([]);
+    const wsB = useExtremeStore.getState().workspaceId!;
+    useExtremeStore.getState().setDraftText("B 对话的新草稿");
+    useExtremeStore.getState().openWorkspace(wsA);
+
+    let hookApi: ReturnType<typeof useAttachments> | null = null;
+    function Harness() {
+      const workspaceId = useExtremeStore((s) => s.workspaceId);
+      const sessionId = useExtremeStore((s) => s.sessionId);
+      const setAttachments = useExtremeStore((s) => s.setAttachments);
+      const setNotice = useExtremeStore((s) => s.setNotice);
+      const addPicked = useExtremeStore((s) => s.addPicked);
+      hookApi = useAttachments({
+        workspaceId,
+        sessionId: null, // 避免触发真实自动暂存，专注测勾选状态保留
+        t,
+        setAttachments,
+        setNotice,
+        addPicked,
+        openPaneTab: () => undefined,
+      });
+      void sessionId;
+      return null;
+    }
+
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    try {
+      await act(async () => root.render(createElement(Harness)));
+      await act(async () => hookApi!.setSelectedAttachmentIds(["att-sel"]));
+      expect(hookApi!.selectedAttachmentIds).toEqual(["att-sel"]);
+
+      // 切到 B：B 的勾选为空，不串 A 的附件
+      await act(async () => useExtremeStore.getState().openWorkspace(wsB));
+      expect(hookApi!.selectedAttachmentIds).toEqual([]);
+
+      // 切回 A：A 的附件勾选自动恢复，不丢失！
+      await act(async () => useExtremeStore.getState().openWorkspace(wsA));
+      expect(hookApi!.selectedAttachmentIds).toEqual(["att-sel"]);
+
+      // 切到 B 后，后台受理 A 的发送：只清 A 的草稿与勾选，不动 B 的草稿
+      await act(async () => useExtremeStore.getState().openWorkspace(wsB));
+      await act(async () => {
+        useExtremeStore.getState().setDraftTextFor(wsA, "");
+        hookApi!.clearSelectedAttachmentsFor(wsA);
+      });
+      expect(useExtremeStore.getState().draft).toBe("B 对话的新草稿");
+      await act(async () => useExtremeStore.getState().openWorkspace(wsA));
+      expect(useExtremeStore.getState().draft).toBe("");
+      expect(hookApi!.selectedAttachmentIds).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });

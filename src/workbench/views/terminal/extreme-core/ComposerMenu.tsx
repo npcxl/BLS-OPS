@@ -112,7 +112,7 @@ export function ComposerMenu({
       ref={panelRef}
       role="menu"
       aria-label={label}
-      className="page-overlay-surface overlay-enter fixed overflow-y-auto rounded-2xl border border-line/70 p-1.5 backdrop-blur-md"
+      className="page-overlay-surface overlay-enter fixed overflow-y-auto rounded-xl border border-line/70 p-1.5 backdrop-blur-md"
       style={{
         left: position.left,
         width: position.width,

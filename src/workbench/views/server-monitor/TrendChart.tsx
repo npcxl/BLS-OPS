@@ -191,7 +191,7 @@ export function TrendChart({
   }, [format, max, samples, variable]);
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-[12px] border border-line bg-surface-1 px-3.5 py-3">
+    <div className="flex min-w-0 flex-col gap-2 rounded-[12px] bg-fg/[0.03] px-3.5 py-3">
       <div className="flex min-w-0 items-start justify-between gap-2">
         <span className="truncate text-11 text-fg-subtle">{title}</span>
         {badge && (

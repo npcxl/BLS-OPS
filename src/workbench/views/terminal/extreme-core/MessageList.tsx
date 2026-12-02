@@ -22,13 +22,17 @@ import { AgentActivity, isAgentActivity } from "./AgentActivity";
 import { AgentStepRun, type AgentStepItem } from "./AgentStepRow";
 import { chatTime, durationText } from "./format-time";
 import { QuestionCard } from "./QuestionCard";
+import { ServiceListCard } from "./ServiceListCard";
+import { stripDuplicateServiceTables } from "./service-list-dedup";
 import {
   hasStepParts,
   type MessageNotePart,
   type MessagePart,
   type MessageQuestionPart,
+  type MessageServiceListPart,
   type MessageTextPart,
 } from "./message-parts";
+import type { ServiceListItem } from "@/api/types/agent";
 import { splitStreamingMarkdown } from "./stream-markdown";
 import { EC } from "./theme";
 import type { ApprovalEntry } from "./view/types";
@@ -38,6 +42,35 @@ import type { WorkspaceTarget } from "./RemoteWorkspacePanel";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 
+/** A compact, non-interactive copy shown only after the original scrolls away. */
+function StickyTurnPreview({ message }: { message: ExtremeMessage }) {
+  const markerRef = useRef<HTMLSpanElement>(null);
+  const [past, setPast] = useState(false);
+  useEffect(() => {
+    const marker = markerRef.current;
+    const root = marker?.closest<HTMLElement>(".extreme-core-chat");
+    const original = marker?.parentElement?.querySelector<HTMLElement>(':scope > [data-role="user"]');
+    if (!original || !root || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      const top = entry.rootBounds?.top ?? root.getBoundingClientRect().top + 28;
+      setPast(entry.boundingClientRect.bottom <= top);
+    }, { root, rootMargin: "-28px 0px 0px 0px", threshold: 0 });
+    observer.observe(original);
+    return () => observer.disconnect();
+  }, []);
+  const wide = Array.from(message.text).length > 120 || message.text.split("\n").length > 3;
+  return (
+    <>
+      <span ref={markerRef} className="extreme-core-turn-marker" aria-hidden="true" />
+      <div className="extreme-core-turn-preview" data-past={past ? "true" : "false"} aria-hidden="true">
+        <div className={cn("extreme-core-message-user", "extreme-core-turn-preview-text", wide && "extreme-core-message-user-wide")}>
+          {message.text}
+        </div>
+      </div>
+    </>
+  );
+}
+
 /**
  * **已定稿**的那半段 Markdown。
  *
@@ -45,8 +78,21 @@ import { ExtremeIconButton } from "./ExtremeIconButton";
  * 一次），后面那截还在长的按纯文本显示。这样一条 20 KB 的回复不会再每来一个
  * 字就整篇重排一遍。
  */
+/**
+ * 关闭 XMarkdown 对 table / th / td 的内置默认样式：
+ * `@ant-design/x-markdown` 默认以 (0,3,2) 高优先级给 `table` 注入
+ * `display: block; width: max-content; max-width: 100%; overflow: auto`，
+ * 会把外层 `.extreme-core-reply-table` 的横向滚动拆成双层滚动并截断/挤窄末列。
+ */
+const MARKDOWN_DISABLED_STYLES: ComponentProps<typeof XMarkdown>["disableDefaultStyles"] = [
+  "table",
+  "th",
+  "td",
+];
+
 const StableMarkdown = memo(function StableMarkdown({
   content,
+  sessionId,
   onOpen,
 }: {
   content: string;
@@ -58,10 +104,13 @@ const StableMarkdown = memo(function StableMarkdown({
       className="extreme-core-markdown"
       content={content}
       streaming={false}
+      escapeRawHtml
       config={MARKDOWN_CONFIG}
+      disableDefaultStyles={MARKDOWN_DISABLED_STYLES}
       components={workspaceComponents}
       componentsProps={{
-        a: { onOpen },
+        a: { sessionId, onOpen },
+        code: { sessionId, onOpen },
       }}
       dompurifyConfig={MARKDOWN_SANITIZE}
     />
@@ -155,12 +204,12 @@ const MarkdownBody = memo(function MarkdownBody({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [ready]);
+  }, [ready, content.length]);
 
   if (!ready) {
     // 纯文本预览：保留换行，不解析语法（成本几乎为零）。
     return (
-      <div ref={ref} className="extreme-core-markdown whitespace-pre-wrap">
+      <div ref={ref} className="extreme-core-markdown min-w-0 w-full max-w-full whitespace-pre-wrap">
         {content}
       </div>
     );
@@ -169,7 +218,7 @@ const MarkdownBody = memo(function MarkdownBody({
   if (streaming) {
     const { stable, tail } = splitStreamingMarkdown(visibleContent);
     return (
-      <div ref={ref}>
+      <div ref={ref} className="min-w-0 w-full max-w-full">
         {stable && <StableMarkdown content={stable} sessionId={sessionId} onOpen={onOpen} />}
         {/*
          * 还在长的这一截：纯文本，不解析。它每个字都在变，交给 Markdown 的
@@ -185,12 +234,14 @@ const MarkdownBody = memo(function MarkdownBody({
   }
 
   return (
-    <div ref={ref}>
+    <div ref={ref} className="min-w-0 w-full max-w-full">
       <XMarkdown
         className="extreme-core-markdown"
         content={content}
         streaming={false}
+        escapeRawHtml
         config={MARKDOWN_CONFIG}
+        disableDefaultStyles={MARKDOWN_DISABLED_STYLES}
         components={workspaceComponents}
         componentsProps={{
           a: { sessionId, onOpen },
@@ -212,6 +263,7 @@ type TurnBlock =
   | { kind: "text"; part: MessageTextPart }
   | { kind: "note"; part: MessageNotePart }
   | { kind: "question"; part: MessageQuestionPart }
+  | { kind: "service-list"; part: MessageServiceListPart }
   | { kind: "steps"; items: AgentStepItem[] }
   /** 平台内部纠错：命令没有执行，收纳成一条可展开的记录。 */
   | { kind: "internal"; items: AgentStepItem[] };
@@ -241,6 +293,10 @@ function turnBlocks(
     }
     if (part.kind === "question") {
       blocks.push({ kind: "question", part });
+      continue;
+    }
+    if (part.kind === "service-list") {
+      blocks.push({ kind: "service-list", part });
       continue;
     }
     const step = stepTask?.steps.find((item) => item.id === `agent-${part.stepIndex}`);
@@ -367,6 +423,7 @@ function TurnTimeline({
   onDecideApproval,
   onOpenOutput,
   onOpenChanges,
+  onOpenServiceDetail,
 }: {
   messageId: string;
   parts: MessagePart[];
@@ -379,9 +436,13 @@ function TurnTimeline({
   onDecideApproval?: (entry: ApprovalEntry, allow: boolean) => void;
   onOpenOutput?: () => void;
   onOpenChanges?: (task: TaskCardModel) => void;
+  onOpenServiceDetail?: (item: ServiceListItem) => void;
 }) {
   const { t } = useTranslation();
   const blocks = turnBlocks(parts, stepTask, approvalByStep);
+  const turnServiceLists = blocks
+    .filter((block): block is Extract<typeof block, { kind: "service-list" }> => block.kind === "service-list")
+    .map((block) => block.part.list);
   const last = blocks[blocks.length - 1];
   const active = blocks.some(
     (block) => block.kind === "steps" && block.items.some(stepIsActive),
@@ -395,10 +456,17 @@ function TurnTimeline({
       {blocks.map((block) => {
         if (block.kind === "text") {
           const isLast = block === last;
+          const content =
+            turnServiceLists.length > 0
+              ? stripDuplicateServiceTables(block.part.text, turnServiceLists, {
+                  allowTrailingUnclosed: !(streaming && isLast),
+                })
+              : block.part.text;
+          if (!content.trim()) return null;
           return (
             <MarkdownBody
               key={block.part.id}
-              content={block.part.text}
+              content={content}
               streaming={streaming && isLast}
               sessionId={sessionId}
               onOpen={onOpen}
@@ -422,6 +490,32 @@ function TurnTimeline({
             />
           );
         }
+        if (block.kind === "service-list") {
+          return (
+            <ServiceListCard
+              key={block.part.id}
+              list={block.part.list}
+              sessionId={sessionId}
+              onOpenDetail={onOpenServiceDetail}
+              onOpenRemotePath={
+                onOpen
+                  ? (path, targetSessionId) => {
+                      const boundSession = targetSessionId || sessionId;
+                      if (!boundSession) return;
+                      const dir = path.includes("/")
+                        ? path.slice(0, path.lastIndexOf("/")) || "/"
+                        : "/";
+                      void onOpen({
+                        kind: "directory",
+                        path: dir,
+                        sessionId: boundSession,
+                      });
+                    }
+                  : undefined
+              }
+            />
+          );
+        }
         if (block.kind === "internal") {
           /*
            * 一条默认收起的「内部调整」：默认聊天正文只说明平台改过执行方式，
@@ -434,7 +528,7 @@ function TurnTimeline({
               data-internal-bounces={block.items.length}
             >
               <summary>
-                {t("{{count}} 次命令未执行（展开查看原因）", {
+                {t("查看诊断（{{count}} 项调整）", {
                   count: block.items.length,
                 })}
               </summary>
@@ -444,7 +538,6 @@ function TurnTimeline({
                     key={item.part.id}
                     items={[item]}
                     goal={stepTask?.goal}
-                    onOpenOutput={onOpenOutput}
                   />
                 ))}
               </div>
@@ -501,8 +594,31 @@ function TurnTimeline({
 const plainPath = String.raw`/[a-zA-Z0-9._~+@%=-]+(?:/[a-zA-Z0-9._~+@%=-]+)*/?`;
 const pathStart = new RegExp(String.raw`(?<![\w/:])${plainPath}`);
 const pathToken = new RegExp(`^${plainPath}`);
+function escapeMarkdownText(value: string): string {
+  return value
+    .replace(/&(?!(?:#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 const MARKDOWN_CONFIG: ComponentProps<typeof XMarkdown>["config"] = {
   gfm: true,
+  /**
+   * 补齐 `@ant-design/x-markdown@2.10.0` `configureTailInjection()` 的 `renderer.text` 缺陷：
+   * 它覆盖了 marked 原生 `renderer.text` 却未转义 `escaped === false` 的 `token.text`，
+   * 导致表格单元格里出现 `<`（如 `threshold<\|warn`、`CPU <80%`）时被 DOMPurify 当作未闭合标签，
+   * 吞掉后续 `</td><td>` 并破坏末列。
+   */
+  renderer: {
+    text(token) {
+      if ("tokens" in token && token.tokens) {
+        return this.parser.parseInline(token.tokens);
+      }
+      if (!("text" in token)) return "";
+      const escaped = "escaped" in token && Boolean(token.escaped);
+      return escaped ? token.text : escapeMarkdownText(token.text);
+    },
+  },
   extensions: [{
     name: "remotePath",
     level: "inline",
@@ -612,11 +728,38 @@ function ReplyCodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
+function isEmptyTableCell(node: ReactNode): boolean {
+  if (node === null || node === undefined || typeof node === "boolean") return true;
+  if (typeof node === "string") return node.trim().length === 0;
+  if (Array.isArray(node)) return node.every(isEmptyTableCell);
+  return false;
+}
+
 function ReplyTable({ children }: { children?: ReactNode }) {
   return (
-    <div className="extreme-core-reply-table">
+    <div className="extreme-core-reply-table" data-testid="reply-table">
       <table>{children}</table>
     </div>
+  );
+}
+
+/**
+ * 普通 Markdown 表格单元格：
+ * 空单元格（合法空值或缺失末列）保持 DOM 文本为空，只通过 `data-empty` 配合 CSS `::after`
+ * 展示弱化占位「—」；这样拖选复制与复制原文都不会编造虚假字符。
+ */
+function ReplyTableCell({
+  children,
+  align,
+}: {
+  children?: ReactNode;
+  align?: "left" | "center" | "right" | "justify" | "char";
+}) {
+  const empty = isEmptyTableCell(children);
+  return (
+    <td align={align} data-empty={empty ? "true" : undefined}>
+      {empty ? null : children}
+    </td>
   );
 }
 
@@ -625,6 +768,7 @@ const workspaceComponents: MarkdownComponent = {
   code: LinkedCode,
   pre: ReplyCodeBlock,
   table: ReplyTable,
+  td: ReplyTableCell,
 };
 
 /**
@@ -682,6 +826,7 @@ const MessageRow = memo(function MessageRow({
   onEdit,
   onRetryMessage,
   onResendMessage,
+  onOpenServiceDetail,
 }: {
   message: ExtremeMessage;
   attachmentById: Map<string, ExtremeAttachment>;
@@ -709,13 +854,17 @@ const MessageRow = memo(function MessageRow({
   onRetryMessage?: (message: ExtremeMessage) => void;
   /** 用户消息没送达：把原文放回输入框。 */
   onResendMessage?: (message: ExtremeMessage) => void;
+  /** 点击结构化服务列表「详情」：在右栏打开该服务的详情标签。 */
+  onOpenServiceDetail?: (item: ServiceListItem) => void;
 }) {
   const { t } = useTranslation();
   const mine = message.role === "user";
+  const wideUserMessage = mine && (Array.from(message.text).length > 120 || message.text.split("\n").length > 3);
   /** 这一轮记下了正文与步骤的顺序：按发生顺序内联渲染。 */
   const timeline = !mine && message.parts?.length ? message.parts : null;
   const inlineSteps = timeline
-    ? hasStepParts(timeline) || timeline.some((part) => part.kind === "question")
+    ? hasStepParts(timeline) ||
+      timeline.some((part) => part.kind === "question" || part.kind === "service-list")
     : false;
   /*
    * 还没有任何正文：给一个轻量占位，避免气泡突然出现又跳高度。
@@ -730,7 +879,8 @@ const MessageRow = memo(function MessageRow({
   const visibleText = message.text.trim().length > 0;
   const hasSteps = timeline ? timeline.some((part) => part.kind === "step") : false;
   const hasQuestion = timeline ? timeline.some((part) => part.kind === "question") : false;
-  const waiting = !mine && streaming && !visibleText && !hasSteps && !hasQuestion;
+  const hasServiceList = timeline ? timeline.some((part) => part.kind === "service-list") : false;
+  const waiting = !mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList;
   /** 首段回复的等待：200ms 后才出「思考中」，正文一开始流出就收起。 */
   const thinking = useDelayedFlag(waiting);
   /*
@@ -837,6 +987,7 @@ const MessageRow = memo(function MessageRow({
           className={cn(
             "extreme-core-message min-w-0",
             mine ? "extreme-core-message-user" : message.local ? "extreme-core-message-notice" : "extreme-core-message-reply",
+            wideUserMessage && "extreme-core-message-user-wide",
           )}
         >
           {mine ? (
@@ -853,6 +1004,7 @@ const MessageRow = memo(function MessageRow({
               onDecideApproval={onDecideApproval}
               onOpenOutput={stepTask && onOpenOutput ? () => onOpenOutput(stepTask.id) : undefined}
               onOpenChanges={onOpenChanges}
+              onOpenServiceDetail={onOpenServiceDetail}
             />
           ) : (
             <MarkdownBody
@@ -949,7 +1101,7 @@ const MessageRow = memo(function MessageRow({
             </div>
           )}
           {(author || time) && (
-            <span className="inline-flex items-center gap-1.5 px-0.5 text-[11px] tabular-nums" style={{ color: EC.fgSubtle }}>
+            <span className="inline-flex items-center gap-1.5 px-0.5 text-10 tabular-nums" style={{ color: EC.fgSubtle }}>
               {author && <span>{author}</span>}
               {author && time && <span aria-hidden="true" className="opacity-50">·</span>}
               {time && <span>{time}</span>}
@@ -1026,6 +1178,7 @@ export const MessageList = memo(function MessageList({
   onEdit,
   onRetryMessage,
   onResendMessage,
+  onOpenServiceDetail,
 }: {
   messages: ExtremeMessage[];
   asking: boolean;
@@ -1054,6 +1207,8 @@ export const MessageList = memo(function MessageList({
   onRetryMessage?: (message: ExtremeMessage) => void;
   /** 用户消息没送达：把原文放回输入框。 */
   onResendMessage?: (message: ExtremeMessage) => void;
+  /** 点击结构化服务列表「详情」：在右栏打开「服务详情」。 */
+  onOpenServiceDetail?: (item: ServiceListItem) => void;
 }) {
   const attachmentById = useMemo(
     () => new Map(attachments.map((item) => [item.id, item])),
@@ -1088,6 +1243,7 @@ export const MessageList = memo(function MessageList({
     onEdit,
     onRetryMessage,
     onResendMessage,
+    onOpenServiceDetail,
   });
   handlers.current = {
     onPreview,
@@ -1100,6 +1256,7 @@ export const MessageList = memo(function MessageList({
     onEdit,
     onRetryMessage,
     onResendMessage,
+    onOpenServiceDetail,
   };
   const preview = useCallback(
     (artifact: TaskArtifact, id: string) => handlers.current.onPreview?.(artifact, id),
@@ -1137,6 +1294,10 @@ export const MessageList = memo(function MessageList({
     (message: ExtremeMessage) => handlers.current.onResendMessage?.(message),
     [],
   );
+  const openServiceDetail = useCallback(
+    (item: ServiceListItem) => handlers.current.onOpenServiceDetail?.(item),
+    [],
+  );
 
   const linked = new Set(messages.map((message) => message.taskId).filter(Boolean) as string[]);
   /**
@@ -1155,11 +1316,21 @@ export const MessageList = memo(function MessageList({
   }
   /** 没有对应消息的任务（例如直接由按钮发起）统一排在对话末尾。 */
   const orphans = Object.values(tasks).filter((task) => !linked.has(task.id));
+  const turns: { key: string; messages: { message: ExtremeMessage; index: number }[] }[] = [];
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "user" || turns.length === 0) {
+      turns.push({ key: message.id, messages: [] });
+    }
+    turns[turns.length - 1].messages.push({ message, index });
+  }
 
   return (
     <>
       <div className="extreme-core-messages">
-        {messages.map((message, index) => {
+        {turns.map((turn) => (
+          <div className="extreme-core-turn" data-chat-turn={turn.key} key={turn.key}>
+          {turn.messages[0].message.role === "user" && <StickyTurnPreview message={turn.messages[0].message} />}
+          {turn.messages.map(({ message, index }) => {
           const mine = message.role === "user";
           const task = message.taskId && owner.get(message.taskId) === message.id
             ? tasks[message.taskId]
@@ -1199,9 +1370,12 @@ export const MessageList = memo(function MessageList({
               onEdit={edit}
               onRetryMessage={retry}
               onResendMessage={resend}
+              onOpenServiceDetail={openServiceDetail}
             />
           );
-        })}
+          })}
+          </div>
+        ))}
         {orphans.map((task) => isAgentActivity(task) ? (
           <MemoAgentActivity
             key={task.id}

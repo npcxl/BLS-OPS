@@ -422,7 +422,7 @@ export function ArtifactImportPanel({
             type="button"
             disabled={busy || applicationId === ""}
             onClick={() => void startImport()}
-            className="rounded-[7px] bg-accent px-3 py-1 text-11 font-medium text-white disabled:opacity-50"
+            className="rounded-[8px] bg-accent px-3 py-1 text-11 font-medium text-white disabled:opacity-50"
           >
             {t("Start import")}
           </button>
@@ -492,7 +492,7 @@ export function ArtifactImportPanel({
             {pending.inspection.services.map((candidate) => (
               <li
                 key={candidate.id}
-                className="flex items-start gap-2 rounded-[7px] border border-line px-2 py-1.5"
+                className="flex items-start gap-2 rounded-[8px] border border-line px-2 py-1.5"
               >
                 <Checkbox
                   size="sm"
@@ -595,7 +595,7 @@ export function ArtifactImportPanel({
                 (pending.security?.findings ?? []).some((finding) => finding.blocking)
               }
               onClick={() => void confirmImport()}
-              className="rounded-[7px] bg-accent px-3 py-1 text-11 font-medium text-white disabled:opacity-50"
+              className="rounded-[8px] bg-accent px-3 py-1 text-11 font-medium text-white disabled:opacity-50"
             >
               {t("Confirm import")}
             </button>
@@ -638,7 +638,7 @@ export function ArtifactImportPanel({
                   type="button"
                   disabled={busy || uploadDir.trim() === "" || artifact.kind === "docker_image"}
                   onClick={() => void uploadArtifact(artifact)}
-                  className="rounded-[7px] border border-line px-2 py-0.5 text-10 text-fg-muted hover:bg-surface-hover hover:text-fg disabled:opacity-50"
+                  className="rounded-[8px] border border-line px-2 py-0.5 text-10 text-fg-muted hover:bg-surface-hover hover:text-fg disabled:opacity-50"
                 >
                   {t("Upload")}
                 </button>
@@ -694,7 +694,7 @@ function TaskRow({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-[7px] border border-line px-2 py-0.5 text-10 text-fg-muted hover:bg-surface-hover hover:text-fg"
+            className="rounded-[8px] border border-line px-2 py-0.5 text-10 text-fg-muted hover:bg-surface-hover hover:text-fg"
           >
             {t("Cancel import")}
           </button>
@@ -703,7 +703,7 @@ function TaskRow({
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-[7px] border border-line px-2 py-0.5 text-10 text-fg-muted hover:bg-surface-hover hover:text-fg"
+            className="rounded-[8px] border border-line px-2 py-0.5 text-10 text-fg-muted hover:bg-surface-hover hover:text-fg"
           >
             {t("Retry")}
           </button>

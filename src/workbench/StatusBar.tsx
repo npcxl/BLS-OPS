@@ -14,7 +14,7 @@ export function StatusBar() {
   const knownHosts = useDomainStore((s) => s.knownHosts);
 
   return (
-    <footer className="flex h-6 shrink-0 items-center gap-0 border-t border-line px-2.5 text-11 text-fg-muted">
+    <footer className="flex h-6 shrink-0 items-center gap-2 bg-fg/[0.025] px-2.5 text-11 text-fg-muted tabular-nums">
       <span className="flex items-center gap-1.5">
         <span
           className={cn(
@@ -42,5 +42,5 @@ export function StatusBar() {
 }
 
 function Divider() {
-  return <span className="mx-1.5 h-3 w-px bg-line" />;
+  return <span className="text-fg-subtle/40" aria-hidden="true">·</span>;
 }

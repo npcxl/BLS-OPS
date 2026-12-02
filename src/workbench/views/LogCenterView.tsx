@@ -340,7 +340,7 @@ export function LogCenterView({ tab }: { tab: WorkspaceTab }) {
               <tr
                 key={`${entry.timestamp}-${entry.unit}-${index}`}
                 data-testid="log-row"
-                className={cn("border-t border-line/70 align-top", rowTone(entry.priority))}
+                className={cn("align-top transition-colors hover:bg-fg/[0.035]", rowTone(entry.priority))}
                 onContextMenu={rowMenu(entry)}
               >
                 <td className="whitespace-nowrap font-mono text-fg-subtle">

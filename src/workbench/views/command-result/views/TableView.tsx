@@ -57,7 +57,7 @@ export function TableView({
           onChange={(event) => setFilter(event.target.value)}
           placeholder={t("Filter…")}
           spellCheck={false}
-          className="ml-auto h-[22px] w-40 rounded-[5px] border border-line bg-surface-2 px-1.5 text-11 text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
+          className="ml-auto h-[22px] w-40 rounded-[6px] border border-line bg-surface-2 px-1.5 text-11 text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
         />
       </div>
       <div className="min-h-0 flex-1 overflow-auto">

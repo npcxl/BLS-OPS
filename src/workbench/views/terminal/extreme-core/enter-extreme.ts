@@ -40,6 +40,10 @@ export interface EnterExtremeOptions {
    * 复用它等于把新命令继续发进黑洞。
    */
   reconnect?: boolean;
+  /** 连接被主机指纹确认拦住时回调，方便当前页面给出明确引导。 */
+  onChallenge?: () => void;
+  /** 连接失败时回调错误摘要，供调用方在断连横幅就地呈现原因。 */
+  onError?: (message: string) => void;
 }
 
 /** 这台服务器上已经连上的会话（任何一个模块建的都算）。 */
@@ -119,6 +123,7 @@ async function connectAndEnter(
     useSessionStore.getState().setStatus(sessionId, "error", {
       error: i18n.t("等待确认主机指纹"),
     });
+    options.onChallenge?.();
     useSessionStore.getState().raiseChallenge({
       sessionId,
       kind: result.status === "host_key_changed" ? "changed" : "unknown",
@@ -142,11 +147,15 @@ async function connectAndEnter(
     });
     return false;
   } catch (cause) {
+    const message = toErrorMessage(cause);
     useSessionStore.getState().setStatus(sessionId, "error", {
-      error: toErrorMessage(cause),
+      error: message,
     });
+    options.onError?.(message);
     pushErrorToast(cause, {
-      title: i18n.t("无法连接到 {{name}}，超能模式打不开", { name: server.name }),
+      title: options.reconnect
+        ? i18n.t("重新连接 {{name}} 失败", { name: server.name })
+        : i18n.t("无法连接到 {{name}}，超能模式打不开", { name: server.name }),
     });
     return false;
   }

@@ -1,12 +1,16 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderOpen } from "@/components/icons";
+import { FolderOpen, Plus } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import type { ExtremeAttachment } from "@/stores/extreme-store";
 import { foldersToAttachments, pickWorkspaceFolders } from "./folder-import";
 import { EC } from "./theme";
 
 export interface WelcomeIntroProps {
+  /** 是否已经绑定服务器或连接；无服务器冷启动时优先引导「新建任务」。 */
+  hasServer?: boolean;
+  /** 无服务器时打开新建任务页。 */
+  onNewTask?: () => void;
   /** 已进入工作区、但还没有对话也没有计划。 */
   attachmentCount: number;
   /** 已上传到服务器临时目录的根路径（有值时不再提示上传）。 */
@@ -30,6 +34,8 @@ export interface WelcomeIntroProps {
  * 任务"等于把判断留给用户。纯展示，动作全部回调。
  */
 export function WelcomeIntro({
+  hasServer = true,
+  onNewTask,
   attachmentCount,
   remoteRoot,
   uploading,
@@ -60,37 +66,59 @@ export function WelcomeIntro({
   return (
     <div className="extreme-core-intro">
       <h1>{t("下一步，交给超能。")}</h1>
-      <p>{t("上传项目文件，或描述你想在这台服务器上完成的任务。")}</p>
-      {/* 文件夹是**可选**：空着进来直接说「看看这台机器」也能开始。 */}
-      <div className="mt-3 flex flex-col items-center gap-1.5">
-        <Button variant="ghost" size="sm" disabled={importing} onClick={() => void chooseFolder()}>
-          <FolderOpen size={14} />
-          {importing ? t("读取中…") : t("选择本机文件夹（可选）")}
-        </Button>
-        {error && (
-          <p role="alert" className="text-11 text-danger">
-            {t("无法读取所选文件夹")}
-          </p>
-        )}
-      </div>
-      {attachmentCount > 0 && (
-        <div className="mt-3 flex flex-col items-center gap-2">
-          <p className="text-11" style={{ color: EC.fgMuted }}>
-            {remoteRoot
-              ? t("{{n}} 个文件已上传到临时目录，可以直接生成部署计划。", { n: attachmentCount })
-              : t("{{n}} 个文件已就绪，先上传到服务器或直接生成计划。", { n: attachmentCount })}
-          </p>
-          <div className="flex items-center gap-2">
-            {!remoteRoot && (
-              <Button variant="secondary" size="sm" disabled={uploading} onClick={onUpload}>
-                {uploading ? t("上传中…") : t("上传到服务器")}
-              </Button>
-            )}
-            <Button variant="primary" size="sm" onClick={onGeneratePlan}>
-              {t("生成部署计划")}
+      <p>
+        {hasServer
+          ? t("上传项目文件，或描述你想在这台服务器上完成的任务。")
+          : t("选择或添加一台服务器，开始你的第一个超能运维任务。")}
+      </p>
+      {!hasServer ? (
+        onNewTask && (
+          <div className="mt-4 flex flex-col items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="welcome-new-task"
+              onClick={onNewTask}
+            >
+              <Plus size={14} aria-hidden="true" />
+              {t("新建任务")}
             </Button>
           </div>
-        </div>
+        )
+      ) : (
+        <>
+          {/* 文件夹是**可选**：空着进来直接说「看看这台机器」也能开始。 */}
+          <div className="mt-3 flex flex-col items-center gap-1.5">
+            <Button variant="ghost" size="sm" disabled={importing} onClick={() => void chooseFolder()}>
+              <FolderOpen size={14} />
+              {importing ? t("读取中…") : t("选择本机文件夹（可选）")}
+            </Button>
+            {error && (
+              <p role="alert" className="text-11 text-danger">
+                {t("无法读取所选文件夹")}
+              </p>
+            )}
+          </div>
+          {attachmentCount > 0 && (
+            <div className="mt-3 flex flex-col items-center gap-2">
+              <p className="text-11" style={{ color: EC.fgMuted }}>
+                {remoteRoot
+                  ? t("{{n}} 个文件已上传到临时目录，可以直接生成部署计划。", { n: attachmentCount })
+                  : t("{{n}} 个文件已就绪，先上传到服务器或直接生成计划。", { n: attachmentCount })}
+              </p>
+              <div className="flex items-center gap-2">
+                {!remoteRoot && (
+                  <Button variant="secondary" size="sm" disabled={uploading} onClick={onUpload}>
+                    {uploading ? t("上传中…") : t("上传到服务器")}
+                  </Button>
+                )}
+                <Button variant="primary" size="sm" onClick={onGeneratePlan}>
+                  {t("生成部署计划")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

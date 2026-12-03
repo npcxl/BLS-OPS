@@ -317,6 +317,7 @@ export function ComposerPanel({
   const provider = effectiveProvider(providers, providerId);
   const defaultEffortChoice = useExtremeSettingsStore((state) => state.defaultEffort);
   const defaultBudgetChoice = useExtremeSettingsStore((state) => state.defaultBudget);
+  const sendShortcut = useExtremeSettingsStore((state) => state.sendShortcut);
   const setting = provider
     ? modelSettings[modelKey(provider.id, provider.model)] ?? {
         effort: defaultEffortChoice,
@@ -589,6 +590,7 @@ export function ComposerPanel({
             if (effort && provider) onModelSettingChange(modelKey(provider.id, provider.model), { effort });
           }}
           busy={busy}
+          sendOnModEnter={sendShortcut === "mod-enter"}
           sendDisabled={!connected}
           sendDisabledReason={t("服务器未连接，重新连接后才能发送")}
           busySendLabel={

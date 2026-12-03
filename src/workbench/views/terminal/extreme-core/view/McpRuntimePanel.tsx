@@ -5,6 +5,7 @@
  * 这里只负责展示与"重新检测"入口，不猜安装路径、不执行任何命令。
  */
 import { Loader2, RefreshCw } from "@/components/icons";
+import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 import type {
@@ -142,9 +143,10 @@ export function RuntimeStatusStrip({
             </span>
           );
         })}
-        <button
-          type="button"
-          className="ml-auto flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-10 text-accent hover:bg-accent/10 disabled:opacity-60"
+        <Button
+          variant="ghost"
+          size="xs"
+          className="ml-auto"
           disabled={checking}
           onClick={onRecheck}
           data-testid="mcp-runtime-recheck"
@@ -160,7 +162,7 @@ export function RuntimeStatusStrip({
               {t("重新检测")}
             </>
           )}
-        </button>
+        </Button>
       </div>
       {error && <p className="mt-1 break-words text-10 text-danger">{error}</p>}
       {!checked && !checking && !error && (

@@ -271,13 +271,15 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
 
     const { holder } = await mount(<ServiceListCard list={makeList(items)} sessionId="sess-a" />);
 
-    // K8s Deployment 有重启但绝不能有停止
+    // K8s Deployment 有重启但绝不能有停止；其 view_logs 无实时日志源只回退详情，自动去重不产生 ⋯ 菜单
     expect(byTestId(holder, "service-action-svc_k8s_deploy-restart")).toBeTruthy();
     expect(queryTestId(holder, "service-action-svc_k8s_deploy-stop")).toBeNull();
+    expect(queryTestId(holder, "service-more-btn-svc_k8s_deploy")).toBeNull();
 
-    // K8s Pod 与未定位管理实例的 Nginx 站点不提供重启/停止
+    // K8s Pod 与未定位管理实例的 Nginx 站点不提供重启/停止；Pod 有真实日志流，Nginx 站点有独立配置文件
     expect(queryTestId(holder, "service-action-svc_k8s_pod-restart")).toBeNull();
     expect(queryTestId(holder, "service-action-svc_k8s_pod-stop")).toBeNull();
+    expect(byTestId(holder, "service-action-svc_k8s_pod-view_logs")).toBeTruthy();
     expect(queryTestId(holder, "service-action-svc_nginx_site_ro-reload")).toBeNull();
     expect(byTestId(holder, "service-action-svc_nginx_site_ro-view_config")).toBeTruthy();
 
@@ -285,6 +287,36 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(byTestId(holder, "service-detail-btn-svc_unknown")).toBeTruthy();
     expect(queryTestId(holder, "service-action-svc_unknown-restart")).toBeNull();
     expect(queryTestId(holder, "service-more-btn-svc_unknown")).toBeNull();
+  });
+
+  it("Compose/Docker 等「查看配置」仅回退详情时自动去重，不出现多余的 ⋯ 菜单", async () => {
+    const composeItem = makeItem({
+      serviceId: "svc_compose_nginx",
+      kind: "compose",
+      name: "neventec-nginx",
+      target: {
+        kind: "compose",
+        project: "opt",
+        service: "nginx",
+        workingDir: "/opt",
+      },
+      actions: [
+        { action: "detail", risk: "read", enabled: true },
+        { action: "restart", risk: "write", enabled: true },
+        { action: "stop", risk: "write", enabled: true },
+        { action: "view_config", risk: "read", enabled: true },
+        { action: "view_logs", risk: "read", enabled: true },
+      ],
+    });
+    const { holder } = await mount(
+      <ServiceListCard list={makeList([composeItem])} sessionId="sess-a" />,
+    );
+    expect(byTestId(holder, "service-detail-btn-svc_compose_nginx")).toBeTruthy();
+    expect(byTestId(holder, "service-action-svc_compose_nginx-restart")).toBeTruthy();
+    expect(byTestId(holder, "service-action-svc_compose_nginx-stop")).toBeTruthy();
+    // view_config 与详情功能重复、view_logs 已由详情页提供：都不再生成多余的 ⋯ 菜单
+    expect(queryTestId(holder, "service-more-btn-svc_compose_nginx")).toBeNull();
+    expect(queryTestId(holder, "service-action-svc_compose_nginx-view_config")).toBeNull();
   });
 
   it("跨服务器同名服务精确指向各自目标，点击详情或操作不串台", async () => {

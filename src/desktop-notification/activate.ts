@@ -48,8 +48,8 @@ export function ensureNotificationActivation(): void {
             connection.host,
           );
         } else {
-          // 连接已经不在：至少把超能页打开，让用户看那条对话的历史。
-          useExtremeStore.setState({ active: true });
+          // 连接已经不在：走独立恢复入口打开超能页，避免直接裸改 active。
+          state.openExtremeMode();
         }
         if (action.workspaceId) {
           // 结果通知属于某次具体运行：切到那条对话，再定位到它的消息。

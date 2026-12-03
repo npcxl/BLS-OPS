@@ -1,7 +1,9 @@
 import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { cn } from "@/lib/cn";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import { useDomainStore } from "@/stores/domain-store";
+import { useExtremeStore } from "@/stores/extreme-store";
 import { tablesKey, useDatabaseStore } from "@/stores/database-store";
 import { useDatabaseWorkbenchStore } from "@/stores/database-workbench-store";
 import { useDatabaseWorkspaceStore } from "@/stores/database-workspace-store";
@@ -9,7 +11,6 @@ import { staleWorkbenchTabIds } from "./views/database/workspace-cleanup";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import { useAutoUpdateCheck } from "@/hooks/use-updater";
 import { UpdateNotification } from "./updater/UpdateNotification";
-import { AppTopBar } from "./AppTopBar";
 import { NavigationRail } from "./NavigationRail";
 import { ContextSidebar } from "./ContextSidebar";
 import { Workspace } from "./Workspace";
@@ -45,7 +46,7 @@ const MANAGE_KINDS: {
 /**
  * Workbench shell — spec §6.
  */
-export function Workbench() {
+export function Workbench({ hidden = false }: { hidden?: boolean } = {}) {
   useGlobalShortcuts();
   // One delayed, once-per-launch update check for the whole app.
   useAutoUpdateCheck();
@@ -280,7 +281,11 @@ export function Workbench() {
       }
     }
 
-    return [
+    const ensureNormalMode = () => {
+      if (useExtremeStore.getState().active) useExtremeStore.getState().exit();
+    };
+
+    const rawActions: PaletteAction[] = [
       ...databaseActions,
       ...connectActions,
       ...monitorActions,
@@ -302,6 +307,13 @@ export function Workbench() {
           openTab({ id: crypto.randomUUID(), type: "home", title: t("Home") }),
       },
     ];
+    return rawActions.map((action) => ({
+      ...action,
+      onSelect: () => {
+        ensureNormalMode();
+        action.onSelect();
+      },
+    }));
   }, [
     dbActiveId,
     dbItems,
@@ -309,16 +321,18 @@ export function Workbench() {
     dbTables,
     openTab,
     openModuleTab,
+    openOrFocusServerTab,
     servers,
     sessions,
     t,
   ]);
 
-  // 外层外壳半透明磨砂；内层白卡片与命令面板保持实色（见 `.app-shell`）。
   return (
-    <div className="app-shell flex h-full min-h-0 flex-col text-fg">
-      <AppTopBar />
-      <div className="flex min-h-0 flex-1">
+    <div className="flex h-full min-h-0 flex-col text-fg">
+      <div
+        className={cn("flex min-h-0 flex-1", hidden && "invisible pointer-events-none")}
+        aria-hidden={hidden || undefined}
+      >
         <NavigationRail />
         <ContextSidebar />
         <Workspace />

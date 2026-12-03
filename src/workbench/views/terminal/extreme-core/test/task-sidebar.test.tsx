@@ -24,7 +24,7 @@ function entry(id: string, title: string, serverId: string): ExtremeWorkspace {
 
 const entries = [entry("w1", "任务一", "s1"), entry("w2", "任务二", "s2")];
 
-function renderRail(onOpenPage = vi.fn()) {
+function renderRail(onOpenWorkspacePane = vi.fn()) {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
   act(() => {
@@ -41,12 +41,11 @@ function renderRail(onOpenPage = vi.fn()) {
         outputStyle="auto"
         onOutputStyleChange={() => undefined}
         hasContext={false}
-        activePage={null}
-        onOpenPage={onOpenPage}
+        onOpenWorkspacePane={onOpenWorkspacePane}
       />,
     );
   });
-  return { holder, root, onOpenPage };
+  return { holder, root, onOpenWorkspacePane };
 }
 
 describe("超能左栏", () => {
@@ -61,8 +60,8 @@ describe("超能左栏", () => {
     useExtremeStore.setState({ railCollapsed: false, railByWorkspace: {} });
   });
 
-  it("任务分组可收起，当前对话仍可见，底部入口始终可用", () => {
-    const { holder, root, onOpenPage } = renderRail();
+  it("任务分组收起后保留当前对话和工作区入口", () => {
+    const { holder, root, onOpenWorkspacePane } = renderRail();
     try {
       expect(holder.textContent).toContain("任务一");
       expect(holder.textContent).toContain("任务二");
@@ -77,15 +76,8 @@ describe("超能左栏", () => {
       expect(holder.textContent).not.toContain("任务二");
       expect(holder.textContent).toContain("任务列表已收起");
 
-      // 列表收起后，底部三个入口仍然在，并且可点。
-      for (const id of ["settings", "permissions", "mcp"]) {
-        const button = holder.querySelector<HTMLButtonElement>(`[data-testid="rail-${id}"]`);
-        expect(button, id).toBeTruthy();
-      }
-      act(() =>
-        holder.querySelector<HTMLButtonElement>('[data-testid="rail-permissions"]')!.click(),
-      );
-      expect(onOpenPage).toHaveBeenCalledWith("permissions");
+      act(() => holder.querySelector<HTMLButtonElement>('[data-testid="rail-pane-files"]')!.click());
+      expect(onOpenWorkspacePane).toHaveBeenCalledWith("files");
 
       act(() => toggle.click());
       expect(holder.textContent).toContain("任务二");
@@ -155,19 +147,15 @@ describe("超能左栏", () => {
     }
   });
 
-  it("收起整栏后底部三个入口变成图标但仍然存在", () => {
+  it("收起任务侧栏后仍可打开工作区，管理菜单独立显示", () => {
     const { holder, root } = renderRail();
     try {
       const collapse = holder.querySelector<HTMLButtonElement>('[aria-label="收起侧栏"]')!;
       act(() => collapse.click());
       const aside = holder.querySelector("aside")!;
       expect(aside.getAttribute("data-collapsed")).toBe("true");
-      for (const id of ["settings", "permissions", "mcp"]) {
-        expect(
-          holder.querySelector(`[data-testid="rail-${id}"]`),
-          id,
-        ).toBeTruthy();
-      }
+      expect(aside.querySelector('[data-testid="rail-pane-files"]')).not.toBeNull();
+      expect(aside.querySelector('nav[aria-label="管理"]')).toBeNull();
     } finally {
       act(() => root.unmount());
       holder.remove();
@@ -197,7 +185,6 @@ describe("超能左栏", () => {
             outputStyle="auto"
             onOutputStyleChange={() => undefined}
             hasContext={false}
-            activePage={null}
           />,
         );
       });
@@ -278,7 +265,6 @@ describe("超能左栏", () => {
             outputStyle="auto"
             onOutputStyleChange={() => undefined}
             hasContext={false}
-            activePage={null}
           />,
         );
       });
@@ -327,7 +313,6 @@ describe("超能左栏", () => {
             outputStyle="auto"
             onOutputStyleChange={() => undefined}
             hasContext={false}
-            activePage={null}
           />,
         );
       });
@@ -415,7 +400,6 @@ describe("超能左栏", () => {
             outputStyle="auto"
             onOutputStyleChange={() => undefined}
             hasContext={false}
-            activePage={null}
             onOpenHistory={onOpenHistory}
             onNewOnServer={onNewOnServer}
             onOpenWorkspacePane={onOpenWorkspacePane}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowRight, ChevronLeft, ChevronRight, Globe, RefreshCw } from "@/components/icons";
+import { BrandChromeIcon, ChevronLeft, ChevronRight, RefreshCw } from "@/components/icons";
 import { opsApi } from "@/api/ops-api";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { ExtremeIconButton } from "./ExtremeIconButton";
@@ -365,7 +365,7 @@ export function BrowserPane({
             void navigate(address);
           }}
         >
-          <Globe size={12} className="shrink-0 text-fg-subtle" />
+          <BrandChromeIcon size={12} className="shrink-0 text-fg-subtle" />
           <input
             value={address}
             onChange={(event) => setAddress(event.target.value)}
@@ -377,7 +377,7 @@ export function BrowserPane({
         </form>
         <ExtremeIconButton
           label={t("在 Chrome 中打开")}
-          icon={ArrowRight}
+          icon={BrandChromeIcon}
           disabled={!current.current}
           onClick={() => {
             if (current.current) void openUrl(current.current).catch(() => undefined);

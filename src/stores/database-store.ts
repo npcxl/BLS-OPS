@@ -20,7 +20,6 @@ import type {
   DbTableDetail,
   ProfileRuntimeStatus,
 } from "@/api/types/database";
-import { pushToast } from "@/components/ui/toast";
 import { i18n } from "@/i18n";
 
 const dbKey = (profileId: string) => profileId;
@@ -220,7 +219,6 @@ interface DatabaseAssetState {
 
   ensureSession: (profileId: string) => Promise<DbSessionInfo | null>;
   /** 清掉某连接的连接错误（标签里的错误条点了 ×）。 */
-  clearSessionError: (profileId: string) => void;
   /** 切换 Redis 连接的当前 db（侧栏库节点与工作区选择器共用）。 */
   selectRedisDb: (profileId: string, dbIndex: number) => void;
   /** Redis：建连（db_redis_connect），不产生 SQL 会话。 */
@@ -284,23 +282,6 @@ const lostSessionError = (): DbErrorInfo => toDbError({
   stage: "tcp", message: i18n.t("会话连接已关闭，请重新连接"),
   detail: i18n.t("原事务与临时表无法恢复；重连不会自动重跑 SQL。"), retryable: true,
 });
-
-/**
- * 连接类错误：既留在 `sessionErrors`（树里能定位到具体连接），也弹到顶部
- * alert —— 只靠树上一个小红三角，用户根本不知道哪儿错了。
- */
-function reportConnectError(
-  profile: DatabaseProfile | undefined,
-  info: DbErrorInfo,
-  action: string,
-): void {
-  pushToast(info.message, "error", {
-    title: profile ? `${profile.name} · ${action}` : action,
-    label: info.stage,
-    detail: info.detail ?? undefined,
-    persist: true,
-  });
-}
 
 /** 把当前展开态写回 localStorage（只写展开标记）。 */
 function persistExpanded(get: () => DatabaseAssetState) {
@@ -559,11 +540,6 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
         set((state) => ({
           sessionErrors: { ...state.sessionErrors, [profileId]: info },
         }));
-        reportConnectError(
-          get().profiles.find((profile) => profile.id === profileId),
-          info,
-          i18n.t("连接失败"),
-        );
         return null;
       }
     })();
@@ -601,11 +577,6 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
         set((state) => ({
           sessionErrors: { ...state.sessionErrors, [profileId]: info },
         }));
-        reportConnectError(
-          get().profiles.find((profile) => profile.id === profileId),
-          info,
-          i18n.t("Redis 连接失败"),
-        );
         // 失败后回读一次：上一次的运行时可能还在，绿灯不能凭旧值亮着。
         void get().refreshStatus(profileId);
       } finally {
@@ -711,12 +682,6 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
     for (const profileId of stale) {
       await get().closeSession(profileId);
     }
-  },
-
-  clearSessionError: (profileId) => {
-    set((state) => ({
-      sessionErrors: { ...state.sessionErrors, [profileId]: null },
-    }));
   },
 
   selectRedisDb: (profileId, dbIndex) => {

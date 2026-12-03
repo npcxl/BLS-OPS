@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { SplashScreen } from "@/components/ui/SplashScreen";
 import { useTrayLabels } from "@/hooks/use-tray-labels";
+import { AppTopBar } from "@/workbench/AppTopBar";
 import { Workbench } from "@/workbench/Workbench";
 import { ExtremeCoreView } from "@/workbench/views/terminal/extreme-core/ExtremeCoreView";
 import { DetachedSqlWindow } from "@/workbench/views/database/DetachedSqlWindow";
@@ -24,22 +25,25 @@ export default function App() {
 function MainApp() {
   // 托盘菜单文案跟随界面语言（点 X 隐藏到托盘，托盘里恢复/退出）。
   useTrayLabels();
-  // 开屏动画盖在 Workbench 上：Workbench 照常挂载加载数据，动画结束淡出
+  // 开屏动画盖在主窗口上：主工作台照常挂载加载数据，动画结束淡出
   // 后卸载 Splash，不阻塞启动。
   const [splash, setSplash] = useState(true);
   const extremeActive = useExtremeStore((state) => state.active);
   return (
     <ErrorBoundary>
       {splash && <SplashScreen onFinished={() => setSplash(false)} />}
-      <div className={extremeActive ? "invisible h-full" : "h-full"} aria-hidden={extremeActive || undefined}>
-        <Workbench />
-      </div>
       {/*
-       * 超能模式是**应用级工作台**：整窗覆盖在 Workbench 之上，而不是塞进
-       * 某个标签页里。底层 Workbench 保持挂载 —— SSH 会话、滚动位置、草稿
-       * 都还在，退出后原样回来。
+       * 统一应用外壳：窗口内只渲染一套标题栏与窗口控制按钮。
+       * 普通工作台与超能工作台共享该标题栏并排布在下方；切换模式时底层
+       * Workbench 始终保持挂载，SSH 会话、数据库标签与分屏现场完整保留。
        */}
-      <ExtremeCoreView />
+      <div className="app-shell flex h-full min-h-0 flex-col overflow-hidden text-fg">
+        <AppTopBar />
+        <div className="relative min-h-0 flex-1">
+          <Workbench hidden={extremeActive} />
+          <ExtremeCoreView />
+        </div>
+      </div>
     </ErrorBoundary>
   );
 }

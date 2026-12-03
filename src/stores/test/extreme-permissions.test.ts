@@ -12,7 +12,9 @@ describe("超能权限设置", () => {
     localStorage.clear();
     useExtremePermissionsStore.setState({
       defaultMode: "ask",
+      byServer: {},
       byWorkspace: {},
+      protectedPaths: [],
       backup: { ...DEFAULT_BACKUP_POLICY },
       allowSudo: true,
     });
@@ -49,6 +51,38 @@ describe("超能权限设置", () => {
     expect(
       effectivePermission({ defaultMode: "full", byWorkspace: {} }, null),
     ).toBe("full");
+  });
+
+  it("按服务器默认优先于全局默认，但低于当前任务覆盖", () => {
+    const store = useExtremePermissionsStore.getState();
+    store.setDefaultMode("full");
+    store.setServerMode("srv-prod", "readonly");
+    let state = useExtremePermissionsStore.getState();
+    expect(effectivePermission(state, "w1", "srv-prod")).toBe("readonly");
+    expect(effectivePermission(state, "w1", "srv-dev")).toBe("full");
+
+    store.setWorkspaceMode("w1", "ask");
+    state = useExtremePermissionsStore.getState();
+    expect(effectivePermission(state, "w1", "srv-prod")).toBe("ask");
+
+    store.resetServerMode("srv-prod");
+    state = useExtremePermissionsStore.getState();
+    expect(effectivePermission(state, "w2", "srv-prod")).toBe("full");
+  });
+
+  it("受保护路径做规范化、去重并支持移除", () => {
+    const store = useExtremePermissionsStore.getState();
+    expect(store.addProtectedPath("relative/path")).toBe(false);
+    expect(store.addProtectedPath("/etc/nginx///")).toBe(true);
+    expect(store.addProtectedPath("/etc/nginx")).toBe(true);
+    expect(store.addProtectedPath("/srv/prod/")).toBe(true);
+    expect(useExtremePermissionsStore.getState().protectedPaths).toEqual([
+      "/etc/nginx",
+      "/srv/prod",
+    ]);
+
+    store.removeProtectedPath("/etc/nginx");
+    expect(useExtremePermissionsStore.getState().protectedPaths).toEqual(["/srv/prod"]);
   });
 
   it("旧版 readonly 按实际含义迁移为按需确认", async () => {

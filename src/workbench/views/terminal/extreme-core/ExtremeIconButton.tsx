@@ -42,7 +42,7 @@ export function ExtremeIconButton({
           "hover:bg-fg/8 hover:text-fg",
           "focus-visible:outline-2 focus-visible:outline-accent",
           "disabled:pointer-events-none disabled:opacity-40",
-          active && "bg-accent/10 text-accent hover:text-accent",
+          active && "bg-fg/[0.085] text-fg hover:bg-fg/[0.105] hover:text-fg",
           danger && "hover:bg-danger/10 hover:text-danger",
           className,
         )}

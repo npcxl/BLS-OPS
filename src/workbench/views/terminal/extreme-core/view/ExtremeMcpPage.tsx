@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  BrandChromeIcon,
   ChevronDown,
   Globe,
   Loader2,
@@ -18,10 +19,10 @@ import {
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/input";
-import { PaneTabBar } from "@/components/ui/pane-tab-bar";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ErrorState } from "@/components/ui/error-state";
 import { Field, Modal, fieldClass } from "@/components/ui/modal";
+import { SettingsLayout, type SettingsNavItem } from "@/workbench/SettingsLayout";
 import { useActionError } from "@/hooks/use-action-error";
 import { i18n } from "@/i18n";
 import { cn } from "@/lib/cn";
@@ -53,7 +54,6 @@ import {
   type McpCatalogEntry,
 } from "../mcp-catalog";
 import { bumpMcpData, checkMcpServer, useMcpHealthVersion } from "../mcp-events";
-import { ExtremePageShell } from "./ExtremePageShell";
 import {
   CommandProbeSummary,
   RuntimeDiagnostics,
@@ -70,6 +70,11 @@ function MarketIcon({ entry }: { entry: McpCatalogEntry }) {
 }
 
 type Tab = "market" | "connections";
+
+const MCP_CATEGORIES: readonly SettingsNavItem<Tab>[] = [
+  { id: "market", title: "市场", icon: Globe },
+  { id: "connections", title: "本地连接", icon: Plug },
+];
 
 type Draft = {
   id: string | null;
@@ -489,7 +494,7 @@ function ConnectionForm({
             {t("取消")}
           </Button>
           {/* 添加流程不在表单里强制测试：保存后由后台自动连接并发现工具。 */}
-          <Button size="sm" onClick={onSave} disabled={busy}>
+          <Button variant="secondary" size="sm" onClick={onSave} disabled={busy}>
             {draft.id
               ? busy ? t("保存中") : t("保存")
               : busy ? t("正在添加…") : t("添加连接")}
@@ -516,7 +521,7 @@ function ConnectionForm({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {t("官方文档")} <Globe size={10} />
+                  {t("官方文档")} <BrandChromeIcon size={10} />
                 </a>
               )}
               {draft.catalog.upstreamUrl && (
@@ -707,22 +712,32 @@ function ConnectionForm({
 }
 
 export function ExtremeMcpPage({
+  tab: controlledTab,
+  onTabChange,
   initialTab = "market",
   workspaceId,
   serverId,
   serverName,
   connected,
-  onBack,
 }: {
+  tab?: Tab;
+  onTabChange?: (next: Tab) => void;
   initialTab?: Tab;
   workspaceId: string | null;
   serverId: string | null;
   serverName: string;
   connected: boolean;
-  onBack: () => void;
 }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>(initialTab);
+  const [innerTab, setInnerTab] = useState<Tab>(controlledTab ?? initialTab);
+  const tab = controlledTab ?? innerTab;
+  const setTab = useCallback(
+    (next: Tab) => {
+      if (controlledTab === undefined) setInnerTab(next);
+      onTabChange?.(next);
+    },
+    [controlledTab, onTabChange],
+  );
   const mcpVersion = useMcpHealthVersion();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
   const [detail, setDetail] = useState<{ entry: McpCatalogEntry; values: Record<string, string> } | null>(
@@ -795,8 +810,8 @@ export function ExtremeMcpPage({
   }, [load, fail, mcpVersion]);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
+    if (controlledTab === undefined) setInnerTab(initialTab);
+  }, [controlledTab, initialTab]);
 
   const scope = useMemo(
     () => ({ workspaceId, serverId, serverName }),
@@ -1231,11 +1246,10 @@ export function ExtremeMcpPage({
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 px-5 pb-4 pt-2">
-          <Button size="sm" variant="ghost" className="rounded-full" onClick={() => openDetail(entry)}>{t("查看详情")}</Button>
+          <Button size="sm" variant="ghost" onClick={() => openDetail(entry)}>{t("查看详情")}</Button>
           <Button
             size="sm"
-            className="rounded-full"
-            variant={primary || entry.availability === "unsupported" ? "secondary" : "primary"}
+            variant="secondary"
             disabled={servers === null || saving || pending || (!primary && runtimeBlocked) || (canRetry && busyId !== null)}
             onClick={() => {
               if (!primary) void addFromMarket(entry);
@@ -1251,29 +1265,30 @@ export function ExtremeMcpPage({
   };
 
   return (
-    <ExtremePageShell
-      title="MCP"
-      description={t("市场、连接与可用能力")}
-      onBack={onBack}
-      actions={
-        <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="xs" onClick={openImport} data-testid="mcp-import">
-            {t("导入 JSON")}
-          </Button>
-          <Button variant="ghost" size="xs" onClick={openCustom} data-testid="mcp-custom-add">
-            <Plus size={13} /> {t("自定义添加")}
-          </Button>
-        </div>
+    <SettingsLayout
+      heading="MCP"
+      items={MCP_CATEGORIES.map((item) => ({ ...item, title: t(item.title) }))}
+      category={tab}
+      onCategoryChange={setTab}
+      headerDescription={
+        tab === "connections"
+          ? t("本应用内已配置的全部 MCP 连接，含市场添加、JSON 导入与自定义配置。")
+          : undefined
+      }
+      headerActions={
+        tab === "connections" ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button variant="ghost" size="sm" onClick={openImport} data-testid="mcp-import">
+              {t("导入 JSON")}
+            </Button>
+            <Button variant="secondary" size="sm" onClick={openCustom} data-testid="mcp-custom-add">
+              <Plus size={13} /> {t("自定义添加")}
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       <div className="flex flex-col gap-3">
-        <PaneTabBar
-          ariaLabel={t("MCP")}
-          value={tab}
-          onChange={(value) => setTab(value as Tab)}
-          tabs={[{ id: "market", label: t("市场"), icon: Globe }, { id: "connections", label: t("我的连接"), icon: Plug }]}
-        />
-
         {error ? <ErrorState error={error} compact onRetry={retry} /> : null}
 
         {tab === "market" ? (
@@ -1308,7 +1323,6 @@ export function ExtremeMcpPage({
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="rounded-xl"
                   disabled={registry.loading}
                   onClick={() => void searchRegistry(registry.query, null, false)}
                 >
@@ -1406,7 +1420,6 @@ export function ExtremeMcpPage({
         ) : (
           <section>
             <div className="mb-1.5 flex items-center gap-1.5">
-              <h2 className="text-12 font-medium text-fg">{t("我的连接")}</h2>
               <span className="text-10 text-fg-subtle">{t("{{n}} 个实例", { n: servers?.length ?? 0 })}</span>
             </div>
             {servers === null ? (
@@ -1418,7 +1431,7 @@ export function ExtremeMcpPage({
                 <p className="mt-1 text-10 text-fg-subtle">
                   {t("从市场添加，或自定义远程 / 本地服务。")}
                 </p>
-                <Button variant="ghost" size="xs" className="mt-2" onClick={openCustom}>
+                <Button variant="secondary" size="sm" className="mt-3" onClick={openCustom}>
                   <Plus size={13} /> {t("自定义添加")}
                 </Button>
               </div>
@@ -1526,24 +1539,25 @@ export function ExtremeMcpPage({
                           <RefreshCw size={12} />
                           {busyId === server.id ? t("测试中…") : t("测试 / 刷新")}
                         </Button>
-                        <button
-                          type="button"
+                        <Button
+                          variant="ghost"
+                          size="xs"
                           aria-label={t("编辑")}
                           onClick={() => {
                             setDraft(draftFromServer(server));
                           }}
-                          className="rounded px-1.5 py-1 text-10 text-fg-subtle hover:bg-surface-hover hover:text-fg"
                         >
                           {t("编辑")}
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          className="w-6 px-0 hover:bg-danger/10 hover:text-danger"
                           aria-label={t("删除")}
                           onClick={() => setDeleteTarget(server)}
-                          className="rounded p-1 text-fg-subtle hover:bg-danger/10 hover:text-danger"
                         >
                           <Trash2 size={12} />
-                        </button>
+                        </Button>
                       </div>
                     </header>
 
@@ -1678,6 +1692,7 @@ export function ExtremeMcpPage({
                 {t("取消")}
               </Button>
               <Button
+                variant="secondary"
                 size="sm"
                 disabled={saving || detail.entry.availability === "unsupported"}
                 onClick={startCatalog}
@@ -1703,7 +1718,7 @@ export function ExtremeMcpPage({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {t("官方文档")} <Globe size={10} />
+                  {t("官方文档")} <BrandChromeIcon size={10} />
                 </a>
               )}
               {detail.entry.upstreamUrl && (
@@ -1838,7 +1853,7 @@ export function ExtremeMcpPage({
                 </Button>
                 {command && (
                   <Button
-                    variant="secondary"
+                    variant="ghost"
                     size="sm"
                     onClick={() => void copyTextWithFeedback(command)}
                   >
@@ -1846,7 +1861,7 @@ export function ExtremeMcpPage({
                   </Button>
                 )}
                 <Button
-                  variant="secondary"
+                  variant="ghost"
                   size="sm"
                   disabled={repairChecking}
                   data-testid="mcp-repair-recheck"
@@ -1855,6 +1870,7 @@ export function ExtremeMcpPage({
                   {repairChecking ? t("检测中…") : t("重新检测")}
                 </Button>
                 <Button
+                  variant="secondary"
                   size="sm"
                   disabled={repairChecking}
                   data-testid="mcp-repair-retry"
@@ -1883,7 +1899,7 @@ export function ExtremeMcpPage({
                     className="mt-1 flex items-center gap-1 break-all text-left text-11 text-accent hover:underline"
                     onClick={() => void openExternal(runtime.installUrl)}
                   >
-                    <Globe size={11} /> {runtime.installUrl}
+                    <BrandChromeIcon size={11} /> {runtime.installUrl}
                   </button>
                 </div>
               )}
@@ -1933,11 +1949,11 @@ export function ExtremeMcpPage({
                 {t("取消")}
               </Button>
               {importPreview ? (
-                <Button size="sm" disabled={saving} onClick={() => void confirmImport()}>
+                <Button variant="secondary" size="sm" disabled={saving} onClick={() => void confirmImport()}>
                   {t("确认添加 {{n}} 个", { n: importPreview.length })}
                 </Button>
               ) : (
-                <Button size="sm" onClick={parseImport}>
+                <Button variant="secondary" size="sm" onClick={parseImport}>
                   {t("解析预览")}
                 </Button>
               )}
@@ -1990,6 +2006,6 @@ export function ExtremeMcpPage({
           onConfirm={() => void remove()}
         />
       )}
-    </ExtremePageShell>
+    </SettingsLayout>
   );
 }

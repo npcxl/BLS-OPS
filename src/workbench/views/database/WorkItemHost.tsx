@@ -5,15 +5,17 @@
  * SQL 草稿、结果集和待提交修改都留在原来的组件实例里，切换回来即恢复。
  * 这也是"切换不能清空待提交修改"的实现方式。
  */
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Database as DatabaseIcon,
+  Loader2,
   PlugZap,
   SquareTerminal,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { pushToast } from "@/components/ui/toast";
 import { PageNotice, PageStatusBar, PageWorkspace } from "@/workbench/page-layout";
 import type { DbSessionInfo } from "@/api/types/database";
 import { cn } from "@/lib/cn";
@@ -233,6 +235,21 @@ export function WorkItemHost({
   const allItems = useDatabaseWorkspaceStore((state) => state.items);
   const activeId = useDatabaseWorkspaceStore((state) => state.activeId);
   const reconnect = useDatabaseStore((state) => state.reconnect);
+  const sessionError = useDatabaseStore((state) => state.sessionErrors[profileId] ?? null);
+  const [reconnecting, setReconnecting] = useState(false);
+
+  const handleReconnect = async () => {
+    if (reconnecting) return;
+    setReconnecting(true);
+    try {
+      const next = await reconnect(profileId);
+      if (next) {
+        pushToast(t("已重新连接到 {{name}}", { name: connectionName }), "success");
+      }
+    } finally {
+      setReconnecting(false);
+    }
+  };
   const items = useMemo(
     () => allItems.filter((item) => item.profileId === profileId),
     [allItems, profileId],
@@ -259,15 +276,29 @@ export function WorkItemHost({
     <PageWorkspace className="relative">
       {!session && (
         <PageNotice
-          tone="warning"
+          tone={reconnecting ? "info" : "warning"}
           action={
-            <Button variant="ghost" size="xs" onClick={() => void reconnect(profileId)}>
-              <PlugZap size={11} />
-              {t("重新连接")}
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={reconnecting}
+              aria-busy={reconnecting || undefined}
+              onClick={() => void handleReconnect()}
+            >
+              {reconnecting ? (
+                <Loader2 size={11} className="animate-spin" />
+              ) : (
+                <PlugZap size={11} />
+              )}
+              {reconnecting ? t("连接中…") : t("重新连接")}
             </Button>
           }
         >
-          {t("连接已断开：工作项保留，但查询与修改已暂停。事务/临时表不会被恢复。")}
+          {reconnecting
+            ? t("正在重新连接 {{name}}…", { name: connectionName })
+            : sessionError?.message
+              ? t("重新连接失败：{{reason}}", { reason: sessionError.message })
+              : t("连接已断开：工作项保留，但查询与修改已暂停。事务/临时表不会被恢复。")}
         </PageNotice>
       )}
 

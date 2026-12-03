@@ -7,6 +7,16 @@
   isolation: isolate;
 }
 
+/* 桌面端 globals.css 对 body 设了 cursor: default，超能内所有可点击按钮统一呈现手型光标。 */
+.extreme-core button:not(:disabled),
+.extreme-core [role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+.extreme-core button:disabled,
+.extreme-core [aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 :root[data-material="solid"] .extreme-core { background: rgb(var(--shell)); }
 
 /* 浅色对话工作台用中性纸面，品牌色留给操作与状态。 */
@@ -69,13 +79,99 @@
 .extreme-core-task-item[data-active="true"] { background: rgb(var(--fg) / .085); color: rgb(var(--fg)); }
 .extreme-core-task-item[data-active="true"]:hover { background: rgb(var(--fg) / .105); }
 
-.extreme-core .extreme-core-header {
+.extreme-core-header {
   border-bottom: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
-.extreme-core .extreme-core-header,
+/*
+ * 顶栏左侧核心区与超能左侧导航 + 任务栏（52px + 216px + 卡片左边距 8px = 276px）对齐，
+ * 让模式下拉右侧的服务器名与地址紧贴下方对话卡片左缘；收起左栏或窄屏时自动回弹。
+ */
+.extreme-topbar-leading {
+  transition: min-width 160ms ease;
+}
+.extreme-topbar-leading[data-align-chat="true"] {
+  min-width: 262px;
+}
+.extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
+  min-width: 194px;
+}
+@media (max-width: 960px) {
+  .extreme-topbar-leading[data-align-chat="true"] {
+    min-width: 214px;
+  }
+  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
+    min-width: 146px;
+  }
+}
+@media (max-width: 640px) {
+  .extreme-topbar-leading[data-align-chat="true"],
+  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
+    min-width: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .extreme-topbar-leading {
+    transition: none;
+  }
+}
+
+/*
+ * 超能模式标题文字渐变接力：
+ * 左端锚定当前电光 Logo 颜色，右端预告下一拍 Logo 颜色，
+ * 颜色切换时平滑过渡，并配合柔和的呼吸流动感形成循环互动。
+ */
+@property --extreme-grad-from {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #2563eb;
+}
+
+@property --extreme-grad-to {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #e11d48;
+}
+
+@keyframes extreme-mode-flow {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+.extreme-mode-label-gradient {
+  display: inline-block;
+  font-weight: 600;
+  background-image: linear-gradient(
+    90deg,
+    var(--extreme-grad-from) 0%,
+    var(--extreme-grad-from) 22%,
+    var(--extreme-grad-to) 78%,
+    var(--extreme-grad-to) 100%
+  );
+  background-size: 130% 100%;
+  background-position: 0% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  transition: --extreme-grad-from 1800ms ease, --extreme-grad-to 1800ms ease;
+  animation: extreme-mode-flow 9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .extreme-mode-label-gradient {
+    animation: none;
+    transition: none;
+    background-size: 100% 100%;
+  }
+}
+
 .extreme-core .extreme-core-task-rail,
-.extreme-core[data-welcome="true"] :is(.extreme-core-header, .extreme-core-task-rail) {
+.extreme-core[data-welcome="true"] .extreme-core-task-rail {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -785,6 +881,14 @@
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.extreme-core-step-detail code {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .extreme-core-step-stderr { color: rgb(var(--danger)); }
 .extreme-core-step-meta { color: rgb(var(--fg-subtle)); font-size: 10.5px; }
@@ -1006,8 +1110,9 @@
 .extreme-core-markdown button { cursor: pointer; }
 .extreme-core-markdown hr { margin-block: 1.15em; border: 0; border-top: 1px solid var(--hairline); }
 
-/* 实时日志区与对话正文一致：允许直接划选复制，并使用输入光标（I-beam）。 */
-.extreme-core-live-log {
+/* 实时日志与命令执行输出区：与对话正文一致，允许直接划选复制并使用输入光标（I-beam）。 */
+.extreme-core-live-log,
+.extreme-core-command-output {
   cursor: text;
   user-select: text;
   -webkit-user-select: text;
@@ -1374,6 +1479,9 @@
   padding-inline: .65rem 1rem;
   white-space: pre;
   tab-size: 4;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .extreme-core-diff-gap {

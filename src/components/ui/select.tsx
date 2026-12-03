@@ -79,6 +79,7 @@ export function Select({
   tone = "default",
   iconOnly = false,
   menuMinWidth = 180,
+  renderValue,
 }: {
   value: string;
   options: SelectOption[];
@@ -125,6 +126,8 @@ export function Select({
    * 否则说明会被 `truncate` 切掉。
    */
   menuMinWidth?: number;
+  /** 自定义触发器里选中项文案的渲染（不影响下拉列表项与无障碍文案）。 */
+  renderValue?: (selected: SelectOption) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -490,6 +493,7 @@ export function Select({
         type="button"
         id={id}
         data-testid={testId}
+        data-tauri-drag-region="false"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -552,9 +556,15 @@ export function Select({
           <>
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
               {selected?.icon}
-              <span className={cn("min-w-0 truncate", selected ? "text-fg" : "text-fg-subtle")}>
-                {selected?.label ?? placeholder ?? ""}
-              </span>
+              {selected ? (
+                renderValue ? (
+                  renderValue(selected)
+                ) : (
+                  <span className="min-w-0 truncate text-fg">{selected.label}</span>
+                )
+              ) : (
+                <span className="min-w-0 truncate text-fg-subtle">{placeholder ?? ""}</span>
+              )}
             </span>
             <ChevronDown
               size={variant === "menu" ? 11 : size === "sm" ? 11 : 12}

@@ -11,11 +11,12 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Database as DatabaseIcon, X } from "@/components/icons";
+import { Database as DatabaseIcon, Loader2, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { LoadingState } from "@/components/ui/loading";
+import { pushToast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import {
@@ -43,6 +44,7 @@ import {
   type CloseBatch,
 } from "./close-coordination";
 import { ConnectionDialog } from "./ConnectionDialog";
+import { ConnectionErrorCard } from "./ConnectionErrorCard";
 import { ConnectionInfoPanel } from "./ConnectionInfoPanel";
 import { DatabaseTabBar } from "./DatabaseTabBar";
 import { DdlPanel } from "./DdlPanel";
@@ -63,14 +65,6 @@ function quoteName(engine: string, name: string): string {
     ? '"'
     : "`";
   return `${quote}${name.split(quote).join(quote + quote)}${quote}`;
-}
-
-function StageBadge({ stage }: { stage: string }) {
-  return (
-    <span className="rounded bg-danger/15 px-1.5 py-0.5 text-11 font-medium text-danger">
-      {stage}
-    </span>
-  );
 }
 
 /**
@@ -117,7 +111,7 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
   const sessions = useDatabaseStore((state) => state.sessions);
   const sessionErrors = useDatabaseStore((state) => state.sessionErrors);
   const ensureSession = useDatabaseStore((state) => state.ensureSession);
-  const clearSessionError = useDatabaseStore((state) => state.clearSessionError);
+  const refreshDatabases = useDatabaseStore((state) => state.refreshDatabases);
   const refreshStatus = useDatabaseStore((state) => state.refreshStatus);
   const reconnect = useDatabaseStore((state) => state.reconnect);
   const runSessionCommand = useDatabaseStore((state) => state.runSessionCommand);
@@ -151,6 +145,8 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
   const closeTabById = useWorkbenchStore((state) => state.closeTabById);
 
   const [notice, setNotice] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [draggingRight, setDraggingRight] = useState(false);
   const [closing, setClosing] = useState<WorkItem | null>(null);
   const [closingOthers, setClosingOthers] = useState<CloseBatch | null>(null);
@@ -173,6 +169,10 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
   );
   const session = profileId ? sessions[profileId] : undefined;
   const sessionError = profileId ? sessionErrors[profileId] : null;
+  const catalogError = useDatabaseStore((state) =>
+    profileId ? state.errors[profileId] : null,
+  );
+  const connectionError = !session || session.state === "lost" ? sessionError : null;
   const status = useDatabaseStore((state) =>
     profileId ? state.statuses[profileId] : undefined,
   );
@@ -190,7 +190,10 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
       void refreshStatus(profileId);
       return;
     }
-    if (!session) void ensureSession(profileId);
+    const state = useDatabaseStore.getState();
+    if (!state.sessions[profileId] && !state.sessionErrors[profileId] && !state.errors[profileId]) {
+      void ensureSession(profileId);
+    }
     void refreshStatus(profileId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileId, catalog.ready]);
@@ -583,6 +586,28 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
   }
 
   const showFieldCard = !!fieldCard && fieldCard.profileId === profileId;
+  const error = connectionError ?? catalogError;
+  const showErrorCard = !!error || retrying;
+  const retryConnection = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      if (connectionError) {
+        const restored = session?.state === "lost"
+          ? await reconnect(profileId)
+          : await ensureSession(profileId);
+        if (!restored) return;
+      }
+      if (catalogError) {
+        await refreshDatabases(profileId);
+        if (!connectionError && !session && !useDatabaseStore.getState().errors[profileId]) {
+          await ensureSession(profileId);
+        }
+      }
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   /**
    * 底部状态栏内容（**唯一**一条）。表页由 TableBrowser 合并进它自己的底栏
@@ -638,14 +663,31 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
         <Button
           variant="ghost"
           size="xs"
-          onClick={() => void reconnect(profileId)}
+          disabled={reconnecting}
+          aria-busy={reconnecting || undefined}
+          onClick={() => {
+            if (reconnecting) return;
+            setReconnecting(true);
+            void reconnect(profileId)
+              .then((next) => {
+                if (next) {
+                  pushToast(t("已重新连接到 {{name}}", { name: profile.name }), "success");
+                }
+              })
+              .finally(() => setReconnecting(false));
+          }}
         >
-          {t("重连")}
+          {reconnecting && <Loader2 size={11} className="animate-spin" />}
+          {reconnecting ? t("连接中…") : t("重连")}
         </Button>
       </Tooltip>
       <span className="ml-1 shrink-0 whitespace-nowrap">
-        {session && session.state !== "lost" ? session.connection.label : t("未连接")}
-        {status?.tunnel_local_port ? ` · 127.0.0.1:${status.tunnel_local_port}` : ""}
+        {reconnecting
+          ? t("连接中…")
+          : session && session.state !== "lost"
+            ? session.connection.label
+            : t("未连接")}
+        {!reconnecting && status?.tunnel_local_port ? ` · 127.0.0.1:${status.tunnel_local_port}` : ""}
       </span>
     </div>
   );
@@ -684,40 +726,6 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
         </PageNotice>
       )}
 
-      {(!session || session.state === "lost") && sessionError && (
-        <PageNotice
-          tone="danger"
-          action={
-            <>
-              <Button variant="ghost" size="xs" onClick={() => void reconnect(profileId)}>
-                {t("重试")}
-              </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                className="h-5 w-5 px-0"
-                aria-label={t("关闭")}
-                onClick={() => clearSessionError(profileId)}
-              >
-                <X size={11} />
-              </Button>
-            </>
-          }
-        >
-          <span className="flex items-start gap-2">
-            <StageBadge stage={sessionError.stage} />
-            <span className="min-w-0 flex-1">
-              <span className="block break-words leading-relaxed">{sessionError.message}</span>
-              {sessionError.detail && (
-                <span className="mt-0.5 block break-words text-10 text-fg-subtle">
-                  {sessionError.detail}
-                </span>
-              )}
-            </span>
-          </span>
-        </PageNotice>
-      )}
-
       {/* 顶部标签条与右侧列表是同一份工作项的两种展示，只渲染其中一个：
           两种同时出现会让人分不清哪个才是"当前工作项"。 */}
       {layout === "top" && (
@@ -734,14 +742,28 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
       <PageWorkspace row>
         {/* WorkItemHost 用 flex:1 分配内部高度，父层必须继续传递 flex 布局。 */}
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          <WorkItemHost
-            profileId={profileId}
-            connectionName={profile.name}
-            session={session ?? null}
-            onRequestClose={requestClose}
-            onNewQuery={handleNewQuery}
-            footer={footerContent}
-          />
+          {showErrorCard && (
+            <ConnectionErrorCard
+              name={profile.name}
+              title={!connectionError && catalogError && session && session.state !== "lost"
+                ? t("无法加载数据库列表")
+                : undefined}
+              error={error}
+              retrying={retrying}
+              onRetry={() => void retryConnection()}
+              className={workspaceItems.length ? "max-h-[55%] shrink-0" : "flex-1"}
+            />
+          )}
+          {(!showErrorCard || workspaceItems.length > 0) && (
+            <WorkItemHost
+              profileId={profileId}
+              connectionName={profile.name}
+              session={session ?? null}
+              onRequestClose={requestClose}
+              onNewQuery={handleNewQuery}
+              footer={footerContent}
+            />
+          )}
         </div>
 
         {dockKind && (

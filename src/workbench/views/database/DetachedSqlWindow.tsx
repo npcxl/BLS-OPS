@@ -16,6 +16,7 @@ import { PageNotice, PageSurface, PageToolbar, PageWorkspace } from "@/workbench
 import { useDatabaseStore } from "@/stores/database-store";
 import { useDatabaseWorkbenchStore } from "@/stores/database-workbench-store";
 import { useDatabaseWorkspaceStore } from "@/stores/database-workspace-store";
+import { ConnectionErrorCard } from "./ConnectionErrorCard";
 import { DdlCode } from "./DdlCode";
 import { SqlWorkspace } from "./SqlWorkspace";
 import {
@@ -36,6 +37,7 @@ export function DetachedSqlWindow() {
   const [tabId, setTabId] = useState<string | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [wrap, setWrap] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const initialized = useRef(false);
 
   const sqlPayload = payload && payload.kind !== "ddl" ? payload : null;
@@ -51,6 +53,12 @@ export function DetachedSqlWindow() {
   );
   const refreshProfiles = useDatabaseStore((state) => state.refreshProfiles);
   const ensureSession = useDatabaseStore((state) => state.ensureSession);
+  const reconnect = useDatabaseStore((state) => state.reconnect);
+  const connectionError = useDatabaseStore((state) =>
+    sqlPayload && (!session || session.state === "lost")
+      ? state.sessionErrors[sqlPayload.profileId]
+      : null,
+  );
 
   useEffect(() => {
     if (!payload) {
@@ -219,7 +227,24 @@ export function DetachedSqlWindow() {
         </Button>
       </PageToolbar>
 
-      {!session && (
+      {sqlPayload && (connectionError || retrying) ? (
+        <ConnectionErrorCard
+          name={sqlPayload.connectionName}
+          error={connectionError}
+          retrying={retrying}
+          className="max-h-[55%] shrink-0"
+          onRetry={async () => {
+            if (retrying) return;
+            setRetrying(true);
+            try {
+              if (session?.state === "lost") await reconnect(sqlPayload.profileId);
+              else await ensureSession(sqlPayload.profileId);
+            } finally {
+              setRetrying(false);
+            }
+          }}
+        />
+      ) : !session && (
         <PageNotice tone="warning">
           {t("正在建立数据库连接…执行按钮在连接完成后可用")}
         </PageNotice>

@@ -13,6 +13,9 @@ export default {
   "右键仍然可用；这条提示每次运行只出现一次": "Right-click still works; this notice appears once per run",
   "菜单窗口未在 {{ms}}ms 内确认显示": "The menu window did not confirm visibility within {{ms}}ms",
   "连接失败": "Connection failed",
+  "查看连接错误": "View connection error",
+  "无法加载数据库列表": "Could not load databases",
+  "正在重试…": "Retrying…",
   "Redis 连接失败": "Redis connection failed",
   "{{combo}} 已被「{{action}}」占用，换一个组合": "{{combo}} is already used by “{{action}}”; pick another",
 

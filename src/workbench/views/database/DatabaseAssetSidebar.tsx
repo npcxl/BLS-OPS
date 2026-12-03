@@ -28,7 +28,6 @@ import {
   Trash2,
   TriangleAlert,
   Unplug,
-  X,
 } from "@/components/icons";
 import type {
   DatabaseProfile,
@@ -214,12 +213,9 @@ function ErrorRow({
   error,
   onRetry,
   level,
-  onDismiss,
 }: {
   error: DbErrorInfo;
   onRetry: () => void;
-  /** 常驻的错误行必须关得掉，否则树里一直挂着一条红字。 */
-  onDismiss?: () => void;
   level: number;
 }) {
   const { t } = useTranslation();
@@ -246,20 +242,6 @@ function ErrorRow({
       >
         {t("重试")}
       </Button>
-      {onDismiss && (
-        <Button
-          variant="ghost"
-          size="xs"
-          className="h-auto shrink-0 px-1"
-          aria-label={t("关闭")}
-          onClick={(event) => {
-            event.stopPropagation();
-            onDismiss();
-          }}
-        >
-          <X size={11} />
-        </Button>
-      )}
     </div>
   );
 }
@@ -288,6 +270,7 @@ const ProfileRow = memo(function ProfileRow({
   onRefresh,
   onConnect,
   onDisconnect,
+  onShowError,
   onContextMenu,
 }: {
   profile: DatabaseProfile;
@@ -306,6 +289,7 @@ const ProfileRow = memo(function ProfileRow({
   onRefresh: () => void;
   onConnect: () => void;
   onDisconnect: () => void;
+  onShowError: () => void;
   onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void;
 }) {
   const { t } = useTranslation();
@@ -418,8 +402,21 @@ const ProfileRow = memo(function ProfileRow({
         </Button>
       </Tooltip>
       {error && (
-        <Tooltip label={error.message} side="left">
-          <TriangleAlert size={12} className="shrink-0 text-danger" />
+        <Tooltip label={t("查看连接错误")} side="left">
+          <Button
+            variant="ghost"
+            size="xs"
+            className="h-5 w-5 shrink-0 px-0 text-danger hover:text-danger"
+            aria-label={t("查看连接错误")}
+            onKeyDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onShowError();
+            }}
+          >
+            <TriangleAlert size={12} />
+          </Button>
         </Tooltip>
       )}
     </div>
@@ -453,7 +450,6 @@ export function DatabaseAssetSidebar() {
   const redisReconnect = useDatabaseStore((state) => state.redisReconnect);
   const redisDbIndex = useDatabaseStore((state) => state.redisDbIndex);
   const selectRedisDb = useDatabaseStore((state) => state.selectRedisDb);
-  const clearSessionError = useDatabaseStore((state) => state.clearSessionError);
   const toggleDatabase = useDatabaseStore((state) => state.toggleDatabase);
   const toggleTable = useDatabaseStore((state) => state.toggleTable);
   const toggleCategory = useDatabaseStore((state) => state.toggleCategory);
@@ -490,6 +486,7 @@ export function DatabaseAssetSidebar() {
   const [filter, setFilter] = useState("");
   // 选中与"已打开"分开：选中只是当前焦点行，不改变任何打开状态。
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const pendingCatalogNavigation = useRef<{ profileId: string } | null>(null);
   /** Redis 库节点的展开态：参考图里 db 下面还有"数据 → 所有数据"一层。 */
   const [redisDbOpen, setRedisDbOpen] = useState<Record<string, boolean>>({});
   const treeRef = useRef<HTMLDivElement | null>(null);
@@ -663,6 +660,26 @@ export function DatabaseAssetSidebar() {
       host: profile.host,
       port: profile.port,
     });
+  };
+
+  const toggleConnection = async (profile: DatabaseProfile) => {
+    const request = { profileId: profile.id };
+    pendingCatalogNavigation.current = request;
+    const wasExpanded = !!useDatabaseStore.getState().expandedProfiles[profile.id];
+    const origin = useWorkbenchStore.getState();
+    await toggleProfile(profile.id);
+
+    if (pendingCatalogNavigation.current !== request) return;
+    pendingCatalogNavigation.current = null;
+    const current = useWorkbenchStore.getState();
+    const database = useDatabaseStore.getState();
+    if (
+      !wasExpanded && database.expandedProfiles[profile.id] && database.errors[profile.id] &&
+      current.rootPane === origin.rootPane && current.focusedPaneId === origin.focusedPaneId &&
+      current.activeModule === origin.activeModule
+    ) {
+      open(profile);
+    }
   };
 
   /**
@@ -1124,10 +1141,7 @@ export function DatabaseAssetSidebar() {
           const profileConnected = isRedis
             ? !!statuses[profile.id]?.connected
             : isSqlConnected(sessions[profile.id], statuses[profile.id], sessionErrors[profile.id]);
-          // Redis 建连失败必须在树里看得见，不能只躺在 sessionErrors 里。
-          const profileSessionError = isRedis
-            ? (sessionErrors[profile.id] ?? null)
-            : null;
+          const profileSessionError = profileConnected ? null : sessionErrors[profile.id];
           return (
             <div key={profile.id}>
               <ProfileRow
@@ -1138,8 +1152,13 @@ export function DatabaseAssetSidebar() {
                 error={profileSessionError ?? profileLoadError}
                 query={filter}
                 selected={selectedKey === `conn:${profile.id}`}
-                onSelect={() => setSelectedKey(`conn:${profile.id}`)}
-                onToggle={() => void toggleProfile(profile.id)}
+                onSelect={() => {
+                  if (pendingCatalogNavigation.current?.profileId !== profile.id) {
+                    pendingCatalogNavigation.current = null;
+                  }
+                  setSelectedKey(`conn:${profile.id}`);
+                }}
+                onToggle={() => void toggleConnection(profile)}
                 onOpen={() => {
                   open(profile);
                   // Redis 标签整块是键浏览器：双击就是"打开并连接"。
@@ -1162,18 +1181,12 @@ export function DatabaseAssetSidebar() {
                   else void ensureSession(profile.id);
                 }}
                 onDisconnect={() => setDisconnectTarget(profile)}
+                onShowError={() => open(profile)}
                 onContextMenu={(event) =>
                   menu.onContextMenu(() => connectionMenu(profile))(event)
                 }
               />
               {profileOpen && profileLoading && <LoadingRow level={1} />}
-              {profileOpen && profileLoadError && (
-                <ErrorRow
-                  error={profileLoadError}
-                  onRetry={() => void refreshDatabases(profile.id)}
-                  level={1}
-                />
-              )}
               {/* Redis 的库节点：standalone/sentinel 16 个，cluster 只有 db 0。
                   双击 = 打开连接标签并切到这个库（与工作区的库选择器同一份状态）。 */}
               {profileOpen &&
@@ -1282,15 +1295,6 @@ export function DatabaseAssetSidebar() {
                     );
                   })}
 
-              {/* Redis 建连失败：展开连接时把原话贴出来，而不是只留一个红三角。 */}
-              {profileOpen && profileSessionError && (
-                <ErrorRow
-                  error={profileSessionError}
-                  onRetry={() => void redisConnect(profile.id)}
-                  onDismiss={() => clearSessionError(profile.id)}
-                  level={1}
-                />
-              )}
               {profileOpen &&
                 profileDatabases
                   .filter((database) => {

@@ -390,17 +390,16 @@ export function AiProviderSettings() {
   return (
     <Group
       title={t("AI 模型")}
-      hint={t("模型只审阅部署方案，不会执行任何操作。")}
       action={
         <Tooltip label={t("添加模型")}>
           <Button
-            variant="ghost"
-            size="xs"
-            className="h-6 px-1.5"
+            variant="secondary"
+            size="sm"
             aria-label={t("添加模型")}
             onClick={() => setDraft(emptyDraft())}
           >
-            <Plus size={13} />
+            <Plus size={13} aria-hidden="true" />
+            {t("添加模型")}
           </Button>
         </Tooltip>
       }
@@ -415,7 +414,7 @@ export function AiProviderSettings() {
           providers.map((provider) => (
             <div
               key={provider.id}
-              className="group flex flex-col gap-1 px-3 py-2 transition-colors hover:bg-surface-hover/60"
+              className="group flex flex-col gap-1 rounded-lg px-3 py-2.5 transition-colors hover:bg-fg/[0.045]"
             >
               <div className="flex items-center gap-2">
                 <button
@@ -428,7 +427,7 @@ export function AiProviderSettings() {
                     <span className="flex items-center gap-1.5">
                       <span className="truncate text-12 text-fg">{provider.name}</span>
                       {provider.is_default ? (
-                        <span className="shrink-0 rounded bg-accent/10 px-1 text-9 text-accent">
+                        <span className="shrink-0 rounded bg-fg/[0.065] px-1.5 text-9 text-fg-muted">
                           {t("默认")}
                         </span>
                       ) : null}
@@ -456,59 +455,62 @@ export function AiProviderSettings() {
                   label={provider.enabled ? t("停用") : t("启用")}
                   side="left"
                 >
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     aria-label={provider.enabled ? t("停用") : t("启用")}
                     data-testid={`ai-toggle-${provider.id}`}
                     disabled={busy}
-                    className="shrink-0 rounded px-1 py-0.5 text-10 text-fg-subtle hover:bg-surface-hover hover:text-fg disabled:opacity-50"
                     onClick={() => void toggleEnabled(provider)}
                   >
                     {provider.enabled ? t("停用") : t("启用")}
-                  </button>
+                  </Button>
                 </Tooltip>
 
                 <Tooltip label={t("测试连接")} side="left">
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="w-6 px-0"
                     aria-label={t("测试连接")}
                     data-testid={`ai-test-${provider.id}`}
                     disabled={busy}
-                    className="shrink-0 rounded p-1 text-fg-subtle hover:text-fg disabled:opacity-50"
                     onClick={() => void test(provider)}
                   >
                     <PlugZap size={12} />
-                  </button>
+                  </Button>
                 </Tooltip>
 
                 {!provider.is_default && provider.enabled ? (
                   <Tooltip label={t("设为默认")} side="left">
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="w-6 px-0"
                       aria-label={t("设为默认")}
                       data-testid={`ai-default-${provider.id}`}
                       disabled={busy}
-                      className="shrink-0 rounded p-1 text-fg-subtle hover:text-fg disabled:opacity-50"
                       onClick={() => void makeDefault(provider)}
                     >
                       <Check size={12} />
-                    </button>
+                    </Button>
                   </Tooltip>
                 ) : null}
 
                 <Tooltip label={t("删除模型提供方")} side="left">
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="w-6 px-0 opacity-0 hover:bg-danger/10 hover:text-danger group-hover:opacity-100 group-focus-within:opacity-100"
                     aria-label={t("删除模型提供方")}
                     data-testid={`ai-delete-${provider.id}`}
-                    className="shrink-0 rounded p-1 text-fg-subtle opacity-0 hover:text-danger group-hover:opacity-100"
                     onClick={() => {
                       setDeleteTarget(provider);
                       setDeleteSecret(false);
                     }}
                   >
                     <Trash2 size={12} />
-                  </button>
+                  </Button>
                 </Tooltip>
               </div>
 
@@ -1105,6 +1107,7 @@ function AiProviderForm({
             {t("取消")}
           </Button>
           <Button
+            variant="secondary"
             size="sm"
             disabled={busy || testing}
             onClick={() => void submit()}

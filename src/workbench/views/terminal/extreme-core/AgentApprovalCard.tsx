@@ -121,7 +121,8 @@ export function AgentApprovalCard({
   const danger = approval.risk === "danger";
   const pending = phase === "pending" || phase === "failed" || phase === "sending";
   const busy = phase === "sending";
-  const remaining = useRemainingSeconds(approval.deadline, approval.callId, pending);
+  const noTimeout = approval.deadline === 0;
+  const remaining = useRemainingSeconds(approval.deadline, approval.callId, pending && !noTimeout);
 
   const summary = summaryOf(approval, t);
   const impact = impactOf(approval, t);
@@ -231,17 +232,23 @@ export function AgentApprovalCard({
                 </span>
               )}
               {pending && (
-                <span
-                  className={cn(
-                    "rounded-full bg-surface-2 px-1.5 py-0.5 tabular-nums",
-                    remaining <= 60 ? "bg-danger/12 text-danger" : "text-fg-subtle",
-                  )}
-                  title={t("超时后任务将停止")}
-                >
-                  {t("剩余 {{time}}", {
-                    time: Math.floor(remaining / 60) + ":" + String(remaining % 60).padStart(2, "0"),
-                  })}
-                </span>
+                noTimeout ? (
+                  <span className="rounded-full bg-surface-2 px-1.5 py-0.5 text-fg-subtle">
+                    {t("不超时")}
+                  </span>
+                ) : (
+                  <span
+                    className={cn(
+                      "rounded-full bg-surface-2 px-1.5 py-0.5 tabular-nums",
+                      remaining <= 60 ? "bg-danger/12 text-danger" : "text-fg-subtle",
+                    )}
+                    title={t("超时后任务将停止")}
+                  >
+                    {t("剩余 {{time}}", {
+                      time: Math.floor(remaining / 60) + ":" + String(remaining % 60).padStart(2, "0"),
+                    })}
+                  </span>
+                )
               )}
             </div>
           </div>

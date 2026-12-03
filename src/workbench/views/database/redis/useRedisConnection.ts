@@ -35,7 +35,8 @@ export function useRedisConnection(profileId: string): RedisConnectionState {
     void (async () => {
       await refreshStatus(profileId);
       if (cancelled) return;
-      if (useDatabaseStore.getState().statuses[profileId]?.connected) return;
+      const state = useDatabaseStore.getState();
+      if (state.statuses[profileId]?.connected || state.sessionErrors[profileId]) return;
       await redisConnect(profileId);
     })();
     return () => {

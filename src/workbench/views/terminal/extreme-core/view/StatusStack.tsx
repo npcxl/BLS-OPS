@@ -5,10 +5,11 @@
  * 这里只负责呈现与把动作转发回对应入口。
  */
 import { useTranslation } from "react-i18next";
-import { X } from "@/components/icons";
+import { Loader2, RefreshCw, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { StatusNotice } from "@/components/ui/status";
 import { Tooltip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import type { ExtremeMessage, TerminalPane, WorkspacePane } from "@/stores/extreme-store";
 import { AgentApprovalCard } from "../AgentApprovalCard";
 import type { TaskCardModel } from "../task-view";
@@ -24,6 +25,17 @@ export interface StatusStackProps {
   /** 审批卡上的「查看变更」：定位到这条审批对应的文件。 */
   openChanges: (taskId: string, changeId?: string) => void;
   sessionId: string | null;
+  /** 当前对话是否已绑定目标服务器；首次冷启动无历史欢迎页不弹断连警告。 */
+  hasBoundServer?: boolean;
+  /** 当前对话绑定的服务器是否仍在服务器列表中；已被删除时提示选择服务器。 */
+  serverExists?: boolean;
+  /** 当前对话绑定的服务器名：连接中提示用。 */
+  serverName?: string | null;
+  /** 是否正在重新连接当前服务器。 */
+  reconnecting?: boolean;
+  /** 最近一次重连失败的错误摘要，便于用户直接在断连条里看到原因。 */
+  reconnectError?: string | null;
+  onSelectServer?: () => void;
   reconnect: () => void;
   notice: string | null;
   setNotice: (text: string | null) => void;
@@ -47,6 +59,12 @@ export function StatusStack({
   openPaneTab,
   openChanges,
   sessionId,
+  hasBoundServer = true,
+  serverExists = true,
+  serverName,
+  reconnecting = false,
+  reconnectError = null,
+  onSelectServer,
   reconnect,
   notice,
   setNotice,
@@ -137,20 +155,56 @@ export function StatusStack({
 
           {/*
            * 这一段是连接状态：超能的命令都绑在一条 SSH 会话上，会话没了就必须
-           * 明确说明并给出重连入口 —— 否则用户只会看到"发不出去"。
+           * 明确说明并给出重连 / 选择服务器入口；无历史、无服务器的欢迎页不显示断连告警。
            */}
-          {!sessionId && (
+          {!sessionId && hasBoundServer && (
             <div className="shrink-0 px-4">
               <div
                 role="status"
-                className="mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] flex-wrap items-center gap-2 rounded-md border border-danger/40 bg-danger/10 px-3 py-1.5 text-11 text-danger"
+                aria-live="polite"
+                className={cn(
+                  "mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] flex-wrap items-center gap-2 rounded-md border px-3 py-1.5 text-11",
+                  reconnecting
+                    ? "border-accent/40 bg-accent/10 text-fg"
+                    : "border-danger/40 bg-danger/10 text-danger",
+                )}
               >
-                <span className="min-w-0 flex-1">
-                  {t("服务器未连接：发送与执行都不可用。")}
+                {reconnecting && (
+                  <Loader2 size={12} className="shrink-0 animate-spin text-accent" aria-hidden="true" />
+                )}
+                <span className="min-w-0 flex-1 break-words">
+                  {reconnecting
+                    ? serverName
+                      ? t("正在重新连接 {{name}}…", { name: serverName })
+                      : t("正在重新连接服务器…")
+                    : !serverExists
+                      ? t("原服务器已删除或不可用：可查看历史，选择服务器后继续新任务。")
+                      : reconnectError
+                        ? t("重新连接失败：{{reason}}", { reason: reconnectError })
+                        : t("服务器未连接：发送与执行都不可用。")}
                 </span>
-                <Button size="xs" variant="ghost" onClick={reconnect}>
-                  {t("重新连接")}
-                </Button>
+                {serverExists ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={reconnecting}
+                    aria-busy={reconnecting || undefined}
+                    onClick={reconnect}
+                  >
+                    {reconnecting ? (
+                      <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw size={11} aria-hidden="true" />
+                    )}
+                    {reconnecting ? t("连接中…") : t("重新连接")}
+                  </Button>
+                ) : (
+                  onSelectServer && (
+                    <Button size="xs" variant="ghost" onClick={onSelectServer}>
+                      {t("选择服务器")}
+                    </Button>
+                  )
+                )}
               </div>
             </div>
           )}

@@ -15,15 +15,19 @@ const win = vi.hoisted(() => ({
   toggleMaximize: vi.fn(),
   isMaximized: vi.fn(async () => false),
   onResized: vi.fn(async () => () => {}),
+  isAlwaysOnTop: vi.fn(async () => false),
+  setAlwaysOnTop: vi.fn(async () => {}),
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win }));
+vi.mock("@/components/reactbits/ElectricLogo", () => ({
+  default: () => <div data-testid="mock-electric-logo" />,
+}));
 
+import { i18n } from "@/i18n";
+import { useExtremeStore } from "@/stores/extreme-store";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import { AppTopBar } from "../AppTopBar";
 import { CONTEXT_SIDEBAR_MODULES } from "../module-server-sidebar";
-
-// 测试跑在默认语言（en）下：同步初始化 i18n，t() 未命中 key 时原样返回 key。
-import "@/i18n";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -59,10 +63,25 @@ beforeEach(() => {
   root = createRoot(holder);
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
   holder.remove();
   setUserAgent(originalUserAgent);
+  useExtremeStore.setState({
+    active: false,
+    serverId: null,
+    server: null,
+    serverHost: null,
+    sessionId: null,
+    workspaceId: null,
+    workspaces: [],
+    messages: [],
+    draft: "",
+    paneView: "hidden",
+    historyOpen: false,
+    paneToggleRequest: 0,
+  });
+  await i18n.changeLanguage("en");
   win.close.mockClear();
   win.minimize.mockClear();
   win.toggleMaximize.mockClear();
@@ -168,5 +187,297 @@ describe("AppTopBar 窗口按钮", () => {
     expect(windowButton("Minimize")).toBeNull();
     expect(windowButton("Maximize")).toBeNull();
     expect(windowButton("Close window")).toBeNull();
+  });
+});
+
+describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
+  const modeButton = () =>
+    holder.querySelector<HTMLButtonElement>('[data-testid="app-mode-select"]');
+
+  it("模式下拉只有超能模式与普通模式两项，支持中英文切换、键盘导航、Esc 焦点回收与重复点选不重置", async () => {
+    await i18n.changeLanguage("zh-CN");
+    useExtremeStore.getState().openExtremeMode();
+    await render("ssh", false);
+
+    const trigger = modeButton()!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.textContent).toContain("超能模式");
+    expect(trigger.getAttribute("data-tauri-drag-region")).toBe("false");
+
+    // 打开菜单：仅两项且当前项带选中态
+    await act(async () => trigger.click());
+    const options = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(options.map((el) => el.textContent?.trim())).toEqual(["超能模式", "普通模式"]);
+    expect(options[0].getAttribute("aria-selected")).toBe("true");
+    expect(options[1].getAttribute("aria-selected")).toBe("false");
+
+    // 重复选择当前模式：关闭菜单且不重新初始化
+    const spyOpen = vi.spyOn(useExtremeStore.getState(), "openExtremeMode");
+    const spyExit = vi.spyOn(useExtremeStore.getState(), "exit");
+    await act(async () => options[0].click());
+    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    expect(spyOpen).not.toHaveBeenCalled();
+    expect(spyExit).not.toHaveBeenCalled();
+    spyOpen.mockRestore();
+    spyExit.mockRestore();
+
+    // Esc 关闭后焦点回到触发按钮
+    await act(async () => trigger.click());
+    const menu = document.body.querySelector<HTMLElement>(".select-menu")!;
+    expect(menu).not.toBeNull();
+    await act(async () => {
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // 键盘 ArrowDown + Enter 切到普通模式
+    await act(async () => trigger.click());
+    const menu2 = document.body.querySelector<HTMLElement>(".select-menu")!;
+    await act(async () => {
+      menu2.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await act(async () => {
+      menu2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(useExtremeStore.getState().active).toBe(false);
+    expect(trigger.textContent).toContain("普通模式");
+
+    // 切英文后标签同步切换
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(trigger.textContent).toContain("Normal Mode");
+  });
+
+  it("Logo 随模式切换：普通模式用 logo.png，超能模式挂载电光组件，离开时卸载，减少动态时回退静态", async () => {
+    await render("ssh", false);
+    expect(holder.querySelector('header img[src="/logo.png"]')).not.toBeNull();
+    expect(holder.querySelector('[data-testid="extreme-logo-electric"]')).toBeNull();
+
+    // 切到超能模式：挂载电光 Logo
+    await act(async () => {
+      useExtremeStore.getState().openExtremeMode();
+    });
+    expect(holder.querySelector('[data-testid="extreme-logo-electric"]')).not.toBeNull();
+    expect(holder.querySelector('header img[src="/logo.png"]')).toBeNull();
+
+    // 切回普通模式：卸载电光 Logo
+    await act(async () => {
+      useExtremeStore.getState().exit();
+    });
+    expect(holder.querySelector('[data-testid="extreme-logo-electric"]')).toBeNull();
+    expect(holder.querySelector('header img[src="/logo.png"]')).not.toBeNull();
+
+    // 系统减少动态效果时，超能模式也显示静态 Logo
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: query.includes("prefers-reduced-motion"),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    });
+    try {
+      act(() => root.unmount());
+      root = createRoot(holder);
+      useExtremeStore.getState().openExtremeMode();
+      await render("ssh", false);
+      expect(holder.querySelector('[data-testid="extreme-logo-electric"]')).toBeNull();
+      expect(holder.querySelector('header img[src="/logo.png"]')).not.toBeNull();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("切换模式走 exit() 保留超能工作区与草稿，不调用 close()，且顶栏无「返回普通终端」按钮", async () => {
+    await i18n.changeLanguage("zh-CN");
+    useExtremeStore.getState().enter("srv-1", "prod-web", "sess-1", "root@10.0.0.1:22");
+    const wsId = useExtremeStore.getState().ensureWorkspace()!;
+    useExtremeStore.getState().setDraftText("检查 nginx 配置");
+    useExtremeStore.getState().setPaneView("split");
+    await render("ssh", false);
+
+    // 顶栏显示服务器信息 + 超能上下文按钮，且无返回按钮；展开左栏时左侧区标记与对话卡片对齐
+    expect(holder.textContent).toContain("prod-web");
+    expect(holder.textContent).toContain("root@10.0.0.1:22");
+    await act(async () => {
+      useExtremeStore.getState().setRailCollapsed(false);
+    });
+    expect(holder.querySelector(".extreme-topbar-leading")?.getAttribute("data-align-chat")).toBe("true");
+    await act(async () => {
+      useExtremeStore.getState().setRailCollapsed(true);
+    });
+    expect(holder.querySelector(".extreme-topbar-leading")?.getAttribute("data-align-chat")).toBeNull();
+    expect(holder.querySelector('[aria-label*="返回"]')).toBeNull();
+    expect(holder.querySelector('[aria-label="任务历史"]')).not.toBeNull();
+    expect(holder.querySelector('[aria-label="收起远程工作区"]')).not.toBeNull();
+
+    // 点任务历史与远程工作区开关能驱动 store
+    await act(async () => {
+      holder.querySelector<HTMLButtonElement>('[aria-label="任务历史"]')!.click();
+      holder.querySelector<HTMLButtonElement>('[aria-label="收起远程工作区"]')!.click();
+    });
+    expect(useExtremeStore.getState().historyOpen).toBe(true);
+    expect(useExtremeStore.getState().paneToggleRequest).toBe(1);
+
+    // 通过下拉切换到普通模式：不删对话、不丢草稿和右栏状态
+    const closeSpy = vi.spyOn(useExtremeStore.getState(), "close");
+    await act(async () => modeButton()!.click());
+    const normalOpt = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+      (el) => el.textContent?.includes("普通模式"),
+    )!;
+    await act(async () => normalOpt.click());
+
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(useExtremeStore.getState().active).toBe(false);
+    expect(useExtremeStore.getState().workspaceId).toBe(wsId);
+    expect(useExtremeStore.getState().draft).toBe("检查 nginx 配置");
+    expect(useExtremeStore.getState().paneView).toBe("split");
+    expect(useExtremeStore.getState().workspaces.some((w) => w.id === wsId)).toBe(true);
+    // 普通模式下不显示超能上下文按钮，模块标题居中且默认隐藏（仅悬停顶栏时显现）
+    expect(holder.querySelector('[aria-label="任务历史"]')).toBeNull();
+    const header = holder.querySelector("header")!;
+    expect(header.className).toContain("group");
+    const moduleTitle = holder.querySelector<HTMLElement>('[data-testid="normal-module-title"]')!;
+    expect(moduleTitle).not.toBeNull();
+    expect(moduleTitle.className).toContain("left-1/2");
+    expect(moduleTitle.className).toContain("-translate-x-1/2");
+    expect(moduleTitle.className).toContain("opacity-0");
+    expect(moduleTitle.className).toContain("group-hover:opacity-100");
+    closeSpy.mockRestore();
+  });
+
+  it("冷启动 openExtremeMode：无历史无 SSH 时进欢迎页且不伪造 sessionId 或空对话；有历史时恢复最近对话与草稿", () => {
+    // 1. 无历史、无 SSH
+    useExtremeStore.getState().openExtremeMode();
+    expect(useExtremeStore.getState().active).toBe(true);
+    expect(useExtremeStore.getState().workspaceId).toBeNull();
+    expect(useExtremeStore.getState().sessionId).toBeNull();
+    expect(useExtremeStore.getState().workspaces).toHaveLength(0);
+
+    // 2. 有历史且上一轮退出前在普通模式（active=false），冷启动仍恢复最近有效对话和草稿且不伪造 sessionId
+    useExtremeStore.setState({
+      active: false,
+      workspaceId: null,
+      serverId: null,
+      server: null,
+      serverHost: null,
+      sessionId: null,
+      draft: "",
+      workspaces: [
+        {
+          id: "ws-older",
+          serverKey: "id:srv-a",
+          serverId: "srv-a",
+          server: "alpha",
+          host: "10.0.0.2",
+          sessionId: "",
+          title: "旧任务",
+          messages: [{ id: "m1", role: "user", text: "old" }],
+          folders: [],
+          draft: "old draft",
+          updatedAt: 1000,
+        },
+        {
+          id: "ws-latest",
+          serverKey: "id:srv-b",
+          serverId: "srv-b",
+          server: "beta",
+          host: "10.0.0.3",
+          sessionId: "",
+          title: "最近任务",
+          messages: [{ id: "m2", role: "user", text: "check status" }],
+          folders: [],
+          draft: "继续核对日志",
+          updatedAt: 5000,
+        },
+      ],
+    });
+
+    useExtremeStore.getState().openExtremeMode();
+    const next = useExtremeStore.getState();
+    expect(next.active).toBe(true);
+    expect(next.workspaceId).toBe("ws-latest");
+    expect(next.server).toBe("beta");
+    expect(next.draft).toBe("继续核对日志");
+    expect(next.sessionId).toBeNull();
+  });
+
+  it("普通模式打开终端、数据库标签与分屏后，来回切换超能模式仍保留原有分屏与标签", async () => {
+    const wb = useWorkbenchStore.getState();
+    const initialPaneId = wb.focusedPaneId;
+    wb.openTab({
+      id: "tab-term-1",
+      type: "terminal",
+      title: "prod-ssh",
+      serverId: "srv-1",
+      sessionId: "ssh-live-1",
+    });
+    wb.openTab({
+      id: "tab-db-1",
+      type: "database",
+      title: "prod-mysql",
+      profileId: "db-1",
+    });
+    if (initialPaneId) {
+      wb.splitPane(initialPaneId, "vertical");
+    }
+    const beforeSnapshot = JSON.stringify(useWorkbenchStore.getState().rootPane);
+
+    await render("ssh", false);
+    // 切到超能再切回普通
+    await act(async () => {
+      useExtremeStore.getState().openExtremeMode();
+    });
+    expect(useExtremeStore.getState().active).toBe(true);
+    await act(async () => {
+      useExtremeStore.getState().exit();
+    });
+    expect(useExtremeStore.getState().active).toBe(false);
+    expect(JSON.stringify(useWorkbenchStore.getState().rootPane)).toBe(beforeSnapshot);
+  });
+
+  it("超能模式文字使用动态渐变：左端同步当前 Logo 颜色，右端预告下一拍 Logo 颜色并循环接力", async () => {
+    vi.useFakeTimers();
+    try {
+      await i18n.changeLanguage("zh-CN");
+      useExtremeStore.getState().openExtremeMode();
+      await render("ssh", false);
+
+      const logo = () => holder.querySelector<HTMLElement>('[data-testid="extreme-logo-electric"]')!;
+      const label = () => holder.querySelector<HTMLElement>('[data-testid="extreme-mode-label"]')!;
+      expect(logo()).not.toBeNull();
+      expect(label()).not.toBeNull();
+      expect(label().className).toContain("extreme-mode-label-gradient");
+
+      const firstLogoColor = logo().dataset.color!;
+      const firstFrom = label().dataset.gradFrom!;
+      const firstTo = label().dataset.gradTo!;
+      const firstNextLogoColor = label().dataset.nextLogoColor!;
+      expect(label().dataset.logoColor).toBe(firstLogoColor);
+      expect(firstFrom).not.toBe(firstTo);
+
+      // 推进一个轮换周期：上一次右侧预告色接棒成为新的 Logo 颜色与文字左端颜色
+      await act(async () => {
+        vi.advanceTimersByTime(14000);
+      });
+      expect(logo().dataset.color).toBe(firstNextLogoColor);
+      expect(label().dataset.gradFrom).toBe(firstTo);
+      expect(label().dataset.gradTo).not.toBe(firstTo);
+
+      // 切回普通模式：移除动态渐变文案
+      await act(async () => {
+        useExtremeStore.getState().exit();
+      });
+      expect(holder.querySelector('[data-testid="extreme-mode-label"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

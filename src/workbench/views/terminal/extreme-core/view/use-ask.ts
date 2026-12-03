@@ -26,13 +26,19 @@ import { toAppError } from "@/lib/app-error";
 import { scopeForeground, type ActionScope, type ScopeWorld } from "../action-scope";
 import { cardFromAgent } from "../agent-steps";
 
-/** 发起任务那一刻的备份策略快照（中途改设置不影响已发起的任务）。 */
+/** 发起任务那一刻的备份与执行护栏快照（中途改设置不影响已发起的任务）。 */
 function backupSnapshot() {
-  const backup = useExtremePermissionsStore.getState().backup;
+  const { backup, protectedPaths } = useExtremePermissionsStore.getState();
+  const { maxRounds, commandTimeoutSeconds, approvalTimeoutSeconds } =
+    useExtremeSettingsStore.getState();
   return {
     backupBeforeWrite: backup.beforeWrite,
     backupBeforeDelete: backup.beforeDelete,
     backupRetentionDays: backup.retentionDays,
+    protectedPaths,
+    maxRounds,
+    commandTimeoutSeconds,
+    approvalTimeoutSeconds,
   };
 }
 import { forgetAgentWait, waitForAgentRun } from "../agent-run";

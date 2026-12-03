@@ -1154,7 +1154,7 @@ function FileChangeHeader({
           <FileKindIcon name={fileLabel(change)} size={13} />
         </span>
         {/* 外层严格 overflow-hidden，防止窄宽下文件名溢出覆盖右侧徽标。 */}
-        <span className="flex min-w-0 flex-1 items-baseline overflow-hidden font-mono text-11.5">
+        <span className="flex min-w-0 flex-1 items-baseline overflow-hidden font-mono text-11">
           {dir ? (
             <>
               <span className="min-w-0 shrink truncate text-fg-subtle">{dir}</span>
@@ -1173,12 +1173,12 @@ function FileChangeHeader({
 
       <div className="flex shrink-0 items-center gap-1.5">
         {additions > 0 && (
-          <span className="font-mono text-10.5 font-medium tabular-nums text-success">
+          <span className="font-mono text-10 font-medium tabular-nums text-success">
             +{additions}
           </span>
         )}
         {deletions > 0 && (
-          <span className="font-mono text-10.5 font-medium tabular-nums text-danger">
+          <span className="font-mono text-10 font-medium tabular-nums text-danger">
             -{deletions}
           </span>
         )}
@@ -1248,7 +1248,7 @@ function FileChangeMeta({
   if (!badgeText && !change.backupPath && !change.note) return null;
 
   return (
-    <div className="space-y-1.5 border-b border-line/40 bg-surface-2/35 px-3 py-2 text-10.5 text-fg-subtle">
+    <div className="space-y-1.5 border-b border-line/40 bg-surface-2/35 px-3 py-2 text-10 text-fg-subtle">
       {(badgeText || change.backupPath) && (
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           {badgeText && (
@@ -1421,7 +1421,7 @@ function DiffRow({
       <span className="extreme-core-diff-no" aria-hidden="true">
         {newNo ?? ""}
       </span>
-      <span className="extreme-core-diff-text">{text === "" ? "\u00a0" : text}</span>
+      <span data-selectable="" className="extreme-core-diff-text">{text === "" ? "\u00a0" : text}</span>
     </div>
   );
 }

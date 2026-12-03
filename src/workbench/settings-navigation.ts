@@ -3,14 +3,19 @@ import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { SettingsCategory } from "./settings-context-sidebar";
 
 export type SettingsPageCategory = SettingsCategory | "release-notes";
+export type ExtremeSettingsCategory = "models" | "conversation" | "execution" | "notifications" | "appearance";
 
 /** A settings deep link, shared by the update section and notification. */
 export const useSettingsNavigation = create<{
   category: SettingsPageCategory;
   setCategory: (category: SettingsPageCategory) => void;
+  extremeCategory: ExtremeSettingsCategory;
+  setExtremeCategory: (category: ExtremeSettingsCategory) => void;
 }>(set => ({
   category: "general",
   setCategory: category => set({ category }),
+  extremeCategory: "models",
+  setExtremeCategory: extremeCategory => set({ extremeCategory }),
 }));
 
 export function openReleaseNotes(): void {

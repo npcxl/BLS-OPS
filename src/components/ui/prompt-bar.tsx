@@ -131,6 +131,8 @@ export interface PromptBarProps {
   sendDisabledReason?: string;
   /** 运行中输入正文时，发送键的语义提示（如「加入队列」/「补充给当前任务」）。 */
   busySendLabel?: string;
+  /** 为 true 时改为 Ctrl/Cmd+Enter 发送，Enter 换行。 */
+  sendOnModEnter?: boolean;
   onSend?: (text: string, detail: PromptBarSendDetail) => void;
   /** 运行中按 Alt/Ctrl/Cmd+Enter 触发另一模式（排队 ↔ 补充）。 */
   onAltSend?: (text: string, detail: PromptBarSendDetail) => void;
@@ -257,6 +259,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   sendDisabled = false,
   sendDisabledReason,
   busySendLabel,
+  sendOnModEnter = false,
   onSend,
   onAltSend,
   onStop,
@@ -684,8 +687,15 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
     // 组合态已经在函数开头统一放行了，这里只剩"真的按了回车"。
     if (e.key === 'Enter' && !e.shiftKey) {
+      const mod = e.ctrlKey || e.metaKey;
+      if (sendOnModEnter) {
+        if (!mod) return;
+        e.preventDefault();
+        send(busy && e.altKey);
+        return;
+      }
       e.preventDefault();
-      send(busy && (e.altKey || e.ctrlKey || e.metaKey));
+      send(busy && (e.altKey || mod));
     }
   };
 

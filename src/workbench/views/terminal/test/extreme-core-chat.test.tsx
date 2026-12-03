@@ -7,6 +7,7 @@ import type { AgentEvent, AgentSnapshot, AgentStep } from "@/api/types/agent";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { emptyServer, useDomainStore } from "@/stores/domain-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { AppTopBar } from "@/workbench/AppTopBar";
 import { ExtremeCoreView } from "../extreme-core/ExtremeCoreView";
 
 // 超能顶部栏与主窗口共用窗口按钮（最小化 / 最大化 / 关闭），jsdom 里没有 Tauri 运行时。
@@ -67,6 +68,9 @@ vi.mock("@/components/backgrounds/galaxy", () => ({
 }));
 vi.mock("@/components/backgrounds/aero-shards", () => ({
   default: () => <div data-testid="aero-shards" />,
+}));
+vi.mock("@/components/reactbits/ElectricLogo", () => ({
+  default: () => <div data-testid="mock-electric-logo" />,
 }));
 vi.mock("@/hooks/use-theme", () => ({
   getThemeMode: () => "dark",
@@ -1103,11 +1107,27 @@ it("新建任务选择服务器后创建空白对话", async () => {
     await act(async () => create!.click());
 
     expect(useExtremeStore.getState().workspaceId).toBe(before);
-    const serverOption = Array.from(document.body.querySelectorAll("button")).find((button) =>
+    const page = holder.querySelector<HTMLElement>('[role="region"][aria-label="新建任务"]')!;
+    const list = page.querySelector<HTMLElement>('aside[aria-label="选择服务器"]')!;
+    const details = page.querySelector<HTMLElement>('section')!;
+    expect(list.classList.contains("settings-navigation")).toBe(true);
+    expect(page.querySelector('button[aria-label="返回对话"]')).toBeNull();
+    const serverOption = Array.from(list.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("root@203.0.113.71:22"),
     );
     expect(serverOption).toBeTruthy();
+    const addServer = Array.from(list.querySelectorAll("button")).find((button) =>
+      button.textContent?.trim() === i18n.t("Add server"),
+    );
+    await act(async () => addServer!.click());
+    expect(details.querySelector("form")).not.toBeNull();
     await act(async () => serverOption!.click());
+    expect(useExtremeStore.getState().workspaceId).toBe(before);
+    expect(details.textContent).toContain("203.0.113.71");
+    const confirm = Array.from(details.querySelectorAll("button")).find((button) =>
+      button.textContent?.trim() === "新建任务",
+    );
+    await act(async () => confirm!.click());
 
     const after = useExtremeStore.getState();
     // 新任务当场分配 id、对话清空、进入欢迎态。
@@ -1747,7 +1767,14 @@ it("右栏按标签页工作：固定入口开标签，收起再开复原，换�
   useExtremeStore.getState().setPaneView("hidden");
   useExtremeStore.getState().pushMessage({ id: "m-1", role: "user", text: "看看日志" });
   try {
-    await act(async () => root.render(<ExtremeCoreView />));
+    await act(async () =>
+      root.render(
+        <>
+          <AppTopBar />
+          <ExtremeCoreView />
+        </>,
+      ),
+    );
     const open = () => holder.querySelector<HTMLButtonElement>('button[aria-label="远程工作区"]')!;
     expect(open()).toBeTruthy();
     await act(async () => open().click());
@@ -2028,22 +2055,34 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     expect(input.selectionStart).toBe(2);
     expect(composer.textContent).toContain("test-model");
 
-    const memory = holder.querySelector<HTMLButtonElement>('[data-testid="rail-memory"]')!;
-    const back = () => holder.querySelector<HTMLButtonElement>('button[aria-label="返回对话"]')!;
+    const rail = holder.querySelector('nav[aria-label="管理"]')!;
+    const taskSidebar = holder.querySelector('aside[aria-label="任务"]')!;
+    expect(rail.parentElement).toBe(taskSidebar.parentElement);
+    expect(rail.nextElementSibling).toBe(taskSidebar);
+    expect([...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")))
+      .toEqual(["首页", "记忆", "设置", "权限", "MCP"]);
+    const home = rail.querySelector<HTMLButtonElement>('button[aria-label="首页"]')!;
+    expect(home.getAttribute("aria-current")).toBe("page");
+    const memory = rail.querySelector<HTMLButtonElement>('button[aria-label="记忆"]')!;
     const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
     await act(async () => memory.dispatchEvent(down));
     expect(down.defaultPrevented).toBe(true);
     await act(async () => memory.click());
-    // jsdom does not move focus automatically when the chat becomes hidden.
-    back().focus();
-    await act(async () => back().click());
+    expect(memory.getAttribute("aria-current")).toBe("page");
+    expect(taskSidebar.hasAttribute("hidden")).toBe(true);
+    expect(holder.querySelector('button[aria-label="返回对话"]')).toBeNull();
+    home.focus();
+    await act(async () => home.click());
+    expect(memory.hasAttribute("aria-current")).toBe(false);
+    expect(taskSidebar.hasAttribute("hidden")).toBe(false);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("保留草稿");
     expect(input.selectionStart).toBe(2);
 
     memory.focus();
     await act(async () => memory.click());
-    await act(async () => back().click());
+    await act(async () => home.click());
+    expect(home.getAttribute("aria-current")).toBe("page");
     expect(document.activeElement).toBe(memory);
   } finally {
     await act(async () => root.unmount());
@@ -2440,7 +2479,7 @@ it("运行记录保留发起时的上下文 / 输出 / 模型（改选不影响�
   }
 });
 
-it("keeps the main window's caption buttons and adds collapse / close", async () => {
+it("统一顶栏只渲染一套标题栏与窗口按钮，模式下拉切回普通模式时保留会话与上下文", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -2449,12 +2488,24 @@ it("keeps the main window's caption buttons and adds collapse / close", async ()
   await i18n.changeLanguage("zh-CN");
   channels.clear();
   useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.42");
+  useExtremeStore.getState().setDraftText("未发送草稿");
   try {
-    await act(async () => root.render(<ExtremeCoreView />));
-    // 顶栏现在是项目的 `page-toolbar`（div），不是 <header>。
-    const toolbar = holder.querySelector(".page-toolbar")!;
-    // 整条顶栏是拖拽区（窗口无边框时唯一的拖动入口）。
+    await act(async () =>
+      root.render(
+        <div className="flex h-full flex-col">
+          <AppTopBar />
+          <div className="relative flex-1">
+            <ExtremeCoreView />
+          </div>
+        </div>,
+      ),
+    );
+    // 全窗口只渲染一套标题栏与一组窗口控制按钮。
+    const toolbars = holder.querySelectorAll("header.page-toolbar");
+    expect(toolbars).toHaveLength(1);
+    const toolbar = toolbars[0]!;
     expect(toolbar.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(holder.querySelectorAll('button[aria-label*="返回"]')).toHaveLength(0);
 
     const buttons = Array.from(toolbar.querySelectorAll("button"));
     // 主窗口同款三个窗口按钮在最右，关闭是最后一个。
@@ -2462,20 +2513,127 @@ it("keeps the main window's caption buttons and adds collapse / close", async ()
     await act(async () => buttons[buttons.length - 1].click());
     expect(win.close).toHaveBeenCalledTimes(1);
 
-    // 返回按钮和终端工具条一样是 24px 纯图标按钮，用 aria-label 定位。
-    const back =
-      holder.querySelector<HTMLButtonElement>('button[aria-label*="返回"]') ??
-      buttons.find((button) => button.textContent?.includes("返回"));
-    expect(back).toBeTruthy();
-    await act(async () => back!.click());
+    // 通过左上角模式下拉切到普通模式：保留会话、工作区与草稿。
+    const modeSelect = toolbar.querySelector<HTMLButtonElement>('[data-testid="app-mode-select"]')!;
+    expect(modeSelect).not.toBeNull();
+    await act(async () => modeSelect.click());
+    const normalOption = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).find((el) => el.textContent?.includes("普通模式"))!;
+    expect(normalOption).toBeTruthy();
+    await act(async () => normalOption.click());
+
     expect(useExtremeStore.getState().active).toBe(false);
-    // 返回只退出超能：会话与上下文都还在。
     expect(useExtremeStore.getState().sessionId).toBe(sessionId);
+    expect(useExtremeStore.getState().draft).toBe("未发送草稿");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
     vi.unstubAllGlobals();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("无历史无 SSH 冷启动直接显示超能欢迎页与新建任务按钮，且不弹断连告警", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.setState({
+    active: false,
+    serverId: null,
+    server: null,
+    serverHost: null,
+    sessionId: null,
+    workspaceId: null,
+    workspaces: [],
+    messages: [],
+    draft: "",
+    tasks: {},
+  });
+  useExtremeStore.getState().openExtremeMode();
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    const newTaskBtn = holder.querySelector<HTMLButtonElement>('[data-testid="welcome-new-task"]');
+    expect(newTaskBtn).not.toBeNull();
+    expect(newTaskBtn?.textContent).toContain("新建任务");
+    expect(holder.textContent).not.toContain("服务器未连接：发送与执行都不可用");
+    expect(holder.textContent).not.toContain("这条对话所属的服务器当前未连接");
+    expect(useExtremeStore.getState().sessionId).toBeNull();
+    expect(useExtremeStore.getState().workspaces).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    vi.unstubAllGlobals();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("任务等待审批时切到普通模式再切回超能，原任务与审批状态完整保留且不重复订阅事件", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(() => new Promise(() => undefined));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const sessionId = "extreme-mode-switch-approval";
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.getState().enter(`server-${sessionId}`, "prod-app", sessionId, "10.0.0.8:22");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    const listenerCountBefore = channels.handlers.get("agent-event")?.length ?? 0;
+    expect(listenerCountBefore).toBe(1);
+
+    await submit(holder, "重启 nginx");
+    const wsId = useExtremeStore.getState().workspaceId!;
+    const taskId = run.mock.calls[0][0].taskId;
+
+    // 切到普通模式
+    await act(async () => {
+      useExtremeStore.getState().exit();
+    });
+    expect(useExtremeStore.getState().active).toBe(false);
+
+    // 后台任务在普通模式期间产生审批请求
+    const approval = {
+      taskId,
+      kind: "approval_required",
+      stepIndex: 0,
+      callId: "call-restart-1",
+      tool: "run_shell",
+      command: "systemctl reload nginx",
+      script: "systemctl reload nginx",
+      summary: "重载 Nginx 配置",
+      risk: "write",
+      state: "waiting",
+      impact: "重载服务配置",
+      cwd: "/root",
+    } as const;
+    await emitAgent({ ...approval, kind: "tool_started" });
+    await emitAgent({ ...approval });
+
+    // 切回超能模式
+    await act(async () => {
+      useExtremeStore.getState().openExtremeMode(() => sessionId);
+    });
+
+    // 没有重复注册 agent-event 监听
+    expect(channels.handlers.get("agent-event")?.length ?? 0).toBe(listenerCountBefore);
+    // 仍回到原对话，且审批卡片完整呈现、任务状态保持 confirming
+    expect(useExtremeStore.getState().workspaceId).toBe(wsId);
+    expect(useExtremeStore.getState().tasks[taskId]?.status).toBe("confirming");
+    expect(holder.textContent).toContain("重载 Nginx 配置");
+    expect(holder.textContent).toContain("重载服务配置");
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    vi.unstubAllGlobals();
+    run.mockRestore();
     await i18n.changeLanguage(language);
   }
 });

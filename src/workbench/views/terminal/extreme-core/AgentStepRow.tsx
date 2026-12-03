@@ -21,6 +21,7 @@ import {
   FileText,
   Folder,
   Loader2,
+  Minus,
   Plug,
   Terminal,
   TriangleAlert,
@@ -230,7 +231,7 @@ export function AgentStepRow({
           ) : failed ? (
             <XCircle size={12} className="text-danger" />
           ) : denied || state === "skipped" ? (
-            <span className="extreme-core-step-minus">–</span>
+            <Minus size={12} className="text-fg-subtle" />
           ) : state === "success" ? (
             <Check size={12} className="text-success" />
           ) : waiting ? (
@@ -358,14 +359,32 @@ export function AgentStepRow({
           )}
           {step?.stdout && (
             <div>
-              <p className="extreme-core-step-meta">{t("输出")}</p>
-              <pre className="extreme-core-step-code">{step.stdout}</pre>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <p className="extreme-core-step-meta">{t("输出")}</p>
+                <ExtremeIconButton
+                  label={t("复制输出")}
+                  icon={Copy}
+                  iconSize={11}
+                  className="size-6 shrink-0"
+                  onClick={() => void copyTextWithFeedback(step.stdout!)}
+                />
+              </div>
+              <pre data-selectable="" className="extreme-core-step-code">{step.stdout}</pre>
             </div>
           )}
           {step?.stderr && (
             <div>
-              <p className="extreme-core-step-meta">{internal ? t("诊断详情") : t("错误输出")}</p>
-              <pre className={cn("extreme-core-step-code", !internal && "extreme-core-step-stderr")}>{step.stderr}</pre>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <p className="extreme-core-step-meta">{internal ? t("诊断详情") : t("错误输出")}</p>
+                <ExtremeIconButton
+                  label={t("复制错误输出")}
+                  icon={Copy}
+                  iconSize={11}
+                  className="size-6 shrink-0"
+                  onClick={() => void copyTextWithFeedback(step.stderr!)}
+                />
+              </div>
+              <pre data-selectable="" className={cn("extreme-core-step-code", !internal && "extreme-core-step-stderr")}>{step.stderr}</pre>
             </div>
           )}
           {step?.truncated && (

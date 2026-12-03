@@ -404,6 +404,12 @@ export interface AgentStartRequest {
   /** 本轮勾选的内置技能；不传 = 旧客户端，全部放行。 */
   enabledBuiltins?: string[];
   maxRounds?: number;
+  /** 单条命令超时（秒）。 */
+  commandTimeoutSeconds?: number;
+  /** 审批等待超时（秒）；0 = 不超时。 */
+  approvalTimeoutSeconds?: number;
+  /** 用户自定义的受保护路径（命中时强制确认）。 */
+  protectedPaths?: string[];
 }
 
 /** 从检查点恢复一条被中断的任务（历史里「继续执行」）。 */
@@ -435,6 +441,9 @@ export interface AgentResumeRequest {
   enabledMcpTools?: string[];
   enabledBuiltins?: string[];
   maxRounds?: number;
+  commandTimeoutSeconds?: number;
+  approvalTimeoutSeconds?: number;
+  protectedPaths?: string[];
 }
 
 /** 需要用户确认的一条写 / 危险操作。 */

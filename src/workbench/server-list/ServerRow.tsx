@@ -117,7 +117,7 @@ export const ServerRow = memo(function ServerRow({
 
   const items: ContextMenuItem[] = [
     { id: "connect", label: t("Open terminal"), icon: Plug, onSelect: openTerminal },
-    { id: "extreme", label: t("超能模式"), icon: Sparkles, onSelect: () => void enterExtremeForServer(server) },
+    { id: "extreme", label: t("在超能模式中打开"), icon: Sparkles, onSelect: () => void enterExtremeForServer(server) },
     { id: "monitor", label: t("Open monitor"), icon: Activity, onSelect: openMonitor },
     { id: "sep-manage", separator: true },
     {

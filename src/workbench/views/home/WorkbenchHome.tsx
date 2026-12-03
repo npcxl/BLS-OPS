@@ -194,7 +194,7 @@ export function WorkbenchHome() {
       void enterExtremeForServer(extremeEntryServer);
       return;
     }
-    pushToast(t("还没有可用的服务器：先在服务器列表里添加一台，再进入超能模式。"), "info");
+    useExtremeStore.getState().openExtremeMode();
   };
 
   const serversKnown = servers.length > 0 || (!domainLoading && !domainError);

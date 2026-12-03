@@ -67,9 +67,9 @@ export function TerminalToolbar({
         disabled={phase !== "connected"}
         onClick={onRefreshEnvironment}
       />
-      {/* 超能模式：把当前服务器切到 AI 对话与部署工作区（未连接禁用）。 */}
+      {/* 超能模式快捷入口：显式把当前服务器切到超能工作区（未连接禁用）。 */}
       <ToolbarIcon
-        label={t("超能模式")}
+        label={t("在超能模式中打开")}
         icon={SquareTerminal}
         active={extreme}
         disabled={phase !== "connected"}

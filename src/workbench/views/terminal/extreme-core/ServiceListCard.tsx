@@ -185,6 +185,24 @@ function isMutatingAction(action: ServiceActionKind): boolean {
   return action === "restart" || action === "stop" || action === "start" || action === "reload";
 }
 
+/**
+ * 判断「查看配置」是否能直达独立远端配置文件（而非仅打开与「详情」相同的右侧详情面板）。
+ * 只有存在明确宿主机配置文件路径（Nginx 站点 / 宿主机 Nginx 实例 / Supervisor）时才独立展示，
+ * 避免与「详情」按钮重复。
+ */
+function hasDistinctConfigTarget(item: ServiceListItem): boolean {
+  if (item.target.kind === "nginx_site" && Boolean(item.target.configPath)) return true;
+  if (
+    item.target.kind === "nginx_instance" &&
+    item.target.managedBy !== "docker" &&
+    Boolean(item.target.configPath)
+  ) {
+    return true;
+  }
+  if (item.target.kind === "supervisor" && Boolean(item.target.configPath)) return true;
+  return false;
+}
+
 function ActionIcon({ action }: { action: ServiceActionKind }) {
   switch (action) {
     case "restart":
@@ -730,7 +748,14 @@ export const ServiceListCard = memo(function ServiceListCard({
             enabled: true,
           };
           const isDocker = item.kind === "docker" || item.kind === "compose";
-          const otherSpecs = effectiveActions.filter((a) => a.action !== "detail" && !(isDocker && a.action === "view_logs"));
+          const otherSpecs = effectiveActions.filter((a) => {
+            if (a.action === "detail") return false;
+            // 「查看配置」若只能回退打开右侧详情面板，则与「详情」功能重复，不再单独露出或塞进 ⋯ 菜单。
+            if (a.action === "view_config" && !hasDistinctConfigTarget(item)) return false;
+            // Docker / Compose 实时日志已在详情页内提供；无实时日志流源的「查看日志」同样仅回退详情，一并去重。
+            if (a.action === "view_logs" && (isDocker || !logSourceForService(item))) return false;
+            return true;
+          });
           // 常规宽度仅把最高频 1~2 个主动作直接外露，其余收进 ⋯ 菜单，避免挤占名称与摘要宽度；
           // 窄窗口仅保留「详情」，其余全部收进菜单。
           const inlineCount = isDocker ? 2 : 1;

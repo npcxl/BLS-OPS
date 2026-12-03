@@ -1,20 +1,21 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  BrandChromeIcon,
   ChevronsLeft,
   FileDiff,
-  FileText,
   FileUp,
   FolderOpen,
-  Globe,
   ListOrdered,
   Maximize2,
+  ScrollText,
   Server,
   SquareTerminal,
   X,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import type { IconComponent } from "@/components/icons";
+import { FileKindIcon } from "./FileKindIcon";
 import { useStepTitle } from "./step-title-i18n";
 import { PaneTabBar, type PaneTab } from "@/components/ui/pane-tab-bar";
 import { ToolbarIcon } from "@/workbench/views/terminal/ToolbarIcon";
@@ -219,7 +220,7 @@ export function WorkspacePanel({
     },
     logs: {
       label: t("实时日志"),
-      icon: FileText,
+      icon: ScrollText,
       // 只在监听中点亮：一眼看出后台还在收。
       badge: logLive ? (
         <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" />
@@ -256,7 +257,7 @@ export function WorkspacePanel({
           </span>
         ) : undefined,
     },
-    browser: { label: t("浏览器"), icon: Globe },
+    browser: { label: t("浏览器"), icon: BrandChromeIcon },
     services: { label: t("服务详情"), icon: Server },
   };
   /*
@@ -297,7 +298,7 @@ export function WorkspacePanel({
         icon={SquareTerminal}
         onClick={() => onOpenPaneTab("terminal")}
       />
-      <ToolbarIcon label={t("日志")} icon={FileText} onClick={() => onOpenPaneTab("logs")} />
+      <ToolbarIcon label={t("日志")} icon={ScrollText} onClick={() => onOpenPaneTab("logs")} />
       {FILE_CHANGES_VISIBLE && (
         <ToolbarIcon label={t("文件变更")} icon={FileDiff} onClick={() => onOpenPaneTab("changes")} />
       )}
@@ -661,19 +662,23 @@ export function WorkspacePanel({
                                   : { label: t("已读取 · 在服务器上"), tone: "text-success" }
                             : { label: t("待上传"), tone: "text-fg-subtle" };
                 return (
-                  <li key={item.id} className="flex items-start gap-1.5 rounded-md px-1 py-1">
+                  <li
+                    key={item.id}
+                    className="flex items-start gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-fg/[0.04]"
+                  >
                     <input
                       type="checkbox"
                       aria-label={t("选择 {{name}}", { name: item.name })}
                       checked={selectedIds.includes(item.id)}
                       onChange={() => toggle(item.id)}
-                      className="mt-0.5 size-3 shrink-0 accent-accent"
+                      className="mt-1 size-3 shrink-0 cursor-pointer accent-accent"
                     />
+                    <FileKindIcon name={item.name} size={14} className="mt-0.5 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <button
                         type="button"
                         onClick={() => onPreviewAttachment(item.id)}
-                        className="block w-full truncate text-left text-11 text-fg hover:underline"
+                        className="block w-full truncate text-left text-11 font-medium text-fg hover:underline"
                         title={item.path ?? item.name}
                       >
                         {item.name}
@@ -681,6 +686,14 @@ export function WorkspacePanel({
                       <p className="truncate text-10 text-fg-subtle">
                         {formatSize(item.size)} · <span className={status.tone}>{status.label}</span>
                       </p>
+                      {item.uploadState === "uploading" && item.remoteProgress != null && (
+                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-fg/10">
+                          <div
+                            className="h-full rounded-full bg-accent transition-[width] duration-200"
+                            style={{ width: `${Math.max(4, Math.min(100, item.remoteProgress))}%` }}
+                          />
+                        </div>
+                      )}
                       {detail && (
                         <p className="mt-0.5 break-words text-10 text-danger/90">{detail}</p>
                       )}

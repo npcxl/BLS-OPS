@@ -6,12 +6,14 @@ export function ToolbarIcon({
   label,
   icon: Icon,
   active,
+  activeTone = "accent",
   disabled,
   onClick,
 }: {
   label: string;
   icon: React.ElementType;
   active?: boolean;
+  activeTone?: "accent" | "neutral";
   disabled?: boolean;
   onClick?: () => void;
 }) {
@@ -20,12 +22,12 @@ export function ToolbarIcon({
       <button
         type="button"
         aria-label={label}
+        data-tauri-drag-region="false"
         disabled={disabled}
         onClick={onClick}
         className={cn(
           "flex h-7 w-7 cursor-pointer items-center justify-center rounded-[8px] text-fg-muted transition-colors duration-150 ease-out hover:bg-fg/8 hover:text-fg",
-          // 与顶栏 Select(iconOnly) 共用一套中性薄填充；激活态仅保留强调色与柔和底色。
-          active && "bg-fg/10 text-accent",
+          active && (activeTone === "neutral" ? "bg-fg/10 text-fg" : "bg-fg/10 text-accent"),
           disabled && "pointer-events-none opacity-40",
         )}
       >

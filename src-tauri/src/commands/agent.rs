@@ -78,6 +78,15 @@ pub struct AgentStartRequest {
     pub carry_usage: Option<TokenUsage>,
     #[serde(default)]
     pub max_rounds: Option<u32>,
+    /// 单条命令超时（秒）；`None` = 默认 10 分钟。
+    #[serde(default)]
+    pub command_timeout_seconds: Option<u64>,
+    /// 审批等待超时（秒）；`None` = 默认 5 分钟，`Some(0)` = 不超时。
+    #[serde(default)]
+    pub approval_timeout_seconds: Option<u64>,
+    /// 受保护路径（POSIX 绝对路径前缀）：命中写入/删除时即使完全访问模式也强制二次确认。
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
     /// 这条会话选中的模型（provider id）；`None` = 默认提供方。
     #[serde(default)]
     pub provider_id: Option<String>,
@@ -210,6 +219,9 @@ pub async fn agent_start(
         plan_required: request.plan_required,
         carry_plan: request.plan,
         max_rounds: request.max_rounds,
+        command_timeout_seconds: request.command_timeout_seconds,
+        approval_timeout_seconds: request.approval_timeout_seconds,
+        protected_paths: request.protected_paths,
         provider_id: request.provider_id,
         locale: request.locale,
         reply_language: request.reply_language,
@@ -264,6 +276,15 @@ pub struct AgentResumeRequest {
     pub enabled_builtins: Option<Vec<String>>,
     #[serde(default)]
     pub max_rounds: Option<u32>,
+    /// 单条命令超时（秒）；`None` = 默认 10 分钟。
+    #[serde(default)]
+    pub command_timeout_seconds: Option<u64>,
+    /// 审批等待超时（秒）；`None` = 默认 5 分钟，`Some(0)` = 不超时。
+    #[serde(default)]
+    pub approval_timeout_seconds: Option<u64>,
+    /// 受保护路径（POSIX 绝对路径前缀）：命中写入/删除时即使完全访问模式也强制二次确认。
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
     /// 界面语言（`zh-CN` / `en`）：决定系统提示词用哪种语言写；不传按中文。
     #[serde(default)]
     pub locale: Option<String>,
@@ -594,6 +615,9 @@ pub async fn agent_resume(
         plan_required: request.plan_required,
         carry_plan: request.plan,
         max_rounds: request.max_rounds,
+        command_timeout_seconds: request.command_timeout_seconds,
+        approval_timeout_seconds: request.approval_timeout_seconds,
+        protected_paths: request.protected_paths,
         carry_steps: steps,
         child_run: false,
     };

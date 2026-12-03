@@ -41,6 +41,7 @@ import type {
   RedisKeyInfo,
   RedisValuePayload,
 } from "@/api/types/database";
+import { ConnectionErrorCard } from "../ConnectionErrorCard";
 import { NewKeyDialog } from "./RedisNewKeyDialog";
 import { ValuePanel } from "./RedisKeyDetail";
 import { RedisKeyGrid } from "./RedisKeyGrid";
@@ -539,30 +540,6 @@ export function RedisWorkspace({ profile }: { profile: DatabaseProfile }) {
         onViewChange={setView}
       />
 
-      {/* 连接错误：只留一条，位置固定在网格上方，不弹第二个 toast */}
-      {connection.error && !connection.connected && (
-        <div className="flex shrink-0 items-start gap-2 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-11 text-danger">
-          <TriangleAlert size={12} className="mt-0.5 shrink-0" />
-          <div className="min-w-0 flex-1">
-            <p className="break-words leading-relaxed">{connection.error.message}</p>
-            {connection.error.detail && (
-              <p className="mt-0.5 break-words text-10 text-fg-subtle">
-                {connection.error.detail}
-              </p>
-            )}
-          </div>
-          <Button
-            variant="ghost"
-            size="xs"
-            className="shrink-0"
-            onClick={() => connection.reconnect()}
-          >
-            {t("重试")}
-          </Button>
-        </div>
-      )}
-
-
       {/* 主体：键数据主区（上）+ 键值编辑器（下，参考图的底部停靠） */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <CopyNotice status={copyStatus} label={copyLabel || undefined} />
@@ -668,6 +645,13 @@ export function RedisWorkspace({ profile }: { profile: DatabaseProfile }) {
             </span>
           </div>
           </>
+        ) : connection.error && !connection.connecting ? (
+          <ConnectionErrorCard
+            name={profile.name}
+            error={connection.error}
+            onRetry={connection.connect}
+            className="flex-1"
+          />
         ) : (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6">
             {connection.connecting ? (
@@ -679,12 +663,9 @@ export function RedisWorkspace({ profile }: { profile: DatabaseProfile }) {
               </>
             ) : (
               <>
-                <TriangleAlert
-                  size={18}
-                  className={connection.error ? "text-danger" : "text-fg-subtle"}
-                />
+                <TriangleAlert size={18} className="text-fg-subtle" />
                 <p className="max-w-md text-center text-12 leading-relaxed text-fg-muted">
-                  {connection.error?.message ?? t("连接已关闭，未连接到 Redis。")}
+                  {t("连接已关闭，未连接到 Redis。")}
                 </p>
                 <Button variant="secondary" size="sm" onClick={() => connection.reconnect()}>
                   <RefreshCw size={12} />

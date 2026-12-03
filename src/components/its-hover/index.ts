@@ -1,4 +1,6 @@
 export { default as ArrowNarrowRightIcon } from "./arrow-narrow-right-icon";
+export { default as BrandAiStudioIcon } from "./brand-ai-studio-icon";
+export { default as BrandChromeIcon } from "./brand-chrome-icon";
 export { default as CameraOffIcon } from "./camera-off-icon";
 export { default as CheckedIcon } from "./checked-icon";
 export { default as ClockIcon } from "./clock-icon";

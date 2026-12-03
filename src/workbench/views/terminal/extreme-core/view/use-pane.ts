@@ -21,11 +21,12 @@ import { beginPaneOuterDrag } from "../pane-outer-drag";
 import { paneLayout } from "../pane-layout";
 
 export interface PaneDeps {
+  active: boolean;
   workspaceId: string | null;
   setAskError: Dispatch<SetStateAction<string | null>>;
 }
 
-export function usePane({ workspaceId, setAskError }: PaneDeps) {
+export function usePane({ active, workspaceId, setAskError }: PaneDeps) {
   /** 统一右栏：已打开标签 + 收起 / 分栏 / 展开。 */
   const paneTab = useExtremeStore((state) => state.paneTab);
   const paneLists = useExtremeStore((state) => state.paneLists);
@@ -126,7 +127,7 @@ export function usePane({ workspaceId, setAskError }: PaneDeps) {
   const [roomWidth, setRoomWidth] = useState(0);
   useEffect(() => {
     const row = rowRef.current;
-    if (!row) return undefined;
+    if (!active || !row) return undefined;
     const measure = () => {
       const rail = railRef.current?.clientWidth ?? 0;
       // The workspace card has an 8px margin on each side.
@@ -141,7 +142,7 @@ export function usePane({ workspaceId, setAskError }: PaneDeps) {
     observer.observe(row);
     if (railRef.current) observer.observe(railRef.current);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
   /**
    * `paneWidth` = 用户首选宽度（持久化）；
    * `paneFit` = 当前窗口实际能显示出来的宽度（临时压缩，不写回 store）。

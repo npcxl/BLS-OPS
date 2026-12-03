@@ -947,6 +947,21 @@ export interface ExtremeState {
    */
   reports: Record<string, ExecutionReport[]>;
 
+  /** 任务历史浮层开关（由统一应用标题栏与超能侧栏共用）。 */
+  historyOpen: boolean;
+  setHistoryOpen: (open: boolean) => void;
+  /** 统一标题栏触发右栏收起/展开的请求序号（交由 usePane 同步处理外拖窗口宽度回收）。 */
+  paneToggleRequest: number;
+  requestPaneToggle: () => void;
+
+  /**
+   * 独立于 SSH 的模式显示与恢复入口（冷启动默认进入超能、标题栏下拉切回超能都走这里）。
+   *
+   * * 离开前已有打开的对话 → 原样恢复现场（对话、草稿、右栏、阅读位置）；
+   * * 冷启动有历史 → 自动恢复最近一次有效对话及草稿（无连接时只读，绝不伪造 sessionId 或自动连 SSH）；
+   * * 首次使用无历史 → 显示超能欢迎页（不创建空对话）。
+   */
+  openExtremeMode: (resolveSession?: (serverId: string) => string | null) => void;
   /**
    * 进入超能：`serverId` 是服务器配置，`sessionId` 是这次连接。
    *
@@ -1315,6 +1330,86 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   tasks: {},
   taskVersions: {},
   reports: {},
+  historyOpen: false,
+  setHistoryOpen: (historyOpen) => set({ historyOpen }),
+  paneToggleRequest: 0,
+  requestPaneToggle: () => set((state) => ({ paneToggleRequest: state.paneToggleRequest + 1 })),
+  openExtremeMode: (resolveSession) => {
+    const state = get();
+    const resolveFor = (serverId: string | null): string | null => {
+      if (!serverId) return null;
+      return state.connections[serverId]?.sessionId ?? resolveSession?.(serverId) ?? null;
+    };
+
+    // 1. 本次运行期间已有打开的对话：只切回显示，完整保留现场。
+    if (state.workspaceId && state.workspaces.some((entry) => entry.id === state.workspaceId)) {
+      const liveSession = resolveFor(state.serverId) ?? state.sessionId;
+      const connections =
+        state.serverId && liveSession && !state.connections[state.serverId]
+          ? {
+              ...state.connections,
+              [state.serverId]: { sessionId: liveSession, host: state.serverHost },
+            }
+          : state.connections;
+      set({ active: true, sessionId: liveSession || null, connections });
+      return;
+    }
+
+    // 2. 冷启动或尚未加载对话时，优先恢复最近一次有效对话及草稿（绝不伪造 sessionId）。
+    const latest = [...state.workspaces].sort(
+      (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
+    )[0];
+    if (latest) {
+      const liveSession = resolveFor(latest.serverId);
+      const entryTab = state.paneByWorkspace[latest.id] ?? "files";
+      const entryList = state.paneLists[latest.id]?.length ? state.paneLists[latest.id] : [entryTab];
+      const nextPrefs = state.chatPrefsByWorkspace[latest.id] ?? defaultChatPrefs();
+      const paneView = paneViewFor(state.paneViewByWorkspace, latest.id);
+      const paneMap = state.paneViewByWorkspace[latest.id]
+        ? state.paneViewByWorkspace
+        : { ...state.paneViewByWorkspace, [latest.id]: paneView };
+      if (paneMap !== state.paneViewByWorkspace) writePaneViews(paneMap);
+      const rail = railCollapsedFor(state.railByWorkspace, latest.id);
+      const railMap = Object.prototype.hasOwnProperty.call(state.railByWorkspace, latest.id)
+        ? state.railByWorkspace
+        : { ...state.railByWorkspace, [latest.id]: rail };
+      if (railMap !== state.railByWorkspace) writeRailViews(railMap);
+      const connections =
+        latest.serverId && liveSession && !state.connections[latest.serverId]
+          ? {
+              ...state.connections,
+              [latest.serverId]: { sessionId: liveSession, host: latest.host },
+            }
+          : state.connections;
+      set({
+        active: true,
+        ...loadWorkspace(latest),
+        chatPrefs: nextPrefs,
+        paneView,
+        paneViewByWorkspace: paneMap,
+        railCollapsed: rail,
+        railByWorkspace: railMap,
+        sessionId: liveSession || null,
+        connections,
+        paneTab: entryTab,
+        paneLists: { ...state.paneLists, [latest.id]: entryList },
+        paneMru: {
+          ...state.paneMru,
+          [latest.id]: state.paneMru[latest.id]?.length ? state.paneMru[latest.id] : [entryTab],
+        },
+        terminalPane: state.terminalPaneByWorkspace[latest.id] ?? "output",
+        panelShown: false,
+      });
+      return;
+    }
+
+    // 3. 首次使用且无历史：打开超能欢迎页，不自动建空对话、不自动发起 SSH。
+    set({
+      active: true,
+      workspaceId: null,
+      railCollapsed: false,
+    });
+  },
   addWorkspace: (folders, attachments = []) => {
     const state = get();
     if (!state.sessionId || !state.server || state.executing) return;

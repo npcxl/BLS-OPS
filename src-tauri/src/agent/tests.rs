@@ -1435,6 +1435,9 @@ mod loop_tests {
             plan_required: false,
             carry_plan: None,
             max_rounds,
+            command_timeout_seconds: None,
+            approval_timeout_seconds: None,
+            protected_paths: Vec::new(),
             carry_steps: Vec::new(),
             child_run: false,
         }
@@ -4400,4 +4403,62 @@ fn archive_commands_are_named_by_what_they_do() {
             "{command}"
         );
     }
+}
+
+#[test]
+fn matched_protected_path_matches_exact_subpath_traversal_and_shell_writes() {
+    use super::runner::matched_protected_path;
+    let protected = vec!["/etc/nginx/".to_string(), "/srv/prod".to_string()];
+
+    // Direct write_file inside protected directory
+    let planned_write = plan_tool(
+        "write_file",
+        &json!({ "path": "/etc/nginx/conf.d/app.conf", "content": "server {}" }),
+        "/root",
+        1,
+    )
+    .expect("plan write_file");
+    assert_eq!(
+        matched_protected_path(&protected, &planned_write, "/root").as_deref(),
+        Some("/etc/nginx")
+    );
+
+    // Sibling prefix must NOT match (/etc/nginx2 != /etc/nginx)
+    let planned_sibling = plan_tool(
+        "write_file",
+        &json!({ "path": "/etc/nginx2/app.conf", "content": "server {}" }),
+        "/root",
+        1,
+    )
+    .expect("plan sibling");
+    assert_eq!(
+        matched_protected_path(&protected, &planned_sibling, "/root"),
+        None
+    );
+
+    // Shell redirection with traversal normalization (/tmp/../srv/prod/.env -> /srv/prod/.env)
+    let planned_traversal = plan_tool(
+        "run_command",
+        &json!({ "command": "echo A=1 > /tmp/../srv/prod/.env" }),
+        "/root",
+        1,
+    )
+    .expect("plan traversal");
+    assert_eq!(
+        matched_protected_path(&protected, &planned_traversal, "/root").as_deref(),
+        Some("/srv/prod")
+    );
+
+    // Shell redirection target
+    let planned_shell = plan_tool(
+        "run_command",
+        &json!({ "command": "echo hi > /srv/prod/release.txt" }),
+        "/root",
+        1,
+    )
+    .expect("plan shell");
+    assert_eq!(
+        matched_protected_path(&protected, &planned_shell, "/root").as_deref(),
+        Some("/srv/prod")
+    );
 }

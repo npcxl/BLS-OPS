@@ -67,6 +67,7 @@ export type IconProps = AnimatedIconProps;
 /** 统一图标组件类型，用于「图标作为值」的场景（导航表、页签表等）。 */
 export type IconComponent = ComponentType<IconProps>;
 export type { AnimatedIconHandle } from "@/components/its-hover";
+export { BrandAiStudioIcon, BrandChromeIcon } from "@/components/its-hover";
 
 /** itshover 没有对应图形的功能图标白名单。 */
 export * from "./lucide";

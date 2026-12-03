@@ -42,8 +42,16 @@ function directKeysInSource(): { key: string; file: string }[] {
     for (const match of text.matchAll(DIRECT_KEY)) {
       const raw = match[1] ?? match[2] ?? match[3];
       const key = raw ? unescapeKey(raw) : "";
-      // 模板插值 / 只含标点的 key 不是可对照的静态文案。
-      if (key && !key.includes("${") && /[A-Za-z]/.test(key)) found.push({ key, file: path });
+      /*
+       * 模板插值不是可对照的静态文案。
+       *
+       * 这里**不再**要求 key 含英文字母：纯中文 key（"任务列表" / "搜索任务或
+       * 服务器…"）同样需要英文译文，之前用 `/[A-Za-z]/` 过滤把它们整批放过了，
+       * 英文界面里就会直接回退成中文。只跳过"纯符号"的 key（`—`、`…`、`·`）。
+       */
+      if (key && !key.includes("${") && /[A-Za-z\u3400-\u9fff]/.test(key)) {
+        found.push({ key, file: path });
+      }
     }
   }
   return found;

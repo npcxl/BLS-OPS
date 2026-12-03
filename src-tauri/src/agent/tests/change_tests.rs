@@ -323,6 +323,9 @@ fn input() -> AgentInput {
         plan_required: false,
         carry_plan: None,
         max_rounds: None,
+        command_timeout_seconds: None,
+        approval_timeout_seconds: None,
+        protected_paths: Vec::new(),
         carry_steps: Vec::new(),
         child_run: false,
     }

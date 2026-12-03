@@ -1,3 +1,4 @@
+import type { MouseEventHandler } from "react";
 import { useTranslation } from "react-i18next";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { NavModule } from "@/workbench/types";
@@ -17,15 +18,17 @@ import {
 
 /**
  * Primary Navigation Rail — the far-left icon strip.
- * Icons only, label reveals on hover, accent highlight for the active module.
+ * Icons only, with labels on hover and a neutral highlight for the active item.
  */
 
-interface NavItem {
-  id: NavModule;
+export interface NavigationRailItem<T extends string> {
+  id: T;
   label: string;
   icon: IconComponent;
   divider?: boolean;
 }
+
+type NavItem = NavigationRailItem<NavModule>;
 
 /**
  * 暂时不上的模块：**只隐藏入口**，不动类型、store 与视图。
@@ -50,7 +53,17 @@ export const NAV_ITEMS: NavItem[] = (
   ] satisfies NavItem[]
 ).filter((item) => !HIDDEN_MODULES.has(item.id));
 
-function RailButton({ item, active, onClick }: { item: NavItem; active: boolean; onClick: () => void }) {
+function RailButton({
+  item,
+  active,
+  onClick,
+  onMouseDown,
+}: {
+  item: NavigationRailItem<string>;
+  active: boolean;
+  onClick: () => void;
+  onMouseDown?: MouseEventHandler<HTMLButtonElement>;
+}) {
   const { t } = useTranslation();
   const Icon = item.icon;
   const label = t(item.label);
@@ -58,28 +71,57 @@ function RailButton({ item, active, onClick }: { item: NavItem; active: boolean;
     <button
       type="button"
       onClick={onClick}
+      onMouseDown={onMouseDown}
       aria-label={label}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group relative flex h-10 w-10 items-center justify-center rounded-[10px] outline-none transition-colors",
+        "group relative flex h-10 w-10 items-center justify-center rounded-[10px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-accent",
         // 悬停轻填充、激活再深一档：层次靠底色，不靠描边或高光。
         active
-          ? "bg-fg/[0.06] text-accent"
+          ? "bg-fg/[0.06] text-fg"
           : "text-fg-subtle hover:bg-fg/[0.05] hover:text-fg",
       )}
     >
-      {/* active indicator bar (left) */}
-      <span
-        className={cn(
-          "pointer-events-none absolute left-[-8px] h-5 w-[3px] rounded-r-full bg-accent transition-all duration-200",
-          active ? "opacity-100 scale-y-100" : "opacity-0 scale-y-0",
-        )}
-      />
       <Icon size={19} className="transition-transform duration-200 group-hover:scale-110" color="currentColor" />
-      <span className="pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-[8px] bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 shadow-lg transition-opacity duration-100 group-hover:opacity-100">
+      <span aria-hidden="true" className="pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-[8px] bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 shadow-lg transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
         {label}
       </span>
     </button>
+  );
+}
+
+export function PrimaryNavigationRail<T extends string>({
+  items,
+  activeId,
+  label,
+  onSelect,
+  onItemMouseDown,
+}: {
+  items: readonly NavigationRailItem<T>[];
+  activeId: T | null;
+  label: string;
+  onSelect: (id: T) => void;
+  onItemMouseDown?: MouseEventHandler<HTMLButtonElement>;
+}) {
+  return (
+    <nav
+      className="relative z-30 flex w-[52px] shrink-0 flex-col items-center gap-1 py-2"
+      aria-label={label}
+    >
+      {items.map((item) =>
+        item.divider ? (
+          <div key={item.id} className="my-1.5 h-1" />
+        ) : (
+          <RailButton
+            key={item.id}
+            item={item}
+            active={activeId === item.id}
+            onClick={() => onSelect(item.id)}
+            onMouseDown={onItemMouseDown}
+          />
+        ),
+      )}
+    </nav>
   );
 }
 
@@ -87,18 +129,5 @@ export function NavigationRail() {
   const activeModule = useWorkbenchStore((s) => s.activeModule);
   const openModuleTab = useWorkbenchStore((s) => s.openModuleTab);
 
-  return (
-    <nav
-      className="relative z-30 flex w-[52px] shrink-0 flex-col items-center gap-1 py-2"
-      aria-label="Navigation"
-    >
-      {NAV_ITEMS.map((item) =>
-        item.divider ? (
-          <div key="divider" className="my-1.5 h-1" />
-        ) : (
-          <RailButton key={item.id} item={item} active={activeModule === item.id} onClick={() => openModuleTab(item.id)} />
-        ),
-      )}
-    </nav>
-  );
+  return <PrimaryNavigationRail items={NAV_ITEMS} activeId={activeModule} label="Navigation" onSelect={openModuleTab} />;
 }

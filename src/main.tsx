@@ -7,7 +7,8 @@ import { DesktopNotificationWindow } from "@/desktop-notification/window";
 import { initTheme } from "@/hooks/use-theme";
 import { initDensity } from "@/hooks/use-density";
 import { initTerminalFont } from "@/workbench/views/terminal/terminal-font";
-import { hydrateExtremeStore } from "@/stores/extreme-store";
+import { hydrateExtremeStore, useExtremeStore } from "@/stores/extreme-store";
+import { isDetachedSqlWindow } from "@/workbench/views/database/detached-sql";
 import "./styles/globals.css";
 // i18n 必须在任何组件渲染前初始化（副作用导入，同步 init，见 src/i18n/index.ts）。
 import "@/i18n";
@@ -82,9 +83,12 @@ const content =
     <App />
   );
 
-if (view === undefined) {
-  // 主窗口先在数据库恢复对话，再挂载：避免先闪一份旧 localStorage 再整页跳。
-  void hydrateExtremeStore().finally(() => root.render(content));
+if (view === undefined && !isDetachedSqlWindow()) {
+  // 主窗口先在数据库恢复对话，再默认进入超能模式并挂载：避免先闪普通工作台或旧缓存。
+  void hydrateExtremeStore().finally(() => {
+    useExtremeStore.getState().openExtremeMode();
+    root.render(content);
+  });
 } else {
   root.render(content);
 }

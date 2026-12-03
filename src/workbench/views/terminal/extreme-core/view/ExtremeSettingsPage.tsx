@@ -10,9 +10,9 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { Cpu, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import { cn } from "@/lib/cn";
 import { opsApi } from "@/api/ops-api";
 import {
   effectiveModelSetting,
@@ -20,11 +20,16 @@ import {
   type ModelSetting,
 } from "@/stores/extreme-store";
 import {
+  APPROVAL_TIMEOUT_OPTIONS,
+  COMMAND_TIMEOUT_OPTIONS,
+  MAX_ROUNDS_OPTIONS,
   useExtremeSettingsStore,
   type MotionMode,
   type NewTaskPane,
   type PlanCardMode,
   type ReplyLanguage,
+  type SendShortcut,
+  type SendWhileRunningMode,
   type ToolDetailMode,
 } from "@/stores/extreme-settings-store";
 import type { ContextMode, OutputStyle } from "../chat-context";
@@ -37,27 +42,32 @@ import {
   type ProviderChoice,
 } from "../model-choice";
 import { AiProviderSettings } from "@/workbench/settings-ai";
-import { ExtremePageShell } from "./ExtremePageShell";
+import { SettingsLayout, type SettingsNavItem } from "@/workbench/SettingsLayout";
+import { useSettingsNavigation, type ExtremeSettingsCategory } from "@/workbench/settings-navigation";
+import { ListGroup, Switch } from "@/workbench/settings-parts";
+
+const CATEGORIES: readonly SettingsNavItem<ExtremeSettingsCategory>[] = [
+  { id: "models", title: "模型与供应商", icon: Cpu },
+  { id: "conversation", title: "对话与上下文", icon: Quote },
+  { id: "execution", title: "执行与计划", icon: ListTodo },
+  { id: "notifications", title: "通知", icon: Inbox },
+  { id: "appearance", title: "界面与动效", icon: Monitor },
+];
 
 function Section({
-  title,
+  hidden,
   description,
   children,
 }: {
-  title: string;
+  hidden: boolean;
   description?: string;
   children: ReactNode;
 }) {
   return (
-    <section className="rounded-xl border border-line/60 bg-surface-1/40">
-      <header className="border-b border-line/50 px-4 py-2.5">
-        <h2 className="text-12 font-medium text-fg">{title}</h2>
-        {description && (
-          <p className="mt-0.5 text-10 leading-4 text-fg-subtle">{description}</p>
-        )}
-      </header>
-      <div className="space-y-3 px-4 py-3">{children}</div>
-    </section>
+    <div hidden={hidden} className="space-y-3">
+      {description && <p className="page-form-help">{description}</p>}
+      <ListGroup>{children}</ListGroup>
+    </div>
   );
 }
 
@@ -71,12 +81,12 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start gap-x-4 gap-y-1.5">
-      <div className="min-w-[190px] flex-1">
-        <p className="text-11 text-fg">{label}</p>
-        {hint && <p className="mt-0.5 text-10 leading-4 text-fg-subtle">{hint}</p>}
+    <div className="page-form-row flex-wrap gap-y-1.5">
+      <div className="min-w-[min(100%,190px)] flex-1">
+        <p className="page-form-label">{label}</p>
+        {hint && <p className="page-form-help">{hint}</p>}
       </div>
-      <div className="w-[220px] shrink-0">{children}</div>
+      <div className="ml-auto w-[220px] max-w-full shrink-0">{children}</div>
     </div>
   );
 }
@@ -95,32 +105,12 @@ function Toggle({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div className={cn("flex items-start gap-3", disabled && "opacity-50")}>
+    <div className="page-form-row">
       <div className="min-w-0 flex-1">
-        <p className="text-11 text-fg">{label}</p>
-        {description && (
-          <p className="mt-0.5 text-10 leading-4 text-fg-subtle">{description}</p>
-        )}
+        <p className="page-form-label">{label}</p>
+        {description && <p className="page-form-help">{description}</p>}
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={label}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          "relative mt-0.5 h-4 w-7 shrink-0 rounded-full transition-colors",
-          checked ? "bg-accent/75" : "bg-surface-active",
-        )}
-      >
-        <span
-          className={cn(
-            "absolute top-0.5 size-3 rounded-full bg-surface-1 transition-[left]",
-            checked ? "left-3.5" : "left-0.5",
-          )}
-        />
-      </button>
+      <Switch label={label} checked={checked} disabled={disabled} onChange={onChange} />
     </div>
   );
 }
@@ -157,15 +147,15 @@ function SelectBox<T extends string | number>({
 }
 
 export function ExtremeSettingsPage({
-  onBack,
   onManagePermissions,
   onManageMcp,
 }: {
-  onBack: () => void;
   onManagePermissions: () => void;
   onManageMcp: () => void;
 }) {
   const { t } = useTranslation();
+  const category = useSettingsNavigation((state) => state.extremeCategory);
+  const setCategory = useSettingsNavigation((state) => state.setExtremeCategory);
   const settings = useExtremeSettingsStore();
   const workspaceId = useExtremeStore((state) => state.workspaceId);
   const chatPrefs = useExtremeStore((state) => state.chatPrefs);
@@ -276,21 +266,19 @@ export function ExtremeSettingsPage({
   };
 
   return (
-    <ExtremePageShell
-      title={t("设置")}
-      description={t("模型、对话、执行、通知与界面偏好")}
-      onBack={onBack}
+    <SettingsLayout
+      heading={t("设置")}
+      items={CATEGORIES.map((item) => ({ ...item, title: t(item.title) }))}
+      category={category}
+      onCategoryChange={setCategory}
     >
       <div className="flex flex-col gap-3">
-        <Section
-          title={t("模型与供应商")}
-          description={t("这里是超能模式的模型默认与能力来源；普通模式不再单独提供入口，但仍读取同一份配置。")}
-        >
+        <div hidden={category !== "models"}>
           <AiProviderSettings />
-        </Section>
+        </div>
 
         <Section
-          title={t("对话与上下文")}
+          hidden={category !== "conversation"}
           description={t("默认值用于新任务；当前会话可在输入框底栏覆盖，下面会显示实际生效值。")}
         >
           <Row
@@ -351,6 +339,20 @@ export function ExtremeSettingsPage({
             />
           </Row>
           <Row
+            label={t("发送快捷键")}
+            hint={t("适合多行贴日志或命令时改成 Ctrl/Cmd + Enter 发送，普通 Enter 换行。")}
+          >
+            <SelectBox
+              testId="send-shortcut"
+              value={settings.sendShortcut}
+              options={[
+                { value: "enter", label: t("Enter 发送") },
+                { value: "mod-enter", label: t("Ctrl/Cmd + Enter 发送") },
+              ]}
+              onChange={(value: SendShortcut) => settings.update({ sendShortcut: value })}
+            />
+          </Row>
+          <Row
             label={t("默认上下文预算")}
             hint={t("只影响本轮带入多少内容；模型窗口与最大输出仍由后端按模型能力校验。")}
           >
@@ -362,7 +364,7 @@ export function ExtremeSettingsPage({
             />
           </Row>
 
-          <div className="rounded-lg border border-line/50 px-3 py-2">
+          <div className="mt-1 space-y-1 rounded-lg bg-content/80 px-3 py-2">
             <div className="flex items-center gap-2">
               <p className="text-11 text-fg">{t("当前会话覆盖")}</p>
               <span className="text-10 text-fg-subtle">
@@ -429,14 +431,14 @@ export function ExtremeSettingsPage({
                     {item.custom ? t("自定义") : t("跟随默认")}
                   </span>
                   {item.custom && (
-                    <button
-                      type="button"
-                      className="shrink-0 text-10 text-accent hover:underline"
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       onClick={item.reset}
                       disabled={!workspaceId}
                     >
                       {t("恢复默认")}
-                    </button>
+                    </Button>
                   )}
                 </div>
               ))}
@@ -448,7 +450,7 @@ export function ExtremeSettingsPage({
         </Section>
 
         <Section
-          title={t("执行与计划")}
+          hidden={category !== "execution"}
           description={t("计划卡显隐与工具详情默认展开只影响界面；权限与审批仍在「权限」页。")}
         >
           <Row
@@ -480,12 +482,70 @@ export function ExtremeSettingsPage({
             />
           </Row>
           <Row
+            label={t("执行中发消息")}
+            hint={t("运行中直接发消息时的默认处理方式；输入框底栏仍可按次切换。")}
+          >
+            <SelectBox
+              testId="send-while-running-default"
+              value={settings.sendWhileRunning}
+              options={[
+                { value: "queue", label: t("排队等待完成") },
+                { value: "steer", label: t("补充给当前任务") },
+              ]}
+              onChange={(value: SendWhileRunningMode) =>
+                settings.update({ sendWhileRunning: value })
+              }
+            />
+          </Row>
+          <Row
+            label={t("最大执行轮数")}
+            hint={t("单次任务最多自动执行多少轮工具调用；简单巡检可调小，复杂部署可调大。")}
+          >
+            <SelectBox
+              testId="max-rounds"
+              value={settings.maxRounds}
+              options={MAX_ROUNDS_OPTIONS.map((n) => ({
+                value: n,
+                label: t("{{n}} 轮", { n }),
+              }))}
+              onChange={(value: number) => settings.update({ maxRounds: value })}
+            />
+          </Row>
+          <Row
+            label={t("单条命令超时")}
+            hint={t("单条远程命令的最长运行时间；构建或大文件解压可适当调长。")}
+          >
+            <SelectBox
+              testId="command-timeout"
+              value={settings.commandTimeoutSeconds}
+              options={COMMAND_TIMEOUT_OPTIONS.map((sec) => ({
+                value: sec,
+                label: t("{{n}} 分钟", { n: Math.round(sec / 60) }),
+              }))}
+              onChange={(value: number) => settings.update({ commandTimeoutSeconds: value })}
+            />
+          </Row>
+          <Row
+            label={t("审批等待超时")}
+            hint={t("写/危险操作挂起等待人工确认的最长时间；选「不超时」将一直等待直到你操作或取消。")}
+          >
+            <SelectBox
+              testId="approval-timeout"
+              value={settings.approvalTimeoutSeconds}
+              options={APPROVAL_TIMEOUT_OPTIONS.map((sec) => ({
+                value: sec,
+                label: sec === 0 ? t("不超时") : t("{{n}} 分钟", { n: Math.round(sec / 60) }),
+              }))}
+              onChange={(value: number) => settings.update({ approvalTimeoutSeconds: value })}
+            />
+          </Row>
+          <Row
             label={t("执行前说明")}
             hint={t("每组操作开始前保留一句简短说明；相同目的连续命令共用一次，目的改变时再补。")}
           >
             <span className="text-11 text-fg-muted">{t("始终开启")}</span>
           </Row>
-          <div className="flex flex-wrap gap-2 border-t border-line/50 pt-2">
+          <div className="flex flex-wrap gap-2 px-3 py-2">
             <Button variant="ghost" size="sm" onClick={onManagePermissions}>
               {t("管理权限与备份")}
             </Button>
@@ -496,7 +556,7 @@ export function ExtremeSettingsPage({
         </Section>
 
         <Section
-          title={t("通知")}
+          hidden={category !== "notifications"}
           description={t("只在主窗口最小化、隐藏或收进托盘时发桌面通知；主窗口可见时只在会话里显示状态。重进与历史恢复不补发。")}
         >
           <Toggle
@@ -528,7 +588,7 @@ export function ExtremeSettingsPage({
           />
         </Section>
 
-        <Section title={t("界面与动效")}>
+        <Section hidden={category !== "appearance"}>
           <Toggle
             label={t("跟随最新回复")}
             description={t("在底部时平滑跟随；向上阅读时暂停，点「回到底部」恢复。")}
@@ -565,10 +625,7 @@ export function ExtremeSettingsPage({
           </Row>
         </Section>
 
-        <p className="px-1 pb-2 text-10 leading-4 text-fg-subtle">
-          {t("默认值只影响之后新建的任务；当前会话可用上面的「恢复默认」逐项切换。模型与连接测试仍需保存成功后才生效。")}
-        </p>
       </div>
-    </ExtremePageShell>
+    </SettingsLayout>
   );
 }

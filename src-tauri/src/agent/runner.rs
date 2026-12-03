@@ -104,6 +104,75 @@ pub fn permission_decision(
     }
 }
 
+fn normalize_posix_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in trimmed.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                parts.pop();
+            }
+            seg => parts.push(seg),
+        }
+    }
+    if parts.is_empty() {
+        Some("/".to_string())
+    } else {
+        Some(format!("/{}", parts.join("/")))
+    }
+}
+
+fn path_matches_protected(candidate: &str, protected: &str) -> bool {
+    let Some(cand) = normalize_posix_path(candidate) else {
+        return false;
+    };
+    let Some(prot) = normalize_posix_path(protected) else {
+        return false;
+    };
+    if prot == "/" {
+        return true;
+    }
+    cand == prot || cand.starts_with(&format!("{prot}/"))
+}
+
+/// 检查一次写 / 删操作是否命中用户配置的受保护路径（含子路径）。
+pub(crate) fn matched_protected_path(
+    protected_paths: &[String],
+    planned: &PlannedTool,
+    base_cwd: &str,
+) -> Option<String> {
+    if protected_paths.is_empty() {
+        return None;
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(path) = planned.path.as_deref() {
+        if path.starts_with('/') {
+            candidates.push(path.to_string());
+        } else if !path.trim().is_empty() {
+            candidates.push(format!("{}/{}", base_cwd.trim_end_matches('/'), path));
+        }
+    }
+    for target in super::tools::shell_write_targets(&planned.display, base_cwd) {
+        candidates.push(target);
+    }
+    for raw_prot in protected_paths {
+        let Some(prot) = normalize_posix_path(raw_prot) else {
+            continue;
+        };
+        if candidates
+            .iter()
+            .any(|cand| path_matches_protected(cand, &prot))
+        {
+            return Some(prot);
+        }
+    }
+    None
+}
+
 impl PermissionMode {
     pub fn from_wire(value: Option<&str>, auto_approve_writes: bool) -> Self {
         match value.map(str::trim) {
@@ -200,6 +269,12 @@ pub struct AgentInput {
     /// 恢复 / 续跑时带到本轮的计划（用于系统提示词与快照恢复）。
     pub carry_plan: Option<AgentPlan>,
     pub max_rounds: Option<u32>,
+    /// 单条命令超时（秒）；`None` = 默认 [`MAX_COMMAND_SECONDS`]。
+    pub command_timeout_seconds: Option<u64>,
+    /// 审批等待超时（秒）；`None` = 默认 [`APPROVAL_SECONDS`]，`Some(0)` = 不超时。
+    pub approval_timeout_seconds: Option<u64>,
+    /// 受保护路径（POSIX 绝对路径前缀）：写入/删除命中时即使完全访问也强制确认。
+    pub protected_paths: Vec<String>,
     /// Internal child runs are read-only and cannot delegate recursively.
     pub(crate) child_run: bool,
     /**
@@ -2620,7 +2695,7 @@ pub(crate) async fn run_loop(
     resolved_effort: Option<&str>,
 ) -> Result<String, StopReason> {
     let started = Instant::now();
-    let rounds = input.max_rounds.unwrap_or(MAX_ROUNDS).clamp(1, MAX_ROUNDS);
+    let rounds = input.max_rounds.unwrap_or(MAX_ROUNDS).clamp(1, 80);
     // 备份策略在运行开始时定下来：中途改权限页不影响已发起的任务。
     let backup_policy = BackupPolicy {
         before_write: input.backup_before_write,
@@ -4159,7 +4234,18 @@ pub(crate) async fn run_loop(
                 last_archive = archive_now;
             }
 
-            let severe = severe_operation_reason_lang(&planned, lang);
+            let step_cwd_for_policy = handle.snapshot().cwd;
+            let protected_hit = if risk != ToolRisk::Read {
+                matched_protected_path(&input.protected_paths, &planned, &step_cwd_for_policy)
+            } else {
+                None
+            };
+            let severe = severe_operation_reason_lang(&planned, lang).or_else(|| {
+                protected_hit.as_ref().map(|path| match lang {
+                    Lang::Zh => format!("命中受保护路径 {path}"),
+                    Lang::En => format!("targets protected path {path}"),
+                })
+            });
             /*
              * 只读模式不是"每次都确认"，而是**直接拒绝**写 / 危险操作：
              * 不产生审批，也不下发命令；模型拿到原因后应改用只读方案。
@@ -4167,7 +4253,9 @@ pub(crate) async fn run_loop(
             let decision =
                 permission_decision(input.permission_mode, &planned, input.auto_approve_writes);
             let read_only_blocked = decision == PermissionDecision::Block;
-            let needs_approval = decision == PermissionDecision::Confirm && decided != Some(true);
+            let needs_approval = (decision == PermissionDecision::Confirm
+                || (protected_hit.is_some() && !read_only_blocked))
+                && decided != Some(true);
             if let Some(reason) = &severe {
                 planned.impact = Some(match planned.impact.take() {
                     Some(impact) if !impact.is_empty() => match lang {
@@ -4564,8 +4652,17 @@ pub(crate) async fn run_loop(
                      */
                     let step_cwd = handle.snapshot().cwd;
                     // 截止时刻在挂起前定死：事件、快照、等待超时用的是同一个值，
-                    // 界面倒计时与后端实际放弃的时刻才不会各说各话。
-                    let deadline = crate::db::AppDb::now() + (APPROVAL_SECONDS as i64) * 1000;
+                    // 界面倒计时与后端实际放弃的时刻才不会各说各话。0 = 不超时。
+                    let effective_approval_secs = match input.approval_timeout_seconds {
+                        Some(0) => 0,
+                        Some(secs) => secs.clamp(60, 24 * 3600),
+                        None => APPROVAL_SECONDS,
+                    };
+                    let deadline = if effective_approval_secs == 0 {
+                        0
+                    } else {
+                        crate::db::AppDb::now() + (effective_approval_secs as i64) * 1000
+                    };
                     let pending_change = change_id.clone();
                     handle.update(|snapshot| {
                         // 快照里的状态也要是"在等确认"，否则重进会显示成"执行中"。
@@ -4748,12 +4845,12 @@ pub(crate) async fn run_loop(
                             return Err(StopReason::Failed(match lang {
                                 Lang::Zh => format!(
                                     "确认已过期（等待超过 {} 分钟），已停止（停在「{}」）",
-                                    APPROVAL_SECONDS / 60,
+                                    (effective_approval_secs / 60).max(1),
                                     describe_step(&raw.name, &args)
                                 ),
                                 Lang::En => format!(
                                     "The approval expired after {} minutes; stopped (at \"{}\")",
-                                    APPROVAL_SECONDS / 60,
+                                    (effective_approval_secs / 60).max(1),
                                     describe_step(&raw.name, &args)
                                 ),
                             }));
@@ -4922,7 +5019,11 @@ pub(crate) async fn run_loop(
             let remaining = Duration::from_secs(MAX_TOTAL_SECONDS)
                 .saturating_sub(started.elapsed())
                 .max(Duration::from_secs(1));
-            let timeout = planned.timeout.min(remaining);
+            let cmd_timeout = input
+                .command_timeout_seconds
+                .map(|secs| Duration::from_secs(secs.clamp(30, 3600)))
+                .unwrap_or(planned.timeout);
+            let timeout = cmd_timeout.min(remaining);
             let began = Instant::now();
 
             /*
@@ -5538,6 +5639,21 @@ fn question_answer_text(question: &PendingQuestion, answer: &QuestionAnswer) -> 
 
 async fn wait_approval(handle: &AgentHandle, call_id: &str, deadline: i64) -> Decision {
     let receiver = handle.wait_approval(call_id);
+    if deadline <= 0 {
+        return tokio::select! {
+            _ = handle.cancel().cancelled() => {
+                handle.forget_approval(call_id);
+                Decision::Cancelled
+            }
+            result = receiver => {
+                match result {
+                    Ok(true) => Decision::Allow,
+                    Ok(false) => Decision::Deny,
+                    Err(_) => Decision::Timeout,
+                }
+            }
+        };
+    }
     // 按截止时刻算剩余：从"挂起"到"开始等待"之间还有事件广播等开销，
     // 固定 5 分钟会让实际超时比界面倒计时晚一截。
     let remaining = (deadline - crate::db::AppDb::now()).max(0) as u64;

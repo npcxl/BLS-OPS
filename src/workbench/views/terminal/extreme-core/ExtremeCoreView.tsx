@@ -7,7 +7,8 @@ import type {
 } from "@/api/types/agent";
 import AeroShards from "@/components/backgrounds/aero-shards";
 import Galaxy from "@/components/backgrounds/galaxy";
-import { isMacOS } from "@/lib/platform";
+import { Loader2 } from "@/components/icons";
+import { pushToast } from "@/components/ui/toast";
 import { toAppError } from "@/lib/app-error";
 import { cn } from "@/lib/cn";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { useDomainStore } from "@/stores/domain-store";
+import { useSessionStore } from "@/stores/session-store";
 import {
   effectivePermission,
   useExtremePermissionsStore,
@@ -66,14 +68,13 @@ import {
   forgetAgentWait,
   waitForAgentRun,
 } from "./agent-run";
-import { ExtremeHeader } from "./ExtremeHeader";
 import { ServiceCandidates } from "./ServiceCandidates";
 import { WelcomeIntro } from "./WelcomeIntro";
-import { TaskSidebar, type RailPage } from "./TaskSidebar";
-import { NewTaskDialog } from "./NewTaskDialog";
+import { ExtremeNavigationRail, type ExtremeManagementPage } from "./ExtremeNavigationRail";
+import { TaskSidebar } from "./TaskSidebar";
+import { NewTaskPage } from "./NewTaskPage";
 import { ExtremeSettingsPage } from "./view/ExtremeSettingsPage";
 import { MemorySettings } from "./view/MemorySettings";
-import { ExtremePageShell } from "./view/ExtremePageShell";
 import { ExtremePermissionsPage } from "./view/ExtremePermissionsPage";
 import { ExtremeMcpPage } from "./view/ExtremeMcpPage";
 import { useMcpCapabilities } from "./view/use-mcp-capabilities";
@@ -156,7 +157,8 @@ export function ExtremeCoreView() {
   /** 服务器配置 id：同名服务器 / 同地址不同账号靠它区分。 */
   const serverId = useExtremeStore((state) => state.serverId);
   const server = useExtremeStore((state) => state.server);
-  const serverHost = useExtremeStore((state) => state.serverHost);
+  const servers = useDomainStore((state) => state.servers);
+  const boundServerExists = Boolean(serverId && servers.some((item) => item.id === serverId));
   /** 当前绑定的 SSH 连接；`null` = 这条对话所属服务器现在没有可用连接。 */
   const sessionId = useExtremeStore((state) => state.sessionId);
   const messages = useExtremeStore((state) => state.messages);
@@ -198,7 +200,13 @@ export function ExtremeCoreView() {
    * * `queue` —— **完成后发送**，进入这条对话的队列，等它空闲后按顺序发。
    */
   // 执行中再发一条默认进队列：用户明确要"一条一条来"，不再悄悄并进当前任务。
-  const [sendWhileRunning, setSendWhileRunning] = useState<"steer" | "queue">("queue");
+  const defaultSendWhileRunning = useExtremeSettingsStore((state) => state.sendWhileRunning);
+  const [sendWhileRunning, setSendWhileRunning] = useState<"steer" | "queue">(
+    defaultSendWhileRunning,
+  );
+  useEffect(() => {
+    setSendWhileRunning(defaultSendWhileRunning);
+  }, [defaultSendWhileRunning]);
   /**
    * 「完成后发送」的队列（store 里按对话分桶）。
    *
@@ -335,7 +343,16 @@ export function ExtremeCoreView() {
     paneFit,
     paneOverlay,
     onPaneOuterDragStart,
-  } = usePane({ workspaceId, setAskError });
+  } = usePane({ active, workspaceId, setAskError });
+  const paneToggleRequest = useExtremeStore((state) => state.paneToggleRequest);
+  const handledPaneToggleRef = useRef(paneToggleRequest);
+  useEffect(() => {
+    if (paneToggleRequest === handledPaneToggleRef.current) return;
+    handledPaneToggleRef.current = paneToggleRequest;
+    if (useExtremeStore.getState().active && useExtremeStore.getState().workspaceId) {
+      togglePane();
+    }
+  }, [paneToggleRequest, togglePane]);
   /**
    * 任务历史「打开原对话」：切过去后滚到**发起这条任务的那条消息**，
    * 同时把右栏切到执行输出，用户不用再从长对话里自己找。
@@ -434,7 +451,6 @@ export function ExtremeCoreView() {
   const executing = useExtremeStore((state) => state.executing);
   const setExecutingFor = useExtremeStore((state) => state.setExecutingFor);
 
-  const exit = useExtremeStore((state) => state.exit);
   const pushMessage = useExtremeStore((state) => state.pushMessage);
   const setMessages = useExtremeStore((state) => state.setMessages);
   const setAttachments = useExtremeStore((state) => state.setAttachments);
@@ -592,15 +608,15 @@ export function ExtremeCoreView() {
   const [staleTaskId, setStaleTask] = useState<string | null>(null);
   const staleTask = staleTaskId && tasks[staleTaskId]?.workspaceId === workspaceId ? staleTaskId : null;
   const [retryMessage, setRetryMessage] = useState<ExtremeMessage | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const historyOpen = useExtremeStore((state) => state.historyOpen);
+  const setHistoryOpen = useExtremeStore((state) => state.setHistoryOpen);
   /**
-   * 主内容区当前打开的管理页；null = 聊天。
+   * 主内容区当前打开的页面；null = 首页对话。
    *
    * 页面在 main 里切换，但聊天组件保持挂载（用 hidden 隐藏），这样返回时
    * 草稿、滚动位置和右栏都不重置；后台任务也照常继续。
    */
-  const [mainView, setMainView] = useState<RailPage | null>(null);
+  const [mainView, setMainView] = useState<ExtremeManagementPage | "new-task" | null>(null);
   const chatContentRef = useRef<HTMLDivElement>(null);
   const composerFocusOnReturn = useRef<{ input: HTMLTextAreaElement; workspaceId: typeof workspaceId } | null>(null);
 
@@ -608,7 +624,7 @@ export function ExtremeCoreView() {
     const input = chatContentRef.current?.querySelector<HTMLTextAreaElement>("[data-extreme-composer] textarea");
     return input && document.activeElement === input ? input : null;
   };
-  const openManagementPage = (page: RailPage) => {
+  const openContentPage = (page: ExtremeManagementPage | "new-task") => {
     if (!mainView) {
       const input = focusedComposer();
       composerFocusOnReturn.current = input ? { input, workspaceId } : null;
@@ -726,11 +742,13 @@ export function ExtremeCoreView() {
    * 并允许 sudo；"只查询"的请求由后端执行器拦下写操作（见 `permissions.ts`）。
    */
   const permissionDefault = useExtremePermissionsStore((state) => state.defaultMode);
+  const permissionByServer = useExtremePermissionsStore((state) => state.byServer);
   const permissionByWorkspace = useExtremePermissionsStore((state) => state.byWorkspace);
   const setWorkspacePermission = useExtremePermissionsStore((state) => state.setWorkspaceMode);
   const permission = effectivePermission(
-    { defaultMode: permissionDefault, byWorkspace: permissionByWorkspace },
+    { defaultMode: permissionDefault, byServer: permissionByServer, byWorkspace: permissionByWorkspace },
     workspaceId,
+    serverId,
   );
   const setPermission = useCallback(
     (mode: PermissionMode) => {
@@ -747,9 +765,9 @@ export function ExtremeCoreView() {
     if (!workspaceId) return;
     const state = useExtremePermissionsStore.getState();
     if (!state.byWorkspace[workspaceId]) {
-      state.setWorkspaceMode(workspaceId, state.defaultMode);
+      state.setWorkspaceMode(workspaceId, effectivePermission(state, null, serverId));
     }
-  }, [workspaceId]);
+  }, [workspaceId, serverId]);
   /**
    * 前置条件的实测结论（目录可写 / 磁盘 / 端口…）。
    *
@@ -757,6 +775,7 @@ export function ExtremeCoreView() {
    * "4/6 已验证 · 2 项阻塞"。因为带稳定 id，用户改完 DNS 后可以只复查那一项。
    */
   const [envChecks, setEnvChecks] = useState<CheckItem[]>([]);
+  const envProbeKeyRef = useRef<string | null>(null);
   /**
    * 进极核后跑一次**只读**探测，把前置条件变成可核对的结论。
    *
@@ -766,6 +785,8 @@ export function ExtremeCoreView() {
   useEffect(() => {
     const home = preflight?.home;
     if (!active || !sessionId || !home) return undefined;
+    const probeKey = `${sessionId}:${home}`;
+    if (envProbeKeyRef.current === probeKey) return undefined;
     let cancelled = false;
     void (async () => {
       try {
@@ -774,6 +795,7 @@ export function ExtremeCoreView() {
         const needBytes = payload * 3 + 200 * 1024 * 1024;
         const out = await opsApi.sshExec(sessionId, probeCommand(home), 25_000);
         if (cancelled || out.exit_code !== 0) return;
+        envProbeKeyRef.current = probeKey;
         setEnvChecks(checksFromProbe({ probe: parseProbe(out.stdout), path: home, needBytes }));
       } catch {
         // 探测失败不阻塞对话：结论自然落到"无法验证"。
@@ -1025,7 +1047,10 @@ export function ExtremeCoreView() {
    * 预检、错误、重试文本、预览、草稿都是**组件内**状态，不清就会把 A 的
    * 预检摘要和报错显示在 B 上（对话与附件已经在 store 里按会话分桶）。
    */
+  const preflightSessionRef = useRef<string | null>(null);
   useEffect(() => {
+    preflightSessionRef.current = null;
+    envProbeKeyRef.current = null;
     setPreflight(null);
     setPreflightError(null);
     setAskError(null);
@@ -1107,14 +1132,18 @@ export function ExtremeCoreView() {
     setRemoteRoot(path && marker ? path.slice(0, path.indexOf(marker) + marker.length - 1) : null);
   }, [workspaceId, sessionId]);
 
-  // 只读预检：进入即跑一次。失败明确显示原因。
+  // 只读预检：同一条 SSH 会话进入时跑一次；在普通模式和超能模式间切换不重复执行。
   useEffect(() => {
     if (!active || !sessionId) return undefined;
+    if (preflightSessionRef.current === sessionId) return undefined;
     let cancelled = false;
     setPreflightError(null);
     void runPreflight(sessionId)
       .then((result) => {
-        if (!cancelled) setPreflight(result);
+        if (!cancelled) {
+          preflightSessionRef.current = sessionId;
+          setPreflight(result);
+        }
       })
       .catch((cause) => {
         if (!cancelled) setPreflightError(cause instanceof Error ? cause.message : t("预检失败"));
@@ -1123,6 +1152,25 @@ export function ExtremeCoreView() {
       cancelled = true;
     };
   }, [active, sessionId, t]);
+
+  /**
+   * 实时记录当前对话的阅读位置：切到普通模式再切回超能时，DOM 会重新挂载，
+   * 靠这里记录的 `scrollTop` 精准恢复离开前的阅读位置。
+   */
+  useEffect(() => {
+    if (!active || !workspaceId) return undefined;
+    const node = scrollRef.current;
+    if (!node) return undefined;
+    const recordScroll = () => {
+      if (stickToBottom.current) scrollPositionsRef.current.delete(workspaceId);
+      else scrollPositionsRef.current.set(workspaceId, node.scrollTop);
+    };
+    node.addEventListener("scroll", recordScroll, { passive: true });
+    return () => {
+      recordScroll();
+      node.removeEventListener("scroll", recordScroll);
+    };
+  }, [active, scrollRef, stickToBottom, workspaceId]);
 
   /** 最后一条消息的文本长度：流式追加时 length 不变，靠它触发滚动。 */
   const lastTextLength =
@@ -1840,11 +1888,17 @@ export function ExtremeCoreView() {
             permission !== "readonly" &&
             useExtremePermissionsStore.getState().allowSudo,
           ...(() => {
-            const backup = useExtremePermissionsStore.getState().backup;
+            const { backup, protectedPaths } = useExtremePermissionsStore.getState();
+            const { maxRounds, commandTimeoutSeconds, approvalTimeoutSeconds } =
+              useExtremeSettingsStore.getState();
             return {
               backupBeforeWrite: backup.beforeWrite,
               backupBeforeDelete: backup.beforeDelete,
               backupRetentionDays: backup.retentionDays,
+              protectedPaths,
+              maxRounds,
+              commandTimeoutSeconds,
+              approvalTimeoutSeconds,
             };
           })(),
           enabledMcpTools: mcpState.tools,
@@ -2370,21 +2424,41 @@ export function ExtremeCoreView() {
     [openPaneTab, setBrowserUrl, setFilePreview, t],
   );
 
-  /** 回退：只退出Work，SSH 会话、滚动位置与草稿都由底层终端自己保留。 */
-  const back = () => {
-    exit();
-    requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>("[data-terminal-composer]")?.focus();
-    });
-  };
+  /** 当前正在发起重连的服务器 id + 最近一次失败摘要：点击「重新连接」后立即给出连接中与结果反馈。 */
+  const [reconnectingServerId, setReconnectingServerId] = useState<string | null>(null);
+  const [reconnectError, setReconnectError] = useState<{
+    serverId: string;
+    message: string;
+  } | null>(null);
+  const hasConnectingSession = useSessionStore((state) => {
+    if (!serverId || sessionId) return false;
+    return Object.values(state.sessions).some(
+      (session) => session.serverId === serverId && session.status === "connecting",
+    );
+  });
+  const reconnecting = Boolean(
+    !sessionId && serverId && (reconnectingServerId === serverId || hasConnectingSession),
+  );
+  const currentReconnectError =
+    !sessionId && !reconnecting && serverId && reconnectError?.serverId === serverId
+      ? reconnectError.message
+      : null;
+
+  useEffect(() => {
+    if (sessionId) {
+      setReconnectError(null);
+      if (reconnectingServerId === serverId) setReconnectingServerId(null);
+    }
+  }, [sessionId, serverId, reconnectingServerId]);
 
   /**
    * 重新连接：超能自己的会话断了（或从首页进入后连接失效）时用。
    *
    * 走与首页 / 右键菜单同一条入口：复用已连接的会话，否则重新握手。
-   * 对话本身不动，只换绑新连接。
+   * 对话本身不动，只换绑新连接；全程展示连接中、指纹确认、成功或失败反馈。
    */
   const reconnect = () => {
+    if (reconnecting) return;
     const state = useExtremeStore.getState();
     const target = state.serverId
       ? useDomainStore.getState().servers.find((item) => item.id === state.serverId)
@@ -2393,10 +2467,27 @@ export function ExtremeCoreView() {
       setNotice(t("这台服务器已经不在服务器列表里：无法自动重连，请从服务器列表重新进入。"));
       return;
     }
+    setReconnectingServerId(target.id);
+    setReconnectError(null);
     void enterExtremeForServer(target, {
       workspaceId: state.workspaceId ?? undefined,
       reconnect: true,
-    });
+      onChallenge: () => {
+        setNotice(t("请先确认 {{name}} 的主机指纹以完成连接。", { name: target.name }));
+      },
+      onError: (message) => {
+        setReconnectError({ serverId: target.id, message });
+      },
+    })
+      .then((ok) => {
+        if (!ok) return;
+        setReconnectError(null);
+        setNotice(null);
+        pushToast(t("已重新连接到 {{name}}", { name: target.name }), "success");
+      })
+      .finally(() => {
+        setReconnectingServerId((current) => (current === target.id ? null : current));
+      });
   };
 
 
@@ -2569,7 +2660,6 @@ export function ExtremeCoreView() {
     setPreview(null);
   };
 
-  const mac = isMacOS();
   const hasContext = messages.length > 0 || attachments.length > 0 || !!plan?.length;
 
   /*
@@ -2695,7 +2785,7 @@ export function ExtremeCoreView() {
     /* 主题提在根节点：气泡、输入、附件、弹窗共用同一套深色 token。 */
     <ConfigProvider theme={antdThemeFor(dark)}>
     <div
-      className="app-shell extreme-core fixed inset-0 z-50 flex flex-col overflow-hidden text-fg"
+      className="extreme-core absolute inset-0 z-20 flex flex-col overflow-hidden text-fg"
       /*
        * **跟随应用主题**：不写死颜色、也不覆盖 token 变量，外层
        * `data-theme` 是浅色就是浅色、深色就是深色，和其他页面一致。
@@ -2730,24 +2820,6 @@ export function ExtremeCoreView() {
       }}
     >
 
-      {newTaskOpen && <NewTaskDialog onClose={() => setNewTaskOpen(false)} onSelect={(target) => {
-        setNewTaskOpen(false);
-        const state = useExtremeStore.getState();
-        if (state.serverId === target.id && state.sessionId) {
-          state.addWorkspace([]);
-        } else {
-          void enterExtremeForServer(target, { newWorkspace: true });
-        }
-      }} />}
-      <ExtremeHeader
-        server={server}
-        serverHost={serverHost}
-        mac={mac}
-        onBack={back}
-        paneShown={paneShown}
-        onOpenPane={togglePane}
-        onOpenHistory={() => setHistoryOpen(true)}
-      />
       {cleanupOffer && (
         <ConfirmDialog
           open
@@ -2774,6 +2846,21 @@ export function ExtremeCoreView() {
          * 本机附件树。
          */}
         <div ref={railRef} className="flex min-h-0 shrink-0">
+          <ExtremeNavigationRail
+            activePage={mainView && mainView !== "new-task" ? mainView : "home"}
+            onItemMouseDown={(event) => {
+              // 保留输入框焦点，方便回到同一条对话时恢复光标。
+              if (event.button === 0 && !mainView && focusedComposer()) event.preventDefault();
+            }}
+            onOpenPage={(page) => {
+              if (page === "home") {
+                setMainView(null);
+                return;
+              }
+              if (page === "mcp") setMcpTab("market");
+              openContentPage(page);
+            }}
+          />
           <TaskSidebar
             entries={workspaceEntries}
             currentId={workspaceId}
@@ -2781,12 +2868,10 @@ export function ExtremeCoreView() {
             busy={executing || workspaceRunning || uploading || probing}
             /* 新建任务 = 主动开一条空白对话（唯一会主动建记录的地方之一）。 */
             onNew={() => {
-              composerFocusOnReturn.current = null;
               switchRequest.current += 1;
               if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
               setSwitchingWorkspace(null);
-              setMainView(null);
-              setNewTaskOpen(true);
+              openContentPage("new-task");
             }}
             onOpen={(id) => {
               if (id !== workspaceId) composerFocusOnReturn.current = null;
@@ -2823,15 +2908,7 @@ export function ExtremeCoreView() {
             onOutputStyleChange={setOutputStyle}
             hasContext={hasContext}
             onClearCurrent={clearContext}
-            activePage={mainView}
-            onPageMouseDown={(event) => {
-              // 鼠标打开管理页时，先保留文本框焦点供页面切回后恢复。
-              if (event.button === 0 && !mainView && focusedComposer()) event.preventDefault();
-            }}
-            onOpenPage={(page) => {
-              if (page === "mcp") setMcpTab("market");
-              openManagementPage(page);
-            }}
+            hidden={Boolean(mainView)}
             onShowChat={() => setMainView(null)}
             onOpenHistory={() => setHistoryOpen(true)}
             onNewOnServer={(targetServerId) => {
@@ -2842,7 +2919,7 @@ export function ExtremeCoreView() {
               setSwitchingWorkspace(null);
               setMainView(null);
               if (!target) {
-                setNewTaskOpen(true);
+                openContentPage("new-task");
                 return;
               }
               const state = useExtremeStore.getState();
@@ -2876,7 +2953,7 @@ export function ExtremeCoreView() {
        * 参数：颜色取应用主色（蓝），密度 / 亮度压到"从空白处透出来"的强度；
        * 星层、点击曲速、鼠标斥力全部走官方实现。
        */}
-      {welcome && (dark ? (
+      {welcome && !mainView && (dark ? (
         <div className="extreme-core-background" aria-hidden="true">
           <Galaxy
             data-testid="galaxy"
@@ -2932,12 +3009,27 @@ export function ExtremeCoreView() {
            * 常见于「从左侧打开了另一台服务器的历史」或「刚断开」——可以看历史
            * 与产物，不能继续执行。绝不借用当前这台服务器的连接。
            */}
-          {!sessionId && (
+          {!sessionId && Boolean(workspaceId || serverId) && (
             <div
               role="status"
-              className="mx-3 mt-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-11 text-warning"
+              aria-live="polite"
+              className={cn(
+                "mx-3 mt-2 flex items-center gap-2 rounded-md border px-3 py-2 text-11",
+                reconnecting
+                  ? "border-accent/40 bg-accent/10 text-fg"
+                  : "border-warning/40 bg-warning/10 text-warning",
+              )}
             >
-              {t("这条对话所属的服务器当前未连接：可以查看历史，重新连接后才能继续执行。")}
+              {reconnecting && (
+                <Loader2 size={12} className="shrink-0 animate-spin text-accent" aria-hidden="true" />
+              )}
+              <span>
+                {reconnecting
+                  ? server
+                    ? t("正在重新连接 {{name}}…", { name: server })
+                    : t("正在重新连接服务器…")
+                  : t("这条对话所属的服务器当前未连接：可以查看历史，重新连接后才能继续执行。")}
+              </span>
             </div>
           )}
           {/*
@@ -2978,6 +3070,8 @@ export function ExtremeCoreView() {
            */}
           {welcome && (
             <WelcomeIntro
+              hasServer={Boolean(serverId || sessionId)}
+              onNewTask={() => openContentPage("new-task")}
               attachmentCount={attachments.length}
               remoteRoot={remoteRoot}
               uploading={uploading}
@@ -3047,6 +3141,12 @@ export function ExtremeCoreView() {
             openPaneTab={openPaneTab}
             openChanges={openChanges}
             sessionId={sessionId}
+            hasBoundServer={Boolean(workspaceId || serverId)}
+            serverExists={boundServerExists}
+            serverName={server}
+            reconnecting={reconnecting}
+            reconnectError={currentReconnectError}
+            onSelectServer={() => openContentPage("new-task")}
             reconnect={reconnect}
             notice={notice}
             setNotice={setNotice}
@@ -3108,9 +3208,7 @@ export function ExtremeCoreView() {
             onOpenChangesPane={() => openPaneTab("changes")}
             onClearContext={clearContext}
             onNewWorkspace={() => {
-              composerFocusOnReturn.current = null;
-              setMainView(null);
-              setNewTaskOpen(true);
+              openContentPage("new-task");
             }}
             hasContext={hasContext}
             contextUsage={contextUsage}
@@ -3138,7 +3236,7 @@ export function ExtremeCoreView() {
             onClearFocus={() => setFocusId(null)}
             permission={permission}
             onPermissionChange={setPermission}
-            onManagePermissions={() => openManagementPage("permissions")}
+            onManagePermissions={() => openContentPage("permissions")}
             connected={Boolean(sessionId)}
             contextMode={chatPrefs.context}
             onContextModeChange={setContextMode}
@@ -3158,11 +3256,11 @@ export function ExtremeCoreView() {
             mcp={mcpCapabilities}
             onOpenMcpMarket={() => {
               setMcpTab("market");
-              openManagementPage("mcp");
+              openContentPage("mcp");
             }}
             onManageMcp={() => {
               setMcpTab("connections");
-              openManagementPage("mcp");
+              openContentPage("mcp");
             }}
           />
           {/*
@@ -3173,10 +3271,23 @@ export function ExtremeCoreView() {
             <div className="pointer-events-none absolute inset-0 z-20 border-2 border-dashed border-accent/50 bg-accent/5" />
           )}
           </div>
-          {/* 管理页覆盖整个主区域，聊天和右栏保持挂载。 */}
+          {/* 独立页面占用整个内容区，首页对话和工作区仍保持挂载。 */}
+          {mainView === "new-task" && (
+            <NewTaskPage
+              currentServerId={serverId}
+              onCreate={(target) => {
+                setMainView(null);
+                const state = useExtremeStore.getState();
+                if (state.serverId === target.id && state.sessionId) {
+                  state.addWorkspace([]);
+                } else {
+                  void enterExtremeForServer(target, { newWorkspace: true });
+                }
+              }}
+            />
+          )}
           {mainView === "settings" && (
             <ExtremeSettingsPage
-              onBack={() => setMainView(null)}
               onManagePermissions={() => setMainView("permissions")}
               onManageMcp={() => {
                 setMcpTab("connections");
@@ -3184,17 +3295,13 @@ export function ExtremeCoreView() {
               }}
             />
           )}
-          {mainView === "memory" && (
-            <ExtremePageShell title={t("记忆")} description={t("管理所有对话共用的长期记忆")} onBack={() => setMainView(null)}>
-              <MemorySettings />
-            </ExtremePageShell>
-          )}
+          {mainView === "memory" && <MemorySettings />}
           {mainView === "permissions" && (
             <ExtremePermissionsPage
               workspaceId={workspaceId}
               workspaceTitle={currentWorkspaceTitle}
               serverId={serverId}
-              onBack={() => setMainView(null)}
+              serverName={server ?? undefined}
               onManageMcp={() => {
                 setMcpTab("connections");
                 setMainView("mcp");
@@ -3209,12 +3316,12 @@ export function ExtremeCoreView() {
           )}
           {mainView === "mcp" && (
             <ExtremeMcpPage
-              initialTab={mcpTab}
+              tab={mcpTab}
+              onTabChange={setMcpTab}
               workspaceId={workspaceId}
               serverId={serverId}
               serverName={server ?? ""}
               connected={Boolean(sessionId)}
-              onBack={() => setMainView(null)}
             />
           )}
         </main>
@@ -3396,10 +3503,12 @@ export function ExtremeCoreView() {
         onPreview={openArtifact}
         onOpenWorkspace={(id) => {
           setHistoryOpen(false);
+          setMainView(null);
           openWorkspace(id);
         }}
         onOpenTask={(id, taskId) => {
           setHistoryOpen(false);
+          setMainView(null);
           openWorkspace(id);
           // 切过去之后 effect 再滚到消息：这里只记下目标。
           setHistoryFocus({ workspaceId: id, taskId });

@@ -68,15 +68,16 @@ describe("MCP 页", () => {
           serverId="s"
           serverName="demo"
           connected
-          onBack={() => undefined}
         />,
       );
     });
 
     try {
       expect(list).toHaveBeenCalled();
-      const connections = Array.from(holder.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.includes("我的连接"))!;
+      expect(holder.querySelector('[role="tab"]')).toBeNull();
+      const connections = Array.from(holder.querySelectorAll<HTMLButtonElement>(".settings-nav-item")).find((item) => item.textContent?.includes("本地连接"))!;
       await act(async () => connections.click());
+      expect(connections.getAttribute("aria-current")).toBe("page");
       expect(holder.textContent).toContain("Demo MCP");
       expect(holder.textContent).toContain("未验证");
 
@@ -106,12 +107,12 @@ describe("MCP 页", () => {
     const root = createRoot(holder);
     try {
       await act(async () => root.render(
-        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected onBack={() => undefined} />,
+        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected />,
       ));
       expect(holder.textContent).not.toContain("运维精选");
       expect(holder.querySelector('[data-testid="mcp-market-kubernetes"]')).toBeNull();
       expect(holder.querySelector('[data-testid="mcp-registry-search"]')).toBeTruthy();
-      await act(async () => Array.from(holder.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.includes("我的连接"))!.click());
+      await act(async () => Array.from(holder.querySelectorAll<HTMLButtonElement>(".settings-nav-item")).find((item) => item.textContent?.includes("本地连接"))!.click());
       expect(holder.querySelector('[data-testid="mcp-server-k8s"]')).toBeTruthy();
     } finally {
       await act(async () => root.unmount());
@@ -141,7 +142,7 @@ describe("MCP 页", () => {
     const root = createRoot(holder);
     try {
       await act(async () => root.render(
-        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected onBack={() => undefined} />,
+        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected />,
       ));
       const search = holder.querySelector<HTMLInputElement>('[data-testid="mcp-registry-search"]')!;
       await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
@@ -180,12 +181,11 @@ describe("MCP 页", () => {
           serverId="s"
           serverName="demo"
           connected
-          onBack={() => undefined}
         />,
       );
     });
     try {
-      const connections = Array.from(holder.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.includes("我的连接"))!;
+      const connections = Array.from(holder.querySelectorAll<HTMLButtonElement>(".settings-nav-item")).find((item) => item.textContent?.includes("本地连接"))!;
       await act(async () => connections.click());
       expect(holder.textContent).toContain("已连接但无可用工具");
       expect(holder.textContent).toContain("工具发现失败");
@@ -270,7 +270,7 @@ describe("MCP 页", () => {
     const root = createRoot(holder);
     try {
       await act(async () => root.render(
-        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected onBack={() => undefined} />,
+        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected />,
       ));
       const input = holder.querySelector<HTMLInputElement>('[data-testid="mcp-registry-search"]')!;
       await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
@@ -360,10 +360,10 @@ describe("MCP 页", () => {
     const root = createRoot(holder);
     try {
       await act(async () => root.render(
-        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected onBack={() => undefined} />,
+        <ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected />,
       ));
-      const connections = Array.from(holder.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
-        (tab) => tab.textContent?.includes("我的连接"),
+      const connections = Array.from(holder.querySelectorAll<HTMLButtonElement>(".settings-nav-item")).find(
+        (item) => item.textContent?.includes("本地连接"),
       )!;
       await act(async () => connections.click());
       const install = Array.from(holder.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -411,16 +411,18 @@ describe("MCP 页", () => {
     await act(async () => {
       root.render(
         <ExtremeMcpPage
+          initialTab="connections"
           workspaceId="w"
           serverId="s"
           serverName="demo"
           connected
-          onBack={() => undefined}
         />,
       );
     });
 
     try {
+      const activeNav = holder.querySelector<HTMLButtonElement>('.settings-nav-item[aria-current="page"]');
+      expect(activeNav?.textContent).toContain("本地连接");
       const add = holder.querySelector<HTMLButtonElement>('[data-testid="mcp-custom-add"]')!;
       await act(async () => add.click());
       const stdio = Array.from(document.querySelectorAll("button")).find((button) =>

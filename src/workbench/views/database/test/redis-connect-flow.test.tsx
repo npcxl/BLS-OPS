@@ -12,7 +12,11 @@ import type {
   ProfileRuntimeStatus,
 } from "@/api/types/database";
 import { useDatabaseStore } from "@/stores/database-store";
+import { useWorkbenchStore } from "@/stores/workbench-store";
 import { DatabaseAssetSidebar } from "../DatabaseAssetSidebar";
+import { DatabaseView } from "../DatabaseView";
+import * as dbEngines from "../db-engines";
+import * as engineCatalog from "../useEngineCatalog";
 import { RedisBrowser } from "../RedisBrowser";
 
 /**
@@ -25,7 +29,7 @@ import { RedisBrowser } from "../RedisBrowser";
  *    （那是 SQL 会话表，Redis 永远不会有条目）。
  */
 
-// 错误提示走全局 alert（ToastHost），这里只关心"推了什么"，不渲染宿主。
+// 连接错误展示在工作区，避免又弹出一份全局提示。
 vi.mock("@/components/ui/toast", () => ({
   pushToast: vi.fn(),
   pushErrorToast: vi.fn(),
@@ -261,6 +265,69 @@ describe("Redis 连接入口", () => {
     );
   });
 
+  it("展开 MySQL 失败时打开连接工作区，并从卡片重试", async () => {
+    const error = {
+      ...authError,
+      message: "Server closed the connection during the handshake",
+      detail: "Check the port and TLS configuration.",
+    };
+    useDatabaseStore.setState({ profiles: [mysqlProfile] });
+    const open = vi.spyOn(useWorkbenchStore.getState(), "openDatabaseTab")
+      .mockImplementation(() => undefined);
+    const databases = vi.spyOn(databaseApi, "databases")
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue([]);
+    const connect = vi.spyOn(databaseApi, "connect").mockResolvedValue(sessionOf(MYSQL_ID));
+    vi.spyOn(databaseApi, "sessionInfo").mockResolvedValue(sessionOf(MYSQL_ID));
+    vi.spyOn(databaseApi, "profileStatus").mockImplementation(async () =>
+      statusOf(MYSQL_ID, !!useDatabaseStore.getState().sessions[MYSQL_ID]),
+    );
+    vi.spyOn(engineCatalog, "useEngineCatalog").mockReturnValue({
+      ready: true, error: null, reload: vi.fn(),
+    });
+    vi.spyOn(dbEngines, "engineMeta").mockReturnValue({
+      ...dbEngines.engineMeta("mysql"), known: true, supported: true,
+    });
+
+    act(() => root.render(<DatabaseAssetSidebar />));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t("展开")}"]`)?.click();
+    });
+    await flush();
+
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: MYSQL_ID }));
+    expect(container.textContent).not.toContain(error.message);
+    expect(container.textContent).not.toContain(error.detail);
+    expect(container.querySelector(`button[aria-label="${i18n.t("查看连接错误")}"]`)).not.toBeNull();
+
+    extraContainer = document.createElement("div");
+    document.body.appendChild(extraContainer);
+    const workspace = extraContainer;
+    const workspaceRoot = createRoot(workspace);
+    try {
+      act(() => workspaceRoot.render(<DatabaseView tab={{
+        id: "mysql-tab", type: "database", title: mysqlProfile.name, profileId: MYSQL_ID,
+      }} />));
+      await flush();
+
+      expect(connect).not.toHaveBeenCalled();
+      expect(workspace.querySelector("[role=status]")?.textContent).toContain(error.message);
+      expect(workspace.querySelector("details")?.textContent).toContain(error.detail);
+      const retry = [...workspace.querySelectorAll("button")]
+        .find((button) => button.textContent === i18n.t("重试"));
+      expect(retry).toBeDefined();
+      await act(async () => { retry?.click(); });
+      await flush();
+
+      expect(databases).toHaveBeenCalledTimes(2);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(workspace.textContent).not.toContain(error.message);
+      expect(container.querySelector(`button[aria-label="${i18n.t("查看连接错误")}"]`)).toBeNull();
+    } finally {
+      act(() => workspaceRoot.unmount());
+    }
+  });
+
   it("侧栏与键浏览器同时建连只会发一条 db_redis_connect", async () => {
     useDatabaseStore.setState({ profiles: [redisProfile] });
     let release: (value: ProfileRuntimeStatus) => void = () => undefined;
@@ -360,17 +427,12 @@ describe("Redis 连接入口", () => {
     await flush();
 
     // 内容区（空态）必须解释为什么是空的。
-    expect(container.textContent).toContain("WRONGPASS");
+    expect(container.querySelector("section [role=status]")?.textContent).toContain(authError.message);
     expect(scan).not.toHaveBeenCalled();
 
-    // 同时推到顶部 alert：阶段标签 + 原文 + 常驻（点 × 才消失）。
-    const calls = vi.mocked(pushToast).mock.calls;
-    const call = calls[calls.length - 1];
-    expect(call?.[0]).toBe(authError.message);
-    expect(call?.[1]).toBe("error");
-    expect(call?.[2]).toMatchObject({ label: "auth", persist: true });
+    expect(pushToast).not.toHaveBeenCalled();
 
-    // 错误同时留在 store 里（侧栏展开时也能显示）。
+    // 错误仍按连接保留，侧栏可以重新打开工作区定位。
     expect(useDatabaseStore.getState().sessionErrors[REDIS_ID]?.message).toBe(
       authError.message,
     );

@@ -1,4 +1,4 @@
-import { ExternalLink, FolderOpen, X } from "@/components/icons";
+import { BrandChromeIcon, FolderOpen, X } from "@/components/icons";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import { useTranslation } from "react-i18next";
 import { openExternal } from "@/lib/open-external";
@@ -76,7 +76,7 @@ export function RemoteWorkspacePanel({ sessionId, remoteRoot, target, follow, on
           {website && (
             <ExtremeIconButton
               label={t("在浏览器打开")}
-              icon={ExternalLink}
+              icon={BrandChromeIcon}
               onClick={() =>
                 void openExternal(website, { browser: "chrome" }).then((ok) => {
                   if (!ok) onError(new Error(t("打开浏览器失败")));

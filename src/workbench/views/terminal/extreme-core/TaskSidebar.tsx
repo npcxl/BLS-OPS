@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState, type MouseEventHandler } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  BrandChromeIcon,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -8,24 +9,18 @@ import {
   CopyPlus,
   FileDiff,
   FileText,
-  Globe,
   History,
-  Inbox,
   Sparkles,
   ListOrdered,
   ScrollText,
   Quote,
   FolderOpen,
   MoreHorizontal,
-  MemoryStick,
   Pencil,
   Pin,
   PinOff,
-  Plug,
   Plus,
   Search,
-  Settings,
-  ShieldCheck,
   Terminal,
   Trash2,
   X,
@@ -55,7 +50,7 @@ const WORKSPACE_SHORTCUTS: { id: WorkspacePane; label: string; icon: typeof Term
   { id: "files", label: "远程文件", icon: FolderOpen },
   { id: "logs", label: "实时日志", icon: ScrollText },
   { id: "changes", label: "文件变更", icon: FileDiff },
-  { id: "browser", label: "内置浏览器", icon: Globe },
+  { id: "browser", label: "内置浏览器", icon: BrandChromeIcon },
 ];
 
 function readWorkspaceMenuCollapsed(): boolean {
@@ -90,16 +85,6 @@ function writePinnedTasks(pinned: Set<string>) {
     // 存不了就只在本次会话里生效。
   }
 }
-
-/** 左栏底部三个管理入口。 */
-export type RailPage = "settings" | "permissions" | "mcp" | "memory";
-
-const RAIL_PAGES: { id: RailPage; label: string; icon: typeof Settings }[] = [
-  { id: "memory", label: "记忆", icon: MemoryStick },
-  { id: "settings", label: "设置", icon: Settings },
-  { id: "permissions", label: "权限", icon: ShieldCheck },
-  { id: "mcp", label: "MCP", icon: Plug },
-];
 
 const ROW_STATUS = {
   waiting: { label: "待确认", className: "bg-warning" },
@@ -167,9 +152,7 @@ function TaskSidebarInner({
   onOutputStyleChange,
   hasContext,
   onClearCurrent,
-  activePage,
-  onOpenPage,
-  onPageMouseDown,
+  hidden = false,
   onShowChat,
   onOpenHistory,
   onNewOnServer,
@@ -202,10 +185,7 @@ function TaskSidebarInner({
   /** 当前会话是否有可清空的内容。 */
   hasContext: boolean;
   onClearCurrent?: () => void;
-  /** 主内容区当前打开的管理页；null = 聊天。 */
-  activePage?: RailPage | null;
-  onOpenPage?: (page: RailPage) => void;
-  onPageMouseDown?: MouseEventHandler<HTMLButtonElement>;
+  hidden?: boolean;
   /** 正在管理页时点当前对话：回到聊天，不重新加载会话。 */
   onShowChat?: () => void;
   /** 打开历史任务与产物面板（反重力 Inbox / History 入口）。 */
@@ -617,7 +597,8 @@ function TaskSidebarInner({
 
   return (
     <aside
-      className="extreme-core-task-rail extreme-core-frosted flex shrink-0 flex-col overflow-hidden"
+      className={cn("extreme-core-task-rail extreme-core-frosted shrink-0 flex-col overflow-hidden", hidden ? "hidden" : "flex")}
+      hidden={hidden}
       data-collapsed={collapsed ? "true" : "false"}
       aria-label={t("任务")}
     >
@@ -653,7 +634,7 @@ function TaskSidebarInner({
                 onClick={onOpenHistory}
                 className="relative grid size-7 place-items-center rounded-[8px] text-fg-muted transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
               >
-                <Inbox size={14} />
+                <History size={14} />
                 {attentionCount > 0 && (
                   <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" aria-hidden="true" />
                 )}
@@ -693,7 +674,7 @@ function TaskSidebarInner({
                 onClick={onOpenHistory}
                 className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-12 text-fg-muted transition-colors duration-[120ms] ease-out hover:bg-fg/[0.055] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
               >
-                <Inbox size={13} className="shrink-0" />
+                <History size={13} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{t("任务历史")}</span>
                 {attentionCount > 0 && (
                   <span className="shrink-0 rounded-full bg-fg/[0.085] px-1.5 py-0.5 text-10 leading-none tabular-nums text-fg-muted">
@@ -1151,7 +1132,7 @@ function TaskSidebarInner({
           {(collapsed || !workspaceMenuCollapsed) && (
             <div className={collapsed ? "flex flex-col items-center gap-1" : "space-y-0.5"}>
               {WORKSPACE_SHORTCUTS.map(({ id, label, icon: Icon }) => {
-                const active = paneShown && !activePage && activePaneTab === id;
+                const active = paneShown && activePaneTab === id;
                 const button = (
                   <button
                     key={id}
@@ -1207,52 +1188,6 @@ function TaskSidebarInner({
           )}
         </div>
       )}
-
-      {/*
-       * 底部管理入口固定在最下方：任务列表单独滚动，入口永远可见。
-       * 打开的是超能主内容区的页面，不离开当前对话。
-       */}
-      <nav
-        className={cn(
-          "shrink-0 border-t border-line/60",
-          collapsed ? "flex flex-col items-center gap-1 px-1.5 py-2" : "space-y-0.5 p-1.5",
-        )}
-        aria-label={t("管理")}
-      >
-        {RAIL_PAGES.map(({ id, label, icon: Icon }) => {
-          const active = activePage === id;
-          const button = (
-            <button
-              key={id}
-              type="button"
-              data-testid={`rail-${id}`}
-              aria-current={active ? "page" : undefined}
-              aria-label={t(label)}
-              onMouseDown={onPageMouseDown}
-              onClick={() => onOpenPage?.(id)}
-              className={cn(
-                "transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-accent",
-                collapsed
-                  ? "grid size-7 place-items-center rounded-[8px]"
-                  : "flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-12",
-                active
-                  ? "bg-fg/[0.085] font-medium text-fg hover:bg-fg/[0.105]"
-                  : "text-fg-muted hover:bg-fg/[0.055] hover:text-fg",
-              )}
-            >
-              <Icon size={collapsed ? 14 : 13} className="shrink-0" />
-              {!collapsed && <span className="min-w-0 flex-1 truncate">{t(label)}</span>}
-            </button>
-          );
-          return collapsed ? (
-            <Tooltip key={id} label={t(label)} side="right" delay={140}>
-              {button}
-            </Tooltip>
-          ) : (
-            button
-          );
-        })}
-      </nav>
 
       <ContextMenu {...menu.props} title={t("对话")} />
     </aside>

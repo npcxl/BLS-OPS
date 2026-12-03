@@ -14,6 +14,12 @@ export type PlanCardMode = "expand" | "collapsed";
 export type ToolDetailMode = "collapsed" | "expanded";
 export type MotionMode = "system" | "reduced";
 export type NewTaskPane = "open" | "closed";
+export type SendShortcut = "enter" | "mod-enter";
+export type SendWhileRunningMode = "steer" | "queue";
+
+export const MAX_ROUNDS_OPTIONS = [15, 25, 40, 60] as const;
+export const COMMAND_TIMEOUT_OPTIONS = [120, 300, 600, 1200] as const;
+export const APPROVAL_TIMEOUT_OPTIONS = [300, 900, 1800, 0] as const;
 
 export interface NotificationSettings {
   enabled: boolean;
@@ -27,10 +33,20 @@ export interface ExtremeSettings {
   defaultContext: ContextMode;
   defaultOutput: OutputStyle;
   replyLanguage: ReplyLanguage;
+  /** 发送快捷键：`enter` = Enter 发送；`mod-enter` = Ctrl/Cmd+Enter 发送。 */
+  sendShortcut: SendShortcut;
+  /** 运行中发消息默认方式：`queue` = 排队等待完成；`steer` = 补充给当前任务。 */
+  sendWhileRunning: SendWhileRunningMode;
   /** 默认上下文预算（tokens）；`null` = 自动。 */
   defaultBudget: number | null;
   /** 默认思考档（新任务继承；`auto` = 供应商默认）。 */
   defaultEffort: EffortChoice;
+  /** 单任务最大执行轮数。 */
+  maxRounds: number;
+  /** 单条命令超时（秒）。 */
+  commandTimeoutSeconds: number;
+  /** 审批等待超时（秒）；0 = 不超时。 */
+  approvalTimeoutSeconds: number;
   planCard: PlanCardMode;
   toolDetails: ToolDetailMode;
   notifications: NotificationSettings;
@@ -45,8 +61,13 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
   defaultContext: "session",
   defaultOutput: "auto",
   replyLanguage: "auto",
+  sendShortcut: "enter",
+  sendWhileRunning: "queue",
   defaultBudget: null,
   defaultEffort: "auto",
+  maxRounds: 40,
+  commandTimeoutSeconds: 600,
+  approvalTimeoutSeconds: 300,
   planCard: "expand",
   toolDetails: "collapsed",
   notifications: { enabled: true, approval: true, success: true, failed: true },
@@ -82,6 +103,8 @@ function normalize(raw: unknown): ExtremeSettings {
       value.replyLanguage === "zh" || value.replyLanguage === "en"
         ? value.replyLanguage
         : "auto",
+    sendShortcut: value.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
+    sendWhileRunning: value.sendWhileRunning === "steer" ? "steer" : "queue",
     defaultBudget:
       typeof value.defaultBudget === "number" &&
       Number.isFinite(value.defaultBudget) &&
@@ -91,6 +114,20 @@ function normalize(raw: unknown): ExtremeSettings {
     defaultEffort: EFFORTS.includes(value.defaultEffort as EffortChoice)
       ? (value.defaultEffort as EffortChoice)
       : "auto",
+    maxRounds:
+      typeof value.maxRounds === "number" && Number.isFinite(value.maxRounds)
+        ? Math.max(5, Math.min(80, Math.round(value.maxRounds)))
+        : DEFAULT_EXTREME_SETTINGS.maxRounds,
+    commandTimeoutSeconds:
+      typeof value.commandTimeoutSeconds === "number" && Number.isFinite(value.commandTimeoutSeconds)
+        ? Math.max(30, Math.min(3600, Math.round(value.commandTimeoutSeconds)))
+        : DEFAULT_EXTREME_SETTINGS.commandTimeoutSeconds,
+    approvalTimeoutSeconds:
+      typeof value.approvalTimeoutSeconds === "number" && Number.isFinite(value.approvalTimeoutSeconds)
+        ? value.approvalTimeoutSeconds <= 0
+          ? 0
+          : Math.max(60, Math.min(24 * 3600, Math.round(value.approvalTimeoutSeconds)))
+        : DEFAULT_EXTREME_SETTINGS.approvalTimeoutSeconds,
     planCard: value.planCard === "collapsed" ? "collapsed" : "expand",
     toolDetails: value.toolDetails === "expanded" ? "expanded" : "collapsed",
     notifications: {

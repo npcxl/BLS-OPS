@@ -314,4 +314,6 @@ export default {
   "连接为只读": "Connection is read-only",
   "缺少可靠唯一键：只读": "No reliable unique key: read-only",
   "大字段预览已截断": "Large value preview truncated",
+  "例如 [\"10.0.0.2:26379\",\"10.0.0.3:26379\"]；主机:端口已包含首个哨兵":
+    "e.g. [\"10.0.0.2:26379\",\"10.0.0.3:26379\"]; host:port already includes the first sentinel",
 } as const;

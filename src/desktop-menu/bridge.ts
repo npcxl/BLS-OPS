@@ -322,7 +322,9 @@ function ensureBridge(): Promise<UnlistenFn[]> {
   document.addEventListener(
     "pointerdown",
     event => {
-      if (event.button !== 2) cancelDesktopMenu("outside");
+      const isSecondaryClick =
+        event.button === 2 || (isMacOS() && event.button === 0 && event.ctrlKey);
+      if (!isSecondaryClick) cancelDesktopMenu("outside");
     },
     true,
   );
@@ -391,9 +393,9 @@ function ensureBridge(): Promise<UnlistenFn[]> {
   return bridgeReady;
 }
 
-/** 应用启动后调一次：预创建隐藏的菜单窗口，第一次右键不用等 WebView 启动（macOS 直接走页面内浮层菜单，不建额外浮窗）。 */
+/** 应用启动后调一次：预创建隐藏的菜单窗口，第一次右键不用等 WebView 启动。 */
 export function prepareDesktopMenu(): void {
-  if (!isTauri() || isMacOS()) return;
+  if (!isTauri()) return;
   void invoke("desktop_menu_prepare", { theme: currentTheme() }).catch(() => {
     // 预创建失败不影响右键：真正打开时会再试一次。
   });
@@ -424,7 +426,7 @@ export async function openDesktopMenu(
     onUnavailable?: () => void;
   },
 ): Promise<boolean> {
-  if (!isTauri() || isMacOS()) return false;
+  if (!isTauri()) return false;
   if (items.length === 0) return true;
 
   const generation = ++openGeneration;

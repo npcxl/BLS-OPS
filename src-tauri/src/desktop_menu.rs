@@ -47,6 +47,9 @@ const SUBMENU_OVERLAP: f64 = 6.0;
 /// 一次菜单最多登记多少个动作（防止构造超大 payload）。
 const MAX_ACTIONS: usize = 512;
 /// `desktop_menu_show` 等页面开始测量的上限（毫秒）。超过就判定页面没响应。
+#[cfg(target_os = "macos")]
+const PAGE_RESPONSE_TIMEOUT: u64 = 800;
+#[cfg(not(target_os = "macos"))]
 const PAGE_RESPONSE_TIMEOUT: u64 = 400;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,10 +285,17 @@ fn ensure_window(app: &tauri::AppHandle, theme: &str) -> Result<WebviewWindow, S
     if let Some(window) = app.get_webview_window(MENU_LABEL) {
         return Ok(window);
     }
-    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
     // `async` 命令 + 隐藏构建：创建 WebView 必须回到事件循环，同步命令会和它
     // 抢主线程（表现为整应用卡住）。
-    let window =
+    //
+    // macOS 差异说明：
+    // - `accept_first_mouse(true)` 必需：菜单窗口 `focusable(false)` 永远不是
+    //   key window，不开启时 Cocoa 会吞掉第一次点击，表现为菜单项点不动。
+    // - macOS 不挂 `.parent(&main)`：tao 在 macOS 上会直接调
+    //   `[main addChildWindow:menu ordered:Above]`，导致 `visible(false)` 在启动
+    //   预热时被强行显示出来；改用 `always_on_top + visible_on_all_workspaces`
+    //   保证它浮在主窗口（含原生全屏空间）之上，失焦/切换应用时由 `dismiss` 隐藏。
+    let builder =
         WebviewWindowBuilder::new(app, MENU_LABEL, WebviewUrl::App("desktop-menu.html".into()))
             .title("")
             .initialization_script("window.__BLS_VIEW__='context-menu';")
@@ -300,10 +310,21 @@ fn ensure_window(app: &tauri::AppHandle, theme: &str) -> Result<WebviewWindow, S
             .focused(false)
             .focusable(false)
             .visible(false)
+            .accept_first_mouse(true);
+
+    #[cfg(target_os = "macos")]
+    let builder = builder.always_on_top(true).visible_on_all_workspaces(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = {
+        let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
+        builder
             .parent(&main)
             .map_err(|error| format!("无法把菜单窗口挂到主窗口：{error}"))?
-            .build()
-            .map_err(|error| format!("无法创建菜单窗口：{error}"))?;
+    };
+
+    let window = builder
+        .build()
+        .map_err(|error| format!("无法创建菜单窗口：{error}"))?;
 
     // Acrylic affects the entire bounding rectangle, including transparent
     // gutters between submenus. Keep this window transparent; panels own tint.
@@ -665,8 +686,14 @@ fn resolve_plan(
     let anchor_x = inner.x as f64 + anchor.x * source_scale;
     let anchor_y = inner.y as f64 + anchor.y * source_scale;
 
+    // tao 在 macOS 上用 `CGDisplayBounds`（逻辑坐标）匹配点，其余平台用物理坐标。
+    #[cfg(target_os = "macos")]
+    let (probe_x, probe_y) = (anchor_x / source_scale, anchor_y / source_scale);
+    #[cfg(not(target_os = "macos"))]
+    let (probe_x, probe_y) = (anchor_x, anchor_y);
+
     let monitor = source
-        .monitor_from_point(anchor_x, anchor_y)
+        .monitor_from_point(probe_x, probe_y)
         .ok()
         .flatten()
         .or_else(|| source.current_monitor().ok().flatten())

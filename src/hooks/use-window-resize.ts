@@ -45,6 +45,7 @@ export function useWindowResizeEdges() {
     };
 
     const onDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
       const dir = directionAt(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
       if (!dir) return;
       e.preventDefault();

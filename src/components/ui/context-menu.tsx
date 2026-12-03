@@ -232,7 +232,7 @@ export const ContextMenu = memo(function ContextMenu({
       // A right-click must NOT close: the `contextmenu` that follows decides
       // whether another menu replaces this one. Closing here first is what
       // makes re-opening elsewhere flicker.
-      if (event.button === 2) return;
+      if (event.button === 2 || (isMacOS() && event.button === 0 && event.ctrlKey)) return;
       if (isInside(event.target)) return;
       closeRef.current();
     };
@@ -372,7 +372,7 @@ export const ContextMenu = memo(function ContextMenu({
       }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <MenuSurface>
+      <MenuSurface flat={isMacOS()}>
         {title && (
           <div
             className="truncate px-2 pb-1 pt-0.5 text-10 font-semibold tracking-[0.06em] text-fg-subtle uppercase"
@@ -435,7 +435,7 @@ export const ContextMenu = memo(function ContextMenu({
             }}
             onContextMenu={(event) => event.preventDefault()}
           >
-            <MenuSurface>
+            <MenuSurface flat={isMacOS()}>
               {submenuItems.map((item, index) => {
                 if (item.separator) {
                   return <MenuSeparator key={item.id ?? `sub-sep-${index}`} />;
@@ -500,7 +500,7 @@ export function useContextMenu() {
           );
           return;
         }
-        if (isTauri() && !isMacOS()) {
+        if (isTauri()) {
           // 桌面窗口才能画出主窗口边界；**任何失败都要退回页面内菜单**，
           // 包括"窗口没能在超时内显示"这种既不抛错也不出画面情况。
           const fallback = () => setState({ x: event.clientX, y: event.clientY, items });
@@ -524,7 +524,7 @@ export function useContextMenu() {
   const openAt = useCallback((x: number, y: number, items: ContextMenuItem[]) => {
     activeMenuClose?.();
     const fallback = () => setState({ x, y, items });
-    if (isTauri() && !isMacOS()) {
+    if (isTauri()) {
       void openDesktopMenu(items, { x, y }, { onUnavailable: fallback }).catch((error) => {
         console.error("[context-menu] desktop menu failed", error);
         fallback();

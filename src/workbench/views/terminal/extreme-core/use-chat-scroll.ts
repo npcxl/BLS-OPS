@@ -81,9 +81,11 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const previousTop = useRef(0);
+  /** 上一次记录的文档总高度：用于区分"内容折叠收缩导致的自动钳位"与"用户主动向上滚"。 */
+  const lastScrollHeight = useRef(0);
+  /** 上一次容器可视高度：任务面板/确认卡展开或收起导致 `clientHeight` 变化时立刻同步贴底，并在收起钳位时避免误释放自动跟随。 */
+  const lastClientHeight = useRef(0);
   const frame = useRef<number | null>(null);
-  /** 上一次真正贴底时的 scrollHeight：用来判断"又长高了多少"。 */
-  const lastBottom = useRef(0);
   /** 内容增长不足一步时，等它停下来的收尾定时器。 */
   const settle = useRef<number | null>(null);
   /** 顶部渐隐当前是否已显现：仅跨过阈值时写 DOM data 属性，避免滚动逐帧触发 React 重渲染。 */
@@ -117,9 +119,12 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
   const writeTop = useCallback((top: number) => {
     const node = ref.current;
     if (!node) return;
-    const next = Math.max(0, Math.min(top, node.scrollHeight - node.clientHeight));
+    const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    const next = Math.max(0, Math.min(top, maxTop));
     if (Math.abs(node.scrollTop - next) >= 1) node.scrollTop = next;
     previousTop.current = node.scrollTop;
+    lastScrollHeight.current = node.scrollHeight;
+    lastClientHeight.current = node.clientHeight;
     syncAtBottom();
   }, [syncAtBottom]);
 
@@ -137,48 +142,58 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
     if (frame.current !== null) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
-      if (!stick.current) return;
+      if (!stick.current || smoothGliding.current) return;
       const node = ref.current;
       if (!node) return;
-      const bottom = node.scrollHeight;
-      const grew = bottom - lastBottom.current;
+      const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      const gap = maxTop - node.scrollTop;
+      if (gap <= 0) {
+        clearSettle();
+        lastScrollHeight.current = node.scrollHeight;
+        lastClientHeight.current = node.clientHeight;
+        syncAtBottom();
+        return;
+      }
       /*
-       * 小幅增长（流式 token）：先不滚，攒够 `FOLLOW_STEP` 再动；
-       * 内容停下来后由 `SETTLE_MS` 的定时器补最后一次，保证最终确实在底部。
+       * 小幅增长（流式 token，且实际距底确实不到 `FOLLOW_STEP`）：先不滚，攒够
+       * 一步再动；若任务面板/确认卡展开把 `clientHeight` 挤小导致 `gap >= FOLLOW_STEP`，
+       * 则立刻贴底，不再延迟或被挡住。
        */
-      if (grew > 0 && grew < FOLLOW_STEP) {
+      if (gap < FOLLOW_STEP) {
         if (settle.current === null) {
           settle.current = window.setTimeout(() => {
             settle.current = null;
-            if (!stick.current) return;
+            if (!stick.current || smoothGliding.current) return;
             const current = ref.current;
             if (!current) return;
-            lastBottom.current = current.scrollHeight;
             writeTop(current.scrollHeight);
           }, SETTLE_MS);
         }
         return;
       }
       clearSettle();
-      lastBottom.current = bottom;
-      writeTop(bottom);
+      writeTop(node.scrollHeight);
     });
-  }, [clearSettle, followEnabled, writeTop]);
+  }, [clearSettle, followEnabled, syncAtBottom, writeTop]);
 
   const restore = useCallback(
     (top: number) => {
       stick.current = false;
+      smoothGliding.current = false;
+      clearSettle();
       writeTop(top);
     },
-    [writeTop],
+    [clearSettle, writeTop],
   );
 
   useEffect(() => {
     if (!enabled) return undefined;
     const node = ref.current;
     if (!node) return undefined;
-    previousTop.current = node.scrollTop;
-    lastBottom.current = node.scrollHeight;
+    const initialMaxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    previousTop.current = Math.max(0, Math.min(node.scrollTop, initialMaxTop));
+    lastScrollHeight.current = node.scrollHeight;
+    lastClientHeight.current = node.clientHeight;
     scrolledPastTop.current = null;
     syncAtBottom();
     clearSettle();
@@ -199,7 +214,9 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       smoothGliding.current = false;
     };
     const onWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) >= 1) showStickyDuringScroll();
+      if (Math.abs(event.deltaY) >= 1 && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+        showStickyDuringScroll();
+      }
       // 忽略 macOS 触控板微抖动（|deltaY| < 4）、横向滑动主导（|deltaX| > |deltaY|）
       // 以及嵌套可滚动子容器（代码块/命令输出）内的向上滚动，防止误杀整页自动跟随。
       if (
@@ -227,30 +244,41 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       }
     };
     /*
-     * `scroll` 只做一件事：用户自己滚回底部时恢复跟随。
-     * 代码写的那些位置（贴底、还原阅读位置）在这里被认出来并跳过。
+     * `scroll` 只做两件事：
+     * 1. 用户滚回底部时恢复跟随；
+     * 2. 扣除布局收缩（任务面板收起 / 思考块折叠 / 窗口变高导致 `maxTop` 减小）带来的
+     *    浏览器自动钳位后，若 `scrollTop` 仍然明显减小（例如拖滚动条向上），才释放跟随。
      * macOS WKWebView 存在底部弹性超滚（`scrollTop > maxTop`），回弹回 `maxTop`
-     * 时不能被误判成"用户往上翻历史"，因此用 clamp 后的值比对。
+     * 时通过 clamp 后的值比对，不会被误判成"用户往上翻历史"。
      */
     const onScroll = () => {
       const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
       const clampedTop = Math.max(0, Math.min(node.scrollTop, maxTop));
+      // 浏览器因任务面板收起（clientHeight 变大）或折叠块收起（scrollHeight 变小）自动钳位 scrollTop，
+      // 即使同一帧里又有新流式内容增长，这部分回退也不算用户主动往上翻。
+      const clampAllowance =
+        Math.max(0, node.clientHeight - lastClientHeight.current) +
+        Math.max(0, lastScrollHeight.current - node.scrollHeight);
       if (node.dataset.userScrolling === "true" &&
         (draggingScrollbar || Math.abs(clampedTop - previousTop.current) > 1)) {
         showStickyDuringScroll();
       }
-      const movedUp = clampedTop < previousTop.current - 2;
+      const movedUp = clampedTop < previousTop.current - clampAllowance - 2;
       previousTop.current = clampedTop;
+      lastScrollHeight.current = node.scrollHeight;
+      lastClientHeight.current = node.clientHeight;
       const gap = maxTop - clampedTop;
       if (gap < NEAR_BOTTOM) stick.current = true;
-      else if (movedUp) release();
+      else if (movedUp && !smoothGliding.current) release();
       syncAtBottom();
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target === node) {
-        draggingScrollbar = true;
-        showStickyDuringScroll();
-      }
+      if (event.target !== node) return;
+      const rect = node.getBoundingClientRect();
+      // 仅在点击右侧滚动条轨道区域时视为拖拽滚动条，点空白边距不显示滚动条。
+      if (rect.width > 0 && event.clientX < rect.right - 16) return;
+      draggingScrollbar = true;
+      showStickyDuringScroll();
     };
     const onPointerUp = () => {
       if (!draggingScrollbar) return;
@@ -268,20 +296,44 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
     window.addEventListener("pointercancel", onPointerUp);
 
     let observer: ResizeObserver | undefined;
+    let observedChild: Element | null = null;
+    let childMutation: MutationObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver(() => {
-        if (stick.current) follow();
+        const currentClientHeight = node.clientHeight;
+        const viewportChanged = Math.abs(currentClientHeight - lastClientHeight.current) >= 1;
+        lastClientHeight.current = currentClientHeight;
+        /*
+         * 容器自身高度变了（任务面板展开/收起、确认卡/状态条出现或消失、输入框换行）：
+         * 若用户正贴在底部，同步立刻落底，避免任务面板展开时把最新消息盖住或闪出「回到底部」按钮；
+         * 内容容器自身长高则走 `follow()` 按步长合并。
+         */
+        if (stick.current && !smoothGliding.current) {
+          if (viewportChanged && followEnabled) {
+            clearSettle();
+            writeTop(node.scrollHeight);
+            return;
+          }
+          follow();
+        }
         syncAtBottom();
       });
-      /*
-       * 两个方向都要盯：
-       * - 内容容器长高（流式正文、步骤、执行活动）；
-       * - 滚动容器**自己**变矮 —— 确认卡挂在容器外，它出现时 `clientHeight`
-       *   被挤小，浏览器既不补 `scroll` 事件，内容容器也没变高，底部就这样
-       *   被顶出可视区。只有观察容器自身才能补上这一滚。
-       */
       observer.observe(node);
-      if (node.firstElementChild) observer.observe(node.firstElementChild);
+      observedChild = node.firstElementChild;
+      if (observedChild) observer.observe(observedChild);
+
+      // 某些滚动容器（如命令输出）会在空态 <p> 与正文 <pre> 间切换唯一子节点，同步改绑观察对象。
+      if (typeof MutationObserver !== "undefined") {
+        childMutation = new MutationObserver(() => {
+          const nextChild = node.firstElementChild;
+          if (nextChild === observedChild) return;
+          if (observedChild) observer?.unobserve(observedChild);
+          observedChild = nextChild;
+          if (observedChild) observer?.observe(observedChild);
+          if (stick.current) follow();
+        });
+        childMutation.observe(node, { childList: true });
+      }
     }
 
     return () => {
@@ -295,10 +347,11 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       window.removeEventListener("pointercancel", onPointerUp);
       if (userScrollTimer !== undefined) window.clearTimeout(userScrollTimer);
       delete node.dataset.userScrolling;
+      childMutation?.disconnect();
       observer?.disconnect();
       clearSettle();
     };
-  }, [clearSettle, enabled, follow, syncAtBottom]);
+  }, [clearSettle, enabled, follow, followEnabled, syncAtBottom, writeTop]);
 
   const scrollToBottom = useCallback(
     (options?: { smooth?: boolean }) => {
@@ -307,7 +360,8 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       if (!node) return;
       clearSettle();
       const target = Math.max(0, node.scrollHeight - node.clientHeight);
-      lastBottom.current = node.scrollHeight;
+      lastScrollHeight.current = node.scrollHeight;
+      lastClientHeight.current = node.clientHeight;
       const reducedMotion =
         typeof window !== "undefined" &&
         typeof window.matchMedia === "function" &&

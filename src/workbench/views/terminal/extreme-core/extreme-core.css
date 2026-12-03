@@ -284,6 +284,33 @@
   overflow-x: hidden;
   /* 阻止 macOS WKWebView 底部弹性超滚回弹，避免回弹误断自动跟随。 */
   overscroll-behavior-y: contain;
+  /* 非人为滚动（静置 / 流式自动跟随）时隐藏右侧滚动条，保持轨道占位避免内容左右跳动。 */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.extreme-core-chat::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.extreme-core-chat::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.extreme-core-chat[data-user-scrolling="true"] {
+  scrollbar-color: rgb(var(--line-strong)) transparent;
+}
+
+.extreme-core-chat[data-user-scrolling="true"]::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--line-strong));
+}
+
+.extreme-core-chat[data-user-scrolling="true"]::-webkit-scrollbar-thumb:hover,
+.extreme-core-chat::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(var(--fg-subtle));
 }
 
 .extreme-core-timeline {

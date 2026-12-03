@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Attachment01Icon } from "@hugeicons/core-free-icons";
 import { CornerDownLeft, Lock, Settings, ShieldCheck } from "@/components/icons";
 import { cn } from "@/lib/cn";
+import { altKeyLabel, modKeyLabel } from "@/lib/platform";
 import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ContextUsage } from "@/api/types/agent";
@@ -318,6 +319,21 @@ export function ComposerPanel({
   const defaultEffortChoice = useExtremeSettingsStore((state) => state.defaultEffort);
   const defaultBudgetChoice = useExtremeSettingsStore((state) => state.defaultBudget);
   const sendShortcut = useExtremeSettingsStore((state) => state.sendShortcut);
+  const modKey = modKeyLabel();
+  const altKey = altKeyLabel();
+  const primarySendKey = sendShortcut === "mod-enter" ? `${modKey}+Enter` : "Enter";
+  const altSendKey =
+    sendShortcut === "mod-enter" ? `${altKey}+${modKey}+Enter` : `${altKey}+Enter`;
+  const busySendHint =
+    sendWhileRunning === "steer"
+      ? t("{{primary}} 补充给当前任务 · {{alt}} 加入队列", {
+          primary: primarySendKey,
+          alt: altSendKey,
+        })
+      : t("{{primary}} 加入队列 · {{alt}} 立即补充", {
+          primary: primarySendKey,
+          alt: altSendKey,
+        });
   const setting = provider
     ? modelSettings[modelKey(provider.id, provider.model)] ?? {
         effort: defaultEffortChoice,
@@ -593,11 +609,7 @@ export function ComposerPanel({
           sendOnModEnter={sendShortcut === "mod-enter"}
           sendDisabled={!connected}
           sendDisabledReason={t("服务器未连接，重新连接后才能发送")}
-          busySendLabel={
-            sendWhileRunning === "steer"
-              ? t("Enter 补充给当前任务 · Alt+Enter 加入队列")
-              : t("Enter 加入队列 · Alt+Enter 立即补充")
-          }
+          busySendLabel={busySendHint}
           onSend={handleSend}
           onAltSend={handleAltSend}
           onStop={onCancel}
@@ -605,11 +617,7 @@ export function ComposerPanel({
             <>
               {running && (
                 <Tooltip
-                  label={
-                    sendWhileRunning === "steer"
-                      ? t("Enter 补充给当前任务 · Alt+Enter 加入队列")
-                      : t("Enter 加入队列 · Alt+Enter 立即补充")
-                  }
+                  label={busySendHint}
                   side="top"
                 >
                   <button

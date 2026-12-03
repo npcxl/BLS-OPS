@@ -7,8 +7,8 @@
  */
 import type { AgentEvent, AgentOutcome, AgentStep } from "@/api/types/agent";
 import type { DeployStep, StepState } from "./deploy-plan";
-import { kindOfGoal, titleOf, type TaskCardModel } from "./task-view";
-import type { TaskKind, TaskStatus } from "./task";
+import { kindOfGoal, settleTerminalSteps, titleOf, type TaskCardModel } from "./task-view";
+import { isTerminal, type TaskKind, type TaskStatus } from "./task";
 
 export type Translate = (key: string, options?: Record<string, unknown>) => string;
 export type StepCategory = "internal" | "executed" | "denied";
@@ -480,6 +480,8 @@ export function cardFromAgent(input: {
     input.steps.some((step) => step.state === "waiting")
       ? "waiting"
       : input.status;
+  const taskStatus = taskStatusOf(status);
+  const deploySteps = toDeploySteps(input.steps, input.t);
   return {
     id: input.taskId,
     source: "agent",
@@ -489,7 +491,7 @@ export function cardFromAgent(input: {
     title: input.existing?.title ?? titleOf(kind, input.server),
     originMessageId: input.existing?.originMessageId ?? input.originMessageId,
     goal: input.existing?.goal || input.goal,
-    status: taskStatusOf(status),
+    status: taskStatus,
     result: status === "success" && input.outcome && input.outcome.level !== "verified"
       ? input.outcome.reason
       : agentSummary(input.steps, status, input.error, input.t),
@@ -498,7 +500,9 @@ export function cardFromAgent(input: {
     cwd: input.cwd ?? input.existing?.cwd,
     createdAt: input.existing?.createdAt ?? now,
     updatedAt: now,
-    steps: toDeploySteps(input.steps, input.t),
+    steps: isTerminal(taskStatus)
+      ? settleTerminalSteps(deploySteps, taskStatus, input.t)
+      : deploySteps,
     // 终态才带结论；执行中被清掉，避免旧结论挂在新一轮上。
     outcome:
       input.status === "success" || input.status === "failed"

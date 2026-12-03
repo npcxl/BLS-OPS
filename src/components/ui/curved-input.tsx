@@ -233,6 +233,8 @@ export interface CurvedInputProps {
    * 以原生 input 的选区为准：Ctrl+C 在有选区时复制、弧形高亮按这个范围画。
    */
   onSelectionChange?: (range: { start: number; end: number }) => void;
+  /** 原生 `beforeinput` 回调：用于拦截 macOS WKWebView 中文输入法绕过 `keydown.preventDefault()` 的字符。 */
+  onBeforeInput?: (event: InputEvent) => void;
   /** 程序性移动光标（补全后把光标停在插入内容之后）。 */
   caretRequest?: { index: number; nonce: number } | null;
 }
@@ -274,6 +276,7 @@ export function CurvedInput({
   onCaretPosition,
   onComposingChange,
   onSelectionChange,
+  onBeforeInput,
   caretRequest = null,
 }: CurvedInputProps) {
   const uid = useId().replace(/:/g, "");
@@ -490,13 +493,29 @@ export function CurvedInput({
     const caret = target.selectionStart ?? target.value.length;
     const start = target.selectionStart ?? caret;
     const end = target.selectionEnd ?? caret;
-    setCaretIndex(caret);
+    setCaretIndex((prev) => (prev === caret ? prev : caret));
     onCaretChange?.(caret);
-    // 以原生 input 的选区为准：高亮范围、Ctrl+C 复制都读这一份。
-    setSelection({ start, end });
+    // 以原生 input 的选区为准：高亮范围、Ctrl/Cmd+C 复制都读这一份。
+    setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
     onSelectionChange?.({ start, end });
-
   };
+  const syncSelectionRef = useRef(syncSelection);
+  syncSelectionRef.current = syncSelection;
+
+  /*
+   * 监听全局 `selectionchange`：macOS WKWebView 下，长按左右键连发（key repeat）、
+   * `Cmd+←/→`、`Option+←/→`、`Cmd+A` 往往不会触发 `select` 或 `keyup`（按住 Cmd 时
+   * macOS 会吞掉子键的 keyup），只靠 `onKeyUp` 会让弧线上的光标和选区卡住不动。
+   */
+  useEffect(() => {
+    const onSelectionChangeEvent = () => {
+      const input = inputRef.current;
+      if (!input || document.activeElement !== input) return;
+      syncSelectionRef.current(input);
+    };
+    document.addEventListener("selectionchange", onSelectionChangeEvent);
+    return () => document.removeEventListener("selectionchange", onSelectionChangeEvent);
+  }, []);
 
   /*
    * 程序性移动光标（补全后停在插入内容之后）。
@@ -519,6 +538,18 @@ export function CurvedInput({
       /* 某些 input 类型不支持 setSelectionRange */
     }
   }, [caretRequest, onCaretChange]);
+
+  const onBeforeInputRef = useRef(onBeforeInput);
+  onBeforeInputRef.current = onBeforeInput;
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const listener = (event: InputEvent) => {
+      onBeforeInputRef.current?.(event);
+    };
+    input.addEventListener("beforeinput", listener);
+    return () => input.removeEventListener("beforeinput", listener);
+  }, []);
 
   const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     commitValue(e.target.value);
@@ -570,7 +601,7 @@ export function CurvedInput({
     } catch {
       /* selection API unavailable for this input type */
     }
-    setCaretIndex(idx);
+    syncSelection(input);
   };
 
   const safeType = SELECTABLE_TYPES.includes(type) ? type : "text";
@@ -830,12 +861,21 @@ export function CurvedInput({
         onSelect={handleSelect}
         onKeyUp={handleSelect}
         /*
-         * Ctrl/Cmd+A 直接置位，不等 `select` 事件：部分组合键下 select 事件
-         * 不会在 keydown 阶段同步触发，用户会看到"全选了但没有任何反馈"。
+         * 导航键（左右 / Home / End / Cmd+A 等）在 keydown 后下一帧再补同步一次光标与选区：
+         * macOS WKWebView 在长按连发或按住 Cmd 组合键时不会触发 keyup，保证弧线光标实时跟随。
          */
         onKeyDown={(event) => {
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
-
+          const navKey =
+            event.key === "ArrowLeft" ||
+            event.key === "ArrowRight" ||
+            event.key === "Home" ||
+            event.key === "End" ||
+            ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a");
+          if (navKey) {
+            const target = event.currentTarget;
+            requestAnimationFrame(() => {
+              if (document.activeElement === target) syncSelectionRef.current(target);
+            });
           }
         }}
         /*

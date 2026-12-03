@@ -56,16 +56,21 @@ function rowState(
   step: DeployStep | undefined,
   part: MessageStepPart,
   approval: ApprovalEntry | undefined,
+  taskEnded = false,
 ): string {
   if (part.denied || approval?.phase === "denied") return "skipped";
   if (approval && (approval.phase === "pending" || approval.phase === "sending" || approval.phase === "failed")) {
-    return "waiting";
+    return taskEnded ? "skipped" : "waiting";
   }
   // 已允许、工具还没真正开始：先显示「已批准」；`tool_started` 到了再变运行中。
   if (approval?.phase === "allowed" && (!step || step.state === "waiting" || step.state === "pending")) {
-    return "approved";
+    return taskEnded ? "skipped" : "approved";
   }
-  return step?.state ?? "pending";
+  const raw = step?.state ?? "pending";
+  if (taskEnded && (raw === "running" || raw === "waiting")) {
+    return "skipped";
+  }
+  return raw;
 }
 
 /** 失败时那句话：stderr 首行 > stdout 首行 > 退出码。 */
@@ -118,6 +123,7 @@ export function AgentStepRow({
   approval,
   goal,
   taskId,
+  taskEnded = false,
   onDecide,
   onOpenOutput,
   onOpenChanges,
@@ -128,6 +134,8 @@ export function AgentStepRow({
   goal?: string | null;
   /** 只有同一任务里的步骤才能被计划卡命中（两轮都叫 s1 时靠它区分）。 */
   taskId?: string;
+  /** 所属任务已进入终态（已停止 / 已中断 / 完成 / 失败）：不再允许步骤继续显示「运行中」。 */
+  taskEnded?: boolean;
   onDecide?: (allow: boolean) => void;
   onOpenOutput?: () => void;
   onOpenChanges?: () => void;
@@ -137,7 +145,7 @@ export function AgentStepRow({
     useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
   // 默认展开只决定**首次挂载**；当前对话里手动收起 / 展开优先。
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const state = rowState(step, part, approval);
+  const state = rowState(step, part, approval, taskEnded);
   const running = state === "running";
   const waiting = state === "waiting";
   /*
@@ -431,6 +439,7 @@ export function AgentStepRun({
   items,
   goal,
   taskId,
+  taskEnded = false,
   forceOpen = false,
   onDecide,
   onOpenOutput,
@@ -440,6 +449,8 @@ export function AgentStepRun({
   goal?: string | null;
   /** 这一组命令属于哪次运行：计划卡定位时按它 + 步骤 id 精确匹配。 */
   taskId?: string;
+  /** 所属任务已进入终态：不再允许步骤组继续显示「正在执行」。 */
+  taskEnded?: boolean;
   /** 定位期间强制展开折叠组，等目标节点挂载后再滚动。 */
   forceOpen?: boolean;
   /** 按**具体那一步**的审批表态：组里可能只有一条在等确认。 */
@@ -477,6 +488,7 @@ export function AgentStepRun({
         approval={item.approval}
         goal={goal}
         taskId={taskId}
+        taskEnded={taskEnded}
         onDecide={
           item.approval && onDecide ? (allow) => onDecide(item.approval!, allow) : undefined
         }
@@ -486,7 +498,7 @@ export function AgentStepRun({
     );
   }
 
-  const states = items.map((item) => rowState(item.step, item.part, item.approval));
+  const states = items.map((item) => rowState(item.step, item.part, item.approval, taskEnded));
   const active = states.some((state) => ACTIVE.has(state));
   const runningNow = states.includes("running");
   const waitingNow = states.includes("waiting");
@@ -495,7 +507,7 @@ export function AgentStepRun({
   // 内部纠错 / 被拦下的步骤不是红色失败；组标题也不该报「N 个失败」。
   const failed = items.filter(
     (item) =>
-      rowState(item.step, item.part, item.approval) === "failed" &&
+      rowState(item.step, item.part, item.approval, taskEnded) === "failed" &&
       item.step?.category !== "denied" &&
       item.step?.category !== "internal",
   );
@@ -518,7 +530,7 @@ export function AgentStepRun({
    */
   const childItems = items.filter((item) => item.step?.sourceTool === "child_agent");
   const childStates = childItems.map((item) => ({
-    state: rowState(item.step, item.part, item.approval),
+    state: rowState(item.step, item.part, item.approval, taskEnded),
     blocked: Boolean(item.step?.blocked) || item.step?.category === "denied",
     stale: Boolean(item.step?.stale),
   }));
@@ -615,6 +627,7 @@ export function AgentStepRun({
               approval={item.approval}
               goal={goal}
               taskId={taskId}
+              taskEnded={taskEnded}
               onDecide={
                 item.approval && onDecide ? (allow) => onDecide(item.approval!, allow) : undefined
               }

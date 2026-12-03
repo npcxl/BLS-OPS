@@ -24,7 +24,7 @@ import type {
 import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
 import { notifyTaskOutcome } from "@/desktop-notification/task";
 import { cardFromAgent, mergeAgentStep, stepTitle } from "../agent-steps";
-import { interruptedChildSteps } from "../task-view";
+import { settleTerminalSteps } from "../task-view";
 import { attachAgentEvents } from "./agent-events";
 import { notifyAgentFinished, snapshotFromEvent } from "../agent-run";
 import {
@@ -432,7 +432,17 @@ export function useAgentStream(deps: AgentStreamDeps) {
     }
     const { existing, ownerId, owner, isCurrent, reply } = found;
 
-    const steps = snapshot?.steps ?? mergeAgentStep(agentStepsRef.current.get(payload.taskId) ?? [], payload);
+    const rawSteps =
+      snapshot?.steps && snapshot.steps.length > 0
+        ? snapshot.steps
+        : mergeAgentStep(agentStepsRef.current.get(payload.taskId) ?? [], payload);
+    const steps = done
+      ? rawSteps.map((step) =>
+          step.state === "running" || step.state === "waiting"
+            ? { ...step, state: "skipped" }
+            : step,
+        )
+      : rawSteps;
     agentStepsRef.current.set(payload.taskId, steps);
 
     /*
@@ -1015,7 +1025,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
                 ...existing,
                 status: "interrupted" as const,
                 result: reason,
-                steps: interruptedChildSteps(existing.steps, (key) => t(key)),
+                steps: settleTerminalSteps(existing.steps, "interrupted", (key) => t(key)),
                 updatedAt: Date.now(),
               };
               upsertTask(interrupted);

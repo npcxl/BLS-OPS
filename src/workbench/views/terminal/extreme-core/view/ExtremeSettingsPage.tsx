@@ -14,7 +14,7 @@ import { Cpu, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { opsApi } from "@/api/ops-api";
-import { isMacOS } from "@/lib/platform";
+import { isMacOS, modKeyLabel } from "@/lib/platform";
 import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
 import {
   effectiveModelSetting,
@@ -343,14 +343,16 @@ export function ExtremeSettingsPage({
           </Row>
           <Row
             label={t("发送快捷键")}
-            hint={t("适合多行贴日志或命令时改成 Ctrl/Cmd + Enter 发送，普通 Enter 换行。")}
+            hint={t("适合多行贴日志或命令时改成 {{mod}} + Enter 发送，普通 Enter 换行。", {
+              mod: modKeyLabel(),
+            })}
           >
             <SelectBox
               testId="send-shortcut"
               value={settings.sendShortcut}
               options={[
                 { value: "enter", label: t("Enter 发送") },
-                { value: "mod-enter", label: t("Ctrl/Cmd + Enter 发送") },
+                { value: "mod-enter", label: t("{{mod}} + Enter 发送", { mod: modKeyLabel() }) },
               ]}
               onChange={(value: SendShortcut) => settings.update({ sendShortcut: value })}
             />

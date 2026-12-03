@@ -94,7 +94,7 @@ describe("超能设置页", () => {
       await act(async () => shortcutTrigger.click());
       const modEnterOption = Array.from(
         document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
-      ).find((node) => node.textContent?.includes("Ctrl/Cmd + Enter"))!;
+      ).find((node) => /((Ctrl|⌘)\s*\+\s*Enter)/.test(node.textContent ?? ""))!;
       await act(async () => modEnterOption.click());
       expect(useExtremeSettingsStore.getState().sendShortcut).toBe("mod-enter");
 

@@ -507,4 +507,26 @@ describe("内部纠错 / 权限拦截的分类", () => {
     // 内部纠错的 write 不该把任务归成"自动化"。
     expect(kindOfSteps(steps)).toBe("probe");
   });
+
+  it("任务停止或中断后，仍停在 running / waiting 的步骤必须收敛，不再继续转圈", () => {
+    let steps = mergeAgentStep([], started({ stepIndex: 0, state: "running" }));
+    steps = mergeAgentStep(steps, finished({ stepIndex: 0, state: "success" }));
+    steps = mergeAgentStep(
+      steps,
+      started({ stepIndex: 1, callId: "call-0-1", state: "running", command: "curl -s https://example.com" }),
+    );
+    const card = cardFromAgent({
+      taskId: "t-stop",
+      server: "Ali-test",
+      sessionId: "ssh-1",
+      goal: "检查配置",
+      steps,
+      status: "cancelled",
+      t,
+    });
+    expect(card.status).toBe("cancelled");
+    expect(card.steps[0].state).toBe("success");
+    expect(card.steps[1].state).toBe("skipped");
+    expect(card.steps[1].detail).toContain("任务已停止，此步骤未完成");
+  });
 });

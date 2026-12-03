@@ -78,11 +78,13 @@ it("follows output growth until the reader scrolls up, then resumes at the botto
     scroller.dispatchEvent(new Event("scroll"));
     update();
     expect(scroller.scrollTop).toBe(300);
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
     scroller.scrollTop = 150;
     scroller.dispatchEvent(new Event("scroll"));
     height = 500;
     update();
     expect(scroller.scrollTop).toBe(150);
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 20 }));
     scroller.scrollTop = 400;
     scroller.dispatchEvent(new Event("scroll"));
     height = 600;
@@ -150,12 +152,77 @@ it("ignores macOS trackpad micro-jitter, horizontal swipes, and rubber-band over
     update();
     expect(scroller.scrollTop).toBe(200);
 
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 20 }));
     scroller.scrollTop = 444; // maxTop=480, gap=36 < NEAR_BOTTOM(48)
     scroller.dispatchEvent(new Event("scroll"));
     expect(scroll.stick.current).toBe(true);
     height = 640;
     update();
     expect(scroller.scrollTop).toBe(540);
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps chat pinned when task panel expands or collapses without falsely releasing auto-scroll", async () => {
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  let scroll!: ReturnType<typeof useChatScroll>;
+  function View() {
+    scroll = useChatScroll(true);
+    return <div ref={scroll.ref}><pre>output</pre></div>;
+  }
+  const frames: FrameRequestCallback[] = [];
+  const resizeCallbacks: ResizeObserverCallback[] = [];
+  let scrollHeight = 2000;
+  let clientHeight = 600;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  try {
+    await act(async () => root.render(<View />));
+    const scroller = holder.firstElementChild as HTMLDivElement;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: () => scrollHeight },
+      clientHeight: { get: () => clientHeight },
+    });
+
+    // 初始贴底：maxTop = 1400
+    scroll.follow();
+    frames.shift()?.(0);
+    expect(scroller.scrollTop).toBe(1400);
+
+    // 1. 任务面板展开把聊天区挤矮 220px（clientHeight: 600 → 380）：
+    //    ResizeObserver 应立即同步补齐 scrollTop 到 1620，不把最新消息遮在面板下。
+    clientHeight = 380;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
+    });
+    expect(scroller.scrollTop).toBe(1620);
+    expect(scroll.stick.current).toBe(true);
+
+    // 2. 任务结束面板自动收起（clientHeight: 380 → 600），浏览器将 scrollTop 钳位回 1400，
+    //    同时流式总结多出 60px（scrollHeight: 2000 → 2060）：不能误判为"用户往上滚"。
+    clientHeight = 600;
+    scrollHeight = 2060;
+    scroller.scrollTop = 1400;
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(scroll.stick.current).toBe(true);
+    scroll.follow();
+    frames.shift()?.(0);
+    expect(scroller.scrollTop).toBe(1460);
   } finally {
     await act(async () => root.unmount());
     holder.remove();

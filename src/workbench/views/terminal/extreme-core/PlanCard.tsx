@@ -99,6 +99,8 @@ export function PlanCard({
   const narrow = useNarrow();
   const narrowRef = useRef(narrow);
   narrowRef.current = narrow;
+  const planScrollRef = useRef<HTMLDivElement>(null);
+  const userScrolledRef = useRef(false);
   const planMode = useExtremeSettingsStore((state) => state.planCard);
   const planModeRef = useRef(planMode);
   planModeRef.current = planMode;
@@ -130,6 +132,26 @@ export function PlanCard({
   const selected = !taskEnded && current && (current.state === "running" || current.state === "verifying" || current.state === "waiting")
     ? current.id
     : "";
+
+  useEffect(() => {
+    userScrolledRef.current = false;
+  }, [taskId, collapsed]);
+
+  useEffect(() => {
+    if (collapsed || !selected || userScrolledRef.current) return;
+    const box = planScrollRef.current;
+    if (!box || box.scrollHeight <= box.clientHeight + 1) return;
+    const activeIndex = plan.steps.findIndex((step) => step.id === selected);
+    if (activeIndex < 0) return;
+    // BranchedMenu 固定每行 rowHeight=27，头节点占一行：直接按行高定位，只滚卡片自身。
+    const rowTop = (activeIndex + 1) * 27;
+    const rowBottom = rowTop + 27;
+    if (rowTop < box.scrollTop + 6) {
+      box.scrollTop = Math.max(0, rowTop - 6);
+    } else if (rowBottom > box.scrollTop + box.clientHeight - 6) {
+      box.scrollTop = Math.min(box.scrollHeight - box.clientHeight, rowBottom - box.clientHeight + 6);
+    }
+  }, [collapsed, plan.steps, selected]);
   const items = useMemo<BranchedMenuItem[]>(
     () => [
       {
@@ -218,7 +240,16 @@ export function PlanCard({
             : skipped > 0 ? t("已结束，{{count}} 步未执行", { count: skipped }) : t("已全部完成")}
         </p>
 
-        <div className="extreme-core-plan-scroll">
+        <div
+          ref={planScrollRef}
+          onWheel={() => {
+            userScrolledRef.current = true;
+          }}
+          onTouchMove={() => {
+            userScrolledRef.current = true;
+          }}
+          className="extreme-core-plan-scroll"
+        >
           <BranchedMenu
             items={items}
             defaultOpen={0}

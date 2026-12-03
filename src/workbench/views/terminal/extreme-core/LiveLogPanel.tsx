@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Pause, Play, Search, Square } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import type { LogSource } from "@/api/types/panel";
 import { filterLines, visibleLines } from "./log-buffer";
 import { activeLogFor, useLogStreamStore } from "./log-stream-store";
 import { VscodeIcon, logSourceIconKey } from "./FileKindIcon";
+import { useChatScroll } from "./use-chat-scroll";
 
 /**
  * 实时日志面板。
@@ -35,9 +36,8 @@ export function LiveLogPanel({
   const pause = useLogStreamStore((state) => state.pause);
   const resume = useLogStreamStore((state) => state.resume);
   const [query, setQuery] = useState("");
-  const listRef = useRef<HTMLDivElement>(null);
-  /** 用户手动往上翻就暂停跟随；拉回底部自动恢复。 */
-  const [follow, setFollow] = useState(true);
+  const paused = stream?.paused ?? false;
+  const { ref: listRef, follow, scrollToBottom } = useChatScroll(true, !paused);
 
   // 这条对话还没有流 / 来源换了：开一条新的（独立于问答任务）。
   useEffect(() => {
@@ -52,21 +52,8 @@ export function LiveLogPanel({
     [stream?.lines, query],
   );
 
-  // 跟随：新行到达后滚到底；若用户正在日志内划选文本，先保持当前位置以免打断选区。
   useEffect(() => {
-    if (!follow) return;
-    const el = listRef.current;
-    if (!el) return;
-    const sel = typeof window !== "undefined" ? window.getSelection() : null;
-    if (
-      sel &&
-      !sel.isCollapsed &&
-      sel.anchorNode &&
-      el.contains(sel.anchorNode)
-    ) {
-      return;
-    }
-    el.scrollTop = el.scrollHeight;
+    follow();
   }, [lines, follow]);
 
   const copyLogs = () => {
@@ -81,7 +68,6 @@ export function LiveLogPanel({
     void copyTextWithFeedback(payload);
   };
 
-  const paused = stream?.paused ?? false;
   const status = stream?.status ?? "connecting";
 
   return (
@@ -111,10 +97,9 @@ export function LiveLogPanel({
           onClick={() => {
             if (paused) {
               resume(stream!.id);
-              setFollow(true);
+              scrollToBottom();
             } else if (stream) {
               pause(stream.id);
-              setFollow(false);
             }
           }}
         />
@@ -161,12 +146,6 @@ export function LiveLogPanel({
         role="log"
         data-selectable=""
         aria-live={paused ? "off" : "polite"}
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-          setFollow(atBottom);
-          if (atBottom && paused && stream) resume(stream.id);
-        }}
         className="extreme-core-live-log min-h-0 flex-1 overflow-auto px-2 py-1 font-mono text-10 leading-relaxed text-fg-muted select-text cursor-text"
       >
         {lines.length === 0 ? (

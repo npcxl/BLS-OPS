@@ -37,6 +37,7 @@ import { splitStreamingMarkdown } from "./stream-markdown";
 import { EC } from "./theme";
 import type { ApprovalEntry } from "./view/types";
 import { TaskCardView } from "./TaskCardView";
+import { isTerminal } from "./task";
 import type { TaskArtifact, TaskCardModel } from "./task-view";
 import type { WorkspaceTarget } from "./RemoteWorkspacePanel";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
@@ -519,6 +520,7 @@ function TurnTimeline({
             />
           );
         }
+        const stepTaskEnded = Boolean(stepTask && isTerminal(stepTask.status));
         if (block.kind === "internal") {
           /*
            * 一条默认收起的「内部调整」：默认聊天正文只说明平台改过执行方式，
@@ -541,6 +543,7 @@ function TurnTimeline({
                     key={item.part.id}
                     items={[item]}
                     goal={stepTask?.goal}
+                    taskEnded={stepTaskEnded}
                   />
                 ))}
               </div>
@@ -564,7 +567,13 @@ function TurnTimeline({
               <summary>{t("{{count}} 次操作失败（展开查看原因）", { count: block.items.length })}</summary>
               <div className="extreme-core-attempts-content">
                 {block.items.map((item) => (
-                  <AgentStepRun key={item.part.id} items={[item]} goal={stepTask?.goal} onOpenOutput={onOpenOutput} />
+                  <AgentStepRun
+                    key={item.part.id}
+                    items={[item]}
+                    goal={stepTask?.goal}
+                    taskEnded={stepTaskEnded}
+                    onOpenOutput={onOpenOutput}
+                  />
                 ))}
               </div>
             </details>
@@ -575,6 +584,7 @@ function TurnTimeline({
             key={block.items[0].part.id}
             items={block.items}
             goal={stepTask?.goal}
+            taskEnded={stepTaskEnded}
             onDecide={onDecideApproval}
             onOpenOutput={onOpenOutput}
             onOpenChanges={

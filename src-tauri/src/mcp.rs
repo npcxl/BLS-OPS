@@ -1550,6 +1550,9 @@ where
          */
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Unix / macOS 下让 stdio 子进程自成进程组，关闭时按进程组回收 npx/uvx 拉起的孙子进程。
+    #[cfg(unix)]
+    command.process_group(0);
     // 子进程可能再拉起 node / python / docker：把补全后的 PATH 一并交给它。
     command.env("PATH", crate::mcp_runtime::child_path());
     for item in &config.env {
@@ -1657,6 +1660,12 @@ where
         let _ = std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
             .output();
     }
     let _ = child.kill().await;

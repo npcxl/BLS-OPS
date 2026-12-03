@@ -12,7 +12,17 @@ export function isMacOS(): boolean {
   return /Mac OS X|Macintosh/.test(navigator.userAgent);
 }
 
+export function isWindows(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Windows|Win32|Win64|WOW64/i.test(navigator.userAgent);
+}
+
 /** 展示用主修饰键标签：macOS 为 ⌘，其余平台保持 Ctrl。 */
 export function modKeyLabel(): "⌘" | "Ctrl" {
   return isMacOS() ? "⌘" : "Ctrl";
+}
+
+/** 展示用辅助修饰键标签：macOS 为 ⌥，其余平台保持 Alt。 */
+export function altKeyLabel(): "⌥" | "Alt" {
+  return isMacOS() ? "⌥" : "Alt";
 }

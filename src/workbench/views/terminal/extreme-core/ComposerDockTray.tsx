@@ -5,7 +5,7 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
-  ChevronUp,
+  ChevronDown,
   ExternalLink,
   FileDiff,
   Info,
@@ -232,6 +232,11 @@ export function ComposerDockTray({
   const [notesOpen, setNotesOpen] = useState(false);
   const queueInputRef = useRef<HTMLInputElement>(null);
   const notesWrapRef = useRef<HTMLDivElement>(null);
+  /** 任务列表 / 队列列表内部滚动容器：步骤推进或新消息入队时自动跟进，且不干扰外层聊天滚动。 */
+  const planListRef = useRef<HTMLUListElement>(null);
+  const queueListRef = useRef<HTMLUListElement>(null);
+  /** 用户手动滚动任务列表查看历史步骤后暂停自动跟进；切换任务 / 重新展开时恢复。 */
+  const planUserScrolledRef = useRef(false);
 
   const prevQueueCountRef = useRef(queueItems.length);
   const prevPlanTaskIdRef = useRef(planTaskId);
@@ -329,6 +334,49 @@ export function ComposerDockTray({
     if (!hasPlan || hasQueue || activeTab !== "plan" || savedPlanCollapsed(planTaskId) !== undefined) return;
     setExpanded(defaultPlanExpanded(planTaskId));
   }, [planTaskId, planTaskStatus, hasPlan, hasQueue, activeTab]);
+
+  const prevQueueLenForScrollRef = useRef(queueItems.length);
+  const activeStepId = currentAttentionStep(activeSteps)?.id ?? null;
+
+  // 切换任务或重新展开任务列表时恢复自动跟随当前执行步骤。
+  useEffect(() => {
+    planUserScrolledRef.current = false;
+  }, [planTaskId, expanded, activeTab]);
+
+  // 任务面板内部自动跟进当前执行步骤：只调整 ul 自身 scrollTop，不触发外层聊天容器滚动。
+  useEffect(() => {
+    if (!expanded || !hasPlan || !activeStepId || planUserScrolledRef.current) return;
+    const list = planListRef.current;
+    if (!list || list.scrollHeight <= list.clientHeight + 1) return;
+    const item = Array.from(list.children).find(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement && child.dataset.stepId === activeStepId,
+    );
+    if (!item) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    const relativeTop = itemRect.top - listRect.top + list.scrollTop;
+    const relativeBottom = relativeTop + itemRect.height;
+    const padding = 8;
+    if (relativeTop < list.scrollTop + padding) {
+      list.scrollTop = Math.max(0, relativeTop - padding);
+    } else if (relativeBottom > list.scrollTop + list.clientHeight - padding) {
+      list.scrollTop = Math.min(
+        list.scrollHeight - list.clientHeight,
+        relativeBottom - list.clientHeight + padding,
+      );
+    }
+  }, [activeStepId, activeSteps.length, expanded, hasPlan, activeTab]);
+
+  // 队列新增消息时自动滚到列表底部，让用户直接看到刚入队的那一条。
+  useEffect(() => {
+    const prev = prevQueueLenForScrollRef.current;
+    prevQueueLenForScrollRef.current = queueItems.length;
+    if (queueItems.length > prev && expanded) {
+      const list = queueListRef.current;
+      if (list) list.scrollTop = list.scrollHeight;
+    }
+  }, [queueItems.length, expanded]);
 
   if (!hasPlan && !hasQueue && !hasChanges) return null;
 
@@ -496,14 +544,23 @@ export function ComposerDockTray({
             aria-label={t("任务列表")}
             data-testid="dock-plan-body"
           >
-            <ul className="max-h-[216px] space-y-0.5 overflow-y-auto px-2.5 py-2">
+            <ul
+              ref={planListRef}
+              onWheel={() => {
+                planUserScrolledRef.current = true;
+              }}
+              onTouchMove={() => {
+                planUserScrolledRef.current = true;
+              }}
+              className="max-h-[216px] space-y-0.5 overflow-y-auto px-2.5 py-2"
+            >
               {activeSteps.map((step) => {
                 const isRunning =
                   !taskEnded && (step.state === "running" || step.state === "verifying");
                 const isCurrent = attentionStep?.id === step.id && isRunning;
                 const label = step.title || step.action || step.id;
                 return (
-                  <li key={step.id}>
+                  <li key={step.id} data-step-id={step.id}>
                     <button
                       type="button"
                       aria-current={isCurrent ? "step" : undefined}
@@ -576,7 +633,10 @@ export function ComposerDockTray({
                 {queueStatusText}
               </span>
             </div>
-            <ul className="max-h-[200px] space-y-0.5 overflow-y-auto px-2 pb-2 pt-0.5">
+            <ul
+              ref={queueListRef}
+              className="max-h-[200px] space-y-0.5 overflow-y-auto px-2 pb-2 pt-0.5"
+            >
               {queueItems.map((item, index) => {
                 const isEditing = editingQueueId === item.id;
                 return (
@@ -799,7 +859,7 @@ export function ComposerDockTray({
                   : "text-fg-muted hover:bg-fg/[0.05] hover:text-fg",
               )}
             >
-              <ChevronUp
+              <ChevronDown
                 size={13}
                 className={cn(
                   "shrink-0 transition-transform duration-150",
@@ -826,7 +886,7 @@ export function ComposerDockTray({
                   : "text-fg-muted hover:bg-fg/[0.05] hover:text-fg",
               )}
             >
-              <ChevronUp
+              <ChevronDown
                 size={13}
                 className={cn(
                   "shrink-0 transition-transform duration-150",
@@ -859,7 +919,7 @@ export function ComposerDockTray({
               )}
             >
               {canExpandChanges ? (
-                <ChevronUp
+                <ChevronDown
                   size={13}
                   className={cn(
                     "shrink-0 transition-transform duration-150",

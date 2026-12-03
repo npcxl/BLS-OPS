@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 import { canContinue, type RunRecord, type RunStep } from "./run-plan";
@@ -19,8 +20,40 @@ export function RunPlanPanel({
   const { t } = useTranslation();
   // 步骤标题由执行器拼好（中文），英文界面按动词 + 目标改写。
   const localize = useStepTitle();
+  const listRef = useRef<HTMLOListElement>(null);
+  const userScrolledRef = useRef(false);
   const total = record.steps.length;
   const done = record.steps.filter((step) => step.state === "done").length;
+  const activeStepId =
+    record.steps.find((step) => step.state === "running")?.id ??
+    record.steps.find((step) => step.state === "failed")?.id ??
+    null;
+
+  useEffect(() => {
+    userScrolledRef.current = false;
+  }, [record.taskId]);
+
+  // 右栏计划步骤自动跟进当前执行项，用户手动滚轮后让位。
+  useEffect(() => {
+    if (!activeStepId || userScrolledRef.current) return;
+    const list = listRef.current;
+    if (!list || list.scrollHeight <= list.clientHeight + 1) return;
+    const item = Array.from(list.children).find(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement && child.dataset.runStepId === activeStepId,
+    );
+    if (!item) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    const top = itemRect.top - listRect.top + list.scrollTop;
+    const bottom = top + itemRect.height;
+    const pad = 6;
+    if (top < list.scrollTop + pad) {
+      list.scrollTop = Math.max(0, top - pad);
+    } else if (bottom > list.scrollTop + list.clientHeight - pad) {
+      list.scrollTop = Math.min(list.scrollHeight - list.clientHeight, bottom - list.clientHeight + pad);
+    }
+  }, [activeStepId, total]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -57,9 +90,18 @@ export function RunPlanPanel({
           {t("简单查询：结果已回到对话，完整过程在「终端 → 执行输出」。")}
         </p>
       ) : (
-        <ol className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 py-1">
+        <ol
+          ref={listRef}
+          onWheel={() => {
+            userScrolledRef.current = true;
+          }}
+          onTouchMove={() => {
+            userScrolledRef.current = true;
+          }}
+          className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 py-1"
+        >
           {record.steps.map((step, index) => (
-            <li key={step.id}>
+            <li key={step.id} data-run-step-id={step.id}>
               <button
                 type="button"
                 onClick={() => onFocusStep(step)}

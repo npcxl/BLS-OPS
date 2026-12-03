@@ -53,6 +53,7 @@ import {
   registryToCatalog,
   type McpCatalogEntry,
 } from "../mcp-catalog";
+import { isWindows } from "@/lib/platform";
 import { bumpMcpData, checkMcpServer, useMcpHealthVersion } from "../mcp-events";
 import {
   CommandProbeSummary,
@@ -1822,7 +1823,7 @@ export function ExtremeMcpPage({
 
       {repairServer && (() => {
         const runtime = runtimeForCommand(repairServer.command, "");
-        const command = /win/i.test(navigator.platform)
+        const command = isWindows()
           ? runtime.commandWindows ?? runtime.command
           : runtime.command;
         const probe = repairReport?.command ?? null;

@@ -55,11 +55,52 @@ export interface ComposerKeyEvent {
   key: string;
   code?: string;
   ctrlKey?: boolean;
+  metaKey?: boolean;
   shiftKey?: boolean;
-  /** Alt 组合键：`Alt+1~6` 才是编号选择，裸数字照常输入。 */
   altKey?: boolean;
   /** 输入法组词/选字中（`event.nativeEvent.isComposing`）。 */
   isComposing?: boolean;
+}
+
+const FULL_WIDTH_DIGITS: Record<string, number> = {
+  "１": 0,
+  "２": 1,
+  "３": 2,
+  "４": 3,
+  "５": 4,
+  "６": 5,
+};
+
+/**
+ * 从键盘事件解析 1-6 候选下标（0..5）。
+ *
+ * 不能只认 `event.key === "1".."6"`：
+ * - macOS 开启中文输入法（即使未在组词）按数字键，WKWebView 常报 `key: "Process"`、
+ *   `code: "Digit1".."Digit6"`；
+ * - macOS 按 `Option+1~6` 时 `event.key` 会变成 `¡ / ™ / £ / ¢ / ∞ / §`，只有 `code` 是 `Digit1..6`；
+ * - 中文全角数字 `１..６` 与小键盘 `Numpad1..6` 也应一致命中。
+ */
+export function resolveDigitPickIndex(event: ComposerKeyEvent): number | null {
+  if (event.ctrlKey || event.metaKey) return null;
+  if (/^[1-6]$/.test(event.key)) return Number(event.key) - 1;
+  if (event.key in FULL_WIDTH_DIGITS) return FULL_WIDTH_DIGITS[event.key];
+  if (!event.shiftKey && event.code) {
+    const match = /^(?:Digit|Numpad)([1-6])$/.exec(event.code);
+    if (match) return Number(match[1]) - 1;
+  }
+  return null;
+}
+
+/** 从键盘事件解析翻页方向（`=` / `-`，兼容中文输入法下 `key: "Process"` + `code`）。 */
+export function resolvePageDelta(event: ComposerKeyEvent): 1 | -1 | null {
+  if (event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (event.key === "=") return 1;
+  if (event.key === "-") return -1;
+  if (!event.shiftKey) {
+    if (event.code === "Equal") return 1;
+    if (event.code === "Minus") return -1;
+  }
+  return null;
 }
 
 export interface ComposerKeyState {
@@ -95,22 +136,21 @@ export function resolveComposerKey(
   }
 
   /*
-   * **候选栏可见时，裸数字 1-6 直接选第 N 条**（输入法式）。
-   *
-   * 用户反馈"有补全时按数字却输入了数字"——候选摆在眼前时，数字键就该是
-   * 选择键，这是输入法的肌肉记忆。
+   * **候选栏可见时，数字 1-6 直接选第 N 条**（输入法式）。
    *
    * 不会误伤 `--tail 100`：命令词之后按空格自动收起候选（见 `endsWithSpace`），
    * 参数阶段的数字本来就落在"没有候选"的状态里，照常输入。真正越界（这一页
    * 只有 3 条却按 5）时 `pick` 会让调用方放行，数字仍然能打出来。
    */
   if (state.listOpen && state.hasItems) {
-    if (/^[1-6]$/.test(event.key)) {
-      return { type: "pick", index: Number(event.key) - 1 };
+    const pickIndex = resolveDigitPickIndex(event);
+    if (pickIndex !== null) {
+      return { type: "pick", index: pickIndex };
     }
-    if (event.key === "=" || event.key === "-") {
-      if ((state.pageCount ?? 1) > 1) {
-        return { type: "page", delta: event.key === "=" ? 1 : -1 };
+    if ((state.pageCount ?? 1) > 1) {
+      const delta = resolvePageDelta(event);
+      if (delta !== null) {
+        return { type: "page", delta };
       }
     }
   }
@@ -120,6 +160,22 @@ export function resolveComposerKey(
   if (event.key === "Escape") {
     // 只收起候选；**不清草稿**（用户可能只是想关掉列表继续打）。
     return state.listOpen ? { type: "close-list" } : { type: "none" };
+  }
+
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    // 候选栏是横向排列：展开且无修饰键（Shift 选区 / Option 跳词 / Cmd 跳行首尾）时，
+    // 左右键直接在候选里切换；收起或带修饰键时放行给原生光标编辑。
+    if (
+      state.listOpen &&
+      state.hasItems &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      return { type: "move", delta: event.key === "ArrowRight" ? 1 : -1 };
+    }
+    return { type: "none" };
   }
 
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {

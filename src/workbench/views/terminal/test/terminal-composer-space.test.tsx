@@ -196,3 +196,27 @@ it("Esc 收起后，远程候选晚到也不会重新弹出浮层", async () => 
   await press({ key: "Tab" });
   expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("docker");
 });
+
+it("候选栏可见时按数字 2 选中第 2 条，且屏蔽 macOS 中文输入法漏出的数字回声", async () => {
+  await type("dock");
+  expect(candidate()).toBeTruthy();
+
+  // 模拟 macOS WKWebView 开启中文输入法（但未触发 compositionstart）按数字 2：
+  // keydown 报 key="Process" / code="Digit2" / isComposing=true，随后又派发 input="dock2"。
+  await press({ key: "Process", code: "Digit2", isComposing: true });
+  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("dockerd ");
+
+  // WebKit 忽略 keydown.preventDefault() 补发的 "dock2" 必须被丢弃，不能把选好的候选覆盖成数字。
+  await type("dock2");
+  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("dockerd ");
+});
+
+it("候选栏可见时按左右方向键切换高亮候选，再用 Tab 填入", async () => {
+  await type("dock");
+  expect(candidate()).toBeTruthy();
+
+  // 按右方向键从第 1 条（docker）切到第 2 条（dockerd），按 Tab 填入 dockerd。
+  await press({ key: "ArrowRight" });
+  await press({ key: "Tab" });
+  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("dockerd ");
+});

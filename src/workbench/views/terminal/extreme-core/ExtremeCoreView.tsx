@@ -1983,7 +1983,26 @@ export function ExtremeCoreView() {
    * 计划写在消息片段里（跟着这一轮落盘），所以切换会话各看各的；后台任务
    * 更新不会把另一条对话的卡顶掉。
    */
-  const planCard = useMemo(() => latestPlan(messages), [messages]);
+  const planCard = useMemo(() => {
+    const found = latestPlan(messages);
+    if (!found) return null;
+    const status = sessionTasks[found.taskId]?.status;
+    // 如果这份计划所属的任务已经结束（已停止 / 已中断 / 完成 / 失败），且用户在这之后
+    // 又发起了新的对话轮次，就不把旧任务的任务列表继续挂在输入框上方。
+    const ended = !status || (status !== "running" && status !== "confirming");
+    if (ended) {
+      const planMsgIndex = messages.findIndex((msg) =>
+        msg.parts?.some((part) => part.kind === "plan" && part.taskId === found.taskId),
+      );
+      if (
+        planMsgIndex >= 0 &&
+        messages.slice(planMsgIndex + 1).some((msg) => msg.role === "user")
+      ) {
+        return null;
+      }
+    }
+    return found;
+  }, [messages, sessionTasks]);
 
   /**
    * **当前这条对话**有没有在跑的任务。

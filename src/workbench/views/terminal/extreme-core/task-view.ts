@@ -230,6 +230,33 @@ export function interruptedChildSteps(steps: DeployStep[], t: (key: string) => s
   });
 }
 
+/**
+ * 任务进入终态（已停止 / 已中断 / 已完成 / 失败）后，绝不能再留着「运行中 / 等待确认」的步骤。
+ *
+ * 子任务沿用 `interruptedChildSteps` 的语义；普通步骤里仍停在 `running` / `waiting`
+ * 的统一收敛成 `skipped`，避免界面继续转圈和跳秒。
+ */
+export function settleTerminalSteps(
+  steps: DeployStep[],
+  status: TaskStatus,
+  t: (key: string) => string,
+): DeployStep[] {
+  const afterChild =
+    status === "interrupted" ? interruptedChildSteps(steps, t) : steps;
+  const fallbackNote =
+    status === "cancelled"
+      ? t("任务已停止，此步骤未完成")
+      : t("任务已中断，此步骤结果未知");
+  return afterChild.map((step) => {
+    if (step.state !== "running" && step.state !== "waiting") return step;
+    return {
+      ...step,
+      state: "skipped",
+      detail: step.detail ? `${step.detail} · ${fallbackNote}` : fallbackNote,
+    };
+  });
+}
+
 /** 历史记录 → 卡片。`plan_json` 解析失败时退化成"空步骤 + 记录摘要"。 */
 export function cardFromRecord(
   record: ExtremeTaskRecord,
@@ -251,7 +278,15 @@ export function cardFromRecord(
    * 从检查点恢复；不能继续显示成"执行中"。
    */
   const interrupted = record.status === "running" || record.status === "waiting";
-  if (interrupted) steps = interruptedChildSteps(steps, (key) => i18n.t(key));
+  const finalStatus: TaskStatus = interrupted ? "interrupted" : statusOf(record.status);
+  if (
+    interrupted ||
+    finalStatus === "done" ||
+    finalStatus === "failed" ||
+    finalStatus === "cancelled"
+  ) {
+    steps = settleTerminalSteps(steps, finalStatus, (key) => i18n.t(key));
+  }
   let outcome: AgentOutcome | null = null;
   if (record.outcomeJson) {
     try {

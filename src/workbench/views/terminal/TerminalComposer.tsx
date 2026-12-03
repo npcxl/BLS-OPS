@@ -5,7 +5,12 @@ import { CurvedInput } from "@/components/ui/curved-input";
 import { SquareTerminal } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import type { NginxEnvironment } from "@/api/types/environment";
-import { replaceSegment, resolveComposerKey } from "./composer-keys";
+import {
+  replaceSegment,
+  resolveComposerKey,
+  resolveDigitPickIndex,
+  resolvePageDelta,
+} from "./composer-keys";
 import {
   snapshotMatches,
   useComposerCompletion,
@@ -72,6 +77,20 @@ export function TerminalComposer({
   const [barHidden, setBarHidden] = useState(false);
   /** 输入法组词中：隐藏自带候选栏，让系统候选独占。 */
   const [composing, setComposing] = useState(false);
+  /** 同步态组词标记：区分真正的中文组词与 macOS WKWebView 在非组词时误报的 `key: "Process"` / `isComposing`。 */
+  const composingRef = useRef(false);
+  /**
+   * 刚被数字选词 / 翻页消费的按键回声屏蔽窗：
+   * macOS WKWebView 在中文输入法激活（未组词）状态下，即使 `keydown` 调了
+   * `preventDefault()`，仍可能紧接着派发 `beforeinput` / `input` 把数字写进输入框。
+   */
+  const suppressedInputRef = useRef<{
+    chars: string[];
+    prevText: string;
+    prevCaret: number;
+    nextText: string;
+    expiresAt: number;
+  } | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
   /** 光标线段下端点的**视口坐标**。 */
   const [caretPos, setCaretPos] = useState<{ x: number; y: number } | null>(null);
@@ -305,28 +324,34 @@ export function TerminalComposer({
 
   /** 只替换光标所在的词，前后参数/引号/管道原样保留。 */
   const apply = useCallback(
-    (item: ComposerItem) => {
-      if (!usable || blocked || composing) return;
+    (item: ComposerItem): string | null => {
+      if (!usable || blocked || composing) return null;
       const next = replaceSegment(text, item.replaceRange, item.insertText);
       setText(next.text);
       resetCaret(next.caret);
       // 填入后光标停在插入内容之后（`resetCaret`），选中态清掉。
       setSelectedId(null);
       setHistoryCursor(-1);
+      // 选了历史整条或结果与原文一致（无尾随空格 / 路径斜杠）时主动收起候选栏，给出明确选中反馈。
+      if (item.fromHistory || (next.text === text && !item.insertText.endsWith("/"))) {
+        setBarHidden(true);
+        setForceOpen(false);
+      }
+      return next.text;
     },
     [blocked, composing, resetCaret, text, usable],
   );
 
   /**
-   * **唯一的选择入口**：鼠标点击、↑↓ + Tab、Alt+数字 全部走这里。
+   * **唯一的选择入口**：鼠标点击、↑↓ + Tab、数字 1-6 全部走这里。
    *
    * 用稳定 ID 回到**当前列表**里取最新版本再填入 —— 点击瞬间候选可能刚被
    * 异步结果刷新过，直接填手上这份旧对象会写进过期文本。
    */
   const applySelection = useCallback(
-    (target: ComposerItem) => {
+    (target: ComposerItem): string | null => {
       const fresh = items.find((item) => idOf(item) === idOf(target)) ?? target;
-      apply(fresh);
+      return apply(fresh);
     },
     [apply, idOf, items],
   );
@@ -389,14 +414,39 @@ export function TerminalComposer({
           return;
         }
 
+        const keyInput = {
+          key: event.key,
+          code: event.code,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+        };
+        /*
+         * 候选栏可见时（`barVisible` 已要求 `!composing`，即未在输入法组词中），
+         * macOS 中文输入法仍可能给数字 1-6 / 翻页键 / 方向键打上 `key: "Process"` 或
+         * `isComposing: true`；这些键本身不会开启中文组词，此时只认真实 `composingRef`。
+         */
+        const isArrowNavKey =
+          (event.key === "ArrowLeft" ||
+            event.key === "ArrowRight" ||
+            event.key === "ArrowUp" ||
+            event.key === "ArrowDown") &&
+          !event.shiftKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey;
+        const isCandidateHotKey =
+          barVisible &&
+          !composingRef.current &&
+          (isArrowNavKey ||
+            resolveDigitPickIndex(keyInput) !== null ||
+            (pageCount > 1 && resolvePageDelta(keyInput) !== null));
+
         const action = resolveComposerKey(
           {
-            key: event.key,
-            code: event.code,
-            ctrlKey: event.ctrlKey,
-            shiftKey: event.shiftKey,
-            altKey: event.altKey,
-            isComposing: event.nativeEvent.isComposing,
+            ...keyInput,
+            isComposing: composingRef.current || (event.nativeEvent.isComposing && !isCandidateHotKey),
           },
           {
             listOpen: barVisible,
@@ -504,15 +554,33 @@ export function TerminalComposer({
             return;
           }
           case "pick": {
-            // Alt+1~6：越界（这一页没那么多条）就放行，让按键正常输入。
+            // 数字 1~6：越界（这一页没那么多条）就放行，让按键正常输入。
             const pick = visible[action.index];
             if (!pick) return;
             event.preventDefault();
-            applySelection(pick);
+            const nextText = applySelection(pick);
+            if (nextText !== null) {
+              const digit = String(action.index + 1);
+              const fullWidth = String.fromCharCode(0xff11 + action.index);
+              suppressedInputRef.current = {
+                chars: [digit, fullWidth],
+                prevText: text,
+                prevCaret: caret,
+                nextText,
+                expiresAt: performance.now() + 120,
+              };
+            }
             return;
           }
           case "page": {
             event.preventDefault();
+            suppressedInputRef.current = {
+              chars: action.delta === 1 ? ["=", "＝"] : ["-", "－"],
+              prevText: text,
+              prevCaret: caret,
+              nextText: text,
+              expiresAt: performance.now() + 120,
+            };
             setPage((current) => {
               const next = current + action.delta;
               if (next < 0) return pageCount - 1;
@@ -600,7 +668,35 @@ export function TerminalComposer({
       <div className="relative">
         <CurvedInput
           value={text}
+          onBeforeInput={(event) => {
+            const suppressed = suppressedInputRef.current;
+            if (!suppressed) return;
+            if (performance.now() > suppressed.expiresAt) {
+              suppressedInputRef.current = null;
+              return;
+            }
+            if (event.data && suppressed.chars.includes(event.data)) {
+              event.preventDefault();
+            }
+          }}
           onChange={(next) => {
+            const suppressed = suppressedInputRef.current;
+            if (suppressed) {
+              const alive = performance.now() <= suppressed.expiresAt;
+              suppressedInputRef.current = null;
+              if (alive) {
+                const isEcho = suppressed.chars.some(
+                  (ch) =>
+                    next ===
+                      suppressed.prevText.slice(0, suppressed.prevCaret) +
+                        ch +
+                        suppressed.prevText.slice(suppressed.prevCaret) ||
+                    next === suppressed.prevText + ch ||
+                    next === suppressed.nextText + ch,
+                );
+                if (isEcho) return;
+              }
+            }
             setText(next);
             // 输入变了：选中项、槽位与页码都作废，候选集重新编号。
             setSelectedId(null);
@@ -622,7 +718,10 @@ export function TerminalComposer({
           onSubmit={submit}
           onCaretChange={setCaret}
           onCaretPosition={updateCaretPos}
-          onComposingChange={setComposing}
+          onComposingChange={(next) => {
+            composingRef.current = next;
+            setComposing(next);
+          }}
           onSelectionChange={setSelection}
           caretRequest={caretRequest}
           ghost={ghost}

@@ -2074,10 +2074,14 @@ export default {
   "记忆设置": "Memory settings",
   "编辑记忆": "Edit memory",
   "发送快捷键": "Send shortcut",
-  "适合多行贴日志或命令时改成 Ctrl/Cmd + Enter 发送，普通 Enter 换行。":
-    "Switch to Ctrl/Cmd + Enter when pasting multi-line logs or commands so Enter inserts a newline.",
+  "适合多行贴日志或命令时改成 {{mod}} + Enter 发送，普通 Enter 换行。":
+    "Switch to {{mod}} + Enter when pasting multi-line logs or commands so Enter inserts a newline.",
   "Enter 发送": "Enter to send",
-  "Ctrl/Cmd + Enter 发送": "Ctrl/Cmd + Enter to send",
+  "{{mod}} + Enter 发送": "{{mod}} + Enter to send",
+  "{{primary}} 补充给当前任务 · {{alt}} 加入队列":
+    "{{primary}} to steer current task · {{alt}} to queue",
+  "{{primary}} 加入队列 · {{alt}} 立即补充":
+    "{{primary}} to queue · {{alt}} to steer now",
   "执行中发消息": "While running",
   "运行中直接发消息时的默认处理方式；输入框底栏仍可按次切换。":
     "Default behavior when sending while a task is running; still switchable per message in the composer.",
@@ -2116,4 +2120,6 @@ export default {
     "Enter an absolute path, e.g. /etc/nginx or /srv/prod",
   "移除受保护路径 {{path}}": "Remove protected path {{path}}",
   "暂无自定义受保护路径。": "No custom protected paths yet.",
+  "任务已停止，此步骤未完成": "Task stopped before this step finished",
+  "任务已中断，此步骤结果未知": "Task interrupted; step outcome unknown",
 } as const;

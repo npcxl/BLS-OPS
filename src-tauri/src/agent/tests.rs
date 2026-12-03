@@ -599,12 +599,24 @@ fn english_tool_schemas_are_fully_english() {
 #[test]
 fn explicit_service_inventory_routes_to_the_matching_discovery() {
     use super::runner::requested_service_inventory;
-    assert_eq!(requested_service_inventory("查看所有Nginx服务"), Some("nginx"));
-    assert_eq!(requested_service_inventory("看看 Docker 服务"), Some("docker"));
+    assert_eq!(
+        requested_service_inventory("查看所有Nginx服务"),
+        Some("nginx")
+    );
+    assert_eq!(
+        requested_service_inventory("看看 Docker 服务"),
+        Some("docker")
+    );
     assert_eq!(requested_service_inventory("查看 Nginx 配置"), None);
     assert_eq!(requested_service_inventory("查看所有 Nginx 日志"), None);
-    assert_eq!(requested_service_inventory("列出所有 Docker 容器"), Some("docker"));
-    assert_eq!(requested_service_inventory("List all Kubernetes pods"), Some("k8s"));
+    assert_eq!(
+        requested_service_inventory("列出所有 Docker 容器"),
+        Some("docker")
+    );
+    assert_eq!(
+        requested_service_inventory("List all Kubernetes pods"),
+        Some("k8s")
+    );
     assert_eq!(requested_service_inventory("Nginx 配置怎么写？"), None);
 }
 
@@ -613,11 +625,24 @@ fn service_tools_bind_to_plan_steps_only_in_plan_mode() {
     for required in [true, false] {
         let schemas = super::tools::tool_schemas_lang(required, Lang::En);
         for name in ["discover_services", "show_service_list"] {
-            let tool = schemas.as_array().unwrap().iter()
-                .find(|tool| tool.pointer("/function/name").and_then(serde_json::Value::as_str) == Some(name))
+            let tool = schemas
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| {
+                    tool.pointer("/function/name")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(name)
+                })
                 .unwrap();
-            let fields = tool.pointer("/function/parameters/required").and_then(serde_json::Value::as_array).unwrap();
-            assert_eq!(fields.iter().any(|field| field.as_str() == Some("step")), required);
+            let fields = tool
+                .pointer("/function/parameters/required")
+                .and_then(serde_json::Value::as_array)
+                .unwrap();
+            assert_eq!(
+                fields.iter().any(|field| field.as_str() == Some("step")),
+                required
+            );
         }
     }
 }
@@ -1883,9 +1908,11 @@ mod loop_tests {
             .steps
             .iter()
             .any(|step| step.tool == "child_agent"));
-        assert!(!handle.snapshot().steps.iter().any(|step| {
-            step.category == Some(crate::agent::StepCategory::Internal)
-        }));
+        assert!(!handle
+            .snapshot()
+            .steps
+            .iter()
+            .any(|step| { step.category == Some(crate::agent::StepCategory::Internal) }));
     }
 
     #[tokio::test]

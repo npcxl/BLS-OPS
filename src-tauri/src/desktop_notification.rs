@@ -814,7 +814,10 @@ fn build_macos_notification_script(payload: &NotificationPayload) -> String {
         escape_applescript_string(title),
     );
     if let Some(sub) = subtitle {
-        script.push_str(&format!(" subtitle \"{}\"", escape_applescript_string(&sub)));
+        script.push_str(&format!(
+            " subtitle \"{}\"",
+            escape_applescript_string(&sub)
+        ));
     }
     if !silent {
         script.push_str(" sound name \"default\"");
@@ -832,7 +835,10 @@ fn dispatch_macos_native_notification(payload: NotificationPayload) {
         {
             Ok(output) if !output.status.success() => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                eprintln!("[desktop-notification] macOS osascript failed: {}", stderr.trim());
+                eprintln!(
+                    "[desktop-notification] macOS osascript failed: {}",
+                    stderr.trim()
+                );
             }
             Err(error) => {
                 eprintln!("[desktop-notification] macOS osascript error: {error}");

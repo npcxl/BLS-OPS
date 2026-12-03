@@ -124,8 +124,8 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
         className="overlay-enter glass-panel-strong flex max-h-[calc(88vh-1rem)] w-full max-w-[720px] flex-col overflow-hidden rounded-xl border border-line-strong/45 bg-surface-1"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* 搜索栏与列表之间是结构边界：用实色分隔线，不用发丝档。 */}
-        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line-strong px-3">
+        {/* 搜索栏与列表之间不画分隔线：靠列表项自身的圆角与间距分隔。 */}
+        <div className="flex h-12 shrink-0 items-center gap-2 px-3">
           <Search size={14} className="text-fg-subtle" />
           <input
             ref={inputRef}

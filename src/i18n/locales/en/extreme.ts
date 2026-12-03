@@ -2089,4 +2089,14 @@ export default {
   "例如 /data/mysql 或 /etc/kubernetes": "e.g. /data/mysql or /etc/kubernetes",
   "请输入以 / 开头的绝对路径": "Please enter an absolute path starting with /",
   "还没有配置受保护路径。": "No protected paths configured yet.",
+  "这台服务器的新任务默认使用上面的权限；生产环境建议设为只读或按需确认。":
+    "New tasks on this server use the permission above; Read-only or Confirm on demand is recommended for production hosts.",
+  "这台服务器当前跟随全局默认；改这里会为它单独记住。":
+    "This server follows the global default; changing it here is remembered for this server only.",
+  "写入、修改或删除这些路径及其子目录时，即使在完全访问模式下也会强制二次确认。":
+    "Writes, modifications, and deletions of these paths and their subdirectories always require confirmation, even in Full access mode.",
+  "输入绝对路径，例如 /etc/nginx 或 /srv/prod":
+    "Enter an absolute path, e.g. /etc/nginx or /srv/prod",
+  "移除受保护路径 {{path}}": "Remove protected path {{path}}",
+  "暂无自定义受保护路径。": "No custom protected paths yet.",
 } as const;

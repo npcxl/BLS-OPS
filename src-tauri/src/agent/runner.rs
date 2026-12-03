@@ -1781,9 +1781,11 @@ fn task_goal(messages: &[AgentTurn]) -> String {
 /// Recognise explicit inventory requests for a safe, read-only card fallback.
 pub(super) fn requested_service_inventory(text: &str) -> Option<&'static str> {
     let text = text.to_lowercase();
-    let explicit_list = ["所有", "全部", "哪些", "清单", "列表", "list ", "all ", "which "]
-        .iter()
-        .any(|word| text.contains(word));
+    let explicit_list = [
+        "所有", "全部", "哪些", "清单", "列表", "list ", "all ", "which ",
+    ]
+    .iter()
+    .any(|word| text.contains(word));
     let inspection = ["查看", "查询", "看看", "列出", "inspect ", "show "]
         .iter()
         .any(|word| text.contains(word));
@@ -2939,35 +2941,60 @@ pub(crate) async fn run_loop(
             }
             // Explicit inventory questions still get a verified card if the
             // model answered with shell output instead of publishing one.
-            if !input.child_run && !handle.is_cancelled()
+            if !input.child_run
+                && !handle.is_cancelled()
                 && handle.snapshot().service_lists.is_empty()
                 && builtin_tool_allowed("discover_services", input.enabled_builtins.as_deref())
             {
                 if let Some(kind) = requested_service_inventory(&latest_request) {
                     let request = latest_request.as_str();
                     let lower_request = request.to_lowercase();
-                    let multi_server = ["所有服务器", "全部服务器", "每台服务器", "多台服务器", "all servers", "each server"]
-                        .iter().any(|phrase| lower_request.contains(phrase));
-                    let mentions_other_server = multi_server || input.servers.iter().any(|server| {
-                        input.server_id.as_deref() != Some(server.server_id.as_str())
-                            && ((!server.server_name.trim().is_empty() && request.contains(&server.server_name))
-                                || (!server.server_id.trim().is_empty() && request.contains(&server.server_id)))
-                    });
+                    let multi_server = [
+                        "所有服务器",
+                        "全部服务器",
+                        "每台服务器",
+                        "多台服务器",
+                        "all servers",
+                        "each server",
+                    ]
+                    .iter()
+                    .any(|phrase| lower_request.contains(phrase));
+                    let mentions_other_server = multi_server
+                        || input.servers.iter().any(|server| {
+                            input.server_id.as_deref() != Some(server.server_id.as_str())
+                                && ((!server.server_name.trim().is_empty()
+                                    && request.contains(&server.server_name))
+                                    || (!server.server_id.trim().is_empty()
+                                        && request.contains(&server.server_id)))
+                        });
                     if !mentions_other_server && io.connected(&input.session_id).await {
-                        let req = super::services::DiscoverServicesRequest { kind: Some(kind.to_string()), filter: None };
-                        let items = io.discover_services(
-                            &input.task_id, input.workspace_id.as_deref(), input.server_id.as_deref(),
-                            &input.server, &input.session_id, input.permission_mode, &req,
-                        ).await;
+                        let req = super::services::DiscoverServicesRequest {
+                            kind: Some(kind.to_string()),
+                            filter: None,
+                        };
+                        let items = io
+                            .discover_services(
+                                &input.task_id,
+                                input.workspace_id.as_deref(),
+                                input.server_id.as_deref(),
+                                &input.server,
+                                &input.session_id,
+                                input.permission_mode,
+                                &req,
+                            )
+                            .await;
                         if !items.is_empty() && !handle.is_cancelled() && !handle.has_steers() {
                             let payload = super::services::ServiceListPayload {
                                 schema_type: super::services::SERVICE_LIST_SCHEMA.to_string(),
                                 list_id: io.service_registry().next_id("svclist"),
                                 task_id: input.task_id.clone(),
                                 title: ui(lang, "当前服务器的服务", "Services on this server"),
-                                workspace_id: input.workspace_id.clone(), server_id: input.server_id.clone(),
-                                server_name: input.server.clone(), session_id: input.session_id.clone(),
-                                items, verified_at: crate::db::AppDb::now(),
+                                workspace_id: input.workspace_id.clone(),
+                                server_id: input.server_id.clone(),
+                                server_name: input.server.clone(),
+                                session_id: input.session_id.clone(),
+                                items,
+                                verified_at: crate::db::AppDb::now(),
                             };
                             handle.update(|snapshot| snapshot.service_lists.push(payload.clone()));
                             let mut event = AgentEvent::new(&input.task_id, "service_list");
@@ -3120,14 +3147,39 @@ pub(crate) async fn run_loop(
              * `discover_services`：只读发现当前服务器上的真实服务，登记到后端
              * `ServiceRegistry` 并仅向模型返回脱敏后的 `serviceId` 与摘要。
              */
-            if matches!(raw.name.trim(), "discover_services" | "show_service_list") && input.plan_required {
+            if matches!(raw.name.trim(), "discover_services" | "show_service_list")
+                && input.plan_required
+            {
                 let args = serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
-                let requested = args.get("step").and_then(Value::as_str).unwrap_or("").trim();
+                let requested = args
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 let snapshot = handle.snapshot();
-                let known = snapshot.plan.as_ref().map(|plan| plan.steps.iter()
-                    .filter(|step| !step.superseded).map(|step| step.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
-                if snapshot.plan.as_ref().and_then(|plan| plan.step(requested)).is_none() {
-                    tool_messages.push(tool_error_message(&raw.id, raw.native, &raw.name, &plan_step_message(lang, &known)));
+                let known = snapshot
+                    .plan
+                    .as_ref()
+                    .map(|plan| {
+                        plan.steps
+                            .iter()
+                            .filter(|step| !step.superseded)
+                            .map(|step| step.id.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if snapshot
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| plan.step(requested))
+                    .is_none()
+                {
+                    tool_messages.push(tool_error_message(
+                        &raw.id,
+                        raw.native,
+                        &raw.name,
+                        &plan_step_message(lang, &known),
+                    ));
                     continue;
                 }
             }
@@ -3155,7 +3207,11 @@ pub(crate) async fn run_loop(
                         &raw.id,
                         raw.native,
                         &raw.name,
-                        &ui(lang, "服务器连接已断开，无法探测服务", "Server session is disconnected"),
+                        &ui(
+                            lang,
+                            "服务器连接已断开，无法探测服务",
+                            "Server session is disconnected",
+                        ),
                     ));
                     continue;
                 }
@@ -3171,9 +3227,15 @@ pub(crate) async fn run_loop(
                     )
                     .await;
                 if input.plan_required {
-                    let args = serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
-                    if let (Some(id), Some(current)) = (args.get("step").and_then(Value::as_str), handle.snapshot().plan) {
-                        let ids = plan_service_ids.entry((current.revision, id.trim().to_string())).or_default();
+                    let args =
+                        serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
+                    if let (Some(id), Some(current)) = (
+                        args.get("step").and_then(Value::as_str),
+                        handle.snapshot().plan,
+                    ) {
+                        let ids = plan_service_ids
+                            .entry((current.revision, id.trim().to_string()))
+                            .or_default();
                         ids.extend(discovered.iter().map(|item| item.service_id.clone()));
                     }
                 }
@@ -3181,7 +3243,8 @@ pub(crate) async fn run_loop(
                     .iter()
                     .map(|item| {
                         let action_list: Vec<_> = item.actions.iter().map(|a| a.action).collect();
-                        let can_view_config = action_list.contains(&super::services::ServiceActionKind::ViewConfig)
+                        let can_view_config = action_list
+                            .contains(&super::services::ServiceActionKind::ViewConfig)
                             || matches!(
                                 item.kind,
                                 super::services::ServiceKind::Docker
@@ -3304,9 +3367,7 @@ pub(crate) async fn run_loop(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        ui(lang, "当前服务器的服务", "Services on this server")
-                    });
+                    .unwrap_or_else(|| ui(lang, "当前服务器的服务", "Services on this server"));
                 let payload = super::services::ServiceListPayload {
                     schema_type: super::services::SERVICE_LIST_SCHEMA.to_string(),
                     list_id: registry.next_id("svclist"),
@@ -3327,14 +3388,31 @@ pub(crate) async fn run_loop(
                 event.service_list = Some(payload.clone());
                 io.emit(event);
                 if input.plan_required && rejected.is_empty() {
-                    let args = serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
-                    if let (Some(id), Some(current)) = (args.get("step").and_then(Value::as_str), handle.snapshot().plan) {
+                    let args =
+                        serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
+                    if let (Some(id), Some(current)) = (
+                        args.get("step").and_then(Value::as_str),
+                        handle.snapshot().plan,
+                    ) {
                         let id = id.trim();
                         let known = plan_service_ids.get(&(current.revision, id.to_string()));
                         if current.step(id).is_some_and(|step| step.kind == "probe")
-                            && known.is_some_and(|ids| ids.len() == payload.items.len() && payload.items.iter().all(|item| ids.contains(&item.service_id)))
+                            && known.is_some_and(|ids| {
+                                ids.len() == payload.items.len()
+                                    && payload
+                                        .items
+                                        .iter()
+                                        .all(|item| ids.contains(&item.service_id))
+                            })
                         {
-                            update_plan_step(io, handle, &input.task_id, id, "done", Some("Service discovery and display completed"));
+                            update_plan_step(
+                                io,
+                                handle,
+                                &input.task_id,
+                                id,
+                                "done",
+                                Some("Service discovery and display completed"),
+                            );
                         }
                     }
                 }
@@ -3927,7 +4005,8 @@ pub(crate) async fn run_loop(
                     }
                     .into();
                     step.stale = any_stale;
-                    step.elapsed_ms = dispatch_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    step.elapsed_ms =
+                        dispatch_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     if all_ok {
                         step.stdout = results.clone();
                     } else {

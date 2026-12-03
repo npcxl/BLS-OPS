@@ -178,8 +178,12 @@ pub async fn extreme_service_action_prepare(
         return Ok(ServiceActionDecision::Blocked {
             reason: "read_only".to_string(),
             message: match lang {
-                Lang::Zh => "当前处于只读模式，仅允许查看详情与只读检查，改动操作已受限。".to_string(),
-                Lang::En => "Read-only mode is active; mutating service actions are restricted.".to_string(),
+                Lang::Zh => {
+                    "当前处于只读模式，仅允许查看详情与只读检查，改动操作已受限。".to_string()
+                }
+                Lang::En => {
+                    "Read-only mode is active; mutating service actions are restricted.".to_string()
+                }
             },
         });
     }
@@ -261,7 +265,8 @@ pub async fn extreme_service_action_execute(
     );
 
     if let Some(approval_id) = request.approval_id.as_deref() {
-        let Some((approval, _target, plan, item)) = state.service_registry.take_approval(approval_id)
+        let Some((approval, _target, plan, item)) =
+            state.service_registry.take_approval(approval_id)
         else {
             return Ok(ServiceActionResult {
                 state: "failed".to_string(),
@@ -370,13 +375,12 @@ pub async fn extreme_service_detail(
         .get(&request.service_id)
         .or(request.service)
         .ok_or_else(|| OpsError::new("service", "未找到对应的服务记录"))?;
-    let target_session = if !item.session_id.is_empty()
-        && state.ssh.is_connected(&item.session_id).await
-    {
-        item.session_id.clone()
-    } else {
-        request.session_id
-    };
+    let target_session =
+        if !item.session_id.is_empty() && state.ssh.is_connected(&item.session_id).await {
+            item.session_id.clone()
+        } else {
+            request.session_id
+        };
     fetch_service_detail_live(&state.ssh, &item, &target_session)
         .await
         .map_err(|msg| OpsError::new("service", msg))

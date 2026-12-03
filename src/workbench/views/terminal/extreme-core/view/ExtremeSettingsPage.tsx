@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { opsApi } from "@/api/ops-api";
 import { isMacOS } from "@/lib/platform";
+import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
 import {
   effectiveModelSetting,
   useExtremeStore,
@@ -165,6 +166,7 @@ export function ExtremeSettingsPage({
   const setProviderId = useExtremeStore((state) => state.setProviderId);
   const resetChatPreference = useExtremeStore((state) => state.resetChatPreference);
   const resetModelSetting = useExtremeStore((state) => state.resetModelSetting);
+  const providersVersion = useAiProvidersVersion();
   const [providers, setProviders] = useState<ProviderChoice[]>([]);
 
   useEffect(() => {
@@ -201,7 +203,7 @@ export function ExtremeSettingsPage({
     return () => {
       live = false;
     };
-  }, []);
+  }, [providersVersion]);
 
   const defaultProvider = useMemo(
     () => effectiveProvider(providers, null),

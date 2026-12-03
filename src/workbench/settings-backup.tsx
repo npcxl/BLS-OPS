@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { cn } from "@/lib/cn";
 import { opsApi, toErrorMessage, type BackupPreview } from "@/api/ops-api";
+import { notifyAiProvidersChanged } from "@/stores/ai-providers-sync";
 import { useDomainStore } from "@/stores/domain-store";
 import { applyTheme } from "@/hooks/use-theme";
 import { Group, ListGroup } from "./settings-parts";
@@ -138,6 +139,7 @@ export function BackupSettingsGroup() {
       // 主题立刻跟上；语言等下次启动生效（重载会中断正在跑的会话）。
       applyTheme();
       await useDomainStore.getState().refreshAll();
+      notifyAiProvidersChanged();
       setPending(null);
       setNotice({
         tone: "success",

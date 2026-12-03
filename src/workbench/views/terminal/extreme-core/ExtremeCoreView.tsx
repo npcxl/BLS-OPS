@@ -18,6 +18,7 @@ import {
   type ExtremeMessage,
 } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
 import { useDomainStore } from "@/stores/domain-store";
 import { useSessionStore } from "@/stores/session-store";
 import {
@@ -413,6 +414,7 @@ export function ExtremeCoreView() {
   );
   const setModelSetting = useExtremeStore((state) => state.setModelSetting);
   /** 已配置且启用的模型（底栏「模型」菜单用）。 */
+  const providersVersion = useAiProvidersVersion();
   const [providers, setProviders] = useState<ProviderChoice[]>([]);
   useEffect(() => {
     if (!active) return undefined;
@@ -447,7 +449,7 @@ export function ExtremeCoreView() {
     return () => {
       cancelled = true;
     };
-  }, [active]);
+  }, [active, providersVersion]);
   const executing = useExtremeStore((state) => state.executing);
   const setExecutingFor = useExtremeStore((state) => state.setExecutingFor);
 

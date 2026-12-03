@@ -33,6 +33,7 @@ vi.mock("@/api/ops-api", () => ({
 }));
 
 import { i18n } from "@/i18n";
+import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
 import { AiProviderSettings } from "../settings-ai";
 
 let container: HTMLDivElement;
@@ -419,5 +420,56 @@ describe("设置页 AI 模型", () => {
     });
 
     expect(deleteMock).toHaveBeenCalledWith("p1", true);
+  });
+
+  it("保存、设默认、启停与删除都会递增模型版本号，驱动超能对话实时刷新模型列表", async () => {
+    listMock.mockResolvedValue([provider({ is_default: false })]);
+    saveMock.mockResolvedValue(provider({ id: "p2", name: "新模型" }));
+    setDefaultMock.mockResolvedValue(undefined);
+    deleteMock.mockResolvedValue(undefined);
+
+    let observedVersion = 0;
+    function Probe() {
+      observedVersion = useAiProvidersVersion();
+      return null;
+    }
+
+    await render(
+      <>
+        <Probe />
+        <AiProviderSettings />
+      </>,
+    );
+    const v0 = observedVersion;
+
+    // 1. 设为默认 → 版本号递增
+    await act(async () => {
+      q<HTMLButtonElement>('[data-testid="ai-default-p1"]').click();
+      await tick();
+    });
+    expect(observedVersion).toBe(v0 + 1);
+
+    // 2. 编辑并保存 → 版本号递增
+    await act(async () => {
+      q<HTMLButtonElement>('[data-testid="ai-edit-p1"]').click();
+      await tick();
+    });
+    await setInput("provider-name", "新模型");
+    await act(async () => {
+      q<HTMLButtonElement>('[data-testid="provider-save"]').click();
+      await tick();
+    });
+    expect(observedVersion).toBe(v0 + 2);
+
+    // 3. 删除 → 版本号递增
+    await act(async () => {
+      q<HTMLButtonElement>('[data-testid="ai-delete-p1"]').click();
+      await tick();
+    });
+    await act(async () => {
+      findButton(i18n.t("Delete"))?.click();
+      await tick();
+    });
+    expect(observedVersion).toBe(v0 + 3);
   });
 });

@@ -30,6 +30,7 @@ import { Field, Modal, fieldClass } from "@/components/ui/modal";
 import { useActionError } from "@/hooks/use-action-error";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { notifyAiProvidersChanged } from "@/stores/ai-providers-sync";
 
 import { EmptyRow, Group, ListGroup } from "./settings-parts";
 
@@ -329,6 +330,7 @@ export function AiProviderSettings() {
     try {
       await opsApi.aiProviderSetDefault(provider.id);
       await load();
+      notifyAiProvidersChanged();
     } catch (cause) {
       fail(cause, () => void makeDefault(provider));
     } finally {
@@ -364,6 +366,7 @@ export function AiProviderSettings() {
         reasoning_efforts: overridden ? provider.reasoning_efforts : null,
       });
       await load();
+      notifyAiProvidersChanged();
     } catch (cause) {
       fail(cause, () => void toggleEnabled(provider));
     } finally {
@@ -380,6 +383,7 @@ export function AiProviderSettings() {
       setDeleteTarget(null);
       setDeleteSecret(false);
       await load();
+      notifyAiProvidersChanged();
     } catch (cause) {
       fail(cause, () => void confirmDelete());
     } finally {
@@ -542,6 +546,7 @@ export function AiProviderSettings() {
           onSaved={async () => {
             setDraft(null);
             await load();
+            notifyAiProvidersChanged();
           }}
         />
       ) : null}

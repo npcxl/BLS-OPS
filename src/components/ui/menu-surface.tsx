@@ -91,9 +91,9 @@ export function MenuSurface({
   );
 }
 
-/** 分隔线：主菜单与子菜单共用同一条，避免两边颜色/间距漂移。 */
+/** 分隔线：发丝级中性细线，与超能模式 Select / 浮层菜单保持一致。 */
 export function MenuSeparator() {
-  return <div className="my-1 h-px bg-line" role="separator" />;
+  return <div className="mx-1.5 my-1 h-px bg-fg/[0.07]" role="separator" />;
 }
 
 interface MenuItemRowProps {
@@ -117,8 +117,8 @@ interface MenuItemRowProps {
 }
 
 /**
- * 一行菜单项。选中是"一层薄膜"（`bg-menu-item-active`），不是实心色块；
- * 危险项整行文字/图标/左缘指示条都走 danger 色。
+ * 一行菜单项：视觉与超能模式下拉/操作菜单保持一致 —— 中性柔和底色（`bg-menu-item-active`）、
+ * 同心圆角、无左缘蓝杠；文字保持清晰中性前景，危险项走柔和 danger 反馈。
  *
  * 无图标的菜单（如连接/数据库的右键菜单）：文字**居中**、左右留白对称，
  * 不再偏左留空洞。
@@ -135,6 +135,7 @@ export function MenuItemRow({
 }: MenuItemRowProps) {
   const Icon = item.icon;
   const iconSlot = showIconColumn || Boolean(Icon);
+  const active = highlighted || submenuOpen;
 
   return (
     <button
@@ -144,37 +145,36 @@ export function MenuItemRow({
       aria-haspopup={hasChildren || undefined}
       aria-expanded={hasChildren ? submenuOpen : undefined}
       data-submenu-open={hasChildren && submenuOpen ? "true" : undefined}
+      data-highlighted={active ? "true" : undefined}
       // 禁用原因用原生 tooltip 显示：菜单里没有空间铺长文案，而原因必须
       // 和主窗口按钮说的是同一句（同一个能力声明的 reason）。
       title={item.reason}
       disabled={item.disabled}
       className={cn(
-        "relative my-0.5 flex h-8 w-full cursor-default items-center rounded-[8px] gap-2 pl-3 pr-2 text-12 select-none transition-colors",
+        "relative my-0.5 flex h-8 w-full cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-12 select-none transition-colors duration-150 outline-none [-webkit-tap-highlight-color:transparent]",
         !iconSlot && "justify-center gap-0 px-3",
-        item.danger ? "text-danger" : highlighted ? "text-accent" : "text-fg",
-        // 选中是"一层薄膜"，不是纯文字变色：亮/暗两套底色见 tokens。
-        highlighted && (item.danger ? "bg-danger/10" : "bg-menu-item-active"),
-        item.disabled && "pointer-events-none opacity-40",
+        item.danger
+          ? "text-danger hover:bg-danger/10"
+          : "text-fg hover:bg-menu-item-active",
+        active && (item.danger ? "bg-danger/10" : "bg-menu-item-active"),
+        item.disabled && "pointer-events-none cursor-not-allowed opacity-40",
       )}
       onPointerEnter={onPointerEnter}
       onClick={onClick}
     >
-      {/* 左缘指示条：危险项跟着走 danger 色，别在红色文字旁边挂一条蓝杠 */}
-      <span
-        aria-hidden="true"
-        className={cn(
-          "pointer-events-none absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full transition-opacity duration-150",
-          item.danger ? "bg-danger" : "bg-accent",
-          highlighted ? "opacity-100" : "opacity-0",
-        )}
-      />
       {Icon ? (
         <Icon
           size={14}
           strokeWidth={1.75}
           className={cn(
-            "shrink-0",
-            item.danger ? "text-danger/80" : highlighted ? "text-accent" : "text-fg-subtle",
+            "shrink-0 transition-colors duration-150",
+            item.danger
+              ? active
+                ? "text-danger"
+                : "text-danger/80"
+              : active
+                ? "text-fg"
+                : "text-fg-subtle",
           )}
         />
       ) : showIconColumn ? (
@@ -188,13 +188,25 @@ export function MenuItemRow({
       >
         {item.label}
       </span>
-      {item.hint && <span className="shrink-0 text-10 text-fg-subtle">{item.hint}</span>}
+      {item.hint && (
+        <span
+          className={cn(
+            "shrink-0 text-10 transition-colors duration-150",
+            active ? "text-fg-muted" : "text-fg-subtle",
+          )}
+        >
+          {item.hint}
+        </span>
+      )}
       {hasChildren && (
         <ChevronRight
           size={12}
           strokeWidth={1.75}
           aria-hidden="true"
-          className="shrink-0 text-fg-subtle"
+          className={cn(
+            "shrink-0 transition-colors duration-150",
+            active ? "text-fg-muted" : "text-fg-subtle",
+          )}
         />
       )}
     </button>

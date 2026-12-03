@@ -7,8 +7,6 @@ import type {
 } from "@/api/types/agent";
 import AeroShards from "@/components/backgrounds/aero-shards";
 import Galaxy from "@/components/backgrounds/galaxy";
-import { Loader2 } from "@/components/icons";
-import { pushToast } from "@/components/ui/toast";
 import { toAppError } from "@/lib/app-error";
 import { cn } from "@/lib/cn";
 import {
@@ -74,6 +72,7 @@ import { WelcomeIntro } from "./WelcomeIntro";
 import { ExtremeNavigationRail, type ExtremeManagementPage } from "./ExtremeNavigationRail";
 import { TaskSidebar } from "./TaskSidebar";
 import { NewTaskPage } from "./NewTaskPage";
+import { ServerConnectionPopover } from "./view/ServerConnectionPopover";
 import { ExtremeSettingsPage } from "./view/ExtremeSettingsPage";
 import { MemorySettings } from "./view/MemorySettings";
 import { ExtremePermissionsPage } from "./view/ExtremePermissionsPage";
@@ -2449,12 +2448,17 @@ export function ExtremeCoreView() {
     [openPaneTab, setBrowserUrl, setFilePreview, t],
   );
 
-  /** 当前正在发起重连的服务器 id + 最近一次失败摘要：点击「重新连接」后立即给出连接中与结果反馈。 */
+  /** 当前正在发起重连的服务器 id、最近一次失败摘要与短暂成功回执：统一由右侧悬浮弹窗呈现。 */
   const [reconnectingServerId, setReconnectingServerId] = useState<string | null>(null);
   const [reconnectError, setReconnectError] = useState<{
     serverId: string;
     message: string;
   } | null>(null);
+  const [reconnectedNotice, setReconnectedNotice] = useState<{
+    serverId: string;
+    name: string;
+  } | null>(null);
+  const reconnectedTimerRef = useRef<number | null>(null);
   const hasConnectingSession = useSessionStore((state) => {
     if (!serverId || sessionId) return false;
     return Object.values(state.sessions).some(
@@ -2468,6 +2472,10 @@ export function ExtremeCoreView() {
     !sessionId && !reconnecting && serverId && reconnectError?.serverId === serverId
       ? reconnectError.message
       : null;
+  const currentReconnectedName =
+    Boolean(sessionId) && serverId && reconnectedNotice?.serverId === serverId
+      ? reconnectedNotice.name
+      : null;
 
   useEffect(() => {
     if (sessionId) {
@@ -2476,11 +2484,20 @@ export function ExtremeCoreView() {
     }
   }, [sessionId, serverId, reconnectingServerId]);
 
+  useEffect(
+    () => () => {
+      if (reconnectedTimerRef.current !== null) {
+        window.clearTimeout(reconnectedTimerRef.current);
+      }
+    },
+    [],
+  );
+
   /**
    * 重新连接：超能自己的会话断了（或从首页进入后连接失效）时用。
    *
    * 走与首页 / 右键菜单同一条入口：复用已连接的会话，否则重新握手。
-   * 对话本身不动，只换绑新连接；全程展示连接中、指纹确认、成功或失败反馈。
+   * 对话本身不动，只换绑新连接；全程在右侧悬浮弹窗展示连接中、失败重试或短暂成功回执。
    */
   const reconnect = () => {
     if (reconnecting) return;
@@ -2494,6 +2511,7 @@ export function ExtremeCoreView() {
     }
     setReconnectingServerId(target.id);
     setReconnectError(null);
+    setReconnectedNotice(null);
     void enterExtremeForServer(target, {
       workspaceId: state.workspaceId ?? undefined,
       reconnect: true,
@@ -2508,7 +2526,14 @@ export function ExtremeCoreView() {
         if (!ok) return;
         setReconnectError(null);
         setNotice(null);
-        pushToast(t("已重新连接到 {{name}}", { name: target.name }), "success");
+        setReconnectedNotice({ serverId: target.id, name: target.name });
+        if (reconnectedTimerRef.current !== null) {
+          window.clearTimeout(reconnectedTimerRef.current);
+        }
+        reconnectedTimerRef.current = window.setTimeout(() => {
+          reconnectedTimerRef.current = null;
+          setReconnectedNotice(null);
+        }, 2000);
       })
       .finally(() => {
         setReconnectingServerId((current) => (current === target.id ? null : current));
@@ -3052,36 +3077,21 @@ export function ExtremeCoreView() {
            * 聊天区始终挂载，只用 hidden 隐藏：切到设置 / 权限 / MCP 再回来，
            * 滚动位置、草稿和输入区状态都保持原样，后台任务继续输出。
            */}
-          <div ref={chatContentRef} className={cn("flex min-h-0 flex-1 flex-col", mainView && "hidden")}>
+          <div ref={chatContentRef} className={cn("relative flex min-h-0 flex-1 flex-col", mainView && "hidden")}>
           {/*
-           * 只读提示：这条对话所属的服务器现在没有连接。
-           *
-           * 常见于「从左侧打开了另一台服务器的历史」或「刚断开」——可以看历史
-           * 与产物，不能继续执行。绝不借用当前这台服务器的连接。
+           * 断连与重连反馈：统一收拢到右侧一张紧凑悬浮弹窗，不再在聊天顶部、输入区上方、
+           * 右栏顶部三处重复铺横幅。
            */}
-          {!sessionId && Boolean(workspaceId || serverId) && (
-            <div
-              role="status"
-              aria-live="polite"
-              className={cn(
-                "mx-3 mt-2 flex items-center gap-2 rounded-md border px-3 py-2 text-11",
-                reconnecting
-                  ? "border-accent/40 bg-accent/10 text-fg"
-                  : "border-warning/40 bg-warning/10 text-warning",
-              )}
-            >
-              {reconnecting && (
-                <Loader2 size={12} className="shrink-0 animate-spin text-accent" aria-hidden="true" />
-              )}
-              <span>
-                {reconnecting
-                  ? server
-                    ? t("正在重新连接 {{name}}…", { name: server })
-                    : t("正在重新连接服务器…")
-                  : t("这条对话所属的服务器当前未连接：可以查看历史，重新连接后才能继续执行。")}
-              </span>
-            </div>
-          )}
+          <ServerConnectionPopover
+            disconnected={!sessionId && Boolean(workspaceId || serverId)}
+            reconnectedName={currentReconnectedName}
+            serverExists={boundServerExists}
+            serverName={server}
+            reconnecting={reconnecting}
+            reconnectError={currentReconnectError}
+            onReconnect={reconnect}
+            onSelectServer={() => openContentPage("new-task")}
+          />
           {/*
            * 本地历史保存失败（配额满 / 被禁用）：明确告诉用户"现在能看，重启后
            * 可能没有"。以前这个错误被吞掉，最容易出现"聊了一下午，重开全没了"。
@@ -3191,14 +3201,6 @@ export function ExtremeCoreView() {
             decideApprovalById={decideApprovalById}
             openPaneTab={openPaneTab}
             openChanges={openChanges}
-            sessionId={sessionId}
-            hasBoundServer={Boolean(workspaceId || serverId)}
-            serverExists={boundServerExists}
-            serverName={server}
-            reconnecting={reconnecting}
-            reconnectError={currentReconnectError}
-            onSelectServer={() => openContentPage("new-task")}
-            reconnect={reconnect}
             notice={notice}
             setNotice={setNotice}
             stopOverdueId={stopOverdueId}
@@ -3326,6 +3328,7 @@ export function ExtremeCoreView() {
           {mainView === "new-task" && (
             <NewTaskPage
               currentServerId={serverId}
+              onCancel={() => setMainView(null)}
               onCreate={(target) => {
                 setMainView(null);
                 const state = useExtremeStore.getState();

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Plus, Server } from "@/components/icons";
+import { Plus, Server, X } from "@/components/icons";
 import type { ServerRecord } from "@/api/ops-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,9 +11,14 @@ import { SettingsSidebar } from "@/workbench/SettingsLayout";
 import { InfoRow, ListGroup } from "@/workbench/settings-parts";
 import { ServerForm } from "@/workbench/server-list/ServerForm";
 
-export function NewTaskPage({ currentServerId, onCreate }: {
+export function NewTaskPage({
+  currentServerId,
+  onCreate,
+  onCancel,
+}: {
   currentServerId: string | null;
   onCreate: (server: ServerRecord) => void;
+  onCancel?: () => void;
 }) {
   const { t } = useTranslation();
   const servers = useDomainStore((state) => state.servers);
@@ -25,6 +30,18 @@ export function NewTaskPage({ currentServerId, onCreate }: {
     [server.name, server.host, server.username].join(" ").toLowerCase().includes(needle),
   );
   const selected = visible.find((server) => server.id === selectedId);
+
+  // Esc 返回原对话（编辑新增服务器表单时留给表单自己处理）。
+  useEffect(() => {
+    if (!onCancel || draft) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      onCancel();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [draft, onCancel]);
 
   return (
     <PageSurface className="settings-page" role="region" aria-label={t("新建任务")}>
@@ -72,7 +89,17 @@ export function NewTaskPage({ currentServerId, onCreate }: {
           </button>
         </SettingsSidebar>
         <section className="settings-detail">
-          <PageHeader title={draft ? t("Add server") : t("新建任务")} />
+          <PageHeader
+            title={draft ? t("Add server") : t("新建任务")}
+            actions={
+              onCancel && !draft ? (
+                <Button variant="ghost" size="sm" onClick={onCancel} aria-label={t("取消")}>
+                  <X size={14} aria-hidden="true" />
+                  {t("取消")}
+                </Button>
+              ) : undefined
+            }
+          />
           {draft ? (
             <ServerForm
               server={draft}
@@ -92,12 +119,30 @@ export function NewTaskPage({ currentServerId, onCreate }: {
                 <InfoRow label={t("Port")} value={selected.port} />
                 <InfoRow label={t("Username")} value={selected.username} />
               </ListGroup>
-              <Button variant="contrast" size="sm" className="self-end" onClick={() => onCreate(selected)}>
-                {t("新建任务")}
-              </Button>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                {onCancel && (
+                  <Button variant="secondary" size="sm" onClick={onCancel}>
+                    {t("取消")}
+                  </Button>
+                )}
+                <Button variant="primary" size="sm" onClick={() => onCreate(selected)}>
+                  {t("新建任务")}
+                </Button>
+              </div>
             </PageScroll>
           ) : (
-            <EmptyState className="m-auto px-4" icon={<Server size={18} />} title={t("选择服务器")} />
+            <EmptyState
+              className="m-auto px-4"
+              icon={<Server size={18} />}
+              title={t("选择服务器")}
+              action={
+                onCancel ? (
+                  <Button variant="secondary" size="sm" onClick={onCancel}>
+                    {t("取消")}
+                  </Button>
+                ) : undefined
+              }
+            />
           )}
         </section>
       </div>

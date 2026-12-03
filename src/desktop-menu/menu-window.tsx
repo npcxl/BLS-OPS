@@ -585,6 +585,9 @@ export function DesktopMenuRoot() {
           <div
             ref={panelRef}
             className="desktop-menu__panel"
+            onPointerLeave={() => {
+              if (submenu === null) setActive(-1);
+            }}
             style={{
               width: shown.payload.width,
               maxHeight: shown.layout.maxHeight,
@@ -605,6 +608,7 @@ export function DesktopMenuRoot() {
             <div
               ref={submenuRef}
               className="desktop-menu__panel"
+              onPointerLeave={() => setSubActive(-1)}
               style={{
                 width: shown.payload.width,
                 maxHeight: shown.layout.maxHeight,

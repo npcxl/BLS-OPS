@@ -909,9 +909,18 @@ export default {
   "请先确认 {{name}} 的主机指纹以完成连接。":
     "Confirm the host fingerprint for {{name}} to finish connecting.",
   "已重新连接到 {{name}}": "Reconnected to {{name}}",
+  "已连接，可以继续发送与执行": "Connected — ready to send and run",
   "正在重新连接 {{name}}…": "Reconnecting to {{name}}…",
   "正在重新连接服务器…": "Reconnecting to server…",
+  "正在建立 SSH 会话，请稍候…": "Establishing SSH session…",
+  "重新连接失败": "Reconnect failed",
+  "重试连接": "Retry connection",
   "重新连接失败：{{reason}}": "Reconnect failed: {{reason}}",
+  "{{name}} 未连接": "{{name}} disconnected",
+  "原服务器不可用": "Original server unavailable",
+  "可查看历史，重连后继续执行": "History is readable; reconnect to continue",
+  "原服务器已删除，请选择其他服务器": "The original server was removed; choose another server",
+  "收起提示": "Collapse notice",
   "这台服务器已经不在服务器列表里：无法自动重连，请从服务器列表重新进入。":
     "This server is no longer in the server list — reconnect from there.",
   "服务器未连接：发送与执行都不可用。":

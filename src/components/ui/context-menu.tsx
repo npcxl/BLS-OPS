@@ -371,6 +371,9 @@ export const ContextMenu = memo(function ContextMenu({
         visibility: pos ? "visible" : "hidden",
       }}
       onContextMenu={(event) => event.preventDefault()}
+      onPointerLeave={() => {
+        if (submenuRefValue.current === null) setActive(-1);
+      }}
     >
       <MenuSurface flat={isMacOS()}>
         {title && (
@@ -434,6 +437,7 @@ export const ContextMenu = memo(function ContextMenu({
               visibility: subPos ? "visible" : "hidden",
             }}
             onContextMenu={(event) => event.preventDefault()}
+            onPointerLeave={() => setSubActive(-1)}
           >
             <MenuSurface flat={isMacOS()}>
               {submenuItems.map((item, index) => {

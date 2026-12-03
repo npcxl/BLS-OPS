@@ -56,7 +56,6 @@ import type {
  * 这里渲染，因为它们只用会话里的数据。
  */
 export function WorkspacePanel({
-  sessionId,
   serverName,
   view,
   width,
@@ -514,15 +513,6 @@ export function WorkspacePanel({
             />
           </div>
         </>
-      )}
-
-      {!sessionId && (
-        <p
-          role="status"
-          className="border-b border-warning/40 bg-warning/10 px-3 py-1.5 text-11 text-warning"
-        >
-          {t("服务器未连接：可以查看历史，重新连接后才能继续执行。")}
-        </p>
       )}
 
       {/* `min-w-0 overflow-hidden`：长路径 / 长文件名只能在自己的区域截断，不能撑宽右栏。 */}

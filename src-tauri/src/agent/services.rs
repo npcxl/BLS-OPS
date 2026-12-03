@@ -41,12 +41,22 @@ const MAX_REGISTRY_SERVICES: usize = 1500;
 pub enum ServiceKind {
     Docker,
     Compose,
+    Podman,
+    Swarm,
     Systemd,
+    SystemdTimer,
+    Openrc,
     K8s,
+    Helm,
     NginxInstance,
     NginxSite,
+    Caddy,
+    Apache,
+    Haproxy,
+    Traefik,
     Supervisor,
     Pm2,
+    Cron,
     Unknown,
 }
 
@@ -196,6 +206,86 @@ pub enum ServiceTarget {
         cwd: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
+    Podman {
+        container_id: String,
+        container_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Swarm {
+        service_id: String,
+        service_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Helm {
+        release: String,
+        namespace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chart: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Openrc {
+        service: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runlevel: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SystemdTimer {
+        timer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activates: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Cron {
+        name: String,
+        schedule: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Caddy {
+        managed_by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Apache {
+        managed_by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Haproxy {
+        managed_by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Traefik {
+        managed_by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
     Unknown {
         identifier: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,12 +298,22 @@ impl ServiceTarget {
         match self {
             ServiceTarget::Docker { .. } => ServiceKind::Docker,
             ServiceTarget::Compose { .. } => ServiceKind::Compose,
+            ServiceTarget::Podman { .. } => ServiceKind::Podman,
+            ServiceTarget::Swarm { .. } => ServiceKind::Swarm,
             ServiceTarget::Systemd { .. } => ServiceKind::Systemd,
+            ServiceTarget::SystemdTimer { .. } => ServiceKind::SystemdTimer,
+            ServiceTarget::Openrc { .. } => ServiceKind::Openrc,
             ServiceTarget::K8s { .. } => ServiceKind::K8s,
+            ServiceTarget::Helm { .. } => ServiceKind::Helm,
             ServiceTarget::NginxInstance { .. } => ServiceKind::NginxInstance,
             ServiceTarget::NginxSite { .. } => ServiceKind::NginxSite,
+            ServiceTarget::Caddy { .. } => ServiceKind::Caddy,
+            ServiceTarget::Apache { .. } => ServiceKind::Apache,
+            ServiceTarget::Haproxy { .. } => ServiceKind::Haproxy,
+            ServiceTarget::Traefik { .. } => ServiceKind::Traefik,
             ServiceTarget::Supervisor { .. } => ServiceKind::Supervisor,
             ServiceTarget::Pm2 { .. } => ServiceKind::Pm2,
+            ServiceTarget::Cron { .. } => ServiceKind::Cron,
             ServiceTarget::Unknown { .. } => ServiceKind::Unknown,
         }
     }
@@ -679,6 +779,136 @@ pub fn compute_service_actions(
                     || exec_path.as_deref().is_some_and(|v| !v.trim().is_empty())
                 {
                     push_action(&mut actions, target, ServiceActionKind::ViewConfig, mode, connected, verified);
+                }
+                push_action(&mut actions, target, ServiceActionKind::ViewLogs, mode, connected, verified);
+            }
+        }
+        ServiceTarget::Podman { container_id, .. } => {
+            if !container_id.trim().is_empty() {
+                if matches!(status, ServiceStatus::Running | ServiceStatus::Restarting) {
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Stop, mode, connected, verified);
+                } else {
+                    push_action(&mut actions, target, ServiceActionKind::Start, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                }
+                push_action(&mut actions, target, ServiceActionKind::ViewLogs, mode, connected, verified);
+            }
+        }
+        ServiceTarget::Swarm { service_name, .. } => {
+            if !service_name.trim().is_empty() {
+                push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+            }
+        }
+        ServiceTarget::Helm { .. } => {
+            // Helm Release 仅提供只读详情（绝不暴露破坏性 uninstall）。
+        }
+        ServiceTarget::Openrc { service, .. } => {
+            if !service.trim().is_empty() {
+                if matches!(status, ServiceStatus::Running | ServiceStatus::Restarting) {
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Reload, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Stop, mode, connected, verified);
+                } else {
+                    push_action(&mut actions, target, ServiceActionKind::Start, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                }
+            }
+        }
+        ServiceTarget::SystemdTimer { timer, .. } => {
+            if !timer.trim().is_empty() {
+                if matches!(status, ServiceStatus::Running | ServiceStatus::Enabled) {
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Stop, mode, connected, verified);
+                } else {
+                    push_action(&mut actions, target, ServiceActionKind::Start, mode, connected, verified);
+                }
+            }
+        }
+        ServiceTarget::Cron { source_path, .. } => {
+            if source_path.as_deref().is_some_and(|p| p.starts_with('/')) {
+                push_action(&mut actions, target, ServiceActionKind::ViewConfig, mode, connected, verified);
+            }
+        }
+        ServiceTarget::Caddy {
+            managed_by,
+            unit,
+            config_path,
+        } => {
+            if config_path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+                push_action(&mut actions, target, ServiceActionKind::ViewConfig, mode, connected, verified);
+                push_action(&mut actions, target, ServiceActionKind::TestConfig, mode, connected, verified);
+            }
+            if managed_by == "systemd" && unit.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+                if matches!(status, ServiceStatus::Running | ServiceStatus::Restarting) {
+                    push_action(&mut actions, target, ServiceActionKind::Reload, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Stop, mode, connected, verified);
+                } else {
+                    push_action(&mut actions, target, ServiceActionKind::Start, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                }
+                push_action(&mut actions, target, ServiceActionKind::ViewLogs, mode, connected, verified);
+            }
+        }
+        ServiceTarget::Apache {
+            managed_by,
+            unit,
+            config_path,
+            ..
+        } => {
+            if config_path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+                push_action(&mut actions, target, ServiceActionKind::ViewConfig, mode, connected, verified);
+            }
+            push_action(&mut actions, target, ServiceActionKind::TestConfig, mode, connected, verified);
+            if managed_by == "systemd" && unit.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+                if matches!(status, ServiceStatus::Running | ServiceStatus::Restarting) {
+                    push_action(&mut actions, target, ServiceActionKind::Reload, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Stop, mode, connected, verified);
+                } else {
+                    push_action(&mut actions, target, ServiceActionKind::Start, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                }
+                push_action(&mut actions, target, ServiceActionKind::ViewLogs, mode, connected, verified);
+            }
+        }
+        ServiceTarget::Haproxy {
+            managed_by,
+            unit,
+            config_path,
+        } => {
+            if config_path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+                push_action(&mut actions, target, ServiceActionKind::ViewConfig, mode, connected, verified);
+                push_action(&mut actions, target, ServiceActionKind::TestConfig, mode, connected, verified);
+            }
+            if managed_by == "systemd" && unit.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+                if matches!(status, ServiceStatus::Running | ServiceStatus::Restarting) {
+                    push_action(&mut actions, target, ServiceActionKind::Reload, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Stop, mode, connected, verified);
+                } else {
+                    push_action(&mut actions, target, ServiceActionKind::Start, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                }
+                push_action(&mut actions, target, ServiceActionKind::ViewLogs, mode, connected, verified);
+            }
+        }
+        ServiceTarget::Traefik {
+            managed_by,
+            unit,
+            config_path,
+        } => {
+            if config_path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+                push_action(&mut actions, target, ServiceActionKind::ViewConfig, mode, connected, verified);
+            }
+            if managed_by == "systemd" && unit.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+                if matches!(status, ServiceStatus::Running | ServiceStatus::Restarting) {
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Stop, mode, connected, verified);
+                } else {
+                    push_action(&mut actions, target, ServiceActionKind::Start, mode, connected, verified);
+                    push_action(&mut actions, target, ServiceActionKind::Restart, mode, connected, verified);
                 }
                 push_action(&mut actions, target, ServiceActionKind::ViewLogs, mode, connected, verified);
             }
@@ -1196,6 +1426,249 @@ pub fn build_adapter_action(
                 impact,
             })
         }
+        (
+            ServiceTarget::Podman {
+                container_id,
+                container_name,
+                ..
+            },
+            ServiceActionKind::Restart | ServiceActionKind::Stop | ServiceActionKind::Start,
+        ) => {
+            validate_container(container_id).map_err(|e| e.to_string())?;
+            let sub = match action {
+                ServiceActionKind::Restart => "restart",
+                ServiceActionKind::Stop => "stop",
+                ServiceActionKind::Start => "start",
+                _ => unreachable!(),
+            };
+            let cmd = format!("podman {sub} {}", shell_quote(container_id));
+            let summary = match lang {
+                Lang::Zh => format!("{} Podman 容器 {}", action.label(lang), container_name),
+                Lang::En => format!("{} Podman container {}", action.label(lang), container_name),
+            };
+            let impact = match (action, lang) {
+                (ServiceActionKind::Stop, Lang::Zh) => format!("将停止 Podman 容器 {container_name}。"),
+                (ServiceActionKind::Stop, Lang::En) => format!("Stops Podman container {container_name}."),
+                (_, Lang::Zh) => format!("将对 Podman 容器 {container_name} 执行{}。", action.label(lang)),
+                (_, Lang::En) => format!("Runs {} on Podman container {container_name}.", action.label(lang)),
+            };
+            Ok(AdapterPlan {
+                execution: AdapterExecution::ValidatedCommand(cmd.clone()),
+                display_command: cmd,
+                risk,
+                summary,
+                impact,
+            })
+        }
+        (
+            ServiceTarget::Swarm { service_name, .. },
+            ServiceActionKind::Restart,
+        ) => {
+            let name = validate_managed_service_ident(service_name, "Swarm 服务名")?;
+            let cmd = format!("docker service update --force {}", shell_quote(&name));
+            let summary = match lang {
+                Lang::Zh => format!("滚动重启 Docker Swarm 服务 {name}"),
+                Lang::En => format!("Force-update Docker Swarm service {name}"),
+            };
+            let impact = match lang {
+                Lang::Zh => format!("将触发 Swarm 服务 {name} 按更新策略滚动重建任务副本。"),
+                Lang::En => format!("Triggers a rolling task update for Swarm service {name}."),
+            };
+            Ok(AdapterPlan {
+                execution: AdapterExecution::ValidatedCommand(cmd.clone()),
+                display_command: cmd,
+                risk: ToolRisk::Write,
+                summary,
+                impact,
+            })
+        }
+        (
+            ServiceTarget::Openrc { service, .. },
+            ServiceActionKind::Restart
+            | ServiceActionKind::Reload
+            | ServiceActionKind::Stop
+            | ServiceActionKind::Start,
+        ) => {
+            let svc = validate_managed_service_ident(service, "OpenRC 服务名")?;
+            let sub = match action {
+                ServiceActionKind::Restart => "restart",
+                ServiceActionKind::Reload => "reload",
+                ServiceActionKind::Stop => "stop",
+                ServiceActionKind::Start => "start",
+                _ => unreachable!(),
+            };
+            let cmd = format!("rc-service {} {sub}", shell_quote(&svc));
+            let summary = match lang {
+                Lang::Zh => format!("{} OpenRC 服务 {svc}", action.label(lang)),
+                Lang::En => format!("{} OpenRC service {svc}", action.label(lang)),
+            };
+            let impact = match (action, lang) {
+                (ServiceActionKind::Stop, Lang::Zh) => format!("将停止 OpenRC 服务 {svc}。"),
+                (ServiceActionKind::Stop, Lang::En) => format!("Stops OpenRC service {svc}."),
+                (_, Lang::Zh) => format!("将对 OpenRC 服务 {svc} 执行{}。", action.label(lang)),
+                (_, Lang::En) => format!("Runs {} on OpenRC service {svc}.", action.label(lang)),
+            };
+            Ok(AdapterPlan {
+                execution: AdapterExecution::ValidatedCommand(cmd.clone()),
+                display_command: cmd,
+                risk,
+                summary,
+                impact,
+            })
+        }
+        (
+            ServiceTarget::SystemdTimer { timer, .. },
+            ServiceActionKind::Restart | ServiceActionKind::Stop | ServiceActionKind::Start,
+        ) => {
+            validate_unit(timer).map_err(|e| e.to_string())?;
+            let sa = match action {
+                ServiceActionKind::Restart => ServiceAction::Restart,
+                ServiceActionKind::Stop => ServiceAction::Stop,
+                ServiceActionKind::Start => ServiceAction::Start,
+                _ => unreachable!(),
+            };
+            let cap = Capability::ServiceAction {
+                action: sa,
+                unit: timer.clone(),
+            };
+            let display = cap.command().map_err(|e| e.to_string())?;
+            let summary = match lang {
+                Lang::Zh => format!("{} systemd 定时器 {timer}", action.label(lang)),
+                Lang::En => format!("{} systemd timer {timer}", action.label(lang)),
+            };
+            let impact = match (action, lang) {
+                (ServiceActionKind::Stop, Lang::Zh) => format!("将停止定时器 {timer}，暂停后续计划触发。"),
+                (ServiceActionKind::Stop, Lang::En) => format!("Stops timer {timer}, pausing scheduled runs."),
+                (_, Lang::Zh) => format!("将对定时器 {timer} 执行{}。", action.label(lang)),
+                (_, Lang::En) => format!("Runs {} on timer {timer}.", action.label(lang)),
+            };
+            Ok(AdapterPlan {
+                execution: AdapterExecution::Capability(cap),
+                display_command: display,
+                risk,
+                summary,
+                impact,
+            })
+        }
+        (
+            ServiceTarget::Caddy { config_path, .. },
+            ServiceActionKind::TestConfig,
+        ) => {
+            let path = config_path
+                .as_deref()
+                .filter(|p| p.starts_with('/'))
+                .ok_or_else(|| "缺少 Caddy 配置文件路径".to_string())?;
+            let cmd = format!("caddy validate --config {}", shell_quote(path));
+            Ok(AdapterPlan {
+                execution: AdapterExecution::ValidatedCommand(cmd.clone()),
+                display_command: cmd,
+                risk: ToolRisk::Read,
+                summary: match lang {
+                    Lang::Zh => format!("校验 Caddy 配置 {path}"),
+                    Lang::En => format!("Validate Caddy config {path}"),
+                },
+                impact: match lang {
+                    Lang::Zh => "只读语法校验，不改动线上运行状态。".to_string(),
+                    Lang::En => "Read-only syntax validation; no live state change.".to_string(),
+                },
+            })
+        }
+        (
+            ServiceTarget::Apache { binary, .. },
+            ServiceActionKind::TestConfig,
+        ) => {
+            let bin = match binary.as_deref() {
+                Some("apache2ctl") => "apache2ctl -t",
+                Some("httpd") => "httpd -t",
+                _ => "apachectl -t",
+            };
+            Ok(AdapterPlan {
+                execution: AdapterExecution::ValidatedCommand(bin.to_string()),
+                display_command: bin.to_string(),
+                risk: ToolRisk::Read,
+                summary: match lang {
+                    Lang::Zh => "校验 Apache 配置语法".to_string(),
+                    Lang::En => "Test Apache configuration syntax".to_string(),
+                },
+                impact: match lang {
+                    Lang::Zh => "只读语法校验，不改动线上运行状态。".to_string(),
+                    Lang::En => "Read-only syntax validation; no live state change.".to_string(),
+                },
+            })
+        }
+        (
+            ServiceTarget::Haproxy { config_path, .. },
+            ServiceActionKind::TestConfig,
+        ) => {
+            let path = config_path
+                .as_deref()
+                .filter(|p| p.starts_with('/'))
+                .unwrap_or("/etc/haproxy/haproxy.cfg");
+            let cmd = format!("haproxy -c -f {}", shell_quote(path));
+            Ok(AdapterPlan {
+                execution: AdapterExecution::ValidatedCommand(cmd.clone()),
+                display_command: cmd,
+                risk: ToolRisk::Read,
+                summary: match lang {
+                    Lang::Zh => format!("校验 HAProxy 配置 {path}"),
+                    Lang::En => format!("Validate HAProxy config {path}"),
+                },
+                impact: match lang {
+                    Lang::Zh => "只读语法校验，不改动线上运行状态。".to_string(),
+                    Lang::En => "Read-only syntax validation; no live state change.".to_string(),
+                },
+            })
+        }
+        (
+            ServiceTarget::Caddy { managed_by, unit, .. }
+            | ServiceTarget::Apache { managed_by, unit, .. }
+            | ServiceTarget::Haproxy { managed_by, unit, .. }
+            | ServiceTarget::Traefik { managed_by, unit, .. },
+            ServiceActionKind::Restart
+            | ServiceActionKind::Reload
+            | ServiceActionKind::Stop
+            | ServiceActionKind::Start,
+        ) => {
+            if managed_by != "systemd" {
+                return Err("该服务未由 systemd 托管，不支持此操作".to_string());
+            }
+            let u = unit
+                .as_deref()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "缺少 systemd unit 名称".to_string())?;
+            validate_unit(u).map_err(|e| e.to_string())?;
+            let sa = match action {
+                ServiceActionKind::Restart => ServiceAction::Restart,
+                ServiceActionKind::Reload => ServiceAction::Reload,
+                ServiceActionKind::Stop => ServiceAction::Stop,
+                ServiceActionKind::Start => ServiceAction::Start,
+                _ => unreachable!(),
+            };
+            let cap = Capability::ServiceAction {
+                action: sa,
+                unit: u.to_string(),
+            };
+            let display = cap.command().map_err(|e| e.to_string())?;
+            let summary = match lang {
+                Lang::Zh => format!("{}服务 {u}", action.label(lang)),
+                Lang::En => format!("{} service {u}", action.label(lang)),
+            };
+            let impact = match (action, lang) {
+                (ServiceActionKind::Stop, Lang::Zh) => format!("将停止 {u}，经由该服务的流量会中断。"),
+                (ServiceActionKind::Stop, Lang::En) => format!("Stops {u}; traffic routed through it will be interrupted."),
+                (ServiceActionKind::Reload, Lang::Zh) => format!("将平滑重载 {u} 的配置。"),
+                (ServiceActionKind::Reload, Lang::En) => format!("Reloads configuration for {u}."),
+                (_, Lang::Zh) => format!("将对 {u} 执行{}。", action.label(lang)),
+                (_, Lang::En) => format!("Runs {} on {u}.", action.label(lang)),
+            };
+            Ok(AdapterPlan {
+                execution: AdapterExecution::Capability(cap),
+                display_command: display,
+                risk,
+                summary,
+                impact,
+            })
+        }
         _ => Err("当前服务类型不支持该操作".to_string()),
     }
 }
@@ -1525,12 +1998,24 @@ pub fn normalize_discover_kind(raw: Option<&str>) -> &'static str {
         "" | "all" | "*" | "any" | "service" | "services" | "everything" => "all",
         "docker" | "container" | "containers" => "docker",
         "compose" | "docker-compose" | "docker_compose" | "stack" | "stacks" => "compose",
+        "podman" => "podman",
+        "swarm" | "docker-swarm" | "docker_swarm" => "swarm",
         "systemd" | "system" | "unit" | "units" | "daemon" | "daemons" => "systemd",
+        "timer" | "timers" | "systemd-timer" | "systemd_timer" => "timer",
+        "openrc" | "rc" | "rc-service" => "openrc",
+        "cron" | "crontab" | "schedule" | "scheduled" => "cron",
         "nginx" | "openresty" | "tengine" | "web" | "site" | "sites" | "vhost" | "vhosts" => {
             "nginx"
         }
+        "caddy" => "caddy",
+        "apache" | "apache2" | "httpd" => "apache",
+        "haproxy" => "haproxy",
+        "traefik" => "traefik",
         "k8s" | "kubernetes" | "kube" | "pod" | "pods" | "workload" | "workloads"
-        | "deployment" | "deployments" => "k8s",
+        | "deployment" | "deployments" | "deploy" | "statefulset" | "statefulsets" | "sts"
+        | "daemonset" | "daemonsets" | "ds" | "cronjob" | "cronjobs" | "cj" | "job" | "jobs"
+        | "ingress" | "ingresses" | "ing" | "svc" => "k8s",
+        "helm" | "chart" | "charts" | "release" | "releases" => "helm",
         "supervisor" | "supervisord" => "supervisor",
         "pm2" | "node" => "pm2",
         _ => "all",
@@ -1538,7 +2023,7 @@ pub fn normalize_discover_kind(raw: Option<&str>) -> &'static str {
 }
 
 /// 解析 `discover_services` 的 `(kind, filter)`：
-/// 若模型把具体服务名（如 `mysql`、`redis`、`caddy`）传进 `kind` 且 `filter` 为空，
+/// 若模型把具体服务名（如 `mysql`、`redis`）传进 `kind` 且 `filter` 为空，
 /// 自动转为 `("all", "<service>")` 跨全量服务管理器精准检索，而不是返回无关列表。
 pub fn resolve_discover_scope(kind: Option<&str>, filter: Option<&str>) -> (&'static str, String) {
     let raw_kind = kind.unwrap_or("").trim().to_ascii_lowercase();
@@ -1560,12 +2045,27 @@ pub fn resolve_discover_scope(kind: Option<&str>, filter: Option<&str>) -> (&'st
             | "docker_compose"
             | "stack"
             | "stacks"
+            | "podman"
+            | "swarm"
+            | "docker-swarm"
+            | "docker_swarm"
             | "systemd"
             | "system"
             | "unit"
             | "units"
             | "daemon"
             | "daemons"
+            | "timer"
+            | "timers"
+            | "systemd-timer"
+            | "systemd_timer"
+            | "openrc"
+            | "rc"
+            | "rc-service"
+            | "cron"
+            | "crontab"
+            | "schedule"
+            | "scheduled"
             | "nginx"
             | "openresty"
             | "tengine"
@@ -1574,6 +2074,12 @@ pub fn resolve_discover_scope(kind: Option<&str>, filter: Option<&str>) -> (&'st
             | "sites"
             | "vhost"
             | "vhosts"
+            | "caddy"
+            | "apache"
+            | "apache2"
+            | "httpd"
+            | "haproxy"
+            | "traefik"
             | "k8s"
             | "kubernetes"
             | "kube"
@@ -1583,6 +2089,27 @@ pub fn resolve_discover_scope(kind: Option<&str>, filter: Option<&str>) -> (&'st
             | "workloads"
             | "deployment"
             | "deployments"
+            | "deploy"
+            | "statefulset"
+            | "statefulsets"
+            | "sts"
+            | "daemonset"
+            | "daemonsets"
+            | "ds"
+            | "cronjob"
+            | "cronjobs"
+            | "cj"
+            | "job"
+            | "jobs"
+            | "ingress"
+            | "ingresses"
+            | "ing"
+            | "svc"
+            | "helm"
+            | "chart"
+            | "charts"
+            | "release"
+            | "releases"
             | "supervisor"
             | "supervisord"
             | "pm2"
@@ -1593,6 +2120,134 @@ pub fn resolve_discover_scope(kind: Option<&str>, filter: Option<&str>) -> (&'st
     } else {
         (normalized, raw_filter)
     }
+}
+
+/// 纯函数：解析 OpenRC `rc-status -a` 输出为 `(service, status, runlevel)`。
+pub fn parse_openrc_status_lines(raw: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut runlevel = "default".to_string();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Runlevel:") {
+            runlevel = rest.trim().to_string();
+            continue;
+        }
+        if let (Some(lb), Some(rb)) = (trimmed.rfind('['), trimmed.rfind(']')) {
+            if rb > lb {
+                let svc = trimmed[..lb].trim();
+                let st = trimmed[lb + 1..rb].trim();
+                if !svc.is_empty() && !st.is_empty() && !svc.contains(' ') {
+                    out.push((svc.to_string(), st.to_string(), runlevel.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn map_openrc_status(raw: &str) -> ServiceStatus {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "started" => ServiceStatus::Running,
+        "starting" | "stopping" => ServiceStatus::Restarting,
+        "crashed" | "failed" => ServiceStatus::Failed,
+        "stopped" | "inactive" => ServiceStatus::Stopped,
+        _ => ServiceStatus::Unknown,
+    }
+}
+
+fn map_helm_status(raw: &str) -> ServiceStatus {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "deployed" => ServiceStatus::Running,
+        "failed" => ServiceStatus::Failed,
+        s if s.starts_with("pending") => ServiceStatus::Restarting,
+        "uninstalled" | "superseded" => ServiceStatus::Stopped,
+        _ => ServiceStatus::Unknown,
+    }
+}
+
+/// 纯函数：解析 Swarm `Replicas` 字段（如 `3/3`、`0/2`、`1/3`）映射为状态。
+pub fn map_swarm_replicas(raw: &str) -> ServiceStatus {
+    let main = raw.split_whitespace().next().unwrap_or("");
+    let Some((cur, des)) = main.split_once('/') else {
+        return ServiceStatus::Unknown;
+    };
+    let (Ok(r), Ok(d)) = (cur.trim().parse::<i64>(), des.trim().parse::<i64>()) else {
+        return ServiceStatus::Unknown;
+    };
+    if d <= 0 {
+        ServiceStatus::Stopped
+    } else if r >= d {
+        ServiceStatus::Running
+    } else if r > 0 {
+        ServiceStatus::Degraded
+    } else {
+        ServiceStatus::Failed
+    }
+}
+
+/// 纯函数：解析标准 cron 行（5 字段或 `@daily` 等快捷表达式）为 `(schedule, command)`。
+pub fn parse_cron_entries(raw: &str, has_user_field: bool) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // 跳过环境变量赋值行（如 SHELL=/bin/sh、PATH=...、MAILTO=...）
+        if let Some(first_tok) = trimmed.split_whitespace().next() {
+            if first_tok.contains('=') {
+                continue;
+            }
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.first().is_some_and(|t| t.starts_with('@')) {
+            let cmd_idx = if has_user_field { 2 } else { 1 };
+            if tokens.len() > cmd_idx {
+                out.push((tokens[0].to_string(), tokens[cmd_idx..].join(" ")));
+            }
+        } else {
+            let cmd_idx = if has_user_field { 6 } else { 5 };
+            if tokens.len() > cmd_idx {
+                out.push((tokens[..5].join(" "), tokens[cmd_idx..].join(" ")));
+            }
+        }
+    }
+    out
+}
+
+fn is_os_plumbing_timer(timer: &str) -> bool {
+    let t = timer.trim().to_ascii_lowercase();
+    t.starts_with("systemd-")
+        || t.starts_with("apt-daily")
+        || t.starts_with("dpkg-")
+        || t.starts_with("fstrim")
+        || t.starts_with("logrotate")
+        || t.starts_with("man-db")
+        || t.starts_with("e2scrub")
+        || t.starts_with("motd-news")
+        || t.starts_with("fwupd")
+        || t.starts_with("phpsessionclean")
+        || t.starts_with("ua-timer")
+}
+
+fn is_caddy_systemd_unit(unit: &str) -> bool {
+    matches!(unit.trim().to_ascii_lowercase().as_str(), "caddy.service" | "caddy-api.service")
+}
+
+fn is_apache_systemd_unit(unit: &str) -> bool {
+    matches!(unit.trim().to_ascii_lowercase().as_str(), "apache2.service" | "httpd.service")
+}
+
+fn is_haproxy_systemd_unit(unit: &str) -> bool {
+    unit.trim().eq_ignore_ascii_case("haproxy.service")
+}
+
+fn is_traefik_systemd_unit(unit: &str) -> bool {
+    unit.trim().eq_ignore_ascii_case("traefik.service")
 }
 
 fn is_os_plumbing_unit(unit: &str) -> bool {
@@ -1707,6 +2362,11 @@ pub async fn discover_services_live(
     let mut nginx_systemd_unit: Option<(String, ServiceStatus, String, bool)> = None;
     // 记录全部 Docker 托管的 Nginx/OpenResty/Tengine 容器
     let mut nginx_docker_containers: Vec<crate::docker::ContainerInfo> = Vec::new();
+    // 记录宿主机常见 Web / 反向代理 systemd 单元，由对应专用发现器补充配置文件与语法校验能力，避免与通用 systemd 重复。
+    let mut caddy_systemd_unit: Option<(String, ServiceStatus, String)> = None;
+    let mut apache_systemd_unit: Option<(String, ServiceStatus, String)> = None;
+    let mut haproxy_systemd_unit: Option<(String, ServiceStatus, String)> = None;
+    let mut traefik_systemd_unit: Option<(String, ServiceStatus, String)> = None;
 
     // 1. Docker / Compose
     if matches!(kind_filter, "all" | "docker" | "compose" | "nginx") {
@@ -1838,7 +2498,10 @@ pub async fn discover_services_live(
     }
 
     // 2. systemd
-    if matches!(kind_filter, "all" | "systemd" | "nginx") {
+    if matches!(
+        kind_filter,
+        "all" | "systemd" | "nginx" | "caddy" | "apache" | "haproxy" | "traefik"
+    ) {
         if let Ok(mut units) = crate::systemd::collect_services(mgr, session_id).await {
             // 应用/基础设施服务排在底层系统基础单元之前，避免 `kind="all"` 截断时挤掉 mysql/redis/nginx 等真实服务。
             units.sort_by_key(|u| {
@@ -1867,7 +2530,47 @@ pub async fn discover_services_live(
                         ));
                     }
                 }
-                if kind_filter == "nginx" {
+                if is_caddy_systemd_unit(&unit.unit) && caddy_systemd_unit.is_none() {
+                    caddy_systemd_unit = Some((
+                        unit.unit.clone(),
+                        map_systemd_status(&unit.active, &unit.sub),
+                        format!("{} ({})", unit.active, unit.sub),
+                    ));
+                    if kind_filter != "systemd" {
+                        continue;
+                    }
+                }
+                if is_apache_systemd_unit(&unit.unit) && apache_systemd_unit.is_none() {
+                    apache_systemd_unit = Some((
+                        unit.unit.clone(),
+                        map_systemd_status(&unit.active, &unit.sub),
+                        format!("{} ({})", unit.active, unit.sub),
+                    ));
+                    if kind_filter != "systemd" {
+                        continue;
+                    }
+                }
+                if is_haproxy_systemd_unit(&unit.unit) && haproxy_systemd_unit.is_none() {
+                    haproxy_systemd_unit = Some((
+                        unit.unit.clone(),
+                        map_systemd_status(&unit.active, &unit.sub),
+                        format!("{} ({})", unit.active, unit.sub),
+                    ));
+                    if kind_filter != "systemd" {
+                        continue;
+                    }
+                }
+                if is_traefik_systemd_unit(&unit.unit) && traefik_systemd_unit.is_none() {
+                    traefik_systemd_unit = Some((
+                        unit.unit.clone(),
+                        map_systemd_status(&unit.active, &unit.sub),
+                        format!("{} ({})", unit.active, unit.sub),
+                    ));
+                    if kind_filter != "systemd" {
+                        continue;
+                    }
+                }
+                if !matches!(kind_filter, "all" | "systemd") {
                     continue;
                 }
                 // 默认聚焦运行中、失败或匹配过滤词的服务，避免把 120 个系统内部单元全塞给模型。
@@ -2244,7 +2947,7 @@ pub async fn discover_services_live(
                 k8s_workloads_added += 1;
             }
 
-            // 按 `kind="k8s"` 查询或无控制器工作负载时，补充枚举 Pod（仅只读详情与查看日志，绝不暴露 Restart/Stop）
+            // 按 `kind="k8s"` 查询或无控制器工作负载时，补充枚举 Pod、CronJob、Job、Service、Ingress（严格只读/安全动作）
             if kind_filter == "k8s" || k8s_workloads_added == 0 {
                 let mut pod_items: Vec<Value> = Vec::new();
                 for cmd in [
@@ -2296,6 +2999,171 @@ pub async fn discover_services_live(
                         context: context.clone(),
                         namespace: ns.clone(),
                         resource_kind: "Pod".to_string(),
+                        resource_name: rn.clone(),
+                    };
+                    let actions =
+                        compute_service_actions(&target, status, permission_mode, true, true);
+                    out.push(ServiceListItem {
+                        service_id: registry.next_id("svc"),
+                        workspace_id: workspace_id.map(str::to_string),
+                        server_id: server_id.map(str::to_string),
+                        server_name: server_name.to_string(),
+                        session_id: session_id.to_string(),
+                        kind: ServiceKind::K8s,
+                        name: format!("{ns}/{rn}"),
+                        status,
+                        status_text,
+                        summary,
+                        target,
+                        actions,
+                        verified_at: now,
+                        from_history: false,
+                    });
+                }
+
+                // 补充枚举 CronJob / Job / Service / Ingress（按需只读展示）
+                let mut extra_k8s_items: Vec<Value> = Vec::new();
+                for cmd in [
+                    "kubectl get cronjobs,jobs,services,ingresses --all-namespaces -o json 2>/dev/null",
+                    "kubectl get cronjobs,jobs,services,ingresses -o json 2>/dev/null",
+                ] {
+                    if let Ok(res) = mgr.exec(session_id, cmd, Duration::from_secs(12)).await {
+                        if let Ok(json) = serde_json::from_str::<Value>(&res.stdout) {
+                            if let Some(items) = json.get("items").and_then(Value::as_array) {
+                                if !items.is_empty() {
+                                    extra_k8s_items = items.clone();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                for item in extra_k8s_items.iter().take(60) {
+                    let rk = item
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let ns = item
+                        .pointer("/metadata/namespace")
+                        .and_then(Value::as_str)
+                        .unwrap_or("default")
+                        .to_string();
+                    let rn = item
+                        .pointer("/metadata/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if rk.is_empty() || rn.is_empty() {
+                        continue;
+                    }
+                    // 过滤默认内置 kubernetes Service 避免噪音
+                    if rk.eq_ignore_ascii_case("service") && ns == "default" && rn == "kubernetes" {
+                        continue;
+                    }
+                    let (status, status_text, summary) = match rk.to_ascii_lowercase().as_str() {
+                        "cronjob" => {
+                            let suspend = item
+                                .pointer("/spec/suspend")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let sched = item
+                                .pointer("/spec/schedule")
+                                .and_then(Value::as_str)
+                                .unwrap_or("*");
+                            let st = if suspend {
+                                ServiceStatus::Disabled
+                            } else {
+                                ServiceStatus::Enabled
+                            };
+                            let st_text = if suspend { "已暂停" } else { "已启用" }.to_string();
+                            (st, st_text, format!("CronJob · {ns} · {sched}"))
+                        }
+                        "job" => {
+                            let active = item
+                                .pointer("/status/active")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0);
+                            let succeeded = item
+                                .pointer("/status/succeeded")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0);
+                            let failed = item
+                                .pointer("/status/failed")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0);
+                            let (st, st_text) = if active > 0 {
+                                (ServiceStatus::Running, format!("Running ({active})"))
+                            } else if failed > 0 && succeeded == 0 {
+                                (ServiceStatus::Failed, format!("Failed ({failed})"))
+                            } else if succeeded > 0 {
+                                (ServiceStatus::Enabled, format!("Succeeded ({succeeded})"))
+                            } else {
+                                (ServiceStatus::Unknown, "Pending".to_string())
+                            };
+                            (st, st_text, format!("Job · {ns} · ok={succeeded} fail={failed}"))
+                        }
+                        "service" => {
+                            let svc_type = item
+                                .pointer("/spec/type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("ClusterIP");
+                            let cip = item
+                                .pointer("/spec/clusterIP")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let ports: Vec<String> = item
+                                .pointer("/spec/ports")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|p| p.get("port").and_then(Value::as_u64))
+                                        .map(|p| p.to_string())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let port_str = if ports.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · :{}", ports.join(","))
+                            };
+                            (
+                                ServiceStatus::Running,
+                                svc_type.to_string(),
+                                format!("Service · {ns} · {cip}{port_str}"),
+                            )
+                        }
+                        "ingress" => {
+                            let hosts: Vec<String> = item
+                                .pointer("/spec/rules")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|r| r.get("host").and_then(Value::as_str))
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let host_str = if hosts.is_empty() {
+                                "*".to_string()
+                            } else {
+                                hosts.join(", ")
+                            };
+                            (
+                                ServiceStatus::Enabled,
+                                "已启用".to_string(),
+                                format!("Ingress · {ns} · {host_str}"),
+                            )
+                        }
+                        _ => continue,
+                    };
+                    if !matches_filter(&format!("k8s {rk} {ns}/{rn} {summary}")) {
+                        continue;
+                    }
+                    let target = ServiceTarget::K8s {
+                        context: context.clone(),
+                        namespace: ns.clone(),
+                        resource_kind: rk.clone(),
                         resource_name: rn.clone(),
                     };
                     let actions =
@@ -2445,6 +3313,621 @@ pub async fn discover_services_live(
                         from_history: false,
                     });
                 }
+            }
+        }
+    }
+
+    // 7. Podman（RHEL / Rocky / Alma / Fedora 主流无守护容器运行时）
+    if matches!(kind_filter, "all" | "podman") {
+        if let Ok(res) = mgr
+            .exec(
+                session_id,
+                "command -v podman >/dev/null 2>&1 && podman ps -a --format json 2>/dev/null",
+                Duration::from_secs(6),
+            )
+            .await
+        {
+            if let Ok(Value::Array(containers)) = serde_json::from_str::<Value>(res.stdout.trim()) {
+                for c in containers.iter().take(60) {
+                    let cid = c
+                        .get("Id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let cname = c
+                        .get("Names")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(Value::as_str)
+                        .or_else(|| c.get("Names").and_then(Value::as_str))
+                        .unwrap_or(&cid)
+                        .trim_start_matches('/')
+                        .to_string();
+                    if cid.is_empty() || cname.is_empty() {
+                        continue;
+                    }
+                    let state_raw = c
+                        .get("State")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let status_text = c
+                        .get("Status")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(state_raw)
+                        .to_string();
+                    let image = c
+                        .get("Image")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let summary = format!("Podman · {}", image.as_deref().unwrap_or("container"));
+                    if !matches_filter(&format!("podman {cname} {summary}")) {
+                        continue;
+                    }
+                    let status = map_docker_status(state_raw);
+                    let target = ServiceTarget::Podman {
+                        container_id: cid,
+                        container_name: cname.clone(),
+                        image,
+                    };
+                    let actions =
+                        compute_service_actions(&target, status, permission_mode, true, true);
+                    out.push(ServiceListItem {
+                        service_id: registry.next_id("svc"),
+                        workspace_id: workspace_id.map(str::to_string),
+                        server_id: server_id.map(str::to_string),
+                        server_name: server_name.to_string(),
+                        session_id: session_id.to_string(),
+                        kind: ServiceKind::Podman,
+                        name: cname,
+                        status,
+                        status_text,
+                        summary,
+                        target,
+                        actions,
+                        verified_at: now,
+                        from_history: false,
+                    });
+                }
+            }
+        }
+    }
+
+    // 8. Docker Swarm Services（仅 Swarm 集群管理节点可用，未初始化 Swarm 时静默跳过）
+    if matches!(kind_filter, "all" | "swarm" | "docker") {
+        if let Ok(res) = mgr
+            .exec(
+                session_id,
+                "command -v docker >/dev/null 2>&1 && docker service ls --format '{{json .}}' 2>/dev/null",
+                Duration::from_secs(6),
+            )
+            .await
+        {
+            for line in res.stdout.lines().take(50) {
+                let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                    continue;
+                };
+                let sid = v.get("ID").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let sname = v.get("Name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                if sid.is_empty() || sname.is_empty() {
+                    continue;
+                }
+                let mode = v.get("Mode").and_then(Value::as_str).map(str::to_string);
+                let replicas = v.get("Replicas").and_then(Value::as_str).unwrap_or("0/0");
+                let image = v.get("Image").and_then(Value::as_str).map(str::to_string);
+                let ports = v.get("Ports").and_then(Value::as_str).unwrap_or("").trim();
+                let mut parts = vec!["Swarm".to_string()];
+                if let Some(ref m) = mode {
+                    parts.push(m.clone());
+                }
+                if let Some(ref img) = image {
+                    parts.push(img.clone());
+                }
+                if !ports.is_empty() {
+                    parts.push(ports.to_string());
+                }
+                let summary = parts.join(" · ");
+                if !matches_filter(&format!("swarm {sname} {summary}")) {
+                    continue;
+                }
+                let status = map_swarm_replicas(replicas);
+                let target = ServiceTarget::Swarm {
+                    service_id: sid,
+                    service_name: sname.clone(),
+                    image,
+                    mode,
+                };
+                let actions = compute_service_actions(&target, status, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::Swarm,
+                    name: sname,
+                    status,
+                    status_text: replicas.to_string(),
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    // 9. Helm Releases（K8s 生态常用应用包发布清单，只读）
+    if matches!(kind_filter, "all" | "helm" | "k8s") {
+        if let Ok(res) = mgr
+            .exec(
+                session_id,
+                "command -v helm >/dev/null 2>&1 && helm list -A -o json 2>/dev/null",
+                Duration::from_secs(8),
+            )
+            .await
+        {
+            if let Ok(Value::Array(releases)) = serde_json::from_str::<Value>(res.stdout.trim()) {
+                for rel in releases.iter().take(50) {
+                    let name = rel.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                    let ns = rel
+                        .get("namespace")
+                        .and_then(Value::as_str)
+                        .unwrap_or("default")
+                        .trim()
+                        .to_string();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let chart = rel.get("chart").and_then(Value::as_str).map(str::to_string);
+                    let app_version = rel.get("app_version").and_then(Value::as_str).map(str::to_string);
+                    let revision = rel.get("revision").and_then(Value::as_str).map(str::to_string);
+                    let status_raw = rel.get("status").and_then(Value::as_str).unwrap_or("unknown");
+                    let summary = format!(
+                        "Helm · {} · {}",
+                        ns,
+                        chart.as_deref().unwrap_or("chart")
+                    );
+                    if !matches_filter(&format!("helm {ns}/{name} {summary}")) {
+                        continue;
+                    }
+                    let status = map_helm_status(status_raw);
+                    let target = ServiceTarget::Helm {
+                        release: name.clone(),
+                        namespace: ns.clone(),
+                        chart,
+                        app_version,
+                        revision,
+                    };
+                    let actions =
+                        compute_service_actions(&target, status, permission_mode, true, true);
+                    out.push(ServiceListItem {
+                        service_id: registry.next_id("svc"),
+                        workspace_id: workspace_id.map(str::to_string),
+                        server_id: server_id.map(str::to_string),
+                        server_name: server_name.to_string(),
+                        session_id: session_id.to_string(),
+                        kind: ServiceKind::Helm,
+                        name: format!("{ns}/{name}"),
+                        status,
+                        status_text: status_raw.to_string(),
+                        summary,
+                        target,
+                        actions,
+                        verified_at: now,
+                        from_history: false,
+                    });
+                }
+            }
+        }
+    }
+
+    // 10. OpenRC（Alpine Linux / Gentoo 服务管理器）
+    if matches!(kind_filter, "all" | "openrc") {
+        if let Ok(res) = mgr
+            .exec(
+                session_id,
+                "command -v rc-status >/dev/null 2>&1 && rc-status -a 2>/dev/null",
+                Duration::from_secs(6),
+            )
+            .await
+        {
+            for (svc, state_str, runlevel) in parse_openrc_status_lines(&res.stdout).into_iter().take(50) {
+                let summary = format!("OpenRC · {runlevel}");
+                if !matches_filter(&format!("openrc {svc} {summary}")) {
+                    continue;
+                }
+                let status = map_openrc_status(&state_str);
+                let target = ServiceTarget::Openrc {
+                    service: svc.clone(),
+                    runlevel: Some(runlevel),
+                };
+                let actions = compute_service_actions(&target, status, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::Openrc,
+                    name: svc,
+                    status,
+                    status_text: state_str,
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    // 11. Caddy / Apache(httpd) / HAProxy / Traefik（主流 Web 服务器与反向代理，带配置校验与直达配置能力）
+    if matches!(kind_filter, "all" | "caddy") {
+        let cfg_probe = mgr
+            .exec(
+                session_id,
+                "for p in /etc/caddy/Caddyfile /etc/caddy/caddy.json; do [ -f \"$p\" ] && echo \"$p\" && break; done",
+                Duration::from_secs(4),
+            )
+            .await
+            .ok()
+            .map(|r| r.stdout.trim().to_string())
+            .filter(|p| !p.is_empty());
+        if caddy_systemd_unit.is_some() || cfg_probe.is_some() {
+            let (unit_name, status, status_text, managed_by) = match &caddy_systemd_unit {
+                Some((u, st, st_txt)) => (Some(u.clone()), *st, st_txt.clone(), "systemd"),
+                None => (None, ServiceStatus::Unknown, "Caddyfile".to_string(), "unknown"),
+            };
+            let summary = format!(
+                "Caddy · {}",
+                cfg_probe.as_deref().unwrap_or("/etc/caddy/Caddyfile")
+            );
+            if matches_filter(&format!("caddy {summary}")) {
+                let target = ServiceTarget::Caddy {
+                    managed_by: managed_by.to_string(),
+                    unit: unit_name,
+                    config_path: cfg_probe,
+                };
+                let actions = compute_service_actions(&target, status, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::Caddy,
+                    name: "caddy".to_string(),
+                    status,
+                    status_text,
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    if matches!(kind_filter, "all" | "apache") {
+        let probe = mgr
+            .exec(
+                session_id,
+                "bin=$(command -v apache2ctl >/dev/null 2>&1 && echo apache2ctl || (command -v apachectl >/dev/null 2>&1 && echo apachectl || (command -v httpd >/dev/null 2>&1 && echo httpd || true))); cfg=''; for p in /etc/apache2/apache2.conf /etc/httpd/conf/httpd.conf; do [ -f \"$p\" ] && cfg=\"$p\" && break; done; printf '%s|%s' \"$bin\" \"$cfg\"",
+                Duration::from_secs(4),
+            )
+            .await
+            .ok()
+            .map(|r| r.stdout.trim().to_string())
+            .unwrap_or_default();
+        let (bin_raw, cfg_raw) = probe.split_once('|').unwrap_or(("", ""));
+        let binary = (!bin_raw.is_empty()).then(|| bin_raw.to_string());
+        let config_path = (!cfg_raw.is_empty()).then(|| cfg_raw.to_string());
+        if apache_systemd_unit.is_some() || config_path.is_some() {
+            let (unit_name, status, status_text, managed_by) = match &apache_systemd_unit {
+                Some((u, st, st_txt)) => (Some(u.clone()), *st, st_txt.clone(), "systemd"),
+                None => (None, ServiceStatus::Unknown, "Apache".to_string(), "unknown"),
+            };
+            let display_name = unit_name
+                .as_deref()
+                .map(|u| u.trim_end_matches(".service"))
+                .unwrap_or("apache")
+                .to_string();
+            let summary = format!(
+                "Apache · {}",
+                config_path.as_deref().unwrap_or("httpd.conf")
+            );
+            if matches_filter(&format!("apache httpd {display_name} {summary}")) {
+                let target = ServiceTarget::Apache {
+                    managed_by: managed_by.to_string(),
+                    unit: unit_name,
+                    binary,
+                    config_path,
+                };
+                let actions = compute_service_actions(&target, status, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::Apache,
+                    name: display_name,
+                    status,
+                    status_text,
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    if matches!(kind_filter, "all" | "haproxy") {
+        let cfg_probe = mgr
+            .exec(
+                session_id,
+                "[ -f /etc/haproxy/haproxy.cfg ] && echo /etc/haproxy/haproxy.cfg",
+                Duration::from_secs(4),
+            )
+            .await
+            .ok()
+            .map(|r| r.stdout.trim().to_string())
+            .filter(|p| !p.is_empty());
+        if haproxy_systemd_unit.is_some() || cfg_probe.is_some() {
+            let (unit_name, status, status_text, managed_by) = match &haproxy_systemd_unit {
+                Some((u, st, st_txt)) => (Some(u.clone()), *st, st_txt.clone(), "systemd"),
+                None => (None, ServiceStatus::Unknown, "HAProxy".to_string(), "unknown"),
+            };
+            let summary = format!(
+                "HAProxy · {}",
+                cfg_probe.as_deref().unwrap_or("/etc/haproxy/haproxy.cfg")
+            );
+            if matches_filter(&format!("haproxy {summary}")) {
+                let target = ServiceTarget::Haproxy {
+                    managed_by: managed_by.to_string(),
+                    unit: unit_name,
+                    config_path: cfg_probe,
+                };
+                let actions = compute_service_actions(&target, status, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::Haproxy,
+                    name: "haproxy".to_string(),
+                    status,
+                    status_text,
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    if matches!(kind_filter, "all" | "traefik") {
+        let cfg_probe = mgr
+            .exec(
+                session_id,
+                "for p in /etc/traefik/traefik.yml /etc/traefik/traefik.yaml /etc/traefik/traefik.toml; do [ -f \"$p\" ] && echo \"$p\" && break; done",
+                Duration::from_secs(4),
+            )
+            .await
+            .ok()
+            .map(|r| r.stdout.trim().to_string())
+            .filter(|p| !p.is_empty());
+        if traefik_systemd_unit.is_some() || cfg_probe.is_some() {
+            let (unit_name, status, status_text, managed_by) = match &traefik_systemd_unit {
+                Some((u, st, st_txt)) => (Some(u.clone()), *st, st_txt.clone(), "systemd"),
+                None => (None, ServiceStatus::Unknown, "Traefik".to_string(), "unknown"),
+            };
+            let summary = format!(
+                "Traefik · {}",
+                cfg_probe.as_deref().unwrap_or("/etc/traefik/traefik.yml")
+            );
+            if matches_filter(&format!("traefik {summary}")) {
+                let target = ServiceTarget::Traefik {
+                    managed_by: managed_by.to_string(),
+                    unit: unit_name,
+                    config_path: cfg_probe,
+                };
+                let actions = compute_service_actions(&target, status, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::Traefik,
+                    name: "traefik".to_string(),
+                    status,
+                    status_text,
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    // 12. systemd Timers（定时任务单元：过滤系统内置维护定时器，聚焦业务定时任务）
+    if matches!(kind_filter, "timer" | "cron") || (kind_filter == "all" && !text_filter.is_empty()) {
+        if let Ok(res) = mgr
+            .exec(
+                session_id,
+                "command -v systemctl >/dev/null 2>&1 && systemctl list-units --type=timer --all --no-legend --no-pager 2>/dev/null",
+                Duration::from_secs(6),
+            )
+            .await
+        {
+            for line in res.stdout.lines().take(50) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() < 4 {
+                    continue;
+                }
+                let unit = cols[0].trim_start_matches('●').trim();
+                if !unit.ends_with(".timer") {
+                    continue;
+                }
+                if is_os_plumbing_timer(unit) && text_filter.is_empty() {
+                    continue;
+                }
+                let active = cols[2];
+                let sub = cols[3];
+                let desc = if cols.len() > 4 { cols[4..].join(" ") } else { String::new() };
+                let activates = Some(unit.trim_end_matches(".timer").to_string() + ".service");
+                let summary = if desc.is_empty() {
+                    format!("Timer · {}", activates.as_deref().unwrap_or(""))
+                } else {
+                    desc
+                };
+                if !matches_filter(&format!("timer {unit} {summary}")) {
+                    continue;
+                }
+                let status = map_systemd_status(active, sub);
+                let target = ServiceTarget::SystemdTimer {
+                    timer: unit.to_string(),
+                    activates,
+                };
+                let actions = compute_service_actions(&target, status, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::SystemdTimer,
+                    name: unit.to_string(),
+                    status,
+                    status_text: format!("{active} ({sub})"),
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    // 13. Cron Jobs（按需查询 `cron` / `timer` 或关键词命中时枚举 /etc/cron.d 与当前用户 crontab，只读）
+    if matches!(kind_filter, "cron" | "timer") {
+        if let Ok(res) = mgr
+            .exec(
+                session_id,
+                "crontab -l 2>/dev/null; echo '__BLS_CROND__'; for f in /etc/cron.d/*; do [ -f \"$f\" ] && echo \"__FILE__:$f\" && cat \"$f\" 2>/dev/null; done",
+                Duration::from_secs(6),
+            )
+            .await
+        {
+            let (user_raw, crond_raw) = res.stdout.split_once("__BLS_CROND__").unwrap_or((&res.stdout, ""));
+            let mut cron_count = 0usize;
+            for (idx, (schedule, cmd_text)) in parse_cron_entries(user_raw, false).into_iter().enumerate() {
+                if cron_count >= 30 {
+                    break;
+                }
+                let name = format!("crontab #{}", idx + 1);
+                let summary = format!("{schedule} · {cmd_text}");
+                if !matches_filter(&format!("cron {name} {summary}")) {
+                    continue;
+                }
+                let target = ServiceTarget::Cron {
+                    name: name.clone(),
+                    schedule,
+                    source_path: None,
+                };
+                let actions = compute_service_actions(&target, ServiceStatus::Enabled, permission_mode, true, true);
+                out.push(ServiceListItem {
+                    service_id: registry.next_id("svc"),
+                    workspace_id: workspace_id.map(str::to_string),
+                    server_id: server_id.map(str::to_string),
+                    server_name: server_name.to_string(),
+                    session_id: session_id.to_string(),
+                    kind: ServiceKind::Cron,
+                    name,
+                    status: ServiceStatus::Enabled,
+                    status_text: "已启用".to_string(),
+                    summary,
+                    target,
+                    actions,
+                    verified_at: now,
+                    from_history: false,
+                });
+                cron_count += 1;
+            }
+            let mut current_file: Option<String> = None;
+            let mut file_buf = String::new();
+            let flush_crond = |file: &str,
+                               buf: &str,
+                               cron_count: &mut usize,
+                               out: &mut Vec<ServiceListItem>| {
+                let base = file.rsplit('/').next().unwrap_or(file);
+                for (idx, (schedule, cmd_text)) in parse_cron_entries(buf, true).into_iter().enumerate() {
+                    if *cron_count >= 40 {
+                        break;
+                    }
+                    let name = if idx == 0 {
+                        base.to_string()
+                    } else {
+                        format!("{base} #{}", idx + 1)
+                    };
+                    let summary = format!("{schedule} · {cmd_text}");
+                    if !matches_filter(&format!("cron {name} {file} {summary}")) {
+                        continue;
+                    }
+                    let target = ServiceTarget::Cron {
+                        name: name.clone(),
+                        schedule,
+                        source_path: Some(file.to_string()),
+                    };
+                    let actions =
+                        compute_service_actions(&target, ServiceStatus::Enabled, permission_mode, true, true);
+                    out.push(ServiceListItem {
+                        service_id: registry.next_id("svc"),
+                        workspace_id: workspace_id.map(str::to_string),
+                        server_id: server_id.map(str::to_string),
+                        server_name: server_name.to_string(),
+                        session_id: session_id.to_string(),
+                        kind: ServiceKind::Cron,
+                        name,
+                        status: ServiceStatus::Enabled,
+                        status_text: "已启用".to_string(),
+                        summary,
+                        target,
+                        actions,
+                        verified_at: now,
+                        from_history: false,
+                    });
+                    *cron_count += 1;
+                }
+            };
+            for line in crond_raw.lines() {
+                if let Some(path) = line.strip_prefix("__FILE__:") {
+                    if let Some(prev) = current_file.take() {
+                        flush_crond(&prev, &file_buf, &mut cron_count, &mut out);
+                        file_buf.clear();
+                    }
+                    current_file = Some(path.trim().to_string());
+                } else if current_file.is_some() {
+                    file_buf.push_str(line);
+                    file_buf.push('\n');
+                }
+            }
+            if let Some(prev) = current_file.take() {
+                flush_crond(&prev, &file_buf, &mut cron_count, &mut out);
             }
         }
     }
@@ -2672,6 +4155,125 @@ pub async fn reverify_service_live(
                 None => (ServiceStatus::Stopped, "not found".to_string(), item.target.clone()),
             }
         }
+        ServiceTarget::Podman { container_id, .. } => {
+            validate_container(container_id).map_err(|e| e.to_string())?;
+            let res = mgr
+                .exec(
+                    session_id,
+                    &format!(
+                        "podman inspect {} --format '{{{{.State.Status}}}}' 2>/dev/null",
+                        shell_quote(container_id)
+                    ),
+                    Duration::from_secs(8),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let raw = res.stdout.trim();
+            if raw.is_empty() {
+                (ServiceStatus::Unknown, "unknown".to_string(), item.target.clone())
+            } else {
+                (map_docker_status(raw), raw.to_string(), item.target.clone())
+            }
+        }
+        ServiceTarget::Swarm { service_name, .. } => {
+            let name = validate_managed_service_ident(service_name, "Swarm 服务名")?;
+            let res = mgr
+                .exec(
+                    session_id,
+                    &format!(
+                        "docker service ls --filter name={} --format '{{{{.Name}}}}|{{{{.Replicas}}}}' 2>/dev/null",
+                        shell_quote(&name)
+                    ),
+                    Duration::from_secs(8),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut matched: Option<String> = None;
+            for line in res.stdout.lines() {
+                if let Some((n, rep)) = line.split_once('|') {
+                    if n.trim() == name {
+                        matched = Some(rep.trim().to_string());
+                        break;
+                    }
+                }
+            }
+            match matched {
+                Some(rep) => (map_swarm_replicas(&rep), rep, item.target.clone()),
+                None => (ServiceStatus::Unknown, "unknown".to_string(), item.target.clone()),
+            }
+        }
+        ServiceTarget::Openrc { service, .. } => {
+            let svc = validate_managed_service_ident(service, "OpenRC 服务名")?;
+            let res = mgr
+                .exec(
+                    session_id,
+                    &format!("rc-service {} status 2>&1", shell_quote(&svc)),
+                    Duration::from_secs(8),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let lower = res.stdout.to_ascii_lowercase();
+            let (st, text) = if lower.contains("started") {
+                (ServiceStatus::Running, "started".to_string())
+            } else if lower.contains("crashed") {
+                (ServiceStatus::Failed, "crashed".to_string())
+            } else if lower.contains("stopped") {
+                (ServiceStatus::Stopped, "stopped".to_string())
+            } else {
+                (ServiceStatus::Unknown, res.stdout.trim().to_string())
+            };
+            (st, text, item.target.clone())
+        }
+        ServiceTarget::SystemdTimer { timer, .. } => {
+            validate_unit(timer).map_err(|e| e.to_string())?;
+            let res = mgr
+                .exec(
+                    session_id,
+                    &format!(
+                        "systemctl show {} -p ActiveState -p SubState --value 2>/dev/null",
+                        shell_quote(timer)
+                    ),
+                    Duration::from_secs(8),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut lines = res.stdout.lines();
+            let active = lines.next().unwrap_or("unknown").trim();
+            let sub = lines.next().unwrap_or("unknown").trim();
+            (
+                map_systemd_status(active, sub),
+                format!("{active} ({sub})"),
+                item.target.clone(),
+            )
+        }
+        ServiceTarget::Caddy { managed_by, unit, .. }
+        | ServiceTarget::Apache { managed_by, unit, .. }
+        | ServiceTarget::Haproxy { managed_by, unit, .. }
+        | ServiceTarget::Traefik { managed_by, unit, .. }
+            if managed_by == "systemd" && unit.as_deref().is_some_and(|u| !u.trim().is_empty()) =>
+        {
+            let u = unit.as_deref().unwrap();
+            validate_unit(u).map_err(|e| e.to_string())?;
+            let res = mgr
+                .exec(
+                    session_id,
+                    &format!(
+                        "systemctl show {} -p ActiveState -p SubState --value 2>/dev/null",
+                        shell_quote(u)
+                    ),
+                    Duration::from_secs(8),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut lines = res.stdout.lines();
+            let active = lines.next().unwrap_or("unknown").trim();
+            let sub = lines.next().unwrap_or("unknown").trim();
+            (
+                map_systemd_status(active, sub),
+                format!("{active} ({sub})"),
+                item.target.clone(),
+            )
+        }
         _ => (item.status, item.status_text.clone(), item.target.clone()),
     };
 
@@ -2731,10 +4333,12 @@ pub fn k8s_detail_sections_from_json(
     let desired = value
         .pointer("/spec/replicas")
         .and_then(Value::as_i64)
+        .or_else(|| value.pointer("/status/desiredNumberScheduled").and_then(Value::as_i64))
         .map(|v| v.to_string());
     let ready = value
         .pointer("/status/readyReplicas")
         .and_then(Value::as_i64)
+        .or_else(|| value.pointer("/status/numberReady").and_then(Value::as_i64))
         .map(|v| v.to_string());
     let phase = value
         .pointer("/status/phase")
@@ -2758,6 +4362,79 @@ pub fn k8s_detail_sections_from_json(
             mono: true,
         });
     }
+    if let Some(svc_name) = value.pointer("/spec/serviceName").and_then(Value::as_str) {
+        if !svc_name.is_empty() {
+            overview_fields.push(ServiceDetailField {
+                label: "无头服务".to_string(),
+                value: svc_name.to_string(),
+                state: Some("ok".to_string()),
+                mono: true,
+            });
+        }
+    }
+    if let Some(schedule) = value.pointer("/spec/schedule").and_then(Value::as_str) {
+        runtime_fields.push(ServiceDetailField {
+            label: "调度周期".to_string(),
+            value: schedule.to_string(),
+            state: Some("ok".to_string()),
+            mono: true,
+        });
+    }
+    if let Some(suspend) = value.pointer("/spec/suspend").and_then(Value::as_bool) {
+        runtime_fields.push(ServiceDetailField {
+            label: "暂停状态".to_string(),
+            value: if suspend { "已暂停" } else { "运行中" }.to_string(),
+            state: Some("ok".to_string()),
+            mono: false,
+        });
+    }
+    if let Some(last_sched) = value.pointer("/status/lastScheduleTime").and_then(Value::as_str) {
+        runtime_fields.push(ServiceDetailField {
+            label: "最近调度".to_string(),
+            value: last_sched.to_string(),
+            state: Some("ok".to_string()),
+            mono: true,
+        });
+    }
+    if resource_kind.eq_ignore_ascii_case("job") {
+        let active = value.pointer("/status/active").and_then(Value::as_i64).unwrap_or(0);
+        let succeeded = value.pointer("/status/succeeded").and_then(Value::as_i64).unwrap_or(0);
+        let failed = value.pointer("/status/failed").and_then(Value::as_i64).unwrap_or(0);
+        runtime_fields.push(ServiceDetailField {
+            label: "任务统计".to_string(),
+            value: format!("active={active} · succeeded={succeeded} · failed={failed}"),
+            state: Some("ok".to_string()),
+            mono: true,
+        });
+    }
+    if resource_kind.eq_ignore_ascii_case("service") {
+        if let Some(svc_type) = value.pointer("/spec/type").and_then(Value::as_str) {
+            runtime_fields.push(ServiceDetailField {
+                label: "服务类型".to_string(),
+                value: svc_type.to_string(),
+                state: Some("ok".to_string()),
+                mono: true,
+            });
+        }
+        if let Some(cip) = value.pointer("/spec/clusterIP").and_then(Value::as_str) {
+            runtime_fields.push(ServiceDetailField {
+                label: "ClusterIP".to_string(),
+                value: cip.to_string(),
+                state: Some("ok".to_string()),
+                mono: true,
+            });
+        }
+    }
+    if resource_kind.eq_ignore_ascii_case("ingress") {
+        if let Some(cls) = value.pointer("/spec/ingressClassName").and_then(Value::as_str) {
+            runtime_fields.push(ServiceDetailField {
+                label: "IngressClass".to_string(),
+                value: cls.to_string(),
+                state: Some("ok".to_string()),
+                mono: true,
+            });
+        }
+    }
     if let Some(created) = value
         .pointer("/metadata/creationTimestamp")
         .and_then(Value::as_str)
@@ -2772,11 +4449,81 @@ pub fn k8s_detail_sections_from_json(
 
     let containers = value
         .pointer("/spec/template/spec/containers")
+        .or_else(|| value.pointer("/spec/jobTemplate/spec/template/spec/containers"))
         .or_else(|| value.pointer("/spec/containers"))
         .and_then(Value::as_array);
     let mut port_fields = Vec::new();
     let mut mount_fields = Vec::new();
     let mut config_items = Vec::new();
+
+    if resource_kind.eq_ignore_ascii_case("service") {
+        if let Some(ports) = value.pointer("/spec/ports").and_then(Value::as_array) {
+            for p in ports {
+                let port = p.get("port").and_then(Value::as_u64).unwrap_or(0);
+                let target_port = p
+                    .get("targetPort")
+                    .map(|v| match v {
+                        Value::Number(n) => n.to_string(),
+                        Value::String(s) => s.clone(),
+                        _ => String::new(),
+                    })
+                    .unwrap_or_default();
+                let proto = p.get("protocol").and_then(Value::as_str).unwrap_or("TCP");
+                let node_port = p
+                    .get("nodePort")
+                    .and_then(Value::as_u64)
+                    .map(|np| format!(" (NodePort {np})"))
+                    .unwrap_or_default();
+                let pname = p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("port");
+                port_fields.push(ServiceDetailField {
+                    label: pname.to_string(),
+                    value: format!("{port} -> {target_port}/{proto}{node_port}"),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+        }
+    }
+    if resource_kind.eq_ignore_ascii_case("ingress") {
+        if let Some(rules) = value.pointer("/spec/rules").and_then(Value::as_array) {
+            for r in rules {
+                let host = r.get("host").and_then(Value::as_str).unwrap_or("*");
+                if let Some(paths) = r.pointer("/http/paths").and_then(Value::as_array) {
+                    for p in paths {
+                        let path = p.get("path").and_then(Value::as_str).unwrap_or("/");
+                        let backend_svc = p
+                            .pointer("/backend/service/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let backend_port = p
+                            .pointer("/backend/service/port/number")
+                            .and_then(Value::as_u64)
+                            .map(|n| n.to_string())
+                            .or_else(|| {
+                                p.pointer("/backend/service/port/name")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .unwrap_or_default();
+                        port_fields.push(ServiceDetailField {
+                            label: format!("{host}{path}"),
+                            value: if backend_port.is_empty() {
+                                backend_svc.to_string()
+                            } else {
+                                format!("{backend_svc}:{backend_port}")
+                            },
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
 
     if let Some(list) = containers {
         for c in list {
@@ -4288,6 +6035,612 @@ pub async fn fetch_service_detail_live(
             ];
             (st, st_text, sections)
         }
+        ServiceTarget::Podman {
+            container_id,
+            container_name,
+            image,
+        } => {
+            validate_container(container_id).map_err(|e| e.to_string())?;
+            let res = mgr
+                .exec(
+                    session_id,
+                    &format!("podman inspect {} 2>/dev/null", shell_quote(container_id)),
+                    Duration::from_secs(10),
+                )
+                .await
+                .ok();
+            let parsed = res.as_ref().and_then(|r| {
+                serde_json::from_str::<Value>(r.stdout.trim())
+                    .ok()
+                    .and_then(|v| v.as_array().and_then(|a| a.first()).cloned())
+            });
+            let state_raw = parsed
+                .as_ref()
+                .and_then(|v| v.pointer("/State/Status").and_then(Value::as_str))
+                .unwrap_or("unknown")
+                .to_string();
+            let live_image = parsed
+                .as_ref()
+                .and_then(|v| v.pointer("/ImageName").and_then(Value::as_str))
+                .map(str::to_string)
+                .or_else(|| image.clone())
+                .unwrap_or_else(|| "-".to_string());
+            let st = map_docker_status(&state_raw);
+            let mut mount_fields = Vec::new();
+            if let Some(mounts) = parsed.as_ref().and_then(|v| v.pointer("/Mounts").and_then(Value::as_array)) {
+                for m in mounts {
+                    let src = m.get("Source").and_then(Value::as_str).unwrap_or("");
+                    let dst = m.get("Destination").and_then(Value::as_str).unwrap_or("");
+                    if !dst.is_empty() {
+                        mount_fields.push(ServiceDetailField {
+                            label: if src.is_empty() { "mount".to_string() } else { src.to_string() },
+                            value: dst.to_string(),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        });
+                    }
+                }
+            }
+            let sections = vec![
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Overview,
+                    title: "概览".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: vec![
+                        ServiceDetailField {
+                            label: "容器名称".to_string(),
+                            value: container_name.clone(),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                        ServiceDetailField {
+                            label: "容器 ID".to_string(),
+                            value: container_id.clone(),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                        ServiceDetailField {
+                            label: "镜像".to_string(),
+                            value: live_image,
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                    ],
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Runtime,
+                    title: "运行状态".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: vec![ServiceDetailField {
+                        label: "状态".to_string(),
+                        value: state_raw.clone(),
+                        state: Some("ok".to_string()),
+                        mono: true,
+                    }],
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Mounts,
+                    title: "挂载".to_string(),
+                    state: Some(if mount_fields.is_empty() { "unavailable" } else { "ok" }.to_string()),
+                    reason: mount_fields.is_empty().then(|| "无卷或绑定挂载".to_string()),
+                    fields: mount_fields,
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Logs,
+                    title: "日志".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: vec![ServiceDetailField {
+                        label: "来源".to_string(),
+                        value: format!("podman logs --tail 100 {container_name}"),
+                        state: Some("ok".to_string()),
+                        mono: true,
+                    }],
+                    items: Vec::new(),
+                },
+            ];
+            (st, state_raw, sections)
+        }
+        ServiceTarget::Swarm {
+            service_id,
+            service_name,
+            image,
+            mode,
+        } => {
+            let name = validate_managed_service_ident(service_name, "Swarm 服务名")?;
+            let inspect = mgr
+                .exec(
+                    session_id,
+                    &format!("docker service inspect {} 2>/dev/null", shell_quote(&name)),
+                    Duration::from_secs(10),
+                )
+                .await
+                .ok()
+                .and_then(|r| {
+                    serde_json::from_str::<Value>(r.stdout.trim())
+                        .ok()
+                        .and_then(|v| v.as_array().and_then(|a| a.first()).cloned())
+                });
+            let mut port_fields = Vec::new();
+            if let Some(ports) = inspect.as_ref().and_then(|v| v.pointer("/Endpoint/Ports").and_then(Value::as_array)) {
+                for p in ports {
+                    let pub_p = p.get("PublishedPort").and_then(Value::as_u64).unwrap_or(0);
+                    let tgt_p = p.get("TargetPort").and_then(Value::as_u64).unwrap_or(0);
+                    let proto = p.get("Protocol").and_then(Value::as_str).unwrap_or("tcp");
+                    if tgt_p > 0 {
+                        port_fields.push(ServiceDetailField {
+                            label: format!("{proto}"),
+                            value: format!("{pub_p} -> {tgt_p}/{proto}"),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        });
+                    }
+                }
+            }
+            let sections = vec![
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Overview,
+                    title: "概览".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: vec![
+                        ServiceDetailField {
+                            label: "服务名".to_string(),
+                            value: service_name.clone(),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                        ServiceDetailField {
+                            label: "标识".to_string(),
+                            value: service_id.clone(),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                        ServiceDetailField {
+                            label: "运行模式".to_string(),
+                            value: mode.clone().unwrap_or_else(|| "replicated".to_string()),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                        ServiceDetailField {
+                            label: "镜像".to_string(),
+                            value: image.clone().unwrap_or_else(|| "-".to_string()),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                    ],
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Ports,
+                    title: "端口".to_string(),
+                    state: Some(if port_fields.is_empty() { "unavailable" } else { "ok" }.to_string()),
+                    reason: port_fields.is_empty().then(|| "未暴露宿主机端口".to_string()),
+                    fields: port_fields,
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Logs,
+                    title: "日志".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: vec![ServiceDetailField {
+                        label: "来源".to_string(),
+                        value: format!("docker service logs --tail 100 {name}"),
+                        state: Some("ok".to_string()),
+                        mono: true,
+                    }],
+                    items: Vec::new(),
+                },
+            ];
+            (item.status, item.status_text.clone(), sections)
+        }
+        ServiceTarget::Helm {
+            release,
+            namespace,
+            chart,
+            app_version,
+            revision,
+        } => {
+            let rel = validate_k8s_ident(release, "release")?;
+            let ns = validate_k8s_ident(namespace, "namespace")?;
+            let values_raw = mgr
+                .exec(
+                    session_id,
+                    &format!(
+                        "helm get values {} -n {} -o yaml 2>/dev/null | head -c {MAX_CONFIG_PREVIEW_BYTES}",
+                        shell_quote(&rel),
+                        shell_quote(&ns)
+                    ),
+                    Duration::from_secs(10),
+                )
+                .await
+                .ok()
+                .map(|r| r.stdout)
+                .unwrap_or_default();
+            let mut config_items = Vec::new();
+            if !values_raw.trim().is_empty() {
+                let (sanitized, redacted) = sanitize_config_text(&values_raw);
+                config_items.push(ServiceDetailConfigItem {
+                    label: format!("Helm values ({rel})"),
+                    path: format!("helm://{ns}/{rel}/values.yaml"),
+                    source: Some("Helm Release".to_string()),
+                    readable: true,
+                    content: Some(sanitized),
+                    redacted,
+                    state: Some("ok".to_string()),
+                });
+            }
+            let mut overview = vec![
+                ServiceDetailField {
+                    label: "Release".to_string(),
+                    value: rel.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                },
+                ServiceDetailField {
+                    label: "命名空间".to_string(),
+                    value: ns.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                },
+            ];
+            if let Some(ch) = chart {
+                overview.push(ServiceDetailField {
+                    label: "Chart".to_string(),
+                    value: ch.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+            if let Some(av) = app_version {
+                overview.push(ServiceDetailField {
+                    label: "应用版本".to_string(),
+                    value: av.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+            if let Some(rev) = revision {
+                overview.push(ServiceDetailField {
+                    label: "修订版本".to_string(),
+                    value: rev.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+            let sections = vec![
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Overview,
+                    title: "概览".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: overview,
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::ConfigFiles,
+                    title: "配置".to_string(),
+                    state: Some(if config_items.is_empty() { "unread" } else { "ok" }.to_string()),
+                    reason: config_items
+                        .is_empty()
+                        .then(|| "未检测到用户自定义 Helm values（使用 Chart 默认配置）".to_string()),
+                    fields: Vec::new(),
+                    items: config_items,
+                },
+            ];
+            (item.status, item.status_text.clone(), sections)
+        }
+        ServiceTarget::Openrc { service, runlevel } => {
+            let svc = validate_managed_service_ident(service, "OpenRC 服务名")?;
+            let conf_path = format!("/etc/conf.d/{svc}");
+            let conf_raw = mgr
+                .exec(
+                    session_id,
+                    &format!(
+                        "[ -f {p} ] && head -c {MAX_CONFIG_PREVIEW_BYTES} {p} 2>/dev/null",
+                        p = shell_quote(&conf_path)
+                    ),
+                    Duration::from_secs(6),
+                )
+                .await
+                .ok()
+                .map(|r| r.stdout)
+                .unwrap_or_default();
+            let mut config_items = Vec::new();
+            if !conf_raw.trim().is_empty() {
+                let (sanitized, redacted) = sanitize_config_text(&conf_raw);
+                config_items.push(ServiceDetailConfigItem {
+                    label: format!("conf.d/{svc}"),
+                    path: conf_path,
+                    source: Some("OpenRC".to_string()),
+                    readable: true,
+                    content: Some(sanitized),
+                    redacted,
+                    state: Some("ok".to_string()),
+                });
+            }
+            let sections = vec![
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Overview,
+                    title: "概览".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: vec![
+                        ServiceDetailField {
+                            label: "服务名".to_string(),
+                            value: svc,
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                        ServiceDetailField {
+                            label: "运行级别".to_string(),
+                            value: runlevel.clone().unwrap_or_else(|| "default".to_string()),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        },
+                    ],
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::ConfigFiles,
+                    title: "配置".to_string(),
+                    state: Some(if config_items.is_empty() { "unread" } else { "ok" }.to_string()),
+                    reason: config_items.is_empty().then(|| "未检测到 /etc/conf.d 配置文件".to_string()),
+                    fields: Vec::new(),
+                    items: config_items,
+                },
+            ];
+            (item.status, item.status_text.clone(), sections)
+        }
+        ServiceTarget::SystemdTimer { timer, activates } => {
+            validate_unit(timer).map_err(|e| e.to_string())?;
+            let cat_raw = mgr
+                .exec(
+                    session_id,
+                    &format!(
+                        "systemctl cat {} 2>/dev/null | head -c {MAX_CONFIG_PREVIEW_BYTES}",
+                        shell_quote(timer)
+                    ),
+                    Duration::from_secs(6),
+                )
+                .await
+                .ok()
+                .map(|r| r.stdout)
+                .unwrap_or_default();
+            let mut config_items = Vec::new();
+            if !cat_raw.trim().is_empty() {
+                let (sanitized, redacted) = sanitize_config_text(&cat_raw);
+                config_items.push(ServiceDetailConfigItem {
+                    label: timer.clone(),
+                    path: format!("systemd://{timer}"),
+                    source: Some("systemd Timer".to_string()),
+                    readable: true,
+                    content: Some(sanitized),
+                    redacted,
+                    state: Some("ok".to_string()),
+                });
+            }
+            let mut fields = vec![ServiceDetailField {
+                label: "Unit".to_string(),
+                value: timer.clone(),
+                state: Some("ok".to_string()),
+                mono: true,
+            }];
+            if let Some(act) = activates {
+                fields.push(ServiceDetailField {
+                    label: "触发服务".to_string(),
+                    value: act.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+            let sections = vec![
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Overview,
+                    title: "概览".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields,
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::ConfigFiles,
+                    title: "配置".to_string(),
+                    state: Some(if config_items.is_empty() { "unread" } else { "ok" }.to_string()),
+                    reason: None,
+                    fields: Vec::new(),
+                    items: config_items,
+                },
+            ];
+            (item.status, item.status_text.clone(), sections)
+        }
+        ServiceTarget::Cron {
+            name,
+            schedule,
+            source_path,
+        } => {
+            let mut config_items = Vec::new();
+            if let Some(path) = source_path.as_deref().filter(|p| p.starts_with('/')) {
+                if let Ok(res) = mgr
+                    .exec(
+                        session_id,
+                        &format!(
+                            "head -c {MAX_CONFIG_PREVIEW_BYTES} {} 2>/dev/null",
+                            shell_quote(path)
+                        ),
+                        Duration::from_secs(6),
+                    )
+                    .await
+                {
+                    if !res.stdout.trim().is_empty() {
+                        let (sanitized, redacted) = sanitize_config_text(&res.stdout);
+                        config_items.push(ServiceDetailConfigItem {
+                            label: path.rsplit('/').next().unwrap_or(path).to_string(),
+                            path: path.to_string(),
+                            source: Some("Cron".to_string()),
+                            readable: true,
+                            content: Some(sanitized),
+                            redacted,
+                            state: Some("ok".to_string()),
+                        });
+                    }
+                }
+            }
+            let mut fields = vec![
+                ServiceDetailField {
+                    label: "标识".to_string(),
+                    value: name.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                },
+                ServiceDetailField {
+                    label: "调度周期".to_string(),
+                    value: schedule.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                },
+            ];
+            if let Some(path) = source_path {
+                fields.push(ServiceDetailField {
+                    label: "主配置".to_string(),
+                    value: path.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+            let sections = vec![
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Overview,
+                    title: "概览".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields,
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::ConfigFiles,
+                    title: "配置".to_string(),
+                    state: Some(if config_items.is_empty() { "unread" } else { "ok" }.to_string()),
+                    reason: config_items
+                        .is_empty()
+                        .then(|| "用户级 crontab 规则，可通过 crontab -l 查看完整条目".to_string()),
+                    fields: Vec::new(),
+                    items: config_items,
+                },
+            ];
+            (item.status, item.status_text.clone(), sections)
+        }
+        ServiceTarget::Caddy {
+            managed_by,
+            unit,
+            config_path,
+        }
+        | ServiceTarget::Apache {
+            managed_by,
+            unit,
+            config_path,
+            ..
+        }
+        | ServiceTarget::Haproxy {
+            managed_by,
+            unit,
+            config_path,
+        }
+        | ServiceTarget::Traefik {
+            managed_by,
+            unit,
+            config_path,
+        } => {
+            let mut config_items = Vec::new();
+            if let Some(path) = config_path.as_deref().filter(|p| p.starts_with('/')) {
+                if let Ok(res) = mgr
+                    .exec(
+                        session_id,
+                        &format!(
+                            "head -c {MAX_CONFIG_PREVIEW_BYTES} {} 2>/dev/null",
+                            shell_quote(path)
+                        ),
+                        Duration::from_secs(6),
+                    )
+                    .await
+                {
+                    if !res.stdout.trim().is_empty() {
+                        let (sanitized, redacted) = sanitize_config_text(&res.stdout);
+                        config_items.push(ServiceDetailConfigItem {
+                            label: path.rsplit('/').next().unwrap_or(path).to_string(),
+                            path: path.to_string(),
+                            source: Some("主配置".to_string()),
+                            readable: true,
+                            content: Some(sanitized),
+                            redacted,
+                            state: Some("ok".to_string()),
+                        });
+                    }
+                }
+            }
+            let mut overview = vec![ServiceDetailField {
+                label: "托管方式".to_string(),
+                value: managed_by.clone(),
+                state: Some("ok".to_string()),
+                mono: true,
+            }];
+            if let Some(u) = unit {
+                overview.push(ServiceDetailField {
+                    label: "Unit".to_string(),
+                    value: u.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+            if let Some(p) = config_path {
+                overview.push(ServiceDetailField {
+                    label: "主配置".to_string(),
+                    value: p.clone(),
+                    state: Some("ok".to_string()),
+                    mono: true,
+                });
+            }
+            let mut sections = vec![
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Overview,
+                    title: "概览".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: overview,
+                    items: Vec::new(),
+                },
+                ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::ConfigFiles,
+                    title: "配置".to_string(),
+                    state: Some(if config_items.is_empty() { "unread" } else { "ok" }.to_string()),
+                    reason: config_items.is_empty().then(|| "未读取到主配置文件内容".to_string()),
+                    fields: Vec::new(),
+                    items: config_items,
+                },
+            ];
+            if let Some(u) = unit {
+                sections.push(ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Logs,
+                    title: "日志".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: vec![ServiceDetailField {
+                        label: "来源".to_string(),
+                        value: format!("journalctl -u {u} -n 100 --no-pager"),
+                        state: Some("ok".to_string()),
+                        mono: true,
+                    }],
+                    items: Vec::new(),
+                });
+            }
+            (item.status, item.status_text.clone(), sections)
+        }
         ServiceTarget::Unknown { identifier, detail } => {
             let sections = vec![
                 ServiceDetailSection {
@@ -4897,5 +7250,137 @@ MIIEowIBAAKCAQEAtokenbody
         assert!(pm2_actions.iter().any(|a| a.action == ServiceActionKind::Reload));
         let pm2_plan = build_adapter_action(&pm2, ServiceActionKind::Reload, Lang::Zh).unwrap();
         assert!(pm2_plan.display_command.contains("pm2 reload"));
+    }
+
+    #[test]
+    fn extended_service_ecosystem_parsers_actions_and_k8s_details() {
+        // 1. 常见服务类型别名归一
+        assert_eq!(normalize_discover_kind(Some("statefulset")), "k8s");
+        assert_eq!(normalize_discover_kind(Some("sts")), "k8s");
+        assert_eq!(normalize_discover_kind(Some("daemonset")), "k8s");
+        assert_eq!(normalize_discover_kind(Some("cronjob")), "k8s");
+        assert_eq!(normalize_discover_kind(Some("ingress")), "k8s");
+        assert_eq!(normalize_discover_kind(Some("helm")), "helm");
+        assert_eq!(normalize_discover_kind(Some("podman")), "podman");
+        assert_eq!(normalize_discover_kind(Some("swarm")), "swarm");
+        assert_eq!(normalize_discover_kind(Some("openrc")), "openrc");
+        assert_eq!(normalize_discover_kind(Some("timer")), "timer");
+        assert_eq!(normalize_discover_kind(Some("crontab")), "cron");
+        assert_eq!(normalize_discover_kind(Some("caddy")), "caddy");
+        assert_eq!(normalize_discover_kind(Some("httpd")), "apache");
+        assert_eq!(normalize_discover_kind(Some("haproxy")), "haproxy");
+        assert_eq!(normalize_discover_kind(Some("traefik")), "traefik");
+
+        // 2. OpenRC / Swarm / Cron 纯函数解析
+        let rc = parse_openrc_status_lines(
+            "Runlevel: default\n  nginx [ started ]\n  redis [ stopped ]\n",
+        );
+        assert_eq!(rc.len(), 2);
+        assert_eq!(rc[0], ("nginx".to_string(), "started".to_string(), "default".to_string()));
+        assert_eq!(map_swarm_replicas("3/3"), ServiceStatus::Running);
+        assert_eq!(map_swarm_replicas("1/3"), ServiceStatus::Degraded);
+        assert_eq!(map_swarm_replicas("0/2"), ServiceStatus::Failed);
+
+        let crons = parse_cron_entries(
+            "# comment\nSHELL=/bin/sh\n0 3 * * * /usr/local/bin/backup.sh\n@daily /opt/clean.sh\n",
+            false,
+        );
+        assert_eq!(crons.len(), 2);
+        assert_eq!(crons[0].0, "0 3 * * *");
+        assert_eq!(crons[1].0, "@daily");
+
+        // 3. 受控命令编译与安全边界
+        let podman = ServiceTarget::Podman {
+            container_id: "c123456789ab".to_string(),
+            container_name: "pg-local".to_string(),
+            image: Some("postgres:16".to_string()),
+        };
+        let podman_plan =
+            build_adapter_action(&podman, ServiceActionKind::Restart, Lang::Zh).unwrap();
+        assert!(podman_plan.display_command.starts_with("podman restart "));
+
+        let swarm = ServiceTarget::Swarm {
+            service_id: "sw123".to_string(),
+            service_name: "prod_api".to_string(),
+            image: Some("api:v2".to_string()),
+            mode: Some("replicated".to_string()),
+        };
+        let swarm_plan =
+            build_adapter_action(&swarm, ServiceActionKind::Restart, Lang::Zh).unwrap();
+        assert!(swarm_plan.display_command.contains("docker service update --force"));
+
+        let caddy = ServiceTarget::Caddy {
+            managed_by: "systemd".to_string(),
+            unit: Some("caddy.service".to_string()),
+            config_path: Some("/etc/caddy/Caddyfile".to_string()),
+        };
+        let caddy_test =
+            build_adapter_action(&caddy, ServiceActionKind::TestConfig, Lang::Zh).unwrap();
+        assert!(caddy_test.display_command.contains("caddy validate --config"));
+
+        let haproxy = ServiceTarget::Haproxy {
+            managed_by: "systemd".to_string(),
+            unit: Some("haproxy.service".to_string()),
+            config_path: Some("/etc/haproxy/haproxy.cfg".to_string()),
+        };
+        let haproxy_test =
+            build_adapter_action(&haproxy, ServiceActionKind::TestConfig, Lang::Zh).unwrap();
+        assert!(haproxy_test.display_command.contains("haproxy -c -f"));
+
+        let helm = ServiceTarget::Helm {
+            release: "redis-ha".to_string(),
+            namespace: "cache".to_string(),
+            chart: Some("redis-18.0.0".to_string()),
+            app_version: Some("7.2.4".to_string()),
+            revision: Some("4".to_string()),
+        };
+        // Helm 严禁写操作（只读详情）
+        assert!(build_adapter_action(&helm, ServiceActionKind::Stop, Lang::Zh).is_err());
+
+        // 4. K8s StatefulSet / CronJob / Service / Ingress 详情解析
+        let sts_json = serde_json::json!({
+            "kind": "StatefulSet",
+            "spec": {
+                "serviceName": "mysql-headless",
+                "replicas": 3,
+                "template": { "spec": { "containers": [{ "name": "mysql", "image": "mysql:8.0" }] } }
+            },
+            "status": { "readyReplicas": 3 }
+        });
+        let sts_sections =
+            k8s_detail_sections_from_json(&sts_json, None, "db", "StatefulSet", "mysql");
+        assert!(sts_sections[0]
+            .fields
+            .iter()
+            .any(|f| f.label == "无头服务" && f.value == "mysql-headless"));
+
+        let cj_json = serde_json::json!({
+            "kind": "CronJob",
+            "spec": { "schedule": "*/5 * * * *", "suspend": false },
+            "status": { "lastScheduleTime": "2026-12-03T01:00:00Z" }
+        });
+        let cj_sections =
+            k8s_detail_sections_from_json(&cj_json, None, "ops", "CronJob", "db-backup");
+        assert!(cj_sections[1]
+            .fields
+            .iter()
+            .any(|f| f.label == "调度周期" && f.value == "*/5 * * * *"));
+
+        let ing_json = serde_json::json!({
+            "kind": "Ingress",
+            "spec": {
+                "ingressClassName": "nginx",
+                "rules": [{
+                    "host": "api.example.com",
+                    "http": { "paths": [{ "path": "/v1", "backend": { "service": { "name": "api-svc", "port": { "number": 8080 } } } }] }
+                }]
+            }
+        });
+        let ing_sections =
+            k8s_detail_sections_from_json(&ing_json, None, "prod", "Ingress", "api-ingress");
+        assert!(ing_sections[2]
+            .fields
+            .iter()
+            .any(|f| f.label == "api.example.com/v1" && f.value == "api-svc:8080"));
     }
 }

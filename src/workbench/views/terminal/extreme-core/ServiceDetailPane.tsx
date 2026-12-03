@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Container,
   Copy,
   ExternalLink,
@@ -60,7 +61,11 @@ import {
 } from "./service-i18n";
 import { logSourceForService } from "./service-log-source";
 
-function kindMeta(kind: ServiceKind, t: (k: string) => string): {
+function kindMeta(
+  kind: ServiceKind,
+  t: (k: string) => string,
+  target?: ServiceListItem["target"],
+): {
   label: string;
   icon: IconComponent;
   iconTone: string;
@@ -70,18 +75,44 @@ function kindMeta(kind: ServiceKind, t: (k: string) => string): {
       return { label: "Docker", icon: Container, iconTone: "bg-accent/10 text-accent" };
     case "compose":
       return { label: "Compose", icon: Layers, iconTone: "bg-accent/10 text-accent" };
+    case "podman":
+      return { label: "Podman", icon: Container, iconTone: "bg-accent/10 text-accent" };
+    case "swarm":
+      return { label: "Swarm", icon: Layers, iconTone: "bg-accent/10 text-accent" };
     case "systemd":
       return { label: "systemd", icon: Server, iconTone: "bg-fg/[0.07] text-fg-muted" };
-    case "k8s":
-      return { label: "Kubernetes", icon: Box, iconTone: "bg-accent/10 text-accent" };
+    case "systemd_timer":
+      return { label: t("定时器"), icon: Clock, iconTone: "bg-fg/[0.07] text-fg-muted" };
+    case "openrc":
+      return { label: "OpenRC", icon: Server, iconTone: "bg-fg/[0.07] text-fg-muted" };
+    case "k8s": {
+      const rk = target?.kind === "k8s" ? target.resourceKind.trim() : "";
+      return {
+        label: rk ? `K8s · ${rk}` : "Kubernetes",
+        icon: Box,
+        iconTone: "bg-accent/10 text-accent",
+      };
+    }
+    case "helm":
+      return { label: "Helm", icon: Box, iconTone: "bg-accent/10 text-accent" };
     case "nginx_instance":
       return { label: t("Nginx 实例"), icon: Globe, iconTone: "bg-success/12 text-success" };
     case "nginx_site":
       return { label: t("Nginx 站点"), icon: Globe, iconTone: "bg-success/12 text-success" };
+    case "caddy":
+      return { label: "Caddy", icon: Globe, iconTone: "bg-success/12 text-success" };
+    case "apache":
+      return { label: "Apache", icon: Globe, iconTone: "bg-success/12 text-success" };
+    case "haproxy":
+      return { label: "HAProxy", icon: Globe, iconTone: "bg-success/12 text-success" };
+    case "traefik":
+      return { label: "Traefik", icon: Globe, iconTone: "bg-success/12 text-success" };
     case "supervisor":
       return { label: "Supervisor", icon: Server, iconTone: "bg-accent/10 text-accent" };
     case "pm2":
       return { label: "PM2", icon: Layers, iconTone: "bg-success/12 text-success" };
+    case "cron":
+      return { label: t("定时任务"), icon: Clock, iconTone: "bg-fg/[0.07] text-fg-muted" };
     default:
       return { label: t("其他服务"), icon: Server, iconTone: "bg-fg/[0.07] text-fg-muted" };
   }
@@ -766,7 +797,7 @@ export function ServiceDetailPane({
   const resolvedStatusText = detail?.statusText ?? service.statusText;
   const resolvedServer = detail?.serverName ?? service.serverName;
   const resolvedName = detail?.name ?? service.name;
-  const meta = kindMeta(resolvedKind, t);
+  const meta = kindMeta(resolvedKind, t, service.target);
   const KindIcon = meta.icon;
   const statusStyle = statusPillTone(resolvedStatus);
 

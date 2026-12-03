@@ -23,7 +23,6 @@ import type {
   ServiceActionApproval,
   ServiceActionKind,
   ServiceActionSpec,
-  ServiceKind,
   ServiceListItem,
   ServiceListPayload,
   ServiceStatus,
@@ -52,24 +51,46 @@ interface RowActionState {
   message?: string;
 }
 
-function kindLabel(kind: ServiceKind, t: (k: string) => string): string {
-  switch (kind) {
+function kindLabel(item: ServiceListItem, t: (k: string) => string): string {
+  switch (item.kind) {
     case "docker":
       return "Docker";
     case "compose":
       return "Compose";
+    case "podman":
+      return "Podman";
+    case "swarm":
+      return "Swarm";
     case "systemd":
       return "systemd";
-    case "k8s":
-      return "Kubernetes";
+    case "systemd_timer":
+      return t("定时器");
+    case "openrc":
+      return "OpenRC";
+    case "k8s": {
+      const rk = item.target.kind === "k8s" ? item.target.resourceKind.trim() : "";
+      return rk ? `K8s · ${rk}` : "Kubernetes";
+    }
+    case "helm":
+      return "Helm";
     case "nginx_instance":
       return t("Nginx 实例");
     case "nginx_site":
       return t("Nginx 站点");
+    case "caddy":
+      return "Caddy";
+    case "apache":
+      return "Apache";
+    case "haproxy":
+      return "HAProxy";
+    case "traefik":
+      return "Traefik";
     case "supervisor":
       return "Supervisor";
     case "pm2":
       return "PM2";
+    case "cron":
+      return t("定时任务");
     default:
       return t("其他服务");
   }
@@ -186,21 +207,32 @@ function isMutatingAction(action: ServiceActionKind): boolean {
 }
 
 /**
- * 判断「查看配置」是否能直达独立远端配置文件（而非仅打开与「详情」相同的右侧详情面板）。
- * 只有存在明确宿主机配置文件路径（Nginx 站点 / 宿主机 Nginx 实例 / Supervisor）时才独立展示，
- * 避免与「详情」按钮重复。
+ * 提取可直接用远端文件编辑器打开的宿主机配置文件路径。
+ * 只有存在明确宿主机配置文件路径时才单独展示「查看配置」按钮，避免与右侧「详情」重复。
  */
-function hasDistinctConfigTarget(item: ServiceListItem): boolean {
-  if (item.target.kind === "nginx_site" && Boolean(item.target.configPath)) return true;
-  if (
-    item.target.kind === "nginx_instance" &&
-    item.target.managedBy !== "docker" &&
-    Boolean(item.target.configPath)
-  ) {
-    return true;
+function directConfigPathOf(item: ServiceListItem): string | null {
+  switch (item.target.kind) {
+    case "nginx_site":
+      return item.target.configPath || null;
+    case "nginx_instance":
+      return item.target.managedBy !== "docker" && item.target.configPath
+        ? item.target.configPath
+        : null;
+    case "supervisor":
+    case "caddy":
+    case "apache":
+    case "haproxy":
+    case "traefik":
+      return item.target.configPath?.startsWith("/") ? item.target.configPath : null;
+    case "cron":
+      return item.target.sourcePath?.startsWith("/") ? item.target.sourcePath : null;
+    default:
+      return null;
   }
-  if (item.target.kind === "supervisor" && Boolean(item.target.configPath)) return true;
-  return false;
+}
+
+function hasDistinctConfigTarget(item: ServiceListItem): boolean {
+  return Boolean(directConfigPathOf(item));
 }
 
 function ActionIcon({ action }: { action: ServiceActionKind }) {
@@ -445,21 +477,9 @@ export const ServiceListCard = memo(function ServiceListCard({
         return;
       }
       if (spec.action === "view_config") {
-        if (item.target.kind === "nginx_site" && item.target.configPath && onOpenRemotePath) {
-          onOpenRemotePath(item.target.configPath, targetSessionFor(item));
-          return;
-        }
-        if (
-          item.target.kind === "nginx_instance" &&
-          item.target.managedBy !== "docker" &&
-          item.target.configPath &&
-          onOpenRemotePath
-        ) {
-          onOpenRemotePath(item.target.configPath, targetSessionFor(item));
-          return;
-        }
-        if (item.target.kind === "supervisor" && item.target.configPath && onOpenRemotePath) {
-          onOpenRemotePath(item.target.configPath, targetSessionFor(item));
+        const directPath = directConfigPathOf(item);
+        if (directPath && onOpenRemotePath) {
+          onOpenRemotePath(directPath, targetSessionFor(item));
           return;
         }
         const ws = item.workspaceId ?? list.workspaceId ?? currentWorkspaceId;
@@ -613,10 +633,11 @@ export const ServiceListCard = memo(function ServiceListCard({
       return (
         item.name.toLowerCase().includes(q) ||
         item.summary.toLowerCase().includes(q) ||
-        item.kind.toLowerCase().includes(q)
+        item.kind.toLowerCase().includes(q) ||
+        kindLabel(item, t).toLowerCase().includes(q)
       );
     });
-  }, [list.items, searchQuery, statusFilter]);
+  }, [list.items, searchQuery, statusFilter, t]);
 
   const activeApprovals = list.items
     .map((item) => ({ item, approval: pendingApprovals[item.serviceId] }))
@@ -747,18 +768,19 @@ export const ServiceListCard = memo(function ServiceListCard({
             risk: "read",
             enabled: true,
           };
-          const isDocker = item.kind === "docker" || item.kind === "compose";
+          const isContainer =
+            item.kind === "docker" || item.kind === "compose" || item.kind === "podman";
           const otherSpecs = effectiveActions.filter((a) => {
             if (a.action === "detail") return false;
             // 「查看配置」若只能回退打开右侧详情面板，则与「详情」功能重复，不再单独露出或塞进 ⋯ 菜单。
             if (a.action === "view_config" && !hasDistinctConfigTarget(item)) return false;
-            // Docker / Compose 实时日志已在详情页内提供；无实时日志流源的「查看日志」同样仅回退详情，一并去重。
-            if (a.action === "view_logs" && (isDocker || !logSourceForService(item))) return false;
+            // Docker / Compose / Podman 实时日志已在详情页内提供；无实时日志流源的「查看日志」同样仅回退详情，一并去重。
+            if (a.action === "view_logs" && (isContainer || !logSourceForService(item))) return false;
             return true;
           });
           // 常规宽度仅把最高频 1~2 个主动作直接外露，其余收进 ⋯ 菜单，避免挤占名称与摘要宽度；
           // 窄窗口仅保留「详情」，其余全部收进菜单。
-          const inlineCount = isDocker ? 2 : 1;
+          const inlineCount = isContainer ? 2 : 1;
           const inlineSpecs = compact ? [] : otherSpecs.slice(0, inlineCount);
           const overflowSpecs = compact ? otherSpecs : otherSpecs.slice(inlineCount);
 
@@ -797,7 +819,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                     {item.name}
                   </span>
                   <span className="shrink-0 rounded-[6px] bg-fg/[0.06] px-1.5 py-0.5 text-10 font-medium text-fg-muted">
-                    {kindLabel(item.kind, t)}
+                    {kindLabel(item, t)}
                   </span>
                   <span
                     className={cn(

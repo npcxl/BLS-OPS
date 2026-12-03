@@ -51,6 +51,16 @@ export function logSourceForService(service: ServiceListItem): LogSource | null 
       }
       return null;
     }
+    case "caddy":
+    case "apache":
+    case "haproxy":
+    case "traefik": {
+      if (target.managedBy === "systemd" && target.unit?.trim()) {
+        const unit = target.unit.trim();
+        return { kind: "journal", unit, label: unit };
+      }
+      return null;
+    }
     default:
       return null;
   }

@@ -623,12 +623,22 @@ export interface FileChangeDetail {
 export type ServiceKind =
   | "docker"
   | "compose"
+  | "podman"
+  | "swarm"
   | "systemd"
+  | "systemd_timer"
+  | "openrc"
   | "k8s"
+  | "helm"
   | "nginx_instance"
   | "nginx_site"
+  | "caddy"
+  | "apache"
+  | "haproxy"
+  | "traefik"
   | "supervisor"
   | "pm2"
+  | "cron"
   | "unknown";
 
 export type ServiceStatus =
@@ -713,6 +723,68 @@ export type ServiceTarget =
       pmId?: number | null;
       execPath?: string | null;
       cwd?: string | null;
+    }
+  | {
+      kind: "podman";
+      containerId: string;
+      containerName: string;
+      image?: string | null;
+    }
+  | {
+      kind: "swarm";
+      serviceId: string;
+      serviceName: string;
+      image?: string | null;
+      mode?: string | null;
+    }
+  | {
+      kind: "helm";
+      release: string;
+      namespace: string;
+      chart?: string | null;
+      appVersion?: string | null;
+      revision?: string | null;
+    }
+  | {
+      kind: "openrc";
+      service: string;
+      runlevel?: string | null;
+    }
+  | {
+      kind: "systemd_timer";
+      timer: string;
+      activates?: string | null;
+    }
+  | {
+      kind: "cron";
+      name: string;
+      schedule: string;
+      sourcePath?: string | null;
+    }
+  | {
+      kind: "caddy";
+      managedBy: string;
+      unit?: string | null;
+      configPath?: string | null;
+    }
+  | {
+      kind: "apache";
+      managedBy: string;
+      unit?: string | null;
+      binary?: string | null;
+      configPath?: string | null;
+    }
+  | {
+      kind: "haproxy";
+      managedBy: string;
+      unit?: string | null;
+      configPath?: string | null;
+    }
+  | {
+      kind: "traefik";
+      managedBy: string;
+      unit?: string | null;
+      configPath?: string | null;
     }
   | {
       kind: "unknown";

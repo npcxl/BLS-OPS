@@ -319,6 +319,129 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(queryTestId(holder, "service-action-svc_compose_nginx-view_config")).toBeNull();
   });
 
+  it("支持展示 K8s StatefulSet/CronJob/Ingress、Helm、Podman、Swarm、Caddy、HAProxy、Cron 等主流服务类型", async () => {
+    const onOpenRemotePath = vi.fn();
+    const items = [
+      makeItem({
+        serviceId: "svc_k8s_sts",
+        kind: "k8s",
+        name: "db/mysql",
+        statusText: "3/3 Ready",
+        target: {
+          kind: "k8s",
+          namespace: "db",
+          resourceKind: "StatefulSet",
+          resourceName: "mysql",
+        },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "restart", risk: "write", enabled: true },
+        ],
+      }),
+      makeItem({
+        serviceId: "svc_k8s_cj",
+        kind: "k8s",
+        name: "ops/nightly-backup",
+        status: "enabled",
+        statusText: "已启用",
+        target: {
+          kind: "k8s",
+          namespace: "ops",
+          resourceKind: "CronJob",
+          resourceName: "nightly-backup",
+        },
+        actions: [{ action: "detail", risk: "read", enabled: true }],
+      }),
+      makeItem({
+        serviceId: "svc_helm_redis",
+        kind: "helm",
+        name: "cache/redis-ha",
+        statusText: "deployed",
+        target: {
+          kind: "helm",
+          release: "redis-ha",
+          namespace: "cache",
+          chart: "redis-18.0.0",
+        },
+        actions: [{ action: "detail", risk: "read", enabled: true }],
+      }),
+      makeItem({
+        serviceId: "svc_caddy",
+        kind: "caddy",
+        name: "caddy",
+        target: {
+          kind: "caddy",
+          managedBy: "systemd",
+          unit: "caddy.service",
+          configPath: "/etc/caddy/Caddyfile",
+        },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "view_config", risk: "read", enabled: true },
+          { action: "test_config", risk: "read", enabled: true },
+          { action: "reload", risk: "write", enabled: true },
+        ],
+      }),
+      makeItem({
+        serviceId: "svc_podman",
+        kind: "podman",
+        name: "pg16",
+        target: {
+          kind: "podman",
+          containerId: "podman123456",
+          containerName: "pg16",
+          image: "postgres:16",
+        },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "restart", risk: "write", enabled: true },
+          { action: "stop", risk: "danger", enabled: true },
+        ],
+      }),
+      makeItem({
+        serviceId: "svc_cron_cert",
+        kind: "cron",
+        name: "certbot",
+        status: "enabled",
+        statusText: "已启用",
+        target: {
+          kind: "cron",
+          name: "certbot",
+          schedule: "0 3 * * *",
+          sourcePath: "/etc/cron.d/certbot",
+        },
+        actions: [
+          { action: "detail", risk: "read", enabled: true },
+          { action: "view_config", risk: "read", enabled: true },
+        ],
+      }),
+    ];
+
+    const { holder } = await mount(
+      <ServiceListCard
+        list={makeList(items)}
+        sessionId="sess-a"
+        onOpenRemotePath={onOpenRemotePath}
+      />,
+    );
+
+    // K8s 卡片清晰区分 StatefulSet / CronJob 子类型，Helm / Caddy / Podman / 定时任务 统一徽章样式
+    expect(holder.textContent).toContain("K8s · StatefulSet");
+    expect(holder.textContent).toContain("K8s · CronJob");
+    expect(holder.textContent).toContain("Helm");
+    expect(holder.textContent).toContain("Caddy");
+    expect(holder.textContent).toContain("Podman");
+    expect(holder.textContent).toContain("定时任务");
+
+    // Caddy 与 /etc/cron.d 均有独立宿主机配置文件，点「查看配置」直达远端文件编辑器
+    await act(async () => {
+      byTestId(holder, "service-action-svc_caddy-view_config").click();
+      byTestId(holder, "service-action-svc_cron_cert-view_config").click();
+    });
+    expect(onOpenRemotePath).toHaveBeenCalledWith("/etc/caddy/Caddyfile", "sess-a");
+    expect(onOpenRemotePath).toHaveBeenCalledWith("/etc/cron.d/certbot", "sess-a");
+  });
+
   it("跨服务器同名服务精确指向各自目标，点击详情或操作不串台", async () => {
     const onOpenDetail = vi.fn();
     mockedApi.extremeServiceActionPrepare.mockResolvedValue({

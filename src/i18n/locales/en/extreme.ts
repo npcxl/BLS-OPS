@@ -6,6 +6,20 @@
  * (including punctuation and `{{placeholders}}`).
  */
 export default {
+  "定时任务": "Cron",
+  "定时器": "Timer",
+  "无头服务": "Headless service",
+  "调度周期": "Schedule",
+  "暂停状态": "Suspended",
+  "最近调度": "Last schedule",
+  "任务统计": "Job stats",
+  "服务类型": "Service type",
+  "运行模式": "Mode",
+  "应用版本": "App version",
+  "修订版本": "Revision",
+  "运行级别": "Runlevel",
+  "触发服务": "Activates",
+  "已暂停": "Suspended",
   "普通模式": "Normal Mode",
   "切换模式": "Switch mode",
   "在超能模式中打开": "Open in Super Mode",

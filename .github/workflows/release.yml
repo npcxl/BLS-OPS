@@ -219,17 +219,24 @@ jobs:
           - os: windows-latest
             platform: windows-x86_64
             args: --target x86_64-pc-windows-msvc
-          # Extension points, intentionally disabled in P5.1:
-          # - macOS needs a Developer ID signature + notarization before an
-          #   updater artifact can be trusted; an unsigned .app is quarantined
-          #   by Gatekeeper, so we must not publish it.
-          # - Linux needs per-distro packaging verification (AppImage/DEB).
-          # - os: macos-latest
-          #   platform: macos-universal
-          #   args: --target universal-apple-darwin
+          # macOS：universal（Apple Silicon + Intel 一份产物）。
+          #
+          # 需要下面这些 secrets 才谈得上"可分发"：
+          #   APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD  —— Developer ID .p12
+          #   APPLE_SIGNING_IDENTITY                          —— "Developer ID Application: …"
+          #   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID       —— 公证（notarization）
+          # 没配齐时 Tauri 只会产出**未签名**的 .app/.dmg，Gatekeeper 会隔离它，
+          # 所以这个平台的失败暂时不拖垮 Windows 发布（见 continue-on-error）。
+          - os: macos-latest
+            platform: macos-universal
+            args: --target universal-apple-darwin
+          # Extension point: Linux needs per-distro packaging verification
+          # (AppImage/DEB) before it can be published.
           # - os: ubuntu-22.04
           #   platform: linux-x86_64
           #   args: ""
+    # 未签名的 macOS 包不能给用户，但它的失败也不该挡住 Windows 的发版。
+    continue-on-error: ${{ matrix.platform == 'macos-universal' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -270,6 +277,14 @@ jobs:
           # into the app via tauri.conf.json.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS：Developer ID 签名 + 公证。Windows runner 上这些变量为空，
+          # Tauri 会直接忽略，不影响 Windows 产物。
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tauriScript: pnpm tauri
           tagName: v__VERSION__
@@ -290,6 +305,29 @@ jobs:
           uploadUpdaterSignatures: true
           retryAttempts: 1
           args: ${{ matrix.args }}
+
+  # ---------------------------------------------------------------------------
+  # 发布收尾：**所有平台都构建完**之后，只重写一次 latest.json。
+  #
+  # 为什么不放在 build job 里：tauri-action 每跑一个平台就把 latest.json 上传
+  # 一次（那一份里只有自己平台的条目），后完成的覆盖先完成的。多平台并行时
+  # 各自重写、各自 clobber 上传，最后完成的那份清单里就只剩自己的平台。
+  # 放到 here，读到的是 tauri-action 已经合并好的完整清单。
+  # ---------------------------------------------------------------------------
+  finalize:
+    name: Finalize updater manifest
+    needs: [version, build]
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
       # tauri-action writes `api.github.com/.../releases/assets/<id>` URLs into
       # latest.json. That endpoint serves *metadata* (401 anonymously), not the

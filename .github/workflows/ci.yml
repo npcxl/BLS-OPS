@@ -79,6 +79,58 @@ jobs:
           }
 
   # ---------------------------------------------------------------------------
+  # macOS：只做"能不能在 Apple Silicon + Xcode 工具链上编出来、单元测试过得去"。
+  #
+  # 适配阶段用 `continue-on-error`（advisory）：Windows 专属路径在 macOS 上仍是
+  # 红的时候不要卡住 main 的合并。等适配完成、这个 job 连续全绿之后，删掉
+  # `continue-on-error: true` 就变成必过门禁 —— 不需要改其它任何一行。
+  # ---------------------------------------------------------------------------
+  backend-macos:
+    name: Rust / macOS compile + unit (advisory)
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: cargo check
+        working-directory: src-tauri
+        run: cargo check --all-targets
+
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      # 比 check 更有价值：link 一遍 WebView / AppKit 相关符号，能提前暴露
+      # 只有 macOS 才需要的那部分（透明窗口、托盘、keyring）链接错误。
+      - name: cargo build
+        working-directory: src-tauri
+        run: cargo build
+
+      # 冒烟：应用在干净 runner 上起得来、20 秒内不退出。
+      # macOS 没有 MainWindowTitle 这种取窗口标题的廉价方式，只校验进程存活。
+      - name: Smoke test - app launches
+        working-directory: src-tauri/target/debug
+        run: |
+          ./ops-workbench > /tmp/app.log 2>&1 &
+          APP_PID=$!
+          sleep 20
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "::error::ops-workbench exited during startup"
+            cat /tmp/app.log
+            exit 1
+          fi
+          echo "App is running (pid $APP_PID)"
+          kill "$APP_PID" || true
+
+  # ---------------------------------------------------------------------------
   # 真实数据库集成测试：新建连接列表里的 5 个产品中，MySQL 家族与 PostgreSQL
   # 各起一个真实实例来跑。
   #

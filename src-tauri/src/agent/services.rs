@@ -598,6 +598,37 @@ fn push_action(
 }
 
 /// K8s 支持 `rollout restart` 的控制器类型（不含裸 Pod，且绝不支持把停止映射为 delete/scale 0）。
+fn parse_kube_probe(stdout: &str) -> (&'static str, Option<String>) {
+    let trimmed = stdout.trim();
+    let (bin, ctx_raw) = match trimmed.split_once('\t') {
+        Some((bin, ctx)) => (bin.trim(), ctx.trim()),
+        None => ("kubectl", trimmed),
+    };
+    let kube_cmd = if bin == "k3s kubectl" {
+        "k3s kubectl"
+    } else {
+        "kubectl"
+    };
+    let context = if ctx_raw.is_empty() || ctx_raw == "__default__" {
+        None
+    } else {
+        Some(ctx_raw.to_string())
+    };
+    (kube_cmd, context)
+}
+
+fn k8s_get_resource_command(ctx_flag: &str, rk: &str, rn: &str, ns: &str) -> String {
+    let args = format!(
+        "{ctx_flag}get {}/{} -n {} -o json",
+        shell_quote(rk),
+        shell_quote(rn),
+        shell_quote(ns)
+    );
+    format!(
+        "if command -v kubectl >/dev/null 2>&1 && kubectl config current-context >/dev/null 2>&1; then kubectl {args}; elif command -v k3s >/dev/null 2>&1; then k3s kubectl {args}; else kubectl {args}; fi"
+    )
+}
+
 fn is_k8s_restartable_kind(kind: &str) -> bool {
     matches!(
         kind.to_ascii_lowercase().as_str(),
@@ -3546,12 +3577,12 @@ pub async fn discover_services_live(
         }
     }
 
-    // 4. Kubernetes（不强依赖集群级 `get nodes` 权限，兼容命名空间 RBAC，并支持工作负载与独立 Pod）
+    // 4. Kubernetes（兼容标准 kubectl 与单机 k3s 的 `k3s kubectl`；不强依赖集群级 `get nodes` 权限）
     if matches!(kind_filter, "all" | "k8s") {
         let kube_probe = mgr
             .exec(
                 session_id,
-                "command -v kubectl >/dev/null 2>&1 && (kubectl config current-context 2>/dev/null || echo '__default__')",
+                "if command -v kubectl >/dev/null 2>&1 && kubectl config current-context >/dev/null 2>&1; then printf 'kubectl\\t'; kubectl config current-context 2>/dev/null || echo '__default__'; elif command -v k3s >/dev/null 2>&1; then printf 'k3s kubectl\\t'; k3s kubectl config current-context 2>/dev/null || echo '__default__'; elif command -v kubectl >/dev/null 2>&1; then printf 'kubectl\\t__default__\\n'; else exit 1; fi",
                 Duration::from_secs(6),
             )
             .await
@@ -3559,20 +3590,15 @@ pub async fn discover_services_live(
             .filter(|r| r.exit_code == Some(0));
 
         if let Some(probe) = kube_probe {
-            let ctx_raw = probe.stdout.trim();
-            let context = if ctx_raw.is_empty() || ctx_raw == "__default__" {
-                None
-            } else {
-                Some(ctx_raw.to_string())
-            };
+            let (kube_cmd, context) = parse_kube_probe(&probe.stdout);
 
             // 优先读取工作负载控制器（Deployment/StatefulSet/DaemonSet），无全集群权限时回退当前命名空间
             let mut workloads_items: Vec<Value> = Vec::new();
             for cmd in [
-                "kubectl get deployments,statefulsets,daemonsets --all-namespaces -o json 2>/dev/null",
-                "kubectl get deployments,statefulsets,daemonsets -o json 2>/dev/null",
+                format!("{kube_cmd} get deployments,statefulsets,daemonsets --all-namespaces -o json 2>/dev/null"),
+                format!("{kube_cmd} get deployments,statefulsets,daemonsets -o json 2>/dev/null"),
             ] {
-                if let Ok(res) = mgr.exec(session_id, cmd, Duration::from_secs(12)).await {
+                if let Ok(res) = mgr.exec(session_id, &cmd, Duration::from_secs(12)).await {
                     if let Ok(json) = serde_json::from_str::<Value>(&res.stdout) {
                         if let Some(items) = json.get("items").and_then(Value::as_array) {
                             if !items.is_empty() {
@@ -3652,10 +3678,10 @@ pub async fn discover_services_live(
             if kind_filter == "k8s" || k8s_workloads_added == 0 {
                 let mut pod_items: Vec<Value> = Vec::new();
                 for cmd in [
-                    "kubectl get pods --all-namespaces -o json 2>/dev/null",
-                    "kubectl get pods -o json 2>/dev/null",
+                    format!("{kube_cmd} get pods --all-namespaces -o json 2>/dev/null"),
+                    format!("{kube_cmd} get pods -o json 2>/dev/null"),
                 ] {
-                    if let Ok(res) = mgr.exec(session_id, cmd, Duration::from_secs(12)).await {
+                    if let Ok(res) = mgr.exec(session_id, &cmd, Duration::from_secs(12)).await {
                         if let Ok(json) = serde_json::from_str::<Value>(&res.stdout) {
                             if let Some(items) = json.get("items").and_then(Value::as_array) {
                                 if !items.is_empty() {
@@ -3725,10 +3751,10 @@ pub async fn discover_services_live(
                 // 补充枚举 CronJob / Job / Service / Ingress（按需只读展示）
                 let mut extra_k8s_items: Vec<Value> = Vec::new();
                 for cmd in [
-                    "kubectl get cronjobs,jobs,services,ingresses --all-namespaces -o json 2>/dev/null",
-                    "kubectl get cronjobs,jobs,services,ingresses -o json 2>/dev/null",
+                    format!("{kube_cmd} get cronjobs,jobs,services,ingresses --all-namespaces -o json 2>/dev/null"),
+                    format!("{kube_cmd} get cronjobs,jobs,services,ingresses -o json 2>/dev/null"),
                 ] {
-                    if let Ok(res) = mgr.exec(session_id, cmd, Duration::from_secs(12)).await {
+                    if let Ok(res) = mgr.exec(session_id, &cmd, Duration::from_secs(12)).await {
                         if let Ok(json) = serde_json::from_str::<Value>(&res.stdout) {
                             if let Some(items) = json.get("items").and_then(Value::as_array) {
                                 if !items.is_empty() {
@@ -4828,12 +4854,7 @@ pub async fn reverify_service_live(
             let res = mgr
                 .exec(
                     session_id,
-                    &format!(
-                        "kubectl {ctx_flag}get {}/{} -n {} -o json",
-                        shell_quote(&rk),
-                        shell_quote(&rn),
-                        shell_quote(&ns)
-                    ),
+                    &k8s_get_resource_command(&ctx_flag, &rk, &rn, &ns),
                     Duration::from_secs(12),
                 )
                 .await
@@ -6517,12 +6538,7 @@ pub async fn fetch_service_detail_live(
             let res = mgr
                 .exec(
                     session_id,
-                    &format!(
-                        "kubectl {ctx_flag}get {}/{} -n {} -o json",
-                        shell_quote(&rk),
-                        shell_quote(&rn),
-                        shell_quote(&ns)
-                    ),
+                    &k8s_get_resource_command(&ctx_flag, &rk, &rn, &ns),
                     Duration::from_secs(12),
                 )
                 .await
@@ -8377,5 +8393,24 @@ MIIEowIBAAKCAQEAtokenbody
             .fields
             .iter()
             .any(|f| f.label == "api.example.com/v1" && f.value == "api-svc:8080"));
+    }
+
+    #[test]
+    fn k3s_kubectl_probe_and_resource_command_support_both_standard_and_k3s() {
+        assert_eq!(
+            parse_kube_probe("kubectl\tprod-cluster\n"),
+            ("kubectl", Some("prod-cluster".to_string()))
+        );
+        assert_eq!(
+            parse_kube_probe("k3s kubectl\tdefault\n"),
+            ("k3s kubectl", Some("default".to_string()))
+        );
+        assert_eq!(
+            parse_kube_probe("k3s kubectl\t__default__\n"),
+            ("k3s kubectl", None)
+        );
+        let cmd = k8s_get_resource_command("", "deployment", "api", "prod");
+        assert!(cmd.contains("kubectl get 'deployment'/'api' -n 'prod' -o json"));
+        assert!(cmd.contains("k3s kubectl get 'deployment'/'api' -n 'prod' -o json"));
     }
 }

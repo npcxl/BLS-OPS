@@ -166,7 +166,10 @@ fn build_command(source: &LogSource, lines: u32) -> Result<String, String> {
                 }
                 extra.push_str(&format!(" -c {}", quote(container)));
             }
-            format!("kubectl logs --tail {lines} -f{extra} {}", quote(pod))
+            format!(
+                "sh -c 'if command -v kubectl >/dev/null 2>&1 && kubectl config current-context >/dev/null 2>&1; then exec kubectl \"$@\"; elif command -v k3s >/dev/null 2>&1; then exec k3s kubectl \"$@\"; else exec kubectl \"$@\"; fi' _ logs --tail {lines} -f{extra} {}",
+                quote(pod)
+            )
         }
     };
     Ok(format!("echo __BLS_LOG_PID__$$; exec {tail} 2>&1"))

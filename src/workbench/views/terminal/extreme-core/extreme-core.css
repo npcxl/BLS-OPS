@@ -282,6 +282,8 @@
    * `overflow-y-auto`，CSS 会把另一轴也变成 auto，一点超宽就冒横条。
    */
   overflow-x: hidden;
+  /* 阻止 macOS WKWebView 底部弹性超滚回弹，避免回弹误断自动跟随。 */
+  overscroll-behavior-y: contain;
 }
 
 .extreme-core-timeline {

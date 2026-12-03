@@ -11,8 +11,13 @@
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
-/** 用户自己滚到距底这么多像素以内，算"回到最新"（只在用户滚动时判定）。 */
-const NEAR_BOTTOM = 24;
+/**
+ * 用户自己滚到距底这么多像素以内，算"回到最新"（只在用户滚动时判定）。
+ *
+ * 必须严格大于 `FOLLOW_STEP` 并覆盖 `.extreme-core-chat` 的底部留白（`py-5` = 20px），
+ * 否则流式输出还没攒够一步时 `gap` 就超过该值，macOS 触控板惯性停在底部附近也难以恢复贴底。
+ */
+const NEAR_BOTTOM = 48;
 
 /** 向下滚动超过此像素后显示顶部渐隐，回到阈值内隐藏。 */
 const TOP_FADE_THRESHOLD = 8;
@@ -22,8 +27,17 @@ const TOP_FADE_THRESHOLD = 8;
  *
  * 流式输出时每个 token 都会让内容长高几像素，如果每帧都贴底，滚动条会一直
  * 高频抖动、阅读也晃。攒够这个高度再滚一次；停止增长后再补一次收尾。
+ * 保持严格小于 `NEAR_BOTTOM`，避免中间帧误触发「回到底部」按钮闪烁。
  */
-const FOLLOW_STEP = 28;
+const FOLLOW_STEP = 16;
+
+/**
+ * 向上滚轮取消跟随的最小像素阈值。
+ *
+ * macOS 触控板轻触、抬指回弹或横向滑代码块时的斜向偏移常发出 -0.5~-3px 的微小
+ * 负向 `deltaY`，没有阈值会瞬间把 `stick` 置为 false，导致后续消息不再自动滚动。
+ */
+const WHEEL_UP_RELEASE_THRESHOLD = 4;
 
 /** 内容停止增长后，最多等这么久把最后一段补齐（ms）。 */
 const SETTLE_MS = 150;
@@ -32,6 +46,21 @@ const SETTLE_MS = 150;
 const USER_SCROLL_IDLE_MS = 650;
 
 const UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
+
+/** 事件目标是否位于内部可向上滚动的子容器（如长代码块、表格）里。 */
+function insideScrollableUpChild(target: EventTarget | null, root: HTMLElement): boolean {
+  let el = target instanceof HTMLElement ? target : null;
+  while (el && el !== root) {
+    if (el.scrollTop > 0 && el.scrollHeight > el.clientHeight + 1) {
+      const overflowY = window.getComputedStyle(el).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+        return true;
+      }
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
 
 export interface ChatScroll {
   /** 挂到滚动容器上。 */
@@ -170,9 +199,16 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       smoothGliding.current = false;
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY !== 0) showStickyDuringScroll();
-      // 往上滚才是"我要看历史"；往下滚交给 `scroll` 判到没到底。
-      if (event.deltaY < 0) release();
+      if (Math.abs(event.deltaY) >= 1) showStickyDuringScroll();
+      // 忽略 macOS 触控板微抖动（|deltaY| < 4）、横向滑动主导（|deltaX| > |deltaY|）
+      // 以及嵌套可滚动子容器（代码块/命令输出）内的向上滚动，防止误杀整页自动跟随。
+      if (
+        event.deltaY <= -WHEEL_UP_RELEASE_THRESHOLD &&
+        Math.abs(event.deltaY) >= Math.abs(event.deltaX) &&
+        !insideScrollableUpChild(event.target, node)
+      ) {
+        release();
+      }
     };
     let touchY: number | undefined;
     const onTouchStart = (event: TouchEvent) => { touchY = event.touches[0]?.clientY; };
@@ -193,15 +229,19 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
     /*
      * `scroll` 只做一件事：用户自己滚回底部时恢复跟随。
      * 代码写的那些位置（贴底、还原阅读位置）在这里被认出来并跳过。
+     * macOS WKWebView 存在底部弹性超滚（`scrollTop > maxTop`），回弹回 `maxTop`
+     * 时不能被误判成"用户往上翻历史"，因此用 clamp 后的值比对。
      */
     const onScroll = () => {
+      const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      const clampedTop = Math.max(0, Math.min(node.scrollTop, maxTop));
       if (node.dataset.userScrolling === "true" &&
-        (draggingScrollbar || Math.abs(node.scrollTop - previousTop.current) > 1)) {
+        (draggingScrollbar || Math.abs(clampedTop - previousTop.current) > 1)) {
         showStickyDuringScroll();
       }
-      const movedUp = node.scrollTop < previousTop.current - 1;
-      previousTop.current = node.scrollTop;
-      const gap = node.scrollHeight - node.scrollTop - node.clientHeight;
+      const movedUp = clampedTop < previousTop.current - 2;
+      previousTop.current = clampedTop;
+      const gap = maxTop - clampedTop;
       if (gap < NEAR_BOTTOM) stick.current = true;
       else if (movedUp) release();
       syncAtBottom();

@@ -1179,12 +1179,12 @@ export function ExtremeCoreView() {
     messages.length > 0 ? messages[messages.length - 1].text.length : 0;
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || mainView !== null) return;
     const saved = workspaceId ? scrollPositionsRef.current.get(workspaceId) : undefined;
     stickToBottom.current = true;
     if (saved !== undefined) restoreScroll(saved);
     else scrollToBottom();
-  }, [active, workspaceId, stickToBottom, scrollToBottom, restoreScroll]);
+  }, [active, mainView, workspaceId, stickToBottom, scrollToBottom, restoreScroll]);
 
   /** 计划步骤定位批次：切会话 / 连点会把上一批作废，迟到的回调不再动视图。 */
   const focusPlanRunRef = useRef(0);
@@ -1521,10 +1521,14 @@ export function ExtremeCoreView() {
     const message: ExtremeMessage = { id: `msg-${crypto.randomUUID()}`, role: "user", text };
     if (!workspaceId) return message;
     useExtremeStore.getState().pushMessageTo(workspaceId, message);
-    // 只有原对话在前台时才动输入框。
-    if (useExtremeStore.getState().workspaceId === workspaceId) setDraft("");
+    // 只有原对话在前台时才动输入框并恢复贴底跟随新回复。
+    if (useExtremeStore.getState().workspaceId === workspaceId) {
+      setDraft("");
+      stickToBottom.current = true;
+      followBottom();
+    }
     return message;
-  }, []);
+  }, [followBottom, stickToBottom]);
   const pushUserMessage = useCallback(
     (text: string): ExtremeMessage =>
       pushUserMessageTo(useExtremeStore.getState().workspaceId ?? "", text),

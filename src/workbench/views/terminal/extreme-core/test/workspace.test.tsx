@@ -95,6 +95,74 @@ it("follows output growth until the reader scrolls up, then resumes at the botto
   }
 });
 
+it("ignores macOS trackpad micro-jitter, horizontal swipes, and rubber-band overscroll while keeping genuine scroll-up release", async () => {
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  let scroll!: ReturnType<typeof useChatScroll>;
+  function View() {
+    scroll = useChatScroll(true);
+    return <div ref={scroll.ref}><pre>output</pre></div>;
+  }
+  const frames: FrameRequestCallback[] = [];
+  let height = 400;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+  try {
+    await act(async () => root.render(<View />));
+    const scroller = holder.firstElementChild as HTMLDivElement;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: () => height },
+      clientHeight: { value: 100 },
+    });
+    const update = () => {
+      scroll.follow();
+      frames.shift()?.(0);
+    };
+
+    update();
+    expect(scroller.scrollTop).toBe(300);
+
+    // 1. 触控板微抖动（-1px / -2px）与横向滑动（|deltaX| > |deltaY|）不该取消自动跟随。
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -2 }));
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaX: 24, deltaY: -6 }));
+    height = 460;
+    update();
+    expect(scroll.stick.current).toBe(true);
+    expect(scroller.scrollTop).toBe(360);
+
+    // 2. macOS 弹性超滚（超过 maxTop 再弹回）不该误判成向上翻历史。
+    scroller.scrollTop = 385;
+    scroller.dispatchEvent(new Event("scroll"));
+    scroller.scrollTop = 360;
+    scroller.dispatchEvent(new Event("scroll"));
+    height = 520;
+    update();
+    expect(scroll.stick.current).toBe(true);
+    expect(scroller.scrollTop).toBe(420);
+
+    // 3. 真实向上滚动（deltaY <= -4）立即取消跟随；滑回距底 36px（< 48px）恢复跟随。
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+    expect(scroll.stick.current).toBe(false);
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    height = 580;
+    update();
+    expect(scroller.scrollTop).toBe(200);
+
+    scroller.scrollTop = 444; // maxTop=480, gap=36 < NEAR_BOTTOM(48)
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(scroll.stick.current).toBe(true);
+    height = 640;
+    update();
+    expect(scroller.scrollTop).toBe(540);
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows one status per task in both layouts, prioritizing pending approval", async () => {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);

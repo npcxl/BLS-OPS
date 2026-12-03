@@ -50,6 +50,11 @@ pub mod monitor;
 /// Nginx site and configuration management (P3-1.4).
 pub mod nginx;
 /// Windows Graphics Capture：给通知窗口持续提供背后的实时画面。
+#[cfg(target_os = "windows")]
+mod notification_capture;
+/// 非 Windows：同名空实现，通知窗口退回主题底色（无实时画面）。
+#[cfg(not(target_os = "windows"))]
+#[path = "notification_capture_stub.rs"]
 mod notification_capture;
 /// 命令层统一错误（stage / message / detail / retryable），前端 `toAppError` 直接消费。
 pub mod ops_error;

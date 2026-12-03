@@ -97,7 +97,10 @@ tar = "0.4"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 # `unstable`：启用 `WebviewWindow::set_effects`（Windows Acrylic 毛玻璃）。
 # CSS 的 `backdrop-filter` 模糊不了窗口背后的桌面，真正的磨砂只能交给 DWM。
-tauri = { version = "2", features = ["tray-icon", "unstable"] }
+# `macos-private-api`：macOS 上 `WebviewWindowBuilder::transparent` 由该 feature
+# 解锁（玻璃菜单 / 通知窗口都是透明无边框窗口）。Windows 侧不受影响，
+# 但意味着 macOS 包不能上 Mac App Store。
+tauri = { version = "2", features = ["tray-icon", "unstable", "macos-private-api"] }
 tauri-plugin-clipboard-manager = "2.3.3"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2.5.5"

@@ -23,6 +23,7 @@ import type {
   ServiceActionApproval,
   ServiceActionKind,
   ServiceActionSpec,
+  ServiceKind,
   ServiceListItem,
   ServiceListPayload,
   ServiceStatus,
@@ -51,7 +52,10 @@ interface RowActionState {
   message?: string;
 }
 
-function kindLabel(item: ServiceListItem, t: (k: string) => string): string {
+function kindLabel(
+  item: { kind: ServiceKind; target?: ServiceListItem["target"] },
+  t: (k: string) => string,
+): string {
   switch (item.kind) {
     case "docker":
       return "Docker";
@@ -68,7 +72,8 @@ function kindLabel(item: ServiceListItem, t: (k: string) => string): string {
     case "openrc":
       return "OpenRC";
     case "k8s": {
-      const rk = item.target.kind === "k8s" ? item.target.resourceKind.trim() : "";
+      const rk =
+        item.target?.kind === "k8s" ? item.target.resourceKind.trim() : "";
       return rk ? `K8s · ${rk}` : "Kubernetes";
     }
     case "helm":
@@ -1041,7 +1046,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                   {approval.server}
                 </span>
                 <span className="rounded-full bg-fg/[0.06] px-2.5 py-0.5">
-                  {kindLabel(approval.serviceKind, t)}
+                  {kindLabel({ kind: approval.serviceKind }, t)}
                 </span>
                 <span className="rounded-full bg-fg/[0.06] px-2.5 py-0.5 font-mono text-fg">
                   {approval.serviceName}

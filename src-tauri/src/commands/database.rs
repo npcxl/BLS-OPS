@@ -603,13 +603,20 @@ pub async fn db_mutate_apply(
 // 导出
 // ---------------------------------------------------------------------------
 
+/// 从用户给的"文件名"里取最后一段：`/` 与 `\` 都当分隔符。
+///
+/// 不能直接用 `Path::file_name`：它只认**当前平台**的分隔符，macOS / Linux 上
+/// `C:\Users\me\query.sql` 会被整串当成文件名，另存为对话框里就带上了盘符和
+/// 反斜杠。用户从别处粘贴 Windows 路径是常事，这里两种都切。
+fn last_name_segment(input: &str) -> Option<&str> {
+    input
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty() && *segment != "." && *segment != "..")
+}
+
 fn export_file_name(suggested: &str, format: ExportFormat) -> String {
     let trimmed = suggested.trim();
-    let base = std::path::Path::new(trimmed)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("export");
+    let base = last_name_segment(trimmed).unwrap_or("export");
     let extension = format.extension();
     if base
         .to_ascii_lowercase()
@@ -770,11 +777,7 @@ pub struct SqlFilePayload {
 
 fn sql_file_name(suggested: &str) -> String {
     let trimmed = suggested.trim();
-    let base = std::path::Path::new(trimmed)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("query.sql");
+    let base = last_name_segment(trimmed).unwrap_or("query.sql");
     if base.to_ascii_lowercase().ends_with(".sql") {
         base.to_string()
     } else {

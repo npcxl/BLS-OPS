@@ -188,7 +188,9 @@ pub fn builtin_tool_allowed(name: &str, builtins: Option<&[String]>) -> bool {
     };
     let has = |id: &str| list.iter().any(|item| item == id);
     match name {
-        "run_shell" | "shell" | "discover_services" => [
+        // `show_service_list` 只是把 `discover_services` 的结果画成卡片，属于同一项能力：
+        // 用户关掉服务发现后，这张卡片也不该还留在工具清单里。
+        "run_shell" | "shell" | "discover_services" | "show_service_list" => [
             "inspect", "logs", "docker", "nginx", "systemd", "dns", "database",
         ]
         .iter()

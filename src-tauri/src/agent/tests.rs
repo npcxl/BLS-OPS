@@ -4465,7 +4465,7 @@ fn matched_protected_path_matches_exact_subpath_traversal_and_shell_writes() {
 
     // Shell redirection with traversal normalization (/tmp/../srv/prod/.env -> /srv/prod/.env)
     let planned_traversal = plan_tool(
-        "run_command",
+        "run_shell",
         &json!({ "command": "echo A=1 > /tmp/../srv/prod/.env" }),
         "/root",
         1,
@@ -4478,7 +4478,7 @@ fn matched_protected_path_matches_exact_subpath_traversal_and_shell_writes() {
 
     // Shell redirection target
     let planned_shell = plan_tool(
-        "run_command",
+        "run_shell",
         &json!({ "command": "echo hi > /srv/prod/release.txt" }),
         "/root",
         1,

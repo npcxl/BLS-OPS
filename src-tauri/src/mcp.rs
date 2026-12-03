@@ -1701,10 +1701,15 @@ where
 
 /// 把命令归类成用户能理解的名字（绝对路径也能正确归类）。
 fn runtime_label(command: &str) -> &'static str {
-    let name = Path::new(command.trim())
-        .file_name()
-        .map(|value| value.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    // 不能只用 `Path::file_name`：它按**当前平台**的分隔符切分，macOS / Linux 上
+    // `C:\Users\me\.local\bin\uvx.exe` 会整串留下，于是被判成"本地运行环境"。
+    // 配置可能来自 Windows 机器（同步 / 粘贴），两种分隔符都要认。
+    let name = command
+        .trim()
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or_default()
+        .to_lowercase();
     let name = name
         .trim_end_matches(".exe")
         .trim_end_matches(".cmd")

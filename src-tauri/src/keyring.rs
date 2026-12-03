@@ -83,9 +83,7 @@ mod local_vault {
     fn default_vault_dir() -> PathBuf {
         dirs::data_local_dir()
             .or_else(dirs::data_dir)
-            .unwrap_or_else(|| {
-                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-            })
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
             .join("ops-workbench")
     }
 
@@ -94,23 +92,17 @@ mod local_vault {
     }
 
     pub fn global_save(secret_id: &str, secret: &str) -> Result<()> {
-        let mut vault = global()
-            .lock()
-            .map_err(|_| anyhow!("凭据库锁已损坏"))?;
+        let mut vault = global().lock().map_err(|_| anyhow!("凭据库锁已损坏"))?;
         vault.save(secret_id, secret)
     }
 
     pub fn global_read(secret_id: &str) -> Result<String> {
-        let mut vault = global()
-            .lock()
-            .map_err(|_| anyhow!("凭据库锁已损坏"))?;
+        let mut vault = global().lock().map_err(|_| anyhow!("凭据库锁已损坏"))?;
         vault.read(secret_id)
     }
 
     pub fn global_delete(secret_id: &str) -> Result<()> {
-        let mut vault = global()
-            .lock()
-            .map_err(|_| anyhow!("凭据库锁已损坏"))?;
+        let mut vault = global().lock().map_err(|_| anyhow!("凭据库锁已损坏"))?;
         vault.delete(secret_id)
     }
 
@@ -181,7 +173,10 @@ mod local_vault {
         fn persist(&mut self) -> Result<()> {
             ensure_private_dir(&self.dir)?;
             let key = self.load_or_create_key()?;
-            let map = self.entries.as_ref().ok_or_else(|| anyhow!("凭据库未初始化"))?;
+            let map = self
+                .entries
+                .as_ref()
+                .ok_or_else(|| anyhow!("凭据库未初始化"))?;
             let plaintext = serde_json::to_vec(map).context("序列化凭据库失败")?;
             let blob = encrypt_blob(&key, &plaintext);
             write_private_atomic(&self.dir.join(VAULT_FILE), &blob)
@@ -385,7 +380,10 @@ mod tests {
         }
         {
             let mut final_check = LocalVault::new(dir.clone());
-            assert_eq!(final_check.read("ai-provider:p1").unwrap(), "sk-updated-456");
+            assert_eq!(
+                final_check.read("ai-provider:p1").unwrap(),
+                "sk-updated-456"
+            );
             assert!(final_check.read("ssh:cred-1").is_err());
         }
         let _ = std::fs::remove_dir_all(&dir);

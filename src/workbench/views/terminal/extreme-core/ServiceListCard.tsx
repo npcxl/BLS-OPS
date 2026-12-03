@@ -53,7 +53,11 @@ interface RowActionState {
 }
 
 function kindLabel(
-  item: { kind: ServiceKind; target?: ServiceListItem["target"] },
+  item: {
+    kind: ServiceKind;
+    target?: ServiceListItem["target"];
+    managedLabel?: string | null;
+  },
   t: (k: string) => string,
 ): string {
   switch (item.kind) {
@@ -96,8 +100,10 @@ function kindLabel(
       return "PM2";
     case "cron":
       return t("定时任务");
-    default:
-      return t("其他服务");
+    default: {
+      const custom = item.managedLabel?.trim();
+      return custom ? t(custom) : t("其他服务");
+    }
   }
 }
 
@@ -271,11 +277,14 @@ export const ServiceListCard = memo(function ServiceListCard({
   sessionId,
   onOpenDetail,
   onOpenRemotePath,
+  onAskServiceIntent,
 }: {
   list: ServiceListPayload;
   sessionId?: string;
   onOpenDetail?: (item: ServiceListItem) => void;
   onOpenRemotePath?: (path: string, targetSessionId?: string) => void;
+  /** 未绑定专用适配器的服务：将用户操作意图（如核查 / 重启）交给 AI 走通用工具与权限流程。 */
+  onAskServiceIntent?: (prompt: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -639,7 +648,10 @@ export const ServiceListCard = memo(function ServiceListCard({
         item.name.toLowerCase().includes(q) ||
         item.summary.toLowerCase().includes(q) ||
         item.kind.toLowerCase().includes(q) ||
-        kindLabel(item, t).toLowerCase().includes(q)
+        kindLabel(item, t).toLowerCase().includes(q) ||
+        (item.ports ?? []).some((p) => p.toLowerCase().includes(q)) ||
+        (item.configPaths ?? []).some((p) => p.toLowerCase().includes(q)) ||
+        (item.evidence ?? []).some((e) => e.toLowerCase().includes(q))
       );
     });
   }, [list.items, searchQuery, statusFilter, t]);
@@ -788,6 +800,38 @@ export const ServiceListCard = memo(function ServiceListCard({
           const inlineCount = isContainer ? 2 : 1;
           const inlineSpecs = compact ? [] : otherSpecs.slice(0, inlineCount);
           const overflowSpecs = compact ? otherSpecs : otherSpecs.slice(inlineCount);
+          const aiIntents =
+            item.target.kind === "unknown" && onAskServiceIntent && !stale && Boolean(sessionId)
+              ? [
+                  {
+                    id: "inspect" as const,
+                    label: t("让 AI 核查"),
+                    enabled: true,
+                    disabledReason: undefined as string | undefined,
+                    prompt: t(
+                      "请核查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新已核验结果。",
+                      { server: item.serverName, name: item.name },
+                    ),
+                  },
+                  {
+                    id: "restart" as const,
+                    label: t("交由 AI 重启"),
+                    enabled: permissionMode !== "readonly",
+                    disabledReason: permissionMode === "readonly" ? "read_only" : undefined,
+                    prompt: t(
+                      "请先确认服务器「{{server}}」上服务「{{name}}」的实际管理方式，在遵循当前权限确认流程的前提下安全重启该服务，并在重启后复查运行状态。",
+                      { server: item.serverName, name: item.name },
+                    ),
+                  },
+                ]
+              : [];
+          const inlineAiIntents = compact ? [] : aiIntents;
+          const overflowAiIntents = compact ? aiIntents : [];
+          const verifiedConfigs = (item.configPaths ?? []).filter((p) => p.startsWith("/"));
+          const verifiedPorts = (item.ports ?? []).filter(Boolean);
+          const verifiedEvidence = (item.evidence ?? []).filter(Boolean);
+          const hasVerifiedMeta =
+            verifiedConfigs.length > 0 || verifiedPorts.length > 0 || verifiedEvidence.length > 0;
 
           return (
             <div
@@ -866,6 +910,62 @@ export const ServiceListCard = memo(function ServiceListCard({
                   </p>
                 )}
 
+                {hasVerifiedMeta && (
+                  <div
+                    data-testid={`service-meta-${item.serviceId}`}
+                    className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-3 text-10 text-fg-subtle"
+                  >
+                    {verifiedConfigs.length > 0 && (
+                      <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                        <FileCode2 size={10} className="shrink-0 opacity-75" />
+                        {!stale && sessionId && onOpenRemotePath ? (
+                          <button
+                            type="button"
+                            data-testid={`service-config-path-${item.serviceId}`}
+                            title={verifiedConfigs.join("\n")}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onOpenRemotePath(verifiedConfigs[0], targetSessionFor(item));
+                            }}
+                            className="min-w-0 truncate font-mono text-10 text-accent hover:underline cursor-pointer"
+                          >
+                            {verifiedConfigs[0]}
+                          </button>
+                        ) : (
+                          <span
+                            title={verifiedConfigs.join("\n")}
+                            className="min-w-0 truncate font-mono text-10 text-fg-muted select-text"
+                          >
+                            {verifiedConfigs[0]}
+                          </span>
+                        )}
+                        {verifiedConfigs.length > 1 && (
+                          <span className="shrink-0 text-fg-subtle">
+                            +{verifiedConfigs.length - 1}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {verifiedPorts.length > 0 && (
+                      <span
+                        title={verifiedPorts.join(", ")}
+                        className="truncate font-mono text-10 text-fg-subtle select-text"
+                      >
+                        {t("端口")}：{verifiedPorts.slice(0, 3).join(", ")}
+                        {verifiedPorts.length > 3 ? ` +${verifiedPorts.length - 3}` : ""}
+                      </span>
+                    )}
+                    {verifiedEvidence.length > 0 && (
+                      <span
+                        title={verifiedEvidence.join(" · ")}
+                        className="truncate text-10 text-fg-subtle/85 select-text"
+                      >
+                        {t("验证来源")}：{verifiedEvidence.slice(0, 2).join(" · ")}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {rowState.message &&
                   (rowState.phase === "failed" ||
                     rowState.phase === "unverified" ||
@@ -928,7 +1028,37 @@ export const ServiceListCard = memo(function ServiceListCard({
                   );
                 })}
 
-                {overflowSpecs.length > 0 && (
+                {inlineAiIntents.map((intent) => {
+                  const isDisabled = !intent.enabled;
+                  const tip = !intent.enabled
+                    ? disabledReasonText(intent.disabledReason, t)
+                    : intent.label;
+                  return (
+                    <button
+                      key={intent.id}
+                      type="button"
+                      data-testid={`service-ai-${intent.id}-${item.serviceId}`}
+                      disabled={isDisabled}
+                      title={tip}
+                      onClick={() => onAskServiceIntent?.(intent.prompt)}
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-11 font-medium transition-colors",
+                        isDisabled
+                          ? "cursor-not-allowed bg-fg/[0.03] text-fg-subtle opacity-50"
+                          : "cursor-pointer bg-fg/[0.06] text-fg hover:bg-fg/[0.11]",
+                      )}
+                    >
+                      {intent.id === "inspect" ? (
+                        <Search size={11} className="shrink-0" />
+                      ) : (
+                        <RotateCw size={11} className="shrink-0" />
+                      )}
+                      <span>{intent.label}</span>
+                    </button>
+                  );
+                })}
+
+                {(overflowSpecs.length > 0 || overflowAiIntents.length > 0) && (
                   <>
                     <button
                       type="button"
@@ -994,6 +1124,47 @@ export const ServiceListCard = memo(function ServiceListCard({
                               {!spec.enabled && (
                                 <span className="text-10 text-fg-subtle">
                                   {disabledReasonText(spec.disabledReason, t)}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                        {overflowAiIntents.map((intent) => {
+                          const isDisabled = !intent.enabled;
+                          return (
+                            <button
+                              key={intent.id}
+                              type="button"
+                              role="menuitem"
+                              data-testid={`service-menu-ai-${intent.id}-${item.serviceId}`}
+                              disabled={isDisabled}
+                              title={
+                                !intent.enabled
+                                  ? disabledReasonText(intent.disabledReason, t)
+                                  : undefined
+                              }
+                              onClick={() => {
+                                setOpenMenu(null);
+                                onAskServiceIntent?.(intent.prompt);
+                              }}
+                              className={cn(
+                                "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-11 transition-colors",
+                                isDisabled
+                                  ? "cursor-not-allowed text-fg-subtle opacity-55"
+                                  : "cursor-pointer text-fg hover:bg-fg/[0.08]",
+                              )}
+                            >
+                              <span className="flex w-3 shrink-0 items-center justify-center">
+                                {intent.id === "inspect" ? (
+                                  <Search size={11} className="shrink-0" />
+                                ) : (
+                                  <RotateCw size={11} className="shrink-0" />
+                                )}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">{intent.label}</span>
+                              {!intent.enabled && (
+                                <span className="text-10 text-fg-subtle">
+                                  {disabledReasonText(intent.disabledReason, t)}
                                 </span>
                               )}
                             </button>

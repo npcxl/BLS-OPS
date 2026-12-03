@@ -188,7 +188,7 @@ pub fn builtin_tool_allowed(name: &str, builtins: Option<&[String]>) -> bool {
     };
     let has = |id: &str| list.iter().any(|item| item == id);
     match name {
-        "run_shell" | "shell" | "discover_services" => [
+        "run_shell" | "shell" | "discover_services" | "show_service_list" => [
             "inspect", "logs", "docker", "nginx", "systemd", "dns", "database",
         ]
         .iter()
@@ -343,8 +343,8 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                     "name": "show_service_list",
                     "description": tr(
                         lang,
-                        "展示经后端核验的结构化可操作服务列表（service-list.v1）。必须只传入本轮 discover_services 返回的 serviceIds；模型不提供命令、可执行 URL、审批状态或权限。展示成功后正文不要再用 Markdown 表格重复列同一批服务，只补充卡片外结论或配置路径。",
-                        "Display a backend-verified interactive service list (service-list.v1). Only pass serviceIds returned by discover_services in this run; never supply commands, URLs, approval states or permissions. After success, do not repeat the same services in a Markdown table — only add conclusions or extra context.",
+                        "展示结构化服务卡片（service-list.v1）。既可传入本轮 discover_services 返回的 serviceIds，也可直接提交 AI 通过通用工具（run_shell / read_file / list_dir）自主探索确认的通用 services 列表（支持任意未预置服务，含渐进式结果、配置路径、端口与验证来源；后端会核验目标与文件存在性）。不要编造命令、URL、审批状态或权限；展示成功后正文不要再用 Markdown 表格重复列同一批服务。",
+                        "Display structured interactive service cards (service-list.v1). Accepts verified serviceIds from discover_services AND/OR generic services discovered autonomously via run_shell / read_file / list_dir (for any service, including unadapted daemons, with progressive status, configPaths, ports, and evidence; backend verifies targets and file existence). Never invent commands, URLs, approval states or permissions; do not repeat the same services in a Markdown table after success.",
                     ),
                     "parameters": {
                         "type": "object",
@@ -361,10 +361,49 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                             "serviceIds": {
                                 "type": "array",
                                 "items": { "type": "string" },
-                                "description": tr(lang, "本轮 discover_services 返回的已核验 serviceId 列表", "Verified serviceId list returned by discover_services in this run")
+                                "description": tr(lang, "可选：本轮 discover_services 返回的已核验 serviceId 列表", "Optional: verified serviceId list returned by discover_services in this run")
+                            },
+                            "services": {
+                                "type": "array",
+                                "description": tr(
+                                    lang,
+                                    "可选：AI 通过通用工具实际查到的通用服务条目（适用于未预置服务或渐进式调查结果；仅填写本轮实际查到的事实）",
+                                    "Optional: generic service entries verified via general tools in this run (for unadapted services or progressive findings; include only verified facts)"
+                                ),
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": { "type": "string" },
+                                        "kind": { "type": "string", "description": "systemd / docker / k8s / supervisor / pm2 / process / unknown" },
+                                        "status": { "type": "string", "description": "running / stopped / failed / degraded / detected / unknown" },
+                                        "statusText": { "type": "string" },
+                                        "summary": { "type": "string" },
+                                        "target": {
+                                            "type": "object",
+                                            "properties": {
+                                                "type": { "type": "string", "description": "systemd / docker / k8s / supervisor / pm2 / process / unknown" },
+                                                "unit": { "type": "string" },
+                                                "containerId": { "type": "string" },
+                                                "containerName": { "type": "string" },
+                                                "context": { "type": "string" },
+                                                "namespace": { "type": "string" },
+                                                "resourceKind": { "type": "string" },
+                                                "resourceName": { "type": "string" },
+                                                "program": { "type": "string" },
+                                                "appName": { "type": "string" },
+                                                "identifier": { "type": "string" },
+                                                "detail": { "type": "string" }
+                                            }
+                                        },
+                                        "configPaths": { "type": "array", "items": { "type": "string" } },
+                                        "ports": { "type": "array", "items": { "type": "string" } },
+                                        "evidence": { "type": "array", "items": { "type": "string" } }
+                                    },
+                                    "required": ["name"]
+                                }
                             }
                         },
-                        "required": ["type", "title", "serviceIds"]
+                        "required": ["type", "title"]
                     }
                 }
             }),
@@ -377,20 +416,20 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                     "name": "discover_services",
                     "description": tr(
                         lang,
-                        "只读发现当前服务器上的真实服务（Docker 容器、Compose 服务、systemd 单元、Nginx 实例与站点、Kubernetes 工作负载/Pod、Supervisor、PM2），返回后端核验过的 serviceId、支持的操作（查看配置/重启/启停等）与摘要。凡用户查询的服务支持查看配置或重启，均应调用本工具并随后调用 show_service_list 列卡片。",
-                        "Read-only discovery of real services on the current server (Docker containers, Compose services, systemd units, Nginx instances/sites, Kubernetes workloads/pods, Supervisor, PM2). Returns backend-verified serviceIds, supported actions (view config / restart / control), and summaries so matching services can be shown as cards via show_service_list.",
+                        "快速只读探测常见服务管理器（Docker、Compose、Podman、Swarm、systemd、OpenRC、K8s/k3s、Helm、Nginx、Caddy、Apache、HAProxy、Traefik、Supervisor、PM2、Cron），返回后端核验过的 serviceId 与摘要。若目标服务未被本工具覆盖，可直接使用 run_shell / read_file / list_dir 自主调查进程、端口、启动参数与配置，再用 show_service_list 的 services 字段展示结构化卡片。",
+                        "Fast read-only discovery for common service managers (Docker, Compose, Podman, Swarm, systemd, OpenRC, K8s/k3s, Helm, Nginx, Caddy, Apache, HAProxy, Traefik, Supervisor, PM2, Cron), returning backend-verified serviceIds. For any service not covered here, investigate autonomously with run_shell / read_file / list_dir and present cards via show_service_list(services: [...]).",
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "kind": {
                                 "type": "string",
-                                "enum": ["all", "docker", "compose", "systemd", "nginx", "k8s", "supervisor", "pm2"],
-                                "description": tr(lang, "可选：按服务管理器类型过滤，默认 all；查具体服务名（如 mysql/redis）请用 all + filter", "Optional manager filter; defaults to all. To find a specific service (e.g. mysql/redis), use all + filter")
+                                "enum": ["all", "docker", "compose", "podman", "swarm", "systemd", "openrc", "nginx", "caddy", "apache", "haproxy", "traefik", "k8s", "helm", "supervisor", "pm2", "cron"],
+                                "description": tr(lang, "可选：按服务管理器类型过滤，默认 all；查具体服务名（如 mysql/redis/caddy）请用 all + filter", "Optional manager filter; defaults to all. To find a specific service (e.g. mysql/redis/caddy), use all + filter")
                             },
                             "filter": {
                                 "type": "string",
-                                "description": tr(lang, "可选：按服务名或关键字过滤（如 mysql、redis、nginx）", "Optional service name or keyword filter (e.g. mysql, redis, nginx)")
+                                "description": tr(lang, "可选：按服务名或关键字过滤（如 mysql、redis、caddy、nginx）", "Optional service name or keyword filter (e.g. mysql, redis, caddy, nginx)")
                             }
                         },
                         "required": []

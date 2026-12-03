@@ -807,6 +807,14 @@ export interface ServiceListItem {
   actions: ServiceActionSpec[];
   verifiedAt: number;
   fromHistory?: boolean;
+  /** 本次核验存在且属于当前服务器的配置文件路径（可作为远端文件入口）。 */
+  configPaths?: string[];
+  /** 已核验的监听端口列表（如 `80/tcp`、`127.0.0.1:9000`）。 */
+  ports?: string[];
+  /** 验证来源摘要（如 `systemctl show`、`ss -tlnp`、`进程启动参数`）。 */
+  evidence?: string[];
+  /** 渐进式识别到的运行方式文案（未确认管理方式时展示「待确认」等）。 */
+  managedLabel?: string | null;
 }
 
 export interface ServiceListPayload {

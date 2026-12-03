@@ -62,6 +62,8 @@ export interface ChatColumnProps {
   onDecideApproval?: (allow: boolean, callId: string, taskId: string) => void;
   /** 点击服务列表里的「详情」：在右栏打开对应服务详情。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
+  /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
+  onAskServiceIntent?: (prompt: string) => void;
 }
 
 export function ChatColumn({
@@ -100,6 +102,7 @@ export function ChatColumn({
   approvals,
   onDecideApproval,
   onOpenServiceDetail,
+  onAskServiceIntent,
 }: ChatColumnProps) {
   const { t } = useTranslation();
   // 贴底判定不在这里做：真实输入（滚轮 / 触摸 / 按键）在 `useChatScroll` 里监听。
@@ -149,6 +152,7 @@ export function ChatColumn({
               onRetryMessage={retryInterrupted}
               onResendMessage={resendMessage}
               onOpenServiceDetail={onOpenServiceDetail}
+              onAskServiceIntent={onAskServiceIntent}
             />
 
               {/* 部署过程：面板只读步骤与状态，执行循环与取消标记留在页面。 */}

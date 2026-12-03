@@ -339,6 +339,18 @@ pub struct ServiceListItem {
     pub verified_at: i64,
     #[serde(default)]
     pub from_history: bool,
+    /// 本轮在当前服务器上实测确认存在的配置路径（仅核验通过才作为可点击远程文件入口）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_paths: Vec<String>,
+    /// 本轮实测查到的监听端口（如 `80/tcp`、`443/tcp`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<String>,
+    /// 本条服务状态的核验来源（如 `systemctl show`、`进程启动参数`、`ss -tlnp`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    /// 运行方式展示标签（特别是未知/渐进式识别服务，如「待确认」「检测到进程」）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,7 +371,55 @@ pub struct ServiceListPayload {
     pub verified_at: i64,
 }
 
+/// AI 自主探索发现的通用服务目标（由后端按白名单规则二次核验后再绑定可执行目标）。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedServiceTargetInput {
+    /// `systemd` / `docker` / `compose` / `k8s` / `podman` / `supervisor` / `pm2` / `process` / `unknown`
+    #[serde(alias = "kind")]
+    pub r#type: Option<String>,
+    pub unit: Option<String>,
+    pub container_id: Option<String>,
+    pub container_name: Option<String>,
+    pub project: Option<String>,
+    pub service: Option<String>,
+    pub context: Option<String>,
+    pub namespace: Option<String>,
+    pub resource_kind: Option<String>,
+    pub resource_name: Option<String>,
+    pub program: Option<String>,
+    pub app_name: Option<String>,
+    pub identifier: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// AI 自主探索后提交的通用服务条目（无需预置专用适配器即可渲染统一服务卡片）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedServiceInput {
+    pub name: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub status_text: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub target: Option<ReportedServiceTargetInput>,
+    #[serde(default)]
+    pub config_paths: Vec<String>,
+    #[serde(default)]
+    pub ports: Vec<String>,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+}
+
 /// 模型调用 `show_service_list` 的入参（支持 `service-list.v1`）。
+///
+/// 既可引用本轮 `discover_services` 返回的 `serviceIds`，也可直接提交 AI 通过通用工具
+/// 自主调查得到的 `services` 结构化条目（由后端核验目标与配置路径后再注册展示）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShowServiceListRequest {
@@ -369,6 +429,8 @@ pub struct ShowServiceListRequest {
     pub title: Option<String>,
     #[serde(default, alias = "service_ids")]
     pub service_ids: Vec<String>,
+    #[serde(default)]
+    pub services: Vec<ReportedServiceInput>,
 }
 
 /// 模型调用 `discover_services` 的入参。
@@ -3237,6 +3299,10 @@ pub async fn discover_services_live(
                         actions,
                         verified_at: now,
                         from_history: false,
+                        config_paths: Vec::new(),
+                        ports: Vec::new(),
+                        evidence: Vec::new(),
+                        managed_label: None,
                     });
                 }
             }
@@ -3350,6 +3416,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
                 systemd_added += 1;
                 if systemd_added >= systemd_cap && text_filter.is_empty() {
@@ -3457,6 +3527,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -3497,6 +3571,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -3573,6 +3651,10 @@ pub async fn discover_services_live(
                 actions,
                 verified_at: now,
                 from_history: false,
+                config_paths: Vec::new(),
+                ports: Vec::new(),
+                evidence: Vec::new(),
+                managed_label: None,
             });
         }
     }
@@ -3670,6 +3752,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
                 k8s_workloads_added += 1;
             }
@@ -3745,6 +3831,10 @@ pub async fn discover_services_live(
                         actions,
                         verified_at: now,
                         from_history: false,
+                        config_paths: Vec::new(),
+                        ports: Vec::new(),
+                        evidence: Vec::new(),
+                        managed_label: None,
                     });
                 }
 
@@ -3914,6 +4004,10 @@ pub async fn discover_services_live(
                         actions,
                         verified_at: now,
                         from_history: false,
+                        config_paths: Vec::new(),
+                        ports: Vec::new(),
+                        evidence: Vec::new(),
+                        managed_label: None,
                     });
                 }
             }
@@ -3960,6 +4054,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -4042,6 +4140,10 @@ pub async fn discover_services_live(
                         actions,
                         verified_at: now,
                         from_history: false,
+                        config_paths: Vec::new(),
+                        ports: Vec::new(),
+                        evidence: Vec::new(),
+                        managed_label: None,
                     });
                 }
             }
@@ -4092,7 +4194,7 @@ pub async fn discover_services_live(
                     }
                     let status = map_docker_status(state_raw);
                     let target = ServiceTarget::Podman {
-                        container_id: cid,
+                        container_id: cid.to_string(),
                         container_name: cname.clone(),
                         image,
                     };
@@ -4113,6 +4215,10 @@ pub async fn discover_services_live(
                         actions,
                         verified_at: now,
                         from_history: false,
+                        config_paths: Vec::new(),
+                        ports: Vec::new(),
+                        evidence: Vec::new(),
+                        managed_label: None,
                     });
                 }
             }
@@ -4179,6 +4285,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+config_paths: Vec::new(),
+ports: Vec::new(),
+evidence: Vec::new(),
+managed_label: None,
                 });
             }
         }
@@ -4254,6 +4364,10 @@ pub async fn discover_services_live(
                         actions,
                         verified_at: now,
                         from_history: false,
+                        config_paths: Vec::new(),
+                        ports: Vec::new(),
+                        evidence: Vec::new(),
+                        managed_label: None,
                     });
                 }
             }
@@ -4298,6 +4412,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -4351,6 +4469,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -4412,6 +4534,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -4464,6 +4590,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -4516,6 +4646,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+                    config_paths: Vec::new(),
+                    ports: Vec::new(),
+                    evidence: Vec::new(),
+                    managed_label: None,
                 });
             }
         }
@@ -4577,6 +4711,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+config_paths: Vec::new(),
+ports: Vec::new(),
+evidence: Vec::new(),
+managed_label: None,
                 });
             }
         }
@@ -4624,6 +4762,10 @@ pub async fn discover_services_live(
                     actions,
                     verified_at: now,
                     from_history: false,
+config_paths: Vec::new(),
+ports: Vec::new(),
+evidence: Vec::new(),
+managed_label: None,
                 });
                 cron_count += 1;
             }
@@ -4669,6 +4811,10 @@ pub async fn discover_services_live(
                         actions,
                         verified_at: now,
                         from_history: false,
+config_paths: Vec::new(),
+ports: Vec::new(),
+evidence: Vec::new(),
+managed_label: None,
                     });
                     *cron_count += 1;
                 }
@@ -5076,6 +5222,10 @@ pub async fn reverify_service_live(
         actions,
         verified_at: now,
         from_history: false,
+        config_paths: Vec::new(),
+        ports: Vec::new(),
+        evidence: Vec::new(),
+        managed_label: None,
         ..item.clone()
     };
     registry.upsert_verified(updated.clone());
@@ -7559,42 +7709,154 @@ pub async fn fetch_service_detail_live(
             (item.status, item.status_text.clone(), sections)
         }
         ServiceTarget::Unknown { identifier, detail } => {
-            let sections = vec![
-                ServiceDetailSection {
-                    kind: ServiceDetailSectionKind::Overview,
-                    title: "概览".to_string(),
+            let mut overview_fields = vec![
+                ServiceDetailField {
+                    label: "标识".to_string(),
+                    value: identifier.clone(),
                     state: Some("ok".to_string()),
-                    reason: None,
-                    fields: vec![
-                        ServiceDetailField {
-                            label: "标识".to_string(),
-                            value: identifier.clone(),
-                            state: Some("ok".to_string()),
-                            mono: true,
-                        },
-                        ServiceDetailField {
-                            label: "说明".to_string(),
-                            value: detail.clone().unwrap_or_else(|| {
-                                "无现成服务适配能力，仅提供只读概览".to_string()
-                            }),
-                            state: Some("ok".to_string()),
-                            mono: false,
-                        },
-                    ],
-                    items: Vec::new(),
+                    mono: true,
                 },
-                ServiceDetailSection {
-                    kind: ServiceDetailSectionKind::ConfigFiles,
-                    title: "配置".to_string(),
-                    state: Some("unavailable".to_string()),
-                    reason: Some("该服务类型暂无结构化配置读取适配器".to_string()),
-                    fields: Vec::new(),
-                    items: Vec::new(),
+                ServiceDetailField {
+                    label: "运行方式".to_string(),
+                    value: item
+                        .managed_label
+                        .clone()
+                        .unwrap_or_else(|| "待确认".to_string()),
+                    state: Some("ok".to_string()),
+                    mono: false,
+                },
+                ServiceDetailField {
+                    label: "说明".to_string(),
+                    value: detail.clone().unwrap_or_else(|| {
+                        if !item.summary.trim().is_empty() {
+                            item.summary.clone()
+                        } else {
+                            "通过通用工具发现的服务，可在核实管理方式后执行操作".to_string()
+                        }
+                    }),
+                    state: Some("ok".to_string()),
+                    mono: false,
                 },
             ];
+            if !item.evidence.is_empty() {
+                overview_fields.push(ServiceDetailField {
+                    label: "验证来源".to_string(),
+                    value: item.evidence.join(" · "),
+                    state: Some("ok".to_string()),
+                    mono: false,
+                });
+            }
+
+            let mut sections = vec![ServiceDetailSection {
+                kind: ServiceDetailSectionKind::Overview,
+                title: "概览".to_string(),
+                state: Some("ok".to_string()),
+                reason: None,
+                fields: overview_fields,
+                items: Vec::new(),
+            }];
+
+            if !item.ports.is_empty() {
+                sections.push(ServiceDetailSection {
+                    kind: ServiceDetailSectionKind::Ports,
+                    title: "监听端口".to_string(),
+                    state: Some("ok".to_string()),
+                    reason: None,
+                    fields: item
+                        .ports
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, port)| ServiceDetailField {
+                            label: format!("端口 {}", idx + 1),
+                            value: port.clone(),
+                            state: Some("ok".to_string()),
+                            mono: true,
+                        })
+                        .collect(),
+                    items: Vec::new(),
+                });
+            }
+
+            let mut config_items = Vec::new();
+            for path in item.config_paths.iter().take(6) {
+                let Some(safe_path) = sanitize_candidate_config_path(path) else {
+                    continue;
+                };
+                let cmd = format!(
+                    "[ -f {} ] && head -c {} {}",
+                    shell_quote(&safe_path),
+                    MAX_CONFIG_PREVIEW_BYTES,
+                    shell_quote(&safe_path)
+                );
+                let label = std::path::Path::new(&safe_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&safe_path)
+                    .to_string();
+                match mgr.exec(session_id, &cmd, Duration::from_secs(6)).await {
+                    Ok(res) if res.exit_code == Some(0) => {
+                        let (clean, redacted) = sanitize_config_text(&res.stdout);
+                        config_items.push(ServiceDetailConfigItem {
+                            label,
+                            path: safe_path,
+                            source: Some("已核验配置".to_string()),
+                            readable: true,
+                            content: Some(clean),
+                            redacted,
+                            state: Some("ok".to_string()),
+                        });
+                    }
+                    _ => {
+                        config_items.push(ServiceDetailConfigItem {
+                            label,
+                            path: safe_path,
+                            source: Some("已记录路径".to_string()),
+                            readable: false,
+                            content: None,
+                            redacted: false,
+                            state: Some("unread".to_string()),
+                        });
+                    }
+                }
+            }
+
+            sections.push(ServiceDetailSection {
+                kind: ServiceDetailSectionKind::ConfigFiles,
+                title: "配置".to_string(),
+                state: Some(if config_items.is_empty() {
+                    "unread".to_string()
+                } else {
+                    "ok".to_string()
+                }),
+                reason: if config_items.is_empty() {
+                    Some("尚未确认配置文件路径，可点击「让 AI 核查」继续调查".to_string())
+                } else {
+                    None
+                },
+                fields: Vec::new(),
+                items: config_items,
+            });
             (item.status, item.status_text.clone(), sections)
         }
     };
+
+    let mut sections = sections;
+    // 若 AI 探索附带了已核验来源且概览里尚未展示，补充到概览尾部便于溯源。
+    if !item.evidence.is_empty() {
+        if let Some(overview) = sections
+            .iter_mut()
+            .find(|sec| sec.kind == ServiceDetailSectionKind::Overview)
+        {
+            if !overview.fields.iter().any(|f| f.label == "验证来源") {
+                overview.fields.push(ServiceDetailField {
+                    label: "验证来源".to_string(),
+                    value: item.evidence.join(" · "),
+                    state: Some("ok".to_string()),
+                    mono: false,
+                });
+            }
+        }
+    }
 
     Ok(ServiceDetailPayload {
         schema_type: SERVICE_DETAIL_SCHEMA.to_string(),
@@ -7610,6 +7872,551 @@ pub async fn fetch_service_detail_live(
         fetched_at: now,
         sections,
     })
+}
+
+pub fn parse_reported_status(raw: Option<&str>) -> (ServiceStatus, &'static str) {
+    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "running" | "active" | "up" | "online" | "运行中" => (ServiceStatus::Running, "运行中"),
+        "stopped" | "inactive" | "exited" | "dead" | "已停止" => {
+            (ServiceStatus::Stopped, "已停止")
+        }
+        "failed" | "error" | "crashed" | "异常" | "失败" => (ServiceStatus::Failed, "异常"),
+        "restarting" | "activating" | "重启中" => (ServiceStatus::Restarting, "重启中"),
+        "degraded" | "partial" | "降级" => (ServiceStatus::Degraded, "降级"),
+        "enabled" | "已启用" => (ServiceStatus::Enabled, "已启用"),
+        "disabled" | "已禁用" => (ServiceStatus::Disabled, "已禁用"),
+        "detected" | "process" | "检测到进程" => (ServiceStatus::Running, "检测到进程"),
+        _ => (ServiceStatus::Unknown, "待确认"),
+    }
+}
+
+/// 严格校验 AI 上报的配置路径：仅接受绝对 POSIX 文件路径，拒绝相对路径、上级目录跳转与控制字符。
+pub fn sanitize_candidate_config_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with('/')
+        || trimmed.len() > 512
+        || trimmed.contains("..")
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\n' | '\r' | '\0' | '`' | '$' | ';' | '|'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn clean_short_list(items: &[String], max_items: usize, max_chars: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        if !out.contains(&clipped) {
+            out.push(clipped);
+        }
+        if out.len() >= max_items {
+            break;
+        }
+    }
+    out
+}
+
+/// 测试/离线环境使用：按纯规则校验结构化目标并注册 AI 上报的通用服务（不做远端 SSH 验证）。
+pub fn register_reported_services_offline(
+    registry: &ServiceRegistry,
+    task_id: &str,
+    workspace_id: Option<&str>,
+    server_id: Option<&str>,
+    server_name: &str,
+    session_id: &str,
+    permission_mode: PermissionMode,
+    inputs: &[ReportedServiceInput],
+) -> Vec<ServiceListItem> {
+    let now = crate::db::AppDb::now();
+    let mut items = Vec::new();
+    for input in inputs.iter().take(40) {
+        let name = input.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let (status, default_text) = parse_reported_status(input.status.as_deref());
+        let status_text = input
+            .status_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_text)
+            .chars()
+            .take(48)
+            .collect::<String>();
+        let mut config_paths: Vec<String> = Vec::new();
+        for p in &input.config_paths {
+            if let Some(clean) = sanitize_candidate_config_path(p) {
+                if !config_paths.contains(&clean) {
+                    config_paths.push(clean);
+                }
+                if config_paths.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        let ports = clean_short_list(&input.ports, 8, 48);
+        let evidence = clean_short_list(&input.evidence, 6, 80);
+        let (target, managed_label) = resolve_reported_target_static(name, input);
+        let kind = target.service_kind();
+        let actions = compute_service_actions(&target, status, permission_mode, true, true);
+        let summary = input
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(180).collect::<String>())
+            .unwrap_or_else(|| {
+                if !ports.is_empty() {
+                    format!("监听 {}", ports.join("、"))
+                } else {
+                    status_text.clone()
+                }
+            });
+        items.push(ServiceListItem {
+            service_id: registry.next_id("svc"),
+            workspace_id: workspace_id.map(str::to_string),
+            server_id: server_id.map(str::to_string),
+            server_name: server_name.to_string(),
+            session_id: session_id.to_string(),
+            kind,
+            name: name.chars().take(120).collect(),
+            status,
+            status_text,
+            summary,
+            target,
+            actions,
+            verified_at: now,
+            from_history: false,
+            config_paths,
+            ports,
+            evidence,
+            managed_label,
+        });
+    }
+    if !items.is_empty() {
+        registry.register_for_task(task_id, items.clone());
+    }
+    items
+}
+
+fn resolve_reported_target_static(
+    name: &str,
+    input: &ReportedServiceInput,
+) -> (ServiceTarget, Option<String>) {
+    let target_type = input
+        .target
+        .as_ref()
+        .and_then(|t| t.r#type.as_deref())
+        .or(input.kind.as_deref())
+        .unwrap_or("unknown")
+        .trim()
+        .to_ascii_lowercase();
+    let t = input.target.as_ref();
+
+    match target_type.as_str() {
+        "systemd" => {
+            if let Some(unit) = t
+                .and_then(|v| v.unit.as_deref())
+                .and_then(|u| validate_unit(u).ok())
+            {
+                return (
+                    ServiceTarget::Systemd {
+                        unit: unit.to_string(),
+                    },
+                    Some("systemd".to_string()),
+                );
+            }
+        }
+        "docker" => {
+            if let Some(cid) = t
+                .and_then(|v| v.container_id.as_deref())
+                .and_then(|id| validate_container(id).ok())
+            {
+                let cname = t
+                    .and_then(|v| v.container_name.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name)
+                    .to_string();
+                return (
+                    ServiceTarget::Docker {
+                        container_id: cid.to_string(),
+                        container_name: cname,
+                        image: None,
+                    },
+                    Some("Docker".to_string()),
+                );
+            }
+        }
+        "k8s" | "kubernetes" | "k3s" => {
+            if let (Some(ns), Some(rk), Some(rn)) = (
+                t.and_then(|v| v.namespace.as_deref())
+                    .and_then(|v| validate_k8s_ident(v, "namespace").ok()),
+                t.and_then(|v| v.resource_kind.as_deref())
+                    .and_then(|v| validate_k8s_ident(v, "kind").ok()),
+                t.and_then(|v| v.resource_name.as_deref())
+                    .and_then(|v| validate_k8s_ident(v, "name").ok()),
+            ) {
+                let context = t
+                    .and_then(|v| v.context.as_deref())
+                    .and_then(|c| validate_k8s_ident(c, "context").ok());
+                return (
+                    ServiceTarget::K8s {
+                        context,
+                        namespace: ns,
+                        resource_kind: rk,
+                        resource_name: rn,
+                    },
+                    Some("Kubernetes".to_string()),
+                );
+            }
+        }
+        "supervisor" => {
+            if let Some(program) = t
+                .and_then(|v| v.program.as_deref())
+                .and_then(|p| validate_managed_service_ident(p, "program").ok())
+            {
+                return (
+                    ServiceTarget::Supervisor {
+                        program,
+                        config_path: input
+                            .config_paths
+                            .first()
+                            .and_then(|p| sanitize_candidate_config_path(p)),
+                    },
+                    Some("Supervisor".to_string()),
+                );
+            }
+        }
+        "pm2" => {
+            if let Some(app_name) = t
+                .and_then(|v| v.app_name.as_deref())
+                .and_then(|p| validate_managed_service_ident(p, "pm2").ok())
+            {
+                return (
+                    ServiceTarget::Pm2 {
+                        app_name,
+                        pm_id: None,
+                        exec_path: None,
+                        cwd: None,
+                    },
+                    Some("PM2".to_string()),
+                );
+            }
+        }
+        "process" => {
+            return (
+                ServiceTarget::Unknown {
+                    identifier: t
+                        .and_then(|v| v.identifier.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name)
+                        .to_string(),
+                    detail: t
+                        .and_then(|v| v.detail.clone())
+                        .or_else(|| input.summary.clone()),
+                },
+                Some("进程 · 待确认".to_string()),
+            );
+        }
+        _ => {}
+    }
+
+    let label = match target_type.as_str() {
+        "" | "unknown" | "other" | "systemd" | "docker" | "k8s" | "kubernetes" | "k3s"
+        | "supervisor" | "pm2" => Some("待确认".to_string()),
+        "binary" => Some("二进制 · 待确认".to_string()),
+        "script" => Some("脚本 · 待确认".to_string()),
+        other => Some(other.chars().take(24).collect()),
+    };
+    (
+        ServiceTarget::Unknown {
+            identifier: t
+                .and_then(|v| v.identifier.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(name)
+                .to_string(),
+            detail: t
+                .and_then(|v| v.detail.clone())
+                .or_else(|| input.summary.clone()),
+        },
+        label,
+    )
+}
+
+/// 实时核验并注册 AI 通过通用工具自主探索发现的服务。
+///
+/// 安全与真实性边界：
+/// - 若模型声明了可执行目标（systemd / docker / k8s），后端必须在当前 SSH 会话上实测存在才
+///   放行对应类型化操作按钮；否则安全降级为 `ServiceTarget::Unknown`（仅详情 + 交由 AI 核查）。
+/// - `configPaths` 逐条在当前服务器上做 `[ -f <path> ]` 实测存在性校验，不存在的路径不作为
+///   可点击远程文件入口透出。
+#[allow(clippy::too_many_arguments)]
+pub async fn verify_reported_services_live(
+    mgr: &SshSessionManager,
+    registry: &ServiceRegistry,
+    task_id: &str,
+    workspace_id: Option<&str>,
+    server_id: Option<&str>,
+    server_name: &str,
+    session_id: &str,
+    permission_mode: PermissionMode,
+    inputs: &[ReportedServiceInput],
+) -> Vec<ServiceListItem> {
+    let now = crate::db::AppDb::now();
+    // 批量核验所有候选配置路径是否真实存在于当前服务器（单次 SSH 往返）。
+    let mut candidate_paths = Vec::new();
+    for input in inputs.iter().take(40) {
+        for raw in input.config_paths.iter().take(8) {
+            if let Some(clean) = sanitize_candidate_config_path(raw) {
+                if !candidate_paths.contains(&clean) && candidate_paths.len() < 48 {
+                    candidate_paths.push(clean);
+                }
+            }
+        }
+    }
+    let mut existing_paths: HashSet<String> = HashSet::new();
+    if !candidate_paths.is_empty() {
+        let quoted: Vec<String> = candidate_paths.iter().map(|p| shell_quote(p)).collect();
+        let probe_cmd = format!(
+            "for p in {}; do [ -f \"$p\" ] && printf '%s\\n' \"$p\"; done",
+            quoted.join(" ")
+        );
+        if let Ok(res) = mgr
+            .exec(session_id, &probe_cmd, Duration::from_secs(6))
+            .await
+        {
+            for line in res.stdout.lines() {
+                let p = line.trim();
+                if !p.is_empty() {
+                    existing_paths.insert(p.to_string());
+                }
+            }
+        }
+    }
+
+    let mut items = Vec::new();
+    for input in inputs.iter().take(40) {
+        let name = input.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let (mut status, default_text) = parse_reported_status(input.status.as_deref());
+        let mut status_text = input
+            .status_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_text)
+            .chars()
+            .take(48)
+            .collect::<String>();
+
+        let config_paths: Vec<String> = input
+            .config_paths
+            .iter()
+            .filter_map(|p| sanitize_candidate_config_path(p))
+            .filter(|p| existing_paths.contains(p))
+            .take(8)
+            .collect();
+        let ports = clean_short_list(&input.ports, 8, 48);
+        let evidence = clean_short_list(&input.evidence, 6, 80);
+
+        let (static_target, static_label) = resolve_reported_target_static(name, input);
+        let (target, managed_label) = match static_target {
+            ServiceTarget::Systemd { unit } => {
+                let check_cmd = format!(
+                    "systemctl show -p LoadState,ActiveState,SubState {} 2>/dev/null",
+                    shell_quote(&unit)
+                );
+                let verified = mgr
+                    .exec(session_id, &check_cmd, Duration::from_secs(5))
+                    .await
+                    .ok()
+                    .filter(|r| r.exit_code == Some(0))
+                    .and_then(|r| {
+                        let mut load_state = "";
+                        let mut active_state = "";
+                        let mut sub_state = "";
+                        for line in r.stdout.lines() {
+                            if let Some(v) = line.strip_prefix("LoadState=") {
+                                load_state = v.trim();
+                            } else if let Some(v) = line.strip_prefix("ActiveState=") {
+                                active_state = v.trim();
+                            } else if let Some(v) = line.strip_prefix("SubState=") {
+                                sub_state = v.trim();
+                            }
+                        }
+                        if load_state.is_empty() || load_state == "not-found" {
+                            None
+                        } else {
+                            Some((active_state.to_string(), sub_state.to_string()))
+                        }
+                    });
+                if let Some((active, sub)) = verified {
+                    status = map_systemd_status(&active, &sub);
+                    status_text = format!("{active} ({sub})");
+                    (ServiceTarget::Systemd { unit }, Some("systemd".to_string()))
+                } else {
+                    (
+                        ServiceTarget::Unknown {
+                            identifier: name.to_string(),
+                            detail: input.summary.clone(),
+                        },
+                        Some("待确认".to_string()),
+                    )
+                }
+            }
+            ServiceTarget::Docker {
+                container_id,
+                container_name,
+                ..
+            } => {
+                let check_cmd = format!(
+                    "docker inspect --format '{{{{.Id}}}}\t{{{{.Name}}}}\t{{{{.State.Status}}}}\t{{{{.Config.Image}}}}' {} 2>/dev/null",
+                    shell_quote(&container_id)
+                );
+                let verified = mgr
+                    .exec(session_id, &check_cmd, Duration::from_secs(5))
+                    .await
+                    .ok()
+                    .filter(|r| r.exit_code == Some(0))
+                    .and_then(|r| {
+                        let line = r.stdout.lines().next()?.trim();
+                        let parts: Vec<&str> = line.split('\t').collect();
+                        let id = parts.first()?.trim();
+                        if id.is_empty() {
+                            return None;
+                        }
+                        let cname = parts
+                            .get(1)
+                            .map(|s| s.trim().trim_start_matches('/').to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| container_name.clone());
+                        let state = parts.get(2).copied().unwrap_or("").trim().to_string();
+                        let img = parts
+                            .get(3)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        Some((id.to_string(), cname, state, img))
+                    });
+                if let Some((id, cname, state, image)) = verified {
+                    status = map_docker_status(&state);
+                    if !state.is_empty() {
+                        status_text = state;
+                    }
+                    (
+                        ServiceTarget::Docker {
+                            container_id: id,
+                            container_name: cname,
+                            image,
+                        },
+                        Some("Docker".to_string()),
+                    )
+                } else {
+                    (
+                        ServiceTarget::Unknown {
+                            identifier: name.to_string(),
+                            detail: input.summary.clone(),
+                        },
+                        Some("待确认".to_string()),
+                    )
+                }
+            }
+            ServiceTarget::K8s {
+                context,
+                namespace,
+                resource_kind,
+                resource_name,
+            } => {
+                let ctx_flag = match context.as_deref().filter(|v| !v.trim().is_empty()) {
+                    Some(ctx) => format!("--context {} ", shell_quote(ctx)),
+                    None => String::new(),
+                };
+                let rk_lower = resource_kind.to_ascii_lowercase();
+                let check_cmd =
+                    k8s_get_resource_command(&ctx_flag, &rk_lower, &resource_name, &namespace);
+                let ok = mgr
+                    .exec(session_id, &check_cmd, Duration::from_secs(8))
+                    .await
+                    .ok()
+                    .is_some_and(|r| r.exit_code == Some(0) && !r.stdout.trim().is_empty());
+                if ok {
+                    (
+                        ServiceTarget::K8s {
+                            context,
+                            namespace,
+                            resource_kind,
+                            resource_name,
+                        },
+                        Some("Kubernetes".to_string()),
+                    )
+                } else {
+                    (
+                        ServiceTarget::Unknown {
+                            identifier: name.to_string(),
+                            detail: input.summary.clone(),
+                        },
+                        Some("待确认".to_string()),
+                    )
+                }
+            }
+            other => (other, static_label),
+        };
+
+        let kind = target.service_kind();
+        let actions = compute_service_actions(&target, status, permission_mode, true, true);
+        let summary = input
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(180).collect::<String>())
+            .unwrap_or_else(|| {
+                if !ports.is_empty() {
+                    format!("监听 {}", ports.join("、"))
+                } else {
+                    status_text.clone()
+                }
+            });
+
+        items.push(ServiceListItem {
+            service_id: registry.next_id("svc"),
+            workspace_id: workspace_id.map(str::to_string),
+            server_id: server_id.map(str::to_string),
+            server_name: server_name.to_string(),
+            session_id: session_id.to_string(),
+            kind,
+            name: name.chars().take(120).collect(),
+            status,
+            status_text,
+            summary,
+            target,
+            actions,
+            verified_at: now,
+            from_history: false,
+            config_paths,
+            ports,
+            evidence,
+            managed_label,
+        });
+    }
+
+    if !items.is_empty() {
+        registry.register_for_task(task_id, items.clone());
+    }
+    items
 }
 
 /// 执行已验证的适配器计划，并在结束后执行只读状态复查。
@@ -7747,6 +8554,10 @@ mod tests {
             actions,
             verified_at: 1000,
             from_history: false,
+            config_paths: Vec::new(),
+            ports: Vec::new(),
+            evidence: Vec::new(),
+            managed_label: None,
         }
     }
 
@@ -8412,5 +9223,102 @@ MIIEowIBAAKCAQEAtokenbody
         let cmd = k8s_get_resource_command("", "deployment", "api", "prod");
         assert!(cmd.contains("kubectl get 'deployment'/'api' -n 'prod' -o json"));
         assert!(cmd.contains("k3s kubectl get 'deployment'/'api' -n 'prod' -o json"));
+    }
+
+    #[test]
+    fn reported_services_support_unadapted_progressive_and_typed_targets_with_path_sanitization() {
+        let registry = ServiceRegistry::default();
+        let reported = vec![
+            ReportedServiceInput {
+                name: "minio".to_string(),
+                kind: Some("process".to_string()),
+                status: Some("running".to_string()),
+                status_text: Some("检测到进程".to_string()),
+                summary: Some("监听 9000、9001 端口".to_string()),
+                target: Some(ReportedServiceTargetInput {
+                    r#type: Some("process".to_string()),
+                    ..Default::default()
+                }),
+                config_paths: vec![
+                    "/etc/minio/config.env".to_string(),
+                    "../etc/shadow".to_string(),
+                    "/etc/$(id)/bad.conf".to_string(),
+                    "/etc/minio/config.env".to_string(),
+                ],
+                ports: vec!["9000/tcp".to_string(), "9001/tcp".to_string()],
+                evidence: vec!["ps aux".to_string(), "ss -tlnp".to_string()],
+            },
+            ReportedServiceInput {
+                name: "caddy".to_string(),
+                kind: Some("systemd".to_string()),
+                status: Some("running".to_string()),
+                status_text: Some("active (running)".to_string()),
+                summary: Some("监听 80、443 端口".to_string()),
+                target: Some(ReportedServiceTargetInput {
+                    r#type: Some("systemd".to_string()),
+                    unit: Some("caddy.service".to_string()),
+                    ..Default::default()
+                }),
+                config_paths: vec!["/etc/caddy/Caddyfile".to_string()],
+                ports: vec!["80/tcp".to_string(), "443/tcp".to_string()],
+                evidence: vec!["systemctl show".to_string()],
+            },
+            ReportedServiceInput {
+                name: "evil-unit".to_string(),
+                kind: Some("systemd".to_string()),
+                status: Some("running".to_string()),
+                status_text: None,
+                summary: None,
+                target: Some(ReportedServiceTargetInput {
+                    r#type: Some("systemd".to_string()),
+                    unit: Some("caddy; rm -rf /".to_string()),
+                    ..Default::default()
+                }),
+                config_paths: Vec::new(),
+                ports: Vec::new(),
+                evidence: Vec::new(),
+            },
+        ];
+
+        let items = register_reported_services_offline(
+            &registry,
+            "task-1",
+            Some("ws-1"),
+            Some("srv-1"),
+            "prod-a",
+            "sess-1",
+            PermissionMode::Ask,
+            &reported,
+        );
+        assert_eq!(items.len(), 3);
+
+        // 1) 未适配进程服务：保留渐进式标签、去重并过滤不安全路径、仅开放只读详情动作
+        let minio = &items[0];
+        assert_eq!(minio.name, "minio");
+        assert_eq!(minio.kind, ServiceKind::Unknown);
+        assert_eq!(minio.managed_label.as_deref(), Some("进程 · 待确认"));
+        assert_eq!(minio.config_paths, vec!["/etc/minio/config.env"]);
+        assert_eq!(minio.ports, vec!["9000/tcp", "9001/tcp"]);
+        assert_eq!(minio.evidence, vec!["ps aux", "ss -tlnp"]);
+        assert_eq!(minio.actions.len(), 1);
+        assert_eq!(minio.actions[0].action, ServiceActionKind::Detail);
+
+        // 2) AI 探索并确认 systemd 目标：自动升级为类型化目标并具备重启/停止/日志动作
+        let caddy = &items[1];
+        assert_eq!(caddy.kind, ServiceKind::Systemd);
+        assert!(matches!(
+            &caddy.target,
+            ServiceTarget::Systemd { unit } if unit == "caddy.service"
+        ));
+        assert!(caddy
+            .actions
+            .iter()
+            .any(|a| a.action == ServiceActionKind::Restart && a.enabled));
+
+        // 3) 非法 unit 注入尝试：降级为 Unknown + 待确认，绝不拼装危险目标
+        let evil = &items[2];
+        assert_eq!(evil.kind, ServiceKind::Unknown);
+        assert_eq!(evil.managed_label.as_deref(), Some("待确认"));
+        assert!(matches!(&evil.target, ServiceTarget::Unknown { .. }));
     }
 }

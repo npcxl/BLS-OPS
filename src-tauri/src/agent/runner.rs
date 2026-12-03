@@ -372,6 +372,33 @@ pub(crate) trait AgentIo: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
+    /// 核验并注册 AI 通过通用工具自主探索发现的服务条目（生产实现做实时 SSH 校验）。
+    #[allow(clippy::too_many_arguments)]
+    fn verify_reported_services<'a>(
+        &'a self,
+        task_id: &'a str,
+        workspace_id: Option<&'a str>,
+        server_id: Option<&'a str>,
+        server_name: &'a str,
+        session_id: &'a str,
+        permission_mode: PermissionMode,
+        inputs: &'a [super::services::ReportedServiceInput],
+    ) -> IoFuture<'a, Vec<super::services::ServiceListItem>> {
+        let registry = self.service_registry();
+        Box::pin(async move {
+            super::services::register_reported_services_offline(
+                &registry,
+                task_id,
+                workspace_id,
+                server_id,
+                server_name,
+                session_id,
+                permission_mode,
+                inputs,
+            )
+        })
+    }
+
     /// 回读服务器上的文件：**变更 Diff 的唯一事实来源**。
     ///
     /// `Ok(None)` = 当前 IO 不支持快照（测试替身 / 降级），此时不生成变更记录，
@@ -783,6 +810,32 @@ impl AgentIo for LiveIo<'_> {
                 session_id,
                 permission_mode,
                 req,
+            )
+            .await
+        })
+    }
+
+    fn verify_reported_services<'a>(
+        &'a self,
+        task_id: &'a str,
+        workspace_id: Option<&'a str>,
+        server_id: Option<&'a str>,
+        server_name: &'a str,
+        session_id: &'a str,
+        permission_mode: PermissionMode,
+        inputs: &'a [super::services::ReportedServiceInput],
+    ) -> IoFuture<'a, Vec<super::services::ServiceListItem>> {
+        Box::pin(async move {
+            super::services::verify_reported_services_live(
+                &self.state.ssh,
+                &self.state.service_registry,
+                task_id,
+                workspace_id,
+                server_id,
+                server_name,
+                session_id,
+                permission_mode,
+                inputs,
             )
             .await
         })
@@ -3342,11 +3395,64 @@ pub(crate) async fn run_loop(
                     }
                 }
                 let registry = io.service_registry();
-                let (valid, rejected) = registry.resolve_for_display(
-                    &input.task_id,
-                    input.workspace_id.as_deref(),
-                    &req.service_ids,
-                );
+                let (mut valid, rejected) = if req.service_ids.is_empty() {
+                    (Vec::new(), Vec::new())
+                } else {
+                    registry.resolve_for_display(
+                        &input.task_id,
+                        input.workspace_id.as_deref(),
+                        &req.service_ids,
+                    )
+                };
+
+                // 支持 AI 通过通用工具自主探索后直接提交通用服务结构（services）；
+                // 要求本轮至少执行过一次成功的只读/命令探查，杜绝凭空编造卡片。
+                if !req.services.is_empty() {
+                    let has_probe_evidence = handle
+                        .snapshot()
+                        .steps
+                        .iter()
+                        .any(|step| step.state == "success");
+                    if !has_probe_evidence && valid.is_empty() {
+                        tool_messages.push(tool_error_message(
+                            &raw.id,
+                            raw.native,
+                            &raw.name,
+                            &ui(
+                                lang,
+                                "提交通用服务卡片前请先用只读工具（run_shell / read_file / list_dir / discover_services）实际核查服务器状态，不要凭猜测展示服务。",
+                                "Inspect the server with a read-only tool (run_shell / read_file / list_dir / discover_services) before reporting services — never present unverified guesses.",
+                            ),
+                        ));
+                        continue;
+                    }
+                    if !io.connected(&input.session_id).await {
+                        tool_messages.push(tool_error_message(
+                            &raw.id,
+                            raw.native,
+                            &raw.name,
+                            &ui(
+                                lang,
+                                "服务器连接已断开，无法核验服务信息",
+                                "Server session is disconnected; cannot verify reported services",
+                            ),
+                        ));
+                        continue;
+                    }
+                    let verified_reported = io
+                        .verify_reported_services(
+                            &input.task_id,
+                            input.workspace_id.as_deref(),
+                            input.server_id.as_deref(),
+                            &input.server,
+                            &input.session_id,
+                            input.permission_mode,
+                            &req.services,
+                        )
+                        .await;
+                    valid.extend(verified_reported);
+                }
+
                 if valid.is_empty() {
                     tool_messages.push(tool_error_message(
                         &raw.id,
@@ -3354,8 +3460,8 @@ pub(crate) async fn run_loop(
                         &raw.name,
                         &ui(
                             lang,
-                            "没有可核验的 serviceId：请先调用 discover_services 获取真实服务标识；无法核验的服务请只用文字说明。",
-                            "No verified serviceIds found: call discover_services first; describe unverified services in plain text only.",
+                            "没有可展示的已核验服务：请先调用 discover_services 获取 serviceId，或在用通用工具实测查证后通过 services 传入已确认的服务信息。",
+                            "No verified services to display: call discover_services for serviceIds, or pass verified findings in services after inspecting the server.",
                         ),
                     ));
                     continue;

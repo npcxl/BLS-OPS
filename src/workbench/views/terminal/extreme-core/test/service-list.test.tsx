@@ -1212,4 +1212,162 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(holder.textContent).toContain("worker_processes auto;");
     expect(holder.querySelector('button[aria-label="复制配置内容"]')).toBeTruthy();
   });
+
+  it("通用 AI 探索发现的未适配服务：展示渐进式运行方式、已核验路径/端口/证据，并将操作意图交回 AI 且受只读模式约束", async () => {
+    const unknownItem = makeItem({
+      serviceId: "svc_minio_1",
+      kind: "unknown",
+      name: "minio",
+      status: "running",
+      statusText: "检测到进程",
+      summary: "监听 9000、9001 端口",
+      managedLabel: "进程 · 待确认",
+      configPaths: ["/etc/minio/minio.conf"],
+      ports: ["9000/tcp", "9001/tcp"],
+      evidence: ["ps aux", "ss -tlnp"],
+      target: { kind: "unknown", identifier: "minio", detail: "进程运行中，尚未确认服务管理器" },
+      actions: [{ action: "detail", risk: "read", enabled: true }],
+    });
+
+    const onOpenRemotePath = vi.fn();
+    const onAskServiceIntent = vi.fn();
+    const { holder, rerender } = await mount(
+      <ServiceListCard
+        list={makeList([unknownItem])}
+        sessionId="sess-a"
+        onOpenRemotePath={onOpenRemotePath}
+        onAskServiceIntent={onAskServiceIntent}
+      />,
+    );
+
+    expect(holder.textContent).toContain("进程 · 待确认");
+    expect(holder.textContent).toContain("/etc/minio/minio.conf");
+    expect(holder.textContent).toContain("9000/tcp, 9001/tcp");
+    expect(holder.textContent).toContain("ps aux · ss -tlnp");
+
+    // 已核验配置路径可直接点击打开远端文件
+    await act(async () => {
+      byTestId(holder, "service-config-path-svc_minio_1").click();
+    });
+    expect(onOpenRemotePath).toHaveBeenCalledWith("/etc/minio/minio.conf", "sess-a");
+
+    // 「让 AI 核查」与「交由 AI 重启」在 confirm 模式下均可触发并携带服务器与服务名
+    await act(async () => {
+      byTestId(holder, "service-ai-inspect-svc_minio_1").click();
+    });
+    expect(onAskServiceIntent).toHaveBeenCalledTimes(1);
+    expect(onAskServiceIntent.mock.calls[0][0]).toContain("prod-a");
+    expect(onAskServiceIntent.mock.calls[0][0]).toContain("minio");
+
+    await act(async () => {
+      byTestId(holder, "service-ai-restart-svc_minio_1").click();
+    });
+    expect(onAskServiceIntent).toHaveBeenCalledTimes(2);
+    expect(onAskServiceIntent.mock.calls[1][0]).toContain("重启");
+
+    // 切到只读模式：「让 AI 核查」仍可用，「交由 AI 重启」被禁用
+    await act(async () => {
+      useExtremePermissionsStore.setState({ defaultMode: "readonly", byWorkspace: {} });
+    });
+    await rerender(
+      <ServiceListCard
+        list={makeList([unknownItem])}
+        sessionId="sess-a"
+        onOpenRemotePath={onOpenRemotePath}
+        onAskServiceIntent={onAskServiceIntent}
+      />,
+    );
+    const inspectBtn = byTestId(holder, "service-ai-inspect-svc_minio_1") as HTMLButtonElement;
+    const restartBtn = byTestId(holder, "service-ai-restart-svc_minio_1") as HTMLButtonElement;
+    expect(inspectBtn.disabled).toBe(false);
+    expect(restartBtn.disabled).toBe(true);
+  });
+
+  it("右侧服务详情：未适配服务展示待确认运行方式、验证来源与脱敏配置，并支持点击交给 AI 核查", async () => {
+    const unknownItem = makeItem({
+      serviceId: "svc_frps_1",
+      kind: "unknown",
+      name: "frps",
+      status: "running",
+      statusText: "检测到进程",
+      summary: "内网穿透服务",
+      managedLabel: "待确认",
+      configPaths: ["/opt/frp/frps.toml"],
+      ports: ["7000/tcp"],
+      evidence: ["ss -tlnp", "进程启动参数"],
+      target: { kind: "unknown", identifier: "frps" },
+      actions: [{ action: "detail", risk: "read", enabled: true }],
+    });
+    mockedApi.extremeServiceDetail.mockResolvedValueOnce({
+      type: "service-detail.v1",
+      serviceId: "svc_frps_1",
+      workspaceId: "ws-1",
+      serverId: "srv-a",
+      serverName: "prod-a",
+      sessionId: "sess-a",
+      name: "frps",
+      kind: "unknown",
+      status: "running",
+      statusText: "检测到进程",
+      fetchedAt: Date.now(),
+      sections: [
+        {
+          kind: "overview",
+          title: "概览",
+          state: "ok",
+          fields: [
+            { label: "运行方式", value: "待确认", state: "ok", mono: false },
+            { label: "验证来源", value: "ss -tlnp · 进程启动参数", state: "ok", mono: false },
+          ],
+          items: [],
+        },
+        {
+          kind: "config-files",
+          title: "配置",
+          state: "ok",
+          fields: [],
+          items: [
+            {
+              label: "frps.toml",
+              path: "/opt/frp/frps.toml",
+              source: "已核验配置",
+              readable: true,
+              content: "bindPort = 7000",
+              redacted: false,
+              state: "ok",
+            },
+          ],
+        },
+      ],
+    } satisfies ServiceDetailPayload);
+
+    const onOpenRemotePath = vi.fn();
+    const onAskServiceIntent = vi.fn();
+    const { holder } = await mount(
+      <ServiceDetailPane
+        target={{ service: unknownItem, nonce: 1, focusSection: "config" }}
+        fallbackSessionId="sess-a"
+        onOpenRemotePath={onOpenRemotePath}
+        onAskServiceIntent={onAskServiceIntent}
+      />,
+    );
+    await flushMicrotasks();
+
+    expect(holder.textContent).toContain("待确认");
+    expect(holder.textContent).toContain("ss -tlnp · 进程启动参数");
+    expect(holder.textContent).toContain("bindPort = 7000");
+
+    const openFileBtn = Array.from(holder.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("打开文件"),
+    );
+    expect(openFileBtn).toBeTruthy();
+    await act(async () => openFileBtn!.click());
+    expect(onOpenRemotePath).toHaveBeenCalledWith("/opt/frp/frps.toml");
+
+    await act(async () => {
+      byTestId(holder, "service-detail-ai-inspect").click();
+    });
+    expect(onAskServiceIntent).toHaveBeenCalledTimes(1);
+    expect(onAskServiceIntent.mock.calls[0][0]).toContain("frps");
+  });
 });

@@ -2572,6 +2572,31 @@ export function ExtremeCoreView() {
     [ask, patchMessageIn, setNotice, t],
   );
 
+  const askServiceIntent = useCallback(
+    (prompt: string) => {
+      const text = prompt.trim();
+      if (!text) return;
+      const ownerKey = useExtremeStore.getState().workspaceId ?? "__welcome__";
+      if (sendingByWorkspaceRef.current.has(ownerKey)) {
+        setNotice(
+          stagingWorkspacesRef.current.has(ownerKey)
+            ? t("正在上传附件，上传完成后将自动发送；你也可以先切换到其他对话操作。")
+            : t("上一条消息正在发送：请稍候。"),
+        );
+        return;
+      }
+      const seq = (sendSeqRef.current += 1);
+      sendingByWorkspaceRef.current.set(ownerKey, seq);
+      const release = () => {
+        if (sendingByWorkspaceRef.current.get(ownerKey) === seq) {
+          sendingByWorkspaceRef.current.delete(ownerKey);
+        }
+      };
+      void ask(text, 0, undefined, { onAccepted: release }).finally(release);
+    },
+    [ask, setNotice, t],
+  );
+
   /** 没送达的那句话：原文放回输入框（连同已有草稿），用户直接重发。 */
   const resendMessage = useCallback(
     (message: ExtremeMessage) => {
@@ -3136,6 +3161,7 @@ export function ExtremeCoreView() {
             onOpenServiceDetail={(item) => {
               openServiceDetail(workspaceId, item);
             }}
+            onAskServiceIntent={askServiceIntent}
           />
 
           <StatusStack
@@ -3495,6 +3521,7 @@ export function ExtremeCoreView() {
                   setLogSource(workspaceId, source);
                   openPaneTab("logs");
                 }}
+                onAskServiceIntent={askServiceIntent}
               />
             }
           />

@@ -4161,6 +4161,44 @@ mod loop_tests {
         assert_eq!(s1.evidence.as_deref(), Some("syntax is ok"));
         assert!(revised.steps.iter().any(|step| step.id == "s3"));
     }
+
+    #[tokio::test]
+    async fn show_service_list_with_reported_services_requires_probe_evidence_and_emits_card() {
+        let report_call = r#"<tool name="show_service_list">{"type":"service-list.v1","title":"已发现服务","services":[{"name":"minio","kind":"process","status":"running","statusText":"检测到进程","summary":"监听 9000、9001 端口","target":{"type":"process"},"configPaths":["/etc/minio/minio.conf","../etc/shadow"],"ports":["9000/tcp"],"evidence":["ps aux","ss -tlnp"]}]}</tool>"#;
+        let probe_call = r#"<tool name="run_shell">{"command":"ps aux | grep minio"}</tool>"#;
+        let io = FakeIo::new(&[report_call, probe_call, report_call, "已完成 MinIO 核查。"]);
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        let mut input = loop_input(None);
+        input.messages[0].content = "看看服务器上的 MinIO".to_string();
+        let _ = run_loop(&handle, &input, &io, None).await;
+
+        let snap = handle.snapshot();
+        // 1) 首次在无探测证据前上报被拦截；执行 run_shell 成功后再次上报通过并写入快照。
+        assert_eq!(snap.service_lists.len(), 1, "{:?}", snap.service_lists);
+        let list = &snap.service_lists[0];
+        assert_eq!(list.items.len(), 1);
+        let item = &list.items[0];
+        assert_eq!(item.name, "minio");
+        assert_eq!(item.managed_label.as_deref(), Some("进程 · 待确认"));
+        assert_eq!(item.config_paths, vec!["/etc/minio/minio.conf"]);
+        assert_eq!(item.ports, vec!["9000/tcp"]);
+        assert_eq!(item.evidence, vec!["ps aux", "ss -tlnp"]);
+
+        // 2) 确认第一次无证据调用确实被退回给模型而不是静默发布。
+        let all_messages = serde_json::to_string(&io.last_messages()).unwrap_or_default();
+        assert!(
+            all_messages.contains("实际核查服务器状态")
+                || all_messages.contains("verify server state"),
+            "missing evidence gate feedback in conversation: {all_messages}"
+        );
+        // 3) 确认事件流只发出了 1 次 service_list 事件。
+        let service_list_events = io
+            .kinds()
+            .into_iter()
+            .filter(|k| k == "service_list")
+            .count();
+        assert_eq!(service_list_events, 1);
+    }
 }
 
 /// 文件变更审阅：预览 / 外部改动 / 回读 / 失败 / 未采集（独立子模块，见

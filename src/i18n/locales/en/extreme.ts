@@ -1884,6 +1884,23 @@ export default {
   "Nginx 实例": "Nginx instance",
   "Nginx 站点": "Nginx site",
   "其他服务": "Other service",
+  "进程 · 待确认": "Process · Unconfirmed",
+  "二进制 · 待确认": "Binary · Unconfirmed",
+  "脚本 · 待确认": "Script · Unconfirmed",
+  "让 AI 核查": "Ask AI to verify",
+  "交由 AI 重启": "Ask AI to restart",
+  "请核查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新已核验结果。":
+    "Please inspect service “{{name}}” on server “{{server}}”: confirm how it is run/managed, its loaded config file paths, listening ports, and log location, then update the structured service card with verified results.",
+  "请先确认服务器「{{server}}」上服务「{{name}}」的实际管理方式，在遵循当前权限确认流程的前提下安全重启该服务，并在重启后复查运行状态。":
+    "Please confirm how service “{{name}}” is managed on server “{{server}}”, safely restart it following the current permission flow, and verify its status afterward.",
+  "运行方式": "Runtime",
+  "验证来源": "Evidence",
+  "已核验配置": "Verified config",
+  "已记录路径": "Recorded path",
+  "通过通用工具发现的服务，可在核实管理方式后执行操作":
+    "Service discovered via general tools; confirm how it is managed before taking actions",
+  "尚未确认配置文件路径，可点击「让 AI 核查」继续调查":
+    "Config file path not confirmed yet; click “Ask AI to verify” to investigate further",
   "重启": "Restart",
   "停止": "Stop",
   "启动": "Start",

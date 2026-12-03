@@ -424,6 +424,7 @@ function TurnTimeline({
   onOpenOutput,
   onOpenChanges,
   onOpenServiceDetail,
+  onAskServiceIntent,
 }: {
   messageId: string;
   parts: MessagePart[];
@@ -437,6 +438,7 @@ function TurnTimeline({
   onOpenOutput?: () => void;
   onOpenChanges?: (task: TaskCardModel) => void;
   onOpenServiceDetail?: (item: ServiceListItem) => void;
+  onAskServiceIntent?: (prompt: string) => void;
 }) {
   const { t } = useTranslation();
   const blocks = turnBlocks(parts, stepTask, approvalByStep);
@@ -497,6 +499,7 @@ function TurnTimeline({
               list={block.part.list}
               sessionId={sessionId}
               onOpenDetail={onOpenServiceDetail}
+              onAskServiceIntent={onAskServiceIntent}
               onOpenRemotePath={
                 onOpen
                   ? (path, targetSessionId) => {
@@ -827,6 +830,7 @@ const MessageRow = memo(function MessageRow({
   onRetryMessage,
   onResendMessage,
   onOpenServiceDetail,
+  onAskServiceIntent,
 }: {
   message: ExtremeMessage;
   attachmentById: Map<string, ExtremeAttachment>;
@@ -856,6 +860,8 @@ const MessageRow = memo(function MessageRow({
   onResendMessage?: (message: ExtremeMessage) => void;
   /** 点击结构化服务列表「详情」：在右栏打开该服务的详情标签。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
+  /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
+  onAskServiceIntent?: (prompt: string) => void;
 }) {
   const { t } = useTranslation();
   const mine = message.role === "user";
@@ -1005,6 +1011,7 @@ const MessageRow = memo(function MessageRow({
               onOpenOutput={stepTask && onOpenOutput ? () => onOpenOutput(stepTask.id) : undefined}
               onOpenChanges={onOpenChanges}
               onOpenServiceDetail={onOpenServiceDetail}
+              onAskServiceIntent={onAskServiceIntent}
             />
           ) : (
             <MarkdownBody
@@ -1179,6 +1186,7 @@ export const MessageList = memo(function MessageList({
   onRetryMessage,
   onResendMessage,
   onOpenServiceDetail,
+  onAskServiceIntent,
 }: {
   messages: ExtremeMessage[];
   asking: boolean;
@@ -1209,6 +1217,8 @@ export const MessageList = memo(function MessageList({
   onResendMessage?: (message: ExtremeMessage) => void;
   /** 点击结构化服务列表「详情」：在右栏打开「服务详情」。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
+  /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
+  onAskServiceIntent?: (prompt: string) => void;
 }) {
   const attachmentById = useMemo(
     () => new Map(attachments.map((item) => [item.id, item])),
@@ -1244,6 +1254,7 @@ export const MessageList = memo(function MessageList({
     onRetryMessage,
     onResendMessage,
     onOpenServiceDetail,
+    onAskServiceIntent,
   });
   handlers.current = {
     onPreview,
@@ -1257,6 +1268,7 @@ export const MessageList = memo(function MessageList({
     onRetryMessage,
     onResendMessage,
     onOpenServiceDetail,
+    onAskServiceIntent,
   };
   const preview = useCallback(
     (artifact: TaskArtifact, id: string) => handlers.current.onPreview?.(artifact, id),
@@ -1296,6 +1308,10 @@ export const MessageList = memo(function MessageList({
   );
   const openServiceDetail = useCallback(
     (item: ServiceListItem) => handlers.current.onOpenServiceDetail?.(item),
+    [],
+  );
+  const askServiceIntent = useCallback(
+    (prompt: string) => handlers.current.onAskServiceIntent?.(prompt),
     [],
   );
 
@@ -1371,6 +1387,7 @@ export const MessageList = memo(function MessageList({
               onRetryMessage={retry}
               onResendMessage={resend}
               onOpenServiceDetail={openServiceDetail}
+              onAskServiceIntent={onAskServiceIntent ? askServiceIntent : undefined}
             />
           );
           })}

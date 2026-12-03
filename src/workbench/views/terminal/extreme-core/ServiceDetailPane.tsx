@@ -23,6 +23,7 @@ import {
   RefreshCw,
   RotateCw,
   ScrollText,
+  Search,
   Server,
   ShieldAlert,
   ShieldCheck,
@@ -65,6 +66,7 @@ function kindMeta(
   kind: ServiceKind,
   t: (k: string) => string,
   target?: ServiceListItem["target"],
+  managedLabel?: string | null,
 ): {
   label: string;
   icon: IconComponent;
@@ -113,8 +115,14 @@ function kindMeta(
       return { label: "PM2", icon: Layers, iconTone: "bg-success/12 text-success" };
     case "cron":
       return { label: t("定时任务"), icon: Clock, iconTone: "bg-fg/[0.07] text-fg-muted" };
-    default:
-      return { label: t("其他服务"), icon: Server, iconTone: "bg-fg/[0.07] text-fg-muted" };
+    default: {
+      const custom = managedLabel?.trim();
+      return {
+        label: custom ? t(custom) : t("其他服务"),
+        icon: Server,
+        iconTone: "bg-fg/[0.07] text-fg-muted",
+      };
+    }
   }
 }
 
@@ -565,11 +573,14 @@ export function ServiceDetailPane({
   fallbackSessionId,
   onOpenRemotePath,
   onOpenLogs,
+  onAskServiceIntent,
 }: {
   target: { service: ServiceListItem; nonce: number; focusSection?: "config" } | undefined;
   fallbackSessionId: string | null;
   onOpenRemotePath: (path: string) => void;
   onOpenLogs?: (source: LogSource) => void;
+  /** 未绑定专用适配器的服务：把用户意图交给 AI 走通用工具与权限流程。 */
+  onAskServiceIntent?: (prompt: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -797,9 +808,13 @@ export function ServiceDetailPane({
   const resolvedStatusText = detail?.statusText ?? service.statusText;
   const resolvedServer = detail?.serverName ?? service.serverName;
   const resolvedName = detail?.name ?? service.name;
-  const meta = kindMeta(resolvedKind, t, service.target);
+  const meta = kindMeta(resolvedKind, t, service.target, service.managedLabel);
   const KindIcon = meta.icon;
   const statusStyle = statusPillTone(resolvedStatus);
+  const canAskAi =
+    service.target.kind === "unknown" &&
+    Boolean(onAskServiceIntent) &&
+    Boolean(service.sessionId || fallbackSessionId);
 
   const quickActions = service.actions
     .filter((a) =>
@@ -877,7 +892,7 @@ export function ServiceDetailPane({
         </div>
 
         {/* 快捷操作条：看完详情直接重启/重载/校验配置/查看实时日志，无需折回聊天区 */}
-        {(quickActions.length > 0 || (logSource && onOpenLogs)) && (
+        {(quickActions.length > 0 || (logSource && onOpenLogs) || canAskAi) && (
           <div
             data-testid="service-detail-quick-actions"
             className="mt-2.5 flex flex-wrap items-center gap-1.5"
@@ -912,6 +927,51 @@ export function ServiceDetailPane({
                 </button>
               );
             })}
+            {canAskAi && (
+              <>
+                <button
+                  type="button"
+                  data-testid="service-detail-ai-inspect"
+                  onClick={() =>
+                    onAskServiceIntent?.(
+                      t(
+                        "请核查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新已核验结果。",
+                        { server: resolvedServer, name: resolvedName },
+                      ),
+                    )
+                  }
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[8px] bg-fg/[0.06] px-2.5 text-11 font-medium text-fg transition-colors hover:bg-fg/[0.11]"
+                >
+                  <Search size={11} className="shrink-0" />
+                  <span>{t("让 AI 核查")}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="service-detail-ai-restart"
+                  disabled={permissionMode === "readonly"}
+                  title={
+                    permissionMode === "readonly" ? t("只读模式受限") : t("交由 AI 重启")
+                  }
+                  onClick={() =>
+                    onAskServiceIntent?.(
+                      t(
+                        "请先确认服务器「{{server}}」上服务「{{name}}」的实际管理方式，在遵循当前权限确认流程的前提下安全重启该服务，并在重启后复查运行状态。",
+                        { server: resolvedServer, name: resolvedName },
+                      ),
+                    )
+                  }
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-11 font-medium transition-colors",
+                    permissionMode === "readonly"
+                      ? "cursor-not-allowed bg-fg/[0.03] text-fg-subtle opacity-50"
+                      : "cursor-pointer bg-fg/[0.06] text-fg hover:bg-fg/[0.11]",
+                  )}
+                >
+                  <RotateCw size={11} className="shrink-0" />
+                  <span>{t("交由 AI 重启")}</span>
+                </button>
+              </>
+            )}
             {logSource && onOpenLogs && (
               <button
                 type="button"

@@ -26,18 +26,25 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         return Ok(());
     };
     let menu = build_menu(app.handle(), "Show window", "Quit")?;
+    // macOS 状态栏图标习惯左键直接展开菜单（恢复窗口走 Dock 点击的 RunEvent::Reopen）；
+    // Windows 保持左键单击直接恢复主窗口、右键弹菜单。
+    #[cfg(target_os = "macos")]
+    let menu_on_left_click = true;
+    #[cfg(not(target_os = "macos"))]
+    let menu_on_left_click = false;
+
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("Ops Workbench")
         .menu(&menu)
-        // 左键留给"恢复窗口"（最常用路径），右键才弹菜单。
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(menu_on_left_click)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
             "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            #[cfg(not(target_os = "macos"))]
             if matches!(
                 event,
                 TrayIconEvent::Click {
@@ -48,6 +55,8 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
             ) {
                 show_main(tray.app_handle());
             }
+            #[cfg(target_os = "macos")]
+            let _ = (tray, event);
         })
         .build(app)?;
     Ok(())

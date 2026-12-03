@@ -14,6 +14,7 @@ const win = vi.hoisted(() => ({
   minimize: vi.fn(),
   toggleMaximize: vi.fn(),
   isMaximized: vi.fn(async () => false),
+  isFullscreen: vi.fn(async () => false),
   onResized: vi.fn(async () => () => {}),
   isAlwaysOnTop: vi.fn(async () => false),
   setAlwaysOnTop: vi.fn(async () => {}),
@@ -27,6 +28,8 @@ import { i18n } from "@/i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import { AppTopBar } from "../AppTopBar";
+import { NavigationRail } from "../NavigationRail";
+import { ExtremeNavigationRail } from "../views/terminal/extreme-core/ExtremeNavigationRail";
 import { CONTEXT_SIDEBAR_MODULES } from "../module-server-sidebar";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -183,10 +186,25 @@ describe("AppTopBar 窗口按钮", () => {
 
   it("draws none of them on macOS — the native traffic lights are there", async () => {
     setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15");
+    win.isFullscreen.mockResolvedValueOnce(false);
     await render("ssh", false);
     expect(windowButton("Minimize")).toBeNull();
     expect(windowButton("Maximize")).toBeNull();
     expect(windowButton("Close window")).toBeNull();
+    const header = holder.querySelector("header")!;
+    expect(header.dataset.platform).toBe("mac");
+    expect(header.className).toContain("pl-[78px]");
+    expect(header.className).toContain("min-h-[40px]");
+  });
+
+  it("drops the traffic-light left inset in macOS native fullscreen", async () => {
+    setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15");
+    win.isFullscreen.mockResolvedValueOnce(true);
+    await render("ssh", false);
+    const header = holder.querySelector("header")!;
+    expect(header.dataset.macFullscreen).toBe("true");
+    expect(header.className).toContain("pl-2.5");
+    expect(header.className).not.toContain("pl-[78px]");
   });
 });
 
@@ -476,6 +494,60 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
         useExtremeStore.getState().exit();
       });
       expect(holder.querySelector('[data-testid="extreme-mode-label"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("macOS 将 Logo 移至左下导航栏，顶栏不重复绘制，且超能模式左下电光 Logo 与顶栏渐变文字同拍接力；Windows 保持原位", async () => {
+    vi.useFakeTimers();
+    try {
+      await i18n.changeLanguage("zh-CN");
+      useExtremeStore.getState().openExtremeMode();
+
+      // Windows：Logo 在顶栏，左下导航栏不放 Logo
+      await act(async () => {
+        root.render(
+          <>
+            <AppTopBar />
+            <ExtremeNavigationRail activePage="home" onOpenPage={() => {}} onItemMouseDown={() => {}} />
+            <NavigationRail />
+          </>,
+        );
+      });
+      expect(holder.querySelector('header [data-testid="extreme-logo-electric"]')).not.toBeNull();
+      expect(holder.querySelector('[data-testid="mac-rail-logo"]')).toBeNull();
+
+      // macOS：顶栏无 Logo，左下导航栏展示 Logo（超能模式为电光 Logo，普通导航栏为静态 Logo），且颜色与顶栏「超能模式」同步轮换
+      setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15");
+      await act(async () => {
+        root.render(
+          <>
+            <AppTopBar />
+            <ExtremeNavigationRail activePage="home" onOpenPage={() => {}} onItemMouseDown={() => {}} />
+            <NavigationRail />
+          </>,
+        );
+      });
+
+      expect(holder.querySelector('header img[src="/logo.png"]')).toBeNull();
+      expect(holder.querySelector('header [data-testid="extreme-logo-electric"]')).toBeNull();
+
+      const railLogos = holder.querySelectorAll('[data-testid="mac-rail-logo"]');
+      expect(railLogos).toHaveLength(2);
+      const electricLogo = () =>
+        holder.querySelector<HTMLElement>('[data-testid="mac-rail-logo"] [data-testid="extreme-logo-electric"]')!;
+      const label = () => holder.querySelector<HTMLElement>('[data-testid="extreme-mode-label"]')!;
+      expect(electricLogo()).not.toBeNull();
+      expect(holder.querySelector('[data-testid="mac-rail-logo"] img[src="/logo.png"]')).not.toBeNull();
+      expect(electricLogo().dataset.color).toBe(label().dataset.logoColor);
+
+      const nextExpected = label().dataset.nextLogoColor!;
+      await act(async () => {
+        vi.advanceTimersByTime(14000);
+      });
+      expect(electricLogo().dataset.color).toBe(nextExpected);
+      expect(label().dataset.logoColor).toBe(nextExpected);
     } finally {
       vi.useRealTimers();
     }

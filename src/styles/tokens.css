@@ -263,3 +263,11 @@
   --text-20: 20px;
   --text-20--line-height: 28px;
 }
+
+/* macOS 原生字体栈：仅在 data-platform="mac" 生效，Windows 保持原字体栈不变。 */
+:root[data-platform="mac"] {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Inter, "Noto Sans SC", sans-serif;
+  --font-mono: "SF Mono", Menlo, Monaco, "JetBrains Mono", monospace;
+  --font-terminal: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", monospace;
+  --font-command-output: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", monospace;
+}

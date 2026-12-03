@@ -88,6 +88,59 @@ pub mod workload_class;
 
 use tauri::{Emitter, Manager};
 
+/// macOS 原生应用菜单栏：WKWebView 依赖系统的 Edit 菜单项才能响应
+/// Cmd+C / Cmd+V / Cmd+X / Cmd+A / Cmd+Z 等基础编辑快捷键，同时提供标准的
+/// 应用与窗口菜单项（刻意不绑定 Cmd+W 到 CloseWindow，避免抢走工作台关标签快捷键）。
+#[cfg(target_os = "macos")]
+fn build_macos_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
+
+    let app_menu = Submenu::with_items(
+        app,
+        "Ops Workbench",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+
+    let window_menu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::fullscreen(app, None)?,
+        ],
+    )?;
+
+    Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // rustls 需要一个进程级 CryptoProvider。reqwest（updater）与 mysql_async
@@ -161,6 +214,11 @@ pub fn run() {
                 return Err(e.into());
             }
             app.manage(state::AppState::new(app_db));
+            #[cfg(target_os = "macos")]
+            {
+                let menu = build_macos_menu(app)?;
+                app.set_menu(menu)?;
+            }
             tray::init(app)?;
             Ok(())
         })
@@ -171,19 +229,26 @@ pub fn run() {
             if window.label() != desktop_menu::MENU_LABEL {
                 desktop_menu::on_source_event(window.app_handle(), window.label(), event);
             }
-            match event {
-                tauri::WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    // 收起前通知前端：有后台任务在跑时要弹一条桌面提醒。
-                    let _ = window.emit("app:collapsed", ());
-                    let _ = window.hide();
-                }
-                tauri::WindowEvent::Resized(_) => {
-                    if window.is_minimized().unwrap_or(false) {
+            #[cfg(target_os = "macos")]
+            let intercept_main = window.label() == "main";
+            #[cfg(not(target_os = "macos"))]
+            let intercept_main = true;
+
+            if intercept_main {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        // 收起前通知前端：有后台任务在跑时要弹一条桌面提醒。
                         let _ = window.emit("app:collapsed", ());
+                        let _ = window.hide();
                     }
+                    tauri::WindowEvent::Resized(_) => {
+                        if window.is_minimized().unwrap_or(false) {
+                            let _ = window.emit("app:collapsed", ());
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

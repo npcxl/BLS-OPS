@@ -11,3 +11,8 @@ export function isMacOS(): boolean {
   if (typeof navigator === "undefined") return false;
   return /Mac OS X|Macintosh/.test(navigator.userAgent);
 }
+
+/** 展示用主修饰键标签：macOS 为 ⌘，其余平台保持 Ctrl。 */
+export function modKeyLabel(): "⌘" | "Ctrl" {
+  return isMacOS() ? "⌘" : "Ctrl";
+}

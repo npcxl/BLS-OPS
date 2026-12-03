@@ -13,7 +13,6 @@ import {
   Search,
   Sun,
 } from "@/components/icons";
-import ElectricLogo from "@/components/reactbits/ElectricLogo";
 import { Select } from "@/components/ui/select";
 import { useIsDarkTheme, useThemeMode, type ThemeMode } from "@/hooks/use-theme";
 import type { LocaleCode } from "@/i18n";
@@ -22,6 +21,11 @@ import { cn } from "@/lib/cn";
 import { isMacOS } from "@/lib/platform";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+import {
+  BrandLogoMark,
+  useExtremeColorCycle,
+  usePrefersReducedMotion,
+} from "./brand-logo";
 import { connectedSessionFor } from "./views/terminal/extreme-core/enter-extreme";
 import { ToolbarIcon } from "./views/terminal/ToolbarIcon";
 import { hasContextSidebar } from "./module-server-sidebar";
@@ -90,127 +94,68 @@ function useAlwaysOnTop(): [boolean, () => void] {
   return [onTop, toggle];
 }
 
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false,
-  );
+/**
+ * macOS 原生全屏检测：全屏时系统红绿灯会自动移入顶部隐藏菜单栏，
+ * 顶栏左侧不再保留 78px 红绿灯留白；Windows 端始终返回 false 且不挂监听。
+ */
+function useIsMacFullscreen(enabled: boolean): boolean {
+  const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const sync = () => setReduced(mq.matches);
+    if (!enabled) {
+      setFullscreen(false);
+      return undefined;
+    }
+    const win = currentWindow();
+    if (!win || typeof win.isFullscreen !== "function") return undefined;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+
+    const sync = () => {
+      void win
+        .isFullscreen()
+        .then((value) => {
+          if (alive && typeof value === "boolean") {
+            setFullscreen((prev) => (prev === value ? prev : value));
+          }
+        })
+        .catch(() => {});
+    };
+
     sync();
-    mq.addEventListener?.("change", sync);
-    return () => mq.removeEventListener?.("change", sync);
-  }, []);
+    if (typeof win.onResized === "function") {
+      void win
+        .onResized(sync)
+        .then((off) => {
+          if (alive) unlisten = off;
+          else off();
+        })
+        .catch(() => {});
+    }
 
-  return reduced;
-}
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [enabled]);
 
-/** 超能模式 Logo 与文字渐变的轮换周期（ms）。 */
-const EXTREME_COLOR_CYCLE_MS = 14000;
-
-/** 将 HSL（色相 0-360，饱和度/亮度 0-1）转为十六进制颜色。 */
-function hslToHex(hue: number, s: number, l: number): string {
-  const normalized = ((hue % 360) + 360) % 360;
-  const k = (n: number) => (n + normalized / 30) % 12;
-  const a = s * Math.min(l, 1 - l);
-  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-  const to = (v: number) => Math.round(255 * v).toString(16).padStart(2, "0");
-  return `#${to(f(0))}${to(f(8))}${to(f(4))}`;
-}
-
-/** 选出与当前色相柔和区分的下一个色相（70°–125°），过渡自然不跳脱。 */
-function pickNextHue(currentHue: number): number {
-  const step = 70 + Math.random() * 55;
-  return (currentHue + step) % 360;
-}
-
-/**
- * 超能模式颜色接力循环：
- * - 当前色（current）驱动左侧电光 Logo 及「超能模式」左侧起点色；
- * - 预告色（next）作为「超能模式」右侧终点色；
- * - 每到下一拍，预告色接棒成为新的当前色，并生成下一轮预告色，形成首尾相接的循环。
- * 离开超能模式或开启系统减少动态效果时自动释放定时器。
- */
-function useExtremeColorCycle(running: boolean, isDark: boolean) {
-  const [hues, setHues] = useState<{ current: number; next: number }>(() => ({
-    current: 217,
-    next: pickNextHue(217),
-  }));
-
-  useEffect(() => {
-    if (!running) return undefined;
-    const timer = window.setInterval(() => {
-      setHues((prev) => ({
-        current: prev.next,
-        next: pickNextHue(prev.next),
-      }));
-    }, EXTREME_COLOR_CYCLE_MS);
-    return () => window.clearInterval(timer);
-  }, [running]);
-
-  // 文字采用更轻浅、低饱和的柔和渐变，浅/深主题都克制耐看；Logo 保持同色相电光感。
-  const textSaturation = isDark ? 0.56 : 0.52;
-  const textLightness = isDark ? 0.76 : 0.58;
-  return {
-    logoColor: hslToHex(hues.current, 0.82, 0.6),
-    textFrom: hslToHex(hues.current, textSaturation, textLightness),
-    textTo: hslToHex(hues.next, textSaturation, textLightness),
-    nextLogoColor: hslToHex(hues.next, 0.82, 0.6),
-  };
-}
-
-/**
- * 超能模式电光 Logo：只在超能模式且未开启减少动态效果时挂载，
- * 切回普通模式时卸载并释放动画资源。
- */
-function ExtremeLogoMark({ color, isDark }: { color: string; isDark: boolean }) {
-  return (
-    <span
-      data-testid="extreme-logo-electric"
-      data-color={color}
-      data-tauri-drag-region="false"
-      className="pointer-events-none relative block h-8 w-8 shrink-0"
-    >
-      <ElectricLogo
-        src="/logo.png"
-        color={color}
-        glowColor={color}
-        scale={0.8}
-        intensity={0.5}
-        glow={0.65}
-        fill={0}
-        thickness={0.5}
-        strands={6}
-        bend={0.45}
-        crackle={0.95}
-        arcs={0.85}
-        flicker={0.5}
-        speed={2.4}
-        interactive={false}
-        cursorIntensity={0.75}
-        cursorRadius={100}
-        theme={isDark ? "dark" : "light"}
-      />
-    </span>
-  );
+  return fullscreen;
 }
 
 /**
  * 统一应用标题栏（主窗口唯一一套标题栏与窗口控制）。
  *
  * 视觉以原 ExtremeHeader 为基准：
- * - 左侧：固定 32×32 模式 Logo 容器 + 模式下拉（「超能模式 ⌄」/「普通模式 ⌄」）
+ * - 左侧：Windows 放 32×32 模式 Logo 容器 + 模式下拉（「超能模式 ⌄」/「普通模式 ⌄」）；
+ *   macOS 左侧预留红绿灯位，Logo 移至左下导航栏，顶栏紧接模式下拉更清爽；
  *   + 普通模式侧栏恢复入口（仅收起时） + 当前上下文信息；
  * - 右侧：全局搜索 + 主题 + 语言 + 置顶 + 超能上下文按钮（远程工作区 / 任务历史）
- *   + Windows 原生风格窗口控制（macOS 左侧预留红绿灯位，右侧不重复画）。
+ *   + Windows 原生风格窗口控制（macOS 右侧不重复画）。
  */
 export function AppTopBar() {
   const { t } = useTranslation();
   const mac = isMacOS();
+  const macFullscreen = useIsMacFullscreen(mac);
   const isDark = useIsDarkTheme();
   const prefersReducedMotion = usePrefersReducedMotion();
 
@@ -265,9 +210,13 @@ export function AppTopBar() {
   return (
     <header
       data-tauri-drag-region
+      data-platform={mac ? "mac" : "win"}
+      data-mac-fullscreen={mac && macFullscreen ? "true" : undefined}
       className={cn(
         "group page-toolbar extreme-core-header extreme-core-frosted relative z-30 flex shrink-0 select-none items-center gap-1.5 border-b-0",
-        mac ? "pl-[76px] pr-2" : "pl-2 pr-0",
+        mac
+          ? cn("min-h-[40px] pr-2.5", macFullscreen ? "pl-2.5" : "pl-[78px]")
+          : "pl-2 pr-0",
       )}
     >
       {/* 左侧核心区：固定尺寸 Logo 容器 + 优先保留的模式下拉菜单；超能模式展开左栏时宽度与左栏对齐，使右侧上下文信息与对话卡片左缘齐平 */}
@@ -275,21 +224,18 @@ export function AppTopBar() {
         className="extreme-topbar-leading flex shrink-0 items-center gap-1"
         data-align-chat={extremeActive && !extremeRailCollapsed ? "true" : undefined}
         data-platform={mac ? "mac" : "win"}
+        data-mac-fullscreen={mac && macFullscreen ? "true" : undefined}
         data-tauri-drag-region
       >
-        <div className="grid h-8 w-8 shrink-0 place-items-center" data-tauri-drag-region>
-          {extremeActive && !prefersReducedMotion ? (
-            <ExtremeLogoMark color={extremeColorCycle.logoColor} isDark={isDark} />
-          ) : (
-            <img
-              src="/logo.png"
-              alt="Ops Workbench"
-              data-tauri-drag-region="false"
-              className="pointer-events-none h-6 w-6 shrink-0 rounded-[6px]"
-              draggable={false}
+        {!mac && (
+          <div className="grid h-8 w-8 shrink-0 place-items-center" data-tauri-drag-region>
+            <BrandLogoMark
+              animated={extremeActive && !prefersReducedMotion}
+              color={extremeColorCycle.logoColor}
+              isDark={isDark}
             />
-          )}
-        </div>
+          </div>
+        )}
 
         <div data-tauri-drag-region="false" className="shrink-0">
           <Select

@@ -99,19 +99,26 @@
   min-width: 262px;
 }
 .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
-  min-width: 194px;
+  min-width: 192px;
+}
+.extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
+  min-width: 260px;
 }
 @media (max-width: 960px) {
   .extreme-topbar-leading[data-align-chat="true"] {
     min-width: 214px;
   }
   .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
-    min-width: 146px;
+    min-width: 144px;
+  }
+  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
+    min-width: 212px;
   }
 }
 @media (max-width: 640px) {
   .extreme-topbar-leading[data-align-chat="true"],
-  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
+  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"],
+  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
     min-width: 0;
   }
 }

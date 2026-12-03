@@ -15,6 +15,12 @@
     height: 100%;
   }
 
+  /* macOS WKWebView 禁止整页橡皮筋回弹，避免拖动或滚动到边界时把外壳拉空。 */
+  :root[data-platform="mac"],
+  :root[data-platform="mac"] body {
+    overscroll-behavior: none;
+  }
+
   body {
     margin: 0;
     font-family: var(--font-ui);

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowRight, Search } from "@/components/icons";
 import { OVERLAY_Z } from "@/components/ui/overlay";
 import { cn } from "@/lib/cn";
+import { isMacOS } from "@/lib/platform";
 
 export interface PaletteAction {
   id: string;
@@ -133,7 +134,9 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
             placeholder={t("Search actions, servers, tasks…")}
             className="h-full flex-1 bg-transparent text-13 text-fg outline-none placeholder:text-fg-subtle"
           />
-          <span className="rounded-[8px] border border-line-strong bg-surface-2 px-2 py-1 text-11 text-fg-muted shadow-[inset_0_1px_0_rgb(255_255_255/0.45)]">Ctrl+K</span>
+          <span className="rounded-[8px] border border-line-strong bg-surface-2 px-2 py-1 text-11 text-fg-muted shadow-[inset_0_1px_0_rgb(255_255_255/0.45)]">
+            {isMacOS() ? "⌘K" : "Ctrl+K"}
+          </span>
         </div>
 
         {/* 列表占满面板剩余高度并内部滚动；↑↓ 导航时当前项自动滚入视野。 */}

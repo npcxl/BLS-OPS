@@ -29,6 +29,13 @@
 //!
 //! 右下角堆叠、间距、补位全部在这里算：最新的在最底部，旧的往上排。窗口与
 //! 卡片严丝合缝，卡片之间的空隙就是桌面，不需要额外做点击穿透。
+//!
+//! # macOS 原生通知
+//!
+//! macOS 端不创建浮窗池，直接交由 macOS 系统通知中心（`osascript` →
+//! `display notification`）投递，完全不触碰 Windows 端的浮窗逻辑。
+
+#![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -755,12 +762,100 @@ fn start_move_animation(app: &tauri::AppHandle, moves: Vec<MovePlan>) {
     });
 }
 
+/// 转义 AppleScript 字符串字面量（用于 macOS 原生 `display notification`）。
+///
+/// 去掉 C0 控制字符（保留换行和制表符），转义 `\` 与 `"`，防止标题或正文中的
+/// 引号、反斜杠或命令片段破坏脚本语法或造成注入。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn escape_applescript_string(input: &str) -> String {
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len());
+    for ch in normalized.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 组装 macOS 原生系统通知的 AppleScript 脚本。
+///
+/// 后台运行提醒（`extreme-running`）保持静默不响铃，其余任务结果、审批与更新
+/// 使用系统默认提示音（自动遵循 macOS 专注模式 / 勿扰模式）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn build_macos_notification_script(payload: &NotificationPayload) -> String {
+    let title = {
+        let trimmed = payload.title.trim();
+        if trimmed.is_empty() {
+            "Ops Workbench"
+        } else {
+            trimmed
+        }
+    };
+    let subtitle_parts: Vec<&str> = [payload.source.as_deref(), payload.meta.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let subtitle = (!subtitle_parts.is_empty()).then(|| subtitle_parts.join(" · "));
+    let body = payload.body.as_deref().map(str::trim).unwrap_or("");
+    let silent = payload.id == "extreme-running"
+        || (payload.tone.as_deref() == Some("info") && payload.duration_ms == Some(0));
+
+    let mut script = format!(
+        "display notification \"{}\" with title \"{}\"",
+        escape_applescript_string(body),
+        escape_applescript_string(title),
+    );
+    if let Some(sub) = subtitle {
+        script.push_str(&format!(" subtitle \"{}\"", escape_applescript_string(&sub)));
+    }
+    if !silent {
+        script.push_str(" sound name \"default\"");
+    }
+    script
+}
+
+#[cfg(target_os = "macos")]
+fn dispatch_macos_native_notification(payload: NotificationPayload) {
+    let script = build_macos_notification_script(&payload);
+    tauri::async_runtime::spawn_blocking(move || {
+        match std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+        {
+            Ok(output) if !output.status.success() => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                eprintln!("[desktop-notification] macOS osascript failed: {}", stderr.trim());
+            }
+            Err(error) => {
+                eprintln!("[desktop-notification] macOS osascript error: {error}");
+            }
+            _ => {}
+        }
+    });
+}
+
 /// 预创建窗口池（隐藏）。主窗口启动后调一次，第一条通知不用等 WebView 冷启动。
 #[tauri::command]
 pub async fn desktop_notification_prepare(app: tauri::AppHandle) -> Result<(), String> {
-    // 采集线程发"有新帧"事件时需要 AppHandle。
-    capture::set_app_handle(app.clone());
-    ensure_slots(&app)
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // 采集线程发"有新帧"事件时需要 AppHandle。
+        capture::set_app_handle(app.clone());
+        ensure_slots(&app)
+    }
 }
 
 /// 还没建完窗口池时先攒在这里，建好后一次性补发。
@@ -778,26 +873,35 @@ pub async fn desktop_notification_push(
     app: tauri::AppHandle,
     payload: NotificationPayload,
 ) -> Result<(), String> {
-    if !SLOTS_READY.load(Ordering::Acquire) {
-        let mut deferred = None;
-        {
-            let mut queue = PENDING_PUSH
-                .lock()
-                .map_err(|_| "通知初始化队列已损坏".to_string())?;
-            if !SLOTS_READY.load(Ordering::Acquire) {
-                queue.retain(|queued| queued.id != payload.id);
-                queue.push(payload);
-            } else {
-                deferred = Some(payload);
-            }
-        }
-        if let Some(payload) = deferred {
-            return push_ready(&app, payload);
-        }
-        build_in_background(app);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        dispatch_macos_native_notification(payload);
         return Ok(());
     }
-    push_ready(&app, payload)
+    #[cfg(not(target_os = "macos"))]
+    {
+        if !SLOTS_READY.load(Ordering::Acquire) {
+            let mut deferred = None;
+            {
+                let mut queue = PENDING_PUSH
+                    .lock()
+                    .map_err(|_| "通知初始化队列已损坏".to_string())?;
+                if !SLOTS_READY.load(Ordering::Acquire) {
+                    queue.retain(|queued| queued.id != payload.id);
+                    queue.push(payload);
+                } else {
+                    deferred = Some(payload);
+                }
+            }
+            if let Some(payload) = deferred {
+                return push_ready(&app, payload);
+            }
+            build_in_background(app);
+            return Ok(());
+        }
+        push_ready(&app, payload)
+    }
 }
 
 /// 后台建窗，再由 `ensure_slots` 在持锁切换 `SLOTS_READY` 时原子补发排队中的通知。
@@ -992,39 +1096,47 @@ pub fn desktop_notification_debug_texture(step: u32) {
 /// 关掉一条：清理待初始化队列、等待队列或可见槽位；槽位空出后其余通知补位，队列里的补上来。
 #[tauri::command]
 pub fn desktop_notification_dismiss(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    if let Ok(mut pending) = PENDING_PUSH.lock() {
-        pending.retain(|payload| payload.id != id);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (app, id);
+        return Ok(());
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(mut pending) = PENDING_PUSH.lock() {
+            pending.retain(|payload| payload.id != id);
+        }
 
-    // 第一段：锁内只改内存状态，不碰窗口。
-    let (hidden, emit) = {
-        let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
-        let Some(manager) = guard.as_mut() else {
+        // 第一段：锁内只改内存状态，不碰窗口。
+        let (hidden, emit) = {
+            let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
+            let Some(manager) = guard.as_mut() else {
+                return Ok(());
+            };
+            manager.dismiss_id(&id, Instant::now())
+        };
+
+        let Some(label) = hidden else {
             return Ok(());
         };
-        manager.dismiss_id(&id, Instant::now())
-    };
 
-    let Some(label) = hidden else {
-        return Ok(());
-    };
+        // 第二段：锁外隐藏窗口并通知页面重置。
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = desktop_surface::hide(&window);
+        }
+        let _ = app.emit_to(&label, "desktop-notification:reset", ());
 
-    // 第二段：锁外隐藏窗口并通知页面重置。
-    if let Some(window) = app.get_webview_window(&label) {
-        let _ = desktop_surface::hide(&window);
+        // 第三段：先提交新布局（同步更新采集 TARGETS，使该槽不再被采集），再清旧帧并补位。
+        let moves = commit(&app)?;
+        capture::clear_frame(&label);
+        start_move_animation(&app, moves);
+
+        if let Some((next_label, payload)) = emit {
+            app.emit_to(&next_label, "desktop-notification:show", &payload)
+                .map_err(|error| format!("无法通知通知窗口：{error}"))?;
+        }
+        Ok(())
     }
-    let _ = app.emit_to(&label, "desktop-notification:reset", ());
-
-    // 第三段：先提交新布局（同步更新采集 TARGETS，使该槽不再被采集），再清旧帧并补位。
-    let moves = commit(&app)?;
-    capture::clear_frame(&label);
-    start_move_animation(&app, moves);
-
-    if let Some((next_label, payload)) = emit {
-        app.emit_to(&next_label, "desktop-notification:show", &payload)
-            .map_err(|error| format!("无法通知通知窗口：{error}"))?;
-    }
-    Ok(())
 }
 
 /**
@@ -1036,33 +1148,41 @@ pub fn desktop_notification_dismiss(app: tauri::AppHandle, id: String) -> Result
  */
 #[tauri::command]
 pub fn desktop_notification_clear_extreme(app: tauri::AppHandle) -> Result<(), String> {
-    const PREFIX: &str = "extreme-";
-
-    if let Ok(mut pending) = PENDING_PUSH.lock() {
-        pending.retain(|payload| !payload.id.starts_with(PREFIX));
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        return Ok(());
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        const PREFIX: &str = "extreme-";
 
-    let hidden_labels = {
-        let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
-        let Some(manager) = guard.as_mut() else {
-            return Ok(());
-        };
-        manager.clear_prefix(PREFIX)
-    };
-
-    for label in &hidden_labels {
-        if let Some(window) = app.get_webview_window(label) {
-            let _ = desktop_surface::hide(&window);
+        if let Ok(mut pending) = PENDING_PUSH.lock() {
+            pending.retain(|payload| !payload.id.starts_with(PREFIX));
         }
-        let _ = app.emit_to(label, "desktop-notification:reset", ());
-    }
 
-    let moves = commit(&app)?;
-    for label in &hidden_labels {
-        capture::clear_frame(label);
+        let hidden_labels = {
+            let mut guard = MANAGER.lock().map_err(|_| "通知状态已损坏".to_string())?;
+            let Some(manager) = guard.as_mut() else {
+                return Ok(());
+            };
+            manager.clear_prefix(PREFIX)
+        };
+
+        for label in &hidden_labels {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = desktop_surface::hide(&window);
+            }
+            let _ = app.emit_to(label, "desktop-notification:reset", ());
+        }
+
+        let moves = commit(&app)?;
+        for label in &hidden_labels {
+            capture::clear_frame(label);
+        }
+        start_move_animation(&app, moves);
+        Ok(())
     }
-    start_move_animation(&app, moves);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1222,5 +1342,37 @@ mod tests {
         let start = interpolate_geometry(from, to, 0.0);
         assert_eq!(start.y, 920);
         assert_eq!(start.height, 80);
+    }
+
+    #[test]
+    fn macos_applescript_escapes_quotes_backslashes_and_controls() {
+        assert_eq!(
+            escape_applescript_string("echo \"hi\" \\ test\r\nline2\u{0000}\t!"),
+            "echo \\\"hi\\\" \\\\ test\\nline2\\t!"
+        );
+    }
+
+    #[test]
+    fn macos_notification_script_includes_subtitle_and_sound_rules() {
+        let mut payload = sample("extreme-task-1", "部署完成");
+        payload.source = Some("超能模式".to_string());
+        payload.meta = Some("aliyun".to_string());
+        payload.body = Some("服务 \"nginx\" 已重载".to_string());
+        let script = build_macos_notification_script(&payload);
+        assert_eq!(
+            script,
+            "display notification \"服务 \\\"nginx\\\" 已重载\" with title \"部署完成\" subtitle \"超能模式 · aliyun\" sound name \"default\""
+        );
+
+        // 后台运行常驻提醒静默不响铃
+        let mut quiet = sample("extreme-running", "还有任务在后台运行");
+        quiet.tone = Some("info".to_string());
+        quiet.duration_ms = Some(0);
+        quiet.body = Some("1 个任务尚未完成".to_string());
+        let quiet_script = build_macos_notification_script(&quiet);
+        assert_eq!(
+            quiet_script,
+            "display notification \"1 个任务尚未完成\" with title \"还有任务在后台运行\""
+        );
     }
 }

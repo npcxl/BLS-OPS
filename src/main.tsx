@@ -7,6 +7,7 @@ import { DesktopNotificationWindow } from "@/desktop-notification/window";
 import { initTheme } from "@/hooks/use-theme";
 import { initDensity } from "@/hooks/use-density";
 import { initTerminalFont } from "@/workbench/views/terminal/terminal-font";
+import { isMacOS } from "@/lib/platform";
 import { hydrateExtremeStore, useExtremeStore } from "@/stores/extreme-store";
 import { isDetachedSqlWindow } from "@/workbench/views/database/detached-sql";
 import "./styles/globals.css";
@@ -62,6 +63,8 @@ const view =
  * 二者同属一个进程，窗口主题会互相影响，菜单就会在深色菜单上套浅色材质。
  * 通知窗口是纯透明自绘窗口，不需要原生材质，主题由它自己按存储的模式落。
  */
+document.documentElement.dataset.platform = isMacOS() ? "mac" : "win";
+
 if (view !== "context-menu" && view !== "desktop-notification") {
   initTheme();
   initDensity();

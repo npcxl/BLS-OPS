@@ -10,6 +10,7 @@
  *    BroadcastChannel 走同一套 payload，主窗口不需要区分运行环境。
  */
 import { isTauri } from "@tauri-apps/api/core";
+import { isMacOS } from "@/lib/platform";
 
 export interface DetachedSqlPayload {
   /** 缺省 = 可编辑查询窗口。 */
@@ -132,6 +133,8 @@ async function openDetachedWindow(payload: DetachedPayload): Promise<void> {
 
   try {
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+    const { LogicalPosition } = await import("@tauri-apps/api/dpi");
+    const mac = isMacOS();
     const label = `sql-detached-${id.replace(/-/g, "")}`;
     const window_ = new WebviewWindow(label, {
       url: appUrl,
@@ -143,6 +146,14 @@ async function openDetachedWindow(payload: DetachedPayload): Promise<void> {
       maximized: true,
       resizable: true,
       decorations: true,
+      ...(mac
+        ? {
+            titleBarStyle: "overlay" as const,
+            trafficLightPosition: new LogicalPosition(14, 24),
+            hiddenTitle: true,
+            dragDropEnabled: false,
+          }
+        : {}),
       center: true,
       focus: true,
     });

@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import { Pencil } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { isMacOS } from "@/lib/platform";
 import { opsApi } from "@/api/ops-api";
 import {
   DEFAULT_BINDINGS,
@@ -71,8 +72,8 @@ const FILE_BINDABLE: { action: ShortcutActionId; label: string }[] = [
  * 的键位不该显示铅笔和开关，否则用户改了/关了却看不到任何变化。
  */
 const EDITOR_FIXED: ShortcutItem[] = [
-  { keys: ["Ctrl", "S"], label: "Save (editor, server form, database edits)" },
-  { keys: ["Ctrl", "F"], label: "Find in the editor or preview" },
+  { keys: [MOD, "S"], label: "Save (editor, server form, database edits)" },
+  { keys: [MOD, "F"], label: "Find in the editor or preview" },
 ];
 
 /** 数据库表格：命令型按键读同一张绑定表。 */
@@ -160,8 +161,15 @@ export function ShortcutSettingsGroup() {
   const [active, setActive] = useState(TABS[0].id);
   const [recording, setRecording] = useState<ShortcutActionId | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-  const renderKey = (key: string) => (key === MOD ? (isMac ? "⌘" : "Ctrl") : key);
+  const isMac = isMacOS();
+  const renderKey = (key: string) => {
+    if (key === MOD) return isMac ? "⌘" : "Ctrl";
+    if (!isMac) return key;
+    if (key === "Shift") return "⇧";
+    if (key === "Alt") return "⌥";
+    if (key === "Enter") return "↵";
+    return key;
+  };
   // 快捷键独立窗口里不再显示"在新窗口打开"（点了只会聚焦自己）。
   const standalone = window.__BLS_VIEW__ === "shortcuts";
   const tab = TABS.find((item) => item.id === active) ?? TABS[0];

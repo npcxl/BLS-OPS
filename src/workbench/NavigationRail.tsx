@@ -1,8 +1,10 @@
-import type { MouseEventHandler } from "react";
+import type { MouseEventHandler, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { NavModule } from "@/workbench/types";
 import { cn } from "@/lib/cn";
+import { isMacOS } from "@/lib/platform";
+import { BrandLogoMark } from "./brand-logo";
 import {
   Database,
   FileDescriptionIcon,
@@ -96,12 +98,14 @@ export function PrimaryNavigationRail<T extends string>({
   label,
   onSelect,
   onItemMouseDown,
+  footer,
 }: {
   items: readonly NavigationRailItem<T>[];
   activeId: T | null;
   label: string;
   onSelect: (id: T) => void;
   onItemMouseDown?: MouseEventHandler<HTMLButtonElement>;
+  footer?: ReactNode;
 }) {
   return (
     <nav
@@ -121,6 +125,15 @@ export function PrimaryNavigationRail<T extends string>({
           />
         ),
       )}
+      {footer && (
+        <div
+          data-testid="mac-rail-logo"
+          className="mt-auto grid h-10 w-10 shrink-0 place-items-center"
+          title="Ops Workbench"
+        >
+          {footer}
+        </div>
+      )}
     </nav>
   );
 }
@@ -128,6 +141,15 @@ export function PrimaryNavigationRail<T extends string>({
 export function NavigationRail() {
   const activeModule = useWorkbenchStore((s) => s.activeModule);
   const openModuleTab = useWorkbenchStore((s) => s.openModuleTab);
+  const mac = isMacOS();
 
-  return <PrimaryNavigationRail items={NAV_ITEMS} activeId={activeModule} label="Navigation" onSelect={openModuleTab} />;
+  return (
+    <PrimaryNavigationRail
+      items={NAV_ITEMS}
+      activeId={activeModule}
+      label="Navigation"
+      onSelect={openModuleTab}
+      footer={mac ? <BrandLogoMark animated={false} color="" isDark={false} /> : undefined}
+    />
+  );
 }

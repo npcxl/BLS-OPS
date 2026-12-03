@@ -35,6 +35,7 @@ import type { ContextMenuItem } from "@/components/ui/context-menu";
 import { popOverlayLayer, pushOverlayLayer } from "@/components/ui/overlay";
 import { pushToast } from "@/components/ui/toast";
 import { i18n } from "@/i18n";
+import { isMacOS } from "@/lib/platform";
 import { iconNameOf } from "./icon-registry";
 
 /** 主面板宽度（CSS 像素）。菜单窗口按这个宽度测量，定位逻辑也用它。 */
@@ -390,9 +391,9 @@ function ensureBridge(): Promise<UnlistenFn[]> {
   return bridgeReady;
 }
 
-/** 应用启动后调一次：预创建隐藏的菜单窗口，第一次右键不用等 WebView 启动。 */
+/** 应用启动后调一次：预创建隐藏的菜单窗口，第一次右键不用等 WebView 启动（macOS 直接走页面内浮层菜单，不建额外浮窗）。 */
 export function prepareDesktopMenu(): void {
-  if (!isTauri()) return;
+  if (!isTauri() || isMacOS()) return;
   void invoke("desktop_menu_prepare", { theme: currentTheme() }).catch(() => {
     // 预创建失败不影响右键：真正打开时会再试一次。
   });
@@ -423,7 +424,7 @@ export async function openDesktopMenu(
     onUnavailable?: () => void;
   },
 ): Promise<boolean> {
-  if (!isTauri()) return false;
+  if (!isTauri() || isMacOS()) return false;
   if (items.length === 0) return true;
 
   const generation = ++openGeneration;

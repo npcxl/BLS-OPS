@@ -4,10 +4,11 @@
  * 这几条是"用户自己改键"能不能用的地基 —— 冲突放过去，按一下触发两个动作
  * 比不能改更糟。
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_BINDINGS,
   comboFromEvent,
+  comboKeys,
   resetShortcuts,
   setShortcut,
   shortcutBindings,
@@ -84,5 +85,31 @@ describe("setShortcut", () => {
     resetShortcuts();
     expect(shortcutBindings()).toEqual(DEFAULT_BINDINGS);
     expect(window.localStorage.getItem("blsops.shortcuts")).toBeNull();
+  });
+});
+
+describe("macOS vs Windows shortcut mapping", () => {
+  const originalUa = navigator.userAgent;
+
+  afterEach(() => {
+    Object.defineProperty(navigator, "userAgent", { value: originalUa, configurable: true });
+  });
+
+  it("maps Command to primary modifier and renders Mac symbols on macOS without affecting Windows", () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      configurable: true,
+    });
+    expect(comboFromEvent(press({ key: "k", metaKey: true }))).toBe("meta+k");
+    expect(comboKeys("ctrl+shift+p")).toEqual(["Ctrl", "Shift", "P"]);
+
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15",
+      configurable: true,
+    });
+    expect(comboFromEvent(press({ key: "k", metaKey: true }))).toBe("ctrl+k");
+    expect(comboFromEvent(press({ key: "p", metaKey: true, shiftKey: true }))).toBe("ctrl+shift+p");
+    expect(comboKeys("ctrl+shift+p")).toEqual(["⌘", "⇧", "P"]);
+    expect(comboKeys("ctrl+alt+enter")).toEqual(["⌘", "⌥", "↵"]);
   });
 });

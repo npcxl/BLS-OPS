@@ -14,6 +14,7 @@ import { cancelDesktopMenu, openDesktopMenu } from "@/desktop-menu/bridge";
 import { MenuItemRow, MenuSeparator, MenuSurface } from "@/components/ui/menu-surface";
 import { OVERLAY_Z, useOverlayLayer } from "@/components/ui/overlay";
 import { pushToast } from "@/components/ui/toast";
+import { isMacOS } from "@/lib/platform";
 
 /**
  * Reusable desktop context menu.
@@ -499,7 +500,7 @@ export function useContextMenu() {
           );
           return;
         }
-        if (isTauri()) {
+        if (isTauri() && !isMacOS()) {
           // 桌面窗口才能画出主窗口边界；**任何失败都要退回页面内菜单**，
           // 包括"窗口没能在超时内显示"这种既不抛错也不出画面情况。
           const fallback = () => setState({ x: event.clientX, y: event.clientY, items });
@@ -523,7 +524,7 @@ export function useContextMenu() {
   const openAt = useCallback((x: number, y: number, items: ContextMenuItem[]) => {
     activeMenuClose?.();
     const fallback = () => setState({ x, y, items });
-    if (isTauri()) {
+    if (isTauri() && !isMacOS()) {
       void openDesktopMenu(items, { x, y }, { onUnavailable: fallback }).catch((error) => {
         console.error("[context-menu] desktop menu failed", error);
         fallback();

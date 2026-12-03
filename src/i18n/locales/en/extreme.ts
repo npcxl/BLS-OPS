@@ -1706,6 +1706,8 @@ export default {
   "管理 MCP 连接": "Manage MCP connections",
   "待确认通知可以直接允许或拒绝，与聊天审批卡共用同一个审批 ID。":
     "Approval notifications can allow or deny directly, sharing the same approval ID as the chat approval card.",
+  "通过 macOS 系统通知提醒，回到应用即可允许或拒绝。":
+    "Notifies via macOS Notification Center; return to the app to allow or deny.",
 
   /* ---- 超能：设置页 ---- */
   "模型与供应商": "Models and providers",

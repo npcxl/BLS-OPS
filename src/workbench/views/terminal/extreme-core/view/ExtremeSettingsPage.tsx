@@ -14,6 +14,7 @@ import { Cpu, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { opsApi } from "@/api/ops-api";
+import { isMacOS } from "@/lib/platform";
 import {
   effectiveModelSetting,
   useExtremeStore,
@@ -567,7 +568,11 @@ export function ExtremeSettingsPage({
           />
           <Toggle
             label={t("等待确认")}
-            description={t("待确认通知可以直接允许或拒绝，与聊天审批卡共用同一个审批 ID。")}
+            description={
+              isMacOS()
+                ? t("通过 macOS 系统通知提醒，回到应用即可允许或拒绝。")
+                : t("待确认通知可以直接允许或拒绝，与聊天审批卡共用同一个审批 ID。")
+            }
             checked={settings.notifications.approval}
             disabled={!settings.notifications.enabled}
             onChange={(approval) => settings.setNotification({ approval })}

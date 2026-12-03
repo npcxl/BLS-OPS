@@ -11,6 +11,7 @@
  * 存在 localStorage：跟着人走，不随服务器同步。
  */
 import { useSyncExternalStore } from "react";
+import { isMacOS } from "@/lib/platform";
 
 export type ShortcutActionId =
   // 全局
@@ -186,11 +187,17 @@ export function comboFromKey(event: KeyLike): string | null {
   const key = event.key;
   if (["Control", "Shift", "Alt", "Meta", "CapsLock"].includes(key)) return null;
 
+  const mac = isMacOS();
+  // macOS 上单按 Command（metaKey 且未按 ctrlKey）映射到主修饰键 "ctrl"，
+  // 让 Cmd+K / Cmd+Shift+P / Cmd+W / Cmd+C/V/Z/S/F 直接匹配跨平台默认绑定，
+  // 同时保持 Windows 行为 100% 不变。
+  const treatMetaAsPrimary = mac && event.metaKey && !event.ctrlKey;
+
   const parts: string[] = [];
-  if (event.ctrlKey) parts.push("ctrl");
+  if (event.ctrlKey || treatMetaAsPrimary) parts.push("ctrl");
   if (event.altKey) parts.push("alt");
   if (event.shiftKey) parts.push("shift");
-  if (event.metaKey) parts.push("meta");
+  if (event.metaKey && !treatMetaAsPrimary) parts.push("meta");
 
   const normalized = key === " " ? "space" : key.toLowerCase();
   const isFunctionKey = /^f([1-9]|1[0-9]|2[0-4])$/.test(normalized);
@@ -206,24 +213,31 @@ export function comboFromEvent(event: KeyboardEvent): string | null {
   return comboFromKey(event);
 }
 
-/** 绑定字符串 → 展示用的按键标签（macOS 上 Ctrl 显示成 ⌘ 由调用方决定）。 */
+/** 绑定字符串 → 展示用的按键标签（macOS 使用 ⌘ / ⌥ / ⇧ 符号，Windows 保持不变）。 */
 export function comboKeys(combo: string): string[] {
+  const mac = isMacOS();
   return combo.split("+").map((part) => {
     switch (part) {
       case "ctrl":
-        return "Ctrl";
+        return mac ? "⌘" : "Ctrl";
       case "alt":
-        return "Alt";
+        return mac ? "⌥" : "Alt";
       case "shift":
-        return "Shift";
+        return mac ? "⇧" : "Shift";
       case "meta":
-        return "Meta";
+        return mac ? "⌘" : "Meta";
+      case "backspace":
+        return mac ? "⌫" : "Backspace";
+      case "delete":
+        return mac ? "⌦" : "Delete";
+      case "enter":
+        return mac ? "↵" : "Enter";
       case "space":
         return "Space";
       case "\\":
         return "\\";
       default:
-        // 单字符大写（字母键），单词键首字母大写（Enter / Delete / F2）。
+        // 单字符大写（字母键），单词键首字母大写（Home / End / F2）。
         return part.charAt(0).toUpperCase() + part.slice(1);
     }
   });

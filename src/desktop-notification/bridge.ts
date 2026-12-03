@@ -6,6 +6,7 @@
  * 补位、排队全部由原生管理器做。浏览器预览（没有 Tauri）直接跳过。
  */
 import * as tauriCore from "@tauri-apps/api/core";
+import { isMacOS } from "@/lib/platform";
 
 const { invoke } = tauriCore;
 
@@ -70,10 +71,11 @@ export interface DesktopNotificationPayload {
 /** 只准备一次：重复调用会浪费 IPC，也可能和正在创建的那批窗口抢主线程。 */
 let prepared = false;
 
-/** 预创建窗口池（隐藏）。主窗口挂载后调一次。 */
+/** 预创建窗口池（隐藏）。主窗口挂载后调一次（macOS 走系统原生通知，无需预创建浮窗池）。 */
 export function prepareDesktopNotificationWindows(): void {
   if (prepared || !isTauri()) return;
   prepared = true;
+  if (isMacOS()) return;
   void invoke("desktop_notification_prepare").catch((error) => {
     // 预创建失败不影响推送：push 里还会再确保一次。
     console.warn("[desktop-notification] prepare failed", error);

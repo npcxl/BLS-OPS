@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { CopyNotice, useCopyFeedback } from "@/components/ui/copy-feedback";
 import { readText } from "@/lib/clipboard";
+import { isMacOS } from "@/lib/platform";
 import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 import { opsApi, RISK_META } from "@/api/ops-api";
 import { formatErrorForCopy, toAppError } from "@/lib/app-error";
@@ -793,6 +794,24 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
       //
       // 用 `event.code`（物理键）而不是 `event.key`：非英文键盘布局下
       // Ctrl+C 的 `key` 可能是别的字符，但 code 恒为 "KeyC"。
+      // macOS 终端习惯：Cmd+C 复制选中文本、Cmd+V 粘贴，Ctrl+C 保持纯 SIGINT 语义。
+      if (isMacOS() && event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        if (event.code === "KeyC") {
+          const text = terminalRef.current?.getSelection();
+          if (text) {
+            event.preventDefault();
+            void copyToClipboard(text);
+            terminalRef.current?.clearSelection();
+            return true;
+          }
+          return false;
+        }
+        if (event.code === "KeyV") {
+          event.preventDefault();
+          void pasteIntoTerminal();
+          return true;
+        }
+      }
       if (event.ctrlKey && !event.shiftKey && !event.altKey) {
         if (event.code === "KeyC") {
           const text = terminalRef.current?.getSelection();
@@ -825,8 +844,11 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
         else setSuggestOpen((open) => !open);
         return true;
       }
-      // Ctrl+Enter：补全候选并**立即执行**（走唯一提交入口 → 结果 Tab）。
-      if (event.ctrlKey && (event.key === "Enter" || event.code === "Enter")) {
+      // Ctrl+Enter（macOS 也支持 Cmd+Enter）：补全候选并**立即执行**（走唯一提交入口 → 结果 Tab）。
+      if (
+        (event.ctrlKey || (isMacOS() && event.metaKey)) &&
+        (event.key === "Enter" || event.code === "Enter")
+      ) {
         const hit = suggestPanelVisible ? suggestions.items[suggestions.activeIndex] : suggestions.items[0];
         if (!hit || paramPickerRef || !suggestOpen || !lineEditorRef.current?.canComplete) return false;
         event.preventDefault();

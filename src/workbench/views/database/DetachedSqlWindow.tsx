@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
+import { isMacOS } from "@/lib/platform";
 import { PageNotice, PageSurface, PageToolbar, PageWorkspace } from "@/workbench/page-layout";
 import { useDatabaseStore } from "@/stores/database-store";
 import { useDatabaseWorkbenchStore } from "@/stores/database-workbench-store";
@@ -30,6 +31,7 @@ const TERMINAL_STATES = ["completed", "failed", "cancelled", "outcome_unknown"];
 
 export function DetachedSqlWindow() {
   const { t } = useTranslation();
+  const mac = isMacOS();
   const id = detachedSqlId();
   const [payload] = useState<DetachedPayload | null>(() =>
     id ? consumeDetachedSqlPayload(id) : null,
@@ -168,14 +170,29 @@ export function DetachedSqlWindow() {
   if (payload?.kind === "ddl") {
     return (
       <PageSurface>
-        <PageToolbar>
-          <span className="min-w-0 flex-1 truncate text-12 font-medium text-fg" title={payload.title}>
+        <PageToolbar
+          data-tauri-drag-region={mac ? "" : undefined}
+          className={mac ? "min-h-[40px] pl-[78px] pr-2.5" : undefined}
+        >
+          <span
+            data-tauri-drag-region={mac ? "" : undefined}
+            className="min-w-0 flex-1 truncate text-12 font-medium text-fg"
+            title={payload.title}
+          >
             {payload.title}
           </span>
-          {payload.database && <span className="shrink-0 text-11 text-fg-subtle">{payload.database}</span>}
+          {payload.database && (
+            <span
+              data-tauri-drag-region={mac ? "" : undefined}
+              className="shrink-0 text-11 text-fg-subtle"
+            >
+              {payload.database}
+            </span>
+          )}
           <Button
             variant={wrap ? "secondary" : "ghost"}
             size="xs"
+            data-tauri-drag-region={mac ? "false" : undefined}
             onClick={() => setWrap((value) => !value)}
             title={t("长行自动换行")}
           >
@@ -184,6 +201,7 @@ export function DetachedSqlWindow() {
           <Button
             variant="ghost"
             size="xs"
+            data-tauri-drag-region={mac ? "false" : undefined}
             className="h-6 w-6 px-0"
             onClick={() => void copyTextWithFeedback(payload.sql)}
             title={t("复制 DDL")}
@@ -191,16 +209,18 @@ export function DetachedSqlWindow() {
           >
             <Copy size={12} />
           </Button>
-          <Button
-            variant="ghost"
-            size="xs"
-            className="h-6 w-6 px-0"
-            onClick={closeWindow}
-            title={t("关闭窗口")}
-            aria-label={t("关闭窗口")}
-          >
-            <X size={12} />
-          </Button>
+          {!mac && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="h-6 w-6 px-0"
+              onClick={closeWindow}
+              title={t("关闭窗口")}
+              aria-label={t("关闭窗口")}
+            >
+              <X size={12} />
+            </Button>
+          )}
         </PageToolbar>
         <PageWorkspace className="p-2">
           <DdlCode sql={payload.sql} wrap={wrap} />
@@ -211,20 +231,41 @@ export function DetachedSqlWindow() {
 
   return (
     <PageSurface>
-      <PageToolbar>
-        <span className="min-w-0 flex-1 truncate text-12 font-medium text-fg">
+      <PageToolbar
+        data-tauri-drag-region={mac ? "" : undefined}
+        className={mac ? "min-h-[40px] pl-[78px] pr-2.5" : undefined}
+      >
+        <span
+          data-tauri-drag-region={mac ? "" : undefined}
+          className="min-w-0 flex-1 truncate text-12 font-medium text-fg"
+        >
           {payload?.title ?? t("SQL 查询")}
         </span>
-        <span className="shrink-0 text-11 text-fg-subtle">{t("独立窗口")}</span>
         <span
+          data-tauri-drag-region={mac ? "" : undefined}
+          className="shrink-0 text-11 text-fg-subtle"
+        >
+          {t("独立窗口")}
+        </span>
+        <span
+          data-tauri-drag-region={mac ? "" : undefined}
           className="shrink-0 rounded bg-surface-2 px-1 text-10 text-fg-subtle"
           title={t("与主窗口共用数据库会话：事务和临时表会互相影响")}
         >
           {t("共享会话")}
         </span>
-        <Button variant="ghost" size="xs" className="h-6 w-6 px-0" onClick={closeWindow} title={t("关闭窗口")} aria-label={t("关闭窗口")}>
-          <X size={12} />
-        </Button>
+        {!mac && (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="h-6 w-6 px-0"
+            onClick={closeWindow}
+            title={t("关闭窗口")}
+            aria-label={t("关闭窗口")}
+          >
+            <X size={12} />
+          </Button>
+        )}
       </PageToolbar>
 
       {sqlPayload && (connectionError || retrying) ? (

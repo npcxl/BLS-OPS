@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Copy, WifiOff } from "@/components/icons";
 import { useTranslation } from "react-i18next";
+import { NotificationSurface } from "@/components/ui/notification-surface";
 import { Button } from "@/components/ui/button";
 import { stageLabel, toAppError } from "@/lib/app-error";
 
@@ -25,7 +26,7 @@ export function TerminalErrorBanner({ error, onCopy, onRetry }: TerminalErrorBan
   const detail = info.detail ?? info.hint ?? null;
 
   return (
-    <div role="alert" className="page-notice page-notice--danger">
+    <NotificationSurface role="alert" className="!p-3 text-danger">
       <div className="flex items-center gap-2">
         <WifiOff size={12} className="shrink-0" />
         {info.stage && (
@@ -67,6 +68,6 @@ export function TerminalErrorBanner({ error, onCopy, onRetry }: TerminalErrorBan
           {detail}
         </pre>
       )}
-    </div>
+    </NotificationSurface>
   );
 }

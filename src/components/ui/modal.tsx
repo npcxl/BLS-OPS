@@ -1,3 +1,4 @@
+import { NotificationSurface } from "@/components/ui/notification-surface";
 import { useCallback, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -292,15 +293,11 @@ export function ErrorText({
 }) {
   if (!children && !detail) return null;
   return (
-    <div
-      role="alert"
-      className={cn(
-        "max-h-40 overflow-y-auto rounded-[10px] border-0 bg-danger/10 px-3 py-2 text-11 leading-relaxed break-words text-danger",
-        className,
-      )}
-    >
-      {children}
-      {detail && <p className="mt-1 break-words text-10 opacity-80">{detail}</p>}
-    </div>
+    <NotificationSurface role="alert" className={cn("!p-3", className)}>
+      <div className="max-h-40 overflow-y-auto text-11 leading-relaxed break-words text-danger">
+        {children}
+        {detail && <p className="mt-1 break-words text-10 opacity-80">{detail}</p>}
+      </div>
+    </NotificationSurface>
   );
 }

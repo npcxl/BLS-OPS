@@ -11,6 +11,7 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Copy, RotateCcw, TriangleAlert } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { NotificationSurface } from "@/components/ui/notification-surface";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { canRetry, formatErrorForCopy, stageLabel, toAppError } from "@/lib/app-error";
@@ -53,12 +54,11 @@ export function ErrorState({
   const copy = () => void copyTextWithFeedback(formatErrorForCopy(info, title));
 
   return (
+    <NotificationSurface role="alert" className={className}>
     <div
-      role="alert"
       className={cn(
         "flex flex-col items-center text-center",
         compact ? "gap-1.5 px-3 py-4" : "gap-2 px-6 py-8",
-        className,
       )}
     >
       <div
@@ -123,5 +123,6 @@ export function ErrorState({
         </pre>
       )}
     </div>
+    </NotificationSurface>
   );
 }

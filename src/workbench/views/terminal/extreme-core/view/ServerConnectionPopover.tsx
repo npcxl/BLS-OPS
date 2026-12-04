@@ -17,6 +17,7 @@ import {
   Unplug,
   X,
 } from "@/components/icons";
+import { NotificationSurface } from "@/components/ui/notification-surface";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 
@@ -74,15 +75,16 @@ export function ServerConnectionPopover({
         aria-live="polite"
         data-testid="server-connection-popover"
         data-state="reconnected"
-        className={cn("pointer-events-auto absolute z-30 flex w-[280px] max-w-[calc(100%-24px)] items-start gap-2.5 rounded-xl border border-success/40 bg-surface-1/95 p-3 shadow-[0_10px_30px_-8px_rgba(15,23,42,0.18)] backdrop-blur-md", centered ? "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" : "right-3 top-3")}
+        className={cn("pointer-events-auto absolute z-30 w-[280px] max-w-[calc(100%-24px)]", centered ? "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" : "right-3 top-3")}
       >
+        <NotificationSurface><div className="flex items-start gap-2.5">
         <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-12 font-medium text-fg">
             {t("已重新连接到 {{name}}", { name: reconnectedName })}
           </p>
           <p className="mt-0.5 text-11 text-fg-muted">{t("已连接，可以继续发送与执行")}</p>
-        </div>
+        </div></div></NotificationSurface>
       </div>
     );
   }
@@ -93,8 +95,10 @@ export function ServerConnectionPopover({
       <div
         role="status"
         data-testid="server-connection-pill"
-        className="pointer-events-auto absolute right-3 top-3 z-30 flex items-center gap-1.5 rounded-full border border-line/70 bg-surface-1/95 py-1 pl-2.5 pr-1.5 shadow-[0_6px_18px_-6px_rgba(15,23,42,0.16)] backdrop-blur-md"
+        className="pointer-events-auto absolute right-3 top-3 z-30"
       >
+        <NotificationSurface className="!p-2">
+        <div className="flex items-center gap-1.5">
         <span className="size-1.5 shrink-0 rounded-full bg-danger" aria-hidden="true" />
         <button
           type="button"
@@ -114,6 +118,8 @@ export function ServerConnectionPopover({
             </Button>
           )
         )}
+        </div>
+        </NotificationSurface>
       </div>
     );
   }
@@ -133,15 +139,11 @@ export function ServerConnectionPopover({
       data-testid="server-connection-popover"
       data-state={state}
       className={cn(
-        "pointer-events-auto absolute z-30 w-[292px] max-w-[calc(100%-24px)] rounded-xl border bg-surface-1/95 p-3 shadow-[0_10px_30px_-8px_rgba(15,23,42,0.18)] backdrop-blur-md transition-colors",
+        "pointer-events-auto absolute z-30 w-[292px] max-w-[calc(100%-24px)]",
         centered ? "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" : "right-3 top-3",
-        reconnecting
-          ? "border-accent/40"
-          : reconnectError
-            ? "border-danger/45"
-            : "border-line/75",
       )}
     >
+      <NotificationSurface>
       <div className="flex items-start gap-2.5">
         <span
           className={cn(
@@ -232,6 +234,7 @@ export function ServerConnectionPopover({
           )
         )}
       </div>
+      </NotificationSurface>
     </div>
   );
 }

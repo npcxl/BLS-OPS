@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import LiquidGlass from "liquid-glass-react";
+import { NotificationSurface } from "@/components/ui/notification-surface";
 import type { AnimatedIconHandle } from "@/components/icons";
 import {
   CheckCircle2,
@@ -352,17 +352,11 @@ function AlertCard({ item }: { item: ToastItem }) {
   }, []);
 
   return (
-    <LiquidGlass
-      className="pointer-events-auto mx-auto w-full max-w-full [&>.glass]:w-full [&>.glass>div]:w-full"
-      cornerRadius={10}
-      padding="0"
-      elasticity={0.06}
-      style={{ width: "100%" }}
-    >
+    <NotificationSurface className="pointer-events-auto mx-auto w-full">
       <div
         role={warning ? "status" : "alert"}
         aria-live={warning ? "polite" : "assertive"}
-        className="overlay-enter relative w-full overflow-hidden rounded-[10px] border border-line/70 bg-surface-1/78 py-2.5 pl-3 pr-2"
+        className="overlay-enter relative w-full"
       >
         <div className="flex items-center gap-2.5">
           <TriangleAlertIcon
@@ -429,7 +423,7 @@ function AlertCard({ item }: { item: ToastItem }) {
           </div>
         )}
       </div>
-    </LiquidGlass>
+    </NotificationSurface>
   );
 }
 
@@ -468,22 +462,6 @@ function CopyErrorButton({ item }: { item: ToastItem }) {
   );
 }
 
-/**
- * 轻提示的**外观**（尺寸 / 圆角 / 描边 / 阴影 / 色调）。
- *
- * 注意：**复制类**提示不走这里，而是 `variant: "copy"` → 直接渲染
- * `CopyNoticeSurface`（和面板内的 `CopyNotice` 是同一颗胶囊）。这样"已复制"
- * 在应用里只有一种样子；这两个常量只服务信息/成功类的普通轻提示。
- */
-export const NOTE_SHELL =
-  "flex items-start gap-1.5 rounded-[8px] border px-2.5 py-2 text-11 shadow-lg shadow-black/20";
-
-export const NOTE_TONE_CLASS = {
-  info: "border-line bg-surface-3 text-fg",
-  success: "border-success/40 bg-success/12 text-success",
-  danger: "border-danger/40 bg-danger/12 text-danger",
-} as const;
-
 /** 右下角轻提示：信息 / 成功。 */
 function NoteCard({ item }: { item: ToastItem }) {
   const success = item.tone === "success";
@@ -495,27 +473,14 @@ function NoteCard({ item }: { item: ToastItem }) {
       </div>
     );
   return (
-    <div
-      className={cn(
-        "pointer-events-auto",
-        NOTE_SHELL,
-        success ? NOTE_TONE_CLASS.success : NOTE_TONE_CLASS.info,
-      )}
-    >
-      {success ? (
-        <CheckCircle2 size={12} className="mt-0.5 shrink-0" />
-      ) : (
-        <Info size={12} className="mt-0.5 shrink-0 text-fg-subtle" />
-      )}
-      <span className="min-w-0 flex-1 break-words leading-snug">{item.message}</span>
-      <button
-        type="button"
-        aria-label="dismiss"
-        className="shrink-0 opacity-60 hover:opacity-100"
-        onClick={() => dismissToast(item.id)}
-      >
-        <X size={10} />
-      </button>
-    </div>
+    <NotificationSurface className="pointer-events-auto">
+      <div className="flex items-start gap-2 text-12" role="status" aria-live="polite">
+        {success ? <CheckCircle2 size={15} className="shrink-0 text-success" /> : <Info size={15} className="shrink-0 text-fg-subtle" />}
+        <span className="min-w-0 flex-1 break-words leading-snug">{item.message}</span>
+        <button type="button" aria-label="dismiss" className="shrink-0 opacity-60 hover:opacity-100" onClick={() => dismissToast(item.id)}>
+          <X size={11} />
+        </button>
+      </div>
+    </NotificationSurface>
   );
 }

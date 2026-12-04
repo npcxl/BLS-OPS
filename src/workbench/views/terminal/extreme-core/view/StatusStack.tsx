@@ -1,3 +1,4 @@
+import { NotificationSurface } from "@/components/ui/notification-surface";
 /**
  * 输入区上方的**运行状态堆栈**：错误、确认条、连接/通知、停止与队列。
  *
@@ -139,10 +140,9 @@ export function StatusStack({
            */}
           {showNotice && (
             <div className="mb-1 flex min-w-0 shrink-0 justify-center px-4">
-              <div
-                role="status"
-                className="flex w-fit max-w-[min(100%,28rem)] items-start gap-1.5 rounded-lg bg-surface-2 py-1 pe-1 ps-2.5 text-11 text-fg-muted"
-              >
+              <div className="w-full max-w-[28rem]">
+              <NotificationSurface role="status" className="!p-3">
+              <div className="flex items-start gap-1.5 text-11 text-fg-muted">
                 <span className="min-w-0 break-words py-0.5">{notice}</span>
                 <Tooltip label={t("关闭提示")}>
                   <button
@@ -154,6 +154,8 @@ export function StatusStack({
                     <X size={12} aria-hidden="true" />
                   </button>
                 </Tooltip>
+              </div>
+              </NotificationSurface>
               </div>
             </div>
           )}

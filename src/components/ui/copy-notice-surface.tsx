@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, X, XCircle } from "@/components/icons";
 import { cn } from "@/lib/cn";
+import { NotificationSurface } from "@/components/ui/notification-surface";
 
 /**
  * 应用里所有"一次操作的结果"提示的**唯一样式**。
@@ -46,11 +47,12 @@ export function NoticePill({
 }) {
   const Icon = TONE_ICON[tone];
   return (
-    <div
+    <NotificationSurface
       data-testid={testId}
       title={title}
-      className="overlay-enter inline-flex max-w-full items-center gap-2 rounded-full border border-line/60 bg-surface-1/92 py-2 pl-2.5 pr-3 text-12 font-medium text-fg shadow-[0_4px_18px_rgb(0_0_0/0.08)]"
+      className="overlay-enter min-w-[240px] max-w-[360px]"
     >
+      <div className="flex items-center gap-2 text-12 font-medium">
       <span className={cn("grid size-5 shrink-0 place-items-center rounded-full", TONE_TINT[tone])}>
         <Icon size={13} />
       </span>
@@ -66,7 +68,8 @@ export function NoticePill({
           <X size={11} />
         </button>
       ) : null}
-    </div>
+      </div>
+    </NotificationSurface>
   );
 }
 

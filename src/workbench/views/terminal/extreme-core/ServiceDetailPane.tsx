@@ -1284,10 +1284,11 @@ export function ServiceDetailPane({
                   });
                 }}
                 className={cn(
-                  "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] px-3.5 text-12 font-medium text-white transition-colors",
+                  "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] px-3.5 text-12 font-medium transition-colors",
+                  // 与全局 `Button` 的 accent 一致：深色主题下浅底必须配深字。
                   pendingApproval.risk === "danger"
-                    ? "bg-danger hover:bg-danger/90"
-                    : "bg-accent hover:bg-accent/90",
+                    ? "bg-danger !text-white hover:bg-danger/90"
+                    : "bg-accent !text-surface-1 hover:bg-accent/90",
                 )}
               >
                 <Check size={12} />

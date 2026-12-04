@@ -1421,10 +1421,15 @@ export const ServiceListCard = memo(function ServiceListCard({
                   data-testid={`service-approval-allow-${item.serviceId}`}
                   onClick={() => void handleDecideApproval(item, approval, true)}
                   className={cn(
-                    "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] px-3.5 text-12 font-medium text-white transition-colors",
+                    "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] px-3.5 text-12 font-medium transition-colors",
+                    /*
+                     * `accent` 是跟随前景色的中性对比色：浅色主题下近黑、深色主题下浅灰。
+                     * 白字只在危险色（红底）上用；普通主操作必须用 surface-1 的字色，
+                     * 否则深色模式里就是「浅灰底 + 白字」，等于看不见。
+                     */
                     danger
-                      ? "bg-danger hover:bg-danger/90"
-                      : "bg-accent hover:bg-accent/90",
+                      ? "bg-danger !text-white hover:bg-danger/90"
+                      : "bg-accent !text-surface-1 hover:bg-accent/90",
                   )}
                 >
                   <Check size={12} />

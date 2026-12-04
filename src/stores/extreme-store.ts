@@ -204,6 +204,25 @@ export interface ExtremeAttachment {
   remoteProgress?: number;
   /** 写服务器失败的原因（本机读取成功但上传失败时保留）。 */
   remoteError?: string;
+  /**
+   * 暂存副本的完整性结论。
+   *
+   * * `verified` —— 本地实际发送字节与服务器副本的 SHA-256 一致；
+   * * `size-only` —— 只核对了字节数（服务器没有哈希工具 / 输出不可识别）；
+   * * `unverified` —— 既没有内容摘要也没有可比对的字节数（例如重启后旧副本）；
+   * * `failed` —— 核验发现问题或读取失败。
+   *
+   * 只有 `verified` 可以说"内容已校验"；其余状态**不能**显示成已验证。
+   */
+  integrity?: "verified" | "size-only" | "unverified" | "failed";
+  /** 上传时本地实际发送的字节数（发送前核验按它比对，不依赖本机原文件）。 */
+  stagedBytes?: number;
+  /** 上传时本地发送字节的 SHA-256；只有 `integrity === "verified"` 才代表已比对。 */
+  integritySha256?: string;
+  /** 这次核验绑定的服务器（`serverId`）：换服务器后旧结论不能复用。 */
+  integrityServerId?: string | null;
+  /** 核验完成时间（毫秒）。 */
+  integrityCheckedAt?: number;
 }
 
 /**

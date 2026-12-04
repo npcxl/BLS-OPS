@@ -974,7 +974,12 @@ export function useDeployActions(deps: DeployDeps) {
         if (
           settled.remotePath &&
           (settled.uploadState === "uploaded" || settled.uploadState === "deployed") &&
-          (await verifyStagedAttachment(scope.sessionId, settled))
+          (
+            await verifyStagedAttachment(scope.sessionId, settled, {
+              workspaceId: workspaceAtStart,
+              serverId: scope.serverId,
+            })
+          ).ok
         ) {
           reused += 1;
           continue;

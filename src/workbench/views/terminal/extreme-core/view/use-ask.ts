@@ -64,7 +64,11 @@ import type { DeployStep } from "../deploy-plan";
 import type { PermissionMode } from "../permissions";
 import type { PreflightResult } from "../preflight";
 import { nextSend, queuedSend as newQueuedSend, type QueuedSend } from "../send-queue";
-import { stageWorkspaceAttachment, verifyStagedAttachment } from "../attachments/staging";
+import {
+  stageWorkspaceAttachment,
+  verifyStagedAttachment,
+  type StagedVerification,
+} from "../attachments/staging";
 import { attachmentSource } from "../attachments/payload";
 import type { RequestScope, ScopeTracker } from "../request-scope";
 import type { ServiceCandidate } from "../update-plan";
@@ -766,14 +770,20 @@ export function useAsk(deps: AskDeps) {
       report(t("{{names}} 的本机内容已不可用：请重新选择文件后再发送。", { names }));
       return false;
     }
-    // 服务器上那份是否还在：只对平台暂存的副本严格比对字节数。
-    const verified = new Map<string, boolean>();
+    // 服务器上那份是否仍属于这份附件：身份 + 字节数 + （有工具时）内容摘要。
+    const verified = new Map<string, StagedVerification>();
     for (const item of readyOutgoing) {
       if (!item.remotePath || !item.staged) continue;
-      verified.set(item.id, await verifyStagedAttachment(sessionAtRequest, item));
+      verified.set(
+        item.id,
+        await verifyStagedAttachment(sessionAtRequest, item, {
+          workspaceId: workspaceAtRequest,
+          serverId: entryBefore?.serverId ?? serverId,
+        }),
+      );
     }
     const needsStage = readyOutgoing.filter(
-      (item) => !item.remotePath || verified.get(item.id) === false,
+      (item) => !item.remotePath || verified.get(item.id)?.ok === false,
     );
     if (needsStage.length > 0) {
       if (permission === "readonly") {

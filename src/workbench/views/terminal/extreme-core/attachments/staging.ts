@@ -24,33 +24,11 @@ import { i18n } from "@/i18n";
 import { useExtremeStore, type ExtremeAttachment } from "@/stores/extreme-store";
 import { attachmentSource, dropAttachmentFile } from "./payload";
 import { bytesToBase64 } from "./payload";
+import { Sha256Digest, hashSource } from "./hash";
+import { probeRemoteSha256, type IntegrityState } from "./integrity";
 
 /** 每块 1 MiB：IPC base64 约 1.4 MB，进度也足够细。 */
 const CHUNK_BYTES = 1024 * 1024;
-/**
- * 做 SHA-256 核验的体积上限。
- *
- * 超过它就不再整份读进内存（那会把大文件重新带回内存瓶颈），只核验字节数；
- * 常见附件（几百 KB ~ 十几 MB）两者都验。
- */
-const HASH_VERIFY_MAX = 16 * 1024 * 1024;
-
-async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
-  try {
-    const subtle = globalThis.crypto?.subtle;
-    if (!subtle) return null;
-    const buffer = bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength,
-    ) as ArrayBuffer;
-    const digest = await subtle.digest("SHA-256", buffer);
-    return Array.from(new Uint8Array(digest))
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
-  } catch {
-    return null;
-  }
-}
 
 /** 同一附件在同一服务器上的在飞上传（重连后 sessionId 变了不复用）。 */
 const pending = new Map<string, { sessionId: string; promise: Promise<ExtremeAttachment> }>();
@@ -84,6 +62,30 @@ function relativePath(attachment: ExtremeAttachment): string {
     throw new Error(i18n.t("无效的附件相对路径"));
   }
   return parts.join("/");
+}
+
+/**
+ * 路径是否**属于这份附件的平台暂存目录**。
+ *
+ * 发送前核验必须证明"服务器上这份还是本附件那一份"：同名文件在站点目录、
+ * 在别的附件目录里都不算。这里只认 `<home>/.bls-ops/staging/<ws>/<id>/…`。
+ */
+function ownsStagedPath(workspaceId: string, attachmentId: string, path: string): boolean {
+  let dir: string;
+  try {
+    dir = stagingDir(workspaceId, attachmentId);
+  } catch {
+    return false;
+  }
+  return path.includes(`/${dir}/`);
+}
+
+/** 内容核验失败：与传输失败分开，界面要能显示"校验失败"而不是"上传失败"。 */
+class StagingIntegrityError extends Error {}
+
+/** 服务器侧哈希探测（统一走当前这次连接）。 */
+function remoteHasher(sessionId: string) {
+  return (command: string, timeoutMs: number) => opsApi.sshExec(sessionId, command, timeoutMs);
 }
 
 /** 这条附件现在还在原来那条对话里吗（用户可能已经删掉它）。 */
@@ -135,7 +137,7 @@ export interface StageInput {
  *
  * 返回核验过的绝对路径；任何一步失败都抛出，由调用方把附件标成 failed。
  */
-async function stageAttachment(input: StageInput, generation: number): Promise<string> {
+async function stageAttachment(input: StageInput, generation: number): Promise<StagedCopy> {
   const { workspaceId, serverId, sessionId, attachment } = input;
   const dir = stagingDir(workspaceId, attachment.id);
   const relative = relativePath(attachment);
@@ -162,6 +164,11 @@ async function stageAttachment(input: StageInput, generation: number): Promise<s
   // `.part` 与目标同目录：写完再原子改名，失败不会留下"看起来完整"的半截包。
   const part = `${target}.part`;
 
+  /*
+   * 边传边算：每块写完就喂进哈希。这样算的是**真正发出去的字节**，
+   * 而且任何时刻内存里只有一块 —— 多大文件都不会整份读进前端。
+   */
+  const digest = new Sha256Digest();
   let written = 0;
   for (let offset = 0; offset < source.total; offset += CHUNK_BYTES) {
     if (generation !== generations.get(transferKey(workspaceId, serverId, attachment.id))) {
@@ -170,6 +177,7 @@ async function stageAttachment(input: StageInput, generation: number): Promise<s
     const chunk = await source.read(offset, CHUNK_BYTES);
     if (chunk.length === 0) break;
     written = await opsApi.sftpWriteChunk(sessionId, part, offset, bytesToBase64(chunk));
+    digest.update(chunk);
     const percent = source.total === 0 ? 100 : Math.min(99, Math.round((written / source.total) * 100));
     if (generation === generations.get(transferKey(workspaceId, serverId, attachment.id))) {
       patchAttachment(workspaceId, attachment.id, (item) => ({
@@ -188,6 +196,7 @@ async function stageAttachment(input: StageInput, generation: number): Promise<s
       }),
     );
   }
+  const localSha256 = digest.hex();
 
   await opsApi.sftpStageFinish(sessionId, part, target);
 
@@ -207,25 +216,45 @@ async function stageAttachment(input: StageInput, generation: number): Promise<s
   if (probe.exit_code !== 0 || !/^\d+$/.test(size) || Number(size) !== source.total) {
     throw new Error(i18n.t("暂存文件回读失败：服务器文件大小不匹配"));
   }
+
   /*
-   * 体积允许时再比一次 SHA-256：字节数相同也可能是传串了内容（同名包互换
-   * 就是这种事故）。服务器没有 `sha256sum` / 本机没有 WebCrypto 时跳过，
-   * 不让一个"额外的校验"反过来阻断上传。
+   * 内容核验：字节数相同也可能是传串了内容（同名包互换就是这种事故），
+   * 所以整份比一次 SHA-256 —— 本地按块算、服务器自己算，谁都不把大文件
+   * 读进前端。
+   *
+   * 三种结果必须分开：
+   * - 一致 → `verified`（内容已校验）；
+   * - 服务器没有哈希工具 / 输出无法识别 → `size-only`，**明确标成只校验了
+   *   大小**，不阻断上传；
+   * - 读失败（权限 / I/O / 断线）→ 真的失败，绝不静默当作通过。
    */
-  if (source.total > 0 && source.total <= HASH_VERIFY_MAX) {
-    const local = await sha256Hex(await source.read(0, source.total));
-    if (local) {
-      const remote = await opsApi
-        .sshExec(sessionId, `sha256sum -- ${quote(target)}`, 30_000)
-        .catch(() => null);
-      const remoteHash = remote?.stdout.trim().split(/\s+/)[0]?.toLowerCase();
-      if (remote && remote.exit_code === 0 && /^[0-9a-f]{64}$/.test(remoteHash ?? "") &&
-        remoteHash !== local) {
-        throw new Error(i18n.t("暂存文件校验失败：服务器内容与本地不一致"));
-      }
+  let integrity: Extract<IntegrityState, "verified" | "size-only"> = "size-only";
+  const remote = await probeRemoteSha256(remoteHasher(sessionId), target);
+  if (remote.status === "ok") {
+    if (remote.sha256 !== localSha256) {
+      throw new StagingIntegrityError(i18n.t("暂存文件校验失败：服务器内容与本地不一致"));
     }
+    integrity = "verified";
+  } else if (remote.status === "error") {
+    throw new StagingIntegrityError(
+      i18n.t("暂存文件校验失败：{{reason}}", { reason: remote.reason }),
+    );
   }
-  return target;
+
+  return {
+    target,
+    bytes: source.total,
+    sha256: localSha256,
+    integrity,
+  };
+}
+
+/** 一次成功暂存的产物：路径 + 这次核验的结论。 */
+interface StagedCopy {
+  target: string;
+  bytes: number;
+  sha256: string;
+  integrity: "verified" | "size-only";
 }
 
 /**
@@ -253,24 +282,48 @@ export function stageWorkspaceAttachment(
     }
     return { ...attachment, ...value };
   };
-  patch({ uploadState: "uploading", remoteProgress: 0, remoteError: undefined });
+  patch({
+    uploadState: "uploading",
+    remoteProgress: 0,
+    remoteError: undefined,
+    // 新的一次上传要重新核验：旧结论 / 旧摘要不能留给这次用。
+    integrity: undefined,
+    integritySha256: undefined,
+    integrityCheckedAt: undefined,
+    stagedBytes: undefined,
+  });
 
   const promise = stageAttachment({ ...input, generation }, generation)
-    .then((remotePath) => {
+    .then((copy: StagedCopy) => {
       // 上传期间附件被删：副本已经没有归属，顺手清掉，别在服务器上留垃圾。
       if (!stillOwned(workspaceId, attachment.id)) {
         void removeRemoteDir(sessionId, workspaceId, attachment.id);
-        return { ...attachment, remotePath, uploadState: "uploaded" as const, staged: true };
+        return {
+          ...attachment,
+          remotePath: copy.target,
+          uploadState: "uploaded" as const,
+          staged: true,
+          stagedBytes: copy.bytes,
+          integrity: copy.integrity,
+          integritySha256: copy.sha256,
+          integrityServerId: serverId,
+          integrityCheckedAt: Date.now(),
+        };
       }
       return patch({
-        remotePath,
-        stagedPath: remotePath,
+        remotePath: copy.target,
+        stagedPath: copy.target,
         uploadState: "uploaded",
         staged: true,
         stagedCleaned: false,
         remoteProgress: undefined,
         remoteError: undefined,
         remoteServerId: serverId,
+        stagedBytes: copy.bytes,
+        integrity: copy.integrity,
+        integritySha256: copy.sha256,
+        integrityServerId: serverId,
+        integrityCheckedAt: Date.now(),
       });
     })
     .catch((cause: unknown) => {
@@ -285,6 +338,11 @@ export function stageWorkspaceAttachment(
         remoteProgress: undefined,
         remoteServerId: undefined,
         remoteError: reason,
+        // 只有"真的做过内容核验并且失败"才标 failed；目录创建失败之类不是校验问题。
+        integrity: cause instanceof StagingIntegrityError ? "failed" : undefined,
+        integritySha256: undefined,
+        integrityCheckedAt: Date.now(),
+        stagedBytes: undefined,
       });
     })
     .finally(() => {
@@ -316,34 +374,152 @@ export function hasActiveTransfers(workspaceId: string): boolean {
   return false;
 }
 
+/** 发送前核验的结论：`ok` 决定能不能直接发，`integrity` 决定怎么显示。 */
+export interface StagedVerification {
+  ok: boolean;
+  integrity: IntegrityState;
+  sha256?: string;
+  reason?: string;
+}
+
 /**
- * 发送前核对暂存副本**仍然有效**。
+ * 发送前核对暂存副本**仍然属于本次附件**。
  *
- * 只查这一份（路径 + 字节数）：服务器上被手工删掉、临时目录被系统清理、
- * 同名包被覆盖都会在这里变成 `false`，发送方据此要求重新上传，而不是把
- * "我以为传过"的路径交给模型。
+ * 检查三层，缺一层就不算通过：
+ * 1. **身份**：路径必须在 `<home>/.bls-ops/staging/<workspaceId>/<attachmentId>/`
+ *    下 —— 同名文件放在站点目录、别的附件目录里都不算这份；
+ * 2. **字节数**：以**上传时记录的字节数**为准（重启后没有本机原文件也照样能比对）；
+ * 3. **内容**：有摘要就重新读一次服务器副本比对；服务器没有哈希工具时返回
+ *    `size-only`，调用方必须按"仅校验大小"显示，绝不能当成内容一致。
+ *
+ * 本机原文件不可用时**只**做前两层：路径存在 + 字节数一致不等于内容一致。
  */
 export async function verifyStagedAttachment(
   sessionId: string,
   item: ExtremeAttachment,
-): Promise<boolean> {
+  options: { workspaceId?: string | null; serverId?: string | null } = {},
+): Promise<StagedVerification> {
   const path = item.stagedPath ?? item.remotePath;
-  if (!path) return false;
+  if (!path) {
+    return { ok: false, integrity: "failed", reason: i18n.t("没有暂存副本路径") };
+  }
+  if (options.workspaceId && !ownsStagedPath(options.workspaceId, item.id, path)) {
+    return {
+      ok: false,
+      integrity: "failed",
+      reason: i18n.t("暂存路径与附件身份不匹配，请重新上传"),
+    };
+  }
+  const owner = item.integrityServerId ?? item.remoteServerId;
+  if (options.serverId && owner && owner !== options.serverId) {
+    return {
+      ok: false,
+      integrity: "failed",
+      reason: i18n.t("暂存副本在另一台服务器上，请重新上传"),
+    };
+  }
+
+  let remoteSize: number;
   try {
     const probe = await opsApi.sshExec(
       sessionId,
       `test -f ${quote(path)} && wc -c < ${quote(path)}`,
       15_000,
     );
-    if (probe.exit_code !== 0) return false;
+    if (probe.exit_code !== 0) {
+      return {
+        ok: false,
+        integrity: "failed",
+        reason: i18n.t("服务器上找不到这份暂存副本"),
+      };
+    }
     const size = probe.stdout.trim();
-    if (!/^\d+$/.test(size)) return false;
-    const source = attachmentSource(item);
-    // 本机已经拿不到原文（重启）：只能证明路径还在，不能证明是"这一份"。
-    return source ? Number(size) === source.total : true;
-  } catch {
-    return false;
+    if (!/^\d+$/.test(size)) {
+      return {
+        ok: false,
+        integrity: "failed",
+        reason: i18n.t("暂存副本字节数无法读取"),
+      };
+    }
+    remoteSize = Number(size);
+  } catch (cause) {
+    return {
+      ok: false,
+      integrity: "failed",
+      reason: cause instanceof Error ? cause.message : String(cause),
+    };
   }
+
+  const source = attachmentSource(item);
+  /*
+   * 期望字节数优先用上传时记录的 `stagedBytes`：它才是真正写上去的字节数
+   * （文本附件按 UTF-8 编码后可能和 `size` 不同），且重启后仍然可用。
+   */
+  const expected = item.stagedBytes ?? source?.total ?? (item.binary ? item.size : undefined);
+  if (expected === undefined) {
+    return {
+      ok: true,
+      integrity: "unverified",
+      reason: i18n.t("没有可核对的字节数：只能确认路径存在"),
+    };
+  }
+  if (remoteSize !== expected) {
+    return {
+      ok: false,
+      integrity: "failed",
+      reason: i18n.t("暂存文件回读失败：服务器文件大小不匹配"),
+    };
+  }
+
+  const localSha = item.integritySha256 ?? (source ? (await hashSource(source)).sha256 : null);
+  if (localSha) {
+    const remote = await probeRemoteSha256(remoteHasher(sessionId), path);
+    if (remote.status === "ok") {
+      if (remote.sha256 !== localSha) {
+        return {
+          ok: false,
+          integrity: "failed",
+          reason: i18n.t("暂存文件校验失败：服务器内容与本地不一致"),
+        };
+      }
+      recordIntegrity(options.workspaceId ?? null, item, remoteSize, localSha, "verified", options.serverId ?? null);
+      return { ok: true, integrity: "verified", sha256: localSha };
+    }
+    if (remote.status === "error") {
+      return {
+        ok: false,
+        integrity: "failed",
+        reason: i18n.t("暂存文件校验失败：{{reason}}", { reason: remote.reason }),
+      };
+    }
+    // 服务器没有哈希工具：如实降级成"仅校验大小"，不宣称内容一致。
+    recordIntegrity(options.workspaceId ?? null, item, remoteSize, localSha, "size-only", options.serverId ?? null);
+    return { ok: true, integrity: "size-only", sha256: localSha };
+  }
+  return {
+    ok: true,
+    integrity: item.integrity === "verified" ? "verified" : "size-only",
+  };
+}
+
+/** 把核验结论写回**附件所属那条对话**（后台对话也不能丢）。 */
+function recordIntegrity(
+  workspaceId: string | null,
+  item: ExtremeAttachment,
+  bytes: number,
+  sha256: string,
+  integrity: Extract<IntegrityState, "verified" | "size-only">,
+  serverId: string | null,
+): void {
+  if (!workspaceId || !stillOwned(workspaceId, item.id)) return;
+  patchAttachment(workspaceId, item.id, (entry) => ({
+    ...entry,
+    stagedBytes: entry.stagedBytes ?? bytes,
+    integrity,
+    integritySha256: sha256,
+    integrityServerId: serverId ?? entry.integrityServerId ?? entry.remoteServerId,
+    integrityCheckedAt: Date.now(),
+  }));
 }
 
 /**

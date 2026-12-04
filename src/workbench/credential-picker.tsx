@@ -137,12 +137,17 @@ export function CredentialPicker({value, username, host, label, noneLabel, onCha
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => onTemporaryChange?.({
-                type: "password",
-                password: "",
-                privateKey: "",
-                passphrase: "",
-              })}
+              onClick={() => {
+                // 切到临时认证就放弃还没保存的凭证草稿，避免两个输入区同时挡着保存。
+                setDraft(null);
+                onEditingChange(false);
+                onTemporaryChange?.({
+                  type: "password",
+                  password: "",
+                  privateKey: "",
+                  passphrase: "",
+                });
+              }}
             >
               {t("仅本次使用（不保存凭证）")}
             </Button>

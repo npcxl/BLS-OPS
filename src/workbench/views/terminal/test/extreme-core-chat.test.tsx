@@ -7,6 +7,7 @@ import type { AgentEvent, AgentSnapshot, AgentStep } from "@/api/types/agent";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { emptyServer, useDomainStore } from "@/stores/domain-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { useSessionStore } from "@/stores/session-store";
 import { AppTopBar } from "@/workbench/AppTopBar";
 import { ExtremeCoreView } from "../extreme-core/ExtremeCoreView";
 
@@ -1091,6 +1092,19 @@ it("新建任务选择服务器后创建空白对话", async () => {
   const previousServers = useDomainStore.getState().servers;
   useDomainStore.setState({ servers: [{ ...emptyServer(), id: `server-${sessionId}`, name: "server", host: "203.0.113.71" }] });
   useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.71");
+  /*
+   * 新建任务现在"先连接、成功后才进入"：给这条服务器一条**真实存活**的会话，
+   * 复用路径才会直接进入，而不是尝试真的建连（jsdom 里没有 SSH）。
+   */
+  useSessionStore.getState().register({
+    sessionId,
+    tabId: `extreme:${sessionId}`,
+    title: "server",
+    subtitle: "203.0.113.71:22",
+    serverId: `server-${sessionId}`,
+  });
+  useSessionStore.getState().setStatus(sessionId, "connected");
+  const liveSession = vi.spyOn(opsApi, "sshStatus").mockResolvedValue(true);
   // 先有一条消息，才不是"本来就在欢迎态"。
   useExtremeStore.getState().ensureWorkspace();
   useExtremeStore.getState().pushMessage({ id: "m-1", role: "user", text: "看看这台机器" });
@@ -1138,7 +1152,9 @@ it("新建任务选择服务器后创建空白对话", async () => {
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
+    useSessionStore.getState().remove(sessionId);
     useDomainStore.setState({ servers: previousServers });
+    liveSession.mockRestore();
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);

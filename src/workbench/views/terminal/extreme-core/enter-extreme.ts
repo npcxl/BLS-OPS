@@ -267,18 +267,24 @@ async function connectAndEnter(
  * 连接失败 / 等指纹确认时返回 `false`，界面保持原样（不会出现一个没有连接的
  * 超能空壳）。
  */
-export function enterExtremeForServer(
+export async function enterExtremeForServer(
   server: ExtremeEntryServer,
   options: EnterExtremeOptions = {},
 ): Promise<boolean> {
-  const ready = connectedSessionFor(server.id);
-  if (options.reconnect && ready) {
-    // 主动丢弃旧连接：它的状态可能已经过期，重连必须真的重新握手。
-    void opsApi.sshDisconnect(ready).catch(() => undefined);
-    useSessionStore.getState().remove(ready);
-  } else if (ready) {
-    openExtreme(server, ready, options);
-    return Promise.resolve(true);
+  if (options.reconnect) {
+    const ready = connectedSessionFor(server.id);
+    if (ready) {
+      // 主动丢弃旧连接：它的状态可能已经过期，重连必须真的重新握手。
+      void opsApi.sshDisconnect(ready).catch(() => undefined);
+      useSessionStore.getState().remove(ready);
+    }
+  } else {
+    // 复用前先用后端状态确认真的还连着：本地 `connected` 可能只是断开事件没到。
+    const ready = await liveSessionFor(server.id);
+    if (ready) {
+      openExtreme(server, ready, options);
+      return true;
+    }
   }
 
   const pending = inflight.get(server.id);

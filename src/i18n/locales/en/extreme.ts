@@ -2154,4 +2154,51 @@ export default {
   "暂无自定义受保护路径。": "No custom protected paths yet.",
   "任务已停止，此步骤未完成": "Task stopped before this step finished",
   "任务已中断，此步骤结果未知": "Task interrupted; step outcome unknown",
+
+  /* ---------- 新建任务：添加服务器并创建任务 ---------- */
+  "主机地址不能为空": "Host cannot be empty",
+  "用户名不能为空": "Username cannot be empty",
+  "请填写本次使用的密码": "Enter the password to use for this connection",
+  "请粘贴本次使用的私钥": "Paste the private key to use for this connection",
+  "请选择凭据，或使用本次临时认证":
+    "Select a credential, or use a one-time credential for this connection",
+  "主机指纹被拒绝，连接取消": "Host key rejected; connection cancelled",
+  "已取消主机指纹确认": "Host key confirmation cancelled",
+  "先测试连接，成功后才能保存并创建任务":
+    "Test the connection first; saving and creating the task requires a successful test",
+  "请填写服务器名称": "Enter a server name",
+  "正在保存…": "Saving…",
+  "正在创建任务…": "Creating the task…",
+  "保存并创建任务": "Save and create task",
+  "正在连接…": "Connecting…",
+  "测试成功：{{target}}": "Connected successfully: {{target}}",
+  "测试失败": "Connection test failed",
+  "重试测试": "Test again",
+  "保存失败": "Save failed",
+  "服务器尚未保存，表单内容都还在。":
+    "The server has not been saved; everything you entered is still here.",
+  "服务器已保存，但正式连接失败；修改后可直接重试连接。":
+    "The server was saved, but the real connection failed; adjust and retry the connection.",
+  "重试保存": "Retry saving",
+  "尚未测试：先测试当前配置，成功后才能保存并创建任务":
+    "Not tested yet: test this configuration before saving and creating the task",
+  "凭证「{{name}}」已单独保存；取消添加服务器不会删除它。":
+    "Credential “{{name}}” was saved separately; cancelling the server setup will not delete it.",
+
+  /* ---------- 仅本次使用（不保存）的临时认证 ---------- */
+  "临时认证（不保存）": "One-time credentials (not saved)",
+  "改用已保存的凭证": "Use a saved credential",
+  "Key passphrase (optional)": "Key passphrase (optional)",
+  "只用于本次测试与创建任务；不会写入系统凭据管理器。":
+    "Used only for this test and task creation; it is never written to the system credential manager.",
+  "仅本次使用（不保存凭证）": "Use once (do not save a credential)",
+
+  /* ---------- 新建任务页的连接状态 ---------- */
+  "正在连接 {{name}}…": "Connecting to {{name}}…",
+  "等待确认主机指纹：确认后会自动重试连接。":
+    "Waiting for host key confirmation; the connection retries automatically once confirmed.",
+  "服务器与当前选择都还在：修正后可直接重试。":
+    "The server and your selection are still here; fix the issue and retry.",
+  "已取消主机指纹确认，未进入对话":
+    "Host key confirmation was cancelled; the conversation was not opened",
 } as const;

@@ -3329,15 +3329,8 @@ export function ExtremeCoreView() {
             <NewTaskPage
               currentServerId={serverId}
               onCancel={() => setMainView(null)}
-              onCreate={(target) => {
-                setMainView(null);
-                const state = useExtremeStore.getState();
-                if (state.serverId === target.id && state.sessionId) {
-                  state.addWorkspace([]);
-                } else {
-                  void enterExtremeForServer(target, { newWorkspace: true });
-                }
-              }}
+              /* 连接成功并已进入对话后才关页；失败时页面（含选择与草稿）保留。 */
+              onEntered={() => setMainView(null)}
             />
           )}
           {mainView === "settings" && (

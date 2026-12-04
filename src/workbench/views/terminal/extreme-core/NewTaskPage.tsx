@@ -1,23 +1,39 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Server, X } from "@/components/icons";
 import type { ServerRecord } from "@/api/ops-api";
+import type { TransientAuth } from "@/api/types/ssh";
 import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/ui/error-state";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/ui/empty-state";
 import { emptyServer, useDomainStore } from "@/stores/domain-store";
+import { useSessionStore } from "@/stores/session-store";
 import { PageHeader, PageScroll, PageSurface } from "@/workbench/page-layout";
 import { SettingsSidebar } from "@/workbench/SettingsLayout";
 import { InfoRow, ListGroup } from "@/workbench/settings-parts";
 import { ServerForm } from "@/workbench/server-list/ServerForm";
+import {
+  connectExtremeSession,
+  enterExtremeWithSession,
+  raiseHostKeyChallenge,
+  type ConnectAttempt,
+} from "./enter-extreme";
 
+/**
+ * 「新建任务」页：左边选服务器（或添加服务器），右边确认 / 填写配置。
+ *
+ * 连接发生在**页面还开着**的时候：失败就留在这里改配置或重试，不会先把页面
+ * 关掉、再在后台悄悄连接——那样失败时用户已经丢了上下文。
+ */
 export function NewTaskPage({
   currentServerId,
-  onCreate,
+  onEntered,
   onCancel,
 }: {
   currentServerId: string | null;
-  onCreate: (server: ServerRecord) => void;
+  /** 已经进入对话，父级可以关闭本页。 */
+  onEntered?: () => void;
   onCancel?: () => void;
 }) {
   const { t } = useTranslation();
@@ -25,11 +41,30 @@ export function NewTaskPage({
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState(currentServerId);
   const [draft, setDraft] = useState<ServerRecord | null>(null);
+  const [enter, setEnter] = useState<{
+    phase: "idle" | "connecting" | "challenge" | "error";
+    message?: string;
+  }>({ phase: "idle" });
+  const entering = useRef(false);
+  const enterRef = useRef<((server: ServerRecord) => Promise<void>) | null>(null);
+
   const needle = query.trim().toLowerCase();
+  /*
+   * 搜索只过滤左侧列表，**不能**拿过滤结果找当前选择：输入一个不匹配的词
+   * 就会让右侧已选服务器的详情凭空消失。
+   */
   const visible = servers.filter((server) =>
     [server.name, server.host, server.username].join(" ").toLowerCase().includes(needle),
   );
-  const selected = visible.find((server) => server.id === selectedId);
+  const selected = servers.find((server) => server.id === selectedId) ?? null;
+
+  // 选中的服务器被删掉：明确回到"未选择"，而不是停在一个空详情上。
+  useEffect(() => {
+    if (selectedId && !servers.some((server) => server.id === selectedId)) {
+      setSelectedId(null);
+      setEnter({ phase: "idle" });
+    }
+  }, [servers, selectedId]);
 
   // Esc 返回原对话（编辑新增服务器表单时留给表单自己处理）。
   useEffect(() => {
@@ -42,6 +77,56 @@ export function NewTaskPage({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [draft, onCancel]);
+
+  const dropSession = (sessionId?: string) => {
+    if (sessionId) useSessionStore.getState().remove(sessionId);
+  };
+
+  /** 连上之后再进入对话；连接期间页面保持原样。 */
+  const enterSelected = async (server: ServerRecord) => {
+    if (entering.current) return;
+    entering.current = true;
+    setEnter({ phase: "connecting" });
+    try {
+      const attempt: ConnectAttempt = await connectExtremeSession(server, { reuse: true });
+      if (attempt.kind === "connected") {
+        enterExtremeWithSession(server, attempt.sessionId, { newWorkspace: true });
+        onEntered?.();
+        return;
+      }
+      if (attempt.kind === "challenge") {
+        setEnter({ phase: "challenge" });
+        raiseHostKeyChallenge(attempt.result, {
+          retry: () => {
+            dropSession(attempt.sessionId);
+            void enterRef.current?.(server);
+          },
+          cancel: () => {
+            dropSession(attempt.sessionId);
+            setEnter({ phase: "error", message: t("已取消主机指纹确认，未进入对话") });
+          },
+        });
+        return;
+      }
+      setEnter({ phase: "error", message: attempt.message });
+    } finally {
+      entering.current = false;
+    }
+  };
+  enterRef.current = enterSelected;
+
+  /** 保存后的正式连接（临时认证只用于这一次，不落库）。 */
+  const createTaskFromDraft = async (
+    saved: ServerRecord,
+    auth: TransientAuth,
+  ): Promise<ConnectAttempt> => {
+    const attempt = await connectExtremeSession(saved, { reuse: true, transient: auth });
+    if (attempt.kind === "connected") {
+      enterExtremeWithSession(saved, attempt.sessionId, { newWorkspace: true });
+      onEntered?.();
+    }
+    return attempt;
+  };
 
   return (
     <PageSurface className="settings-page" role="region" aria-label={t("新建任务")}>
@@ -56,6 +141,7 @@ export function NewTaskPage({
                 event.preventDefault();
                 setSelectedId(visible[0].id);
                 setDraft(null);
+                setEnter({ phase: "idle" });
               }
             }}
             placeholder={t("Search servers…")}
@@ -66,10 +152,11 @@ export function NewTaskPage({
               <li key={server.id}>
                 <button
                   type="button"
-                  aria-current={!draft && selected?.id === server.id ? "page" : undefined}
+                  aria-current={!draft && selectedId === server.id ? "page" : undefined}
                   onClick={() => {
                     setSelectedId(server.id);
                     setDraft(null);
+                    setEnter({ phase: "idle" });
                   }}
                   className="settings-nav-item"
                 >
@@ -83,7 +170,7 @@ export function NewTaskPage({
             ))}
             {visible.length === 0 && <li className="px-2 py-3 text-12 text-fg-subtle">{t("No matching servers")}</li>}
           </ul>
-          <button type="button" className="settings-nav-item mt-2 shrink-0" aria-current={draft ? "page" : undefined} onClick={() => setDraft((current) => current ?? emptyServer())}>
+          <button type="button" className="settings-nav-item mt-2 shrink-0" aria-current={draft ? "page" : undefined} onClick={() => { setDraft((current) => current ?? emptyServer()); setEnter({ phase: "idle" }); }}>
             <Plus size={17} aria-hidden="true" />
             {t("Add server")}
           </button>
@@ -104,12 +191,11 @@ export function NewTaskPage({
             <ServerForm
               server={draft}
               variant="inline"
+              /* 超能新建任务：测试当前草稿通过后才允许保存并创建。 */
+              requireVerifiedConnection
+              allowTemporaryAuth
               onClose={() => setDraft(null)}
-              onSaved={(saved) => {
-                setQuery("");
-                setSelectedId(saved.id);
-                setDraft(null);
-              }}
+              onCreateTask={createTaskFromDraft}
             />
           ) : selected ? (
             <PageScroll width="reading">
@@ -119,14 +205,40 @@ export function NewTaskPage({
                 <InfoRow label={t("Port")} value={selected.port} />
                 <InfoRow label={t("Username")} value={selected.username} />
               </ListGroup>
+              {enter.phase === "connecting" && (
+                <p role="status" className="text-12 text-fg-muted">
+                  {t("正在连接 {{name}}…", { name: selected.name || selected.host })}
+                </p>
+              )}
+              {enter.phase === "challenge" && (
+                <p role="status" className="text-12 text-fg-muted">
+                  {t("等待确认主机指纹：确认后会自动重试连接。")}
+                </p>
+              )}
+              {enter.phase === "error" && (
+                <ErrorState
+                  compact
+                  error={new Error(enter.message ?? t("连接失败"))}
+                  title={t("连接失败")}
+                  description={t("服务器与当前选择都还在：修正后可直接重试。")}
+                  onRetry={() => void enterSelected(selected)}
+                  retryLabel={t("重试连接")}
+                />
+              )}
               <div className="flex items-center justify-end gap-2 pt-1">
                 {onCancel && (
                   <Button variant="secondary" size="sm" onClick={onCancel}>
                     {t("取消")}
                   </Button>
                 )}
-                <Button variant="secondary" size="sm" onClick={() => onCreate(selected)}>
-                  {t("新建任务")}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={enter.phase === "connecting"}
+                  aria-busy={enter.phase === "connecting"}
+                  onClick={() => void enterSelected(selected)}
+                >
+                  {enter.phase === "connecting" ? t("正在连接…") : t("新建任务")}
                 </Button>
               </div>
             </PageScroll>

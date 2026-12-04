@@ -108,38 +108,6 @@ it("长消息使用完整对话宽度，短消息保留原有宽度", async () =
   }
 });
 
-it("原消息滚过顶部时显示摘要状态，回到原位置时恢复", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let callback: IntersectionObserverCallback | undefined;
-  class Observer {
-    constructor(next: IntersectionObserverCallback) { callback = next; }
-    observe() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("IntersectionObserver", Observer);
-  const holder = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(holder);
-  try {
-    await act(async () => root.render(
-      <div className="extreme-core-chat">
-        <MessageList messages={[{ id: "u1", role: "user", text: "第一行\n第二行\n第三行\n第四行" }]} asking={false} tasks={{}} />
-      </div>,
-    ));
-    const preview = holder.querySelector<HTMLElement>(".extreme-core-turn-preview")!;
-    expect(preview.dataset.past).toBe("false");
-    await act(async () => callback?.([{ isIntersecting: true, boundingClientRect: { top: 10, bottom: 80 }, rootBounds: { top: 28 } } as IntersectionObserverEntry], {} as IntersectionObserver));
-    expect(preview.dataset.past).toBe("false");
-    await act(async () => callback?.([{ isIntersecting: false, boundingClientRect: { top: -50, bottom: 20 }, rootBounds: { top: 28 } } as IntersectionObserverEntry], {} as IntersectionObserver));
-    expect(preview.dataset.past).toBe("true");
-    await act(async () => callback?.([{ isIntersecting: true, boundingClientRect: { top: 10, bottom: 80 }, rootBounds: { top: 28 } } as IntersectionObserverEntry], {} as IntersectionObserver));
-    expect(preview.dataset.past).toBe("false");
-  } finally {
-    await act(async () => root.unmount());
-    holder.remove();
-    vi.unstubAllGlobals();
-  }
-});
-
 it("renders the AI question card inline after its prose", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");

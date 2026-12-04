@@ -324,7 +324,7 @@ export const ServiceListCard = memo(function ServiceListCard({
    * 返回 Promise 时，卡片会等这一轮结束再把「检查中」收敛成完成 / 失败；
    * 测试替身可以只返回 void。
    */
-  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
+  onAskServiceIntent?: (prompt: string) => unknown;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -1048,6 +1048,16 @@ export const ServiceListCard = memo(function ServiceListCard({
                     className="mt-0.5 truncate pl-3 text-11 text-fg-subtle select-text"
                   >
                     {serviceSummaryText(item, t)}
+                  </p>
+                )}
+
+                {/* 未确认目标时的明确引导：disabled 按钮在部分 WebView 里不弹 tooltip */}
+                {item.target.kind === "unknown" && (
+                  <p
+                    data-testid={`service-target-hint-${item.serviceId}`}
+                    className="mt-0.5 pl-3 text-10 leading-snug text-fg-subtle/90"
+                  >
+                    {t("重启目标待确认，请先检查")}
                   </p>
                 )}
 

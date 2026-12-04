@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ExtremeTaskRecord } from "@/api/types/extreme";
 import { i18n } from "@/i18n";
 import type { DeployStep } from "../deploy-plan";
+import { isAgentActivity, showAgentActivity } from "../AgentActivity";
 import {
   artifactsOf,
   cardFromRecord,
@@ -102,6 +103,24 @@ describe("任务卡视图模型", () => {
       evidence: ["#1 systemctl restart nginx"],
     });
     expect(cardFromRecord(record({ outcomeJson: "{broken" })).outcome).toBeNull();
+  });
+
+  it("没有任何步骤的 Agent 记录不会被当成部署卡", () => {
+    const card = cardFromRecord(
+      record({ status: "success", goal: "123456", planJson: "[]", summary: "已完成" }),
+    );
+    /*
+     * 实时卡片走 AgentActivity，空步骤且已完成时整块不渲染；
+     * 重进时必须一致，否则会凭空多出一张「未执行验证」的部署卡。
+     */
+    expect(card.source).toBe("agent");
+    expect(isAgentActivity(card)).toBe(true);
+    expect(showAgentActivity(card)).toBe(false);
+
+    // 有步骤的部署记录不受影响，仍按部署卡展示。
+    const deploy = cardFromRecord(record({ planJson: JSON.stringify([step({})]) }));
+    expect(deploy.source).toBeUndefined();
+    expect(isAgentActivity(deploy)).toBe(false);
   });
 
   it("plan_json 坏掉时不崩，退化成空步骤", () => {

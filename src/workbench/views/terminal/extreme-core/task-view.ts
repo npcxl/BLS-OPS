@@ -271,6 +271,8 @@ export function cardFromRecord(
     steps = [];
   }
   const recordGoal = record.goal?.trim() ?? "";
+  /** 记录里**从来没有**步骤（不是解析失败）：只有 Agent 会话会这样结束。 */
+  const planIsEmpty = !record.planJson?.trim() || record.planJson.trim() === "[]";
   const kind = recordGoal ? kindOfGoal(recordGoal) : kindOf(record.kind);
   /*
    * 从库里读出来的 `running` / `waiting` 一定是**上次进程留下的**：任务句柄
@@ -300,6 +302,14 @@ export function cardFromRecord(
   }
   return {
     id: record.id,
+    /*
+     * 没有任何步骤却有用户目标：这是 **Agent 会话记录**（模型没调工具就结束了）。
+     *
+     * 实时卡片走 `AgentActivity`，空步骤且已完成时整块不显示；重进时如果按
+     * 部署卡重建，就会凭空长出一张「标题=用户原话 / 未执行验证」的卡片。
+     * 标记来源后两条路径一致：没有真实操作就不显示卡片。
+     */
+    source: planIsEmpty && recordGoal ? "agent" : undefined,
     kind,
     // 旧记录没有归属字段：保留为未关联，不猜。
     workspaceId: record.workspaceId ?? null,

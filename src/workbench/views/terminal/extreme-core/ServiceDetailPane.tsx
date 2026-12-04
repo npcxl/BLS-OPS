@@ -580,7 +580,7 @@ export function ServiceDetailPane({
   onOpenRemotePath: (path: string) => void;
   onOpenLogs?: (source: LogSource) => void;
   /** 未绑定专用适配器的服务：把「检查」意图交回对话，由通用工具只读调查。 */
-  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
+  onAskServiceIntent?: (prompt: string) => unknown;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -841,6 +841,8 @@ export function ServiceDetailPane({
         showFeedback("error", t("检查请求未能发出"));
         return;
       }
+      // 检查结束后重读一次详情：只展示后端实际返回的内容，不沿用旧快照。
+      setManualNonce((v) => v + 1);
       showFeedback("ok", t("检查完成"));
     } catch (err) {
       if (activeServiceIdRef.current !== service.serviceId) return;
@@ -1042,7 +1044,7 @@ export function ServiceDetailPane({
                     !spec.enabled
                       ? spec.disabledReason === "read_only"
                         ? t("只读模式受限")
-                        : t("连接已断开")
+                        : t("连接已断开，请先连接服务器")
                       : quickActionLabel(spec.action, t)
                   }
                   onClick={() => void handleQuickAction(spec)}

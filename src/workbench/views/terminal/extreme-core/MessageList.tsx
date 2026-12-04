@@ -53,35 +53,6 @@ import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import { IntegrityBadge } from "./IntegrityBadge";
 
-/** A compact, non-interactive copy shown only after the original scrolls away. */
-function StickyTurnPreview({ message }: { message: ExtremeMessage }) {
-  const markerRef = useRef<HTMLSpanElement>(null);
-  const [past, setPast] = useState(false);
-  useEffect(() => {
-    const marker = markerRef.current;
-    const root = marker?.closest<HTMLElement>(".extreme-core-chat");
-    const original = marker?.parentElement?.querySelector<HTMLElement>(':scope > [data-role="user"]');
-    if (!original || !root || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => {
-      const top = entry.rootBounds?.top ?? root.getBoundingClientRect().top + 28;
-      setPast(entry.boundingClientRect.bottom <= top);
-    }, { root, rootMargin: "-28px 0px 0px 0px", threshold: 0 });
-    observer.observe(original);
-    return () => observer.disconnect();
-  }, []);
-  const wide = Array.from(message.text).length > 120 || message.text.split("\n").length > 3;
-  return (
-    <>
-      <span ref={markerRef} className="extreme-core-turn-marker" aria-hidden="true" />
-      <div className="extreme-core-turn-preview" data-past={past ? "true" : "false"} aria-hidden="true">
-        <div className={cn("extreme-core-message-user", "extreme-core-turn-preview-text", wide && "extreme-core-message-user-wide")}>
-          {message.text}
-        </div>
-      </div>
-    </>
-  );
-}
-
 /**
  * **已定稿**的那半段 Markdown。
  *
@@ -686,7 +657,7 @@ function TurnTimeline({
   onOpenOutput?: () => void;
   onOpenChanges?: (task: TaskCardModel) => void;
   onOpenServiceDetail?: (item: ServiceListItem) => void;
-  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
+  onAskServiceIntent?: (prompt: string) => unknown;
 }) {
   const { t } = useTranslation();
   /*
@@ -1151,7 +1122,7 @@ const MessageRow = memo(function MessageRow({
   /** 点击结构化服务列表「详情」：在右栏打开该服务的详情标签。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
-  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
+  onAskServiceIntent?: (prompt: string) => unknown;
 }) {
   const { t } = useTranslation();
   const mine = message.role === "user";
@@ -1540,7 +1511,7 @@ export const MessageList = memo(function MessageList({
   /** 点击结构化服务列表「详情」：在右栏打开「服务详情」。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
-  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
+  onAskServiceIntent?: (prompt: string) => unknown;
 }) {
   const attachmentById = useMemo(
     () => new Map(attachments.map((item) => [item.id, item])),
@@ -1667,7 +1638,6 @@ export const MessageList = memo(function MessageList({
       <div className="extreme-core-messages">
         {turns.map((turn) => (
           <div className="extreme-core-turn" data-chat-turn={turn.key} key={turn.key}>
-          {turn.messages[0].message.role === "user" && <StickyTurnPreview message={turn.messages[0].message} />}
           {turn.messages.map(({ message, index }) => {
           const mine = message.role === "user";
           const task = message.taskId && owner.get(message.taskId) === message.id

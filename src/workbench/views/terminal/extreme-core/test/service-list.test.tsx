@@ -1414,6 +1414,10 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     // 目标未确认：不能直接重启，按钮说明原因
     expect(restartBtn.disabled).toBe(true);
     expect(restartBtn.title).toContain("重启目标待确认");
+    // 目标未确认的文字引导不依赖 disabled 按钮的 tooltip
+    expect(byTestId(holder, "service-target-hint-svc_minio_1").textContent).toContain(
+      "重启目标待确认",
+    );
 
     // 检查：点击后进入「检查中」，等这一轮结束后收敛为「检查完成」
     await act(async () => {
@@ -1642,6 +1646,72 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(checkBtn.title).toContain("连接已断开");
     expect(restartBtn.disabled).toBe(true);
     expect(restartBtn.title).toContain("连接已断开");
+  });
+
+  it("服务详情：重启后分别显示命令执行结果与状态核查", async () => {
+    const svc = makeItem({ serviceId: "svc_detail_restart" });
+    mockedApi.extremeServiceDetail.mockResolvedValue({
+      type: "service-detail.v1",
+      serviceId: "svc_detail_restart",
+      workspaceId: "ws-1",
+      serverId: "srv-a",
+      serverName: "prod-a",
+      sessionId: "sess-a",
+      name: "api-gateway",
+      kind: "docker",
+      status: "running",
+      statusText: "Up 2 hours",
+      fetchedAt: Date.now(),
+      sections: [],
+    } satisfies ServiceDetailPayload);
+    mockedApi.extremeServiceActionPrepare.mockResolvedValueOnce({
+      kind: "confirm",
+      approval: {
+        approvalId: "apr-detail",
+        serviceId: "svc_detail_restart",
+        serviceName: "api-gateway",
+        serviceKind: "docker",
+        server: "prod-a",
+        serverId: "srv-a",
+        sessionId: "sess-a",
+        action: "restart",
+        risk: "write",
+        command: "docker restart c123456789ab",
+        summary: "重启 Docker 容器 api-gateway",
+        impact: "容器将短暂重启",
+        deadline: Date.now() + 60_000,
+      },
+    });
+    mockedApi.extremeServiceActionExecute.mockResolvedValueOnce({
+      state: "succeeded",
+      message: "重启 Docker 容器 api-gateway完成（当前状态：Up 2 seconds）",
+      updatedItem: { ...svc, status: "running", statusText: "Up 2 seconds" },
+      detailInvalidated: true,
+    } satisfies ServiceActionResult);
+
+    const { holder } = await mount(
+      <ServiceDetailPane
+        target={{ service: svc, nonce: 1 }}
+        fallbackSessionId="sess-a"
+        onOpenRemotePath={() => undefined}
+      />,
+    );
+    await flushMicrotasks();
+
+    await act(async () => {
+      byTestId(holder, "service-detail-action-restart").click();
+    });
+    await flushMicrotasks();
+    const dialog = document.body.querySelector('[role="dialog"]');
+    const allow = Array.from(dialog?.querySelectorAll("button") ?? []).find((btn) =>
+      btn.textContent?.includes("允许执行"),
+    );
+    expect(allow).toBeTruthy();
+    await act(async () => allow!.click());
+    await flushMicrotasks();
+
+    expect(holder.textContent).toContain("重启命令：已执行");
+    expect(holder.textContent).toContain("状态核查：Up 2 seconds");
   });
 
   it("服务详情：没有取得的路径 / 端口 / 日志 / 证据明确显示「未获取」", async () => {

@@ -429,46 +429,6 @@
   flex-direction: column;
   gap: 16px;
 }
-.extreme-core-turn-marker {
-  position: absolute;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  pointer-events: none;
-}
-.extreme-core-turn-preview {
-  position: sticky;
-  top: 28px;
-  z-index: 3;
-  height: 0;
-  min-height: 0;
-  flex: 0 0 0;
-  margin-bottom: -16px;
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-  pointer-events: none;
-}
-.extreme-core-turn-preview-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-  background: linear-gradient(rgb(var(--fg) / .055), rgb(var(--fg) / .055)), rgb(var(--content));
-  opacity: 0;
-  transform: translateY(-5px);
-  transition: opacity 150ms ease, transform 150ms ease;
-}
-.extreme-core-chat[data-user-scrolling="true"] .extreme-core-turn-preview[data-past="true"] .extreme-core-turn-preview-text {
-  opacity: 1;
-  transform: translateY(0);
-}
-.extreme-core-turn-preview[data-past="false"] .extreme-core-turn-preview-text {
-  transition: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .extreme-core-turn-preview-text { transition: none; }
-}
 /*
  * 气泡正文必须可选：`globals.css` 给 `body` 设了 `user-select: none`（桌面应用
  * 不该被整体框选），例外只开给 input / textarea / [data-selectable] /
@@ -504,9 +464,6 @@
 :root[data-theme="dark"] .extreme-core-message-user {
   background: rgb(var(--fg) / .075);
   border-color: var(--hairline);
-}
-:root[data-theme="dark"] .extreme-core-turn-preview-text {
-  background: linear-gradient(rgb(var(--fg) / .075), rgb(var(--fg) / .075)), rgb(var(--content));
 }
 .extreme-core-message-reply {
   width: 100%;

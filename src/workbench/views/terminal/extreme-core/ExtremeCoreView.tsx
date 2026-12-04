@@ -2625,7 +2625,8 @@ export function ExtremeCoreView() {
   const askServiceIntent = useCallback(
     (prompt: string) => {
       const text = prompt.trim();
-      if (!text) return;
+      // 返回 false = 没有真正发出：服务卡片据此显示"检查请求未能发出"，不能报完成。
+      if (!text) return false;
       const ownerKey = useExtremeStore.getState().workspaceId ?? "__welcome__";
       if (sendingByWorkspaceRef.current.has(ownerKey)) {
         setNotice(
@@ -2633,7 +2634,7 @@ export function ExtremeCoreView() {
             ? t("正在上传附件，上传完成后将自动发送；你也可以先切换到其他对话操作。")
             : t("上一条消息正在发送：请稍候。"),
         );
-        return;
+        return false;
       }
       const seq = (sendSeqRef.current += 1);
       sendingByWorkspaceRef.current.set(ownerKey, seq);

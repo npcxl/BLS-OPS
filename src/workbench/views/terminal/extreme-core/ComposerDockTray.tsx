@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowRight,
   ArrowUp,
   Check,
   CheckCircle2,
@@ -734,13 +733,16 @@ export function ComposerDockTray({
                             />
                           )}
                           {running && !item.error && item.attachments.length === 0 && onSteerNow && (
-                            <ExtremeIconButton
-                              label={t("立即补充给当前任务")}
-                              icon={ArrowRight}
-                              iconSize={14}
-                              className="size-7"
+                            /* 队列项右侧的唯一"发送"入口：点了才把这条补充给正在跑的任务。 */
+                            <button
+                              type="button"
+                              aria-label={t("立即补充给当前任务")}
+                              title={t("立即补充给当前任务")}
+                              className="shrink-0 rounded-full px-2 py-0.5 text-11 font-medium text-fg-muted transition-colors hover:bg-fg/[0.08] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
                               onClick={() => onSteerNow(item)}
-                            />
+                            >
+                              {t("补充并发送")}
+                            </button>
                           )}
                           <ExtremeIconButton
                             label={t("Edit")}

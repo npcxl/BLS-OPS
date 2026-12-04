@@ -82,7 +82,7 @@ const REASON_KEYS = new Set([
   "安全摘要已隐藏环境变量与启动命令；可查看挂载路径中的配置文件",
   "无现成服务适配能力，仅提供只读概览",
   "该服务类型暂无结构化配置读取适配器",
-  "尚未确认配置文件路径，可点击「让 AI 核查」继续调查",
+  "尚未确认配置文件路径，可点击「检查」继续调查",
   "未声明",
 ]);
 
@@ -167,6 +167,8 @@ export function serviceStatusLabel(
   if (!text || text.toLowerCase() === status) {
     return t(STATUS_KEYS[status] ?? "未知");
   }
+  // 裸「待确认」放在状态胶囊里会被读成"整个服务不可用"：说明清楚待确认的是什么。
+  if (text === "待确认" || text === "未确认") return t("运行状态待确认");
   if (text === "已启用" || text === "未启用") return t(text);
   return text;
 }

@@ -67,6 +67,14 @@ const SAMPLES: { name: string; raw: string }[] = [
     raw: '我先读一下配置：<tool name="read_file">{"path":"/etc/nginx/nginx.conf"',
   },
   {
+    name: "跨片思考标签",
+    raw: "结论：nginx 没在跑。<thinking>先确认进程，再看 80 端口，最后决定要不要重启…</thinking>我先查一下进程。",
+  },
+  {
+    name: "被截断的思考标签",
+    raw: "先想想。<reasoning>嗯，这个配置看起来是 upstream 的问题，我应该先",
+  },
+  {
     name: "被截断的标记开头",
     raw: "接下来我要调用 <|im_st",
   },
@@ -142,6 +150,16 @@ describe("流式增量过滤的边界行为", () => {
     expect(visibleStream(raw)).toBe("第一段。\n\n第二段。");
     expect(stream(raw, [1])).toBe("第一段。\n\n第二段。");
     expect(stream(raw, [7])).toBe("第一段。\n\n第二段。");
+  });
+
+  it("思考标签（含 compat 模式的变体）永远不上屏", () => {
+    const raw =
+      "先看结论。<thinking>内部推理不该出现</thinking>服务是正常的。" +
+      "<reasoning>再多想一步</reasoning>完毕。<analysis>还在分析</analysis>";
+    const visible = visibleStream(raw);
+    expect(visible).toBe("先看结论。服务是正常的。完毕。");
+    expect(stream(raw, [1])).toBe(visible);
+    expect(stream(raw, [2])).toBe(visible);
   });
 
   it("普通正文边到边上屏，不压到结束才吐", () => {

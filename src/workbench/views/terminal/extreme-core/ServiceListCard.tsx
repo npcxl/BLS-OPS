@@ -50,6 +50,12 @@ type RowActionPhase =
 interface RowActionState {
   phase: RowActionPhase;
   message?: string;
+  /** 这一步在做什么：决定徽标文案（重启中 / 检查中）与结果如何展示。 */
+  action?: ServiceActionKind;
+  /** 检查类动作没有执行结果，单独标记，避免和写操作混用「已成功」。 */
+  kind?: "check" | "action";
+  /** 执行后复查到的真实状态（来自 `updatedItem`），用于「状态核查」一行。 */
+  verifiedStatus?: string;
 }
 
 function kindLabel(
@@ -162,22 +168,22 @@ function phaseBadge(state: RowActionState, t: (k: string) => string) {
   switch (state.phase) {
     case "verifying":
       return {
-        text: t("核验中…"),
+        text: t("检查中…"),
         cls: "bg-accent/12 text-accent",
       };
     case "waiting_approval":
       return {
-        text: t("等待确认"),
+        text: t("等待确认执行"),
         cls: "bg-warning/15 text-warning",
       };
     case "running":
       return {
-        text: t("运行中"),
+        text: state.action === "restart" ? t("重启中…") : t("执行中…"),
         cls: "bg-accent/15 text-accent",
       };
     case "succeeded":
       return {
-        text: t("已成功"),
+        text: state.kind === "check" ? t("检查完成") : t("已成功"),
         cls: "bg-success/15 text-success",
       };
     case "failed":
@@ -205,12 +211,40 @@ function disabledReasonText(reason: string | null | undefined, t: (k: string) =>
     case "read_only":
       return t("只读模式受限");
     case "disconnected":
-      return t("连接已断开");
+      return t("连接已断开，请先连接服务器");
     case "history_unverified":
       return t("历史记录需先重新核验");
+    case "target_unconfirmed":
+      return t("重启目标待确认，请先检查");
     default:
       return t("当前不可操作");
   }
+}
+
+/**
+ * 重启的结果要拆成两行：**命令执行结果**和**重启后的状态核查**。
+ *
+ * 后端 `unverified` 既可能是"命令执行了但复查失败"，也可能是请求本身没送达；
+ * 两种都不能写成已成功，统一按"待核实 / 核查未完成"展示。
+ */
+function restartResultLines(
+  state: RowActionState,
+  t: (k: string, options?: Record<string, unknown>) => string,
+): { primary: string; secondary?: string } | null {
+  if (state.action !== "restart") return null;
+  const checkLine = state.verifiedStatus
+    ? t("状态核查：{{status}}", { status: state.verifiedStatus })
+    : t("状态核查：未完成");
+  if (state.phase === "succeeded") {
+    return { primary: t("重启命令：已执行"), secondary: checkLine };
+  }
+  if (state.phase === "unverified") {
+    return { primary: t("执行结果：待核实"), secondary: checkLine };
+  }
+  if (state.phase === "failed") {
+    return { primary: t("重启命令：执行失败") };
+  }
+  return null;
 }
 
 function isMutatingAction(action: ServiceActionKind): boolean {
@@ -270,6 +304,7 @@ function ActionIcon({ action }: { action: ServiceActionKind }) {
  *
  * - 只展示后端能力矩阵允许的动作；普通 Markdown 表格绝不走这里。
  * - 所有写操作统一提交类型化请求，经后端重解目标、权限模式、确认卡与执行后只读复查。
+ * - 目标未确认的服务只允许「检查」，重启按钮保持禁用并说明原因，不猜执行对象。
  * - 窄窗口优先保留「详情」按钮，其余操作自动收进菜单。
  */
 export const ServiceListCard = memo(function ServiceListCard({
@@ -283,8 +318,13 @@ export const ServiceListCard = memo(function ServiceListCard({
   sessionId?: string;
   onOpenDetail?: (item: ServiceListItem) => void;
   onOpenRemotePath?: (path: string, targetSessionId?: string) => void;
-  /** 未绑定专用适配器的服务：将用户操作意图（如核查 / 重启）交给 AI 走通用工具与权限流程。 */
-  onAskServiceIntent?: (prompt: string) => void;
+  /**
+   * 未绑定专用适配器的服务：把「检查」意图交回对话，由通用工具调查。
+   *
+   * 返回 Promise 时，卡片会等这一轮结束再把「检查中」收敛成完成 / 失败；
+   * 测试替身可以只返回 void。
+   */
+  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -363,7 +403,12 @@ export const ServiceListCard = memo(function ServiceListCard({
       rowFadeTimersRef.current.delete(serviceId);
     }
     setRowStates((prev) => ({ ...prev, [serviceId]: state }));
-    if (state.phase === "succeeded" || state.phase === "denied") {
+    /*
+     * 重启的"命令结果 + 状态核查"要留给人看，不跟着瞬时徽标一起消失；
+     * 其它成功 / 拒绝仍按原节奏消退。
+     */
+    const persistent = state.phase === "succeeded" && state.action === "restart";
+    if (!persistent && (state.phase === "succeeded" || state.phase === "denied")) {
       const timer = window.setTimeout(() => {
         rowFadeTimersRef.current.delete(serviceId);
         if (!mountedRef.current) return;
@@ -434,7 +479,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       const scope = scopeRef.current;
       inFlightRef.current.add(item.serviceId);
       setOpenMenu(null);
-      setRowState(item.serviceId, { phase: "verifying" });
+      setRowState(item.serviceId, { phase: "verifying", kind: "check" });
       try {
         const fresh = await opsApi.extremeServiceReverify({
           service: item,
@@ -446,7 +491,8 @@ export const ServiceListCard = memo(function ServiceListCard({
         updateServiceItem(list.workspaceId ?? currentWorkspaceId, fresh);
         setRowState(item.serviceId, {
           phase: "succeeded",
-          message: t("已核验当前状态"),
+          kind: "check",
+          message: t("检查完成"),
         });
       } catch (err) {
         if (!mountedRef.current || scopeRef.current !== scope) return;
@@ -459,6 +505,57 @@ export const ServiceListCard = memo(function ServiceListCard({
       }
     },
     [currentWorkspaceId, itemSession, list.workspaceId, permissionMode, setRowState, t, updateServiceItem],
+  );
+
+  /**
+   * 「检查」：只读重查，把结果交回对话（通用工具）而不是在这里猜命令。
+   *
+   * 等待模型这一轮跑完再收尾：过程中卡片显示「检查中」，失败 / 未发出时保留
+   * 可读原因；它**不执行任何写操作**，重启仍要走确认后的适配器动作。
+   */
+  const handleCheck = useCallback(
+    async (item: ServiceListItem, prompt: string) => {
+      if (!onAskServiceIntent || inFlightRef.current.has(item.serviceId)) return;
+      if (!itemSession(item)) {
+        setRowState(item.serviceId, {
+          phase: "failed",
+          kind: "check",
+          message: t("连接已断开，请先连接服务器"),
+        });
+        return;
+      }
+      const scope = scopeRef.current;
+      inFlightRef.current.add(item.serviceId);
+      setOpenMenu(null);
+      setRowState(item.serviceId, { phase: "verifying", kind: "check", message: t("检查中…") });
+      try {
+        const outcome = await onAskServiceIntent(prompt);
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        if (outcome === false) {
+          setRowState(item.serviceId, {
+            phase: "failed",
+            kind: "check",
+            message: t("检查请求未能发出"),
+          });
+          return;
+        }
+        setRowState(item.serviceId, {
+          phase: "succeeded",
+          kind: "check",
+          message: t("检查完成"),
+        });
+      } catch (err) {
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        setRowState(item.serviceId, {
+          phase: "failed",
+          kind: "check",
+          message: err instanceof Error ? err.message : t("检查失败"),
+        });
+      } finally {
+        inFlightRef.current.delete(item.serviceId);
+      }
+    },
+    [itemSession, onAskServiceIntent, setRowState, t],
   );
 
   const runExecute = useCallback(
@@ -475,6 +572,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       const scope = scopeRef.current;
       setRowState(item.serviceId, {
         phase: params.approved ? "running" : "denied",
+        action: params.action,
       });
       try {
         const result = await opsApi.extremeServiceActionExecute({
@@ -499,12 +597,20 @@ export const ServiceListCard = memo(function ServiceListCard({
               : result.state === "denied"
                 ? "denied"
                 : "failed";
-        setRowState(item.serviceId, { phase, message: result.message });
+        setRowState(item.serviceId, {
+          phase,
+          message: result.message,
+          action: params.action,
+          verifiedStatus: result.updatedItem
+            ? serviceStatusLabel(result.updatedItem.status, result.updatedItem.statusText, t)
+            : undefined,
+        });
       } catch (err) {
         if (!mountedRef.current || scopeRef.current !== scope) return;
         setRowState(item.serviceId, {
           phase: "unverified",
           message: err instanceof Error ? err.message : t("执行结果未知，请复查状态"),
+          action: params.action,
         });
       }
     },
@@ -564,7 +670,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       const scope = scopeRef.current;
       const execSession = targetSessionFor(item);
       inFlightRef.current.add(item.serviceId);
-      setRowState(item.serviceId, { phase: "running" });
+      setRowState(item.serviceId, { phase: "running", action: spec.action });
 
       try {
         const decision = await opsApi.extremeServiceActionPrepare({
@@ -584,6 +690,7 @@ export const ServiceListCard = memo(function ServiceListCard({
           setRowState(item.serviceId, {
             phase: "failed",
             message: decision.message,
+            action: spec.action,
           });
           return;
         }
@@ -595,6 +702,7 @@ export const ServiceListCard = memo(function ServiceListCard({
           setRowState(item.serviceId, {
             phase: "waiting_approval",
             message: decision.approval.summary,
+            action: spec.action,
           });
           return;
         }
@@ -610,6 +718,7 @@ export const ServiceListCard = memo(function ServiceListCard({
         setRowState(item.serviceId, {
           phase: "failed",
           message: err instanceof Error ? err.message : t("操作准备失败"),
+          action: spec.action,
         });
       } finally {
         inFlightRef.current.delete(item.serviceId);
@@ -828,28 +937,32 @@ export const ServiceListCard = memo(function ServiceListCard({
           const inlineCount = isContainer ? 2 : 1;
           const inlineSpecs = compact ? [] : otherSpecs.slice(0, inlineCount);
           const overflowSpecs = compact ? otherSpecs : otherSpecs.slice(inlineCount);
+          /*
+           * 未适配服务：只给「检查」。重启必须等检查确认实际管理方式后才出现
+           * （后端会按新的 target 生成类型化重启动作）；在此之前不猜容器名 / unit。
+           */
+          const liveSession = itemSession(item);
           const aiIntents =
-            item.target.kind === "unknown" && onAskServiceIntent && !stale && Boolean(itemSession(item))
+            item.target.kind === "unknown" && onAskServiceIntent
               ? [
                   {
                     id: "inspect" as const,
-                    label: t("让 AI 核查"),
-                    enabled: true,
-                    disabledReason: undefined as string | undefined,
+                    label: t("检查"),
+                    enabled: Boolean(liveSession),
+                    disabledReason: !liveSession
+                      ? ("disconnected" as string | undefined)
+                      : undefined,
                     prompt: t(
-                      "请核查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新已核验结果。",
+                      "只读检查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新结果；不要修改任何配置或运行状态。",
                       { server: item.serverName, name: item.name },
                     ),
                   },
                   {
                     id: "restart" as const,
-                    label: t("交由 AI 重启"),
-                    enabled: permissionMode !== "readonly",
-                    disabledReason: permissionMode === "readonly" ? "read_only" : undefined,
-                    prompt: t(
-                      "请先确认服务器「{{server}}」上服务「{{name}}」的实际管理方式，在遵循当前权限确认流程的前提下安全重启该服务，并在重启后复查运行状态。",
-                      { server: item.serverName, name: item.name },
-                    ),
+                    label: t("重启"),
+                    enabled: false,
+                    disabledReason: !liveSession ? "disconnected" : "target_unconfirmed",
+                    prompt: "",
                   },
                 ]
               : [];
@@ -994,14 +1107,36 @@ export const ServiceListCard = memo(function ServiceListCard({
                   </div>
                 )}
 
-                {rowState.message &&
-                  (rowState.phase === "failed" ||
-                    rowState.phase === "unverified" ||
-                    rowState.phase === "denied") && (
-                    <p className="mt-1 pl-3 text-10 leading-snug text-fg-muted select-text">
-                      {rowState.message}
-                    </p>
-                  )}
+                {(() => {
+                  const lines = restartResultLines(rowState, t);
+                  if (lines) {
+                    return (
+                      <div
+                        data-testid={`service-restart-result-${item.serviceId}`}
+                        className="mt-1 space-y-0.5 pl-3 text-10 leading-snug select-text"
+                      >
+                        <p className="text-fg-muted">{lines.primary}</p>
+                        {lines.secondary && <p className="text-fg-subtle">{lines.secondary}</p>}
+                        {rowState.phase !== "succeeded" && rowState.message && (
+                          <p className="text-fg-subtle">{rowState.message}</p>
+                        )}
+                      </div>
+                    );
+                  }
+                  if (
+                    rowState.message &&
+                    (rowState.phase === "failed" ||
+                      rowState.phase === "unverified" ||
+                      rowState.phase === "denied")
+                  ) {
+                    return (
+                      <p className="mt-1 pl-3 text-10 leading-snug text-fg-muted select-text">
+                        {rowState.message}
+                      </p>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
 
               {/* 最右侧「操作」区：始终垂直居中对齐，窄窗口优先保留「详情」 */}
@@ -1012,6 +1147,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                   onClick={() => void handleAction(item, detailSpec)}
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[8px] bg-fg/[0.06] px-2.5 text-11 font-medium text-fg transition-colors hover:bg-fg/[0.11]"
                 >
+                  <ChevronRight size={11} className="shrink-0" />
                   {t("详情")}
                 </button>
 
@@ -1057,7 +1193,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                 })}
 
                 {inlineAiIntents.map((intent) => {
-                  const isDisabled = !intent.enabled;
+                  const isDisabled = busy || !intent.enabled;
                   const tip = !intent.enabled
                     ? disabledReasonText(intent.disabledReason, t)
                     : intent.label;
@@ -1068,7 +1204,9 @@ export const ServiceListCard = memo(function ServiceListCard({
                       data-testid={`service-ai-${intent.id}-${item.serviceId}`}
                       disabled={isDisabled}
                       title={tip}
-                      onClick={() => onAskServiceIntent?.(intent.prompt)}
+                      onClick={() => {
+                        if (intent.id === "inspect") void handleCheck(item, intent.prompt);
+                      }}
                       className={cn(
                         "inline-flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-11 font-medium transition-colors",
                         isDisabled
@@ -1158,7 +1296,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                           );
                         })}
                         {overflowAiIntents.map((intent) => {
-                          const isDisabled = !intent.enabled;
+                          const isDisabled = busy || !intent.enabled;
                           return (
                             <button
                               key={intent.id}
@@ -1173,7 +1311,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                               }
                               onClick={() => {
                                 setOpenMenu(null);
-                                onAskServiceIntent?.(intent.prompt);
+                                if (intent.id === "inspect") void handleCheck(item, intent.prompt);
                               }}
                               className={cn(
                                 "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-11 transition-colors",

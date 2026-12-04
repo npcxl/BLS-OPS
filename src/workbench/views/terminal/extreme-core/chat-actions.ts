@@ -44,7 +44,8 @@ function cleanCommand(raw: string | undefined): string {
 
 export function parseActions(text: string): { clean: string; actions: ChatAction[] } {
   const actions: ChatAction[] = [];
-  const clean = text.replace(PATTERN, (_match, name: string, payload?: string) => {
+  // 终端正文可能直接带着模型的思考标签（兼容模式）：解析动作前先剥掉。
+  const clean = stripReasoning(text).replace(PATTERN, (_match, name: string, payload?: string) => {
     switch (name.toLowerCase()) {
       case "upload":
         actions.push({ kind: "upload" });
@@ -74,13 +75,17 @@ export function parseActions(text: string): { clean: string; actions: ChatAction
  * 平台指令（`[[upload]]` / `[[plan:…]]` / `[[start]]` / `[[panel:…]]`）不能
  * 在气泡里闪一下再被删掉；流还没吐完时末尾可能是半个 `[[up`，这时先把这段
  * 尾巴压住不显示，等 `]]` 到了再决定它是标记还是普通文字。
+ *
+ * 兼容模式下供应商会把思考写进正文（`<thinking>` / `<reasoning>`）。那是模型的
+ * 运算过程，不是给用户看的结论，必须整段剥掉（参考 codex 的 hide_agent_reasoning）。
  */
 export function visibleStream(raw: string): string {
   // 兼容模式会把工具参数放进正文本身。整段工具请求只在操作链里展示。
   const text = raw
-    .replace(/<tool\b[^>]*>[\s\S]*?<\/tool>/gi, "")
-    .replace(/(?:<tool\b|<\|[a-z0-9_]+\|>|invoke name=)[\s\S]*$/i, "")
-    .replace(/(?:<t(?:o(?:o)?)?|<\|[a-z0-9_]*|<|invoke name)\s*$/i, "");
+    .replace(REASONING_BLOCK, "")
+    .replace(TOOL_BLOCK, "")
+    .replace(TOOL_OPEN_BLOCK, "")
+    .replace(TOOL_TAIL, "");
   const lastOpen = text.lastIndexOf("[[");
   const head =
     lastOpen >= 0 && !text.slice(lastOpen).includes("]]") ? text.slice(0, lastOpen) : text;
@@ -101,10 +106,22 @@ export interface StreamFilter {
 
 /** 完整工具块：整段不上屏（与 `visibleStream` 的第一条规则一致）。 */
 const TOOL_BLOCK = /<tool\b[^>]*>[\s\S]*?<\/tool>/gi;
-/** 未闭合的工具开标记：从它到结尾都不上屏（仅匹配完整 `<|token|>`，避免误伤表格里的 `<|`）。 */
-const TOOL_OPEN = /<tool\b|<\|[a-z0-9_]+\|>|invoke name=/i;
-/** 末尾的半个标记（`<t` / `<|im_st` / `<` / `invoke name`）：先压住，等下一片。 */
-const TOOL_TAIL = /(?:<t(?:o(?:o)?)?|<\|[a-z0-9_]*|<|invoke name)\s*$/i;
+/**
+ * 兼容模式下的思考标签：模型自己的运算过程，不是给用户看的结论，整段不上屏。
+ * 与 codex 的 `hide_agent_reasoning` / `show_raw_agent_reasoning` 同一取向：
+ * 原始推理默认永不展示。
+ */
+const REASONING_BLOCK = /<(thinking|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1>/gi;
+/** 剥掉正文里的思考块（终态正文、历史快照等所有上屏路径共用）。 */
+export function stripReasoning(text: string): string {
+  return text.replace(REASONING_BLOCK, "");
+}
+/** 未闭合的开标记：从它到结尾都不上屏（仅匹配完整 `<|token|>`，避免误伤表格里的 `<|`）。 */
+const TOOL_OPEN = /<tool\b|<thinking\b|<reasoning\b|<analysis\b|<\|[a-z0-9_]+\|>|invoke name=/i;
+/** 未闭合的开标记（含到结尾的全部内容）。 */
+const TOOL_OPEN_BLOCK = /(?:<tool\b|<thinking\b|<reasoning\b|<analysis\b|<\|[a-z0-9_]+\|>|invoke name=)[\s\S]*$/i;
+/** 末尾的半个标记或半个标签（`<thi` / `<|im_st` / `<` / `invoke name`）：先压住，等下一片。 */
+const TOOL_TAIL = /(?:<[a-z]*|<\|[a-z0-9_]*|invoke name)\s*$/i;
 /** 平台动作标记（与 `parseActions` 用同一张白名单表）。 */
 const ACTION_MARKER = /\[\[(upload|plan|start|terminal)(?::([^\]\n]*))?\]\]/gi;
 /** 面板动作标记（与 `stripPanelAction` 同一条规则）。 */
@@ -117,7 +134,7 @@ const PANEL_MARKER = /\[\[panel:[^\]\n]+\]\]/g;
  * 吐出一段本来要被吞掉的文字（`invoke nam` 后面来一个 `e` 就会整段消失）。
  * 前缀匹配已经把 `<` / `<t` / `<to` / `<too` / `[` 都覆盖了。
  */
-const MARKER_PREFIXES = ["<tool", "<|", "invoke name", "[["];
+const MARKER_PREFIXES = ["<thinking", "<reasoning", "<analysis", "<tool", "<|", "invoke name", "[["];
 
 /** 未决尾巴最多留这么长：再长就按普通文本吐出，防止半个标记把内存拖住。 */
 const MAX_PENDING = 512;
@@ -131,7 +148,7 @@ const FORCED_TAIL = 32;
  * `plain` 用于"半个标记超长、按普通文本吐出"的兜底：这时不再把它当标记切掉。
  */
 function chunkVisible(text: string, plain = false): string {
-  let out = text.replace(TOOL_BLOCK, "");
+  let out = text.replace(REASONING_BLOCK, "").replace(TOOL_BLOCK, "");
   const open = TOOL_OPEN.exec(out);
   if (open) out = out.slice(0, open.index);
   out = out.replace(TOOL_TAIL, "");
@@ -187,6 +204,10 @@ function snapOutside(text: string, cut: number): number {
     const start = match.index ?? 0;
     if (start < cut && cut < start + match[0].length) return start;
   }
+  for (const match of text.matchAll(REASONING_BLOCK)) {
+    const start = match.index ?? 0;
+    if (start < cut && cut < start + match[0].length) return start;
+  }
   return cut;
 }
 
@@ -200,8 +221,10 @@ function snapOutside(text: string, cut: number): number {
  * 半个标记（超长时按普通文本吐出）。
  */
 function stableLength(pending: string, relaxed: boolean): number {
-  // 已闭合的工具块先占位成等长非空白字符：它不影响切点，但也不能被切开。
-  const masked = pending.replace(TOOL_BLOCK, (block) => "\u0000".repeat(block.length));
+  // 已闭合的工具块 / 思考块先占位成等长非空白字符：它们不影响切点，但也不能被切开。
+  const masked = pending
+    .replace(TOOL_BLOCK, (block) => "\u0000".repeat(block.length))
+    .replace(REASONING_BLOCK, (block) => "\u0000".repeat(block.length));
   let cut = pending.length;
   const open = TOOL_OPEN.exec(masked);
   if (open) cut = open.index;

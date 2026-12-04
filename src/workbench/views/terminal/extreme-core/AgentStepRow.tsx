@@ -359,7 +359,20 @@ export function AgentStepRow({
             </details>
           )}
           {step?.exitCode != null && <p className="extreme-core-step-meta">exit {step.exitCode}</p>}
-          {step?.childUsage && <p className="extreme-core-step-meta">{t("子任务累计用量（估算）：输入 {{input}}，输出 {{output}}", { input: step.childUsage.inputTokens.toLocaleString(), output: step.childUsage.outputTokens.toLocaleString() })}</p>}
+          {step?.childUsage && (
+            /* token 是模型内部账本，不当成执行结果摆出来；要看再展开。 */
+            <details>
+              <summary className="cursor-pointer select-none text-fg-subtle">
+                {t("子任务用量（估算）")}
+              </summary>
+              <p className="extreme-core-step-meta mt-1">
+                {t("输入 {{input}}，输出 {{output}}", {
+                  input: step.childUsage.inputTokens.toLocaleString(),
+                  output: step.childUsage.outputTokens.toLocaleString(),
+                })}
+              </p>
+            </details>
+          )}
           {step?.stale && (
             <p className="text-warning">
               {t("结果来自中断前，服务器状态可能已变化；使用前请重新核实。")}

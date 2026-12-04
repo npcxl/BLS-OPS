@@ -2854,9 +2854,21 @@ pub(crate) async fn run_loop(
          */
         for text in handle.take_steers() {
             latest_request = text.clone();
+            /*
+             * 「补充并发送」的落点：追加型的补充分给**子任务**做，主任务只同步结果。
+             *
+             * 约束型补充（"不要动这个目录"）必须由主任务自己按新要求重新评估 ——
+             * 派子任务去查反而会让主任务继续原来的动作，所以两种意图分开说清楚。
+             */
             conversation.push(json!({
                 "role": "user",
-                "content": format!("【任务更新】{text}"),
+                "content": format!(
+                    "【任务更新】{text}\n\n\
+                     处理方式：如果这条补充是**额外要查明的内容**（不改变当前执行方向），\
+                     先用 parallel_readonly_agents 派生一个只读子任务独立调查，\
+                     拿到子任务结果后把它同步进当前任务，再继续主流程；\
+                     如果它是在**约束或纠正**当前操作，直接按新要求重新评估，不要执行被否定的动作。"
+                ),
             }));
             let mut event = AgentEvent::new(&input.task_id, "steer_applied");
             event.content = Some(text);

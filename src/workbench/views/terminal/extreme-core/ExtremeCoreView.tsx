@@ -275,21 +275,28 @@ export function ExtremeCoreView() {
         (task.status === "running" || task.status === "confirming"),
     );
     if (!runningTask) return;
+    /*
+     * 像正常发一条消息：**气泡立刻上去**，再从队列里移除；
+     * 后端接受后 `steer_applied` 会另起一条回复接在下面，前面的对话原样保留。
+     */
+    const bubbleId = `msg-${crypto.randomUUID()}`;
+    pushMessageTo(item.workspaceId, { id: bubbleId, role: "user", text: item.text });
+    dropSend(item.id);
+    // 立刻占位「正在处理」：后端要等当前命令跑完才会消费这条补充。
+    const pendingReplyId = openPendingReply(runningTask.id, item.workspaceId);
     try {
       const accepted = await opsApi.aiAgentSteer(runningTask.id, item.text);
       if (!accepted) {
-        setNotice(t("这条任务已经结束：请重新发送。"));
-        return;
+        const reason = t("这条任务已经结束：请重新发送。");
+        removeMessageIn(item.workspaceId, pendingReplyId);
+        patchMessageIn(item.workspaceId, bubbleId, { deliveryError: reason });
+        setNotice(reason);
       }
-      dropSend(item.id);
-      pushMessageTo(item.workspaceId, {
-        id: `msg-${crypto.randomUUID()}`,
-        role: "user",
-        text: item.text,
-      });
-      setNotice(t("已更新当前任务：下一步开始前生效。"));
     } catch (cause) {
-      setNotice(toAppError(cause).message);
+      const reason = toAppError(cause).message;
+      removeMessageIn(item.workspaceId, pendingReplyId);
+      patchMessageIn(item.workspaceId, bubbleId, { deliveryError: reason });
+      setNotice(reason);
     }
   };
 
@@ -983,6 +990,7 @@ export function ExtremeCoreView() {
     textBuffers,
     applyTerminalSnapshot,
     saveAgentTask,
+    openPendingReply,
   } = useAgentStream({
     active,
     workspaceId,
@@ -1003,6 +1011,7 @@ export function ExtremeCoreView() {
     upsertTask,
     patchMessage,
     patchMessageIn,
+    pushMessageTo,
     mergeFileChange,
     dropApprovals,
     setApprovalEntry,
@@ -1711,6 +1720,7 @@ export function ExtremeCoreView() {
     streamingReplies,
     streamFilters,
     textBuffers,
+    openPendingReply,
     agentStepsRef,
     agentCwdRef,
     execRef,
@@ -2632,7 +2642,8 @@ export function ExtremeCoreView() {
           sendingByWorkspaceRef.current.delete(ownerKey);
         }
       };
-      void ask(text, 0, undefined, { onAccepted: release }).finally(release);
+      // 把 Promise 交回服务卡片：检查中 → 完成 / 失败的收敛要等这一轮真正结束。
+      return ask(text, 0, undefined, { onAccepted: release }).finally(release);
     },
     [ask, setNotice, t],
   );

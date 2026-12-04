@@ -146,6 +146,13 @@ export interface ExtremeMessage {
   /** 中断原因（展示用；`cancelled` 时通常为空）。 */
   interruptReason?: string | null;
   /**
+   * 补充发送后新起的这条回复**还没有任何内容**（模型正在处理这条补充）。
+   *
+   * 它不依赖 `asking`：重进 / 切走再回来时 `ask()` 不在，`asking` 是 false，
+   * 光靠 `asking` 会给用户一个"发出去之后没有任何反应"的空气泡。
+   */
+  awaitingReply?: boolean;
+  /**
    * 用户消息没有送到后端（补充指令 / 重发失败）。
    *
    * 正文仍留在气泡里，旁边给出重发入口 —— 静默丢弃比报错更糟。
@@ -2720,12 +2727,24 @@ function cancelScheduledPersist() {
 function persistWorkspaces() {
   cancelScheduledPersist();
   const workspaces = captureWorkspace(useExtremeStore.getState());
+  /*
+   * `awaitingReply` 只是内存里的临时状态（"正在处理"）。
+   * 落盘前剔掉：否则重启后一条早已结束的回复会永远挂着「正在处理」。
+   */
+  const saved = workspaces.map((entry) => ({
+    ...entry,
+    messages: entry.messages.map((message) => {
+      if (!message.awaitingReply) return message;
+      const { awaitingReply: _pending, ...rest } = message;
+      return rest;
+    }),
+  }));
   // 数据库是长期来源；localStorage 只做启动兜底 / 旧版本迁移。
-  void saveWorkspacesToDb(workspaces).then((ok) => {
+  void saveWorkspacesToDb(saved).then((ok) => {
     if (ok) markDbMigrated();
   });
   // 失败**不再静默**：把原因放回 store，由界面明确提示"重启后可能丢失"。
-  const error = writeWorkspaces(workspaces);
+  const error = writeWorkspaces(saved);
   if (error) console.warn("[extreme] 本地历史保存失败：", error);
   if (useExtremeStore.getState().historyError !== error) {
     useExtremeStore.setState({ historyError: error });

@@ -176,6 +176,22 @@ export async function connectExtremeSession(
     });
 
     if (result.status === "connected") {
+      /*
+       * 确认实际连到的就是这台服务器：配置被改过 / 会话串线时，宁可断开报错，
+       * 也不要把命令发到另一台机器上。
+       */
+      const expectedHost = server.host.trim().toLowerCase();
+      const actualHost = result.host.trim().toLowerCase();
+      if (actualHost !== expectedHost || result.port !== Number(server.port)) {
+        void opsApi.sshDisconnect(sessionId).catch(() => undefined);
+        useSessionStore.getState().remove(sessionId);
+        return {
+          kind: "error",
+          message: i18n.t("连接到的目标与所选服务器不一致（{{actual}}），已断开", {
+            actual: `${result.host}:${result.port}`,
+          }),
+        };
+      }
       useSessionStore.getState().setStatus(sessionId, "connected", { connectedAt: Date.now() });
       watchClose(sessionId, server.id);
       return { kind: "connected", sessionId };

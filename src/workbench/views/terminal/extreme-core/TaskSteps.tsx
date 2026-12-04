@@ -75,7 +75,8 @@ export function TaskSteps({
     <ThoughtChain
       className="px-3 py-2.5"
       line="solid"
-      items={groupSteps(steps).map(({ step, repeat }) => ({
+      /* 内部纠错没有真正执行：任务卡只列服务器上真实发生过的操作。 */
+      items={groupSteps(steps.filter((step) => step.category !== "internal")).map(({ step, repeat }) => ({
         key: step.id,
         title: (
           <button
@@ -126,7 +127,19 @@ export function TaskSteps({
               </details>
             )}
             {step.exitCode != null && <p>exit {step.exitCode}</p>}
-            {step.childUsage && <p>{t("子任务累计用量（估算）：输入 {{input}}，输出 {{output}}", { input: step.childUsage.inputTokens.toLocaleString(), output: step.childUsage.outputTokens.toLocaleString() })}</p>}
+            {step.childUsage && (
+              <details>
+                <summary className="cursor-pointer select-none text-fg-subtle">
+                  {t("子任务用量（估算）")}
+                </summary>
+                <p className="mt-1">
+                  {t("输入 {{input}}，输出 {{output}}", {
+                    input: step.childUsage.inputTokens.toLocaleString(),
+                    output: step.childUsage.outputTokens.toLocaleString(),
+                  })}
+                </p>
+              </details>
+            )}
             {(step.stdout || step.stderr) && (
               <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 px-2 py-1">
                 {[step.stdout, step.stderr].filter(Boolean).join("\n")}

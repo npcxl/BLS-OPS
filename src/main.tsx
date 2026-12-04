@@ -88,9 +88,21 @@ const content =
 
 if (view === undefined && !isDetachedSqlWindow()) {
   // 主窗口先在数据库恢复对话，再默认进入超能模式并挂载：避免先闪普通工作台或旧缓存。
-  void hydrateExtremeStore().finally(() => {
+  let mounted = false;
+  const mount = () => {
+    if (mounted) return;
+    mounted = true;
     useExtremeStore.getState().openExtremeMode();
     root.render(content);
+  };
+  /*
+   * 兜底：数据库恢复卡住（锁等待、迁移慢、IPC 无响应）时 #root 会一直空着，
+   * 表现就是纯白屏。最多等 3 秒，先把界面挂出来；恢复完成后再合并进 store。
+   */
+  const fallback = window.setTimeout(mount, 3000);
+  void hydrateExtremeStore().finally(() => {
+    clearTimeout(fallback);
+    mount();
   });
 } else {
   root.render(content);

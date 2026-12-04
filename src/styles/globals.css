@@ -691,3 +691,42 @@
     outline: 1px solid rgb(var(--accent));
   }
 }
+
+/* ── Konsta iOS Toggle：默认 64×28 在紧凑设置行里偏大，统一压到 40×22 ──
+ * 只覆盖尺寸相关值，颜色/焦点环/按下反馈仍走 Konsta 自己的类。
+ * 用 --tw-translate-x 而不是 transform，保留 group-active 的 scale 动画。
+ */
+.k-toggle.konsta-toggle-sm {
+  width: 40px;
+  height: 22px;
+  padding: 2px;
+}
+
+.konsta-toggle-sm > span:nth-of-type(1) {
+  width: 22px;
+  height: 22px;
+  left: 0;
+}
+
+.konsta-toggle-sm[aria-checked="false"] > span:nth-of-type(1) {
+  --tw-translate-x: 18px;
+}
+
+.konsta-toggle-sm > span:nth-of-type(3) {
+  --tw-translate-x: 4px;
+}
+
+.konsta-toggle-sm[aria-checked="true"] > span:nth-of-type(3) {
+  --tw-translate-x: 22px;
+}
+
+.konsta-toggle-sm > span:nth-of-type(4) {
+  width: 18px;
+  height: 18px;
+  top: 2px;
+  inset-inline-start: 2px;
+}
+
+.konsta-toggle-sm[aria-checked="true"] > span:nth-of-type(4) {
+  --tw-translate-x: 18px;
+}

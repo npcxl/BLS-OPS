@@ -629,7 +629,104 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     await flushMicrotasks();
 
     expect(byTestId(holder, "service-row-phase-svc_01").textContent).toContain("结果待核实");
+    // 执行结果与状态核查分开显示，未完成时不能写成已成功
+    const restartFeedback = byTestId(holder, "service-restart-result-svc_01");
+    expect(restartFeedback.textContent).toContain("执行结果：待核实");
+    expect(restartFeedback.textContent).toContain("状态核查：重启中");
     expect(useExtremeStore.getState().serviceDetailTargetByWorkspace["ws-1"]?.nonce).toBe(2);
+  });
+
+  it("重启成功：分别展示命令执行结果与重启后的状态核查", async () => {
+    const item = makeItem({ serviceId: "svc_ok" });
+    mockedApi.extremeServiceActionPrepare.mockResolvedValueOnce({
+      kind: "confirm",
+      approval: {
+        approvalId: "apr-ok",
+        serviceId: "svc_ok",
+        serviceName: "api-gateway",
+        serviceKind: "docker",
+        server: "prod-a",
+        serverId: "srv-a",
+        sessionId: "sess-a",
+        action: "restart",
+        risk: "write",
+        command: "docker restart c123456789ab",
+        summary: "重启 Docker 容器 api-gateway",
+        impact: "容器将短暂重启",
+        deadline: Date.now() + 60_000,
+      },
+    });
+    mockedApi.extremeServiceActionExecute.mockResolvedValueOnce({
+      state: "succeeded",
+      message: "重启 Docker 容器 api-gateway完成（当前状态：Up 1 second）",
+      updatedItem: { ...item, status: "running", statusText: "Up 1 second" },
+      detailInvalidated: true,
+    } satisfies ServiceActionResult);
+    useExtremeStore.setState({
+      workspaceId: "ws-1",
+      serviceDetailTargetByWorkspace: { "ws-1": { service: item, nonce: 1 } },
+    });
+
+    const { holder } = await mount(
+      <ServiceListCard list={makeList([item])} sessionId="sess-a" />,
+    );
+    await act(async () => {
+      byTestId(holder, "service-action-svc_ok-restart").click();
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      byTestId(document.body, "service-approval-allow-svc_ok").click();
+    });
+    await flushMicrotasks();
+
+    expect(byTestId(holder, "service-row-phase-svc_ok").textContent).toContain("已成功");
+    const feedback = byTestId(holder, "service-restart-result-svc_ok");
+    expect(feedback.textContent).toContain("重启命令：已执行");
+    expect(feedback.textContent).toContain("状态核查：Up 1 second");
+  });
+
+  it("重启失败：显示命令执行失败，不伪装成成功", async () => {
+    const item = makeItem({ serviceId: "svc_bad" });
+    mockedApi.extremeServiceActionPrepare.mockResolvedValueOnce({
+      kind: "confirm",
+      approval: {
+        approvalId: "apr-bad",
+        serviceId: "svc_bad",
+        serviceName: "api-gateway",
+        serviceKind: "docker",
+        server: "prod-a",
+        serverId: "srv-a",
+        sessionId: "sess-a",
+        action: "restart",
+        risk: "write",
+        command: "docker restart c123456789ab",
+        summary: "重启 Docker 容器 api-gateway",
+        impact: "容器将短暂重启",
+        deadline: Date.now() + 60_000,
+      },
+    });
+    mockedApi.extremeServiceActionExecute.mockResolvedValueOnce({
+      state: "failed",
+      message: "no such container: c123456789ab",
+      detailInvalidated: false,
+    } satisfies ServiceActionResult);
+
+    const { holder } = await mount(
+      <ServiceListCard list={makeList([item])} sessionId="sess-a" />,
+    );
+    await act(async () => {
+      byTestId(holder, "service-action-svc_bad-restart").click();
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      byTestId(document.body, "service-approval-allow-svc_bad").click();
+    });
+    await flushMicrotasks();
+
+    expect(byTestId(holder, "service-row-phase-svc_bad").textContent).toContain("失败");
+    const feedback = byTestId(holder, "service-restart-result-svc_bad");
+    expect(feedback.textContent).toContain("重启命令：执行失败");
+    expect(feedback.textContent).toContain("no such container");
   });
 
   it("只读模式受限 & 历史记录重开不自动触发操作且需要重新核验", async () => {
@@ -1272,7 +1369,7 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(holder.querySelector('button[aria-label="复制配置内容"]')).toBeTruthy();
   });
 
-  it("通用 AI 探索发现的未适配服务：展示渐进式运行方式、已核验路径/端口/证据，并将操作意图交回 AI 且受只读模式约束", async () => {
+  it("未确认管理方式的服务：只提供「检查」，重启禁用并说明目标待确认", async () => {
     const unknownItem = makeItem({
       serviceId: "svc_minio_1",
       kind: "unknown",
@@ -1288,43 +1385,58 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
       actions: [{ action: "detail", risk: "read", enabled: true }],
     });
 
-    const onOpenRemotePath = vi.fn();
-    const onAskServiceIntent = vi.fn();
+    let resolveCheck!: (value: unknown) => void;
+    const onAskServiceIntent = vi.fn(
+      (_prompt: string) =>
+        new Promise<unknown>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
     const { holder, rerender } = await mount(
       <ServiceListCard
         list={makeList([unknownItem])}
         sessionId="sess-a"
-        onOpenRemotePath={onOpenRemotePath}
         onAskServiceIntent={onAskServiceIntent}
       />,
     );
 
+    // 已取得的路径 / 端口 / 证据照常展示
     expect(holder.textContent).toContain("进程 · 待确认");
     expect(holder.textContent).toContain("/etc/minio/minio.conf");
     expect(holder.textContent).toContain("9000/tcp, 9001/tcp");
     expect(holder.textContent).toContain("ps aux · ss -tlnp");
+    expect(byTestId(holder, "service-detail-btn-svc_minio_1").textContent).toContain("详情");
 
-    // 已核验配置路径可直接点击打开远端文件
-    await act(async () => {
-      byTestId(holder, "service-config-path-svc_minio_1").click();
-    });
-    expect(onOpenRemotePath).toHaveBeenCalledWith("/etc/minio/minio.conf", "sess-a");
+    const inspectBtn = byTestId(holder, "service-ai-inspect-svc_minio_1") as HTMLButtonElement;
+    const restartBtn = byTestId(holder, "service-ai-restart-svc_minio_1") as HTMLButtonElement;
+    expect(inspectBtn.textContent).toContain("检查");
+    expect(restartBtn.textContent).toContain("重启");
+    // 目标未确认：不能直接重启，按钮说明原因
+    expect(restartBtn.disabled).toBe(true);
+    expect(restartBtn.title).toContain("重启目标待确认");
 
-    // 「让 AI 核查」与「交由 AI 重启」在 confirm 模式下均可触发并携带服务器与服务名
+    // 检查：点击后进入「检查中」，等这一轮结束后收敛为「检查完成」
     await act(async () => {
-      byTestId(holder, "service-ai-inspect-svc_minio_1").click();
+      inspectBtn.click();
     });
     expect(onAskServiceIntent).toHaveBeenCalledTimes(1);
+    expect(onAskServiceIntent.mock.calls[0][0]).toContain("只读检查");
     expect(onAskServiceIntent.mock.calls[0][0]).toContain("prod-a");
     expect(onAskServiceIntent.mock.calls[0][0]).toContain("minio");
+    expect(byTestId(holder, "service-row-phase-svc_minio_1").textContent).toContain("检查中");
 
     await act(async () => {
-      byTestId(holder, "service-ai-restart-svc_minio_1").click();
+      restartBtn.click();
     });
-    expect(onAskServiceIntent).toHaveBeenCalledTimes(2);
-    expect(onAskServiceIntent.mock.calls[1][0]).toContain("重启");
+    expect(onAskServiceIntent).toHaveBeenCalledTimes(1);
 
-    // 切到只读模式：「让 AI 核查」仍可用，「交由 AI 重启」被禁用
+    await act(async () => {
+      resolveCheck(true);
+    });
+    await flushMicrotasks();
+    expect(byTestId(holder, "service-row-phase-svc_minio_1").textContent).toContain("检查完成");
+
+    // 只读模式：「检查」仍可用，「重启」仍因目标未确认而禁用
     await act(async () => {
       useExtremePermissionsStore.setState({ defaultMode: "readonly", byWorkspace: {} });
     });
@@ -1332,14 +1444,63 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
       <ServiceListCard
         list={makeList([unknownItem])}
         sessionId="sess-a"
-        onOpenRemotePath={onOpenRemotePath}
         onAskServiceIntent={onAskServiceIntent}
       />,
     );
-    const inspectBtn = byTestId(holder, "service-ai-inspect-svc_minio_1") as HTMLButtonElement;
-    const restartBtn = byTestId(holder, "service-ai-restart-svc_minio_1") as HTMLButtonElement;
-    expect(inspectBtn.disabled).toBe(false);
-    expect(restartBtn.disabled).toBe(true);
+    expect(
+      (byTestId(holder, "service-ai-inspect-svc_minio_1") as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(
+      (byTestId(holder, "service-ai-restart-svc_minio_1") as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // 服务器断开：检查也不给"看似可点但无反应"的按钮，并说明连接状态
+    await rerender(
+      <ServiceListCard
+        list={makeList([{ ...unknownItem, sessionId: "" }])}
+        sessionId=""
+        onAskServiceIntent={onAskServiceIntent}
+      />,
+    );
+    const offlineCheck = byTestId(holder, "service-ai-inspect-svc_minio_1") as HTMLButtonElement;
+    expect(offlineCheck.disabled).toBe(true);
+    expect(offlineCheck.title).toContain("连接已断开");
+  });
+
+  it("检查失败：保留可理解的原因，不把失败写成成功", async () => {
+    const unknownItem = makeItem({
+      serviceId: "svc_fail",
+      kind: "unknown",
+      name: "worker",
+      status: "unknown",
+      statusText: "待确认",
+      managedLabel: "待确认",
+      target: { kind: "unknown", identifier: "worker" },
+      actions: [{ action: "detail", risk: "read", enabled: true }],
+    });
+    const onAskServiceIntent = vi.fn((_prompt: string) =>
+      Promise.reject(new Error("连接中断，检查未完成")),
+    );
+    const { holder } = await mount(
+      <ServiceListCard
+        list={makeList([unknownItem])}
+        sessionId="sess-a"
+        onAskServiceIntent={onAskServiceIntent}
+      />,
+    );
+
+    // 状态胶囊说明"待确认"的是运行状态，而不是整个服务不可用
+    expect(holder.textContent).toContain("运行状态待确认");
+
+    await act(async () => {
+      byTestId(holder, "service-ai-inspect-svc_fail").click();
+    });
+    await flushMicrotasks();
+
+    expect(byTestId(holder, "service-row-phase-svc_fail").textContent).toContain("失败");
+    expect(holder.textContent).toContain("连接中断，检查未完成");
+    // 失败后仍能打开详情
+    expect(byTestId(holder, "service-detail-btn-svc_fail")).toBeTruthy();
   });
 
   it("右侧服务详情：未适配服务展示待确认运行方式、验证来源与脱敏配置，并支持点击交给 AI 核查", async () => {
@@ -1423,10 +1584,110 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     await act(async () => openFileBtn!.click());
     expect(onOpenRemotePath).toHaveBeenCalledWith("/opt/frp/frps.toml");
 
+    // 检查 / 重启都按操作本身命名；重启在目标确认前不可用
+    const checkBtn = byTestId(holder, "service-detail-ai-inspect") as HTMLButtonElement;
+    const restartBtn = byTestId(holder, "service-detail-ai-restart") as HTMLButtonElement;
+    expect(checkBtn.textContent).toContain("检查");
+    expect(restartBtn.textContent).toContain("重启");
+    expect(restartBtn.disabled).toBe(true);
+    expect(restartBtn.title).toContain("重启目标待确认");
+
     await act(async () => {
-      byTestId(holder, "service-detail-ai-inspect").click();
+      checkBtn.click();
     });
+    await flushMicrotasks();
     expect(onAskServiceIntent).toHaveBeenCalledTimes(1);
+    expect(onAskServiceIntent.mock.calls[0][0]).toContain("只读检查");
     expect(onAskServiceIntent.mock.calls[0][0]).toContain("frps");
+    expect(holder.textContent).toContain("检查完成");
+  });
+
+  it("服务详情：服务器未连接时检查与重启都禁用并说明连接状态", async () => {
+    const offline = makeItem({
+      serviceId: "svc_off",
+      kind: "unknown",
+      name: "offline-svc",
+      sessionId: "",
+      target: { kind: "unknown", identifier: "offline-svc" },
+      actions: [{ action: "detail", risk: "read", enabled: true }],
+    });
+    mockedApi.extremeServiceDetail.mockResolvedValueOnce({
+      type: "service-detail.v1",
+      serviceId: "svc_off",
+      workspaceId: "ws-1",
+      serverId: "srv-a",
+      serverName: "prod-a",
+      sessionId: "",
+      name: "offline-svc",
+      kind: "unknown",
+      status: "unknown",
+      statusText: "待确认",
+      fetchedAt: Date.now(),
+      sections: [],
+    } satisfies ServiceDetailPayload);
+
+    const { holder } = await mount(
+      <ServiceDetailPane
+        target={{ service: offline, nonce: 1 }}
+        fallbackSessionId={null}
+        onOpenRemotePath={() => undefined}
+        onAskServiceIntent={vi.fn()}
+      />,
+    );
+    await flushMicrotasks();
+
+    const checkBtn = byTestId(holder, "service-detail-ai-inspect") as HTMLButtonElement;
+    const restartBtn = byTestId(holder, "service-detail-ai-restart") as HTMLButtonElement;
+    expect(checkBtn.disabled).toBe(true);
+    expect(checkBtn.title).toContain("连接已断开");
+    expect(restartBtn.disabled).toBe(true);
+    expect(restartBtn.title).toContain("连接已断开");
+  });
+
+  it("服务详情：没有取得的路径 / 端口 / 日志 / 证据明确显示「未获取」", async () => {
+    const sparse = makeItem({
+      serviceId: "svc_sparse",
+      kind: "unknown",
+      name: "mystery",
+      status: "unknown",
+      statusText: "待确认",
+      summary: "",
+      managedLabel: "待确认",
+      configPaths: [],
+      ports: [],
+      evidence: [],
+      target: { kind: "unknown", identifier: "mystery" },
+      actions: [{ action: "detail", risk: "read", enabled: true }],
+    });
+    mockedApi.extremeServiceDetail.mockResolvedValueOnce({
+      type: "service-detail.v1",
+      serviceId: "svc_sparse",
+      workspaceId: "ws-1",
+      serverId: "srv-a",
+      serverName: "prod-a",
+      sessionId: "sess-a",
+      name: "mystery",
+      kind: "unknown",
+      status: "unknown",
+      statusText: "待确认",
+      fetchedAt: Date.now(),
+      sections: [],
+    } satisfies ServiceDetailPayload);
+
+    const { holder } = await mount(
+      <ServiceDetailPane
+        target={{ service: sparse, nonce: 1 }}
+        fallbackSessionId="sess-a"
+        onOpenRemotePath={() => undefined}
+      />,
+    );
+    await flushMicrotasks();
+
+    // 状态胶囊说明"待确认"的是什么，而不是让人以为整台服务不可用
+    expect(holder.textContent).toContain("运行状态待确认");
+    const facts = byTestId(holder, "service-detail-facts");
+    expect(facts.textContent).toContain("配置路径");
+    expect(facts.textContent).toContain("未获取");
+    expect(facts.textContent).toContain("日志入口");
   });
 });

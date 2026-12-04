@@ -31,13 +31,16 @@ const server = {
   credential_id: "cred-1",
 };
 
-const connected = (): SshConnectResult => ({
+const connected = (
+  overrides: Partial<Extract<SshConnectResult, { status: "connected" }>> = {},
+): SshConnectResult => ({
   status: "connected",
   session_id: "session-1",
   host: "10.0.0.9",
   port: 22,
   fingerprint: "SHA256:test",
   fingerprint_type: "ssh-ed25519",
+  ...overrides,
 });
 
 const button = (label: string) =>
@@ -197,6 +200,17 @@ describe("已选服务器", () => {
       await Promise.resolve();
     });
     expect(onEntered).toHaveBeenCalledTimes(1);
+  });
+
+  it("连接目标与所选服务器不一致时断开并报错，不进入对话", async () => {
+    const disconnect = vi.spyOn(opsApi, "sshDisconnect").mockResolvedValue(undefined);
+    monitor.mockResolvedValueOnce(connected({ host: "10.0.0.99" }));
+    await mount();
+    await click("新建任务");
+
+    expect(onEntered).not.toHaveBeenCalled();
+    expect(holder!.textContent).toContain("不一致");
+    expect(disconnect).toHaveBeenCalledTimes(1);
   });
 
   it("连接期间改选服务器：旧结果不会把界面带到错的服务器", async () => {

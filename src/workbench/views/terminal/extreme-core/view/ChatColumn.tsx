@@ -63,7 +63,7 @@ export interface ChatColumnProps {
   /** 点击服务列表里的「详情」：在右栏打开对应服务详情。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
-  onAskServiceIntent?: (prompt: string) => void;
+  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
 }
 
 export function ChatColumn({

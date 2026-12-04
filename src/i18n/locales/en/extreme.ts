@@ -1801,6 +1801,7 @@ export default {
   "总开关；关闭后三类通知都不发。":
     "Master switch; turning it off disables all three notification types.",
   "等待确认": "Waiting for approval",
+  "等待确认执行": "Waiting for approval to run",
   "任务完成": "Task finished",
   "点击通知回到对应任务。": "Clicking the notification returns to that task.",
   "任务失败": "Task failed",
@@ -1849,6 +1850,8 @@ export default {
   "{{count}} 次命令未执行（展开查看原因）":
     "{{count}} command(s) not executed (expand for the reason)",
   "查看诊断（{{count}} 项调整）": "View diagnostics ({{count}} adjustments)",
+  "子任务用量（估算）": "Subtask usage (estimated)",
+  "输入 {{input}}，输出 {{output}}": "Input {{input}}, output {{output}}",
   "诊断详情": "Diagnostic details",
   "{{count}} 次操作失败（展开查看原因）":
     "{{count}} operation(s) failed (expand for the reason)",
@@ -1903,6 +1906,9 @@ export default {
   "Enter 补充给当前任务 · Alt+Enter 加入队列": "Enter to steer the running task · Alt+Enter to queue",
   "Enter 加入队列 · Alt+Enter 立即补充": "Enter to queue · Alt+Enter to steer now",
   "补充": "Steer",
+  "补充对话": "Steer",
+  "补充并发送": "Steer & send",
+  "正在处理…": "Working…",
   "排队": "Queue",
   "已压缩": "Compacted",
   "恢复当前会话上下文": "Use full conversation context",
@@ -1919,20 +1925,35 @@ export default {
   "进程 · 待确认": "Process · Unconfirmed",
   "二进制 · 待确认": "Binary · Unconfirmed",
   "脚本 · 待确认": "Script · Unconfirmed",
-  "让 AI 核查": "Ask AI to verify",
-  "交由 AI 重启": "Ask AI to restart",
-  "请核查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新已核验结果。":
-    "Please inspect service “{{name}}” on server “{{server}}”: confirm how it is run/managed, its loaded config file paths, listening ports, and log location, then update the structured service card with verified results.",
-  "请先确认服务器「{{server}}」上服务「{{name}}」的实际管理方式，在遵循当前权限确认流程的前提下安全重启该服务，并在重启后复查运行状态。":
-    "Please confirm how service “{{name}}” is managed on server “{{server}}”, safely restart it following the current permission flow, and verify its status afterward.",
+  "检查": "Check",
+  "检查中…": "Checking…",
+  "检查完成": "Check completed",
+  "检查失败": "Check failed",
+  "检查请求未能发出": "The check request could not be sent",
+  "只读检查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新结果；不要修改任何配置或运行状态。":
+    "Read-only check of service “{{name}}” on server “{{server}}”: confirm how it is managed, its loaded config paths, listening ports and log location, then update the structured service card with the results; do not modify any configuration or runtime state.",
+  "运行状态待确认": "Runtime state pending confirmation",
+  "重启中…": "Restarting…",
+  "重启命令：已执行": "Restart command: executed",
+  "重启命令：执行失败": "Restart command: failed",
+  "执行结果：待核实": "Execution result: unverified",
+  "状态核查：{{status}}": "Post-restart check: {{status}}",
+  "状态核查：未完成": "Post-restart check: not completed",
+  "重启目标待确认，请先检查": "Restart target is not confirmed yet; run Check first",
+  "连接已断开，请先连接服务器": "Disconnected; connect to the server first",
+  "配置路径": "Config path",
+  "日志入口": "Log access",
+  "可查看": "Available",
+  "未获取": "Not available",
+  "核查证据": "Verification evidence",
   "运行方式": "Runtime",
   "验证来源": "Evidence",
   "已核验配置": "Verified config",
   "已记录路径": "Recorded path",
   "通过通用工具发现的服务，可在核实管理方式后执行操作":
     "Service discovered via general tools; confirm how it is managed before taking actions",
-  "尚未确认配置文件路径，可点击「让 AI 核查」继续调查":
-    "Config file path not confirmed yet; click “Ask AI to verify” to investigate further",
+  "尚未确认配置文件路径，可点击「检查」继续调查":
+    "Config file path not confirmed yet; click “Check” to investigate further",
   "重启": "Restart",
   "停止": "Stop",
   "启动": "Start",
@@ -2056,6 +2077,8 @@ export default {
   "任务说明": "Task description",
   "任务列表": "Task list",
   "队列消息": "Queued messages",
+  "导出": "Export",
+  "导入": "Import",
   "导出对话": "Export conversations",
   "打包为压缩且带完整性校验的 .blschat 文件，体积小、不易损坏；不含任何密码或私钥。":
     "Save conversations into a compressed, SHA-256 verified .blschat archive. Compact, corruption-resistant, and contains no passwords or private keys.",
@@ -2240,5 +2263,7 @@ export default {
   "已取消主机指纹确认，未进入对话":
     "Host key confirmation was cancelled; the conversation was not opened",
   "已取消添加服务器": "Adding the server was cancelled",
+  "连接到的目标与所选服务器不一致（{{actual}}），已断开":
+    "The connected target ({{actual}}) does not match the selected server; the connection was closed",
   "等待确认主机指纹…": "Waiting for host key confirmation…",
 } as const;

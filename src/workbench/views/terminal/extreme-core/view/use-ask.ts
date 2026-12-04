@@ -196,6 +196,12 @@ export interface AskDeps {
   streamingReplies: MutableRefObject<Map<string, string>>;
   streamFilters: MutableRefObject<Map<string, StreamFilter>>;
   textBuffers: MutableRefObject<Map<string, { ownerId: string; messageId: string; raw: string }>>;
+  /**
+   * 补充发送时**立刻**占一条「正在处理」的回复位。
+   *
+   * 后端要等当前命令跑完才消费补充，中间可能几十秒没有反馈。
+   */
+  openPendingReply: (taskId: string, ownerId: string) => string;
   agentStepsRef: MutableRefObject<Map<string, AgentStep[]>>;
   agentCwdRef: MutableRefObject<string | null>;
   execRef: MutableRefObject<AgentExecutors | null>;
@@ -291,6 +297,7 @@ export function useAsk(deps: AskDeps) {
     streamingReplies,
     streamFilters,
     textBuffers,
+    openPendingReply,
     agentStepsRef,
     agentCwdRef,
     execRef,
@@ -526,9 +533,12 @@ export function useAsk(deps: AskDeps) {
        * 正在跑的任务重新评估。用户只需要说一遍，不必先拒绝再重发。
        */
       const bubble = pushUserMessage(text);
+      // 立刻占位：不等后端 `steer_applied`，先让用户看到「正在处理」。
+      const pendingReplyId = openPendingReply(approval.taskId, askWorkspace);
       try {
         const accepted = await opsApi.aiAgentSteer(approval.taskId, text);
         if (!accepted) {
+          removeMessageIn(askWorkspace, pendingReplyId);
           patchMessage(bubble.id, {
             deliveryError: t("这条任务已经结束：请重新发送。"),
           });
@@ -540,7 +550,8 @@ export function useAsk(deps: AskDeps) {
         setNotice(t("已收到补充要求：撤回待确认操作，按新要求重新评估。"));
       } catch (cause) {
         const reason = toAppError(cause).message;
-        // 没送达：原文字放回输入框，气泡上标出来，用户可以直接重发。
+        // 没送达：占位收回，原文字放回输入框，气泡上标出来，用户可以直接重发。
+        removeMessageIn(askWorkspace, pendingReplyId);
         patchMessage(bubble.id, { deliveryError: reason });
         setDraft(text);
         setAskError(reason);
@@ -663,26 +674,25 @@ export function useAsk(deps: AskDeps) {
           enqueueHere();
           return true;
         }
-        const runningStep = runningTask.steps.find((step) => step.state === "running");
         const bubble = pushUserMessage(text);
+        // 立刻占位：不等后端 `steer_applied`，先让用户看到「正在处理」。
+        const pendingReplyId = openPendingReply(runningTask.id, askWorkspace);
         try {
           const accepted = await opsApi.aiAgentSteer(runningTask.id, text);
           if (!accepted) {
             const reason = t("这条任务已经结束：请重新发送。");
+            removeMessageIn(askWorkspace, pendingReplyId);
             patchMessage(bubble.id, { deliveryError: reason });
             setNotice(reason);
             return true;
           }
-          // 只有后端**接受之后**才说"已更新当前任务"。
-          setNotice(
-            runningStep
-              ? t("已更新当前任务：下一步开始前生效。当前正在执行：{{step}}", {
-                  step: t(runningStep.title),
-                })
-              : t("已更新当前任务：下一步开始前生效。"),
-          );
+          /*
+           * 不再额外提示"已更新当前任务"：气泡本身就是回执，
+           * 后端 `steer_applied` 会另起一条回复接在它下面。
+           */
         } catch (cause) {
           const reason = toAppError(cause).message;
+          removeMessageIn(askWorkspace, pendingReplyId);
           patchMessage(bubble.id, { deliveryError: reason });
           // 保留原文字：放回输入框，用户可以直接重发。
           setDraft(text);

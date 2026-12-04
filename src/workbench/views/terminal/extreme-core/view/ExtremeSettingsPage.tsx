@@ -614,7 +614,7 @@ export function ExtremeSettingsPage({
                 setExportPickerOpen(true);
               }}
             >
-              {t("导出对话…")}
+              {t("导出")}
             </Button>
           </div>
 
@@ -635,7 +635,7 @@ export function ExtremeSettingsPage({
                 disabled={archiveBusy !== null}
                 onClick={() => void handlePickImportArchive()}
               >
-                {archiveBusy === "import" && !pendingImport ? t("读取中…") : t("导入…")}
+                {archiveBusy === "import" && !pendingImport ? t("读取中…") : t("导入")}
               </Button>
             </div>
           </div>

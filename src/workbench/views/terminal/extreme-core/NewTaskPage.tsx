@@ -53,16 +53,19 @@ export function NewTaskPage({
   selectedIdRef.current = selectedId;
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  /** 页面已关闭：晚到的连接结果只能被回收，不能把界面带到别处。 */
+  const alive = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
       const challenge = useSessionStore.getState().challenge;
       if (challenge && ownedSessions.current.has(challenge.sessionId)) {
         useSessionStore.setState({ challenge: null });
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
   const needle = query.trim().toLowerCase();
   /*
@@ -112,6 +115,11 @@ export function NewTaskPage({
     setEnter({ phase: "connecting" });
     try {
       const attempt: ConnectAttempt = await connectExtremeSession(server, { reuse: true });
+      if (!alive.current) {
+        // 页面已经关了：新建的会话要回收，绝不进对话。
+        if (attempt.kind === "connected") discardNewSession(attempt);
+        return;
+      }
       if (attempt.kind === "connected") {
         // 连接期间用户改选了别的服务器：不要把结果套到新选择上。
         if (selectedIdRef.current !== server.id) {
@@ -150,12 +158,12 @@ export function NewTaskPage({
     auth: TransientAuth,
   ): Promise<ConnectAttempt> => {
     // 表单已被关闭 / 用户改选了别的服务器：不替一个已离开的流程建连。
-    if (!draftRef.current || draftRef.current.id !== saved.id) {
+    if (!alive.current || !draftRef.current || draftRef.current.id !== saved.id) {
       return { kind: "error", message: t("已取消添加服务器") };
     }
     const attempt = await connectExtremeSession(saved, { reuse: true, transient: auth });
     if (attempt.kind === "connected") {
-      if (!draftRef.current || draftRef.current.id !== saved.id) {
+      if (!alive.current || !draftRef.current || draftRef.current.id !== saved.id) {
         discardNewSession(attempt);
         return { kind: "error", message: t("已取消添加服务器") };
       }

@@ -7829,7 +7829,7 @@ pub async fn fetch_service_detail_live(
                     "ok".to_string()
                 }),
                 reason: if config_items.is_empty() {
-                    Some("尚未确认配置文件路径，可点击「让 AI 核查」继续调查".to_string())
+                    Some("尚未确认配置文件路径，可点击「检查」继续调查".to_string())
                 } else {
                     None
                 },
@@ -8159,7 +8159,7 @@ fn resolve_reported_target_static(
 ///
 /// 安全与真实性边界：
 /// - 若模型声明了可执行目标（systemd / docker / k8s），后端必须在当前 SSH 会话上实测存在才
-///   放行对应类型化操作按钮；否则安全降级为 `ServiceTarget::Unknown`（仅详情 + 交由 AI 核查）。
+///   放行对应类型化操作按钮；否则安全降级为 `ServiceTarget::Unknown`（仅详情 + 检查）。
 /// - `configPaths` 逐条在当前服务器上做 `[ -f <path> ]` 实测存在性校验，不存在的路径不作为
 ///   可点击远程文件入口透出。
 #[allow(clippy::too_many_arguments)]

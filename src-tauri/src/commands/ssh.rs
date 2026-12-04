@@ -235,15 +235,20 @@ fn assemble_target(
             let jump = db::get_server(conn, &jump_id)
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "所选跳板机不存在".to_string())?;
-            Some(Box::new(build_target(
-                conn,
-                jump.host,
-                jump.port,
-                jump.username,
-                jump.credential_id,
-                TransientAuth::default(),
-                jump.proxy_jump_id,
-            )?))
+            let jump_name = jump.name.clone();
+            Some(Box::new(
+                build_target(
+                    conn,
+                    jump.host,
+                    jump.port,
+                    jump.username,
+                    jump.credential_id,
+                    // 临时认证只属于目标机：跳板机必须用自己的保存凭据。
+                    TransientAuth::default(),
+                    jump.proxy_jump_id,
+                )
+                .map_err(|error| format!("跳板机「{jump_name}」不可用：{error}"))?,
+            ))
         }
         None => None,
     };

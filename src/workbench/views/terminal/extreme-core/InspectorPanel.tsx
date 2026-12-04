@@ -35,6 +35,13 @@ export function InspectorPanel({
   plan,
 }: InspectorPanelProps) {
   const { t } = useTranslation();
+  /*
+   * 日志页只拼「真在服务器上跑过、且有输出」的步骤：
+   * 内部纠错没有执行，原始拼接还会把它的诊断信息混进用户要看的日志里。
+   */
+  const logged = (plan ?? [])
+    .filter((step) => step.category !== "internal" && Boolean(step.stdout || step.stderr))
+    .map((step) => `${step.command ?? step.title}\n${[step.stdout, step.stderr].filter(Boolean).join("\n")}`);
 
   return (
     <PageInspector className="extreme-core-inspector">
@@ -107,13 +114,11 @@ export function InspectorPanel({
           ))}
 
         {tab === "logs" &&
-          (!plan || plan.every((step) => !step.stdout && !step.stderr) ? (
+          (logged.length === 0 ? (
             <p className="text-11 text-fg-subtle">{t("还没有输出")}</p>
           ) : (
             <pre className="whitespace-pre-wrap font-mono text-10 text-fg-muted">
-              {plan
-                .map((step) => `$ ${step.command ?? step.title}\n${step.stdout ?? ""}${step.stderr ?? ""}`)
-                .join("\n")}
+              {logged.join("\n\n")}
             </pre>
           ))}
       </div>

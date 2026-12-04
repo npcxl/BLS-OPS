@@ -17,7 +17,7 @@ export function Toggle({ checked, onChange, label, disabled, className }: {
       checked={checked}
       disabled={disabled}
       onChange={(event) => onChange(event.currentTarget.checked)}
-      className={`shrink-0 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent ${disabled ? "pointer-events-none opacity-50" : ""} ${className ?? ""}`}
+      className={`konsta-toggle-sm shrink-0 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent ${disabled ? "pointer-events-none opacity-50" : ""} ${className ?? ""}`}
       colors={{ bgIos: "bg-surface-active", checkedBgIos: "bg-accent" }}
     />
   );

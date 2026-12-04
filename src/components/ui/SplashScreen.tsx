@@ -62,6 +62,12 @@ export function SplashScreen({ onFinished }: { onFinished: () => void }) {
       finishedRef.current = true;
       onFinishedRef.current();
     };
+    /*
+     * 兜底：GSAP 依赖 rAF，WebView 被遮挡 / 系统省电 / 动画被打断时 ticker
+     * 可能不再推进，开屏就永远停在白底上（看起来就是白屏）。最多等 7 秒，
+     * 无论动画有没有走完都交还界面。
+     */
+    const safety = window.setTimeout(finish, 7000);
 
     const prefersReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (prefersReducedMotion) {
@@ -70,6 +76,7 @@ export function SplashScreen({ onFinished }: { onFinished: () => void }) {
       gsap.set(logo, { opacity: 1, y: 0, scale: 1 });
       const call = gsap.delayedCall(0.9, finish);
       return () => {
+        clearTimeout(safety);
         call.kill();
       };
     }
@@ -96,6 +103,7 @@ export function SplashScreen({ onFinished }: { onFinished: () => void }) {
     root.addEventListener("pointerdown", skip);
     window.addEventListener("keydown", skip);
     return () => {
+      clearTimeout(safety);
       root.removeEventListener("pointerdown", skip);
       window.removeEventListener("keydown", skip);
       timeline.kill();

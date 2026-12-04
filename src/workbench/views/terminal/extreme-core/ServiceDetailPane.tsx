@@ -579,8 +579,8 @@ export function ServiceDetailPane({
   fallbackSessionId: string | null;
   onOpenRemotePath: (path: string) => void;
   onOpenLogs?: (source: LogSource) => void;
-  /** 未绑定专用适配器的服务：把用户意图交给 AI 走通用工具与权限流程。 */
-  onAskServiceIntent?: (prompt: string) => void;
+  /** 未绑定专用适配器的服务：把「检查」意图交回对话，由通用工具只读调查。 */
+  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -594,9 +594,12 @@ export function ServiceDetailPane({
   const [error, setError] = useState<string | null>(null);
   const [manualNonce, setManualNonce] = useState(0);
   const [actionBusy, setActionBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{
     tone: "ok" | "error" | "warn";
     message: string;
+    /** 第二行：重启后的状态核查结果（执行结果与核查结果必须分开看）。 */
+    secondary?: string;
   } | null>(null);
   const [pendingApproval, setPendingApproval] = useState<ServiceActionApproval | null>(null);
 
@@ -612,12 +615,13 @@ export function ServiceDetailPane({
 
   const logSource = useMemo(() => (service ? logSourceForService(service) : null), [service]);
 
-  const showFeedback = useCallback((tone: "ok" | "error" | "warn", message: string) => {
-    if (feedbackTimerRef.current !== null) {
-      window.clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = null;
-    }
-    setActionFeedback({ tone, message });
+  const showFeedback = useCallback(
+    (tone: "ok" | "error" | "warn", message: string, secondary?: string) => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+      setActionFeedback({ tone, message, secondary });
     if (tone === "ok") {
       feedbackTimerRef.current = window.setTimeout(() => {
         setActionFeedback(null);
@@ -630,6 +634,7 @@ export function ServiceDetailPane({
     setActionFeedback(null);
     setPendingApproval(null);
     setActionBusy(false);
+    setChecking(false);
     return () => {
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current);
@@ -714,13 +719,34 @@ export function ServiceDetailPane({
         if (res.updatedItem) {
           updateServiceItem(svc.workspaceId ?? currentWorkspaceId, res.updatedItem);
         }
+        /*
+         * 重启必须把「命令执行结果」和「重启后的状态核查」分开说：
+         * 复查没完成时只报"待核实"，绝不显示成已验证成功。
+         */
+        const statusAfter = res.updatedItem
+          ? serviceStatusLabel(res.updatedItem.status, res.updatedItem.statusText, t)
+          : null;
+        const restartSecondary =
+          params.action === "restart"
+            ? statusAfter
+              ? t("状态核查：{{status}}", { status: statusAfter })
+              : t("状态核查：未完成")
+            : undefined;
         if (res.state === "succeeded") {
-          showFeedback("ok", res.message || t("操作已完成"));
+          showFeedback(
+            "ok",
+            params.action === "restart" ? t("重启命令：已执行") : res.message || t("操作已完成"),
+            restartSecondary,
+          );
           setManualNonce((v) => v + 1);
         } else if (res.state === "denied") {
           showFeedback("warn", res.message || t("已取消执行"));
         } else if (res.state === "unverified") {
-          showFeedback("warn", res.message || t("结果待核实"));
+          if (params.action === "restart") {
+            showFeedback("warn", t("执行结果：待核实"), t("状态核查：未完成"));
+          } else {
+            showFeedback("warn", res.message || t("结果待核实"));
+          }
         } else {
           showFeedback("error", res.message || t("操作执行失败"));
         }
@@ -790,6 +816,48 @@ export function ServiceDetailPane({
     ],
   );
 
+  /**
+   * 「检查」：只读重查，等这一轮对话结束再把「检查中」收敛成完成 / 失败。
+   *
+   * 不在这里发明重启命令：目标未确认时后端没有可用的适配器动作，猜容器名或
+   * unit 只会把操作打到错误对象上。
+   */
+  const handleCheck = useCallback(async () => {
+    if (!service || !onAskServiceIntent || checking || actionBusy) return;
+    if (!(service.sessionId || fallbackSessionId)) {
+      showFeedback("error", t("连接已断开，请先连接服务器"));
+      return;
+    }
+    setChecking(true);
+    try {
+      const outcome = await onAskServiceIntent(
+        t(
+          "只读检查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新结果；不要修改任何配置或运行状态。",
+          { server: service.serverName, name: service.name },
+        ),
+      );
+      if (activeServiceIdRef.current !== service.serviceId) return;
+      if (outcome === false) {
+        showFeedback("error", t("检查请求未能发出"));
+        return;
+      }
+      showFeedback("ok", t("检查完成"));
+    } catch (err) {
+      if (activeServiceIdRef.current !== service.serviceId) return;
+      showFeedback("error", err instanceof Error ? err.message : t("检查失败"));
+    } finally {
+      if (activeServiceIdRef.current === service.serviceId) setChecking(false);
+    }
+  }, [
+    actionBusy,
+    checking,
+    fallbackSessionId,
+    onAskServiceIntent,
+    service,
+    showFeedback,
+    t,
+  ]);
+
   if (!service) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center text-12 text-fg-subtle">
@@ -811,10 +879,17 @@ export function ServiceDetailPane({
   const meta = kindMeta(resolvedKind, t, service.target, service.managedLabel);
   const KindIcon = meta.icon;
   const statusStyle = statusPillTone(resolvedStatus);
-  const canAskAi =
-    service.target.kind === "unknown" &&
-    Boolean(onAskServiceIntent) &&
-    Boolean(service.sessionId || fallbackSessionId);
+  /** 未适配服务：允许「检查」；「重启」必须等检查确认目标后才由卡片/适配器提供。 */
+  const canCheck = service.target.kind === "unknown" && Boolean(onAskServiceIntent);
+  const hasLiveSession = Boolean(service.sessionId || fallbackSessionId);
+  /*
+   * 详情顶部的事实摘要：只写**已取得**的值，没有的明确写「未获取」。
+   * 路径只有在服务器已连接且是绝对路径时才给跳转，避免点了没反应。
+   */
+  const knownConfigPath = (service.configPaths ?? []).find((path) => path.startsWith("/")) ?? null;
+  const knownPorts = (service.ports ?? []).filter(Boolean).slice(0, 4).join(", ");
+  const knownEvidence = (service.evidence ?? []).filter(Boolean).slice(0, 2).join(" · ");
+  const canOpenConfig = Boolean(knownConfigPath && hasLiveSession);
 
   const quickActions = service.actions
     .filter((a) =>
@@ -878,6 +953,64 @@ export function ServiceDetailPane({
                 {t("所属服务器")}：{resolvedServer}
               </span>
             </div>
+            <div
+              data-testid="service-detail-facts"
+              className="mt-2 grid grid-cols-1 gap-x-3 gap-y-0.5 text-10 leading-relaxed sm:grid-cols-2"
+            >
+              <div className="flex min-w-0 items-baseline gap-1.5">
+                <span className="shrink-0 text-fg-subtle">{t("配置路径")}</span>
+                {canOpenConfig && knownConfigPath ? (
+                  <button
+                    type="button"
+                    title={knownConfigPath}
+                    onClick={() => onOpenRemotePath(knownConfigPath)}
+                    className="min-w-0 cursor-pointer truncate font-mono text-accent hover:underline"
+                  >
+                    {knownConfigPath}
+                  </button>
+                ) : (
+                  <span
+                    title={knownConfigPath ?? t("未获取")}
+                    className={cn(
+                      "min-w-0 truncate",
+                      knownConfigPath ? "font-mono text-fg-muted" : "text-fg-subtle/80",
+                    )}
+                  >
+                    {knownConfigPath ?? t("未获取")}
+                  </span>
+                )}
+              </div>
+              <div className="flex min-w-0 items-baseline gap-1.5">
+                <span className="shrink-0 text-fg-subtle">{t("端口")}</span>
+                <span
+                  title={knownPorts || t("未获取")}
+                  className={cn(
+                    "min-w-0 truncate font-mono",
+                    knownPorts ? "text-fg-muted" : "text-fg-subtle/80",
+                  )}
+                >
+                  {knownPorts || t("未获取")}
+                </span>
+              </div>
+              <div className="flex min-w-0 items-baseline gap-1.5">
+                <span className="shrink-0 text-fg-subtle">{t("日志入口")}</span>
+                <span className={cn("min-w-0 truncate", logSource ? "text-fg-muted" : "text-fg-subtle/80")}>
+                  {logSource ? t("可查看") : t("未获取")}
+                </span>
+              </div>
+              <div className="flex min-w-0 items-baseline gap-1.5">
+                <span className="shrink-0 text-fg-subtle">{t("核查证据")}</span>
+                <span
+                  title={knownEvidence || t("未获取")}
+                  className={cn(
+                    "min-w-0 truncate",
+                    knownEvidence ? "text-fg-muted" : "text-fg-subtle/80",
+                  )}
+                >
+                  {knownEvidence || t("未获取")}
+                </span>
+              </div>
+            </div>
           </div>
           <button
             type="button"
@@ -892,7 +1025,7 @@ export function ServiceDetailPane({
         </div>
 
         {/* 快捷操作条：看完详情直接重启/重载/校验配置/查看实时日志，无需折回聊天区 */}
-        {(quickActions.length > 0 || (logSource && onOpenLogs) || canAskAi) && (
+        {(quickActions.length > 0 || (logSource && onOpenLogs) || canCheck) && (
           <div
             data-testid="service-detail-quick-actions"
             className="mt-2.5 flex flex-wrap items-center gap-1.5"
@@ -927,48 +1060,47 @@ export function ServiceDetailPane({
                 </button>
               );
             })}
-            {canAskAi && (
+            {canCheck && (
               <>
                 <button
                   type="button"
                   data-testid="service-detail-ai-inspect"
-                  onClick={() =>
-                    onAskServiceIntent?.(
-                      t(
-                        "请核查服务器「{{server}}」上的服务「{{name}}」：确认其实际运行方式、加载的配置文件路径、监听端口与日志位置，并用结构化服务卡片更新已核验结果。",
-                        { server: resolvedServer, name: resolvedName },
-                      ),
-                    )
-                  }
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[8px] bg-fg/[0.06] px-2.5 text-11 font-medium text-fg transition-colors hover:bg-fg/[0.11]"
-                >
-                  <Search size={11} className="shrink-0" />
-                  <span>{t("让 AI 核查")}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="service-detail-ai-restart"
-                  disabled={permissionMode === "readonly"}
+                  disabled={!hasLiveSession || checking || actionBusy}
                   title={
-                    permissionMode === "readonly" ? t("只读模式受限") : t("交由 AI 重启")
+                    !hasLiveSession
+                      ? t("连接已断开，请先连接服务器")
+                      : checking
+                        ? t("检查中…")
+                        : t("检查")
                   }
-                  onClick={() =>
-                    onAskServiceIntent?.(
-                      t(
-                        "请先确认服务器「{{server}}」上服务「{{name}}」的实际管理方式，在遵循当前权限确认流程的前提下安全重启该服务，并在重启后复查运行状态。",
-                        { server: resolvedServer, name: resolvedName },
-                      ),
-                    )
-                  }
+                  onClick={() => void handleCheck()}
                   className={cn(
                     "inline-flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-11 font-medium transition-colors",
-                    permissionMode === "readonly"
+                    !hasLiveSession || checking || actionBusy
                       ? "cursor-not-allowed bg-fg/[0.03] text-fg-subtle opacity-50"
                       : "cursor-pointer bg-fg/[0.06] text-fg hover:bg-fg/[0.11]",
                   )}
                 >
+                  {checking ? (
+                    <Loader2 size={11} className="shrink-0 animate-spin" />
+                  ) : (
+                    <Search size={11} className="shrink-0" />
+                  )}
+                  <span>{checking ? t("检查中…") : t("检查")}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="service-detail-ai-restart"
+                  disabled
+                  title={
+                    !hasLiveSession
+                      ? t("连接已断开，请先连接服务器")
+                      : t("重启目标待确认，请先检查")
+                  }
+                  className="inline-flex h-7 cursor-not-allowed items-center gap-1 rounded-[8px] bg-fg/[0.03] px-2.5 text-11 font-medium text-fg-subtle opacity-50"
+                >
                   <RotateCw size={11} className="shrink-0" />
-                  <span>{t("交由 AI 重启")}</span>
+                  <span>{t("重启")}</span>
                 </button>
               </>
             )}
@@ -986,6 +1118,13 @@ export function ServiceDetailPane({
           </div>
         )}
 
+        {/* 目标未确认时的文字说明：disabled 按钮在部分 WebView 里不弹 title，不能只靠悬浮提示 */}
+        {canCheck && (
+          <p className="mt-1.5 text-10 leading-relaxed text-fg-subtle">
+            {t("重启目标待确认，请先检查")}
+          </p>
+        )}
+
         {actionFeedback && (
           <div
             role="status"
@@ -998,7 +1137,12 @@ export function ServiceDetailPane({
                   : "bg-danger/10 text-danger",
             )}
           >
-            <span className="min-w-0 flex-1 break-words">{actionFeedback.message}</span>
+            <span className="min-w-0 flex-1 break-words">
+              {actionFeedback.message}
+              {actionFeedback.secondary && (
+                <span className="mt-0.5 block text-10 opacity-85">{actionFeedback.secondary}</span>
+              )}
+            </span>
             <button
               type="button"
               aria-label={t("关闭提示")}

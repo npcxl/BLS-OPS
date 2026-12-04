@@ -477,24 +477,37 @@ it("执行中补一句交给正在跑的任务，不再被挡回", async () => {
     await submit(holder, "查一下 nginx");
     const taskId = run.mock.calls[0][0].taskId;
 
-    // 默认是队列；这条用例显式切到「补充给当前任务」。
-    const mode = holder.querySelector<HTMLButtonElement>(
-      'button[aria-label="执行中发送方式"]',
-    );
-    expect(mode).toBeTruthy();
-    await act(async () => mode!.click());
-    const steerItem = Array.from(document.body.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("补充给当前任务"),
+    // 运行中再发一条：先进队列（不打断当前任务）。
+    await submit(holder, "只看容器里的");
+    await flushAgent();
+    const queued = holder.querySelector<HTMLElement>("[data-queue-id]");
+    expect(queued, "queued message").toBeTruthy();
+    // 点队列项右侧的「补充并发送」才真正送进正在跑的任务。
+    const steerItem = queued!.querySelector<HTMLButtonElement>(
+      'button[aria-label="立即补充给当前任务"]',
     );
     expect(steerItem).toBeTruthy();
+    const assistantsBefore = holder.querySelectorAll('[data-role="assistant"]').length;
     await act(async () => steerItem!.click());
-
-    // 同一句话在任务执行中再发一次：作为补充要求送进同一个 taskId。
-    await submit(holder, "只看容器里的");
+    await flushAgent();
     expect(steer).toHaveBeenCalledWith(taskId, "只看容器里的");
-    expect(holder.textContent).toContain("已更新当前任务：下一步开始前生效。");
-    // 补充要求也要上屏，不能只进后端。
+    // 气泡立刻上屏；不再有"已更新当前任务"这类盖在对话末尾的系统提示条。
     expect(holder.textContent).toContain("只看容器里的");
+    expect(holder.textContent).not.toContain("已更新当前任务：下一步开始前生效。");
+    /*
+     * 不等后端 `steer_applied`：点击那一刻就多出一条回复位并显示「正在处理」。
+     * 加载行有 200ms 防抖，等它出现。
+     */
+    expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    expect(holder.textContent).toContain("正在处理");
+
+    // 后端确认补充时不再重复建气泡（否则会出现两个空气泡）。
+    await emitAgent({ taskId, kind: "steer_applied", content: "只看容器里的" });
+    await flushAgent();
+    expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
 
     // 收尾：后端确认终态，避免测试结束时还有运行中的卡片。
     await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
@@ -2918,11 +2931,11 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
     const text = holder.textContent ?? "";
     expect(text).toContain("任务列表");
     expect(text).toContain("检查 Nginx 配置");
-    // 说明必须排在命令上方。
-    expect(text.indexOf("先看看站点配置指向哪个目录。")).toBeGreaterThanOrEqual(0);
-    expect(text.indexOf("先看看站点配置指向哪个目录。")).toBeLessThan(
-      text.indexOf("读取 Nginx 配置"),
-    );
+    /*
+     * 执行前说明是模型的中间叙述，默认不上屏：正文只留真实命令与结果。
+     * 需要看模型原话时在设置里把「工具详情」改成默认展开。
+     */
+    expect(text).not.toContain("先看看站点配置指向哪个目录。");
 
     // 点计划卡里的步骤：定位到聊天里对应的命令行（滚动 + 短暂高亮）。
     const planStep = Array.from(holder.querySelectorAll("button")).find((button) =>
@@ -2936,7 +2949,7 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
         holder.querySelector('[data-plan-step="s1"]'),
     ).toBeTruthy();
 
-    // 同一组的下一条命令：不重复补说明。
+    // 同一组的下一条命令：说明仍只存在于数据里，正文不重复铺开。
     await emitAgent({
       taskId,
       kind: "tool_started",
@@ -2951,7 +2964,7 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
       groupId: "p-s1",
     });
     await flushAgent();
-    expect((holder.textContent ?? "").split("先看看站点配置指向哪个目录。").length - 1).toBe(1);
+    expect(holder.textContent ?? "").not.toContain("先看看站点配置指向哪个目录。");
 
     // 真实事件推进计划步骤：计划卡上的完成数跟着变，位置不跳。
     await emitAgent({ taskId, kind: "plan_updated", plan: planOf("done") });

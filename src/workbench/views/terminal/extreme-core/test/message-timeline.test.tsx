@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import type { ExtremeMessage } from "@/stores/extreme-store";
+import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { MessageList } from "../MessageList";
 import type { DeployStep } from "../deploy-plan";
 import type { MessagePart } from "../message-parts";
@@ -227,6 +228,60 @@ it("renders prose → command → prose in the order they happened", async () =>
     // 常驻的「正在使用工具 · N 次」与重复的「仍在执行」都不再出现。
     expect(text).not.toContain("正在使用工具");
     expect(text).not.toContain("仍在执行");
+  } finally {
+    await view.cleanup();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("执行前说明与内部纠错默认不上屏，详细模式才显示", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const parts: MessagePart[] = [
+    { kind: "note", id: "n1", groupId: "g1", text: "我先检查一下 Nginx 是否在运行。" },
+    { kind: "step", id: "s0", taskId: "task-1", stepIndex: 0, groupId: "g1" },
+    { kind: "step", id: "s1", taskId: "task-1", stepIndex: 1, internal: true, label: "内部调整：参数不合法" },
+  ];
+  // 默认（collapsed）：模型自己的说明与平台内部纠错都不出现在正文里。
+  useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
+  const view = await render([{ id: "a1", role: "assistant", text: "", parts }]);
+  try {
+    const text = view.holder.textContent ?? "";
+    expect(text).not.toContain("我先检查一下 Nginx 是否在运行");
+    expect(text).not.toContain("内部调整");
+    // 真实执行的那一步照常显示。
+    expect(text).toContain("检查 Nginx 配置");
+  } finally {
+    await view.cleanup();
+  }
+
+  // 详细模式：需要看模型原话与诊断时再展开。
+  useExtremeSettingsStore.setState({ toolDetails: "expanded" });
+  const verbose = await render([{ id: "a1", role: "assistant", text: "", parts }]);
+  try {
+    const text = verbose.holder.textContent ?? "";
+    expect(text).toContain("我先检查一下 Nginx 是否在运行");
+    expect(text).toContain("查看诊断");
+  } finally {
+    await verbose.cleanup();
+    useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("补充后新起的空回复显示「正在处理」，不是空气泡", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const view = await render([
+    { id: "u1", role: "user", text: "456" },
+    { id: "a1", role: "assistant", text: "", taskId: "task-1", awaitingReply: true },
+  ]);
+  try {
+    // 加载行有 200ms 延迟（避免快回复闪一下），等它出现。
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    expect(view.holder.textContent).toContain("正在处理");
   } finally {
     await view.cleanup();
     await i18n.changeLanguage(language);

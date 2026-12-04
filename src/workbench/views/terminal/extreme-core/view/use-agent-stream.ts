@@ -80,6 +80,7 @@ export interface AgentStreamDeps {
   upsertTask: Store["upsertTask"];
   patchMessage: Store["patchMessage"];
   patchMessageIn: Store["patchMessageIn"];
+  pushMessageTo: Store["pushMessageTo"];
   mergeFileChange: Store["mergeFileChange"];
   dropApprovals: (match: (entry: ApprovalEntry) => boolean) => void;
   setApprovalEntry: (approval: AgentApproval) => void;
@@ -139,6 +140,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
     upsertTask,
     patchMessage,
     patchMessageIn,
+    pushMessageTo,
     mergeFileChange,
     dropApprovals,
     setApprovalEntry,
@@ -343,6 +345,35 @@ export function useAgentStream(deps: AgentStreamDeps) {
    * 每个 delta 都 `patchMessageIn` 会新建 `messages` / `workspaces` 数组，整棵
    * 订阅树跟着重渲染；一帧一次之后，同样的字数只换来最多 60 次/秒的提交。
    */
+  /**
+   * 补充发送后**立刻**给出一条「正在处理」的回复位。
+   *
+   * 不等后端 `steer_applied`：后端要等当前这条命令跑完，才在下一轮开头消费
+   * 补充并发出事件，中间可能几十秒没有任何反馈。发送那一刻就把位置占住，
+   * 后续正文照常流进这条气泡。
+   */
+  const openPendingReply = useCallback(
+    (taskId: string, ownerId: string) => {
+      const found = locateTask(taskId);
+      const target = found?.ownerId ?? ownerId;
+      // 先把这一轮还没落盘的正文写完，避免被新气泡截断。
+      flushTaskNow(taskId, false);
+      const assistantId = `msg-${crypto.randomUUID()}`;
+      streamingReplies.current.set(taskId, assistantId);
+      streamFilters.current.delete(taskId);
+      textBuffers.current.delete(taskId);
+      pushMessageTo(target, {
+        id: assistantId,
+        role: "assistant",
+        text: "",
+        taskId,
+        awaitingReply: true,
+      });
+      return assistantId;
+    },
+    [flushTaskNow, pushMessageTo],
+  );
+
   const queueTextDelta = (payload: AgentEvent) => {
     const found = locateTask(payload.taskId);
     if (!found) return;
@@ -630,8 +661,20 @@ export function useAgentStream(deps: AgentStreamDeps) {
         setNotice(t("已收到新的要求，撤回了这条待确认操作。"));
       }
     }
-    if (payload.kind === "steer_applied" && isCurrent && payload.content) {
-      setNotice(t("已更新当前任务：下一步开始前生效。"));
+    if (payload.kind === "steer_applied") {
+      /*
+       * 补充生效 = 对话往下接，而不是就地改写当前回复。
+       *
+       * 发送方在点击那一刻已经占好「正在处理」的位置（见 `openPendingReply`），
+       * 这里不重复创建；只有重进 / 其它来源没有占位时才补一条。
+       */
+      const found = locateTask(payload.taskId);
+      const pending = found?.reply;
+      const alreadyOpen =
+        pending?.role === "assistant" &&
+        Boolean(pending.awaitingReply) &&
+        !pending.text.trim();
+      if (found && !alreadyOpen) openPendingReply(payload.taskId, found.ownerId);
     }
     const terminal = done;
     if (terminal) {
@@ -664,6 +707,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
        * 同一原则。cancelled / failed 不清掉用户已看到的正文。
        */
       if (reply?.role === "assistant") {
+        // 任务已到终态：不再显示「正在处理」。
+        if (reply.awaitingReply) patchMessageIn(ownerId, reply.id, { awaitingReply: false });
         // **先过滤内部标记再上屏**：`[[upload]]` 这类平台指令不该留在气泡里
         // （重进路径没有 ask() 的主流程来清理，这里必须自己清干净）。
         const authoritative =
@@ -1265,5 +1310,6 @@ export function useAgentStream(deps: AgentStreamDeps) {
     applyTerminalSnapshot,
     saveAgentTask,
     flushTaskNow,
+    openPendingReply,
   };
 }

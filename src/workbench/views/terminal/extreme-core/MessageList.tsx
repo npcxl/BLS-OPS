@@ -22,6 +22,7 @@ import { AgentActivity, isAgentActivity } from "./AgentActivity";
 import { AgentStepRun, type AgentStepItem } from "./AgentStepRow";
 import { chatTime, durationText } from "./format-time";
 import { QuestionCard } from "./QuestionCard";
+import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { ServiceListCard } from "./ServiceListCard";
 import { stripDuplicateServiceTables } from "./service-list-dedup";
 import {
@@ -685,9 +686,14 @@ function TurnTimeline({
   onOpenOutput?: () => void;
   onOpenChanges?: (task: TaskCardModel) => void;
   onOpenServiceDetail?: (item: ServiceListItem) => void;
-  onAskServiceIntent?: (prompt: string) => void;
+  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
 }) {
   const { t } = useTranslation();
+  /*
+   * 详细模式才铺开中间过程：默认只给"用户要读的东西"——正文、真实命令与结果。
+   * 「执行前说明」与「内部纠错」都属于模型/平台自己的运算痕迹，默认不上屏。
+   */
+  const verbose = useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
   const blocks = turnBlocks(parts, stepTask, approvalByStep);
   const turnServiceLists = blocks
     .filter((block): block is Extract<typeof block, { kind: "service-list" }> => block.kind === "service-list")
@@ -742,7 +748,12 @@ function TurnTimeline({
           );
         }
         if (block.kind === "note") {
-          // 执行前说明：模型只发了工具时由后端补的一句，紧跟下面的命令。
+          /*
+           * 执行前说明：模型只发了工具时由后端补的一句。它描述的是"打算怎么做"，
+           * 不是服务器上的事实，默认不展示（下面的步骤行已经有真实命令与结果）。
+           * 需要看模型原话时由详细模式打开。
+           */
+          if (!verbose) return null;
           return (
             <p key={block.part.id} className="extreme-core-turn-note">
               {block.part.text}
@@ -788,9 +799,10 @@ function TurnTimeline({
         const stepTaskEnded = Boolean(stepTask && isTerminal(stepTask.status));
         if (block.kind === "internal") {
           /*
-           * 一条默认收起的「内部调整」：默认聊天正文只说明平台改过执行方式，
-           * 不逐条铺开"平台识别错了"的过程；需要诊断时展开就是完整原因。
+           * 平台内部纠错（声明冲突 / 参数不合法）：命令根本没执行，属于平台自己的
+           * 运算痕迹，默认连摘要行都不出现；详细模式下保留可展开的完整诊断。
            */
+          if (!verbose) return null;
           return (
             <details
               key={block.items[0].part.id}
@@ -1139,7 +1151,7 @@ const MessageRow = memo(function MessageRow({
   /** 点击结构化服务列表「详情」：在右栏打开该服务的详情标签。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
-  onAskServiceIntent?: (prompt: string) => void;
+  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
 }) {
   const { t } = useTranslation();
   const mine = message.role === "user";
@@ -1174,7 +1186,21 @@ const MessageRow = memo(function MessageRow({
   const hasSteps = timeline ? timeline.some((part) => part.kind === "step") : false;
   const hasQuestion = timeline ? timeline.some((part) => part.kind === "question") : false;
   const hasServiceList = timeline ? timeline.some((part) => part.kind === "service-list") : false;
-  const waiting = !mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList;
+  /*
+   * 补充发送后新起的那条回复：不看 `asking`（重进 / 切走再回来时它是 false），
+   * 只要还没有任何内容就显示「正在处理」——否则用户会看到一个空气泡，
+   * 不知道刚才那句补充到底有没有被受理。
+   */
+  const awaitingReply =
+    !mine &&
+    Boolean(message.awaitingReply) &&
+    !visibleText &&
+    !hasSteps &&
+    !hasQuestion &&
+    !hasServiceList;
+  const waiting =
+    awaitingReply ||
+    (!mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList);
   /** 本条回复曾在本会话里实时等待首字：首段气泡出现时给一次柔和渐入（历史回放不触发）。 */
   const seenLiveWaitRef = useRef(waiting);
   if (waiting) seenLiveWaitRef.current = true;
@@ -1279,7 +1305,7 @@ const MessageRow = memo(function MessageRow({
             role="status"
             data-testid="extreme-thinking"
           >
-            <ReplyLoader label={t("思考中")} />
+            <ReplyLoader label={awaitingReply ? t("正在处理…") : t("思考中")} />
           </div>
         ) : null
       ) : (
@@ -1514,7 +1540,7 @@ export const MessageList = memo(function MessageList({
   /** 点击结构化服务列表「详情」：在右栏打开「服务详情」。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
-  onAskServiceIntent?: (prompt: string) => void;
+  onAskServiceIntent?: (prompt: string) => void | Promise<unknown>;
 }) {
   const attachmentById = useMemo(
     () => new Map(attachments.map((item) => [item.id, item])),

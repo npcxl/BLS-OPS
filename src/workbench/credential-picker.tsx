@@ -4,15 +4,34 @@ import type { CredentialRecord } from "@/api/ops-api";
 import { emptyCredential, useDomainStore } from "@/stores/domain-store";
 import { Field, Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
-import { controlBase, SearchField } from "@/components/ui/input";
+import { controlBase, Input, SearchField } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Check, ChevronDown, KeyRound, Plus } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { CredentialForm } from "./credential-form";
 
-export function CredentialPicker({value, username, host, label, noneLabel, onChange, onCreated, onEditingChange}: {
+/**
+ * 「仅本次使用」的认证草稿。
+ *
+ * 与保存的凭证完全分开：只随当前表单 / 当前请求存在，不写系统凭据管理器。
+ * 密码与私钥二选一，`passphrase` 只对私钥有意义。
+ */
+export interface TemporaryCredentialDraft {
+  type: "password" | "private_key";
+  password: string;
+  privateKey: string;
+  passphrase: string;
+}
+
+export function CredentialPicker({value, username, host, label, noneLabel, onChange, onCreated, onEditingChange,
+  allowTemporary = false, temporary = null, onTemporaryChange}: {
   value: string; username: string; host?: string; label?: string; noneLabel?: string;
   onChange: (id: string) => void; onCreated?: (credential: CredentialRecord) => void;
   onEditingChange: (editing: boolean) => void;
+  /** 超能新建任务：允许直接用本次输入的密码 / 私钥测试与连接，不先保存凭证。 */
+  allowTemporary?: boolean;
+  temporary?: TemporaryCredentialDraft | null;
+  onTemporaryChange?: (temporary: TemporaryCredentialDraft | null) => void;
 }) {
   const {t} = useTranslation();
   const credentials = useDomainStore(state=>state.credentials);
@@ -38,19 +57,99 @@ export function CredentialPicker({value, username, host, label, noneLabel, onCha
     onEditingChange(true);
   };
   return <div className="flex flex-col gap-3">
-    <Field label={label ?? t("Credential")}>
-      <button type="button" aria-label={label ?? t("Credential")} aria-haspopup="dialog"
-        aria-expanded={open} disabled={draft!==null}
-        title={selected ? `${selected.name} · ${selected.username}` : undefined}
-        onClick={()=>{setQuery("");setOpen(true);}}
-        className={cn(controlBase,"flex h-[30px] items-center gap-2 border-line px-2 text-left text-12")}>
-        <KeyRound size={13} className="shrink-0 text-fg-subtle" />
-        <span className={cn("min-w-0 flex-1 truncate",!selected&&"text-fg-subtle")}>
-          {draft ? t("Add credential") : selected ? `${selected.name} · ${selected.username}` : noneLabel ?? t("No credential")}
-        </span>
-        <ChevronDown size={12} className="shrink-0 text-fg-subtle" />
-      </button>
-    </Field>
+    {temporary ? (
+      /*
+       * 临时认证：不保存凭证也能测试 / 创建任务。
+       *
+       * 密码或私钥只随这次请求进 Rust，既不落库也不进日志；表单里随时可以
+       * 切回「使用已保存的凭证」。
+       */
+      <div className="flex flex-col gap-2 rounded-[10px] border border-line bg-surface-2/40 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-12 font-medium text-fg">{t("临时认证（不保存）")}</span>
+          <Button variant="ghost" size="xs" onClick={() => onTemporaryChange?.(null)}>
+            {t("改用已保存的凭证")}
+          </Button>
+        </div>
+        <Select
+          value={temporary.type}
+          ariaLabel={t("Authentication")}
+          options={[
+            { value: "password", label: t("Password") },
+            { value: "private_key", label: t("Private key") },
+          ]}
+          onChange={(next) => onTemporaryChange?.({
+            ...temporary,
+            type: next === "private_key" ? "private_key" : "password",
+          })}
+        />
+        {temporary.type === "private_key" ? (
+          <>
+            <textarea
+              aria-label={t("Private key content")}
+              autoComplete="off"
+              spellCheck={false}
+              className="h-24 w-full resize-none rounded-[8px] border border-line bg-surface-1/70 px-2 py-1.5 font-mono text-11 text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
+              value={temporary.privateKey}
+              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+              onChange={(event) => onTemporaryChange?.({ ...temporary, privateKey: event.target.value })}
+            />
+            <Input
+              type="password"
+              autoComplete="off"
+              aria-label={t("Key passphrase")}
+              value={temporary.passphrase}
+              placeholder={t("Key passphrase (optional)")}
+              onChange={(event) => onTemporaryChange?.({ ...temporary, passphrase: event.target.value })}
+            />
+          </>
+        ) : (
+          <Input
+            type="password"
+            autoComplete="off"
+            aria-label={t("Password")}
+            value={temporary.password}
+            placeholder={t("Login password (required)")}
+            onChange={(event) => onTemporaryChange?.({ ...temporary, password: event.target.value })}
+          />
+        )}
+        <p className="text-11 text-fg-subtle">
+          {t("只用于本次测试与创建任务；不会写入系统凭据管理器。")}
+        </p>
+      </div>
+    ) : (
+      <>
+        <Field label={label ?? t("Credential")}>
+          <button type="button" aria-label={label ?? t("Credential")} aria-haspopup="dialog"
+            aria-expanded={open} disabled={draft!==null}
+            title={selected ? `${selected.name} · ${selected.username}` : undefined}
+            onClick={()=>{setQuery("");setOpen(true);}}
+            className={cn(controlBase,"flex h-[30px] items-center gap-2 border-line px-2 text-left text-12")}>
+            <KeyRound size={13} className="shrink-0 text-fg-subtle" />
+            <span className={cn("min-w-0 flex-1 truncate",!selected&&"text-fg-subtle")}>
+              {draft ? t("Add credential") : selected ? `${selected.name} · ${selected.username}` : noneLabel ?? t("No credential")}
+            </span>
+            <ChevronDown size={12} className="shrink-0 text-fg-subtle" />
+          </button>
+        </Field>
+        {allowTemporary && (
+          <div className="flex justify-end">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => onTemporaryChange?.({
+                type: "password",
+                password: "",
+                privateKey: "",
+                passphrase: "",
+              })}
+            >
+              {t("仅本次使用（不保存凭证）")}
+            </Button>
+          </div>
+        )}
+      </>
+    )}
     <Modal open={open} size="lg" title={t("Select credential")} onClose={()=>setOpen(false)}
       footer={<>
         <Button variant="ghost" size="sm" className="mr-auto" onClick={()=>choose("")}>{noneLabel ?? t("No credential")}</Button>

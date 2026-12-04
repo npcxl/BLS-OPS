@@ -87,33 +87,143 @@ fn load_secrets(credential: &CredentialRecord) -> Result<CredentialSecrets, Stri
     })
 }
 
-/// Builds one hop of the connection.
+/// 本次连接临时提供的认证材料：只用于当前测试 / 当前这一次正式连接。
 ///
-/// `one_time_password` is used as-is and never persisted — it never reaches the
-/// keyring or the database. It applies to this hop only; a jump host keeps
-/// using its own stored credential, because the typed password is for the
-/// destination the user named.
-fn build_target(
+/// 它从不写 keyring、数据库或日志；请求结束即随闭包一起丢弃。跳板机仍只用
+/// 自己保存的凭据 —— 用户为「这台目标」输入的密码不该被拿去登跳板机。
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransientAuth {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub private_key: Option<String>,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
+impl TransientAuth {
+    /// 空字符串表示"这次没提供"；密码本身允许包含空格，所以不做 trim。
+    fn provided(value: &Option<String>) -> Option<&str> {
+        value.as_deref().filter(|value| !value.is_empty())
+    }
+}
+
+/// 密码 / 私钥 / 口令一律不打印：`{:?}` 只能看到"有没有"。
+impl std::fmt::Debug for TransientAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mask = |value: &Option<String>| value.as_ref().map(|_| "<redacted>");
+        f.debug_struct("TransientAuth")
+            .field("password", &mask(&self.password))
+            .field("private_key", &mask(&self.private_key))
+            .field("passphrase", &mask(&self.passphrase))
+            .finish()
+    }
+}
+
+/// 表单里**当前填写**的连接草稿。
+///
+/// 测试连接与「保存后立即连接」都按这份草稿解析目标：绝不拿数据库里的旧配置
+/// 顶替用户刚改的主机、端口、用户名、认证或跳板机。
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDraft {
+    pub host: String,
+    pub port: i64,
+    pub username: String,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub private_key: Option<String>,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    #[serde(default)]
+    pub proxy_jump_id: Option<String>,
+}
+
+impl ConnectionDraft {
+    fn validate(&self) -> Result<(), String> {
+        if self.host.trim().is_empty() {
+            return Err("主机地址不能为空".to_string());
+        }
+        if !(1..=65535).contains(&self.port) {
+            return Err("端口必须在 1 到 65535 之间".to_string());
+        }
+        if self.username.trim().is_empty() {
+            return Err("用户名不能为空".to_string());
+        }
+        Ok(())
+    }
+
+    fn transient(&self) -> TransientAuth {
+        TransientAuth {
+            password: self.password.clone(),
+            private_key: self.private_key.clone(),
+            passphrase: self.passphrase.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ConnectionDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionDraft")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("credential_id", &self.credential_id)
+            .field("proxy_jump_id", &self.proxy_jump_id)
+            .field("transient", &self.transient())
+            .finish()
+    }
+}
+
+/// 解析认证材料：临时密码 / 临时私钥优先；都没有才读已保存的凭据。
+fn resolve_secrets(
+    conn: &Connection,
+    credential_id: Option<String>,
+    transient: TransientAuth,
+) -> Result<CredentialSecrets, String> {
+    let password = TransientAuth::provided(&transient.password);
+    let private_key = TransientAuth::provided(&transient.private_key);
+    match (password, private_key) {
+        // 两种临时材料同时给出时无法判断用户想用哪一个，直接拒绝而不是猜。
+        (Some(_), Some(_)) => {
+            Err("临时认证只能选择密码或私钥其中一种，请只保留一项".to_string())
+        }
+        (None, Some(key)) => Ok(CredentialSecrets {
+            credential_type: "private_key".to_string(),
+            secret: key.to_string(),
+            passphrase: transient.passphrase.filter(|value| !value.is_empty()),
+        }),
+        (Some(password), None) => Ok(CredentialSecrets {
+            credential_type: "password".to_string(),
+            secret: password.to_string(),
+            passphrase: None,
+        }),
+        (None, None) => {
+            let credential_id = credential_id
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| "请先为该连接选择凭据，或使用本次临时认证".to_string())?;
+            let credential = require_existing_credential(conn, &credential_id)?;
+            load_secrets(&credential)
+        }
+    }
+}
+
+/// 组装一跳的目标：信任的主机指纹 + 跳板机 + 认证材料。
+fn assemble_target(
     conn: &Connection,
     host: String,
     port: i64,
     username: String,
-    credential_id: Option<String>,
-    one_time_password: Option<String>,
+    secrets: CredentialSecrets,
     proxy_jump_id: Option<String>,
 ) -> Result<ConnectTarget, String> {
-    let secrets = match one_time_password {
-        Some(password) => CredentialSecrets {
-            credential_type: "password".to_string(),
-            secret: password,
-            passphrase: None,
-        },
-        None => {
-            let credential_id = credential_id.ok_or_else(|| "请先为该连接选择凭据".to_string())?;
-            let credential = require_existing_credential(conn, &credential_id)?;
-            load_secrets(&credential)?
-        }
-    };
+    if !(1..=65535).contains(&port) {
+        return Err("端口必须在 1 到 65535 之间".to_string());
+    }
 
     let known_fingerprint = db::get_known_host(conn, &host, port)
         .map_err(|error| error.to_string())?
@@ -131,7 +241,7 @@ fn build_target(
                 jump.port,
                 jump.username,
                 jump.credential_id,
-                None,
+                TransientAuth::default(),
                 jump.proxy_jump_id,
             )?))
         }
@@ -146,6 +256,40 @@ fn build_target(
         known_fingerprint,
         proxy_jump,
     })
+}
+
+/// Builds one hop of the connection.
+///
+/// `transient` is used as-is and never persisted. It applies to this hop only;
+/// a jump host keeps using its own stored credential.
+fn build_target(
+    conn: &Connection,
+    host: String,
+    port: i64,
+    username: String,
+    credential_id: Option<String>,
+    transient: TransientAuth,
+    proxy_jump_id: Option<String>,
+) -> Result<ConnectTarget, String> {
+    let secrets = resolve_secrets(conn, credential_id, transient)?;
+    assemble_target(conn, host, port, username, secrets, proxy_jump_id)
+}
+
+/// 按表单草稿解析目标（测试连接与保存后立即连接共用同一条路径）。
+fn build_draft_target(
+    conn: &Connection,
+    draft: &ConnectionDraft,
+) -> Result<ConnectTarget, String> {
+    draft.validate()?;
+    let secrets = resolve_secrets(conn, draft.credential_id.clone(), draft.transient())?;
+    assemble_target(
+        conn,
+        draft.host.trim().to_string(),
+        draft.port,
+        draft.username.trim().to_string(),
+        secrets,
+        draft.proxy_jump_id.clone(),
+    )
 }
 
 pub(crate) fn session_record(
@@ -214,10 +358,16 @@ pub async fn ssh_connect(
         server_id,
         target,
         credential_id,
-        password,
+        TransientAuth {
+            password,
+            private_key: None,
+            passphrase: None,
+        },
+        None,
         cols,
         rows,
         true,
+        false,
     )
     .await
     .map_err(|error| error.ensure_stage("ssh").retryable())?;
@@ -505,6 +655,9 @@ pub async fn ssh_connect_monitor(
     target: Option<String>,
     credential_id: Option<String>,
     password: Option<String>,
+    // 临时私钥 / 口令：与一次性密码一样只用于这一次连接，不落库。
+    private_key: Option<String>,
+    passphrase: Option<String>,
 ) -> OpsResult<SshConnectResult> {
     // A reconnect with the same id must not inherit the dead connection's
     // rate baselines: CPU/network diffs read across two different TCP
@@ -517,10 +670,16 @@ pub async fn ssh_connect_monitor(
         server_id,
         target,
         credential_id,
-        password,
+        TransientAuth {
+            password,
+            private_key,
+            passphrase,
+        },
+        None,
         // 0×0 is how the SSH layer knows to skip the PTY + shell.
         0,
         0,
+        false,
         false,
     )
     .await
@@ -533,34 +692,43 @@ pub async fn ssh_connect_monitor(
     Ok(result)
 }
 
-/// Opens and immediately closes a session. Used by "测试连接" so a broken
-/// server never leaves a live session behind.
+/// 测试连接：按表单草稿（`draft`）或已保存服务器（`serverId`）建一次临时连接，
+/// 拿到结果后立刻关闭。
+///
+/// 临时连接不写 `ssh_sessions`、不更新 `last_connected_at`、不记审计 ——
+/// 「测试」不能污染正式会话与服务器数据。成功 / 失败 / 等指纹三条路径都必须
+/// 关掉连接，不能留后台会话。
 #[tauri::command]
 pub async fn server_test_connection(
     state: State<'_, AppState>,
-    server_id: String,
+    server_id: Option<String>,
+    draft: Option<ConnectionDraft>,
 ) -> OpsResult<SshConnectResult> {
+    if server_id.is_none() && draft.is_none() {
+        return Err(OpsError::new("config", "缺少服务器或连接草稿"));
+    }
     let probe_session = format!("probe-{}", uuid::Uuid::new_v4());
-    let (result, _) = ssh_connect_internal(
+    let outcome = ssh_connect_internal(
         &state,
         probe_session.clone(),
-        Some(server_id),
+        server_id,
         None,
         None,
-        // A saved server always uses its stored credential.
-        None,
-        80,
-        24,
+        TransientAuth::default(),
+        draft,
+        // 0×0：不申请 PTY、不占用 shell，认证通过即算成功。
+        0,
+        0,
+        false,
         true,
     )
-    .await
-    .map_err(|error| error.ensure_stage("ssh").retryable())?;
+    .await;
+    // 先关连接再返回：失败 / 等指纹时尤其不能把半条会话留在后台。
     state.ssh.disconnect(&probe_session).await;
-    if let Ok(conn) = state.db.open() {
-        let _ = db::update_session_status(&conn, &probe_session, "disconnected", None);
-        let _ = conn.execute("DELETE FROM ssh_sessions WHERE id = ?1", [&probe_session]);
+    match outcome {
+        Ok((result, _)) => Ok(result),
+        Err(error) => Err(error.ensure_stage("ssh").retryable()),
     }
-    Ok(result)
 }
 
 type ConnectAttempt = (SshConnectResult, Option<russh::ChannelReadHalf>);
@@ -576,45 +744,60 @@ async fn ssh_connect_internal(
     server_id: Option<String>,
     target: Option<String>,
     credential_id: Option<String>,
-    // Password typed for this one connection; used and discarded, never stored.
-    password: Option<String>,
+    // 临时认证：只用于这一次连接，绝不落库。
+    transient: TransientAuth,
+    // 表单草稿：优先于 server_id，保证"测试的就是用户刚填的"。
+    draft: Option<ConnectionDraft>,
     cols: u32,
     rows: u32,
     // `pty: false` opens the session without a PTY or shell (monitoring).
     pty: bool,
+    // 测试探针：不写会话表、不更新最后连接时间、不记审计。
+    probe: bool,
 ) -> OpsResult<ConnectAttempt> {
     let (resolved_server_id, server_name, target) = {
         let conn = open_db(state)?;
-        match server_id {
-            Some(id) => {
-                let server = db::get_server(&conn, &id)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| "服务器不存在".to_string())?;
-                let resolved = build_target(
-                    &conn,
-                    server.host.clone(),
-                    server.port,
-                    server.username.clone(),
-                    server.credential_id.clone().or(credential_id),
-                    password,
-                    server.proxy_jump_id.clone(),
-                )?;
-                (server.id.clone(), server.name.clone(), resolved)
-            }
-            None => {
-                let raw = target.ok_or_else(|| "缺少连接目标".to_string())?;
-                let (username, host, port) = crate::ssh::parse_ssh_target(&raw, DEFAULT_SSH_PORT)
-                    .map_err(|error| error.to_string())?;
-                let resolved = build_target(
-                    &conn,
-                    host.clone(),
-                    i64::from(port),
-                    username.clone(),
-                    credential_id,
-                    password,
-                    None,
-                )?;
-                (String::new(), format!("{username}@{host}:{port}"), resolved)
+        if let Some(draft) = draft {
+            let resolved = build_draft_target(&conn, &draft)
+                .map_err(|error| OpsError::new("config", error))?;
+            let label = format!(
+                "{}@{}:{}",
+                resolved.username, resolved.host, resolved.port
+            );
+            (String::new(), label, resolved)
+        } else {
+            match server_id {
+                Some(id) => {
+                    let server = db::get_server(&conn, &id)
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| "服务器不存在".to_string())?;
+                    let resolved = build_target(
+                        &conn,
+                        server.host.clone(),
+                        server.port,
+                        server.username.clone(),
+                        server.credential_id.clone().or(credential_id),
+                        transient,
+                        server.proxy_jump_id.clone(),
+                    )?;
+                    (server.id.clone(), server.name.clone(), resolved)
+                }
+                None => {
+                    let raw = target.ok_or_else(|| "缺少连接目标".to_string())?;
+                    let (username, host, port) =
+                        crate::ssh::parse_ssh_target(&raw, DEFAULT_SSH_PORT)
+                            .map_err(|error| error.to_string())?;
+                    let resolved = build_target(
+                        &conn,
+                        host.clone(),
+                        i64::from(port),
+                        username.clone(),
+                        credential_id,
+                        transient,
+                        None,
+                    )?;
+                    (String::new(), format!("{username}@{host}:{port}"), resolved)
+                }
             }
         }
     };
@@ -624,24 +807,26 @@ async fn ssh_connect_internal(
     let username = target.username.clone();
 
     // A session row exists before the handshake so the UI can show progress and
-    // a failed attempt stays traceable.
-    if let Ok(conn) = state.db.open() {
-        let _ = db::insert_session(
-            &conn,
-            &session_record(
-                &session_id,
-                &resolved_server_id,
-                &server_name,
-                &host,
-                port,
-                &username,
-                "connecting",
-                None,
-                cols,
-                rows,
-                pty,
-            ),
-        );
+    // a failed attempt stays traceable. 探针不写：测试不是一次正式会话。
+    if !probe {
+        if let Ok(conn) = state.db.open() {
+            let _ = db::insert_session(
+                &conn,
+                &session_record(
+                    &session_id,
+                    &resolved_server_id,
+                    &server_name,
+                    &host,
+                    port,
+                    &username,
+                    "connecting",
+                    None,
+                    cols,
+                    rows,
+                    pty,
+                ),
+            );
+        }
     }
 
     let outcome = state
@@ -661,33 +846,37 @@ async fn ssh_connect_internal(
 
     match outcome {
         Ok((crate::ssh::ConnectOutcome::Connected { host_key }, reader)) => {
-            let _ = db::insert_session(
-                &conn,
-                &session_record(
-                    &session_id,
-                    &resolved_server_id,
-                    &server_name,
-                    &host,
-                    port,
-                    &username,
-                    "connected",
-                    None,
-                    cols,
-                    rows,
-                    pty,
-                ),
-            );
-            if !resolved_server_id.is_empty() {
-                let _ = db::touch_server_connection(&conn, &resolved_server_id);
+            if !probe {
+                let _ = db::insert_session(
+                    &conn,
+                    &session_record(
+                        &session_id,
+                        &resolved_server_id,
+                        &server_name,
+                        &host,
+                        port,
+                        &username,
+                        "connected",
+                        None,
+                        cols,
+                        rows,
+                        pty,
+                    ),
+                );
+                if !resolved_server_id.is_empty() {
+                    let _ = db::touch_server_connection(&conn, &resolved_server_id);
+                }
             }
             drop(conn);
-            record_audit(
-                state,
-                "ssh_connect",
-                Some(&resolved_server_id),
-                Some(&server_name),
-                &format!("{host}:{port}"),
-            );
+            if !probe {
+                record_audit(
+                    state,
+                    "ssh_connect",
+                    Some(&resolved_server_id),
+                    Some(&server_name),
+                    &format!("{host}:{port}"),
+                );
+            }
             Ok((
                 SshConnectResult::Connected {
                     session_id,
@@ -707,14 +896,17 @@ async fn ssh_connect_internal(
             },
             _,
         )) => {
-            let _ = db::update_session_status(&conn, &session_id, "error", Some("主机指纹未确认"));
-            record_audit(
-                state,
-                "ssh_host_key_unknown",
-                Some(&resolved_server_id),
-                Some(&server_name),
-                &hop,
-            );
+            if !probe {
+                let _ =
+                    db::update_session_status(&conn, &session_id, "error", Some("主机指纹未确认"));
+                record_audit(
+                    state,
+                    "ssh_host_key_unknown",
+                    Some(&resolved_server_id),
+                    Some(&server_name),
+                    &hop,
+                );
+            }
             Ok((
                 SshConnectResult::HostKeyUnknown {
                     session_id,
@@ -737,15 +929,21 @@ async fn ssh_connect_internal(
             },
             _,
         )) => {
-            let _ =
-                db::update_session_status(&conn, &session_id, "error", Some("主机指纹发生变化"));
-            record_audit(
-                state,
-                "ssh_host_key_changed",
-                Some(&resolved_server_id),
-                Some(&server_name),
-                &hop,
-            );
+            if !probe {
+                let _ = db::update_session_status(
+                    &conn,
+                    &session_id,
+                    "error",
+                    Some("主机指纹发生变化"),
+                );
+                record_audit(
+                    state,
+                    "ssh_host_key_changed",
+                    Some(&resolved_server_id),
+                    Some(&server_name),
+                    &hop,
+                );
+            }
             Ok((
                 SshConnectResult::HostKeyChanged {
                     session_id,
@@ -762,16 +960,163 @@ async fn ssh_connect_internal(
         }
         Err(error) => {
             let message = error.to_string();
-            let _ = db::update_session_status(&conn, &session_id, "error", Some(&message));
-            record_audit(
-                state,
-                "ssh_connect_error",
-                Some(&resolved_server_id),
-                Some(&server_name),
-                &message,
-            );
+            if !probe {
+                let _ = db::update_session_status(&conn, &session_id, "error", Some(&message));
+                record_audit(
+                    state,
+                    "ssh_connect_error",
+                    Some(&resolved_server_id),
+                    Some(&server_name),
+                    &message,
+                );
+            }
             // 握手/认证失败：连接类错误原样重试有意义（网络抖动、临时拒连）。
             Err(OpsError::from_stage("ssh", error).retryable())
         }
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    fn auth(password: Option<&str>, private_key: Option<&str>, passphrase: Option<&str>) -> TransientAuth {
+        TransientAuth {
+            password: password.map(str::to_string),
+            private_key: private_key.map(str::to_string),
+            passphrase: passphrase.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn temp_password_is_used_without_saved_credential() {
+        let conn = crate::commands::test_support::db();
+        let secrets = resolve_secrets(&conn, None, auth(Some("p@ss word"), None, None)).unwrap();
+        assert_eq!(secrets.credential_type, "password");
+        assert_eq!(secrets.secret, "p@ss word");
+        assert!(secrets.passphrase.is_none());
+    }
+
+    #[test]
+    fn temp_private_key_keeps_its_passphrase() {
+        let conn = crate::commands::test_support::db();
+        let secrets = resolve_secrets(
+            &conn,
+            None,
+            auth(None, Some("-----BEGIN KEY-----"), Some("key pass")),
+        )
+        .unwrap();
+        assert_eq!(secrets.credential_type, "private_key");
+        assert_eq!(secrets.secret, "-----BEGIN KEY-----");
+        assert_eq!(secrets.passphrase.as_deref(), Some("key pass"));
+    }
+
+    #[test]
+    fn password_and_key_together_is_rejected_without_echoing_secrets() {
+        let conn = crate::commands::test_support::db();
+        let error = resolve_secrets(
+            &conn,
+            None,
+            auth(Some("secret-password"), Some("secret-key"), None),
+        )
+        .unwrap_err();
+        assert!(!error.contains("secret-password"));
+        assert!(!error.contains("secret-key"));
+    }
+
+    #[test]
+    fn missing_auth_names_the_fix_instead_of_guessing() {
+        let conn = crate::commands::test_support::db();
+        let error = resolve_secrets(&conn, None, TransientAuth::default()).unwrap_err();
+        assert!(error.contains("凭据"));
+        assert!(error.contains("临时认证"));
+    }
+
+    #[test]
+    fn empty_transient_values_mean_not_provided() {
+        let conn = crate::commands::test_support::db();
+        // 空串不能被当成"空密码"拿去认证。
+        let error =
+            resolve_secrets(&conn, None, auth(Some(""), Some(""), Some(""))).unwrap_err();
+        assert!(error.contains("凭据"));
+    }
+
+    #[test]
+    fn draft_target_uses_the_values_typed_in_the_form() {
+        let conn = crate::commands::test_support::db();
+        let draft = ConnectionDraft {
+            host: " 10.0.0.9 ".to_string(),
+            port: 2222,
+            username: " deploy ".to_string(),
+            credential_id: None,
+            password: Some("pw".to_string()),
+            private_key: None,
+            passphrase: None,
+            proxy_jump_id: None,
+        };
+        let target = build_draft_target(&conn, &draft).unwrap();
+        assert_eq!(target.host, "10.0.0.9");
+        assert_eq!(target.port, 2222);
+        assert_eq!(target.username, "deploy");
+        assert!(target.proxy_jump.is_none());
+        assert!(target.known_fingerprint.is_none());
+    }
+
+    #[test]
+    fn draft_rejects_invalid_endpoints_before_touching_the_network() {
+        let conn = crate::commands::test_support::db();
+        for (host, port, username) in [
+            ("", 22, "root"),
+            ("h", 0, "root"),
+            ("h", 65536, "root"),
+            ("h", 22, "  "),
+        ] {
+            let draft = ConnectionDraft {
+                host: host.to_string(),
+                port,
+                username: username.to_string(),
+                credential_id: None,
+                password: Some("pw".to_string()),
+                private_key: None,
+                passphrase: None,
+                proxy_jump_id: None,
+            };
+            assert!(build_draft_target(&conn, &draft).is_err(), "{host}:{port} {username}");
+        }
+    }
+
+    #[test]
+    fn draft_with_unknown_jump_host_is_rejected() {
+        let conn = crate::commands::test_support::db();
+        let draft = ConnectionDraft {
+            host: "10.0.0.9".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            credential_id: None,
+            password: Some("pw".to_string()),
+            private_key: None,
+            passphrase: None,
+            proxy_jump_id: Some("missing-jump".to_string()),
+        };
+        assert!(build_draft_target(&conn, &draft)
+            .unwrap_err()
+            .contains("跳板机"));
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_secret() {
+        let draft = ConnectionDraft {
+            host: "h".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            credential_id: None,
+            password: Some("super-secret-pw".to_string()),
+            private_key: Some("super-secret-key".to_string()),
+            passphrase: Some("super-secret-pass".to_string()),
+            proxy_jump_id: None,
+        };
+        let rendered = format!("{draft:?}");
+        assert!(!rendered.contains("super-secret"));
+        assert!(rendered.contains("redacted"));
     }
 }

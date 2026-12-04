@@ -153,6 +153,12 @@ pub(crate) mod test_support {
                 username TEXT NOT NULL, secret_ref TEXT, passphrase_ref TEXT,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
             );
+            CREATE TABLE known_hosts (
+                id TEXT PRIMARY KEY NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
+                fingerprint TEXT NOT NULL, fingerprint_type TEXT NOT NULL,
+                status TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL, UNIQUE(host, port)
+            );
             "#,
         )
         .unwrap();

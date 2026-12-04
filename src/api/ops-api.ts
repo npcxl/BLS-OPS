@@ -100,7 +100,11 @@ import {
   type SessionRecord,
   type SessionStats,
 } from "@/api/types/sessions";
-import { type SshConnectResult, type TerminalEncoding } from "@/api/types/ssh";
+import {
+  type ConnectionDraft,
+  type SshConnectResult,
+  type TerminalEncoding,
+} from "@/api/types/ssh";
 import { type TrashEntry } from "@/api/types/trash";
 import { type ConflictPolicy, type TransferTask } from "@/api/types/transfer";
 import {
@@ -239,7 +243,12 @@ export {
   type AgentStepState,
   type AgentToolRisk,
 } from "@/api/types/agent";
-export { parseSshTarget, type SshConnectResult } from "@/api/types/ssh";
+export {
+  parseSshTarget,
+  type ConnectionDraft,
+  type SshConnectResult,
+  type TransientAuth,
+} from "@/api/types/ssh";
 export type { VscodeOpenResult } from "@/api/types/vscode";
 export {
   type EditorInfo,
@@ -566,7 +575,14 @@ export const opsApi = {
   moveServerToGroup: (id: string, groupId: string | null) =>
     invoke<ServerRecord>("server_move_to_group", { id, groupId }),
   testConnection: (serverId: string) =>
-    invoke<SshConnectResult>("server_test_connection", { serverId }),
+    invoke<SshConnectResult>("server_test_connection", { serverId, draft: null }),
+  /**
+   * 用**表单草稿**测试连接（未保存的服务器也能测）。
+   *
+   * 主机、端口、用户名、认证和跳板机全部取自草稿；后端不读旧服务器记录。
+   */
+  testConnectionDraft: (draft: ConnectionDraft) =>
+    invoke<SshConnectResult>("server_test_connection", { serverId: null, draft }),
 
   listGroups: () => invoke<ServerGroupRecord[]>("group_list"),
   saveGroup: (group: ServerGroupRecord) => invoke<ServerGroupRecord>("group_save", { group }),
@@ -647,6 +663,9 @@ export const opsApi = {
     target?: string;
     credentialId?: string;
     password?: string;
+    /** 临时私钥正文（不保存）；与 `password` 二选一。 */
+    privateKey?: string;
+    passphrase?: string;
   }) =>
     invoke<SshConnectResult>("ssh_connect_monitor", {
       sessionId: args.sessionId,
@@ -654,6 +673,8 @@ export const opsApi = {
       target: args.target ?? null,
       credentialId: args.credentialId ?? null,
       password: args.password ?? null,
+      privateKey: args.privateKey ?? null,
+      passphrase: args.passphrase ?? null,
     }),
   sshInput: (sessionId: string, data: string) => invoke<void>("ssh_input", { sessionId, data }),
   /**

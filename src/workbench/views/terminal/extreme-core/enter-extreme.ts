@@ -4,7 +4,8 @@
  * 超能的所有命令都跑在一条 SSH 连接上。首页与服务器右键菜单没有现成的终端
  * 标签，所以入口统一走这里：
  *
- * 1. 复用这台服务器上**已经连上**的会话（终端 / 监控 / 服务管理等都算）；
+ * 1. 复用这台服务器上**已经连上**的会话（终端 / 监控 / 服务管理等都算）——
+ *    但必须用后端真实状态确认，不能只看本地标着的 `connected`；
  * 2. 没有就建一条只跑命令的会话（无 PTY，不在服务器上占一个 shell）；
  * 3. 连上之后再 `enter`，首页指定的对话再 `openWorkspace` 切过去。
  *
@@ -17,6 +18,7 @@ import { listen } from "@tauri-apps/api/event";
 import { i18n } from "@/i18n";
 import { opsApi, toErrorMessage } from "@/api/ops-api";
 import type { ServerRecord } from "@/api/types/servers";
+import type { SshConnectResult, TransientAuth } from "@/api/types/ssh";
 import { pushErrorToast } from "@/components/ui/toast";
 import { sshClosedEvent } from "@/lib/events";
 import { useDomainStore } from "@/stores/domain-store";
@@ -66,6 +68,138 @@ function openExtreme(server: ExtremeEntryServer, sessionId: string, options: Ent
   if (options.newWorkspace) useExtremeStore.getState().addWorkspace([]);
 }
 
+/** 等用户确认指纹的那条结果（目标 / 跳板机两种都算）。 */
+export type HostKeyChallengeResult =
+  | Extract<SshConnectResult, { status: "host_key_unknown" }>
+  | Extract<SshConnectResult, { status: "host_key_changed" }>;
+
+/**
+ * 一次建连尝试的结果。
+ *
+ * `challenge` 不在这里弹窗：调用方决定重试逻辑（测试连接重测草稿，正式连接
+ * 重新建连），本模块只负责把"哪个端点、什么指纹"原样交出去。
+ */
+export type ConnectAttempt =
+  | { kind: "connected"; sessionId: string }
+  | { kind: "challenge"; sessionId: string; result: HostKeyChallengeResult }
+  | { kind: "error"; message: string };
+
+/**
+ * 把主机指纹挑战交给全局确认框。
+ *
+ * `retry` 是"用户信任后要重跑的那次尝试"，由调用方提供；`cancel` 对应拒绝 /
+ * 关闭。指纹永远保存到**挑战端点**（跳板机）名下，而不是目标服务器名下。
+ */
+export function raiseHostKeyChallenge(
+  result: HostKeyChallengeResult,
+  handlers: { retry: () => void; cancel?: () => void },
+): void {
+  const isJumpHop =
+    `${result.challenge_host}:${result.challenge_port}` !== `${result.host}:${result.port}`;
+  useSessionStore.getState().raiseChallenge({
+    sessionId: result.session_id,
+    kind: result.status === "host_key_changed" ? "changed" : "unknown",
+    challengeHost: result.challenge_host,
+    challengePort: result.challenge_port,
+    targetHost: result.host,
+    targetPort: result.port,
+    isJumpHop,
+    fingerprint: result.fingerprint,
+    fingerprintType: result.fingerprint_type,
+    knownFingerprint:
+      result.status === "host_key_changed" ? result.known_fingerprint : undefined,
+    retry: handlers.retry,
+    cancel: () => handlers.cancel?.(),
+  });
+}
+
+/**
+ * 以**真实状态**复用一个已连接会话；死连接会被清掉并返回 `null`。
+ *
+ * 只信本地 store 的 `status === "connected"` 会踩到"断开事件还没到"的空档：
+ * 界面以为还连着，命令全进了黑洞。
+ */
+export async function liveSessionFor(serverId: string): Promise<string | null> {
+  const ready = connectedSessionFor(serverId);
+  if (!ready) return null;
+  const alive = await opsApi.sshStatus(ready).catch(() => false);
+  if (alive) return ready;
+  useSessionStore.getState().remove(ready);
+  return null;
+}
+
+/**
+ * 建立一条只跑命令的会话（无 PTY），**不**切换界面。
+ *
+ * 新建任务页用它保持页面、先连接、成功后再进入对话；失败时页面还在，能改
+ * 配置或重试。`transient` 只用于这一次连接，不保存。
+ */
+export async function connectExtremeSession(
+  server: ExtremeEntryServer,
+  options: {
+    /** 默认 true：已有活连接直接复用。 */
+    reuse?: boolean;
+    reconnect?: boolean;
+    transient?: TransientAuth;
+  } = {},
+): Promise<ConnectAttempt> {
+  if (options.reconnect) {
+    const ready = connectedSessionFor(server.id);
+    if (ready) {
+      void opsApi.sshDisconnect(ready).catch(() => undefined);
+      useSessionStore.getState().remove(ready);
+    }
+  } else if (options.reuse !== false) {
+    const ready = await liveSessionFor(server.id);
+    if (ready) return { kind: "connected", sessionId: ready };
+  }
+
+  const sessionId = crypto.randomUUID();
+  const auth = options.transient ?? {};
+  useSessionStore.getState().register({
+    sessionId,
+    tabId: `extreme:${server.id}`,
+    title: server.name,
+    subtitle: `${server.host}:${server.port}`,
+    serverId: server.id,
+  });
+
+  try {
+    const result = await opsApi.sshConnectMonitor({
+      sessionId,
+      serverId: server.id,
+      credentialId: server.credential_id ?? undefined,
+      password: auth.password,
+      privateKey: auth.privateKey,
+      passphrase: auth.passphrase,
+    });
+
+    if (result.status === "connected") {
+      useSessionStore.getState().setStatus(sessionId, "connected", { connectedAt: Date.now() });
+      watchClose(sessionId, server.id);
+      return { kind: "connected", sessionId };
+    }
+
+    useSessionStore.getState().setStatus(sessionId, "error", {
+      error: i18n.t("等待确认主机指纹"),
+    });
+    return { kind: "challenge", sessionId, result };
+  } catch (cause) {
+    const message = toErrorMessage(cause);
+    useSessionStore.getState().setStatus(sessionId, "error", { error: message });
+    return { kind: "error", message };
+  }
+}
+
+/** 用一条**已经建立**的会话进入超能（不重复连接）。 */
+export function enterExtremeWithSession(
+  server: ExtremeEntryServer,
+  sessionId: string,
+  options: EnterExtremeOptions = {},
+): void {
+  openExtreme(server, sessionId, options);
+}
+
 /** 同一台服务器的并发进入共用一个连接过程。 */
 const inflight = new Map<string, Promise<boolean>>();
 
@@ -94,72 +228,36 @@ async function connectAndEnter(
   server: ExtremeEntryServer,
   options: EnterExtremeOptions,
 ): Promise<boolean> {
-  const sessionId = crypto.randomUUID();
-  const sessionStore = useSessionStore.getState();
-  sessionStore.register({
-    sessionId,
-    tabId: `extreme:${server.id}`,
-    title: server.name,
-    subtitle: `${server.host}:${server.port}`,
-    serverId: server.id,
-  });
+  const attempt = await connectExtremeSession(server, { reconnect: options.reconnect });
 
-  try {
-    const result = await opsApi.sshConnectMonitor({
-      sessionId,
-      serverId: server.id,
-      credentialId: server.credential_id ?? undefined,
-    });
+  if (attempt.kind === "connected") {
+    openExtreme(server, attempt.sessionId, options);
+    return true;
+  }
 
-    if (result.status === "connected") {
-      useSessionStore.getState().setStatus(sessionId, "connected", { connectedAt: Date.now() });
-      watchClose(sessionId, server.id);
-      openExtreme(server, sessionId, options);
-      return true;
-    }
-
-    // 主机指纹：与监控页同一条挑战路径（绝不静默接受）。
-    const challengeLabel = `${result.challenge_host}:${result.challenge_port}`;
-    const isJumpHop = challengeLabel !== `${result.host}:${result.port}`;
-    useSessionStore.getState().setStatus(sessionId, "error", {
-      error: i18n.t("等待确认主机指纹"),
-    });
+  if (attempt.kind === "challenge") {
     options.onChallenge?.();
-    useSessionStore.getState().raiseChallenge({
-      sessionId,
-      kind: result.status === "host_key_changed" ? "changed" : "unknown",
-      challengeHost: result.challenge_host,
-      challengePort: result.challenge_port,
-      targetHost: result.host,
-      targetPort: result.port,
-      isJumpHop,
-      fingerprint: result.fingerprint,
-      fingerprintType: result.fingerprint_type,
-      knownFingerprint: "known_fingerprint" in result ? result.known_fingerprint : undefined,
+    raiseHostKeyChallenge(attempt.result, {
       retry: () => {
         // 确认指纹后这一条旧记录没有价值了，避免会话列表里多一条 error。
-        useSessionStore.getState().remove(sessionId);
+        useSessionStore.getState().remove(attempt.sessionId);
         void enterExtremeForServer(server, options);
       },
       cancel: () => {
-        useSessionStore.getState().setStatus(sessionId, "closed");
-        useSessionStore.getState().remove(sessionId);
+        useSessionStore.getState().setStatus(attempt.sessionId, "closed");
+        useSessionStore.getState().remove(attempt.sessionId);
       },
     });
     return false;
-  } catch (cause) {
-    const message = toErrorMessage(cause);
-    useSessionStore.getState().setStatus(sessionId, "error", {
-      error: message,
-    });
-    options.onError?.(message);
-    pushErrorToast(cause, {
-      title: options.reconnect
-        ? i18n.t("重新连接 {{name}} 失败", { name: server.name })
-        : i18n.t("无法连接到 {{name}}，超能模式打不开", { name: server.name }),
-    });
-    return false;
   }
+
+  options.onError?.(attempt.message);
+  pushErrorToast(new Error(attempt.message), {
+    title: options.reconnect
+      ? i18n.t("重新连接 {{name}} 失败", { name: server.name })
+      : i18n.t("无法连接到 {{name}}，超能模式打不开", { name: server.name }),
+  });
+  return false;
 }
 
 /**

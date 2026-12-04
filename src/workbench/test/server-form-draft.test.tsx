@@ -53,14 +53,13 @@ const typeInto = async (input: HTMLInputElement | HTMLTextAreaElement, value: st
 };
 
 const hostInput = () =>
-  document.body.querySelector<HTMLInputElement>('input[placeholder="10.0.0.11 or example.com"]')!;
+  document.body.querySelector<HTMLInputElement>(`input[placeholder="${i18n.t("10.0.0.11 or example.com")}"]`)!;
 
 let root: Root | null = null;
 let holder: HTMLDivElement | null = null;
 let testSpy: ReturnType<typeof vi.spyOn>;
-let saveServer: ReturnType<typeof vi.fn>;
+let saveServer: ReturnType<typeof vi.fn<(server: ServerRecord) => Promise<ServerRecord>>>;
 let onCreateTask: ReturnType<typeof vi.fn>;
-let onEntered: ReturnType<typeof vi.fn>;
 
 const draftServer = (): ServerRecord => ({
   ...emptyServer(),
@@ -97,8 +96,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   await i18n.changeLanguage("zh-CN");
   saveServer = vi.fn(async (server: ServerRecord) => server);
-  onCreateTask = vi.fn(async (): Promise<ConnectAttempt> => ({ kind: "connected" }));
-  onEntered = vi.fn();
+  onCreateTask = vi.fn(async (): Promise<ConnectAttempt> => ({ kind: "connected", sessionId: "ssh-test" }));
   testSpy = vi.spyOn(opsApi, "testConnectionDraft").mockResolvedValue(connected());
   useDomainStore.setState({ servers: [], groups: [], credentials: [], saveServer });
   useSessionStore.setState({ sessions: {}, challenge: null });
@@ -200,9 +198,10 @@ describe("超能新建服务器：测试草稿后才能保存", () => {
 
   it("未测试时点保存会明确要求先测试", async () => {
     await mount(draftServer());
+    expect(button("保存并创建任务")!.disabled).toBe(true);
     await click("保存并创建任务");
     expect(saveServer).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("先测试连接");
+    expect(document.body.textContent).toContain("先测试当前配置");
   });
 });
 
@@ -235,15 +234,13 @@ describe("临时认证（不保存凭证）", () => {
   it("临时私钥与其口令按私钥方式传下去", async () => {
     await mount(draftServer());
     await click("仅本次使用（不保存凭证）");
-    // 类型切到私钥：Select 是原生 select，直接改值触发 change。
-    const select = document.body.querySelector<HTMLSelectElement>("select")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(
-        select,
-        "private_key",
-      );
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    // 类型切到私钥：使用自定义选择器的真实交互。
+    const select = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t("Authentication")}"]`)!;
+    await act(async () => select.click());
+    const option = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((node) => node.textContent?.trim() === i18n.t("Private key"));
+    expect(option).toBeTruthy();
+    await act(async () => option!.click());
     const key = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
     await typeInto(key, "-----BEGIN OPENSSH PRIVATE KEY-----fixture");
     const passphrase = document.body.querySelector<HTMLInputElement>(
@@ -276,7 +273,7 @@ describe("主机指纹", () => {
         fingerprint_type: "ssh-ed25519",
       })
       .mockResolvedValueOnce(connected());
-    const trust = vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(undefined);
+    const trust = vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(null);
     await mount(draftServer());
     await click("测试连接");
 
@@ -306,7 +303,7 @@ describe("主机指纹", () => {
       fingerprint: "SHA256:new",
       fingerprint_type: "ssh-ed25519",
     });
-    vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(undefined);
+    vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(null);
     await mount(draftServer());
     await click("测试连接");
     await act(async () => {

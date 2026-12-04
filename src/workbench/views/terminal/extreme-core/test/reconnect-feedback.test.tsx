@@ -151,12 +151,12 @@ describe("新建任务页按钮样式与取消交互", () => {
   });
 
   it("主按钮使用统一中性色样式，并提供取消按钮与 Esc 取消", async () => {
-    const onCreate = vi.fn();
+    const onEntered = vi.fn();
     const onCancel = vi.fn();
     const holder = document.body.appendChild(document.createElement("div"));
     const root = createRoot(holder);
     await act(async () => {
-      root.render(<NewTaskPage currentServerId="srv-1" onCreate={onCreate} onCancel={onCancel} />);
+      root.render(<NewTaskPage currentServerId="srv-1" onEntered={onEntered} onCancel={onCancel} />);
     });
 
     const buttons = [...holder.querySelectorAll("button")];

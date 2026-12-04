@@ -42,6 +42,7 @@ import type { TaskArtifact, TaskCardModel } from "./task-view";
 import type { WorkspaceTarget } from "./RemoteWorkspacePanel";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { ExtremeIconButton } from "./ExtremeIconButton";
+import { IntegrityBadge } from "./IntegrityBadge";
 
 /** A compact, non-interactive copy shown only after the original scrolls away. */
 function StickyTurnPreview({ message }: { message: ExtremeMessage }) {
@@ -924,6 +925,7 @@ const MessageRow = memo(function MessageRow({
         remotePath: item.remotePath,
         uploadState: attachmentById.get(item.id)?.uploadState,
         stagedCleaned: attachmentById.get(item.id)?.stagedCleaned,
+        integrity: attachmentById.get(item.id)?.integrity,
       }));
     }
     return (message.attachmentIds ?? [])
@@ -937,6 +939,7 @@ const MessageRow = memo(function MessageRow({
         remotePath: item.remotePath,
         uploadState: item.uploadState,
         stagedCleaned: item.stagedCleaned,
+        integrity: item.integrity,
       }));
   }, [message.attachmentSnapshot, message.attachmentIds, attachmentById]);
 
@@ -974,8 +977,10 @@ const MessageRow = memo(function MessageRow({
                   {formatSize(item.size)}
                 </span>
                 {uploaded && (
-                  <span className="shrink-0" style={{ color: EC.accent }}>
-                    {t("已上传")}
+                  <span className="flex shrink-0 items-center gap-1">
+                    <span style={{ color: EC.accent }}>{t("已上传")}</span>
+                    {/* 已上传 ≠ 内容已校验：两者分开显示。 */}
+                    <IntegrityBadge integrity={item.integrity} />
                   </span>
                 )}
                 {/* 暂存副本可能被清理：历史里保留名称与这个状态，不装作还在。 */}

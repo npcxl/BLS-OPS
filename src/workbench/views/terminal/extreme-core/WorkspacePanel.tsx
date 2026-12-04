@@ -22,12 +22,26 @@ import { ToolbarIcon } from "@/workbench/views/terminal/ToolbarIcon";
 import { RunPlanPanel } from "./RunPlanPanel";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import { attachmentReadState } from "./attachments";
+import { describeIntegrity } from "./attachments/integrity";
 import type { RunRecord } from "./run-plan";
 import { cn } from "@/lib/cn";
 import { formatSize } from "@/lib/format";
 
 /** 「文件变更」入口开关：组件、数据与 Diff 逻辑都在，恢复显示只改这一行。 */
 const FILE_CHANGES_VISIBLE = true;
+
+/**
+ * 完整性结论的配色。
+ *
+ * 只有**内容已校验**才用成功色；仅校验大小用警告色，未校验用弱化色 ——
+ * 颜色本身就是"这句结论可信到什么程度"的一部分。
+ */
+const INTEGRITY_TONE = {
+  success: "text-success",
+  warning: "text-warning",
+  danger: "text-danger",
+  muted: "text-fg-subtle",
+} as const;
 /**
  * 计划里的一步。
  *
@@ -625,6 +639,11 @@ export function WorkspacePanel({
                 const read = attachmentReadState(item);
                 /** 读取 / 上传失败的具体原因：不能只显示一句「读取失败」。 */
                 const detail = item.error ?? item.remoteError;
+                /*
+                 * 完整性结论单独显示：`size-only` / `unverified` 不能和
+                 * "内容已校验"共用一个绿色状态，那等于谎称内容一致。
+                 */
+                const integrity = remote ? describeIntegrity(t, item.integrity) : null;
                 const status =
                   item.state === "pending"
                     ? { label: t("读取中…"), tone: "text-fg-subtle" }
@@ -675,6 +694,12 @@ export function WorkspacePanel({
                       </button>
                       <p className="truncate text-10 text-fg-subtle">
                         {formatSize(item.size)} · <span className={status.tone}>{status.label}</span>
+                        {integrity && (
+                          <>
+                            {" · "}
+                            <span className={INTEGRITY_TONE[integrity.tone]}>{integrity.label}</span>
+                          </>
+                        )}
                       </p>
                       {item.uploadState === "uploading" && item.remoteProgress != null && (
                         <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-fg/10">

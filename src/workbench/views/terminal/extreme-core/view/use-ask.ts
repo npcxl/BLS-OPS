@@ -808,9 +808,16 @@ export function useAsk(deps: AskDeps) {
             workspaceId: workspaceAtRequest,
             serverId: entryBefore?.serverId ?? serverId,
             sessionId: sessionAtRequest,
-            // 暂存路径失效时清掉旧值：新的一次必须写到它自己的附件目录。
-            attachment: verified.get(item.id) === false
-              ? { ...item, remotePath: undefined }
+            // 暂存路径失效 / 不属于这份附件时清掉旧值：新的一次必须写到它自己的附件目录。
+            attachment: verified.get(item.id)?.ok === false
+              ? {
+                  ...item,
+                  remotePath: undefined,
+                  stagedPath: undefined,
+                  staged: false,
+                  integrity: undefined,
+                  integritySha256: undefined,
+                }
               : item,
           });
           // 用**传完的结果**替换本次快照里的同一份（气泡显示核验过的路径）。

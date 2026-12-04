@@ -12,6 +12,7 @@ import { cn } from "@/lib/cn";
 import { useExtremeStore, type ExtremeAttachment } from "@/stores/extreme-store";
 import { stageWorkspaceAttachment } from "./attachments/staging";
 import { FileKindIcon } from "./FileKindIcon";
+import { IntegrityBadge } from "./IntegrityBadge";
 import { EC } from "./theme";
 
 interface TreeDir {
@@ -249,6 +250,11 @@ export const AttachmentTree = memo(function AttachmentTree({
                   <span className="shrink-0 text-10" style={{ color: EC.success }} title={t("已部署")}>
                     ✓
                   </span>
+                )}
+                {/* 完整性是独立结论：传上去了不等于内容校验过。 */}
+                {(node.attachment.uploadState === "uploaded" ||
+                  node.attachment.uploadState === "deployed") && (
+                  <IntegrityBadge integrity={node.attachment.integrity} className="shrink-0 text-10" />
                 )}
                 {(node.attachment.uploadState === "cleaned" || node.attachment.stagedCleaned) && (
                   <span className="shrink-0 text-10 text-fg-subtle">{t("暂存已清理")}</span>

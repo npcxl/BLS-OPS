@@ -1843,9 +1843,7 @@ export function ExtremeCoreView() {
             ? selection.contextBudget
             : null;
         /*
-         * 恢复 MAX 门控：计划在消息里（跟着这轮落盘），任务上还留着当初的
-         * `planRequired`。有任意一样就按 MAX 恢复，不能因为当前菜单切成了
-         * 普通档就悄悄绕过计划。
+         * 恢复已建立的计划及旧任务的计划门控；思考强度仍沿用任务自己的设置。
          */
         const stateNow = useExtremeStore.getState();
         const taskMessages = [
@@ -1882,9 +1880,7 @@ export function ExtremeCoreView() {
               ? null
               : (useExtremeSettingsStore.getState().replyLanguage as "zh" | "en"),
           providerId: activeProvider?.id ?? selection.providerId,
-          reasoningEffort: planRequired
-            ? "max"
-            : effortParam(selection.effort, activeProvider?.efforts ?? []),
+          reasoningEffort: effortParam(selection.effort, activeProvider?.efforts ?? []),
           planRequired,
           plan: knownPlan,
           contextBudget: resumeBudget,
@@ -3079,10 +3075,10 @@ export function ExtremeCoreView() {
            */}
           <div ref={chatContentRef} className={cn("relative flex min-h-0 flex-1 flex-col", mainView && "hidden")}>
           {/*
-           * 断连与重连反馈：统一收拢到右侧一张紧凑悬浮弹窗，不再在聊天顶部、输入区上方、
-           * 右栏顶部三处重复铺横幅。
+           * 断连与重连反馈：新任务居中展示，已有对话置于右上角。
            */}
           <ServerConnectionPopover
+            centered={welcome}
             disconnected={!sessionId && Boolean(workspaceId || serverId)}
             reconnectedName={currentReconnectedName}
             serverExists={boundServerExists}

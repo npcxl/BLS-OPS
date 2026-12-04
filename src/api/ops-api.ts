@@ -136,6 +136,9 @@ import {
   type BackupImportResult,
   type BackupPreview,
   type BackupSummary,
+  type ExtremeChatExportSummary,
+  type ExtremeChatImportPreview,
+  type ExtremeChatImportResult,
 } from "@/api/types/backup";
 import {
   type NginxSaveResult,
@@ -297,6 +300,10 @@ export {
   type BackupPreview,
   type BackupSection,
   type BackupSummary,
+  type ExtremeChatExportSummary,
+  type ExtremeChatImportPreview,
+  type ExtremeChatImportResult,
+  type ExtremeChatPreviewItem,
 } from "@/api/types/backup";
 export {
   type NginxSaveResult,
@@ -1537,6 +1544,18 @@ export const opsApi = {
   /** 用当前全量快照覆盖对话表（事务内先清后写）。 */
   extremeWorkspaceSync: (workspaces: Record<string, unknown>[]) =>
     invoke<void>("extreme_workspace_sync", { workspaces }),
+  /** 导出超能对话与关联任务为压缩、带 SHA-256 校验的 `.blschat` 文件。 */
+  extremeChatExport: (path: string, workspaceIds?: string[]) =>
+    invoke<ExtremeChatExportSummary>("extreme_chat_export", {
+      path,
+      workspaceIds: workspaceIds && workspaceIds.length > 0 ? workspaceIds : null,
+    }),
+  /** 预览 `.blschat` 对话备份：校验格式、完整性与条数，不写库。 */
+  extremeChatImportPreview: (path: string) =>
+    invoke<ExtremeChatImportPreview>("extreme_chat_import_preview", { path }),
+  /** 导入 `.blschat` 对话备份：为所有对话与任务重分配全新 ID 并以新增方式落库。 */
+  extremeChatImport: (path: string) =>
+    invoke<ExtremeChatImportResult>("extreme_chat_import", { path }),
   /** 任务历史：按类型 / 状态 / 服务器筛选（不传即全部），新的在前。 */
   extremeTaskList: (filter: ExtremeTaskFilter = {}) =>
     invoke<ExtremeTaskRecord[]>("extreme_task_list", {

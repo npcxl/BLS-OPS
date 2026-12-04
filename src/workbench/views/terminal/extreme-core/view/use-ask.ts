@@ -48,7 +48,6 @@ import { manualShellTail } from "../manual-shell";
 import {
   effectiveProvider,
   effortParam,
-  planRequiredFor,
   type ModelSelection,
   type ProviderChoice,
 } from "../model-choice";
@@ -1084,12 +1083,8 @@ export function useAsk(deps: AskDeps) {
         ]
       : [];
     const knownPlan = options?.taskId ? planForTask(taskMessages, options.taskId) : null;
-    /*
-     * MAX 门控跟着**这条任务**走：续跑（上传回执 / 平台动作）时即使用户后来
-     * 把菜单切到普通档，也不能绕过最初那份计划要求。
-     */
+    // 已建立计划的任务续跑时继续使用原计划；思考强度不决定是否建立计划。
     const planRequired =
-      planRequiredFor(selectionAtRequest.effort) ||
       Boolean(knownPlan) ||
       taskMessages.some((message) => message.taskId === options?.taskId && message.planRequired);
     /** 这次运行仍然有效（没有被同一对话里更新的一次请求取代）。 */

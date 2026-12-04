@@ -89,8 +89,7 @@ export function normalizeEfforts(values: readonly string[] | undefined): Reasoni
  * 只列出**模型实际支持**的档位；最高档统一叫 MAX。
  *
  * 供应商的最高档可能叫 `high`，但对用户来说它仍然是"最高"：选它就应该
- * 走 MAX 的强制计划。请求里发 `max`，由后端按模型能力解析成实际档位；
- * `planRequired` 也按**这个选择**判定，而不是按解析后的参数。
+ * 请求里发 `max`，由后端按模型能力解析成实际档位。是否需要计划由任务复杂度决定。
  */
 export function effortTiers(efforts: readonly string[]): EffortTier[] {
   const supported = EFFORT_ORDER.filter((effort) => efforts.includes(effort));
@@ -121,11 +120,6 @@ export function normalizeEffortChoice(
   return "auto";
 }
 
-/** 用户选的是不是 MAX（= 本轮要强制计划；与供应商实际档位无关）。 */
-export function planRequiredFor(choice: EffortChoice): boolean {
-  return choice === "max";
-}
-
 export function effortLabel(choice: EffortChoice, efforts: readonly string[]): string {
   if (choice === "auto") return "默认";
   return effortTiers(efforts).find((tier) => tier.value === choice)?.label ?? "默认";
@@ -141,7 +135,7 @@ export function highestEffort(efforts: readonly string[]): ReasoningEffort | nul
  * 真正发出去的参数。
  *
  * MAX 原样发 `max`，由**后端**按模型能力解析（模型最高只到 high 就发 high）。
- * 前端不替用户收敛：`planRequired` 要按用户的选择判定，参数解析是另一件事。
+ * 前端不替用户收敛，计划判断与模型参数是两件事。
  */
 export function effortParam(
   choice: EffortChoice,

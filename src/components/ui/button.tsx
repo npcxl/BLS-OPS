@@ -12,7 +12,7 @@ type Size = "xs" | "sm" | "md" | "lg";
 
 const variantClasses: Record<Variant, string> = {
   contrast: "bg-fg text-surface-1 border-0 hover:bg-fg/90 active:bg-fg/82",
-  primary: "bg-accent !text-white border-0 hover:bg-accent/90 active:bg-accent/82",
+  primary: "bg-accent !text-surface-1 border-0 hover:bg-accent/90 active:bg-accent/82",
   secondary: "bg-fg/[0.06] text-fg border-0 hover:bg-fg/[0.11] active:bg-fg/[0.15]",
   ghost: "border-0 bg-transparent text-fg-muted hover:bg-fg/[0.08] hover:text-fg active:bg-fg/[0.12]",
   outline: "bg-fg/[0.04] text-fg border-0 hover:bg-fg/[0.09] active:bg-fg/[0.13]",

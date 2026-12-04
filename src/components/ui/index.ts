@@ -30,11 +30,10 @@ export { OVERLAY_Z } from "./overlay";
 export { pushErrorToast } from "./toast";
 export type { ToastAction, ToastOptions, ToastTone } from "./toast";
 export { IconButton, MacButton } from "./mac-button";
-export { MacSearchField, MacSegmentedControl, MacSelectChevron, MacSwitch, MacTitlebar, MacToolbar, MacWindowControls } from "./mac-controls";
+export { MacSearchField, MacSegmentedControl, MacSelectChevron, MacTitlebar, MacToolbar, MacWindowControls } from "./mac-controls";
 export type {
   MacSearchFieldProps,
   MacSegmentedControlProps,
-  MacSwitchProps,
   MacTitlebarProps,
   MacToolbarProps,
   MacWindowControlsProps,

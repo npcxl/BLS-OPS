@@ -34,6 +34,14 @@ import {
 } from "./message-parts";
 import type { ServiceListItem } from "@/api/types/agent";
 import { splitStreamingMarkdown } from "./stream-markdown";
+import {
+  alignToGraphemeBoundary,
+  commonPrefixLength,
+  computeRevealStep,
+  healStreamingTail,
+  INITIAL_CHUNK_INTERVAL_MS,
+  updateChunkInterval,
+} from "./stream-reveal";
 import { EC } from "./theme";
 import type { ApprovalEntry } from "./view/types";
 import { TaskCardView } from "./TaskCardView";
@@ -119,6 +127,104 @@ const StableMarkdown = memo(function StableMarkdown({
   );
 });
 
+const STREAMING_TAIL_OPTIONS: ComponentProps<typeof XMarkdown>["streaming"] = {
+  hasNextChunk: false,
+  enableAnimation: true,
+  animationConfig: {
+    fadeDuration: 200,
+    easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+    splitBy: "sentence",
+  },
+};
+
+const LARGE_TAIL_THROTTLE_CHARS = 6000;
+const LARGE_TAIL_THROTTLE_MS = 60;
+
+function isReducedMotionActive(): boolean {
+  if (typeof document !== "undefined") {
+    const root = document.querySelector(".extreme-core");
+    if (root?.getAttribute("data-motion") === "reduced") return true;
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+  return false;
+}
+
+/**
+ * 正在增长的末尾 Markdown 块：实时渲染富文本（标题 / 加粗 / 列表 / 表格 / 代码块），
+ * 不再长期停留在原始纯文本直到空行或结束才整块弹跳。
+ */
+const StreamingTailMarkdown = memo(function StreamingTailMarkdown({
+  content,
+  sessionId,
+  onOpen,
+}: {
+  content: string;
+  sessionId?: string;
+  onOpen?: OpenTarget;
+}) {
+  const [throttled, setThrottled] = useState(content);
+  const latestRef = useRef(content);
+  const lastCommitRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  latestRef.current = content;
+
+  const isLarge = content.length > LARGE_TAIL_THROTTLE_CHARS;
+
+  useEffect(() => {
+    if (!isLarge) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      return;
+    }
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - lastCommitRef.current >= LARGE_TAIL_THROTTLE_MS) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      lastCommitRef.current = now;
+      setThrottled(content);
+      return;
+    }
+    if (timerRef.current === null) {
+      const wait = Math.max(16, LARGE_TAIL_THROTTLE_MS - (now - lastCommitRef.current));
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        lastCommitRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+        setThrottled(latestRef.current);
+      }, wait);
+    }
+  }, [content, isLarge]);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  const activeContent = isLarge ? throttled : content;
+  const healed = useMemo(() => healStreamingTail(activeContent), [activeContent]);
+
+  return (
+    <XMarkdown
+      className="extreme-core-markdown extreme-core-stream-tail"
+      content={healed}
+      streaming={STREAMING_TAIL_OPTIONS}
+      escapeRawHtml
+      config={MARKDOWN_CONFIG}
+      disableDefaultStyles={MARKDOWN_DISABLED_STYLES}
+      components={workspaceComponents}
+      componentsProps={{
+        a: { sessionId, onOpen },
+        code: { sessionId, onOpen },
+      }}
+      dompurifyConfig={MARKDOWN_SANITIZE}
+    />
+  );
+});
+
 /**
  * 一条回复的 Markdown 正文。
  *
@@ -138,42 +244,168 @@ const MarkdownBody = memo(function MarkdownBody({
   onOpen?: OpenTarget;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [visibleContent, setVisibleContent] = useState(() => streaming ? "" : content);
+  const [visibleContent, setVisibleContent] = useState(() => (streaming ? "" : content));
+  const [draining, setDraining] = useState(false);
   const displayed = useRef(visibleContent);
   const target = useRef(content);
-  target.current = content;
+  const streamingRef = useRef(streaming);
+  const drainingRef = useRef(draining);
+  const streamedLiveRef = useRef(false);
+  const chunkIntervalRef = useRef(INITIAL_CHUNK_INTERVAL_MS);
+  const lastChunkAtRef = useRef<number | null>(null);
+  const prevLenRef = useRef(content.length);
+  const creditRef = useRef(0);
+  const frameRef = useRef<number | null>(null);
+  const lastFrameAtRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    if (!streaming) {
-      displayed.current = target.current;
-      setVisibleContent(target.current);
+  if (streaming && content.length > prevLenRef.current) {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (lastChunkAtRef.current !== null) {
+      chunkIntervalRef.current = updateChunkInterval(
+        chunkIntervalRef.current,
+        now - lastChunkAtRef.current,
+      );
+    }
+    lastChunkAtRef.current = now;
+  }
+  prevLenRef.current = content.length;
+
+  target.current = content;
+  streamingRef.current = streaming;
+  drainingRef.current = draining;
+
+  const stopLoop = useCallback(() => {
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+    lastFrameAtRef.current = null;
+  }, []);
+
+  const tick = useCallback((time: number) => {
+    frameRef.current = null;
+    const isStreaming = streamingRef.current;
+    const isDraining = drainingRef.current;
+    if (!isStreaming && !isDraining) {
+      lastFrameAtRef.current = null;
       return;
     }
-    let frame = 0;
-    let previous = 0;
-    let credit = 0;
-    const tick = (time: number) => {
-      if (!previous) previous = time;
-      if (!target.current.startsWith(displayed.current)) {
-        displayed.current = target.current;
-        setVisibleContent(target.current);
+
+    const goal = target.current;
+    let shown = displayed.current;
+
+    if (!goal.startsWith(shown)) {
+      const shared = commonPrefixLength(shown, goal);
+      if (shared === goal.length || (shown.length > 0 && shared < shown.length * 0.5)) {
+        shown = goal;
+        displayed.current = shown;
+        creditRef.current = 0;
+        setVisibleContent(shown);
+      } else {
+        shown = goal.slice(0, shared);
+        displayed.current = shown;
+        setVisibleContent(shown);
       }
-      const remaining = Array.from(target.current.slice(displayed.current.length));
-      if (!remaining.length) credit = 0;
-      // 积压时加速追赶，避免网络突发数据造成长时间显示延迟。
-      if (remaining.length) credit += Math.min(time - previous, 100) * Math.max(0.07, remaining.length / 900);
-      previous = time;
-      const count = Math.min(remaining.length, Math.floor(credit));
-      if (count > 0) {
-        credit -= count;
-        displayed.current += remaining.slice(0, count).join("");
-        setVisibleContent(displayed.current);
+    }
+
+    const remaining = goal.length - shown.length;
+    if (remaining <= 0) {
+      creditRef.current = 0;
+      lastFrameAtRef.current = null;
+      if (isDraining) {
+        drainingRef.current = false;
+        setDraining(false);
       }
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [streaming]);
+      return;
+    }
+
+    const previous = lastFrameAtRef.current ?? time - 16;
+    const deltaMs = Math.max(4, time - previous);
+    lastFrameAtRef.current = time;
+
+    const step = computeRevealStep({
+      remaining,
+      deltaMs,
+      chunkIntervalMs: chunkIntervalRef.current,
+      draining: isDraining,
+      credit: creditRef.current,
+    });
+    creditRef.current = step.credit;
+
+    if (step.advance > 0) {
+      const rawEnd = shown.length + step.advance;
+      const alignedEnd = rawEnd >= goal.length ? goal.length : alignToGraphemeBoundary(goal, rawEnd);
+      if (alignedEnd > shown.length) {
+        if (isStreaming) streamedLiveRef.current = true;
+        shown = goal.slice(0, alignedEnd);
+        displayed.current = shown;
+        setVisibleContent(shown);
+      }
+    }
+
+    if (displayed.current.length < target.current.length) {
+      frameRef.current = requestAnimationFrame(tick);
+    } else {
+      creditRef.current = 0;
+      lastFrameAtRef.current = null;
+      if (drainingRef.current) {
+        drainingRef.current = false;
+        setDraining(false);
+      }
+    }
+  }, []);
+
+  const ensureLoop = useCallback(() => {
+    if (frameRef.current !== null) return;
+    if (displayed.current === target.current) return;
+    lastFrameAtRef.current = null;
+    frameRef.current = requestAnimationFrame(tick);
+  }, [tick]);
+
+  useEffect(() => {
+    if (streaming) {
+      if (drainingRef.current) {
+        drainingRef.current = false;
+        setDraining(false);
+      }
+      if (isReducedMotionActive()) {
+        stopLoop();
+        displayed.current = content;
+        setVisibleContent(content);
+        return;
+      }
+      if (displayed.current !== content) ensureLoop();
+      return;
+    }
+
+    // 流式刚刚结束或切换到工具步骤：如果本段确实处于实时流式播放中且还有积压，
+    // 温和排空剩余正文（~240ms 内自然收尾），不再一帧把大段文字硬拍上屏。
+    const hasBacklog =
+      streamedLiveRef.current &&
+      !isReducedMotionActive() &&
+      displayed.current.length < content.length;
+
+    if (hasBacklog) {
+      if (!drainingRef.current) {
+        drainingRef.current = true;
+        setDraining(true);
+      }
+      ensureLoop();
+      return;
+    }
+
+    stopLoop();
+    if (drainingRef.current) {
+      drainingRef.current = false;
+      setDraining(false);
+    }
+    if (displayed.current !== content) {
+      displayed.current = content;
+      setVisibleContent(content);
+    }
+  }, [content, streaming, ensureLoop, stopLoop]);
+
+  useEffect(() => stopLoop, [stopLoop]);
   /**
    * 只有**接近视口**的回复才真正解析 Markdown。
    *
@@ -217,20 +449,17 @@ const MarkdownBody = memo(function MarkdownBody({
     );
   }
 
-  if (streaming) {
+  const live = streaming || draining;
+  if (live) {
     const { stable, tail } = splitStreamingMarkdown(visibleContent);
     return (
-      <div ref={ref} className="min-w-0 w-full max-w-full">
+      <div
+        ref={ref}
+        className="extreme-core-markdown-live min-w-0 w-full max-w-full"
+        data-streaming={streaming ? "true" : "draining"}
+      >
         {stable && <StableMarkdown content={stable} sessionId={sessionId} onOpen={onOpen} />}
-        {/*
-         * 还在长的这一截：纯文本，不解析。它每个字都在变，交给 Markdown 的
-         * 话等于每个字都重解析一次 —— 而它本来也还不是一个完整的块。
-         */}
-        {tail && (
-          <span className="extreme-core-markdown extreme-core-stream-tail whitespace-pre-wrap">
-            {tail}
-          </span>
-        )}
+        {tail && <StreamingTailMarkdown content={tail} sessionId={sessionId} onOpen={onOpen} />}
       </div>
     );
   }
@@ -345,6 +574,22 @@ function useDelayedFlag(active: boolean, delay = 200): boolean {
 }
 
 /**
+ * 流式进行中的静默空窗探测（如模型在输出一段正文后转入深度思考或拼装大工具参数）：
+ * 只要内容指纹还在增长就重置计时；超过 `delay` ms 无新增且没有活跃步骤时才轻柔提示，
+ * 避免界面长时间静止让用户以为卡死。
+ */
+function useQuietStreamFlag(active: boolean, fingerprint: string, delay = 950): boolean {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    setVisible(false);
+    if (!active) return undefined;
+    const timer = window.setTimeout(() => setVisible(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [active, fingerprint, delay]);
+  return active && visible;
+}
+
+/**
  * 本轮**已用时间**：跟在回复最后，运行中每秒走一次，结束后定格。
  *
  * 只在"这一轮在本会话里真的跑过"时出现（`seenRunning`）：重新打开的历史
@@ -451,12 +696,31 @@ function TurnTimeline({
   const active = blocks.some(
     (block) => block.kind === "steps" && block.items.some(stepIsActive),
   );
+  const waitingQuestion = blocks.some(
+    (block) => block.kind === "question" && block.part.status === "pending",
+  );
   const stage = streaming && last?.kind === "steps" && !active;
   /** 步骤刚结束、模型还没吐字的短暂空窗：超过 200ms 才提示，避免闪一下。 */
   const stageVisible = useDelayedFlag(stage);
+  const tailFingerprint = last
+    ? last.kind === "text"
+      ? `text:${last.part.id}:${last.part.text.length}`
+      : last.kind === "note"
+        ? `note:${last.part.id}:${last.part.text.length}`
+        : last.kind === "service-list"
+          ? `svc:${last.part.id}`
+          : last.kind === "question"
+            ? `q:${last.part.id}:${last.part.status}`
+            : `steps:${last.items.length}`
+    : "empty";
+  const quietThinking = useQuietStreamFlag(
+    streaming && !active && !waitingQuestion && !stage && Boolean(last),
+    tailFingerprint,
+    950,
+  );
 
   return (
-    <div className="extreme-core-turn">
+    <div className="extreme-core-turn" data-live={streaming ? "true" : undefined}>
       {blocks.map((block) => {
         if (block.kind === "text") {
           const isLast = block === last;
@@ -594,9 +858,12 @@ function TurnTimeline({
           />
         );
       })}
-      {stageVisible && (
-        <div className="extreme-core-reply-wait extreme-core-turn-stage" role="status">
-          <ReplyLoader label={t("正在整理结果")} />
+      {(stageVisible || quietThinking) && (
+        <div
+          className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
+          role="status"
+        >
+          <ReplyLoader label={stageVisible ? t("正在整理结果") : t("思考中")} />
         </div>
       )}
     </div>
@@ -883,6 +1150,16 @@ const MessageRow = memo(function MessageRow({
     ? hasStepParts(timeline) ||
       timeline.some((part) => part.kind === "question" || part.kind === "service-list")
     : false;
+  /**
+   * 统一用稳定的片段 ID（与 `partsOf()` 一致：`text-${message.id}`）驱动 `TurnTimeline`：
+   * 首个工具步骤到来时，上面的 `MarkdownBody` 不会卸载重建，平滑播完余字，不再整段闪跳。
+   */
+  const assistantParts = useMemo<MessagePart[] | null>(() => {
+    if (mine || message.local) return null;
+    if (timeline) return timeline;
+    if (!message.text) return null;
+    return [{ kind: "text", id: `text-${message.id}`, text: message.text }];
+  }, [mine, message.local, timeline, message.id, message.text]);
   /*
    * 还没有任何正文：给一个轻量占位，避免气泡突然出现又跳高度。
    * 有内联步骤时由步骤行 / 「正在整理结果」承担提示，不再重复。
@@ -898,6 +1175,9 @@ const MessageRow = memo(function MessageRow({
   const hasQuestion = timeline ? timeline.some((part) => part.kind === "question") : false;
   const hasServiceList = timeline ? timeline.some((part) => part.kind === "service-list") : false;
   const waiting = !mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList;
+  /** 本条回复曾在本会话里实时等待首字：首段气泡出现时给一次柔和渐入（历史回放不触发）。 */
+  const seenLiveWaitRef = useRef(waiting);
+  if (waiting) seenLiveWaitRef.current = true;
   /** 首段回复的等待：200ms 后才出「思考中」，正文一开始流出就收起。 */
   const thinking = useDelayedFlag(waiting);
   /*
@@ -1008,15 +1288,16 @@ const MessageRow = memo(function MessageRow({
           className={cn(
             "extreme-core-message min-w-0",
             mine ? "extreme-core-message-user" : message.local ? "extreme-core-message-notice" : "extreme-core-message-reply",
+            !mine && !message.local && seenLiveWaitRef.current && "extreme-core-reply-enter",
             wideUserMessage && "extreme-core-message-user-wide",
           )}
         >
           {mine ? (
             message.text
-          ) : inlineSteps && timeline ? (
+          ) : assistantParts ? (
             <TurnTimeline
               messageId={message.id}
-              parts={timeline}
+              parts={assistantParts}
               streaming={streaming}
               stepTask={stepTask}
               approvalByStep={approvalByStep}

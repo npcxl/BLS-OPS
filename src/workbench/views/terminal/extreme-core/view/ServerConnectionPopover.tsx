@@ -2,7 +2,7 @@
  * 右侧断连悬浮弹窗：统一承接「服务器未连接 / 连接中 / 重连失败 / 重连成功」反馈。
  *
  * 替代过去分散在聊天顶部、输入框上方与右栏顶部的三条重复横幅：
- * - 默认收束为右侧一张紧凑浮卡，不遮挡输入框和对话主体；
+ * - 新任务欢迎页居中显示，已有对话保持右侧紧凑浮卡；
  * - 点击「重新连接」后就地呈现旋转加载、失败原因重试或连接成功短暂回执；
  * - 用户想专注读历史时可一键折成右上角极简胶囊，随时点开重连。
  */
@@ -25,6 +25,8 @@ export interface ServerConnectionPopoverProps {
   disconnected: boolean;
   /** 刚刚重连成功后的短暂展示（带服务器名），结束后自动隐去。 */
   reconnectedName?: string | null;
+  /** 新任务欢迎页中将展开的提示放在内容区域中央。 */
+  centered?: boolean;
   /** 当前绑定服务器是否仍在服务器列表中。 */
   serverExists: boolean;
   serverName?: string | null;
@@ -37,6 +39,7 @@ export interface ServerConnectionPopoverProps {
 export function ServerConnectionPopover({
   disconnected,
   reconnectedName = null,
+  centered = false,
   serverExists,
   serverName,
   reconnecting,
@@ -63,7 +66,7 @@ export function ServerConnectionPopover({
 
   if (!disconnected && !reconnectedName) return null;
 
-  // 重连成功短暂回执：右侧浮卡切到成功态后由上层定时器自动收起。
+  // 重连成功短暂回执：由上层定时器自动收起。
   if (!disconnected && reconnectedName) {
     return (
       <div
@@ -71,7 +74,7 @@ export function ServerConnectionPopover({
         aria-live="polite"
         data-testid="server-connection-popover"
         data-state="reconnected"
-        className="pointer-events-auto absolute right-3 top-3 z-30 flex w-[280px] max-w-[calc(100%-24px)] items-start gap-2.5 rounded-xl border border-success/40 bg-surface-1/95 p-3 shadow-[0_10px_30px_-8px_rgba(15,23,42,0.18)] backdrop-blur-md"
+        className={cn("pointer-events-auto absolute z-30 flex w-[280px] max-w-[calc(100%-24px)] items-start gap-2.5 rounded-xl border border-success/40 bg-surface-1/95 p-3 shadow-[0_10px_30px_-8px_rgba(15,23,42,0.18)] backdrop-blur-md", centered ? "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" : "right-3 top-3")}
       >
         <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
         <div className="min-w-0 flex-1">
@@ -130,7 +133,8 @@ export function ServerConnectionPopover({
       data-testid="server-connection-popover"
       data-state={state}
       className={cn(
-        "pointer-events-auto absolute right-3 top-3 z-30 w-[292px] max-w-[calc(100%-24px)] rounded-xl border bg-surface-1/95 p-3 shadow-[0_10px_30px_-8px_rgba(15,23,42,0.18)] backdrop-blur-md transition-colors",
+        "pointer-events-auto absolute z-30 w-[292px] max-w-[calc(100%-24px)] rounded-xl border bg-surface-1/95 p-3 shadow-[0_10px_30px_-8px_rgba(15,23,42,0.18)] backdrop-blur-md transition-colors",
+        centered ? "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" : "right-3 top-3",
         reconnecting
           ? "border-accent/40"
           : reconnectError

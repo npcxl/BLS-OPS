@@ -1495,10 +1495,10 @@ pub fn plan_guidance(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => {
             r#"
-【强制计划：本轮已开启】用户选择的是 MAX：这一轮必须**先计划、再执行**。
+【计划执行：本轮已开启】这一轮须按已有或已要求的计划推进。
 1. 第一次调用工具前，必须先调用 `submit_plan` 提交计划；在此之前任何工具调用都不会执行（会收到「请先提交计划」）。唯一例外是 `ask_user`：需要用户拍板时可以先提问，拿到回答后再提交计划。
 2. 每步要有 `id` / `title` / `action` / `verify`：id 只能含字母、数字与 - _ . :；action 写要做什么；verify 写怎样算完成。
-3. 调用任何工具都必须带 `"step": "<步骤 id>"`，表示它属于哪一步；缺了或写错都不会下发。
+3. 工具调用必须按其参数定义填写计划步骤 id：内置工具用 `step`，MCP 用其参数定义中的平台计划字段；缺了或写错都不会下发。不要覆盖 MCP 本身的 `step` 参数。
 4. 简单查询可以只有一步；纯聊天可以列一步 `kind: "answer"` 的计划（如「直接回答」），然后直接回答。
 5. 需要先了解服务器时，把「检查当前服务和目录」这类只读探查写成第一步（`kind: "probe"`）；拿到结果后再用 `submit_plan` 充实计划。
 6. 发现前提变化时，先用 `submit_plan` 更新计划，再执行新增步骤；已完成的步骤会保留。
@@ -1513,10 +1513,10 @@ pub fn plan_guidance(lang: Lang) -> &'static str {
         }
         Lang::En => {
             r#"
-[Forced plan: enabled for this turn] The user selected MAX, so this turn must **plan first, then act**.
+[Plan execution: enabled for this turn] Follow the existing or explicitly required plan for this turn.
 1. Call `submit_plan` before any other tool. Until then every tool call is rejected without touching the server ("submit a plan first"). The only exception is `ask_user`: ask the user first when a decision is needed, then submit the plan.
 2. Each step needs `id` / `title` / `action` / `verify`: ids may contain letters, digits and - _ . :; action says what to do; verify says how completion is proven.
-3. Every tool call must include `"step": "<step id>"`; a missing or unknown step is not executed.
+3. Include the plan step ID using the tool's schema: built-in tools use `step`, while MCP tools use their platform plan field. Never overwrite an MCP tool's own `step` argument. Missing or unknown plan steps are not executed.
 4. A simple query may have a single step; pure chat may use a one-step `kind: "answer"` plan and then answer.
 5. When you first need to understand the server, make a read-only probe such as "check the current services and directories" step 1 with `kind: "probe"`; after seeing the result, submit an updated plan.
 6. When a premise changes, update the plan with `submit_plan` first, then execute the new steps; completed steps are preserved.

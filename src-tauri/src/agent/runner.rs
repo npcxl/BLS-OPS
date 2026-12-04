@@ -2069,6 +2069,11 @@ fn conversation(input: &AgentInput, effort: Option<&str>, query_only: bool) -> V
     if input.plan_required {
         system.push_str(plan_guidance(lang));
         system.push('\n');
+    } else if !input.child_run {
+        system.push_str(match lang {
+            Lang::Zh => "\n【按需计划】根据任务复杂度自主决定是否调用 submit_plan。闲聊、简单回答或单次查询直接处理，不要创建单步计划；多阶段、存在依赖、较高风险或需要跟踪进度的工作应先提交计划。提交计划后，每次工具调用按工具定义填写计划步骤字段；MCP 的原始参数不能替代计划字段。计划不授予执行权限。\n",
+            Lang::En => "\n[Plan when useful] Decide whether to call submit_plan based on task complexity. Answer conversation, simple requests and single checks directly without a one-step plan. Create a plan for multi-stage, dependent, higher-risk or progress-tracking work. After creating a plan, provide the plan step using the field specified by each tool schema; MCP's own arguments are separate. A plan grants no execution permission.\n",
+        });
     }
     if let Some(plan) = input.carry_plan.as_ref() {
         system.push_str(&plan_status_block(plan, lang));
@@ -2886,27 +2891,47 @@ pub(crate) async fn run_loop(
         });
         let mut schemas = crate::mcp::append_tool_schemas(
             filter_tool_schemas(
-                tool_schemas_lang(input.plan_required, lang),
+                tool_schemas_lang(input.plan_required || !input.child_run, lang),
                 input.enabled_builtins.as_deref(),
             ),
             &input.mcp_tools,
-            input.plan_required,
+            input.plan_required || !input.child_run,
             lang,
         );
         if let Some(items) = schemas.as_array_mut() {
+            if !input.plan_required && !input.child_run {
+                for tool in items.iter_mut() {
+                    let function = &mut tool["function"];
+                    if input.mcp_tools.iter().any(|binding| function["name"].as_str() == Some(binding.exposed_name.as_str())) {
+                        continue;
+                    }
+                    if function["name"].as_str() == Some("submit_plan") {
+                        function["description"] = json!(ui(lang,
+                            "复杂任务按需提交或更新执行计划；简单对话和单次查询无需计划。",
+                            "Submit or update a plan when the task is complex; simple conversation and single checks need no plan."));
+                        continue;
+                    }
+                    let params = &mut function["parameters"];
+                    if let Some(properties) = params.get_mut("properties").and_then(Value::as_object_mut) {
+                        properties.insert("step".into(), json!({"type":"string", "description":"Existing plan step ID, required only when a plan is active."}));
+                    }
+                    if let Some(required) = params.get_mut("required").and_then(Value::as_array_mut) {
+                        required.retain(|field| field.as_str() != Some("step"));
+                    }
+                }
+            }
             if input.child_run {
                 items.retain(|item| {
                     item.pointer("/function/name").and_then(Value::as_str) != Some("ask_user")
                 });
             } else {
                 let mut parameters = json!({"type":"object","properties":{"tasks":{"type":"array","minItems":2,"maxItems":6,"items":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"goal":{"type":"string"},"server":{"type":"string","description":"Exact authorized server id or unique name; omit for the current server. Never guess."},"depends_on":{"type":"array","items":{"type":"string"},"description":"IDs of prerequisite tasks; omit for independent investigations"},"recheck":{"type":"boolean","description":"Set true only when the user explicitly asks to check again instead of reusing a previous completed result."}},"required":["title","goal"]}}},"required":["tasks"]});
-                if input.plan_required {
+                if input.plan_required || !input.child_run {
                     parameters["properties"]["step"] =
                         json!({"type":"string","description":"Existing plan step ID"});
-                    parameters["required"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!("step"));
+                    if input.plan_required {
+                        parameters["required"].as_array_mut().unwrap().push(json!("step"));
+                    }
                 }
                 items.push(json!({"type":"function","function":{"name":"parallel_readonly_agents","description":"For complex requests only, run 2–6 read-only investigations. Independent tasks run in parallel; use depends_on with task IDs for dependencies. Use server only with an exact id/name from the authorized list; omit for the current server, and ask the user when targets are unclear or ambiguous. Each child returns evidence; writes and questions are unavailable. Do not use for simple queries.","parameters":parameters}}));
             }
@@ -3162,7 +3187,7 @@ pub(crate) async fn run_loop(
              * `submit_plan` 是**计划登记**，不是服务器操作：
              * 不占步骤号、不执行命令、不弹确认；提交成功后模型才能继续调用工具。
              */
-            if input.plan_required && raw.name.trim() == "submit_plan" {
+            if !input.child_run && raw.name.trim() == "submit_plan" {
                 let merged = serde_json::from_str::<PlanDraft>(raw.body.trim())
                     .map_err(|error| match lang {
                         Lang::Zh => format!("submit_plan 参数不合法：{error}"),
@@ -3201,7 +3226,7 @@ pub(crate) async fn run_loop(
              * `ServiceRegistry` 并仅向模型返回脱敏后的 `serviceId` 与摘要。
              */
             if matches!(raw.name.trim(), "discover_services" | "show_service_list")
-                && input.plan_required
+                && (input.plan_required || plan.is_some())
             {
                 let args = serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
                 let requested = args
@@ -3279,7 +3304,7 @@ pub(crate) async fn run_loop(
                         &req,
                     )
                     .await;
-                if input.plan_required {
+                if input.plan_required || plan.is_some() {
                     let args =
                         serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
                     if let (Some(id), Some(current)) = (
@@ -3493,7 +3518,7 @@ pub(crate) async fn run_loop(
                 let mut event = AgentEvent::new(&input.task_id, "service_list");
                 event.service_list = Some(payload.clone());
                 io.emit(event);
-                if input.plan_required && rejected.is_empty() {
+                if (input.plan_required || plan.is_some()) && rejected.is_empty() {
                     let args =
                         serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);
                     if let (Some(id), Some(current)) = (
@@ -3702,7 +3727,7 @@ pub(crate) async fn run_loop(
              * 计划模式下，每次工具调用都必须说清它属于哪一步。
              * id 必须是**当前计划**里存在的步骤；否则命令不下发。
              */
-            let plan_step_id = if input.plan_required {
+            let plan_step_id = if input.plan_required || plan.is_some() {
                 let requested = args
                     .get(plan_step_field(&raw.name, &input.mcp_tools))
                     .and_then(Value::as_str)
@@ -4187,8 +4212,7 @@ pub(crate) async fn run_loop(
             }
 
             /*
-             * MCP 工具走自己的执行分支：工具定义在启动时已绑定，`step` 参数
-             * 只用于计划校验，不能透给服务端。
+             * MCP 工具走自己的执行分支：只移除平台添加的计划字段，保留服务自身的参数。
              *
              * **风险按调用前的实时声明重算**，不沿用启动时的 `read_only`：
              * 服务停用 / 工具停用 / 授权撤销 / 只读声明被改掉后，这一步必须
@@ -6182,10 +6206,10 @@ fn plan_step_message(lang: Lang, known: &[String]) -> String {
     };
     match lang {
         Lang::Zh => format!(
-            "这次调用没有执行：缺少有效的 step（当前计划步骤：{known}）。请把调用归到其中一步；需要新步骤时先用 submit_plan 更新计划。"
+            "这次调用没有执行：缺少有效的 step（当前计划步骤：{known}）。请按工具参数定义填写计划步骤字段；需要新步骤时先用 submit_plan 更新计划。"
         ),
         Lang::En => format!(
-            "This call was not executed: it has no valid step (current plan steps: {known}). Bind the call to one of them, or update the plan with submit_plan first."
+            "This call was not executed: it has no valid plan step (current plan steps: {known}). Use the plan field in the tool schema, or update the plan with submit_plan first."
         ),
     }
 }

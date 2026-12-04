@@ -401,6 +401,57 @@ pub fn extreme_workspace_sync(
     write_workspaces(&mut conn, workspaces)
 }
 
+fn chat_archive_path(path: &str) -> OpsResult<std::path::PathBuf> {
+    let target = std::path::PathBuf::from(path.trim());
+    if target.as_os_str().is_empty() {
+        return Err(OpsError::new("config", "请选择对话备份文件路径"));
+    }
+    if !target.is_absolute() {
+        return Err(OpsError::new("config", "对话备份路径必须是绝对路径"));
+    }
+    Ok(target)
+}
+
+/// 导出超能对话及关联任务为压缩、带 SHA-256 校验的 `.blschat` 文件。
+#[tauri::command]
+pub async fn extreme_chat_export(
+    state: State<'_, AppState>,
+    path: String,
+    workspace_ids: Option<Vec<String>>,
+) -> OpsResult<crate::extreme_chat_archive::ExtremeChatExportSummary> {
+    let target = chat_archive_path(&path)?;
+    let conn = state.db.open().map_err(db_error)?;
+    crate::extreme_chat_archive::export_chats(
+        &conn,
+        &target,
+        workspace_ids.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )
+    .map_err(|error| OpsError::from_stage("io", error))
+}
+
+/// 预览 `.blschat` 对话备份：校验格式、完整性与包含条数，不写库。
+#[tauri::command]
+pub async fn extreme_chat_import_preview(
+    path: String,
+) -> OpsResult<crate::extreme_chat_archive::ExtremeChatImportPreview> {
+    let target = chat_archive_path(&path)?;
+    crate::extreme_chat_archive::preview_chat_import(&target)
+        .map_err(|error| OpsError::from_stage("io", error))
+}
+
+/// 导入 `.blschat` 对话备份：为所有对话与任务重新分配全新 ID，以新增方式原子写入数据库。
+#[tauri::command]
+pub async fn extreme_chat_import(
+    state: State<'_, AppState>,
+    path: String,
+) -> OpsResult<crate::extreme_chat_archive::ExtremeChatImportResult> {
+    let target = chat_archive_path(&path)?;
+    let mut conn = state.db.open().map_err(db_error)?;
+    crate::extreme_chat_archive::import_chats(&mut conn, &target)
+        .map_err(|error| OpsError::from_stage("io", error))
+}
+
 /// 保存（或覆盖）一条任务记录。
 #[tauri::command]
 pub fn extreme_task_save(state: State<'_, AppState>, task: ExtremeTaskRecord) -> OpsResult<()> {

@@ -1,3 +1,4 @@
+import { Toggle } from "@/components/ui/toggle";
 /**
  * Streaming data export dialog.
  *
@@ -12,7 +13,6 @@ import { FileDown, FolderOpen, Loader2, Square, TriangleAlert } from "@/componen
 import { Button } from "@/components/ui/button";
 import { ErrorText, Field, Modal, fieldClass } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
-import { MacSwitch } from "@/components/ui/mac-controls";
 import { EXPORT_FORMATS, exportFileName } from "./export-formats";
 import "./export-dialog.css";
 import { pushToast } from "@/components/ui/toast";
@@ -294,7 +294,7 @@ export function ExportDialog({
           </Field>
           {(format === "csv" || format === "tsv") && <div className="export-encoding">
             <div><span>{t("UTF-8 BOM")}</span><p>{t("便于 Excel 识别中文")}</p></div>
-            <MacSwitch aria-label={t("UTF-8 BOM")} checked={bom} onChange={setBom} disabled={busy} />
+            <Toggle label={t("UTF-8 BOM")} checked={bom} onChange={setBom} disabled={busy} />
           </div>}
         </section>
         <p className="export-format-hint">{t("按当前筛选与排序重新查询导出，数据可能与页面显示不同。二进制字段以 Base64 保存，SQL 使用数据库二进制字面量。")}</p>

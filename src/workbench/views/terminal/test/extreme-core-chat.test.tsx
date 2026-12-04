@@ -2876,9 +2876,9 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
     await submit(holder, "把站点部署到 nginx");
 
     const request = run.mock.calls[0][0];
-    // 用户选 MAX：请求发 max（后端按能力落成 high），同时开启强制计划。
+    // MAX 只控制思考强度，是否制定计划由 AI 判断。
     expect(request.reasoningEffort).toBe("max");
-    expect(request.planRequired).toBe(true);
+    expect(request.planRequired).toBe(false);
     const taskId = request.taskId;
 
     await emitAgent({ taskId, kind: "plan_updated", plan: planOf("pending") });

@@ -7,7 +7,6 @@ import {
   highestEffort,
   matchBudget,
   normalizeEffortChoice,
-  planRequiredFor,
 } from "../model-choice";
 
 /**
@@ -79,12 +78,6 @@ describe("思考强度的 MAX 映射", () => {
     expect(normalizeEffortChoice("high", ["low", "high", "max"])).toBe("high");
     expect(normalizeEffortChoice("medium", ["low", "high"])).toBe("auto");
     expect(normalizeEffortChoice("max", [])).toBe("auto");
-  });
-
-  it("只有选 MAX 才强制计划", () => {
-    expect(planRequiredFor("max")).toBe(true);
-    expect(planRequiredFor("high")).toBe(false);
-    expect(planRequiredFor("auto")).toBe(false);
   });
 
   it("模型不支持的普通档位不发，auto 一律不传", () => {

@@ -32,7 +32,7 @@ function terminalTheme() {
   return {
     background: "#00000000",
     foreground: raw ? `rgb(${raw})` : "#c9d1d9",
-    cursor: "#58a6ff",
+    cursor: raw ? `rgb(${raw})` : "#c9d1d9",
   };
 }
 

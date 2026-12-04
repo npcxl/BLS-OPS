@@ -1042,7 +1042,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                     'relative inline-grid h-6 w-6 flex-none cursor-pointer touch-manipulation place-items-center rounded-full border-0 p-0 outline-none select-none',
                     '[-webkit-tap-highlight-color:transparent]',
                     'transition-[background-color,color,box-shadow,transform] duration-150 ease-out',
-                    'bg-accent text-white hover:bg-accent/90',
+                    'bg-accent text-surface-1 hover:bg-accent/90',
                     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
                     'active:[transform:scale(var(--pb-press))] motion-reduce:active:[transform:none]',
                   ].join(' ')}
@@ -1077,7 +1077,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
                 'active:[transform:scale(var(--pb-press))] motion-reduce:active:[transform:none]',
                 armed
-                  ? 'cursor-pointer bg-accent text-white hover:bg-accent/90'
+                  ? 'cursor-pointer bg-accent text-surface-1 hover:bg-accent/90'
                   : 'cursor-not-allowed bg-fg/8 text-fg-subtle',
               ].join(' ')}
               disabled={!armed}

@@ -512,6 +512,29 @@ export default {
   "已上传到服务器": "Uploaded to server",
   "已上传到临时目录": "Uploaded to the temp folder",
   "已部署": "Deployed",
+  "这台服务器当前没有连接，无法重新核验。":
+    "This server is not connected right now, so it cannot be re-verified.",
+  "内容已校验": "Content verified",
+  "仅校验大小": "Size checked only",
+  "未校验内容": "Content not verified",
+  "校验失败": "Verification failed",
+  "服务器上没有 sha256sum / shasum / openssl，无法校验内容":
+    "No sha256sum / shasum / openssl on the server — content cannot be verified",
+  "服务器上没有可用的哈希工具": "No usable hash tool on the server",
+  "读取暂存副本失败（退出码 {{code}}）":
+    "Failed to read the staged copy (exit code {{code}})",
+  "服务器哈希输出无法识别，无法校验内容":
+    "Unrecognized hash output from the server — content cannot be verified",
+  "暂存文件校验失败：{{reason}}": "Staged file verification failed: {{reason}}",
+  "没有暂存副本路径": "No staged copy path",
+  "暂存路径与附件身份不匹配，请重新上传":
+    "The staged path does not belong to this attachment — upload it again",
+  "暂存副本在另一台服务器上，请重新上传":
+    "The staged copy lives on a different server — upload it again",
+  "服务器上找不到这份暂存副本": "The staged copy is gone from the server",
+  "暂存副本字节数无法读取": "Could not read the staged copy size",
+  "没有可核对的字节数：只能确认路径存在":
+    "No byte count to compare — only the path is confirmed",
   "拖入文件或文件夹": "Drop files or folders",
   "选择文件夹": "Choose a folder",
   "描述你的目标，或拖入文件 / 文件夹": "Describe your goal, or drop files / folders",

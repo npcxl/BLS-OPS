@@ -288,6 +288,8 @@ export const ServiceListCard = memo(function ServiceListCard({
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
+  /** 每台服务器最近一次已知连接：服务动作按它解析目标，而不是页面当前会话。 */
+  const connections = useExtremeStore((s) => s.connections);
   const permissionMode = useExtremePermissionsStore((s) =>
     effectivePermission(s, list.workspaceId ?? currentWorkspaceId),
   );
@@ -375,31 +377,57 @@ export const ServiceListCard = memo(function ServiceListCard({
     }
   }, []);
 
-  const targetSessionFor = useCallback(
+  /**
+   * 这份服务记录所属服务器（`item.serverId` 优先，其次卡片所属服务器）。
+   *
+   * 服务身份必须和服务器一起用：同名容器 / unit 在另一台机器上完全可能是
+   * 另一个东西。
+   */
+  const ownerServerOf = useCallback(
+    (item: ServiceListItem) => item.serverId ?? list.serverId ?? null,
+    [list.serverId],
+  );
+
+  /**
+   * 这台服务器**当前**的连接。
+   *
+   * 只认 `connections[serverId]`，绝不退回页面级 `sessionId`：页面上的那条
+   * 连接可能属于另一台服务器，拿它核验 / 重启会把动作发到错误的机器上。
+   * 服务器没连接时返回记录自带的会话（同一台机器上的旧连接），而不是别人的。
+   */
+  const itemSession = useCallback(
     (item: ServiceListItem) => {
-      // 历史记录或旧连接：若当前对话已重新连接，复查时使用当前活连接；写操作仍以后端核验为准。
-      return item.sessionId || sessionId || "";
+      const owner = ownerServerOf(item);
+      if (!owner) return item.sessionId || sessionId || "";
+      return connections[owner]?.sessionId ?? item.sessionId ?? "";
     },
-    [sessionId],
+    [connections, ownerServerOf, sessionId],
+  );
+
+  const targetSessionFor = useCallback(
+    (item: ServiceListItem) => itemSession(item),
+    [itemSession],
   );
 
   const needsReverify = useCallback(
     (item: ServiceListItem) => {
       if (item.fromHistory) return true;
-      if (!sessionId) return true;
-      if (item.sessionId && item.sessionId !== sessionId) return true;
+      const live = itemSession(item);
+      if (!live) return true;
+      if (item.sessionId && item.sessionId !== live) return true;
       return false;
     },
-    [sessionId],
+    [itemSession],
   );
 
   const handleReverify = useCallback(
     async (item: ServiceListItem) => {
       if (inFlightRef.current.has(item.serviceId)) return;
-      if (!sessionId) {
+      const target = itemSession(item);
+      if (!target) {
         setRowState(item.serviceId, {
           phase: "failed",
-          message: t("服务器未连接，无法重新核验。"),
+          message: t("这台服务器当前没有连接，无法重新核验。"),
         });
         return;
       }
@@ -410,7 +438,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       try {
         const fresh = await opsApi.extremeServiceReverify({
           service: item,
-          sessionId,
+          sessionId: target,
           permissionMode,
           autoApproveWrites: permissionMode === "full",
         });
@@ -430,7 +458,7 @@ export const ServiceListCard = memo(function ServiceListCard({
         inFlightRef.current.delete(item.serviceId);
       }
     },
-    [currentWorkspaceId, list.workspaceId, permissionMode, sessionId, setRowState, t, updateServiceItem],
+    [currentWorkspaceId, itemSession, list.workspaceId, permissionMode, setRowState, t, updateServiceItem],
   );
 
   const runExecute = useCallback(
@@ -519,7 +547,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       if (spec.action === "view_logs") {
         const source = logSourceForService(item);
         const ws = item.workspaceId ?? list.workspaceId ?? currentWorkspaceId;
-        if (source && ws && sessionId && (!item.sessionId || item.sessionId === sessionId)) {
+        if (source && ws && itemSession(item)) {
           const store = useExtremeStore.getState();
           store.setLogSource(ws, source);
           store.openPane("logs");
@@ -597,7 +625,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       pendingApprovals,
       permissionMode,
       runExecute,
-      sessionId,
+      itemSession,
       setRowState,
       t,
       targetSessionFor,
@@ -771,7 +799,7 @@ export const ServiceListCard = memo(function ServiceListCard({
               return {
                 ...spec,
                 enabled: false,
-                disabledReason: !sessionId ? "disconnected" : "history_unverified",
+                disabledReason: !itemSession(item) ? "disconnected" : "history_unverified",
               };
             }
             if (permissionMode === "readonly") {
@@ -801,7 +829,7 @@ export const ServiceListCard = memo(function ServiceListCard({
           const inlineSpecs = compact ? [] : otherSpecs.slice(0, inlineCount);
           const overflowSpecs = compact ? otherSpecs : otherSpecs.slice(inlineCount);
           const aiIntents =
-            item.target.kind === "unknown" && onAskServiceIntent && !stale && Boolean(sessionId)
+            item.target.kind === "unknown" && onAskServiceIntent && !stale && Boolean(itemSession(item))
               ? [
                   {
                     id: "inspect" as const,
@@ -918,7 +946,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                     {verifiedConfigs.length > 0 && (
                       <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                         <FileCode2 size={10} className="shrink-0 opacity-75" />
-                        {!stale && sessionId && onOpenRemotePath ? (
+                        {!stale && Boolean(itemSession(item)) && onOpenRemotePath ? (
                           <button
                             type="button"
                             data-testid={`service-config-path-${item.serviceId}`}
@@ -987,7 +1015,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                   {t("详情")}
                 </button>
 
-                {stale && sessionId && (
+                {stale && Boolean(itemSession(item)) && (
                   <button
                     type="button"
                     data-testid={`service-reverify-btn-${item.serviceId}`}

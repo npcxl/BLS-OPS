@@ -992,6 +992,13 @@ export interface ExtremeState {
     server: string,
     sessionId: string,
     serverHost?: string | null,
+    options?: {
+      /**
+       * 从「新建任务」进入：沿用进入前的左栏开合。
+       * 不设时保持原逻辑（空白态收起、已有任务恢复自己的记录）。
+       */
+      keepRail?: boolean;
+    },
   ) => void;
   /** 收起：回终端，对话 / 附件 / 任务全部保留。 */
   exit: () => void;
@@ -1559,8 +1566,10 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
    * 欢迎态**不建记录**：以前这里每次都会 `newWorkspace`，退出再进来就多一条
    * 空对话、应用重启后更是一条都找不回来（内存里的 last 映射丢了）。
    */
-  enter: (serverId, server, sessionId, serverHost) => {
+  enter: (serverId, server, sessionId, serverHost, options) => {
     const state = get();
+    // 新建任务入口：左栏保持用户当前的开合，不被空白态收起、也不被旧任务记录改写。
+    const keepRail = options?.keepRail === true;
     const workspaces = captureWorkspace(state);
     const connections = {
       ...state.connections,
@@ -1635,7 +1644,8 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         chatPrefs: defaultChatPrefs(),
         paneView: "hidden",
         // 全新的空白态：左栏先收起，把画面让给输入框（这不是"已有任务"）。
-        railCollapsed: true,
+        // 从「新建任务」进来时保留用户当前的开合。
+        railCollapsed: keepRail ? state.railCollapsed : true,
         rightTab: null,
         panelShown: false,
       });
@@ -1660,7 +1670,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       chatPrefs: state.chatPrefsByWorkspace[target.id] ?? defaultChatPrefs(),
       paneView: targetPaneView,
       paneViewByWorkspace: targetPaneMap,
-      railCollapsed: targetRail,
+      railCollapsed: keepRail ? state.railCollapsed : targetRail,
       railByWorkspace: targetRailMap,
       server,
       serverHost: serverHost ?? null,

@@ -125,7 +125,7 @@ export function NewTaskPage({
                     {t("取消")}
                   </Button>
                 )}
-                <Button variant="primary" size="sm" onClick={() => onCreate(selected)}>
+                <Button variant="secondary" size="sm" onClick={() => onCreate(selected)}>
                   {t("新建任务")}
                 </Button>
               </div>

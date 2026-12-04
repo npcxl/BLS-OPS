@@ -2229,6 +2229,10 @@ fn classify_segment(segment: &str) -> SegmentVerdict {
             return SegmentVerdict::unknown(ToolRisk::Write);
         }
     }
+    // 包管理器把动词放在参数里：`apt-get -y install nginx` 必须按写算。
+    if package_manager_writes(&lower) {
+        return SegmentVerdict::known(ToolRisk::Write);
+    }
     let padded = format!("{lower} ");
     for token in WRITE_PATTERNS {
         if padded.contains(token) {
@@ -2281,6 +2285,97 @@ fn classify_segment(segment: &str) -> SegmentVerdict {
          */
         SegmentVerdict::unknown(ToolRisk::Write)
     }
+}
+
+/**
+ * 包管理器的"写"藏在子命令里，`-y` / `--quiet` / `-o …` 会插在中间。
+ *
+ * `apt-get -y install nginx` 不能因为首词 `apt-get` 在只读表里就整条放行：
+ * 只读白名单只该管查询（`apt list` / `rpm -qa`），装、删、升级一律按写。
+ */
+fn package_manager_writes(segment: &str) -> bool {
+    const MANAGERS: &[&str] = &[
+        "apt", "apt-get", "aptitude", "yum", "dnf", "zypper", "apk", "pacman", "pip", "pip3",
+        "pipx", "npm", "pnpm", "yarn", "brew", "snap", "flatpak", "gem", "cargo", "winget",
+        "choco", "dpkg", "rpm",
+    ];
+    const WRITE_SUBCOMMANDS: &[&str] = &[
+        "install",
+        "remove",
+        "purge",
+        "uninstall",
+        "erase",
+        "reinstall",
+        "upgrade",
+        "update",
+        "dist-upgrade",
+        "full-upgrade",
+        "autoremove",
+        "autopurge",
+        "downgrade",
+        "add",
+        "del",
+        "delete",
+        "refresh",
+        "sync",
+        "apply",
+        "localinstall",
+        "groupinstall",
+        "build-dep",
+        "run",
+        "ci",
+        "tap",
+        "untap",
+    ];
+    const DPKG_FLAGS: &[&str] = &[
+        "-i", "--install", "-r", "--remove", "-e", "--erase", "-u", "--upgrade", "-p",
+        "--purge", "--unpack", "--configure",
+    ];
+
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let Some(first) = words.first().copied() else {
+        return false;
+    };
+    let name = first
+        .trim_matches(|ch| ch == '"' || ch == '\'')
+        .to_ascii_lowercase();
+    if !MANAGERS.contains(&name.as_str()) {
+        return false;
+    }
+    // `apt-get -s install …` / `--dry-run` 只是打印计划，不落盘。
+    if matches!(name.as_str(), "apt" | "apt-get" | "aptitude")
+        && words.iter().any(|word| {
+            matches!(
+                word.trim_matches(|ch| ch == '"' || ch == '\'').to_ascii_lowercase().as_str(),
+                "-s" | "--simulate" | "--dry-run"
+            )
+        })
+    {
+        return false;
+    }
+    for word in &words[1..] {
+        let token = word
+            .trim_matches(|ch| ch == '"' || ch == '\'')
+            .to_ascii_lowercase();
+        if WRITE_SUBCOMMANDS.contains(&token.as_str()) {
+            return true;
+        }
+        if matches!(name.as_str(), "dpkg" | "rpm") && DPKG_FLAGS.contains(&token.as_str()) {
+            return true;
+        }
+        // pacman 用组合短选项表达同步 / 删除 / 升级：`-Syu`、`-Rns`。
+        if name == "pacman"
+            && (token.starts_with("-s")
+                || token.starts_with("-r")
+                || token.starts_with("-u")
+                || token == "--sync"
+                || token == "--remove"
+                || token == "--upgrade")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// `docker compose [-f file] [-p name] <子命令>` 里的子命令。
@@ -4733,6 +4828,38 @@ mod shell_risk_tests {
         ] {
             assert_eq!(risk(command), ToolRisk::Read, "{command}");
             assert!(unknown(command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn package_manager_install_and_remove_are_writes_even_with_flags() {
+        // 首词在只读表里，但子命令是装 / 删 / 升级：不能整条放行。
+        for command in [
+            "apt-get -y install nginx",
+            "apt-get --yes --no-install-recommends install nginx",
+            "sudo apt-get -y purge nginx",
+            "apt remove nginx",
+            "yum -y remove httpd",
+            "dnf -q update",
+            "npm ci",
+            "npm install",
+            "rpm -e httpd",
+            "dpkg --purge nginx",
+            "pacman -Syu",
+            "brew upgrade",
+            "apk add curl",
+            "pip3 install requests",
+        ] {
+            assert_eq!(risk(command), ToolRisk::Write, "{command}");
+        }
+        // 查询与显式演练仍然只读。
+        for command in [
+            "apt list --installed",
+            "apt-get -s install nginx",
+            "rpm -qa",
+            "dpkg -l",
+        ] {
+            assert_eq!(risk(command), ToolRisk::Read, "{command}");
         }
     }
 

@@ -60,7 +60,8 @@ export function connectedSessionFor(serverId: string): string | null {
 function openExtreme(server: ExtremeEntryServer, sessionId: string, options: EnterExtremeOptions) {
   const detail = `${server.username}@${server.host}:${server.port}`;
   const store = useExtremeStore.getState();
-  store.enter(server.id, server.name, sessionId, detail);
+  // 新建任务沿用进入前的左栏开合：不要因为切到一台没有历史的服务器就把侧栏折起来。
+  store.enter(server.id, server.name, sessionId, detail, { keepRail: Boolean(options.newWorkspace) });
   if (options.workspaceId) useExtremeStore.getState().openWorkspace(options.workspaceId);
   if (options.newWorkspace) useExtremeStore.getState().addWorkspace([]);
 }

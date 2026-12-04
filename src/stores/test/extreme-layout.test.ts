@@ -75,6 +75,23 @@ describe("超能左右栏布局", () => {
     expect(layout(b)).toEqual({ rail: true, pane: "hidden" });
   });
 
+  it("从新建任务进入另一台没有历史的服务器时左栏保持展开", () => {
+    resetStore({ railCollapsed: false, workspaceId: null });
+    useExtremeStore.getState().enter("srv-2", "staging", "sess-2", "10.0.0.2", { keepRail: true });
+    // 空白态不再强制收起。
+    expect(useExtremeStore.getState().workspaceId).toBeNull();
+    expect(useExtremeStore.getState().railCollapsed).toBe(false);
+
+    useExtremeStore.getState().addWorkspace([]);
+    expect(useExtremeStore.getState().railCollapsed).toBe(false);
+  });
+
+  it("普通进入没有历史的服务器仍是空白态并收起左栏", () => {
+    resetStore({ railCollapsed: false, workspaceId: null });
+    useExtremeStore.getState().enter("srv-2", "staging", "sess-2", "10.0.0.2");
+    expect(useExtremeStore.getState().railCollapsed).toBe(true);
+  });
+
   it("在右栏开启的会话中新建任务会收起右栏，但不改动旧会话记录", () => {
     useExtremeStore.getState().addWorkspace([]);
     const a = useExtremeStore.getState().workspaceId!;

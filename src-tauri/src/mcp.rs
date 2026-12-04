@@ -1324,7 +1324,18 @@ pub fn tool_enabled(db: &AppDb, server_id: &str, tool: &str) -> Result<bool> {
             .any(|item| item.name == tool && item.enabled))
 }
 
-/// 追加 MCP 工具的原生 schema；计划模式下要求模型带上 `step`。
+/// 计划模式下平台注入的"这一步属于计划哪一步"字段。
+pub const PLAN_STEP_FIELD: &str = "step";
+/**
+ * 工具自己声明了 `step` 业务参数时，平台字段改用这个名字。
+ *
+ * 服务端工具完全可能有一个叫 `step` 的业务参数（流水线 / CI 类工具尤其常见）。
+ * 直接 `insert("step")` 会覆盖它的类型与说明，执行前再 `remove("step")`
+ * 会把模型给的值悄悄丢掉 —— 平台字段必须让路。
+ */
+pub const PLAN_STEP_FIELD_COLLISION: &str = "bls_plan_step";
+
+/// 追加 MCP 工具的原生 schema；计划模式下要求模型带上平台计划字段。
 pub fn append_tool_schemas(
     schemas: Value,
     bindings: &[McpBinding],
@@ -1348,8 +1359,14 @@ pub fn append_tool_schemas(
                 .get_mut("properties")
                 .and_then(Value::as_object_mut)
             {
+                // 服务自己声明了同名参数时不覆盖它，平台字段改名。
+                let field = if properties.contains_key(PLAN_STEP_FIELD) {
+                    PLAN_STEP_FIELD_COLLISION
+                } else {
+                    PLAN_STEP_FIELD
+                };
                 properties.insert(
-                    "step".to_string(),
+                    field.to_string(),
                     json!({
                         "type": "string",
                         "description": match lang {
@@ -2223,6 +2240,24 @@ mod tests {
         assert!(plain[0]["function"]["parameters"]["properties"]
             .get("step")
             .is_none());
+    }
+
+    #[test]
+    fn declared_step_parameter_is_not_overwritten_by_the_plan_field() {
+        // 工具自己有 `step` 业务参数（流水线类工具常见）：类型与说明必须原样保留，
+        // 平台字段改用 `bls_plan_step`，否则模型给的值会被覆盖 / 删除。
+        let mut custom = binding();
+        custom.input_schema = json!({
+            "type": "object",
+            "properties": {
+                "step": { "type": "integer", "description": "pipeline step number" }
+            }
+        });
+        let plan = append_tool_schemas(json!([]), &[custom], true, Lang::Zh);
+        let properties = &plan[0]["function"]["parameters"]["properties"];
+        assert_eq!(properties["step"]["type"], "integer");
+        assert_eq!(properties["step"]["description"], "pipeline step number");
+        assert_eq!(properties["bls_plan_step"]["type"], "string");
     }
 
     #[test]

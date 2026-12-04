@@ -119,7 +119,7 @@ export function CredentialForm({
           <Button variant="ghost" size="sm" disabled={submit.pending} onClick={onClose}>
             {t("Cancel")}
           </Button>
-          <Button variant="primary" size="sm" disabled={submit.pending} onClick={() => void save()}>
+          <Button variant="secondary" size="sm" disabled={submit.pending} onClick={() => void save()}>
             {submit.pending ? t("Saving") : t(variant === "inline" ? "Save credential" : "Save")}
           </Button>
         </>

@@ -2387,6 +2387,48 @@ it("计划页展开执行器给的步骤与证据，点一步跳到终端", asyn
     ],
     artifacts: [],
   } as never);
+  /*
+   * 进入页面会向后端要一次运行快照（防止僵尸任务一直占着"执行中"）。
+   * 这条用例只关心计划页渲染，必须让后端"承认"这次运行还在跑，否则卡片
+   * 会被正确收敛成「已中断」，步骤就只剩中断提示了。
+   */
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async (taskId) =>
+    snapshot({
+      taskId,
+      status: "running",
+      sessionId: "extreme-plan",
+      server: "生产",
+      cwd: "/opt/app",
+      steps: [
+        agentStep({
+          index: 0,
+          callId: "call-plan-0",
+          state: "success",
+          command: "systemctl status ops",
+          summary: "定位服务",
+          stdout: "active (running)",
+        }),
+        agentStep({
+          index: 1,
+          callId: "call-plan-1",
+          state: "running",
+          risk: "write",
+          command: "cp -r /opt/app /opt/app.bak",
+          summary: "备份旧版本",
+          exitCode: null,
+        }),
+        agentStep({
+          index: 2,
+          callId: "call-plan-2",
+          state: "pending",
+          risk: "write",
+          command: "rsync -a dist/ /opt/app/",
+          summary: "发布",
+          exitCode: null,
+        }),
+      ],
+    }),
+  );
   try {
     await act(async () => root.render(<ExtremeCoreView />));
     /*
@@ -2422,6 +2464,7 @@ it("计划页展开执行器给的步骤与证据，点一步跳到终端", asyn
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
+    snap.mockRestore();
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);

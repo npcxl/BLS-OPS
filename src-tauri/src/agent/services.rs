@@ -8467,6 +8467,20 @@ pub async fn execute_adapter_plan(
         Ok(_) => {
             // 执行完成后只读复查目标真实状态；若复查失败/断线则标记「结果待核实」。
             match reverify_service_live(mgr, registry, item, session_id, permission_mode).await {
+                /*
+                 * 命令退出码 0 不等于动作成功：重启后立刻崩掉的服务、被 OOM
+                 * 杀掉的容器都会走到这里。状态是 `failed` 时不能报「已完成」，
+                 * 只保留真实状态并标成「结果待核实」，让人自己决定下一步。
+                 */
+                Ok(fresh) if fresh.status == ServiceStatus::Failed => ServiceActionResult {
+                    state: "unverified".to_string(),
+                    message: format!(
+                        "{}已执行，但复查显示服务异常（当前状态：{}）",
+                        plan.summary, fresh.status_text
+                    ),
+                    updated_item: Some(fresh),
+                    detail_invalidated: true,
+                },
                 Ok(fresh) => ServiceActionResult {
                     state: "succeeded".to_string(),
                     message: format!("{}完成（当前状态：{}）", plan.summary, fresh.status_text),

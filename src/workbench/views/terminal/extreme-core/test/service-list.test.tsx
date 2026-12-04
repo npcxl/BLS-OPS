@@ -674,6 +674,65 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(mockedApi.extremeServiceReverify).toHaveBeenCalledTimes(1);
   });
 
+  it("重新核验只使用服务自己那台服务器的连接，不借用当前会话", async () => {
+    /*
+     * 页面当前连接是 sess-a（prod-a），卡片里的服务属于 prod-b（sess-b）。
+     * 用页面会话去核验会把动作发到另一台机器上 —— 这里必须用 sess-b。
+     */
+    useExtremeStore.setState({
+      connections: { "srv-a": { sessionId: "sess-a", host: "prod-a" } },
+    });
+    const other = makeItem({
+      serviceId: "svc_other",
+      serverId: "srv-b",
+      serverName: "prod-b",
+      sessionId: "sess-b",
+      fromHistory: true,
+    });
+    mockedApi.extremeServiceReverify.mockResolvedValueOnce({
+      ...other,
+      fromHistory: false,
+    });
+    const { holder } = await mount(
+      <ServiceListCard
+        list={makeList([other], { serverId: "srv-b", serverName: "prod-b", sessionId: "sess-b" })}
+        sessionId="sess-a"
+      />,
+    );
+
+    await act(async () => {
+      byTestId(holder, "service-reverify-btn-svc_other").click();
+    });
+    await flushMicrotasks();
+    expect(mockedApi.extremeServiceReverify).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "sess-b" }),
+    );
+
+    // 那台服务器重连过：用最新的连接，而不是记录里的旧会话或页面会话。
+    await act(async () => {
+      useExtremeStore.setState({
+        connections: {
+          "srv-a": { sessionId: "sess-a", host: "prod-a" },
+          "srv-b": { sessionId: "sess-b2", host: "prod-b" },
+        },
+      });
+    });
+    mockedApi.extremeServiceReverify.mockResolvedValueOnce({
+      ...other,
+      fromHistory: false,
+    });
+    await act(async () => {
+      byTestId(holder, "service-reverify-btn-svc_other").click();
+    });
+    await flushMicrotasks();
+    expect(mockedApi.extremeServiceReverify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: "sess-b2" }),
+    );
+    await act(async () => {
+      useExtremeStore.setState({ connections: {} });
+    });
+  });
+
   it("窄窗口优先保留「详情」，其余操作收进更多菜单", async () => {
     const callbacks: ResizeObserverCallback[] = [];
     class MockRO {

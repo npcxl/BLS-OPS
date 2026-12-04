@@ -150,7 +150,7 @@ describe("新建任务页按钮样式与取消交互", () => {
     await i18n.changeLanguage(prevLang);
   });
 
-  it("主按钮使用统一主色样式，并提供取消按钮与 Esc 取消", async () => {
+  it("主按钮使用统一中性色样式，并提供取消按钮与 Esc 取消", async () => {
     const onCreate = vi.fn();
     const onCancel = vi.fn();
     const holder = document.body.appendChild(document.createElement("div"));
@@ -162,9 +162,9 @@ describe("新建任务页按钮样式与取消交互", () => {
     const buttons = [...holder.querySelectorAll("button")];
     const createBtn = buttons.find((btn) => btn.textContent?.trim() === "新建任务") as HTMLButtonElement;
     expect(createBtn).toBeTruthy();
-    // 与应用其他主按钮保持一致（primary: bg-accent），不再是突兀的黑底 contrast。
-    expect(createBtn.className).toContain("bg-accent");
-    expect(createBtn.className).not.toContain("bg-fg text-surface-1");
+    // 与应用其他操作按钮保持一致（secondary: 中性灰），不再使用蓝色主色。
+    expect(createBtn.className).toContain("bg-fg/[0.06]");
+    expect(createBtn.className).not.toContain("bg-accent");
 
     const cancelButtons = buttons.filter((btn) => btn.textContent?.trim() === "取消");
     expect(cancelButtons.length).toBeGreaterThanOrEqual(1);

@@ -119,7 +119,7 @@ export function ServerForm({ server, onClose, onSaved, variant = "modal" }: { se
             {t("Close")}
           </Button>
           <Button
-            variant="primary"
+            variant="secondary"
             size="sm"
             disabled={submit.pending || creatingCredential}
             type={variant === "inline" ? "submit" : "button"}

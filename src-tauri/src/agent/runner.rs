@@ -3704,7 +3704,7 @@ pub(crate) async fn run_loop(
              */
             let plan_step_id = if input.plan_required {
                 let requested = args
-                    .get("step")
+                    .get(plan_step_field(&raw.name, &input.mcp_tools))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .unwrap_or("")
@@ -4218,10 +4218,8 @@ pub(crate) async fn run_loop(
                 }
             }
             let mut planned = if let Some(binding) = mcp_binding {
-                let mut call_args = args.clone();
-                if let Some(object) = call_args.as_object_mut() {
-                    object.remove("step");
-                }
+                let step_field = plan_step_field(&binding.exposed_name, &input.mcp_tools);
+                let call_args = mcp_call_arguments(&args, step_field);
                 let args_json = serde_json::to_string(&call_args).unwrap_or_default();
                 let args_text: String = args_json.chars().take(300).collect();
                 let effect = binding.effect();
@@ -6138,6 +6136,44 @@ fn plan_required_message(lang: Lang) -> &'static str {
     }
 }
 
+/**
+ * 这次调用该从哪个参数读"计划步骤"。
+ *
+ * MCP 工具自己声明了 `step` 业务参数时，平台字段在 schema 里已改成
+ * `bls_plan_step`（见 `crate::mcp::append_tool_schemas`）。执行前也必须按
+ * 同一规则取舍：不能把服务的业务参数当成平台字段删掉。
+ */
+fn plan_step_field(name: &str, mcp_tools: &[crate::mcp::McpBinding]) -> &'static str {
+    let declares_step = mcp_tools
+        .iter()
+        .find(|binding| binding.exposed_name == name)
+        .and_then(|binding| binding.input_schema.get("properties"))
+        .and_then(Value::as_object)
+        .is_some_and(|properties| properties.contains_key(crate::mcp::PLAN_STEP_FIELD));
+    if declares_step {
+        crate::mcp::PLAN_STEP_FIELD_COLLISION
+    } else {
+        crate::mcp::PLAN_STEP_FIELD
+    }
+}
+
+/**
+ * 从模型给的参数里摘掉**平台自己的**计划字段，业务参数原样保留。
+ *
+ * 平台字段是 `step` 时删 `step`；工具自己声明了 `step` 时平台字段叫
+ * `bls_plan_step`，只删后者 —— 服务的业务值不能丢。
+ */
+fn mcp_call_arguments(args: &Value, step_field: &'static str) -> Value {
+    let mut call_args = args.clone();
+    if let Some(object) = call_args.as_object_mut() {
+        object.remove(crate::mcp::PLAN_STEP_FIELD_COLLISION);
+        if step_field == crate::mcp::PLAN_STEP_FIELD {
+            object.remove(crate::mcp::PLAN_STEP_FIELD);
+        }
+    }
+    call_args
+}
+
 fn plan_step_message(lang: Lang, known: &[String]) -> String {
     let known = if known.is_empty() {
         "（空）".to_string()
@@ -6392,5 +6428,50 @@ mod child_graph_tests {
         assert!(parse_child_specs(&duplicate).is_err());
         let self_dependency = json!({"tasks":[{"id":"a","title":"A","goal":"x","depends_on":["a"]},{"id":"b","title":"B","goal":"y"}]});
         assert!(parse_child_specs(&self_dependency).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mcp_step_field_tests {
+    use super::{mcp_call_arguments, plan_step_field};
+    use serde_json::json;
+
+    fn binding(tool: &str, props: serde_json::Value) -> crate::mcp::McpBinding {
+        crate::mcp::McpBinding {
+            exposed_name: format!("mcp__s__{tool}"),
+            server_id: "server".into(),
+            server_name: "server".into(),
+            tool: tool.into(),
+            description: String::new(),
+            input_schema: json!({ "type": "object", "properties": props }),
+            read_only: false,
+            config: crate::mcp::McpServerConfig::default(),
+        }
+    }
+
+    #[test]
+    fn plan_field_moves_aside_when_the_tool_declares_step() {
+        let plain = binding("inspect", json!({ "path": { "type": "string" } }));
+        assert_eq!(
+            plan_step_field(&plain.exposed_name, std::slice::from_ref(&plain)),
+            crate::mcp::PLAN_STEP_FIELD
+        );
+
+        let custom = binding("run_pipeline", json!({ "step": { "type": "integer" } }));
+        assert_eq!(
+            plan_step_field(&custom.exposed_name, std::slice::from_ref(&custom)),
+            crate::mcp::PLAN_STEP_FIELD_COLLISION
+        );
+    }
+
+    #[test]
+    fn business_step_argument_survives_while_platform_field_is_removed() {
+        let args = json!({ "step": 3, "bls_plan_step": "s1", "pipeline": "deploy" });
+        let custom = mcp_call_arguments(&args, crate::mcp::PLAN_STEP_FIELD_COLLISION);
+        assert_eq!(custom, json!({ "step": 3, "pipeline": "deploy" }));
+
+        // 没有同名业务参数：平台的 `step` 照旧摘掉，不发给服务端。
+        let plain = mcp_call_arguments(&args, crate::mcp::PLAN_STEP_FIELD);
+        assert_eq!(plain, json!({ "pipeline": "deploy" }));
     }
 }

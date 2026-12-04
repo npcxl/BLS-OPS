@@ -427,27 +427,27 @@ export async function verifyStagedAttachment(
       15_000,
     );
     if (probe.exit_code !== 0) {
-      return {
-        ok: false,
-        integrity: "failed",
-        reason: i18n.t("服务器上找不到这份暂存副本"),
-      };
+      return failedVerification(
+        options.workspaceId ?? null,
+        item,
+        i18n.t("服务器上找不到这份暂存副本"),
+      );
     }
     const size = probe.stdout.trim();
     if (!/^\d+$/.test(size)) {
-      return {
-        ok: false,
-        integrity: "failed",
-        reason: i18n.t("暂存副本字节数无法读取"),
-      };
+      return failedVerification(
+        options.workspaceId ?? null,
+        item,
+        i18n.t("暂存副本字节数无法读取"),
+      );
     }
     remoteSize = Number(size);
   } catch (cause) {
-    return {
-      ok: false,
-      integrity: "failed",
-      reason: cause instanceof Error ? cause.message : String(cause),
-    };
+    return failedVerification(
+      options.workspaceId ?? null,
+      item,
+      cause instanceof Error ? cause.message : String(cause),
+    );
   }
 
   const source = attachmentSource(item);
@@ -464,11 +464,11 @@ export async function verifyStagedAttachment(
     };
   }
   if (remoteSize !== expected) {
-    return {
-      ok: false,
-      integrity: "failed",
-      reason: i18n.t("暂存文件回读失败：服务器文件大小不匹配"),
-    };
+    return failedVerification(
+      options.workspaceId ?? null,
+      item,
+      i18n.t("暂存文件回读失败：服务器文件大小不匹配"),
+    );
   }
 
   const localSha = item.integritySha256 ?? (source ? (await hashSource(source)).sha256 : null);
@@ -476,30 +476,50 @@ export async function verifyStagedAttachment(
     const remote = await probeRemoteSha256(remoteHasher(sessionId), path);
     if (remote.status === "ok") {
       if (remote.sha256 !== localSha) {
-        return {
-          ok: false,
-          integrity: "failed",
-          reason: i18n.t("暂存文件校验失败：服务器内容与本地不一致"),
-        };
+        return failedVerification(
+          options.workspaceId ?? null,
+          item,
+          i18n.t("暂存文件校验失败：服务器内容与本地不一致"),
+        );
       }
       recordIntegrity(options.workspaceId ?? null, item, remoteSize, localSha, "verified", options.serverId ?? null);
       return { ok: true, integrity: "verified", sha256: localSha };
     }
     if (remote.status === "error") {
-      return {
-        ok: false,
-        integrity: "failed",
-        reason: i18n.t("暂存文件校验失败：{{reason}}", { reason: remote.reason }),
-      };
+      return failedVerification(
+        options.workspaceId ?? null,
+        item,
+        i18n.t("暂存文件校验失败：{{reason}}", { reason: remote.reason }),
+      );
     }
     // 服务器没有哈希工具：如实降级成"仅校验大小"，不宣称内容一致。
     recordIntegrity(options.workspaceId ?? null, item, remoteSize, localSha, "size-only", options.serverId ?? null);
     return { ok: true, integrity: "size-only", sha256: localSha };
   }
-  return {
-    ok: true,
-    integrity: item.integrity === "verified" ? "verified" : "size-only",
-  };
+  /*
+   * 没有摘要、也没有本机原文：只能确认"字节数还是我们写上去的那个数"。
+   * 这就是 `size-only` —— 不能因为历史上标过 verified 就继续沿用。
+   */
+  return { ok: true, integrity: "size-only" };
+}
+
+/**
+ * 核验失败也写回 store：不能上传时说"内容已校验"，之后副本被改坏还一直
+ * 顶着那个绿色结论。保留 `integritySha256`，下次还能再比一次。
+ */
+function failedVerification(
+  workspaceId: string | null,
+  item: ExtremeAttachment,
+  reason: string,
+): StagedVerification {
+  if (workspaceId && stillOwned(workspaceId, item.id)) {
+    patchAttachment(workspaceId, item.id, (entry) => ({
+      ...entry,
+      integrity: "failed",
+      integrityCheckedAt: Date.now(),
+    }));
+  }
+  return { ok: false, integrity: "failed", reason };
 }
 
 /** 把核验结论写回**附件所属那条对话**（后台对话也不能丢）。 */

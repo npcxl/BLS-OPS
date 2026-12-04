@@ -75,7 +75,7 @@ export function WelcomeIntro({
         onNewTask && (
           <div className="mt-4 flex flex-col items-center gap-2">
             <Button
-              variant="primary"
+              variant="secondary"
               size="sm"
               data-testid="welcome-new-task"
               onClick={onNewTask}
@@ -112,7 +112,7 @@ export function WelcomeIntro({
                     {uploading ? t("上传中…") : t("上传到服务器")}
                   </Button>
                 )}
-                <Button variant="primary" size="sm" onClick={onGeneratePlan}>
+                <Button variant="secondary" size="sm" onClick={onGeneratePlan}>
                   {t("生成部署计划")}
                 </Button>
               </div>

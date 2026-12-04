@@ -10,6 +10,7 @@
 //! 归属由前端负责：一条流只属于打开它的 `workspaceId + serverId + sessionId`。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -96,11 +97,22 @@ impl LogEvent {
             error: None,
         }
     }
+
+    /// 非用户主动停止的结束：必须让界面显示"断开"而不是"已停止"。
+    fn failed(message: impl Into<String>) -> Self {
+        Self {
+            kind: "error".to_string(),
+            text: None,
+            error: Some(message.into()),
+        }
+    }
 }
 
 /// 正在跑的日志流：停止时按它找远端进程。
 struct LogHandle {
     session_id: String,
+    /// 是否由用户主动停止：决定流结束时显示"已停止"还是"已断开"。
+    stopped: AtomicBool,
     /// 远端 tail 的 pid（第一条标记行回传）。
     pid: Mutex<Option<u32>>,
     /// 正在读这条 SSH 执行的异步任务。
@@ -175,6 +187,53 @@ fn build_command(source: &LogSource, lines: u32) -> Result<String, String> {
     Ok(format!("echo __BLS_LOG_PID__$$; exec {tail} 2>&1"))
 }
 
+/// 核对这条 SSH 会话确实属于前端声明的服务器。
+///
+/// `server` 传的是服务器 id / 名称 / 主机之一；对不上就拒绝，避免把 A 机器的
+/// 日志面板接到 B 机器的会话上（多任务并行时最容易串）。
+fn verify_session_server(
+    state: &AppState,
+    session_id: &str,
+    server: &str,
+) -> Result<(), String> {
+    let server = server.trim();
+    if server.is_empty() {
+        return Ok(());
+    }
+    let Ok(conn) = state.db.open() else {
+        // 打不开库不在这里拦：`is_connected` 仍是硬门。
+        return Ok(());
+    };
+    let row = conn.query_row(
+        "SELECT server_id, server_name, server_host FROM ssh_sessions WHERE id = ?1",
+        [session_id],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    );
+    match row {
+        Ok((id, name, host)) => {
+            let id = id.trim();
+            let name = name.trim();
+            if id == server || (!name.is_empty() && (name == server || host.trim() == server)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "日志会话属于「{}」，不是「{}」；已拒绝，避免打开错误机器的日志",
+                    if name.is_empty() { id } else { name },
+                    server
+                ))
+            }
+        }
+        // 没有会话记录（极简环境 / 测试）：交给连接状态判断。
+        Err(_) => Ok(()),
+    }
+}
+
 /// 开始一条日志流。立即返回，后续内容通过 Channel 推送。
 #[tauri::command]
 pub async fn extreme_log_start(
@@ -185,11 +244,14 @@ pub async fn extreme_log_start(
     if !state.ssh.is_connected(&request.session_id).await {
         return Err(OpsError::from_stage("io", "SSH 会话已断开，无法打开日志"));
     }
+    verify_session_server(&state, &request.session_id, &request.server)
+        .map_err(|error| OpsError::from_stage("io", error))?;
     let command = build_command(&request.source, request.lines)
         .map_err(|error| OpsError::from_stage("io", error))?;
 
     let handle = std::sync::Arc::new(LogHandle {
         session_id: request.session_id.clone(),
+        stopped: AtomicBool::new(false),
         pid: Mutex::new(None),
         task: Mutex::new(None),
     });
@@ -241,8 +303,18 @@ pub async fn extreme_log_start(
             }
             let _ = on_event.send(LogEvent::line(text));
         }
-        // 流结束（被停止 / 远端断开）：告诉界面，并清掉注册表。
-        let _ = on_event.send(LogEvent::closed());
+        /*
+         * 流结束：只有用户主动停止才算 `closed`（界面显示"已停止"）。
+         * 远端命令自己退出 / SSH 断线都必须报错，否则界面会把"日志断了"
+         * 一直显示成"已停止"，看起来像是正常结束。
+         */
+        if forward_handle.stopped.load(Ordering::SeqCst) {
+            let _ = on_event.send(LogEvent::closed());
+        } else {
+            let _ = on_event.send(LogEvent::failed(
+                "日志流已断开：远端命令退出或 SSH 连接中断",
+            ));
+        }
         registry().lock().await.remove(&stream_id);
     });
 
@@ -292,6 +364,7 @@ pub async fn extreme_log_stop(state: State<'_, AppState>, stream_id: String) -> 
 
     // 无论 pid 有没有拿到，都取消读取任务：SSH 通道关闭，远端进程收到 HUP，
     // 不会留下"界面显示已停止、远端还在跑"的孤儿。
+    handle.stopped.store(true, Ordering::SeqCst);
     if let Some(task) = handle.task.lock().await.take() {
         task.abort();
     }

@@ -238,7 +238,7 @@ describe("发送前核验", () => {
         state: "ready",
         remotePath: "/root/.bls-ops/staging/ws/att-x/dist.zip",
       }),
-    ).toBe(false);
+    ).toMatchObject({ ok: false, integrity: "failed" });
   });
 });
 

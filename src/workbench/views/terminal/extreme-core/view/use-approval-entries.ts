@@ -23,14 +23,21 @@ export function useApprovalEntries(
   /** 同步副本：通知按钮与连点判断都读它（不等 React 重渲染）。 */
   const approvalEntriesRef = useRef<Record<string, ApprovalEntry>>(approvalEntries);
   approvalEntriesRef.current = approvalEntries;
-  /** 当前对话要显示的确认条（按步骤顺序，逐条渲染）。 */
+  /**
+   * 当前对话要显示的确认条（按步骤顺序，逐条渲染）。
+   *
+   * 归属优先用**审批自带的 `workspaceId`**：重载 / 卡片被清掉时 `tasks` 里可能
+   * 还没有这条任务，只按卡片过滤会让确认条凭空消失，任务在后台等到超时。
+   */
   const currentApprovals = useMemo(
     () =>
       Object.values(approvalEntries)
-        .filter(
-          (entry) =>
-            !entry.closed && tasks[entry.approval.taskId]?.workspaceId === workspaceId,
-        )
+        .filter((entry) => {
+          if (entry.closed) return false;
+          const owner =
+            entry.approval.workspaceId ?? tasks[entry.approval.taskId]?.workspaceId;
+          return owner === workspaceId;
+        })
         .sort((a, b) => a.approval.stepIndex - b.approval.stepIndex),
     [approvalEntries, tasks, workspaceId],
   );

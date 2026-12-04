@@ -153,6 +153,15 @@ export interface ExtremeMessage {
    */
   awaitingReply?: boolean;
   /**
+   * 补充回复所处的阶段：
+   * * `waiting` —— 已送到后端，等当前步骤结束（还没生效）；
+   * * `applied` —— 后端已消费，正在处理。
+   *
+   * 用来区分「已发送，等待当前步骤结束」和「已应用，正在处理」；
+   * 任务结束时如果仍是 `waiting`，界面要明确提示重新发送。
+   */
+  steerPhase?: "waiting" | "applied";
+  /**
    * 用户消息没有送到后端（补充指令 / 重发失败）。
    *
    * 正文仍留在气泡里，旁边给出重发入口 —— 静默丢弃比报错更糟。
@@ -2734,8 +2743,8 @@ function persistWorkspaces() {
   const saved = workspaces.map((entry) => ({
     ...entry,
     messages: entry.messages.map((message) => {
-      if (!message.awaitingReply) return message;
-      const { awaitingReply: _pending, ...rest } = message;
+      if (!message.awaitingReply && !message.steerPhase) return message;
+      const { awaitingReply: _pending, steerPhase: _steer, ...rest } = message;
       return rest;
     }),
   }));

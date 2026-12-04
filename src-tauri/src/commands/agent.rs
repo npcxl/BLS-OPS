@@ -694,8 +694,9 @@ pub fn agent_steer(state: State<'_, AppState>, task_id: String, text: String) ->
     if handle.snapshot().terminal() {
         return Ok(false);
     }
-    handle.push_steer(text);
-    Ok(true)
+    // `push_steer` 内部再原子地检查一次"是否已结束"：返回 false = 没接收，
+    // 前端必须提示重新发送，不能当作已生效。
+    Ok(handle.push_steer(text))
 }
 
 /// 停止（协作式）：当前命令跑完再停，历史落 `cancelled`。

@@ -10,6 +10,7 @@ import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { useSessionStore } from "@/stores/session-store";
 import { AppTopBar } from "@/workbench/AppTopBar";
 import { ExtremeCoreView } from "../extreme-core/ExtremeCoreView";
+import { remoteAttachment } from "../extreme-core/attachments";
 
 // 超能顶部栏与主窗口共用窗口按钮（最小化 / 最大化 / 关闭），jsdom 里没有 Tauri 运行时。
 const win = vi.hoisted(() => ({
@@ -495,16 +496,35 @@ it("执行中补一句交给正在跑的任务，不再被挡回", async () => {
     expect(holder.textContent).toContain("只看容器里的");
     expect(holder.textContent).not.toContain("已更新当前任务：下一步开始前生效。");
     /*
-     * 不等后端 `steer_applied`：点击那一刻就多出一条回复位并显示「正在处理」。
-     * 加载行有 200ms 防抖，等它出现。
+     * 不等后端 `steer_applied`：点击那一刻就多出一条**占位**回复位，并明确显示
+     * 「已发送，等待当前步骤结束」——此时旧回合可能还在输出，不能显示成已生效。
      */
     expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 260));
     });
-    expect(holder.textContent).toContain("正在处理");
+    expect(holder.textContent).toContain("已发送，等待当前步骤结束");
 
-    // 后端确认补充时不再重复建气泡（否则会出现两个空气泡）。
+    /*
+     * 关键顺序：补充已发出但后端还没应用，旧回合的正文必须继续写进**原来的**
+     * 气泡，绝不能跑到补充消息下面。
+     */
+    await emitAgent({ taskId, kind: "text_delta", content: "旧回合仍在输出" });
+    await flushAgent();
+    const bubbles = Array.from(holder.querySelectorAll('[data-role="assistant"]'));
+    expect(bubbles[bubbles.length - 1].textContent).not.toContain("旧回合仍在输出");
+    expect(bubbles[0].textContent).toContain("旧回合仍在输出");
+
+    // 后端确认补充后才切换流目标：占位气泡显示「已应用，正在处理」。
+    await emitAgent({ taskId, kind: "steer_applied", content: "只看容器里的" });
+    await flushAgent();
+    expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    expect(holder.textContent).toContain("已应用，正在处理");
+
+    // 重复的 `steer_applied` 不能再造一条空气泡。
     await emitAgent({ taskId, kind: "steer_applied", content: "只看容器里的" });
     await flushAgent();
     expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
@@ -516,6 +536,200 @@ it("执行中补一句交给正在跑的任务，不再被挡回", async () => {
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
+    run.mockRestore();
+    snap.mockRestore();
+    steer.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("补充发送失败：占位气泡收回，旧回复继续按原顺序输出", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
+    () => new Promise<AgentSnapshot>(() => undefined),
+  );
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ status: "running" }));
+  const steer = vi.spyOn(opsApi, "aiAgentSteer").mockResolvedValue(false);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const sessionId = "extreme-steer-fail";
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.91");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "查一下 nginx");
+    const taskId = run.mock.calls[0][0].taskId;
+
+    await submit(holder, "只看容器里的");
+    await flushAgent();
+    const queued = holder.querySelector<HTMLElement>("[data-queue-id]")!;
+    const steerItem = queued.querySelector<HTMLButtonElement>(
+      'button[aria-label="立即补充给当前任务"]',
+    )!;
+    const assistantsBefore = holder.querySelectorAll('[data-role="assistant"]').length;
+    await act(async () => steerItem!.click());
+    await flushAgent();
+
+    // 后端拒绝（任务已结束）：占位回复被收回，用户气泡标出失败并可重新发送。
+    expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore);
+    expect(holder.textContent).toContain("这条任务已经结束");
+    const userBubble = Array.from(holder.querySelectorAll('[data-role="user"]')).find((node) =>
+      node.textContent?.includes("只看容器里的"),
+    );
+    expect(userBubble?.textContent).toContain("重新发送");
+
+    // 旧的流目标没有被切走：后续正文仍然写回原回复。
+    await emitAgent({ taskId, kind: "text_delta", content: "失败后继续输出" });
+    await flushAgent();
+    const bubbles = Array.from(holder.querySelectorAll('[data-role="assistant"]'));
+    expect(bubbles[bubbles.length - 1].textContent).toContain("失败后继续输出");
+
+    await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
+    await flushAgent();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    run.mockRestore();
+    snap.mockRestore();
+    steer.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("等待确认时带附件的补充走队列，不会只把文字发给当前任务", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
+    () => new Promise<AgentSnapshot>(() => undefined),
+  );
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ status: "running" }));
+  const steer = vi.spyOn(opsApi, "aiAgentSteer").mockResolvedValue(true);
+  const approve = vi.spyOn(opsApi, "aiAgentApprove").mockResolvedValue(true);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const sessionId = "extreme-approval-attach";
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.92");
+  useExtremeStore.getState().ensureWorkspace();
+  useExtremeStore.getState().setAttachments(() => [
+    {
+      ...remoteAttachment(
+        { name: "nginx.conf", path: "/etc/nginx/nginx.conf", size: 1200, kind: "file" },
+        sessionId,
+      ),
+      state: "ready",
+      text: "server { listen 80; }",
+    },
+  ]);
+  const select = () =>
+    holder.querySelector<HTMLInputElement>('input[aria-label="选择 nginx.conf"]')!;
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await act(async () => useExtremeStore.getState().openPane("attachments"));
+
+    await submit(holder, "重启 nginx");
+    const taskId = run.mock.calls[0][0].taskId;
+    // 第一条消息不带附件；待确认期间再勾选，验证补充分支不会把附件丢掉。
+    await act(async () => select().click());
+    const approval = {
+      taskId,
+      kind: "approval_required",
+      stepIndex: 0,
+      callId: "call-0-0",
+      tool: "run_shell",
+      command: "systemctl restart nginx",
+      script: "systemctl restart nginx",
+      summary: "重启服务 nginx",
+      risk: "write",
+      state: "waiting",
+      impact: "停止系统服务，访问会短暂中断",
+      cwd: "/root",
+    } as const;
+    await emitAgent({ ...approval, kind: "tool_started" });
+    await emitAgent({ ...approval });
+
+    // 待确认期间输入带附件的补充：按普通运行分支的规则进队列，不能只发文字。
+    await submit(holder, "先看看这个文件");
+    await flushAgent();
+
+    expect(steer).not.toHaveBeenCalled();
+    expect(approve).not.toHaveBeenCalled();
+    // 审批仍挂着（排队不会撤回待确认操作）。
+    expect(holder.querySelector('[data-testid="agent-approval"]')).toBeTruthy();
+    // 队列项保留文字与附件快照。
+    const queued = useExtremeStore.getState().queuedSends;
+    expect(queued).toHaveLength(1);
+    expect(queued[0].text).toBe("先看看这个文件");
+    expect(queued[0].attachments.map((item) => item.name)).toEqual(["nginx.conf"]);
+
+    await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
+    await flushAgent();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    // 队列是全局的：这条用例故意留了一条，必须清掉，别让下一条用例自动派发。
+    useExtremeStore.setState({ queuedSends: [] });
+    run.mockRestore();
+    snap.mockRestore();
+    steer.mockRestore();
+    approve.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("补充已接收但任务先结束：明确告知未生效，不留下无限等待的气泡", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
+    () => new Promise<AgentSnapshot>(() => undefined),
+  );
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ status: "running" }));
+  const steer = vi.spyOn(opsApi, "aiAgentSteer").mockResolvedValue(true);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const sessionId = "extreme-steer-ended";
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.93");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "查一下 nginx");
+    const taskId = run.mock.calls[0][0].taskId;
+    await submit(holder, "只看容器里的");
+    await flushAgent();
+    const steerItem = holder
+      .querySelector<HTMLElement>("[data-queue-id]")!
+      .querySelector<HTMLButtonElement>('button[aria-label="立即补充给当前任务"]')!;
+    const assistantsBefore = holder.querySelectorAll('[data-role="assistant"]').length;
+    await act(async () => steerItem.click());
+    await flushAgent();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 240));
+    });
+    expect(holder.textContent).toContain("已发送，等待当前步骤结束");
+
+    // 任务在补充被消费前结束：气泡不能一直挂"等待"，要说明未生效。
+    await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
+    await flushAgent();
+    expect(holder.textContent).not.toContain("已发送，等待当前步骤结束");
+    expect(holder.textContent).toContain("这条补充没有生效");
+    expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    useExtremeStore.setState({ queuedSends: [] });
     run.mockRestore();
     snap.mockRestore();
     steer.mockRestore();

@@ -1276,7 +1276,17 @@ const MessageRow = memo(function MessageRow({
             role="status"
             data-testid="extreme-thinking"
           >
-            <ReplyLoader label={awaitingReply ? t("正在处理…") : t("思考中")} />
+            <ReplyLoader
+              label={
+                awaitingReply
+                  ? message.steerPhase === "waiting"
+                    ? t("已发送，等待当前步骤结束…")
+                    : message.steerPhase === "applied"
+                      ? t("已应用，正在处理…")
+                      : t("正在处理…")
+                  : t("思考中")
+              }
+            />
           </div>
         ) : null
       ) : (

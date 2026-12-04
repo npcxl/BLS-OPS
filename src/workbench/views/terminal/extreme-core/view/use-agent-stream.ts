@@ -153,6 +153,14 @@ export function useAgentStream(deps: AgentStreamDeps) {
   // 工具回执会复用 taskId，增量必须写到本轮回复，而不是最早的气泡。
   const streamingReplies = useRef(new Map<string, string>());
   /**
+   * 已发送、但后端还没消费的补充占位（taskId → 消息 id）。
+   *
+   * **不能**在发送那一刻就切 `streamingReplies`：后端要等当前命令结束才应用
+   * 补充，这期间旧回合的正文还在流。提前切换会把旧内容写到补充消息下面，
+   * 对话顺序就乱了。收到 `steer_applied` 才把流目标移到这里。
+   */
+  const parkedReplies = useRef(new Map<string, string>());
+  /**
    * 本轮流式正文的**过滤器与缓冲**（按 taskId）。
    *
    * 增量只带"这一片"，过滤内部标记要看上下文（`[[upload]]` 可能被切成两片）。
@@ -331,13 +339,62 @@ export function useAgentStream(deps: AgentStreamDeps) {
     const assistantId = streamingReplies.current.get(taskId);
     const reply = assistantId
       ? messages.find((message) => message.id === assistantId)
-      : // 重进 / 刷新后没有映射：认**最后一个**引用这条任务的 assistant
-        // （确认后可能已经新开了一条回复，取最早那条会把结论写到回执上方）。
+      : // 重进 / 刷新后没有映射：认**最后一个**引用这条任务的 assistant。
+        // 跳过"补充已发送、等待生效"的占位泡：它属于后面的回合，旧回合的
+        // 增量/工具输出绝不能写进去。
         [...messages]
-          .reverse()
-          .find((message) => message.taskId === taskId && message.role === "assistant");
+        .reverse()
+        .find(
+          (message) =>
+            message.taskId === taskId &&
+            message.role === "assistant" &&
+            message.steerPhase !== "waiting",
+        );
     return { state, existing, ownerId, owner, isCurrent, reply };
   };
+
+  /**
+   * 补充发送后给出一条占位回复。
+   *
+   * `mode = "park"`（发送那一刻）：只占位、**不切换流目标** —— 后端要等当前
+   * 命令跑完才应用补充，这期间旧回合的正文还在流，必须继续写进原气泡，
+   * 否则旧内容会跑到补充消息下面。
+   *
+   * `mode = "activate"`（收到 `steer_applied`）：把这气泡设为流目标，之后的
+   * 正文才写进它。重进 / 其它来源没有占位时也用它补一条。
+   */
+  const openPendingReply = useCallback(
+    (taskId: string, ownerId: string, mode: "park" | "activate" = "park") => {
+      const found = locateTask(taskId);
+      const target = found?.ownerId ?? ownerId;
+      // 先把这一轮还没落盘的正文写完，避免被新气泡截断。
+      flushTaskNow(taskId, false);
+      // 同一任务已有等待中的占位：替换掉，保证回复排在**最新**补充之后。
+      const parked = parkedReplies.current.get(taskId);
+      if (parked) {
+        useExtremeStore.getState().removeMessageIn(target, parked);
+        parkedReplies.current.delete(taskId);
+      }
+      const assistantId = `msg-${crypto.randomUUID()}`;
+      if (mode === "activate") {
+        streamingReplies.current.set(taskId, assistantId);
+        streamFilters.current.delete(taskId);
+        textBuffers.current.delete(taskId);
+      } else {
+        parkedReplies.current.set(taskId, assistantId);
+      }
+      pushMessageTo(target, {
+        id: assistantId,
+        role: "assistant",
+        text: "",
+        taskId,
+        awaitingReply: true,
+        steerPhase: mode === "park" ? "waiting" : "applied",
+      });
+      return assistantId;
+    },
+    [flushTaskNow, pushMessageTo],
+  );
 
   /**
    * 正文增量：只进缓冲，按帧合并后写一次消息。
@@ -345,35 +402,6 @@ export function useAgentStream(deps: AgentStreamDeps) {
    * 每个 delta 都 `patchMessageIn` 会新建 `messages` / `workspaces` 数组，整棵
    * 订阅树跟着重渲染；一帧一次之后，同样的字数只换来最多 60 次/秒的提交。
    */
-  /**
-   * 补充发送后**立刻**给出一条「正在处理」的回复位。
-   *
-   * 不等后端 `steer_applied`：后端要等当前这条命令跑完，才在下一轮开头消费
-   * 补充并发出事件，中间可能几十秒没有任何反馈。发送那一刻就把位置占住，
-   * 后续正文照常流进这条气泡。
-   */
-  const openPendingReply = useCallback(
-    (taskId: string, ownerId: string) => {
-      const found = locateTask(taskId);
-      const target = found?.ownerId ?? ownerId;
-      // 先把这一轮还没落盘的正文写完，避免被新气泡截断。
-      flushTaskNow(taskId, false);
-      const assistantId = `msg-${crypto.randomUUID()}`;
-      streamingReplies.current.set(taskId, assistantId);
-      streamFilters.current.delete(taskId);
-      textBuffers.current.delete(taskId);
-      pushMessageTo(target, {
-        id: assistantId,
-        role: "assistant",
-        text: "",
-        taskId,
-        awaitingReply: true,
-      });
-      return assistantId;
-    },
-    [flushTaskNow, pushMessageTo],
-  );
-
   const queueTextDelta = (payload: AgentEvent) => {
     const found = locateTask(payload.taskId);
     if (!found) return;
@@ -665,19 +693,62 @@ export function useAgentStream(deps: AgentStreamDeps) {
       /*
        * 补充生效 = 对话往下接，而不是就地改写当前回复。
        *
-       * 发送方在点击那一刻已经占好「正在处理」的位置（见 `openPendingReply`），
-       * 这里不重复创建；只有重进 / 其它来源没有占位时才补一条。
+       * 发送那一刻只**占位**（`parkedReplies`），旧回合的正文继续写在原气泡；
+       * 到这里才把流目标切到占位气泡，并把「等待当前步骤结束」换成「正在处理」。
        */
+      // 归属不明时不凭空建气泡（交给快照恢复）。
       const found = locateTask(payload.taskId);
-      const pending = found?.reply;
-      const alreadyOpen =
-        pending?.role === "assistant" &&
-        Boolean(pending.awaitingReply) &&
-        !pending.text.trim();
-      if (found && !alreadyOpen) openPendingReply(payload.taskId, found.ownerId);
+      if (found) {
+        const ownerMessages = found.isCurrent
+          ? found.state.messages
+          : found.owner?.messages ?? [];
+        const parkedId = parkedReplies.current.get(payload.taskId);
+        const parkedLive =
+          Boolean(parkedId) && ownerMessages.some((message) => message.id === parkedId);
+        if (parkedId && parkedLive) {
+          // 先把还没落盘的旧回合正文写完，再切换。
+          flushTaskNow(payload.taskId, false);
+          streamingReplies.current.set(payload.taskId, parkedId);
+          streamFilters.current.delete(payload.taskId);
+          textBuffers.current.delete(payload.taskId);
+          parkedReplies.current.delete(payload.taskId);
+          patchMessageIn(found.ownerId, parkedId, { steerPhase: "applied" });
+        } else {
+          parkedReplies.current.delete(payload.taskId);
+          const pending = found.reply;
+          const alreadyOpen =
+            pending?.role === "assistant" &&
+            Boolean(pending.awaitingReply) &&
+            // `applied` 也算已打开：重复事件不能再造一条空气泡。
+            pending.steerPhase !== "waiting" &&
+            !pending.text.trim();
+          // 重进 / 其它窗口没有占位，或占位已被删：补一条并直接作为流目标。
+          if (!alreadyOpen) openPendingReply(payload.taskId, found.ownerId, "activate");
+        }
+      }
     }
     const terminal = done;
     if (terminal) {
+      /*
+       * 补充已送到后端、但到任务结束都没等到 `steer_applied`：这条要求没有
+       * 生效。把占位泡改成明确的"未处理，请重新发送"，不能一直挂着等待。
+       */
+      const parkedId = parkedReplies.current.get(payload.taskId);
+      if (parkedId) {
+        parkedReplies.current.delete(payload.taskId);
+        const reason = t("任务已结束，这条补充没有生效：请重新发送。");
+        /*
+         * 占位气泡是 assistant，`deliveryError` 只在用户气泡上渲染；这里直接把
+         * 原因写成一条本地提示正文，保证时间线上看得见，而不是留一个空气泡。
+         */
+        patchMessageIn(ownerId, parkedId, {
+          awaitingReply: false,
+          steerPhase: undefined,
+          local: true,
+          text: reason,
+        });
+        if (isCurrent) setNotice(reason);
+      }
       // 任务结束：它名下还没处理的审批一起收起（不再需要表态）。
       dropApprovals((entry) => entry.approval.taskId === payload.taskId);
       setStaleTask((current) => (current === payload.taskId ? null : current));

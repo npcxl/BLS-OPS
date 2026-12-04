@@ -1909,6 +1909,10 @@ export default {
   "补充对话": "Steer",
   "补充并发送": "Steer & send",
   "正在处理…": "Working…",
+  "已发送，等待当前步骤结束…": "Sent; waiting for the current step to finish…",
+  "已应用，正在处理…": "Applied; working on it…",
+  "任务已结束，这条补充没有生效：请重新发送。":
+    "The task has ended and this follow-up was not applied. Please send it again.",
   "排队": "Queue",
   "已压缩": "Compacted",
   "恢复当前会话上下文": "Use full conversation context",

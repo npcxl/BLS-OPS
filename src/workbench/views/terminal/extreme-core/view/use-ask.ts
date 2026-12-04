@@ -522,9 +522,12 @@ export function useAsk(deps: AskDeps) {
        *
        * 撤回只属于「补充给当前任务」—— 那是明确要改这一步；排队只是"等它
        * 结束再发"，把审批撤掉会让正在等确认的任务白等。
+       *
+       * 带附件时与普通运行分支一致：排队等下一轮，而不是把正文当补充发给
+       * 当前任务（`aiAgentSteer` 只收文本，附件会被静默丢掉）。
        */
       const effectiveSendMode = options?.sendMode ?? sendWhileRunning;
-      if (effectiveSendMode === "queue") {
+      if (effectiveSendMode === "queue" || composerAttachments.length > 0) {
         enqueueHere();
         return true;
       }

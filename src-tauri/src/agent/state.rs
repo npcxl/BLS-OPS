@@ -292,15 +292,31 @@ impl AgentHandle {
      * 如果这一步正在等确认，**先撤回**：用户刚说"只查容器里的"，再执行原来那条
      * 写操作就是违背新要求。撤回后模型会带着这条指令重新评估（见 `take_withdrawn`）。
      */
-    pub fn push_steer(&self, text: &str) {
+    pub fn push_steer(&self, text: &str) -> bool {
         let text = text.trim();
         if text.is_empty() {
-            return;
+            return false;
         }
-        if let Ok(mut queue) = self.steers.lock() {
-            queue.push(text.to_string());
+        /*
+         * 先锁补充队列、再看结束标记；`mark_finished` 按**同样顺序**加锁。
+         * 这样不会出现"检查时还在跑、入队时已经结束"的窗口：要么被收下并由
+         * 循环消费，要么明确拒绝（前端提示重发），不会静默丢在队列里。
+         */
+        let Ok(mut queue) = self.steers.lock() else {
+            return false;
+        };
+        let finished = self
+            .finished_at
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(true);
+        if finished {
+            return false;
         }
+        queue.push(text.to_string());
+        drop(queue);
         self.withdraw_pending_approval();
+        true
     }
 
     /**
@@ -353,6 +369,8 @@ impl AgentHandle {
     }
 
     pub fn mark_finished(&self) {
+        // 与 `push_steer` 同一把锁：先封住补充队列，再记结束时间。
+        let _queue = self.steers.lock();
         if let Ok(mut slot) = self.finished_at.lock() {
             *slot = Some(Instant::now());
         }
@@ -579,6 +597,44 @@ mod tests {
         handle.push_steer("   ");
         assert!(!handle.has_steers());
         assert!(handle.take_steers().is_empty());
+    }
+
+    #[test]
+    fn a_finished_task_rejects_late_steers_instead_of_queueing_them() {
+        let handle = AgentHandle::new(snapshot(), AiCancel::new());
+        assert!(handle.push_steer("先看配置"));
+        assert_eq!(handle.take_steers().len(), 1);
+        handle.mark_finished();
+        // 结束后再补：明确拒绝（前端据此提示重发），队列里不留东西。
+        assert!(!handle.push_steer("再看端口"));
+        assert!(!handle.has_steers());
+    }
+
+    #[test]
+    fn concurrent_steer_and_finish_never_lose_an_accepted_steer() {
+        use std::sync::Arc;
+
+        for _ in 0..100 {
+            let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
+            let pusher = handle.clone();
+            let pushing = std::thread::spawn(move || {
+                let mut accepted = 0usize;
+                for index in 0..20 {
+                    if pusher.push_steer(&format!("补充 {index}")) {
+                        accepted += 1;
+                    }
+                }
+                accepted
+            });
+            // 与入队并发地结束：不能出现"返回已接收、队列里却没有"。
+            handle.mark_finished();
+            let accepted = pushing.join().unwrap();
+            let queued = handle.take_steers().len();
+            assert_eq!(
+                accepted, queued,
+                "accepted={accepted} queued={queued}：已接收的补充不能丢在竞态里"
+            );
+        }
     }
 
     #[test]

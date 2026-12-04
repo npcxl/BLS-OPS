@@ -14,6 +14,7 @@ const saveCredential = vi.fn();
 const saveServer = vi.fn();
 const button = (label: string) => Array.from(document.body.querySelectorAll<HTMLButtonElement>("button"))
   .find(node=>node.textContent?.trim()===label)!;
+const saveButton = () => holder.querySelector<HTMLButtonElement>('[data-testid="server-save"]')!;
 const openEditor = async () => {
   await act(async()=>holder.querySelector<HTMLButtonElement>('[aria-label="Credential"]')!.click());
   const option = button("Enter now and save credential");
@@ -70,7 +71,7 @@ describe("inline credential creation on the server page",()=>{
   it("saves the secret separately, selects the credential and binds it to the server",async()=>{
     await openEditor();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(button("Save Ctrl+S").disabled).toBe(true);
+    expect(saveButton().disabled).toBe(true);
     expect(holder.querySelectorAll("form")).toHaveLength(1);
     await fillPassword(" exact secret ");
     await act(async()=>button("Save credential").click());
@@ -87,7 +88,7 @@ describe("inline credential creation on the server page",()=>{
     await act(async()=>button("Save credential").click());
     expect(holder.querySelector<HTMLInputElement>('input[autocomplete="new-password"]')?.value).toBe("fixture secret");
     expect(holder.textContent).toContain("keyring unavailable");
-    expect(button("Save Ctrl+S").disabled).toBe(true);
+    expect(saveButton().disabled).toBe(true);
     expect(saveServer).not.toHaveBeenCalled();
   });
   it("cancels the inline editor without creating or binding a credential",async()=>{
@@ -95,6 +96,6 @@ describe("inline credential creation on the server page",()=>{
     await act(async()=>button("Cancel").click());
     expect(holder.querySelector('input[autocomplete="new-password"]')).toBeNull();
     expect(saveCredential).not.toHaveBeenCalled();
-    expect(button("Save Ctrl+S").disabled).toBe(false);
+    expect(saveButton().disabled).toBe(false);
   });
 });

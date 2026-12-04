@@ -2175,8 +2175,8 @@ export default {
   "测试失败": "Connection test failed",
   "重试测试": "Test again",
   "保存失败": "Save failed",
-  "服务器尚未保存，表单内容都还在。":
-    "The server has not been saved; everything you entered is still here.",
+  "服务器尚未保存成功，表单内容都还在。":
+    "The server was not saved successfully; everything you entered is still here.",
   "服务器已保存，但正式连接失败；修改后可直接重试连接。":
     "The server was saved, but the real connection failed; adjust and retry the connection.",
   "重试保存": "Retry saving",
@@ -2201,4 +2201,6 @@ export default {
     "The server and your selection are still here; fix the issue and retry.",
   "已取消主机指纹确认，未进入对话":
     "Host key confirmation was cancelled; the conversation was not opened",
+  "已取消添加服务器": "Adding the server was cancelled",
+  "等待确认主机指纹…": "Waiting for host key confirmation…",
 } as const;

@@ -11,6 +11,7 @@ import type { ConnectionDraft, TransientAuth } from "@/api/types/ssh";
 import { useDomainStore } from "@/stores/domain-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useSubmit } from "@/hooks/use-submit";
+import { modKeyLabel } from "@/lib/platform";
 import { UNGROUPED_LABEL } from "./sections";
 import { PageScroll } from "@/workbench/page-layout";
 import { CredentialPicker, type TemporaryCredentialDraft } from "@/workbench/credential-picker";
@@ -132,6 +133,8 @@ export function ServerForm({
 
   const alive = useRef(true);
   const testSeq = useRef(0);
+  /** 本表单发起过的临时 / 正式会话：关闭表单时只能清掉属于自己的指纹弹窗。 */
+  const ownedSessions = useRef<Set<string>>(new Set());
   const saving = useRef(false);
   /** 这一次「保存并创建」已经写库的服务器：连接失败重试时不再重复保存。 */
   const savedRef = useRef<ServerRecord | null>(null);
@@ -174,7 +177,7 @@ export function ServerForm({
       // 组件关闭：作废在飞的测试；属于本表单的指纹确认也不再拦着用户。
       testSeq.current += 1;
       const challenge = useSessionStore.getState().challenge;
-      if (challenge?.sessionId.startsWith("probe-")) {
+      if (challenge && ownedSessions.current.has(challenge.sessionId)) {
         useSessionStore.setState({ challenge: null });
       }
     };
@@ -186,20 +189,28 @@ export function ServerForm({
     return () => window.clearTimeout(timer);
   }, [saveMessage]);
 
-  const save = () =>
-    submit.run(async () => {
-      if (creatingCredential) throw new Error(t("Save or cancel the new credential first"));
-      const saved = await saveServer({
-        ...form,
-        tags: tagsOf(tagText),
+  const savingNormal = useRef(false);
+  const save = () => {
+    if (savingNormal.current) return Promise.resolve(false);
+    savingNormal.current = true;
+    return submit
+      .run(async () => {
+        if (creatingCredential) throw new Error(t("Save or cancel the new credential first"));
+        const saved = await saveServer({
+          ...form,
+          tags: tagsOf(tagText),
+        });
+        if (onSaved) {
+          onSaved(saved);
+          return;
+        }
+        // 存 i18n key，渲染处 t()：语言切换后残留的提示也跟随当前语言。
+        setSaveMessage("Saved");
+      })
+      .finally(() => {
+        savingNormal.current = false;
       });
-      if (onSaved) {
-        onSaved(saved);
-        return;
-      }
-      // 存 i18n key，渲染处 t()：语言切换后残留的提示也跟随当前语言。
-      setSaveMessage("Saved");
-    });
+  };
 
   /** 测试前的表单校验：与后端 `ConnectionDraft::validate` 保持一致。 */
   const validationError = (): string | null => {
@@ -224,6 +235,8 @@ export function ServerForm({
 
   const runTest = async () => {
     if (probe.phase === "testing" || flow.pending) return;
+    // 重新测试就把上一次"保存 / 连接失败"的结论撤掉，避免两条旧消息同时挂着。
+    setFlow((current) => ({ ...current, error: null }));
     const error = validationError();
     if (error) {
       setProbe({ phase: "failed", message: error });
@@ -249,6 +262,7 @@ export function ServerForm({
         return;
       }
       setProbe({ phase: "challenge" });
+      ownedSessions.current.add(result.session_id);
       raiseHostKeyChallenge(result, {
         retry: () => void runTestRef.current?.(),
         cancel: () => {
@@ -273,7 +287,18 @@ export function ServerForm({
     if (!onCreateTask) return;
     attemptRef.current = { server: target, auth };
     setFlow({ pending: true, stage: "connecting", error: null });
-    const attempt = await onCreateTask(target, auth);
+    let attempt: ConnectAttempt;
+    try {
+      attempt = await onCreateTask(target, auth);
+    } catch (cause) {
+      if (!alive.current) return;
+      setFlow({
+        pending: false,
+        stage: null,
+        error: { stage: "connect", message: toErrorMessage(cause) },
+      });
+      return;
+    }
     if (!alive.current) return;
     if (attempt.kind === "connected") {
       setFlow({ pending: false, stage: null, error: null });
@@ -281,6 +306,7 @@ export function ServerForm({
     }
     if (attempt.kind === "challenge") {
       setFlow({ pending: false, stage: null, error: null });
+      ownedSessions.current.add(attempt.sessionId);
       raiseHostKeyChallenge(attempt.result, {
         retry: () => {
           if (attempt.sessionId) useSessionStore.getState().remove(attempt.sessionId);
@@ -423,11 +449,13 @@ export function ServerForm({
       <Button
         variant="secondary"
         size="sm"
+        data-testid="server-save"
         disabled={submit.pending || creatingCredential}
         type={variant === "inline" ? "submit" : "button"}
         onClick={variant === "modal" ? () => void save() : undefined}
       >
-        {submit.pending ? t("Saving") : t("Save Ctrl+S")}
+        {/* 快捷键标签跟随平台：macOS 显示 ⌘S，Windows/Linux 显示 Ctrl+S。 */}
+        {submit.pending ? t("Saving") : `${t("Save")} ${modKeyLabel()}S`}
       </Button>
     </>
   );
@@ -490,7 +518,7 @@ export function ServerForm({
           title={flow.error.stage === "save" ? t("保存失败") : t("连接失败")}
           description={
             flow.error.stage === "save"
-              ? t("服务器尚未保存，表单内容都还在。")
+              ? t("服务器尚未保存成功，表单内容都还在。")
               : t("服务器已保存，但正式连接失败；修改后可直接重试连接。")
           }
           onRetry={() => {

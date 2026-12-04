@@ -45,6 +45,7 @@ export default {
     "密码会写入系统凭据管理器，保存后无法在界面上再次查看。",
   "Private key content": "私钥内容",
   "Key passphrase": "私钥口令",
+  "Key passphrase (optional)": "私钥口令（可选）",
   "Only needed when the private key itself is encrypted; leave empty for no passphrase":
     "私钥本身加密时才需要；留空表示无口令或保持原口令",
   "Login password (required)": "登录密码（必填）",

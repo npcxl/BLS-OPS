@@ -52,15 +52,19 @@ const typeInto = async (input: HTMLInputElement | HTMLTextAreaElement, value: st
   });
 };
 
-const hostInput = () =>
-  document.body.querySelector<HTMLInputElement>('input[placeholder="10.0.0.11 or example.com"]')!;
+/** 按 Field 标签找输入框（placeholder 会随语言变化，不能拿来定位）。 */
+const fieldInput = (label: string) =>
+  [...document.body.querySelectorAll("label")]
+    .find((node) => node.textContent?.trim().startsWith(label))
+    ?.querySelector<HTMLInputElement>("input") ?? null;
+
+const hostInput = () => fieldInput("主机")!;
 
 let root: Root | null = null;
 let holder: HTMLDivElement | null = null;
 let testSpy: ReturnType<typeof vi.spyOn>;
 let saveServer: ReturnType<typeof vi.fn>;
 let onCreateTask: ReturnType<typeof vi.fn>;
-let onEntered: ReturnType<typeof vi.fn>;
 
 const draftServer = (): ServerRecord => ({
   ...emptyServer(),
@@ -71,24 +75,26 @@ const draftServer = (): ServerRecord => ({
   credential_id: "cred-1",
 });
 
-async function mount(server: ServerRecord, options: { create?: boolean } = {}) {
+async function mount(server: ServerRecord, options: { plain?: boolean } = {}) {
   holder = document.createElement("div");
   document.body.append(holder);
   root = createRoot(holder);
   await act(async () => {
     root!.render(
-      <ServerForm
-        variant="inline"
-        server={server}
-        requireVerifiedConnection={options.create !== false}
-        allowTemporaryAuth
-        onClose={() => undefined}
-        onCreateTask={
-          options.create === false
-            ? undefined
-            : (onCreateTask as unknown as (s: ServerRecord, a: {}) => Promise<ConnectAttempt>)
-        }
-      />,
+      options.plain ? (
+        <ServerForm variant="inline" server={server} onClose={() => undefined} />
+      ) : (
+        <ServerForm
+          variant="inline"
+          server={server}
+          requireVerifiedConnection
+          allowTemporaryAuth
+          onClose={() => undefined}
+          onCreateTask={
+            onCreateTask as unknown as (s: ServerRecord, a: {}) => Promise<ConnectAttempt>
+          }
+        />
+      ),
     );
   });
 }
@@ -97,10 +103,14 @@ beforeEach(async () => {
   vi.clearAllMocks();
   await i18n.changeLanguage("zh-CN");
   saveServer = vi.fn(async (server: ServerRecord) => server);
-  onCreateTask = vi.fn(async (): Promise<ConnectAttempt> => ({ kind: "connected" }));
-  onEntered = vi.fn();
+  onCreateTask = vi.fn(async (): Promise<ConnectAttempt> => ({ kind: "connected", sessionId: "sid-1" }));
   testSpy = vi.spyOn(opsApi, "testConnectionDraft").mockResolvedValue(connected());
-  useDomainStore.setState({ servers: [], groups: [], credentials: [], saveServer });
+  useDomainStore.setState({
+    servers: [],
+    groups: [],
+    credentials: [],
+    saveServer: saveServer as unknown as (server: ServerRecord) => Promise<ServerRecord>,
+  });
   useSessionStore.setState({ sessions: {}, challenge: null });
 });
 
@@ -198,11 +208,44 @@ describe("超能新建服务器：测试草稿后才能保存", () => {
     expect(document.body.textContent).toContain("服务器尚未保存");
   });
 
-  it("未测试时点保存会明确要求先测试", async () => {
+  it("未测试时按 Ctrl/Cmd+S 只提示先测试，不保存", async () => {
     await mount(draftServer());
-    await click("保存并创建任务");
+    expect(button("保存并创建任务")!.disabled).toBe(true);
+    hostInput().focus();
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+    });
     expect(saveServer).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("先测试连接");
+  });
+});
+
+describe("已保存服务器与普通模式", () => {
+  it("编辑已保存服务器时，测试用的是表单里未保存的新值", async () => {
+    const saved = { ...draftServer(), id: "srv-saved" };
+    useDomainStore.setState({ servers: [saved] });
+    await mount(saved);
+    await typeInto(hostInput(), "10.0.0.55");
+    await click("测试连接");
+
+    expect(testSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ host: "10.0.0.55", username: "root" }),
+    );
+  });
+
+  it("普通模式不要求先测试，保存按钮照常可用", async () => {
+    await mount(draftServer(), { plain: true });
+    const save = holder!.querySelector<HTMLButtonElement>('[data-testid="server-save"]')!;
+    expect(save.disabled).toBe(false);
+    await act(async () => {
+      holder!.querySelector("form")!.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(saveServer).toHaveBeenCalledTimes(1);
+    expect(testSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -235,15 +278,17 @@ describe("临时认证（不保存凭证）", () => {
   it("临时私钥与其口令按私钥方式传下去", async () => {
     await mount(draftServer());
     await click("仅本次使用（不保存凭证）");
-    // 类型切到私钥：Select 是原生 select，直接改值触发 change。
-    const select = document.body.querySelector<HTMLSelectElement>("select")!;
+    // 类型切到私钥：Select 是自定义浮层，先点触发器再点选项。
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(
-        select,
-        "private_key",
-      );
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      document.body
+        .querySelector<HTMLButtonElement>('button[aria-label="身份认证"]')!
+        .click();
     });
+    const option = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+      (node) => node.textContent?.trim() === "私钥",
+    );
+    expect(option).toBeTruthy();
+    await act(async () => option!.click());
     const key = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
     await typeInto(key, "-----BEGIN OPENSSH PRIVATE KEY-----fixture");
     const passphrase = document.body.querySelector<HTMLInputElement>(
@@ -276,7 +321,7 @@ describe("主机指纹", () => {
         fingerprint_type: "ssh-ed25519",
       })
       .mockResolvedValueOnce(connected());
-    const trust = vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(undefined);
+    const trust = vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(null);
     await mount(draftServer());
     await click("测试连接");
 
@@ -306,7 +351,7 @@ describe("主机指纹", () => {
       fingerprint: "SHA256:new",
       fingerprint_type: "ssh-ed25519",
     });
-    vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(undefined);
+    vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(null);
     await mount(draftServer());
     await click("测试连接");
     await act(async () => {

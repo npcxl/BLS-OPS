@@ -80,7 +80,8 @@ export type HostKeyChallengeResult =
  * 重新建连），本模块只负责把"哪个端点、什么指纹"原样交出去。
  */
 export type ConnectAttempt =
-  | { kind: "connected"; sessionId: string }
+  /** `reused`：直接复用了已有活连接（不是这次新建的）。 */
+  | { kind: "connected"; sessionId: string; reused?: boolean }
   | { kind: "challenge"; sessionId: string; result: HostKeyChallengeResult }
   | { kind: "error"; message: string };
 
@@ -151,7 +152,7 @@ export async function connectExtremeSession(
     }
   } else if (options.reuse !== false) {
     const ready = await liveSessionFor(server.id);
-    if (ready) return { kind: "connected", sessionId: ready };
+    if (ready) return { kind: "connected", sessionId: ready, reused: true };
   }
 
   const sessionId = crypto.randomUUID();

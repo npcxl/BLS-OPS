@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Server, X } from "@/components/icons";
-import type { ServerRecord } from "@/api/ops-api";
+import { opsApi, type ServerRecord } from "@/api/ops-api";
 import type { TransientAuth } from "@/api/types/ssh";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
@@ -47,6 +47,22 @@ export function NewTaskPage({
   }>({ phase: "idle" });
   const entering = useRef(false);
   const enterRef = useRef<((server: ServerRecord) => Promise<void>) | null>(null);
+  /** 本页发起过的会话：页面关闭时只清掉属于自己的指纹确认弹窗。 */
+  const ownedSessions = useRef<Set<string>>(new Set());
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useEffect(
+    () => () => {
+      const challenge = useSessionStore.getState().challenge;
+      if (challenge && ownedSessions.current.has(challenge.sessionId)) {
+        useSessionStore.setState({ challenge: null });
+      }
+    },
+    [],
+  );
 
   const needle = query.trim().toLowerCase();
   /*
@@ -82,6 +98,13 @@ export function NewTaskPage({
     if (sessionId) useSessionStore.getState().remove(sessionId);
   };
 
+  /** 用户已经改选 / 关闭草稿：这次连接的结果不能套到新界面上。 */
+  const discardNewSession = (attempt: Extract<ConnectAttempt, { kind: "connected" }>) => {
+    if (attempt.reused) return;
+    void opsApi.sshDisconnect(attempt.sessionId).catch(() => undefined);
+    dropSession(attempt.sessionId);
+  };
+
   /** 连上之后再进入对话；连接期间页面保持原样。 */
   const enterSelected = async (server: ServerRecord) => {
     if (entering.current) return;
@@ -90,12 +113,18 @@ export function NewTaskPage({
     try {
       const attempt: ConnectAttempt = await connectExtremeSession(server, { reuse: true });
       if (attempt.kind === "connected") {
+        // 连接期间用户改选了别的服务器：不要把结果套到新选择上。
+        if (selectedIdRef.current !== server.id) {
+          discardNewSession(attempt);
+          return;
+        }
         enterExtremeWithSession(server, attempt.sessionId, { newWorkspace: true });
         onEntered?.();
         return;
       }
       if (attempt.kind === "challenge") {
         setEnter({ phase: "challenge" });
+        ownedSessions.current.add(attempt.sessionId);
         raiseHostKeyChallenge(attempt.result, {
           retry: () => {
             dropSession(attempt.sessionId);
@@ -120,8 +149,16 @@ export function NewTaskPage({
     saved: ServerRecord,
     auth: TransientAuth,
   ): Promise<ConnectAttempt> => {
+    // 表单已被关闭 / 用户改选了别的服务器：不替一个已离开的流程建连。
+    if (!draftRef.current || draftRef.current.id !== saved.id) {
+      return { kind: "error", message: t("已取消添加服务器") };
+    }
     const attempt = await connectExtremeSession(saved, { reuse: true, transient: auth });
     if (attempt.kind === "connected") {
+      if (!draftRef.current || draftRef.current.id !== saved.id) {
+        discardNewSession(attempt);
+        return { kind: "error", message: t("已取消添加服务器") };
+      }
       enterExtremeWithSession(saved, attempt.sessionId, { newWorkspace: true });
       onEntered?.();
     }

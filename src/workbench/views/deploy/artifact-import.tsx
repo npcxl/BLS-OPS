@@ -422,7 +422,7 @@ export function ArtifactImportPanel({
             type="button"
             disabled={busy || applicationId === ""}
             onClick={() => void startImport()}
-            className="rounded-[8px] bg-accent px-3 py-1 text-11 font-medium text-white disabled:opacity-50"
+            className="rounded-[8px] bg-accent px-3 py-1 text-11 font-medium text-surface-1 disabled:opacity-50"
           >
             {t("Start import")}
           </button>
@@ -595,7 +595,7 @@ export function ArtifactImportPanel({
                 (pending.security?.findings ?? []).some((finding) => finding.blocking)
               }
               onClick={() => void confirmImport()}
-              className="rounded-[8px] bg-accent px-3 py-1 text-11 font-medium text-white disabled:opacity-50"
+              className="rounded-[8px] bg-accent px-3 py-1 text-11 font-medium text-surface-1 disabled:opacity-50"
             >
               {t("Confirm import")}
             </button>

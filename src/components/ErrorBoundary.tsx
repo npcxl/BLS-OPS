@@ -58,7 +58,7 @@ export class ErrorBoundary extends Component<Props, State> {
           <button
             type="button"
             onClick={this.handleRetry}
-            className="flex h-8 items-center rounded-[8px] bg-accent px-4 text-12 font-medium text-white hover:opacity-90"
+            className="flex h-8 items-center rounded-[8px] bg-accent px-4 text-12 font-medium text-surface-1 hover:opacity-90"
           >
             {i18n.t("Retry")}
           </button>

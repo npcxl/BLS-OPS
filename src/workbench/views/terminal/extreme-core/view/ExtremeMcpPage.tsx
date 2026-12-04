@@ -1,3 +1,4 @@
+import { Toggle } from "@/components/ui/toggle";
 /**
  * 超能模式 → MCP：市场 / 我的连接。
  *
@@ -1512,24 +1513,11 @@ export function ExtremeMcpPage({
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={server.enabled}
-                          aria-label={server.enabled ? t("停用服务") : t("启用服务")}
-                          onClick={() => void toggleServer(server, !server.enabled)}
-                          className={cn(
-                            "relative h-4 w-7 rounded-full transition-colors",
-                            server.enabled ? "bg-accent/75" : "bg-surface-active",
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "absolute top-0.5 size-3 rounded-full bg-surface-1 transition-[left]",
-                              server.enabled ? "left-3.5" : "left-0.5",
-                            )}
-                          />
-                        </button>
+                        <Toggle
+                          checked={server.enabled}
+                          label={server.enabled ? t("停用服务") : t("启用服务")}
+                          onChange={(next) => void toggleServer(server, next)}
+                        />
                         <Button
                           variant="ghost"
                           size="xs"

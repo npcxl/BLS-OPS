@@ -9,6 +9,7 @@
 
 :root {
   color-scheme: light;
+  accent-color: rgb(var(--accent));
 
   /* RGB channel tokens so Tailwind opacity modifiers keep working. */
   --app: 244 247 252;
@@ -25,8 +26,8 @@
   --fg-muted: 76 86 99;
   --fg-subtle: 111 123 140;
 
-  --accent: 49 117 241;
-  --accent-soft: 227 238 255;
+  --accent: 38 38 38;
+  --accent-soft: 238 238 238;
 
   --ai: 125 95 220;
   --ai-soft: 240 235 255;
@@ -54,8 +55,8 @@
   /* ── 数据网格选择态 ──
    * 选择是"薄薄一层膜"，不是实心色块：亮色主题用低透明度 accent，
    * 深色主题（见下方）再降一档，避免盖住等宽文本或变成高亮条。 */
-  --grid-selection-bg: rgb(49 117 241 / 0.12);
-  --grid-selection-border: rgb(49 117 241 / 0.55);
+  --grid-selection-bg: rgb(var(--accent) / 0.09);
+  --grid-selection-border: rgb(var(--accent) / 0.48);
 
   /* ── 右键菜单项悬停 / 选中态 ──
    * 与超能模式（Select / 会话列表 / 服务菜单）保持同一套中性色阶，
@@ -89,7 +90,7 @@
   --inspector: 249 251 254;
   --overlay: 255 255 255;
   --divider: 220 227 237;
-  --focus-ring: 49 117 241;
+  --focus-ring: 75 75 75;
 
   /* ── 发丝分隔 / 极淡描边 ──
    * Antigravity 语言里结构靠色阶，不靠线条；仍需要分隔的地方只允许这一档
@@ -115,8 +116,8 @@
   --fg-muted: 170 179 192;
   --fg-subtle: 123 133 147;
 
-  --accent: 91 156 255;
-  --accent-soft: 21 42 71;
+  --accent: 225 225 225;
+  --accent-soft: 54 54 54;
 
   --ai: 179 157 255;
   --ai-soft: 36 28 61;
@@ -135,8 +136,8 @@
   --warning: 240 187 78;
   --danger: 242 96 87;
 
-  --grid-selection-bg: rgb(91 156 255 / 0.16);
-  --grid-selection-border: rgb(91 156 255 / 0.45);
+  --grid-selection-bg: rgb(var(--accent) / 0.12);
+  --grid-selection-border: rgb(var(--accent) / 0.45);
 
   /* 深色下保持与超能模式一致的中性轻提亮，柔和不抢眼。 */
   --menu-item-active: rgb(var(--fg) / 0.09);
@@ -157,7 +158,7 @@
   --inspector: 22 25 32;
   --overlay: 30 34 43;
   --divider: 46 54 68;
-  --focus-ring: 91 156 255;
+  --focus-ring: 195 195 195;
 
   /* 深色下的发丝线用白色低透明度：用深色只会"看不见"，用纯黑会成一道沟。 */
   --hairline: rgb(255 255 255 / 0.07);

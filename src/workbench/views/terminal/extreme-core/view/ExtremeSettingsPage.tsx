@@ -8,19 +8,29 @@
  *
  * 只放**已经接到执行链路**的选项；模型/连接类仍走原有保存与测试流程。
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Cpu, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
+import { Cpu, History, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/input";
+import { Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
-import { opsApi } from "@/api/ops-api";
+import { cn } from "@/lib/cn";
+import {
+  opsApi,
+  toErrorMessage,
+  type ExtremeChatImportPreview,
+} from "@/api/ops-api";
 import { isMacOS, modKeyLabel } from "@/lib/platform";
 import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
 import {
+  appendImportedWorkspaces,
   effectiveModelSetting,
+  flushWorkspacesToDb,
   useExtremeStore,
   type ModelSetting,
 } from "@/stores/extreme-store";
+import type { ExtremeWorkspace } from "../workspace-history";
 import {
   APPROVAL_TIMEOUT_OPTIONS,
   COMMAND_TIMEOUT_OPTIONS,
@@ -53,6 +63,7 @@ const CATEGORIES: readonly SettingsNavItem<ExtremeSettingsCategory>[] = [
   { id: "conversation", title: "对话与上下文", icon: Quote },
   { id: "execution", title: "执行与计划", icon: ListTodo },
   { id: "notifications", title: "通知", icon: Inbox },
+  { id: "backup", title: "恢复与备份", icon: History },
   { id: "appearance", title: "界面与动效", icon: Monitor },
 ];
 
@@ -148,6 +159,13 @@ function SelectBox<T extends string | number>({
   );
 }
 
+function formatArchiveSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function ExtremeSettingsPage({
   onManagePermissions,
   onManageMcp,
@@ -160,6 +178,8 @@ export function ExtremeSettingsPage({
   const setCategory = useSettingsNavigation((state) => state.setExtremeCategory);
   const settings = useExtremeSettingsStore();
   const workspaceId = useExtremeStore((state) => state.workspaceId);
+  const workspaceCount = useExtremeStore((state) => state.workspaces.length);
+  const workspaces = useExtremeStore((state) => state.workspaces);
   const chatPrefs = useExtremeStore((state) => state.chatPrefs);
   const modelSettings = useExtremeStore((state) => state.modelSettings);
   const modelOverrides = useExtremeStore((state) => state.modelSettingsByWorkspace);
@@ -168,6 +188,18 @@ export function ExtremeSettingsPage({
   const resetModelSetting = useExtremeStore((state) => state.resetModelSetting);
   const providersVersion = useAiProvidersVersion();
   const [providers, setProviders] = useState<ProviderChoice[]>([]);
+  const [archiveBusy, setArchiveBusy] = useState<"export" | "import" | null>(null);
+  const [archiveNotice, setArchiveNotice] = useState<{
+    tone: "success" | "danger";
+    text: string;
+  } | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    path: string;
+    preview: ExtremeChatImportPreview;
+  } | null>(null);
+  /** 会话选择在独立弹窗中完成。 */
+  const [exportPickerOpen, setExportPickerOpen] = useState(false);
+  const [exportSelected, setExportSelected] = useState<string[]>([]);
 
   useEffect(() => {
     let live = true;
@@ -268,6 +300,112 @@ export function ExtremeSettingsPage({
     useExtremeStore.getState().applyDefaultChatPrefs();
   };
 
+  /** 可导出的对话：最近活跃的排前面，与左栏顺序一致。 */
+  const exportCandidates = useMemo(
+    () => [...workspaces].sort((a, b) => b.updatedAt - a.updatedAt),
+    [workspaces],
+  );
+  const allExportSelected =
+    exportCandidates.length > 0 && exportSelected.length === exportCandidates.length;
+  const workspaceLabel = useCallback(
+    (workspace: ExtremeWorkspace) => {
+      const custom = workspace.title?.trim();
+      if (custom) return custom;
+      const first = workspace.messages.find((message) => message.role === "user")?.text.trim();
+      return first ? first.slice(0, 60) : t("新对话");
+    },
+    [t],
+  );
+
+  const handleExportChats = useCallback(
+    async () => {
+      if (exportSelected.length === 0) return;
+      setArchiveBusy("export");
+      setArchiveNotice(null);
+      try {
+        const { save } = await import("@tauri-apps/plugin-dialog");
+        const date = new Date().toISOString().slice(0, 10);
+        const path = await save({
+          defaultPath: `bls-ops-chats-${date}.blschat`,
+          filters: [{ name: t("BLS-OPS 对话备份"), extensions: ["blschat"] }],
+        });
+        if (!path) return;
+        // 先把内存中尚未防抖落库的当前会话同步进 SQLite，保证导出内容完整。
+        if (!(await flushWorkspacesToDb())) {
+          throw new Error(t("对话同步失败，未导出备份。请检查存储状态后重试。"));
+        }
+        const summary = await opsApi.extremeChatExport(path, exportSelected);
+        setExportPickerOpen(false);
+        setArchiveNotice({
+          tone: "success",
+          text: t(
+            "已导出 {{workspaces}} 条对话（{{messages}} 条消息、{{tasks}} 条任务，{{size}}）至 {{path}}",
+            {
+              workspaces: summary.workspaces,
+              messages: summary.messages,
+              tasks: summary.tasks,
+              size: formatArchiveSize(summary.bytes),
+              path: summary.path,
+            },
+          ),
+        });
+      } catch (cause) {
+        setArchiveNotice({ tone: "danger", text: toErrorMessage(cause) });
+      } finally {
+        setArchiveBusy(null);
+      }
+    },
+    [exportSelected, t],
+  );
+
+  const handlePickImportArchive = useCallback(async () => {
+    setArchiveBusy("import");
+    setArchiveNotice(null);
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        multiple: false,
+        filters: [{ name: t("BLS-OPS 对话备份"), extensions: ["blschat"] }],
+      });
+      if (!picked || Array.isArray(picked)) return;
+      const preview = await opsApi.extremeChatImportPreview(picked);
+      setPendingImport({ path: picked, preview });
+    } catch (cause) {
+      setArchiveNotice({ tone: "danger", text: toErrorMessage(cause) });
+    } finally {
+      setArchiveBusy(null);
+    }
+  }, [t]);
+
+  const handleConfirmImport = useCallback(async () => {
+    if (!pendingImport) return;
+    setArchiveBusy("import");
+    setArchiveNotice(null);
+    try {
+      const result = await opsApi.extremeChatImport(pendingImport.path);
+      const imported = Array.isArray(result.workspaces)
+        ? (result.workspaces as unknown as ExtremeWorkspace[])
+        : [];
+      appendImportedWorkspaces(imported);
+      setPendingImport(null);
+      setArchiveNotice({
+        tone: "success",
+        text: t(
+          "已导入 {{workspaces}} 条对话（{{messages}} 条消息、{{tasks}} 条任务），已重新分配全新 ID 并保留现有记录。",
+          {
+            workspaces: result.importedWorkspaces,
+            messages: result.importedMessages,
+            tasks: result.importedTasks,
+          },
+        ),
+      });
+    } catch (cause) {
+      setArchiveNotice({ tone: "danger", text: toErrorMessage(cause) });
+    } finally {
+      setArchiveBusy(null);
+    }
+  }, [pendingImport, t]);
+
   return (
     <SettingsLayout
       heading={t("设置")}
@@ -332,7 +470,7 @@ export function ExtremeSettingsPage({
           </Row>
           <Row
             label={t("默认思考强度")}
-            hint={t("新任务继承；MAX 仍会触发强制计划。切换模型时按模型实际支持的档位校验。")}
+            hint={t("新任务继承；AI 根据任务复杂度决定是否制定计划。切换模型时按模型实际支持的档位校验。")}
           >
             <SelectBox
               testId="default-effort"
@@ -452,6 +590,69 @@ export function ExtremeSettingsPage({
               {t("点击输入框的上下文用量可查看历史、附件、工具结果与裁剪情况；当前上下文和任务累计分别统计。")}
             </p>
           </div>
+
+        </Section>
+
+        <Section hidden={category !== "backup"}>
+          <div className="page-form-row flex-wrap gap-y-2">
+            <div className="min-w-[min(100%,220px)] flex-1">
+              <p className="page-form-label">{t("导出对话")}</p>
+              <p className="page-form-help">
+                {t(
+                  "打包为带完整性校验的 .blschat 文件。对话中输入的敏感信息可能包含在备份中，请妥善保管。",
+                )}
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              size="xs"
+              data-testid="extreme-chat-export-pick"
+              disabled={archiveBusy !== null || workspaceCount === 0}
+              onClick={() => {
+                setArchiveNotice(null);
+                setExportSelected(workspaceId && workspaces.some((item) => item.id === workspaceId) ? [workspaceId] : []);
+                setExportPickerOpen(true);
+              }}
+            >
+              {t("导出对话…")}
+            </Button>
+          </div>
+
+          <div className="page-form-row flex-wrap gap-y-2 border-t border-line/60 pt-3">
+            <div className="min-w-[min(100%,220px)] flex-1">
+              <p className="page-form-label">{t("导入对话")}</p>
+              <p className="page-form-help">
+                {t(
+                  "校验 .blschat 文件并预览内容，导入时自动为所有对话与任务分配全新 ID（按新增保存，不覆盖已有记录）。",
+                )}
+              </p>
+            </div>
+            <div className="ml-auto flex shrink-0 items-center">
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="extreme-chat-import-btn"
+                disabled={archiveBusy !== null}
+                onClick={() => void handlePickImportArchive()}
+              >
+                {archiveBusy === "import" && !pendingImport ? t("读取中…") : t("导入…")}
+              </Button>
+            </div>
+          </div>
+
+          {archiveNotice && (
+            <p
+              data-testid="extreme-chat-archive-notice"
+              className={cn(
+                "mx-3 mb-2 rounded-[8px] px-2.5 py-1.5 text-11 leading-relaxed",
+                archiveNotice.tone === "danger"
+                  ? "bg-danger/10 text-danger"
+                  : "bg-success/12 text-success",
+              )}
+            >
+              {archiveNotice.text}
+            </p>
+          )}
         </Section>
 
         <Section
@@ -635,6 +836,138 @@ export function ExtremeSettingsPage({
         </Section>
 
       </div>
+
+      <Modal
+        open={exportPickerOpen}
+        title={t("选择要导出的对话")}
+        description={t("选择要备份的对话。备份可能包含对话中的敏感信息，请妥善保管。")}
+        size="md"
+        busy={archiveBusy === "export"}
+        onClose={() => setExportPickerOpen(false)}
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" onClick={() => setExportPickerOpen(false)} disabled={archiveBusy !== null}>
+              {t("取消")}
+            </Button>
+            <Button variant="primary" data-testid="extreme-chat-export-selected"
+              disabled={archiveBusy !== null || exportSelected.length === 0}
+              onClick={() => void handleExportChats()}
+            >
+              {archiveBusy === "export" ? t("导出中…") : t("导出选中（{{n}}）", { n: exportSelected.length })}
+            </Button>
+          </div>
+        }
+      >
+        <div data-testid="extreme-chat-export-picker">
+          {archiveNotice?.tone === "danger" && (
+            <p role="alert" className="mb-3 rounded-lg bg-danger/[0.08] px-3 py-2 text-12 text-danger">
+              {archiveNotice.text}
+            </p>
+          )}
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-12 text-fg-muted">{t("已选 {{n}} / {{total}}", { n: exportSelected.length, total: exportCandidates.length })}</span>
+            <Button variant="ghost" size="xs" onClick={() => setExportSelected(allExportSelected ? [] : exportCandidates.map((item) => item.id))}>
+              {allExportSelected ? t("取消全选") : t("全选")}
+            </Button>
+          </div>
+          <div className="max-h-[min(50vh,360px)] space-y-1 overflow-y-auto rounded-xl bg-fg/[0.03] p-1">
+            {exportCandidates.map((workspace) => (
+              <label key={workspace.id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 py-2 hover:bg-fg/[0.06]">
+                <Checkbox checked={exportSelected.includes(workspace.id)} onChange={(event) =>
+                  setExportSelected((prev) => event.target.checked ? [...prev, workspace.id] : prev.filter((id) => id !== workspace.id))} />
+                <span className="min-w-0 flex-1 truncate text-13 text-fg">{workspaceLabel(workspace)}</span>
+                <span className="max-w-[35%] shrink truncate text-11 text-fg-subtle">{workspace.server}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={pendingImport !== null}
+        width={480}
+        title={t("导入对话")}
+        description={
+          pendingImport
+            ? t("来自 {{path}} · 版本 {{version}} · {{size}}", {
+                path: pendingImport.path,
+                version: pendingImport.preview.appVersion || "—",
+                size: formatArchiveSize(pendingImport.preview.bytes),
+              })
+            : undefined
+        }
+        onClose={() => {
+          if (archiveBusy !== "import") setPendingImport(null);
+        }}
+      >
+        {pendingImport && (
+          <div data-testid="extreme-chat-import-modal" className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2 rounded-[10px] bg-fg/[0.04] px-3 py-2 text-11 text-fg">
+              <span>
+                {t("{{workspaces}} 条对话 · {{messages}} 条消息 · {{tasks}} 条任务", {
+                  workspaces: pendingImport.preview.workspaces,
+                  messages: pendingImport.preview.messages,
+                  tasks: pendingImport.preview.tasks,
+                })}
+              </span>
+            </div>
+
+            {pendingImport.preview.items.length > 0 && (
+              <div className="max-h-48 overflow-y-auto rounded-[10px] bg-fg/[0.03] p-1">
+                {pendingImport.preview.items.slice(0, 8).map((item, idx) => (
+                  <div
+                    key={`${item.title}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-11"
+                  >
+                    <span className="min-w-0 flex-1 truncate text-fg">
+                      {item.title || t("未命名对话")}
+                    </span>
+                    {item.server && (
+                      <span className="shrink-0 truncate text-10 text-fg-subtle">
+                        {item.server}
+                      </span>
+                    )}
+                    <span className="shrink-0 font-mono text-10 text-fg-subtle">
+                      {t("{{n}} 条消息", { n: item.messages })}
+                    </span>
+                  </div>
+                ))}
+                {pendingImport.preview.items.length > 8 && (
+                  <p className="px-2.5 py-1 text-10 text-fg-subtle">
+                    {t("其余 {{n}} 条对话", { n: pendingImport.preview.items.length - 8 })}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <p className="text-11 leading-relaxed text-fg-muted">
+              {t(
+                "导入将以新增方式保存，所有对话与关联任务均会重新分配全新 ID，不会覆盖或影响现有记录。",
+              )}
+            </p>
+
+            <div className="mt-1 flex items-center justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={archiveBusy === "import"}
+                onClick={() => setPendingImport(null)}
+              >
+                {t("取消")}
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="extreme-chat-import-confirm"
+                disabled={archiveBusy === "import"}
+                onClick={() => void handleConfirmImport()}
+              >
+                {archiveBusy === "import" ? t("导入中…") : t("确认导入（新增）")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </SettingsLayout>
   );
 }

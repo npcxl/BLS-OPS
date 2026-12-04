@@ -1,3 +1,4 @@
+import { Toggle } from "@/components/ui/toggle";
 /**
  * 超能模式 → 权限：操作权限（默认值 / 当前任务覆盖）与备份策略。
  *
@@ -91,24 +92,7 @@ function ToggleRow({
         <p className="text-12 text-fg">{t(title)}</p>
         <p className="mt-0.5 text-10 leading-4 text-fg-subtle">{t(description)}</p>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={t(title)}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          "relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors duration-[140ms] ease-out focus-visible:outline-2 focus-visible:outline-accent",
-          checked ? "bg-accent/80" : "bg-surface-active",
-        )}
-      >
-        <span
-          className={cn(
-            "absolute top-0.5 size-4 rounded-full bg-surface-1 shadow-sm transition-[left] duration-[140ms] ease-out",
-            checked ? "left-[18px]" : "left-0.5",
-          )}
-        />
-      </button>
+      <Toggle label={t(title)} checked={checked} onChange={onChange} className="mt-0.5" />
     </div>
   );
 }

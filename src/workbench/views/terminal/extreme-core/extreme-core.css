@@ -633,6 +633,56 @@
 .extreme-core-turn .extreme-core-markdown > :last-child { margin-bottom: 0; }
 .extreme-core-turn-stage { font-size: 12px; }
 
+/* ---------------- Antigravity 风格流式呈现与柔和渐入 ---------------- */
+@keyframes extreme-stream-rise {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes extreme-stream-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 已定稿块与实时流式尾块之间保持与完整 Markdown 一致的段间距，切换时零跳动。 */
+.extreme-core-markdown-live > .extreme-core-stream-tail {
+  margin-block-start: .65em;
+}
+.extreme-core-markdown-live > .extreme-core-stream-tail:first-child {
+  margin-block-start: 0;
+}
+
+/* 实时流式尾块里新长出的列表项、表格行与代码块轻柔淡入，避免整块硬切。 */
+.extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote) {
+  animation: extreme-stream-fade 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 流式对话中新增的步骤 / 卡片 / 状态条柔和浮现（历史回放不触发）。 */
+.extreme-core-reply-enter,
+.extreme-core-turn[data-live="true"] > :is(.extreme-core-step, .extreme-core-step-group, .extreme-core-turn-note, .extreme-core-question),
+.extreme-core-turn-stage-enter {
+  animation: extreme-stream-rise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote),
+  .extreme-core-reply-enter,
+  .extreme-core-turn[data-live="true"] > :is(.extreme-core-step, .extreme-core-step-group, .extreme-core-turn-note, .extreme-core-question),
+  .extreme-core-turn-stage-enter {
+    animation: none;
+  }
+}
+
 .extreme-core-scroll-indicator {
   position: relative;
   display: grid;

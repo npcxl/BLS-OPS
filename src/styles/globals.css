@@ -4,6 +4,7 @@
  */
 
 @import "tailwindcss";
+@import "konsta/react/theme.css";
 @import "./tokens.css";
 @import "./pages.css";
 

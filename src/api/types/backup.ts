@@ -45,3 +45,40 @@ export interface BackupImportResult {
   /** 备份里带的偏好，前端写入 localStorage。 */
   settings?: unknown;
 }
+
+/** 超能对话压缩备份（`.blschat`）导出摘要。 */
+export interface ExtremeChatExportSummary {
+  path: string;
+  bytes: number;
+  uncompressedBytes: number;
+  exportedAt: number;
+  workspaces: number;
+  messages: number;
+  tasks: number;
+}
+
+export interface ExtremeChatPreviewItem {
+  title: string;
+  server: string;
+  messages: number;
+  updatedAt: number;
+}
+
+/** 超能对话导入前校验预览（只读，不写库）。 */
+export interface ExtremeChatImportPreview {
+  appVersion: string;
+  exportedAt: number;
+  bytes: number;
+  workspaces: number;
+  messages: number;
+  tasks: number;
+  items: ExtremeChatPreviewItem[];
+}
+
+/** 超能对话导入结果（全量重分配 ID 后的新增对话列表）。 */
+export interface ExtremeChatImportResult {
+  importedWorkspaces: number;
+  importedMessages: number;
+  importedTasks: number;
+  workspaces: Record<string, unknown>[];
+}

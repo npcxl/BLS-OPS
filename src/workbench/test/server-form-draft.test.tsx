@@ -63,7 +63,7 @@ const hostInput = () => fieldInput("主机")!;
 let root: Root | null = null;
 let holder: HTMLDivElement | null = null;
 let testSpy: ReturnType<typeof vi.spyOn>;
-let saveServer: ReturnType<typeof vi.fn>;
+let saveServer: ReturnType<typeof vi.fn<(server: ServerRecord) => Promise<ServerRecord>>>;
 let onCreateTask: ReturnType<typeof vi.fn>;
 
 const draftServer = (): ServerRecord => ({
@@ -218,7 +218,7 @@ describe("超能新建服务器：测试草稿后才能保存", () => {
       );
     });
     expect(saveServer).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("先测试连接");
+    expect(document.body.textContent).toContain("先测试当前配置");
   });
 });
 
@@ -278,15 +278,11 @@ describe("临时认证（不保存凭证）", () => {
   it("临时私钥与其口令按私钥方式传下去", async () => {
     await mount(draftServer());
     await click("仅本次使用（不保存凭证）");
-    // 类型切到私钥：Select 是自定义浮层，先点触发器再点选项。
-    await act(async () => {
-      document.body
-        .querySelector<HTMLButtonElement>('button[aria-label="身份认证"]')!
-        .click();
-    });
-    const option = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
-      (node) => node.textContent?.trim() === "私钥",
-    );
+    // 类型切到私钥：使用自定义选择器的真实交互。
+    const select = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t("Authentication")}"]`)!;
+    await act(async () => select.click());
+    const option = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((node) => node.textContent?.trim() === i18n.t("Private key"));
     expect(option).toBeTruthy();
     await act(async () => option!.click());
     const key = document.body.querySelector<HTMLTextAreaElement>("textarea")!;

@@ -2791,6 +2791,39 @@ function persistLastWorkspace(map: Record<string, string>) {
 }
 
 /**
+ * 立刻把当前内存中的全部对话（含正在打开的会话草稿与消息）落到 SQLite，
+ * 供导出等依赖数据库最新快照的动作在执行前调用。
+ */
+export async function flushWorkspacesToDb(): Promise<boolean> {
+  cancelScheduledPersist();
+  const workspaces = captureWorkspace(useExtremeStore.getState());
+  const ok = await saveWorkspacesToDb(workspaces);
+  if (ok) markDbMigrated();
+  writeWorkspaces(workspaces);
+  return ok;
+}
+
+/**
+ * 将导入接口返回的新增对话合入内存与本地缓存（后端已原子写入 SQLite 并重分配全部 ID）。
+ * 保持 `hydratingWorkspaces = true` 避免触发重复的全量 DB 覆盖写。
+ */
+export function appendImportedWorkspaces(imported: ExtremeWorkspace[]): void {
+  if (imported.length === 0) return;
+  hydratingWorkspaces = true;
+  try {
+    const current = captureWorkspace(useExtremeStore.getState());
+    const existingIds = new Set(current.map((entry) => entry.id));
+    const fresh = imported.filter((entry) => entry.id && !existingIds.has(entry.id));
+    if (fresh.length === 0) return;
+    const merged = [...fresh, ...current].sort((a, b) => b.updatedAt - a.updatedAt);
+    useExtremeStore.setState({ workspaces: merged });
+    writeWorkspaces(merged);
+  } finally {
+    hydratingWorkspaces = false;
+  }
+}
+
+/**
  * 立刻把"当前选中 + 工作区内容"落盘。
  *
  * 正常路径是 250ms 防抖；`pagehide` 与测试用这个同步版本，避免"刚发完消息就

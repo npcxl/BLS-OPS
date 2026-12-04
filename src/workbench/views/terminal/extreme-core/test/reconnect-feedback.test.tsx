@@ -60,6 +60,19 @@ describe("右侧断连悬浮弹窗与重连反馈", () => {
     await act(async () => root.unmount());
   });
 
+  it("新任务欢迎页的提示和成功回执居中，已有对话保持右上角", async () => {
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const props = { serverExists: true, reconnecting: false, onReconnect: () => undefined };
+    await act(async () => root.render(<ServerConnectionPopover {...props} disconnected centered />));
+    expect(holder.querySelector('[data-testid="server-connection-popover"]')?.className).toContain("left-1/2");
+    await act(async () => root.render(<ServerConnectionPopover {...props} disconnected={false} reconnectedName="aliyun" centered />));
+    expect(holder.querySelector('[data-testid="server-connection-popover"]')?.className).toContain("left-1/2");
+    await act(async () => root.render(<ServerConnectionPopover {...props} disconnected />));
+    expect(holder.querySelector('[data-testid="server-connection-popover"]')?.className).toContain("right-3");
+    await act(async () => root.unmount());
+  });
+
   it("重连中展示加载态并禁用按钮，失败后显示原因与重试，成功后给短暂回执", async () => {
     const holder = document.body.appendChild(document.createElement("div"));
     const root = createRoot(holder);

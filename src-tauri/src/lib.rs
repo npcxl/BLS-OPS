@@ -37,6 +37,8 @@ pub mod editor_history;
 pub mod editor_sync;
 /// 服务器运行环境探测（Nginx 在宿主机 / Docker / Compose）。纯逻辑 + 只读采集。
 pub mod env_probe;
+/// 超能模式对话的压缩导出与安全导入（`.blschat`，含 SHA-256 校验与全量 ID 重分配）。
+pub mod extreme_chat_archive;
 /// journald log querying (P3-1.2).
 pub mod journal;
 mod keyring;
@@ -563,6 +565,9 @@ pub fn run() {
             commands::extreme_task_save,
             commands::extreme_workspace_list,
             commands::extreme_workspace_sync,
+            commands::extreme_chat_export,
+            commands::extreme_chat_import_preview,
+            commands::extreme_chat_import,
             commands::extreme_memory_list,
             commands::extreme_memory_context,
             commands::extreme_memory_save,

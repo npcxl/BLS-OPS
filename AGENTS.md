@@ -13,3 +13,11 @@ Design Extreme Mode as an adaptive, general-purpose operations agent. Users expr
 - Keep progress concise and truthful. Preserve task context, tool results, and real task state across the conversation. Let the agent adapt its plan to the evidence instead of forcing every request through a predetermined sequence.
 
 When changing these features, preserve existing user data, task isolation, permission enforcement, and working specialized integrations. Validate changes through the normal conversation and service-card entry points, including an unfamiliar service that has no dedicated adapter.
+
+## Cross-platform compatibility
+
+All new and modified application features must support macOS as well as Windows. Check platform-specific behavior and existing abstractions before implementing changes, including filesystem paths and permissions, process execution, window and WebView behavior, keyboard shortcuts, scrolling, menus, and native integrations where relevant. Use platform-appropriate APIs and fallbacks rather than assuming Windows behavior. Preserve existing Windows functionality. Run relevant checks on the available platform, and clearly report when macOS behavior has not been verified on a Mac; do not claim cross-platform verification based only on Windows tests.
+
+## File size and maintainability
+
+New source code files must not exceed 1,000 physical lines, including blank lines and comments. Organize code into cohesive components and modules with clear responsibilities; split files before they become difficult to understand or maintain, even if they are below this limit. When extending an existing large file, prefer extracting related responsibilities into focused modules while preserving behavior and compatibility. Avoid splitting code arbitrarily or introducing unnecessary indirection solely to reduce line counts.

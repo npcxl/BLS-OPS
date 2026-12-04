@@ -1355,6 +1355,9 @@ pub fn append_tool_schemas(
             parameters["type"] = json!("object");
         }
         if plan_required {
+            if parameters.get("properties").is_none() {
+                parameters["properties"] = json!({});
+            }
             if let Some(properties) = parameters
                 .get_mut("properties")
                 .and_then(Value::as_object_mut)

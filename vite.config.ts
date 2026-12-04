@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,8 @@ export default defineConfig(async () => ({
 
   test: {
     environment: "happy-dom",
+    exclude: [...configDefaults.exclude, "**/.worktrees/**"],
+    maxWorkers: 2,
     // 剪贴板在测试环境没有 Tauri IPC 后端，统一替身（见文件内说明）。
     setupFiles: ["./src/test/setup-clipboard.ts"],
     // 全量并行跑 235 个测试文件时，重型 ExtremeCoreView 集成用例偶发超过默认 5s。

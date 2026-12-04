@@ -22,9 +22,9 @@ export function terminalTheme(dark: boolean): Record<string, string> {
     ? {
         background: "#0d1117",
         foreground: "#c9d1d9",
-        cursor: "#5b9cff",
+        cursor: "#e1e1e1",
         cursorAccent: "#0d1117",
-        selectionBackground: "rgba(91,156,255,0.35)",
+        selectionBackground: "rgba(225,225,225,0.25)",
         black: "#16181d",
         red: "#f26057",
         green: "#4fd186",
@@ -45,9 +45,9 @@ export function terminalTheme(dark: boolean): Record<string, string> {
     : {
         background: "#f4f7fc",
         foreground: "#1f2329",
-        cursor: "#3175f1",
+        cursor: "#262626",
         cursorAccent: "#ffffff",
-        selectionBackground: "rgba(49,117,241,0.25)",
+        selectionBackground: "rgba(38,38,38,0.18)",
         // 亮色下这批值是 VS Code Light+ 的标准 ANSI 色：绿/黄/青都是**亮**
         // 的，当背景用时黑字依然读得清，当文字用时在白底上也够醒目。
         black: "#000000",

@@ -234,7 +234,7 @@ export function QuestionCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-11 text-fg-muted">
         <div className="flex items-center gap-2">
-          <span className="rounded-full bg-accent/12 px-2 py-0.5 text-11 font-medium text-accent">
+          <span className="rounded-md bg-fg/[0.06] px-2 py-0.5 text-11 font-medium text-fg-muted">
             {question.kind === "single" ? t("单选") : t("多选")}
           </span>
           <span className="text-12 text-fg-muted">
@@ -251,7 +251,7 @@ export function QuestionCard({
         {question.question}
       </p>
 
-      <div className="mt-3 flex flex-col gap-1.5">
+      <div className="mt-3 flex flex-col gap-2">
         {question.options.map((option, index) => {
           const selected =
             question.kind === "single"
@@ -267,10 +267,10 @@ export function QuestionCard({
               disabled={!interactive || busy}
               onClick={() => chooseOption(option.id)}
               className={cn(
-                "group flex min-h-10 items-center gap-3 rounded-xl border px-3 py-2 text-left text-13 leading-5 transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
+                "group flex min-h-11 items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-14 leading-5 transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none",
                 selected
-                  ? "border-accent/55 bg-accent/[0.08] text-fg shadow-[0_0_0_1px_rgb(var(--accent)/0.14)]"
-                  : "border-line/65 bg-surface-2/35 text-fg-muted hover:border-line-strong hover:bg-surface-hover/70 hover:text-fg",
+                  ? "border-fg/25 bg-fg/[0.07] text-fg"
+                  : "border-line/55 bg-surface-2/35 text-fg-muted hover:border-line-strong hover:bg-fg/[0.04] hover:text-fg",
                 (!interactive || busy) && "cursor-default opacity-70",
               )}
             >
@@ -311,9 +311,9 @@ export function QuestionCard({
         {question.allowCustom && (
           <div
             className={cn(
-              "rounded-xl border px-3 py-2 transition-colors duration-150",
+              "rounded-xl border px-3.5 py-2.5 transition-colors duration-150 motion-reduce:transition-none",
               customSelected
-                ? "border-accent/55 bg-accent/[0.06] shadow-[0_0_0_1px_rgb(var(--accent)/0.12)]"
+                ? "border-fg/25 bg-fg/[0.07]"
                 : "border-line/65 bg-surface-2/35 hover:border-line-strong",
             )}
           >
@@ -324,7 +324,7 @@ export function QuestionCard({
               data-testid="question-custom-toggle"
               disabled={!interactive || busy}
               onClick={chooseCustom}
-              className="flex min-h-6 w-full items-center gap-3 text-left text-13 leading-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              className="flex min-h-6 w-full items-center gap-3 text-left text-14 leading-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <span
                 className={cn(
@@ -383,8 +383,7 @@ export function QuestionCard({
         </span>
         <Button
           size="sm"
-          variant="ghost"
-          className="text-accent hover:bg-accent/12 hover:text-accent"
+          variant="primary"
           data-testid="question-submit"
           disabled={!canSubmit || busy}
           onClick={() => void submit()}

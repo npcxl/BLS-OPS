@@ -1,6 +1,6 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, Minus, Search, X } from "@/components/icons";
+import { ChevronDown, Minus, Search, X } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { CONTROL_HEIGHT, CONTROL_TEXT, controlBase } from "./input";
 
@@ -209,33 +209,6 @@ export function MacSearchField({ onClear, className, ...props }: MacSearchFieldP
         </button>
       )}
     </div>
-  );
-}
-
-export interface MacSwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onChange"> {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}
-
-export function MacSwitch({ checked, onChange, className, ...props }: MacSwitchProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      className={cn(
-        "relative inline-flex h-5 w-8 shrink-0 cursor-pointer rounded-full p-0.5 transition-colors duration-150",
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-        checked ? "bg-accent" : "bg-fg/[0.14]",
-        className,
-      )}
-      onClick={() => onChange(!checked)}
-      {...props}
-    >
-      <span className={cn("flex size-4 items-center justify-center rounded-full bg-white shadow-[0_1px_2px_rgb(15_23_42/0.22)] transition-transform duration-150", checked && "translate-x-3")}>
-        {checked && <Check className="size-2.5 text-accent" strokeWidth={3} aria-hidden="true" />}
-      </span>
-    </button>
   );
 }
 

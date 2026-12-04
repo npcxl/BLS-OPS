@@ -2082,6 +2082,7 @@ mod loop_tests {
     struct McpIo {
         base: FakeIo,
         calls: Mutex<Vec<String>>,
+        args: Mutex<Vec<Value>>,
         fail: bool,
     }
     impl McpIo {
@@ -2089,6 +2090,7 @@ mod loop_tests {
             Self {
                 base: FakeIo::new(replies),
                 calls: Mutex::new(Vec::new()),
+                args: Mutex::new(Vec::new()),
                 fail,
             }
         }
@@ -2127,10 +2129,11 @@ mod loop_tests {
         fn call_mcp<'a>(
             &'a self,
             binding: &'a crate::mcp::McpBinding,
-            _args: &'a Value,
+            args: &'a Value,
         ) -> IoFuture<'a, Result<String, String>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push(binding.tool.clone());
+                self.args.lock().unwrap().push(args.clone());
                 if self.fail {
                     Err("transport closed while calling tools/call".to_string())
                 } else {
@@ -2150,6 +2153,33 @@ mod loop_tests {
             input_schema: json!({"type":"object"}),
             read_only,
             config: crate::mcp::McpServerConfig::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_business_step_survives_with_and_without_a_plan() {
+        for planned in [false, true] {
+            let call = if planned {
+                r#"<tool name="mcp__selected__inspect">{"step":42,"bls_plan_step":"s1"}</tool>"#
+            } else {
+                r#"<tool name="mcp__selected__inspect">{"step":42}</tool>"#
+            };
+            let replies = if planned {
+                vec![r#"<tool name="submit_plan">{"steps":[{"id":"s1","title":"检查","action":"查询","verify":"有结果","kind":"probe"}]}</tool>"#, call, "done"]
+            } else {
+                vec![call, "done"]
+            };
+            let io = McpIo::new(&replies, false);
+            let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+            let mut input = loop_input(None);
+            let mut binding = mcp_binding("inspect", true);
+            binding.input_schema = json!({"type":"object","properties":{"step":{"type":"integer"}},"required":["step"]});
+            input.mcp_tools = vec![binding];
+            run_loop(&handle, &input, &io, None).await.unwrap();
+            assert_eq!(*io.args.lock().unwrap(), vec![json!({"step":42})]);
+            if planned {
+                assert_eq!(handle.snapshot().plan.unwrap().steps[0].state, "done");
+            }
         }
     }
 
@@ -3940,6 +3970,25 @@ mod loop_tests {
         r#"<tool name="run_shell">{"command":"uname -a","step":"s1"}</tool>"#;
     const STEP_WRITE_CALL: &str =
         r#"<tool name="run_shell">{"command":"systemctl restart nginx","step":"s1"}</tool>"#;
+
+    #[tokio::test]
+    async fn adaptive_plan_allows_simple_reads_without_a_plan() {
+        let io = FakeIo::new(&[READ_CALL, "完成。"]);
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        run_loop(&handle, &loop_input(None), &io, None).await.unwrap();
+        assert_eq!(io.executed().len(), 1);
+        assert!(handle.snapshot().plan.is_none());
+    }
+
+    #[tokio::test]
+    async fn adaptive_plan_tracks_an_explicit_plan_and_its_step() {
+        let io = FakeIo::new(&[PLAN_CALL, STEP_READ_CALL, "完成。"]);
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        run_loop(&handle, &loop_input(None), &io, None).await.unwrap();
+        assert_eq!(io.executed().len(), 1);
+        assert_eq!(handle.snapshot().plan.unwrap().steps[0].state, "done");
+        assert!(io.kinds().contains(&"plan_updated".to_string()));
+    }
 
     #[tokio::test]
     async fn revising_a_plan_keeps_the_latest_tool_result() {

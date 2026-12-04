@@ -556,11 +556,30 @@ impl OpenAiCompatibleAdvisor {
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             let bytes = response.bytes().await.unwrap_or_default();
-            // 网关不支持 `tools` / 流式工具：退回纯文本，别让整条任务失败。
+            // 网关不支持 `tools` / 流式工具：优先退回纯文本流式，避免干等整段结束后一次性弹出；
+            // 纯文本流式也不可用时再退回非流式，并补推增量让前端平滑呈现。
             if matches!(status, 400 | 422) {
-                let content = self
-                    .chat_limited(fallback, cancel, max_output_tokens)
-                    .await?;
+                let mut emitted = false;
+                let content = match self
+                    .chat_stream(fallback.clone(), cancel, |delta| {
+                        emitted = true;
+                        on_delta(delta);
+                    })
+                    .await
+                {
+                    Ok(streamed) => streamed,
+                    Err(AiProviderError::Cancelled) => return Err(AiProviderError::Cancelled),
+                    Err(error) if emitted => return Err(error),
+                    Err(_) => {
+                        let plain = self
+                            .chat_limited(fallback, cancel, max_output_tokens)
+                            .await?;
+                        if !plain.is_empty() {
+                            on_delta(&plain);
+                        }
+                        plain
+                    }
+                };
                 return Ok(ToolReply {
                     message: serde_json::json!({ "role": "assistant", "content": content }),
                     content,

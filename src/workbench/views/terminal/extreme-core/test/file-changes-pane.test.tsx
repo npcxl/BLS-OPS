@@ -578,6 +578,15 @@ it("shows all changed files across runs and expands collapsed diffs when focus.s
     expect(holder.querySelector('[data-change-id="c-r1"]')).toBeTruthy();
     expect(holder.querySelector('[data-change-id="c-r2"]')).toBeNull();
 
+    /*
+     * 先让「从聊天点进来」的自动定位跑完（focus.changeId 会延迟 60ms 滚到该文件，
+     * 并把已经折叠的文件重新展开）。不等完就点折叠，会与它抢跑：机器慢时刚折叠
+     * 又被展开，断言就会看到 true。
+     */
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+
     // 折叠 schema.sql，验证「打开全部 Diff」会重新全部展开。
     const toggle = holder.querySelector<HTMLButtonElement>('[data-change-id="c-r1"] button[aria-expanded]')!;
     await act(async () => toggle.click());

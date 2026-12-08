@@ -578,10 +578,15 @@ it("shows all changed files across runs and expands collapsed diffs when focus.s
     expect(holder.querySelector('[data-change-id="c-r1"]')).toBeTruthy();
     expect(holder.querySelector('[data-change-id="c-r2"]')).toBeNull();
 
-    // 折叠 schema.sql，验证「打开全部 Diff」会重新全部展开
+    // 折叠 schema.sql，验证「打开全部 Diff」会重新全部展开。
     const toggle = holder.querySelector<HTMLButtonElement>('[data-change-id="c-r1"] button[aria-expanded]')!;
     await act(async () => toggle.click());
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // 重新查询：点击后组件可能重建节点，旧引用上的属性不会跟着更新。
+    expect(
+      holder
+        .querySelector('[data-change-id="c-r1"] button[aria-expanded]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
 
     // 2) 触发 focus.showAll（「打开全部 Diff」）：切到「全部变更」，两轮文件全部展示且均展开
     await act(async () =>

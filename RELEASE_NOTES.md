@@ -4,6 +4,7 @@
 - 纯文字回复不再显示「正在整理结果」，收尾更平滑，不再出现空转闪烁。
 - 消息时间轴、流式正文与补充指令的状态更准确，长对话里不再错位。
 - 命令输出与执行步骤的展示重新整理，长输出、失败原因与可复制内容更清楚。
+- 粘贴长文本、长引用与终端长输出自动转为会话内 `.txt` 文本片段，悬停可预览前 5 行，不混入服务器附件列表，且在当前轮与历史多轮中均可被 AI 完整读取。
 
 ### 服务与工作区
 - 服务列表、服务详情与筛选在窄窗口和长名称下保持可用，溢出内容不再挤压操作区。
@@ -32,6 +33,7 @@
 - Plain-text replies no longer show "organizing results", so the end of a run no longer flickers with an idle indicator.
 - Message timeline, streaming text and follow-up instruction states are more accurate in long conversations.
 - Command output and execution steps are reorganized so long output, failure reasons and copyable content are easier to read.
+- Long pasted text, long quotes and long terminal output are automatically converted into in-chat `.txt` text snippets with 5-line hover previews, kept separate from server upload attachments, and passed cleanly to the AI across both current and follow-up turns.
 
 ### Services and workspace
 - Service list, service details and filters stay usable with narrow windows and long names; overflowing content no longer squeezes the action area.

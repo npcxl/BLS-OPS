@@ -1046,6 +1046,7 @@ export function useAsk(deps: AskDeps) {
       remotePath: item.remotePath,
       path: item.path,
       read: attachmentReadState(item),
+      ...(item.inlineText ? { inlineText: true, text: item.text } : {}),
     }));
     /** 把这份快照挂到消息上（气泡展示与请求都用它）。 */
     const withSnapshot = (message: ExtremeMessage): ExtremeMessage => {

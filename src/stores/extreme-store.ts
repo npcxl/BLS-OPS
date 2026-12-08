@@ -61,6 +61,9 @@ export interface SentAttachment {
   path?: string;
   /** 当时的读取结果：没有正文也能凭路径让工具读。 */
   read?: "text" | "binary" | "failed" | "pending";
+  /** 会话内文本片段（粘贴 / 引用 / 终端输出）：不是服务器文件，正文随消息快照保存，历史回看与重试仍能完整给模型。 */
+  inlineText?: boolean;
+  text?: string;
 }
 
 /** 历史 / 桌面通知进入某次执行的定位请求（带递增 nonce 以区分对同一目标的多次点击）。 */

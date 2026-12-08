@@ -200,4 +200,62 @@ describe("buildMessages：本条消息的附件", () => {
       blocks.indexOf("--- index.html"),
     );
   });
+
+  it("多文字转成的会话内 .txt 片段完整附在用户轮次且不冒充服务器文件，历史轮次与快照也可读", () => {
+    const pastedBody = "关键日志段落：upstream timed out on 127.0.0.1:8091\n".repeat(10).trim();
+    const inlineFile: ExtremeAttachment = {
+      id: "snippet-pasted-text:1",
+      name: "pasted-text.txt",
+      size: pastedBody.length,
+      text: pastedBody,
+      binary: false,
+      inlineText: true,
+      state: "ready",
+    };
+    const msgWithInline: ExtremeMessage = {
+      id: "m-inline",
+      role: "user",
+      text: "",
+      attachmentIds: [inlineFile.id],
+      attachmentSnapshot: [
+        {
+          id: inlineFile.id,
+          name: inlineFile.name,
+          size: inlineFile.size,
+          inlineText: true,
+          text: pastedBody,
+          read: "text",
+        },
+      ],
+    };
+
+    // 1) 当轮发送：完整正文直接附在用户消息中，不进入服务器文件清单，不要求按路径读取
+    const turnsNow = buildMessages(msgWithInline, scope([inlineFile], null), [msgWithInline], {
+      locale: "zh-CN",
+    });
+    const systemNow = turnsNow.find((turn) => turn.role === "system")?.content ?? "";
+    const userNow = turnsNow[turnsNow.length - 1]?.content ?? "";
+    expect(userNow).toContain("pasted-text.txt");
+    expect(userNow).toContain("upstream timed out on 127.0.0.1:8091");
+    expect(userNow).toContain("它们不是服务器上的文件");
+    expect(userNow).not.toContain("【本条消息附带的文件】");
+    expect(systemNow).not.toContain("用户上传的附件");
+
+    // 2) 后续轮次（即使会话附件列表已不含该片段，仅剩消息快照）：历史轮次依然完整保留该文本给 AI 阅读
+    const followUp: ExtremeMessage = {
+      id: "m-next",
+      role: "user",
+      text: "按刚才那段日志给出排查步骤",
+    };
+    const turnsNext = buildMessages(
+      followUp,
+      scope([], null),
+      [msgWithInline, followUp],
+      { locale: "zh-CN" },
+    );
+    const historyUser = turnsNext.find(
+      (turn) => turn.role === "user" && turn.content.includes("pasted-text.txt"),
+    );
+    expect(historyUser?.content).toContain("upstream timed out on 127.0.0.1:8091");
+  });
 });

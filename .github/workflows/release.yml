@@ -313,7 +313,9 @@ jobs:
   finalize:
     name: Finalize updater manifest
     needs: [version, build]
-    if: needs.build.result == 'success'
+    # 只要不是被取消、且构建阶段已实际执行（非 skipped），就进入收尾；
+    # macOS 保持 continue-on-error，单平台失败时 Windows 产物仍能正常收尾并发布自动更新清单。
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

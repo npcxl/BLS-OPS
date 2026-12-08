@@ -8,19 +8,15 @@ import { formatBytes } from "@/lib/format";
 import { UPDATE_ERROR_MESSAGES } from "@/lib/updater/errors";
 import { useGuardedUpdate } from "./use-guarded-update";
 import { UpdateRestartDialog } from "./UpdateRestartDialog";
-import { pickText, releaseHistory } from "./release-history";
-import { MacSegmentedControl } from "@/components/ui/mac-controls";
+import { developmentReleaseNotes, localizedReleaseNotes } from "./localized-release-notes";
+import { isDevRuntime } from "@/lib/updater/updater-client";
+import { ListGroup } from "@/workbench/settings-parts";
 import { version as bundledVersion } from "../../../package.json";
 import "./release-notes.css";
 
 /** Published history shares the existing Settings scroll region and updater. */
 export function ReleaseNotesPanel() {
   const { t, i18n } = useTranslation();
-  /**
-   * 更新日志是随包发布的静态数据（不走 i18n 资源表）：条目自带中英两份，
-   * 这里按当前界面语言挑一份，英文缺省时回退中文。
-   */
-  const english = i18n.language.toLowerCase().startsWith("en");
   const offered = useUpdaterStore(s => s.release);
   const phase = useUpdaterStore(s => s.phase);
   const progress = useUpdaterStore(s => s.progress);
@@ -33,11 +29,11 @@ export function ReleaseNotesPanel() {
   const [loading, setLoading] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [filter, setFilter] = useState("all");
 
   useEffect(() => {
     let current = true;
     setReadFailed(false);
+    if (isDevRuntime()) { setNotes({ version: currentVersion ?? appVersion ?? bundledVersion, date: null, notes: developmentReleaseNotes }); setLoading(false); return; }
     if (activeRelease) { setNotes(activeRelease); setLoading(false); return; }
     setLoading(true);
     setNotes(null);
@@ -45,18 +41,10 @@ export function ReleaseNotesPanel() {
       .catch(() => { if (current) setReadFailed(true); })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [activeRelease, attempt]);
+  }, [activeRelease, attempt, currentVersion, appVersion]);
 
   const shown = notes ?? { version: currentVersion ?? appVersion ?? bundledVersion, date: null, notes: null };
-  const remoteOnly = !!notes && !releaseHistory.some(entry => entry.version === notes.version.replace(/^v/, ""));
-  const history = releaseHistory.map(entry => ({ ...entry,
-    upcoming: !!entry.upcoming && notes?.version.replace(/^v/, "") !== entry.version,
-  }));
-  const visibleHistory = history.map(entry => ({ ...entry,
-    changes: entry.changes.filter(change => filter === "all" || change.kind === filter),
-  })).filter(entry => entry.changes.length > 0);
-  const showRemote = remoteOnly && filter === "all";
-  const releaseCount = history.filter(entry => !entry.upcoming).length + (remoteOnly ? 1 : 0);
+  const body = shown.notes ? localizedReleaseNotes(shown.notes, i18n.resolvedLanguage ?? i18n.language) : "";
   const busy = phase === "checking" || phase === "downloading" || phase === "installing";
   const canInstall = !!offered && shown.version === offered.version &&
     ["available", "cancelled", "error", "downloaded"].includes(phase);
@@ -64,16 +52,7 @@ export function ReleaseNotesPanel() {
     ? Math.min(100, Math.round(progress.received / progress.total * 100)) : null;
 
   return <section className="release-notes-page" aria-label={t("Release notes")}>
-    <div className="release-notes-cloud" aria-hidden="true"><i /><i /><i /></div>
-        <div className="release-notes-filter-bar">
-          <MacSegmentedControl aria-label={t("Filter release notes")} value={filter} onChange={setFilter}
-            options={[
-              {value: "all", label: t("All versions")},
-              {value: "feature", label: t("Highlights")},
-              {value: "fix", label: t("Performance and fixes")},
-            ]} />
-          <span>{t("{{count}} published releases", {count: releaseCount})}</span>
-        </div>
+    <div className="page-form-group">
     {(busy || offered || updateError || phase === "restart_required") && <div className="release-notes-update-status" role="status" aria-live="polite">
         {phase === "checking" ? t("Checking for updates…")
           : phase === "downloading" ? `${t("Downloading update…")} ${percentage === null ? formatBytes(progress?.received ?? 0) : `${percentage}%`}`
@@ -89,34 +68,24 @@ export function ReleaseNotesPanel() {
       </Button>}
       {phase === "restart_required" && <Button variant="primary" size="sm" onClick={guard.requestRestart}>{t("Restart now")}</Button>}
     </div>}
-        {loading && <p className="release-notes-reading" role="status">{t("Reading latest release notes…")}</p>}
-        {readFailed && <div className="release-notes-read-error" role="status">
-          <span>{t("Showing saved release history. Latest notes could not be refreshed.")}</span>
-          <Button variant="ghost" size="xs" onClick={() => setAttempt(value => value + 1)}>{t("Retry")}</Button>
-        </div>}
-        <div className="release-notes-list" data-selectable>
-          {showRemote && <article className="release-notes-body release-notes-version release-notes-version--latest">
-            <header className="release-notes-version-header">
-              <span className="release-notes-version-tag">v{shown.version}</span>
-              <h2>{t("What's new")}</h2>
-              {shown.date && !Number.isNaN(Date.parse(shown.date)) && <time dateTime={shown.date}>{new Date(shown.date).toLocaleDateString(i18n.language)}</time>}
-            </header>
-            {shown.notes?.trim() ? <ReleaseBody text={shown.notes} /> : <p>{t("No release notes were provided for this version.")}</p>}
-          </article>}
-          {visibleHistory.map(entry => <article key={entry.version}
-            className={"release-notes-body release-notes-version" + (entry.version === releaseHistory[0].version && !remoteOnly ? " release-notes-version--latest" : "")}>
-            <header className="release-notes-version-header">
-              <span className="release-notes-version-tag">v{entry.version}</span>
-              <h2>{pickText(entry.title, entry.titleEn, english)}</h2>
-              {entry.upcoming && <span className="text-11 text-fg-subtle">{t("Upcoming release")}</span>}
-              <time dateTime={entry.date}>{entry.date}</time>
-            </header>
-            <ul>{entry.changes.map((change, index) => <li key={index}>
-              <strong>{pickText(change.title, change.titleEn, english)}{english ? ": " : "："}</strong>
-              {pickText(change.text, change.textEn, english)}
-            </li>)}</ul>
-          </article>)}
-        </div>
+    {loading && <p className="release-notes-reading" role="status">{t("Reading latest release notes…")}</p>}
+    {readFailed && <div className="release-notes-read-error" role="status">
+      <span>{t("Could not read release notes")}</span>
+      <Button variant="ghost" size="xs" onClick={() => setAttempt(value => value + 1)}>{t("Retry")}</Button>
+    </div>}
+    {!loading && !readFailed && <>
+      <div className="page-form-heading release-notes-version-header">
+        <span>{t("What's new")}</span>
+        <span className="release-notes-version-tag">v{shown.version.replace(/^v/, "")}</span>
+        {shown.date && !Number.isNaN(Date.parse(shown.date)) && <time dateTime={shown.date}>{new Date(shown.date).toLocaleDateString(i18n.language)}</time>}
+      </div>
+      <ListGroup>
+        <article className="release-notes-body" data-selectable>
+          {body ? <ReleaseBody text={body} /> : <p>{t("No release notes were provided for this version.")}</p>}
+        </article>
+      </ListGroup>
+    </>}
+    </div>
     <UpdateRestartDialog open={guard.pendingAction !== null}
       action={guard.pendingAction === "restart" ? "restart" : "install"}
       blockers={guard.blockers} onConfirm={guard.confirm} onCancel={guard.cancel} />

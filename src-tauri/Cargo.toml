@@ -1,6 +1,6 @@
 [package]
 name = "ops-workbench"
-version = "0.1.43"
+version = "0.1.44"
 description = "Modern SSH desktop operations tool"
 edition = "2021"
 
@@ -125,6 +125,9 @@ windows-version = "0.1"
 # Windows Graphics Capture：通知窗口的实时桌面纹理。静态截图无法跟随桌面
 # 变化，WGC 的 monitor 会话可以持续出帧，按窗口矩形裁剪后喂给 GlassSurface。
 windows-capture = "2.0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(mobile)'] }

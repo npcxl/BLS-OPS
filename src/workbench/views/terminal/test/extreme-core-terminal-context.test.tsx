@@ -154,6 +154,8 @@ it("终端输出：当前会话自动带；仅本条不带；手动加入后带�
 
     const composer = holder.querySelector("[data-extreme-composer]")?.textContent ?? "";
     expect(composer).toContain("真实终端最近");
+    expect(holder.querySelector(".extreme-context-card-text")?.textContent).toContain("TAIL-MARKER-1234");
+    expect(holder.textContent).not.toContain("已加入本次对话：");
 
     await submit(holder, "按这段输出判断");
     await flush();

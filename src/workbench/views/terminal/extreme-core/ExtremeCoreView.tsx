@@ -29,6 +29,7 @@ import { ComposerPanel } from "./ComposerPanel";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { ManualTerminal } from "./ManualTerminal";
 import { Tooltip } from "@/components/ui/tooltip";
+import { ChevronLeft } from "@/components/icons";
 import {
   disposeAllManualShells,
   disposeManualShell,
@@ -117,11 +118,17 @@ import "./extreme-core.css";
 import { focusComposerEnd, quoteBlock } from "./view/helpers";
 import { approvalKeyOf, type ActionResult } from "./view/types";
 import { latestPlan, planForTask } from "./message-parts";
-import { CommandOutput } from "./view/CommandOutput";
+import { CommandOutput, type CommandOutputTarget } from "./view/CommandOutput";
+import { useTaskLocate, type HistoryLocateTarget } from "./view/use-task-locate";
+import { syncPlanWithSteps } from "./view/command-output-model";
 import { useApprovalEntries } from "./view/use-approval-entries";
 import { useApprovalActions } from "./view/use-approval-actions";
 import { usePane } from "./view/use-pane";
-import { useAttachments } from "./view/use-attachments";
+import {
+  CONTEXT_TEXT_FILE_THRESHOLD,
+  createInlineTextAttachment,
+  useAttachments,
+} from "./view/use-attachments";
 import { pickPlanRow } from "./view/locate-plan-step";
 import { hasActiveTransfers, stageWorkspaceAttachment } from "./attachments/staging";
 import { dropAttachmentFile } from "./attachments/payload";
@@ -135,8 +142,11 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useDeployActions } from "./view/use-deploy-actions";
 import { useAsk } from "./view/use-ask";
 import { ChatColumn } from "./view/ChatColumn";
+import type { MessageWindowController } from "./use-message-window";
 import { FileChangesPane } from "./FileChangesPane";
 import { ServiceDetailPane } from "./ServiceDetailPane";
+import { ServiceListCard } from "./ServiceListCard";
+import { useServiceListPanel } from "./service-list-panel-store";
 import { StatusStack } from "./view/StatusStack";
 import { useAgentStream } from "./view/use-agent-stream";
 
@@ -164,36 +174,59 @@ export function ExtremeCoreView() {
   const messages = useExtremeStore((state) => state.messages);
   const workspaces = useExtremeStore((state) => state.workspaces);
   const workspaceId = useExtremeStore((state) => state.workspaceId);
+  const railCollapsed = useExtremeStore((state) => state.railCollapsed);
+  const [sidebarPreview, setSidebarPreview] = useState(false);
+  const sidebarPreviewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelSidebarPreviewClose = () => {
+    if (sidebarPreviewTimer.current !== null) clearTimeout(sidebarPreviewTimer.current);
+    sidebarPreviewTimer.current = null;
+  };
+  const closeSidebarPreviewSoon = () => {
+    cancelSidebarPreviewClose();
+    sidebarPreviewTimer.current = setTimeout(() => setSidebarPreview(false), 220);
+  };
+  useEffect(() => () => cancelSidebarPreviewClose(), []);
+  useEffect(() => {
+    if (!railCollapsed) setSidebarPreview(false);
+  }, [railCollapsed]);
+  useEffect(() => {
+    if (!sidebarPreview) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarPreview(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sidebarPreview]);
+  const serviceListSelection = useServiceListPanel((state) =>
+    workspaceId ? state.selections[workspaceId] : undefined,
+  );
+  const selectedServiceList = useMemo(() => {
+    if (!serviceListSelection) return undefined;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const part = messages[index].parts?.find(
+        (entry) => entry.kind === "service-list" && entry.list.listId === serviceListSelection.listId,
+      );
+      if (part?.kind === "service-list") return part.list;
+    }
+    return undefined;
+  }, [messages, serviceListSelection]);
   const openWorkspace = useExtremeStore((state) => state.openWorkspace);
   const serviceDetailTargetByWorkspace = useExtremeStore(
     (state) => state.serviceDetailTargetByWorkspace,
   );
   const openServiceDetail = useExtremeStore((state) => state.openServiceDetail);
-  const [switchingWorkspace, setSwitchingWorkspace] = useState<string | null>(null);
-  const switchFrame = useRef<number | null>(null);
-  const switchRequest = useRef(0);
-  useEffect(() => () => {
-    switchRequest.current += 1;
-    if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
-  }, []);
-  useEffect(() => {
-    if (!switchingWorkspace || switchingWorkspace !== workspaceId) return;
-    const request = switchRequest.current;
-    const frame = requestAnimationFrame(() => {
-      if (switchRequest.current === request) setSwitchingWorkspace(null);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [switchingWorkspace, workspaceId]);
   const renameWorkspace = useExtremeStore((state) => state.renameWorkspace);
   const removeWorkspace = useExtremeStore((state) => state.removeWorkspace);
   const addFolders = useExtremeStore((state) => state.addFolders);
   const model = useExtremeStore((state) => state.model);
   const [workspaceTarget, setWorkspaceTarget] = useState<WorkspaceTarget | null>(null);
-  /** 任务历史「打开原对话」的落点：切过去后滚到发起这条任务的消息。 */
-  const [historyFocus, setHistoryFocus] = useState<{
-    workspaceId: string;
-    taskId: string;
-  } | null>(null);
+  /** 任务历史「打开原对话」的落点：携带对话、任务与递增 nonce，定位完成后再消费。 */
+  const historyLocateNonceRef = useRef(0);
+  const [historyFocus, setHistoryFocus] = useState<HistoryLocateTarget | null>(null);
+  const historyFocusRef = useRef(historyFocus);
+  historyFocusRef.current = historyFocus;
+  /** 仅在前台对话用户主动入队时递增，通知停靠托盘切换到队列页签（后台入队不抢占）。 */
+  const [foregroundEnqueueNonce, setForegroundEnqueueNonce] = useState(0);
   /**
    * 任务执行中发送一句话时走哪条路：
    * * `steer` —— **补充给当前任务**，下一步开始前生效（默认）；
@@ -266,8 +299,13 @@ export function ExtremeCoreView() {
     });
   };
 
+  /** 防止同一队列项被快速连点重复补充。 */
+  const steeringQueueIdsRef = useRef<Set<string>>(new Set());
   /** 把排队中的文本立即作为补充要求发给当前正在运行的任务（Codex Steer）。 */
   const steerQueuedSend = async (item: QueuedSend) => {
+    // 带附件的队列项不支持立即补充（steer 接口只接收纯文本，避免静默丢附件）。
+    if (item.attachments.length > 0) return;
+    if (steeringQueueIdsRef.current.has(item.id)) return;
     const state = useExtremeStore.getState();
     const runningTask = Object.values(state.tasks).find(
       (task) =>
@@ -275,6 +313,7 @@ export function ExtremeCoreView() {
         (task.status === "running" || task.status === "confirming"),
     );
     if (!runningTask) return;
+    steeringQueueIdsRef.current.add(item.id);
     /*
      * 像正常发一条消息：**气泡立刻上去**，再从队列里移除；
      * 后端接受后 `steer_applied` 会另起一条回复接在下面，前面的对话原样保留。
@@ -290,13 +329,19 @@ export function ExtremeCoreView() {
         const reason = t("这条任务已经结束：请重新发送。");
         removeMessageIn(item.workspaceId, pendingReplyId);
         patchMessageIn(item.workspaceId, bubbleId, { deliveryError: reason });
-        setNotice(reason);
+        if (useExtremeStore.getState().workspaceId === item.workspaceId) {
+          setNotice(reason);
+        }
       }
     } catch (cause) {
       const reason = toAppError(cause).message;
       removeMessageIn(item.workspaceId, pendingReplyId);
       patchMessageIn(item.workspaceId, bubbleId, { deliveryError: reason });
-      setNotice(reason);
+      if (useExtremeStore.getState().workspaceId === item.workspaceId) {
+        setNotice(reason);
+      }
+    } finally {
+      steeringQueueIdsRef.current.delete(item.id);
     }
   };
 
@@ -343,6 +388,7 @@ export function ExtremeCoreView() {
     openPaneTab,
     changeFocus,
     openChanges,
+    openAllChanges,
     collapsePane,
     togglePane,
     rowRef,
@@ -351,6 +397,7 @@ export function ExtremeCoreView() {
     paneOverlay,
     onPaneOuterDragStart,
   } = usePane({ active, workspaceId, setAskError });
+  const openReplyTerminal = useCallback(() => openPaneTab("terminal", "manual"), [openPaneTab]);
   const paneToggleRequest = useExtremeStore((state) => state.paneToggleRequest);
   const handledPaneToggleRef = useRef(paneToggleRequest);
   useEffect(() => {
@@ -360,39 +407,10 @@ export function ExtremeCoreView() {
       togglePane();
     }
   }, [paneToggleRequest, togglePane]);
-  /**
-   * 任务历史「打开原对话」：切过去后滚到**发起这条任务的那条消息**，
-   * 同时把右栏切到执行输出，用户不用再从长对话里自己找。
-   */
-  useEffect(() => {
-    if (!historyFocus || historyFocus.workspaceId !== workspaceId) return;
-    const message = messages.find((item) => item.taskId === historyFocus.taskId);
-    if (!message) return;
-    openPaneTab("terminal", "output");
-    const timer = window.setTimeout(() => {
-      document
-        .getElementById(`extreme-message-${message.id}`)
-        ?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 120);
-    setHistoryFocus(null);
-    return () => window.clearTimeout(timer);
-  }, [historyFocus, messages, openPaneTab, workspaceId]);
-
-  /** 桌面通知点击：切到所属对话后定位到那条任务的消息（只消费一次）。 */
+  const windowControllerRef = useRef<MessageWindowController | null>(null);
   const focusTaskId = useExtremeStore((state) => state.focusTaskId);
-  const setFocusTaskId = useExtremeStore((state) => state.setFocusTaskId);
-  useEffect(() => {
-    if (!focusTaskId || !active) return undefined;
-    const message = messages.find((item) => item.taskId === focusTaskId);
-    if (!message) return undefined;
-    const timer = window.setTimeout(() => {
-      document
-        .getElementById(`extreme-message-${message.id}`)
-        ?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 120);
-    setFocusTaskId(null);
-    return () => window.clearTimeout(timer);
-  }, [active, focusTaskId, messages, setFocusTaskId]);
+  const focusTaskRequest = useExtremeStore((state) => state.focusTaskRequest);
+  const clearFocusTask = useExtremeStore((state) => state.clearFocusTask);
 
   /** 文件变更摘要：事件与右栏查询都写进 store（正文按需加载）。 */
   const mergeFileChange = useExtremeStore((state) => state.mergeFileChange);
@@ -405,6 +423,7 @@ export function ExtremeCoreView() {
   const setOutputStyle = useExtremeStore((state) => state.setOutputStyle);
   const removePicked = useExtremeStore((state) => state.removePicked);
   const addPicked = useExtremeStore((state) => state.addPicked);
+  const clearPicked = useExtremeStore((state) => state.clearPicked);
   const setProviderId = useExtremeStore((state) => state.setProviderId);
   /** 按模型记住的上下文预算与思考强度（模型默认 + 当前会话覆盖）。 */
   const baseModelSettings = useExtremeStore((state) => state.modelSettings);
@@ -491,12 +510,25 @@ export function ExtremeCoreView() {
     addTerminalOutput,
     handleAddRemoteToChat,
   } = useAttachments({ workspaceId, sessionId, t, setAttachments, setNotice, addPicked, openPaneTab });
+  /** 右栏「附件」只展示真实上传/添加的服务器文件，不把粘贴/引用/终端生成的会话内 `.txt` 片段混进去。 */
+  const panelAttachments = useMemo(
+    () => attachments.filter((item) => !item.inlineText),
+    [attachments],
+  );
+  const panelSelectedIds = useMemo(
+    () =>
+      selectedAttachmentIds.filter((id) =>
+        panelAttachments.some((item) => item.id === id),
+      ),
+    [panelAttachments, selectedAttachmentIds],
+  );
   const setModel = useExtremeStore((state) => state.setModel);
   const patchMessage = useExtremeStore((state) => state.patchMessage);
   const patchMessageIn = useExtremeStore((state) => state.patchMessageIn);
   const pushMessageTo = useExtremeStore((state) => state.pushMessageTo);
   const removeMessageIn = useExtremeStore((state) => state.removeMessageIn);
   const setDraftText = useExtremeStore((state) => state.setDraftText);
+  const setDraftTextFor = useExtremeStore((state) => state.setDraftTextFor);
   const setPanelOpen = useExtremeStore((state) => state.setPanelOpen);
   const upsertTask = useExtremeStore((state) => state.upsertTask);
   const upsertReport = useExtremeStore((state) => state.upsertReport);
@@ -505,17 +537,57 @@ export function ExtremeCoreView() {
   const [preflight, setPreflight] = useState<PreflightResult | null>(null);
   const [, setPreflightError] = useState<string | null>(null);
   /**
-   * 草稿：本地态 + store 双写。
+   * 草稿：本地态 + store 双写，并按对话记录编辑版本。
    *
-   * 本地态保证输入不卡；store 负责"切走再回来还在"（每条对话各自一份）。
+   * 异步发送失败时只允许在「仍在原对话 + 提交清空后未被编辑 + 当前草稿仍为空」
+   * 三个条件同时成立时自动恢复，绝不覆盖切对话或新输入的草稿。
    */
+  const draftVersionByWorkspaceRef = useRef<Map<string, number>>(new Map());
+  const bumpDraftVersion = useCallback((wsId: string | null | undefined) => {
+    if (!wsId) return 0;
+    const next = (draftVersionByWorkspaceRef.current.get(wsId) ?? 0) + 1;
+    draftVersionByWorkspaceRef.current.set(wsId, next);
+    return next;
+  }, []);
+  const getDraftVersion = useCallback(
+    (wsId: string) => draftVersionByWorkspaceRef.current.get(wsId) ?? 0,
+    [],
+  );
   const [draft, setDraftState] = useState(() => useExtremeStore.getState().draft);
   const setDraft = useCallback(
     (value: string) => {
+      bumpDraftVersion(useExtremeStore.getState().workspaceId);
       setDraftState(value);
       setDraftText(value);
     },
-    [setDraftText],
+    [bumpDraftVersion, setDraftText],
+  );
+  const restoreDraftIfUntouched = useCallback(
+    (
+      wsId: string,
+      expectedVersion: number,
+      text: string,
+      attachmentIds?: string[],
+    ): boolean => {
+      const state = useExtremeStore.getState();
+      if (state.workspaceId !== wsId) return false;
+      if ((draftVersionByWorkspaceRef.current.get(wsId) ?? 0) !== expectedVersion) {
+        return false;
+      }
+      if (state.draft.trim().length > 0) return false;
+      bumpDraftVersion(wsId);
+      setDraftState(text);
+      setDraftTextFor(wsId, text);
+      if (attachmentIds?.length) {
+        const availableIds = new Set(state.attachments.map((item) => item.id));
+        const restorable = attachmentIds.filter((id) => availableIds.has(id));
+        if (restorable.length > 0) {
+          setSelectedAttachmentIds((prev) => [...new Set([...prev, ...restorable])]);
+        }
+      }
+      return true;
+    },
+    [bumpDraftVersion, setDraftTextFor, setSelectedAttachmentIds],
   );
   const [asking, setAsking] = useState(false);
   /**
@@ -625,6 +697,11 @@ export function ExtremeCoreView() {
    * 草稿、滚动位置和右栏都不重置；后台任务也照常继续。
    */
   const [mainView, setMainView] = useState<ExtremeManagementPage | "new-task" | null>(null);
+  const previousRailCollapsed = useRef(railCollapsed);
+  useEffect(() => {
+    if (previousRailCollapsed.current && !railCollapsed && mainView) setMainView(null);
+    previousRailCollapsed.current = railCollapsed;
+  }, [railCollapsed, mainView]);
   const chatContentRef = useRef<HTMLDivElement>(null);
   const composerFocusOnReturn = useRef<{ input: HTMLTextAreaElement; workspaceId: typeof workspaceId } | null>(null);
 
@@ -1023,7 +1100,6 @@ export function ExtremeCoreView() {
    * 切走时记下来、切回来还原：翻着历史被拉回底部，等于把"回忆"打断。
    */
   const scrollPositionsRef = useRef<Map<string, number>>(new Map());
-  const previousWorkspaceRef = useRef<string | null>(null);
   /**
    * 滚动容器与"贴着底部"的**用户意图**。
    *
@@ -1089,20 +1165,8 @@ export function ExtremeCoreView() {
   }, [sessionId]);
 
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const state = useExtremeStore.getState();
-    /*
-     * 阅读位置：先把上一条对话滚到哪记下来，再恢复目标那条的位置。
-     *
-     * 停在底部的不记：那条对话在后台继续流式输出时，切回来应该看到最新的
-     * 尾巴，而不是离开时那个已经过时的"底部"。
-     */
-    const previousId = previousWorkspaceRef.current;
-    if (previousId && previousId !== workspaceId && scrollRef.current) {
-      if (stickToBottom.current) scrollPositionsRef.current.delete(previousId);
-      else scrollPositionsRef.current.set(previousId, scrollRef.current.scrollTop);
-    }
-    previousWorkspaceRef.current = workspaceId;
     // 切对话：草稿、焦点、目录都从**目标那条**恢复，而不是清空。
     setDraftState(state.draft);
     setPreview(null);
@@ -1167,7 +1231,7 @@ export function ExtremeCoreView() {
    * 实时记录当前对话的阅读位置：切到普通模式再切回超能时，DOM 会重新挂载，
    * 靠这里记录的 `scrollTop` 精准恢复离开前的阅读位置。
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active || !workspaceId) return undefined;
     const node = scrollRef.current;
     if (!node) return undefined;
@@ -1186,8 +1250,23 @@ export function ExtremeCoreView() {
   const lastTextLength =
     messages.length > 0 ? messages[messages.length - 1].text.length : 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active || mainView !== null) return;
+    // 有待执行的历史 / 通知定位指向当前对话时，不强制贴底，避免覆盖目标定位。
+    const pendingHistory = historyFocusRef.current;
+    const storeState = useExtremeStore.getState();
+    const pendingNotify = storeState.focusTaskRequest;
+    const hasLocateForWorkspace =
+      Boolean(pendingHistory && pendingHistory.workspaceId === workspaceId) ||
+      Boolean(
+        pendingNotify &&
+          (!pendingNotify.workspaceId || pendingNotify.workspaceId === workspaceId),
+      ) ||
+      Boolean(storeState.focusTaskId);
+    if (hasLocateForWorkspace) {
+      stickToBottom.current = false;
+      return;
+    }
     const saved = workspaceId ? scrollPositionsRef.current.get(workspaceId) : undefined;
     stickToBottom.current = true;
     if (saved !== undefined) restoreScroll(saved);
@@ -1207,6 +1286,23 @@ export function ExtremeCoreView() {
   /**
    * 停靠托盘「任务列表」→ 聊天里的命令：按 `taskId + planStepId` 精确命中。
    */
+  const scrollCollapsedPlanGroup = useCallback(
+    (container: ParentNode, taskId: string, planStepId: string) => {
+      const collapsedGroup = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-step-group][data-task-id]"),
+      ).find((group) => {
+        if (group.getAttribute("data-task-id") !== taskId) return false;
+        const ids = group.querySelector("[data-plan-steps]")?.getAttribute("data-plan-steps")?.split(/\s+/) ?? [];
+        return ids.includes(planStepId);
+      });
+      if (collapsedGroup) {
+        stickToBottom.current = false;
+        collapsedGroup.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    },
+    [stickToBottom],
+  );
+
   const focusPlanStep = useCallback(
     (taskId: string, planStepId: string) => {
       const root = scrollRef.current;
@@ -1230,6 +1326,11 @@ export function ExtremeCoreView() {
         reveal(hit);
         return;
       }
+      const targetMessage = [...useExtremeStore.getState().messages].reverse().find((message) =>
+        message.parts?.some((part) => part.kind === "step" && part.taskId === taskId && part.planStepId === planStepId),
+      );
+      if (targetMessage) windowControllerRef.current?.ensureMessageMounted(targetMessage.id);
+      scrollCollapsedPlanGroup(root, taskId, planStepId);
       useExtremeStore.setState({
         stepReveal: { workspaceId: workspaceId ?? "", taskId, planStepId },
       });
@@ -1254,7 +1355,88 @@ export function ExtremeCoreView() {
       };
       window.setTimeout(tick, 30);
     },
-    [scrollRef, setNotice, stickToBottom, t, workspaceId],
+    [scrollCollapsedPlanGroup, scrollRef, setNotice, stickToBottom, t, workspaceId],
+  );
+
+  /** 右栏执行输出 → 定位到对话里的对应步骤（支持任意 taskId + stepId，含虚拟化/收起步骤组）。 */
+  const locateChatStep = useCallback(
+    (taskId: string, stepId: string) => {
+      const root = scrollRef.current;
+      if (!root) return;
+      const match = /^agent-(\d+)$/.exec(stepId);
+      if (!match) return;
+      const stepIndex = Number(match[1]);
+      const workspaceAt = useExtremeStore.getState().workspaceId ?? "";
+      const run = (focusPlanRunRef.current += 1);
+      const alive = () => run === focusPlanRunRef.current;
+
+      const pick = () =>
+        Array.from(root.querySelectorAll<HTMLElement>("[data-step-index][data-task-id]")).find(
+          (node) =>
+            node.dataset.taskId === taskId && Number(node.dataset.stepIndex) === stepIndex,
+        ) ?? null;
+
+      const reveal = (node: HTMLElement) => {
+        if (!alive()) return;
+        stickToBottom.current = false;
+        node.scrollIntoView({ block: "center", behavior: "smooth" });
+        node.classList.add("extreme-core-locate-flash");
+        window.setTimeout(() => node.classList.remove("extreme-core-locate-flash"), 1400);
+      };
+
+      const hit = pick();
+      if (hit) {
+        reveal(hit);
+        return;
+      }
+
+      const targetMessage = [...useExtremeStore.getState().messages].reverse().find((message) =>
+        message.parts?.some(
+          (part) =>
+            part.kind === "step" && part.taskId === taskId && part.stepIndex === stepIndex,
+        ),
+      );
+      if (targetMessage) windowControllerRef.current?.ensureMessageMounted(targetMessage.id);
+
+      const collapsedGroup = Array.from(
+        root.querySelectorAll<HTMLElement>("[data-step-group][data-task-id]"),
+      ).find((group) => {
+        if (group.getAttribute("data-task-id") !== taskId) return false;
+        const indices =
+          group.querySelector("[data-step-indices]")?.getAttribute("data-step-indices")?.split(/\s+/) ?? [];
+        return indices.includes(String(stepIndex));
+      });
+      if (collapsedGroup) {
+        stickToBottom.current = false;
+        collapsedGroup.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+
+      useExtremeStore.setState({
+        stepReveal: { workspaceId: workspaceAt, taskId, stepIndex },
+      });
+
+      let tries = 0;
+      const tick = () => {
+        if (!alive()) return;
+        const node = pick();
+        if (node) {
+          reveal(node);
+          window.setTimeout(() => {
+            if (alive()) useExtremeStore.setState({ stepReveal: null });
+          }, 300);
+          return;
+        }
+        tries += 1;
+        if (tries > 20) {
+          useExtremeStore.setState({ stepReveal: null });
+          setNotice(t("对话中未找到该步骤记录"));
+          return;
+        }
+        window.setTimeout(tick, 30);
+      };
+      window.setTimeout(tick, 30);
+    },
+    [scrollRef, setNotice, stickToBottom, t],
   );
 
   /**
@@ -1286,7 +1468,8 @@ export function ExtremeCoreView() {
         reveal(hit);
         return;
       }
-      // 目标可能在收起的命令组里：只展开命中那一组（带 workspace 归属）。
+      // 目标可能在收起的单行步骤组里：先立刻滚到该组并触发展开，挂载后再精确聚焦到子步骤。
+      scrollCollapsedPlanGroup(scrollRef.current ?? document, taskId, stepId);
       useExtremeStore.setState({ stepReveal: { workspaceId: workspaceAt, taskId, planStepId: stepId } });
       let tries = 0;
       const tick = () => {
@@ -1306,7 +1489,7 @@ export function ExtremeCoreView() {
       };
       window.setTimeout(tick, 30);
     },
-    [scrollRef, setNotice, stickToBottom, t],
+    [scrollCollapsedPlanGroup, scrollRef, setNotice, stickToBottom, t],
   );
 
   /*
@@ -1643,6 +1826,7 @@ export function ExtremeCoreView() {
     executing,
     draft,
     approval,
+    currentApprovals,
     sendWhileRunning,
     logChoices,
     setLogChoices,
@@ -1672,6 +1856,13 @@ export function ExtremeCoreView() {
     staleTask,
     currentScope,
     setDraft,
+    getDraftVersion,
+    restoreDraftIfUntouched,
+    onForegroundEnqueue: (enqueuedWorkspaceId) => {
+      if (useExtremeStore.getState().workspaceId === enqueuedWorkspaceId) {
+        setForegroundEnqueueNonce((value) => value + 1);
+      }
+    },
     setNotice,
     setAskError,
     setRetryMessage,
@@ -1679,6 +1870,7 @@ export function ExtremeCoreView() {
     setFocusId,
     setSelectedAttachmentIds,
     clearSelectedAttachmentsFor,
+    clearPicked,
     setModel,
     setTaskUsage,
     upsertTask,
@@ -1688,6 +1880,7 @@ export function ExtremeCoreView() {
     setStopOverdueId,
     pushMessage,
     pushUserMessage,
+    pushUserMessageTo,
     pushMessageTo,
     patchMessage,
     patchMessageIn,
@@ -1810,31 +2003,156 @@ export function ExtremeCoreView() {
   );
 
   /**
-   * 从检查点恢复一条被中断 / 失败的任务。
+   * 为历史任务的「继续执行 / 加需求」定位目标对话与真实 SSH 连接：
+   * - 原对话仍在 → 优先切回原对话（若未连接则自动重连原服务器，绝不串到其他服务器）；
+   * - 原对话已删 → 在原任务归属的服务器上新建一条对话并建连。
+   */
+  const prepareTaskConversation = useCallback(
+    async (
+      task: TaskCardModel,
+    ): Promise<{
+      workspaceId: string;
+      sessionId: string;
+      serverId: string | null;
+      reusedWorkspace: boolean;
+    } | null> => {
+      const store = useExtremeStore.getState();
+      const existingWs = task.workspaceId
+        ? store.workspaces.find((ws) => ws.id === task.workspaceId)
+        : undefined;
+      const domainServers = useDomainStore.getState().servers;
+      let targetServerId = task.serverId ?? existingWs?.serverId ?? null;
+      if (!targetServerId && task.server) {
+        const matches = domainServers.filter((srv) => srv.name === task.server);
+        if (matches.length === 1) targetServerId = matches[0].id;
+      }
+
+      if (existingWs) {
+        if (store.workspaceId !== existingWs.id) {
+          openWorkspace(existingWs.id);
+        }
+        let after = useExtremeStore.getState();
+        const serverMismatch = Boolean(
+          targetServerId && after.serverId && after.serverId !== targetServerId,
+        );
+        if (!after.sessionId || serverMismatch) {
+          const resolveId = targetServerId ?? after.serverId;
+          const targetServer = resolveId
+            ? domainServers.find((srv) => srv.id === resolveId)
+            : undefined;
+          if (!targetServer) {
+            setNotice(
+              t("这台服务器已经不在服务器列表里：无法自动重连，请从服务器列表重新进入。"),
+            );
+            return null;
+          }
+          const ok = await enterExtremeForServer(targetServer, {
+            workspaceId: existingWs.id,
+            onChallenge: () => {
+              setNotice(t("请先确认 {{name}} 的主机指纹以完成连接。", { name: targetServer.name }));
+            },
+            onError: (message) => setNotice(message),
+          });
+          if (!ok) return null;
+          after = useExtremeStore.getState();
+        }
+        if (!after.sessionId || !after.workspaceId) {
+          setNotice(t("服务器未连接：重新连接后才能恢复任务。"));
+          return null;
+        }
+        if (targetServerId && after.serverId && after.serverId !== targetServerId) {
+          setNotice(t("当前连接与该任务所属服务器不一致，已取消执行。"));
+          return null;
+        }
+        return {
+          workspaceId: after.workspaceId,
+          sessionId: after.sessionId,
+          serverId: after.serverId ?? targetServerId,
+          reusedWorkspace: true,
+        };
+      }
+
+      if (!targetServerId) {
+        setNotice(t("这条历史任务缺少服务器归属信息，无法自动新建对话。"));
+        return null;
+      }
+      const targetServer = domainServers.find((srv) => srv.id === targetServerId);
+      if (targetServer) {
+        const ok = await enterExtremeForServer(targetServer, {
+          newWorkspace: true,
+          onChallenge: () => {
+            setNotice(t("请先确认 {{name}} 的主机指纹以完成连接。", { name: targetServer.name }));
+          },
+          onError: (message) => setNotice(message),
+        });
+        if (!ok) return null;
+      } else {
+        const existingConn = store.connections[targetServerId];
+        if (!existingConn?.sessionId) {
+          setNotice(
+            t("这台服务器已经不在服务器列表里：无法自动重连，请从服务器列表重新进入。"),
+          );
+          return null;
+        }
+        store.enter(
+          targetServerId,
+          task.server || targetServerId,
+          existingConn.sessionId,
+          existingConn.host,
+          { keepRail: true },
+        );
+        useExtremeStore.getState().addWorkspace([]);
+      }
+      const ready = useExtremeStore.getState();
+      if (!ready.workspaceId || !ready.sessionId) {
+        setNotice(t("服务器未连接：重新连接后才能恢复任务。"));
+        return null;
+      }
+      return {
+        workspaceId: ready.workspaceId,
+        sessionId: ready.sessionId,
+        serverId: ready.serverId ?? targetServerId,
+        reusedWorkspace: false,
+      };
+    },
+    [openWorkspace, setNotice, t],
+  );
+
+  /**
+   * 从检查点恢复一条被中断 / 手动中止 / 失败的任务（可附带补充需求）。
    *
-   * 后端会先让模型只读核对已完成的步骤，再从第一条未完成处继续；这里只负责
-   * 用**当前会话**与当前模型设置重新启动，并把事件接回同一张任务卡。
+   * 后端会先让模型只读核对已完成的步骤，再从第一条未完成处继续；这里先确保
+   * 回到原对话（或原对话已删时在原服务器新开对话）并校验目标服务器连接，
+   * 再用对应会话与模型设置重新启动。
    */
   const resumeTask = useCallback(
-    async (task: TaskCardModel) => {
-      if (!sessionId) {
-        setNotice(t("服务器未连接：重新连接后才能恢复任务。"));
-        return;
-      }
-      if (asking) {
+    async (task: TaskCardModel, extraInstruction?: string) => {
+      const target = await prepareTaskConversation(task);
+      if (!target) return;
+      const workspaceAtRequest = target.workspaceId;
+      if (inFlightRef.current.has(workspaceAtRequest)) {
         setNotice(t("任务仍在执行：等它结束或点「停止」后再恢复。"));
         return;
       }
-      pushMessage({
+      const trimmedExtra = extraInstruction?.trim() || "";
+      if (trimmedExtra) {
+        pushMessageTo(workspaceAtRequest, {
+          id: `msg-${crypto.randomUUID()}`,
+          role: "user",
+          text: trimmedExtra,
+        });
+      }
+      pushMessageTo(workspaceAtRequest, {
         id: `msg-${crypto.randomUUID()}`,
         role: "assistant",
         local: true,
-        text: t("从检查点继续：先只读核对已完成的步骤，再继续未完成的部分。"),
+        text: trimmedExtra
+          ? t("从检查点继续（含补充需求）：先只读核对已完成的步骤，再继续未完成的部分。")
+          : t("从检查点继续：先只读核对已完成的步骤，再继续未完成的部分。"),
       });
       setAsking(true);
       taskIdRef.current = task.id;
-      const workspaceAtRequest = useExtremeStore.getState().workspaceId ?? "";
-      if (workspaceAtRequest) inFlightRef.current.add(workspaceAtRequest);
+      inFlightRef.current.add(workspaceAtRequest);
       const startedAt = Date.now();
       const finished = waitForAgentRun(task.id, {
         since: startedAt,
@@ -1866,8 +2184,8 @@ export function ExtremeCoreView() {
           taskMessages.some((message) => message.taskId === task.id && message.planRequired);
         // 续跑按这条任务自己的对话 / 服务器读取勾选，不读当前前台菜单。
         const mcpState = await mcpSelectionRef.current.ensureSelection(
-          task.workspaceId ?? workspaceId,
-          task.serverId ?? serverId,
+          workspaceAtRequest,
+          target.serverId,
         );
         if (mcpState.status !== "ready") {
           throw new Error(
@@ -1879,10 +2197,10 @@ export function ExtremeCoreView() {
         await opsApi.aiAgentResume({
           taskId: task.id,
           // 重连后的会话：记录里的那个 session 只用于关联。
-          sessionId,
-          // 继续执行时的新变更仍挂回原来那条对话 / 服务器。
-          serverId: task.serverId ?? serverId ?? null,
-          workspaceId: task.workspaceId ?? workspaceId,
+          sessionId: target.sessionId,
+          // 继续执行时的新变更仍挂回目标对话 / 服务器。
+          serverId: target.serverId,
+          workspaceId: workspaceAtRequest,
           // 恢复也按当前界面语言：提示词不会因为"接着上次跑"就退回中文。
           locale: i18n.resolvedLanguage ?? i18n.language,
           replyLanguage:
@@ -1914,6 +2232,7 @@ export function ExtremeCoreView() {
           })(),
           enabledMcpTools: mcpState.tools,
           enabledBuiltins: mcpState.builtins,
+          extraInstruction: trimmedExtra || null,
         });
         const snapshot = await finished;
         if (!snapshot) {
@@ -1926,22 +2245,18 @@ export function ExtremeCoreView() {
         setNotice(toAppError(cause).message);
       } finally {
         forgetAgentWait(task.id);
-        if (workspaceAtRequest) {
-          inFlightRef.current.delete(workspaceAtRequest);
-          setRunEpoch((value) => value + 1);
-        }
+        inFlightRef.current.delete(workspaceAtRequest);
+        setRunEpoch((value) => value + 1);
         if (useExtremeStore.getState().workspaceId === workspaceAtRequest) setAsking(false);
         if (taskIdRef.current === task.id) taskIdRef.current = null;
       }
     },
     [
-      asking,
       effectiveProvider,
-      model,
       permission,
+      prepareTaskConversation,
       providers,
-      pushMessage,
-      sessionId,
+      pushMessageTo,
       setNotice,
       setStaleTask,
       setTaskUsage,
@@ -2006,7 +2321,9 @@ export function ExtremeCoreView() {
         return null;
       }
     }
-    return found;
+    const linkedTask = sessionTasks[found.taskId];
+    const syncedPlan = syncPlanWithSteps(found.plan, linkedTask?.steps, ended);
+    return syncedPlan === found.plan ? found : { ...found, plan: syncedPlan };
   }, [messages, sessionTasks]);
 
   /**
@@ -2033,10 +2350,37 @@ export function ExtremeCoreView() {
     return ids.length > 0 ? ids[ids.length - 1] : null;
   }, [messages]);
   const activeTask = activeTaskId ? tasks[activeTaskId] : undefined;
-  const [outputSelection, setOutputSelection] = useState<{ workspaceId: string; taskId: string } | null>(null);
+  const outputSelectionNonceRef = useRef(0);
+  const [outputSelection, setOutputSelection] = useState<CommandOutputTarget | null>(null);
+  useEffect(() => {
+    setOutputSelection((prev) => (prev && prev.workspaceId !== workspaceId ? null : prev));
+  }, [workspaceId]);
   const outputTask = outputSelection?.workspaceId === workspaceId
-    ? sessionTasks[outputSelection.taskId] ?? activeTask
+    ? sessionTasks[outputSelection.taskId] ??
+      (tasks[outputSelection.taskId]?.workspaceId === workspaceId
+        ? tasks[outputSelection.taskId]
+        : undefined) ??
+      activeTask
     : activeTask;
+
+  useTaskLocate({
+    active,
+    workspaceId,
+    messages,
+    historyFocus,
+    setHistoryFocus,
+    focusTaskId,
+    focusTaskRequest,
+    clearFocusTask,
+    scrollRef,
+    stickToBottom,
+    windowControllerRef,
+    outputSelectionNonceRef,
+    setOutputSelection,
+    openPaneTab,
+    setNotice,
+    t,
+  });
   /** 发起这条任务的那条用户消息（附件数等"材料"从它读，重开后也在）。 */
   const activeTaskMessage = activeTaskId
     ? messages.find((message) => message.taskId === activeTaskId)
@@ -2260,7 +2604,10 @@ export function ExtremeCoreView() {
    * 这里把 `server`/`host` 一起带过去。
    */
   const workspaceEntries = useMemo(
-    () => [...workspaces].sort((a, b) => b.updatedAt - a.updatedAt),
+    () =>
+      [...workspaces].sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.id.localeCompare(b.id),
+      ),
     [workspaces],
   );
 
@@ -2649,15 +2996,96 @@ export function ExtremeCoreView() {
     [ask, setNotice, t],
   );
 
-  /** 没送达的那句话：原文放回输入框（连同已有草稿），用户直接重发。 */
+  /**
+   * 基于已完成或无检查点的历史任务追加新需求：
+   * 优先切回原对话发起新一轮任务（不篡改已完成的历史记录）；原对话已删则在原服务器新建对话并带入摘要上下文。
+   */
+  const followUpTask = useCallback(
+    async (task: TaskCardModel, instruction: string) => {
+      const trimmed = instruction.trim();
+      if (!trimmed) return;
+      const target = await prepareTaskConversation(task);
+      if (!target) return;
+      const ownerKey = target.workspaceId;
+      if (sendingByWorkspaceRef.current.has(ownerKey)) {
+        setNotice(t("上一条消息正在发送：请稍候。"));
+        return;
+      }
+      const label = (task.title || task.goal || task.id).trim().slice(0, 120);
+      const summarySnippet = !target.reusedWorkspace && task.result?.trim()
+        ? task.result.trim().slice(0, 240)
+        : "";
+      const prompt = summarySnippet
+        ? t("基于历史任务「{{title}}」（上次结果：{{summary}}）继续处理：\n{{instruction}}", {
+            title: label,
+            summary: summarySnippet,
+            instruction: trimmed,
+          })
+        : t("基于历史任务「{{title}}」继续处理：\n{{instruction}}", {
+            title: label,
+            instruction: trimmed,
+          });
+      const seq = (sendSeqRef.current += 1);
+      sendingByWorkspaceRef.current.set(ownerKey, seq);
+      const release = () => {
+        if (sendingByWorkspaceRef.current.get(ownerKey) === seq) {
+          sendingByWorkspaceRef.current.delete(ownerKey);
+        }
+      };
+      try {
+        await ask(prompt, 0, undefined, {
+          workspaceId: target.workspaceId,
+          onAccepted: release,
+        });
+      } finally {
+        release();
+      }
+    },
+    [ask, prepareTaskConversation, setNotice, t],
+  );
+
+  /** 没送达的那句话：原位重试发送（不覆写当前草稿，待重试被接受后再清除失败状态）。 */
   const resendMessage = useCallback(
     (message: ExtremeMessage) => {
       const owner = useExtremeStore.getState().workspaceId;
-      if (owner) patchMessageIn(owner, message.id, { deliveryError: null });
+      if (!owner) return;
+      if (sendingByWorkspaceRef.current.has(owner)) {
+        setNotice(t("上一条消息正在发送：请稍候。"));
+        return;
+      }
+      const seq = (sendSeqRef.current += 1);
+      sendingByWorkspaceRef.current.set(owner, seq);
+      const release = () => {
+        if (sendingByWorkspaceRef.current.get(owner) === seq) {
+          sendingByWorkspaceRef.current.delete(owner);
+        }
+      };
+      void ask(message, 0, undefined, {
+        workspaceId: owner,
+        retryUndelivered: message,
+        onAccepted: () => {
+          patchMessageIn(owner, message.id, { deliveryError: null });
+          release();
+        },
+      }).finally(release);
+    },
+    [ask, patchMessageIn, setNotice, t],
+  );
+
+  /** 没送达的那句话：仅恢复内容与原附件引用到输入框（保留原消息的失败状态直到重试被接受）。 */
+  const restoreMessageToDraft = useCallback(
+    (message: ExtremeMessage) => {
       setDraft(draft.trim() ? `${draft}\n${message.text}` : message.text);
+      if (message.attachmentIds?.length) {
+        const availableIds = new Set(attachments.map((item) => item.id));
+        const restorable = message.attachmentIds.filter((id) => availableIds.has(id));
+        if (restorable.length > 0) {
+          setSelectedAttachmentIds((prev) => [...new Set([...prev, ...restorable])]);
+        }
+      }
       focusComposerEnd();
     },
-    [draft, patchMessageIn, setDraft],
+    [attachments, draft, setDraft, setSelectedAttachmentIds],
   );
 
   /**
@@ -2666,13 +3094,87 @@ export function ExtremeCoreView() {
    * 用户点「引用」通常是"对这段继续追问"，手头可能已经写了一半，直接覆盖就
    * 丢了。
    */
+  /**
+   * 显式按对话保存通过点击「引用」按钮加入的短引用回复（<= 200 字）。
+   * 不再靠解析草稿开头的 `> ` 猜测，用户直接粘贴以 `>` 开头的文本不会被误判为引用回复。
+   */
+  const [quotesByWorkspace, setQuotesByWorkspace] = useState<
+    Record<string, { messageId: string; text: string; markdown: string }[]>
+  >({});
+  const currentQuotes = useMemo(
+    () => (workspaceId ? quotesByWorkspace[workspaceId] ?? [] : []),
+    [quotesByWorkspace, workspaceId],
+  );
+
+  const attachUniqueInlineText = useCallback(
+    (baseName: string, text: string, fixedId?: string) => {
+      const existingAttachments = useExtremeStore.getState().attachments;
+      const existingItem = fixedId
+        ? existingAttachments.find((item) => item.id === fixedId)
+        : undefined;
+      let fileName = existingItem?.name;
+      if (!fileName) {
+        const usedNames = new Set(existingAttachments.map((item) => item.name));
+        fileName = `${baseName}.txt`;
+        let suffix = 2;
+        while (usedNames.has(fileName)) {
+          fileName = `${baseName}-${suffix}.txt`;
+          suffix += 1;
+        }
+      }
+      const id = fixedId ?? `snippet-${baseName}:${crypto.randomUUID()}`;
+      const file = createInlineTextAttachment({ id, name: fileName, text });
+      setAttachments((list) => {
+        const index = list.findIndex((item) => item.id === id);
+        if (index >= 0) {
+          const next = [...list];
+          next[index] = file;
+          return next;
+        }
+        return [...list, file];
+      });
+      setSelectedAttachmentIds((ids) => (ids.includes(id) ? ids : [...ids, id]));
+    },
+    [setAttachments, setSelectedAttachmentIds],
+  );
+
+  /** 直接 Ctrl+V 粘贴超过 200 字的长文本时自动转为 `pasted-text.txt` 附件（支持悬停 5 行预览）。 */
+  const handlePasteText = useCallback(
+    (pasted: string): boolean => {
+      const trimmed = pasted.trim();
+      if (Array.from(trimmed).length <= CONTEXT_TEXT_FILE_THRESHOLD) return false;
+      attachUniqueInlineText("pasted-text", pasted);
+      return true;
+    },
+    [attachUniqueInlineText],
+  );
+
   const quoteMessage = useCallback(
     (message: ExtremeMessage) => {
-      // `setDraft` 是普通 setter（草稿同时镜像到 store），当前值从 state 读。
-      setDraft(`${quoteBlock(message.text)}${draft}`);
+      const trimmed = message.text.trim();
+      if (!trimmed) return;
+      // 超过 200 字的引用转为会话内 `.txt` 附件，避免气泡里堆出超大段纯文本；<= 200 字保持卡片形态。
+      if (Array.from(trimmed).length > CONTEXT_TEXT_FILE_THRESHOLD) {
+        attachUniqueInlineText("quoted-reply", trimmed, `snippet-quote:${message.id}`);
+        focusComposerEnd();
+        return;
+      }
+      const owner = useExtremeStore.getState().workspaceId;
+      if (!owner) return;
+      setQuotesByWorkspace((current) => {
+        const list = current[owner] ?? [];
+        if (list.some((quote) => quote.messageId === message.id)) return current;
+        return {
+          ...current,
+          [owner]: [
+            ...list,
+            { messageId: message.id, text: message.text, markdown: quoteBlock(message.text) },
+          ],
+        };
+      });
       focusComposerEnd();
     },
-    [draft, setDraft],
+    [attachUniqueInlineText],
   );
 
   /**
@@ -2931,6 +3433,13 @@ export function ExtremeCoreView() {
         <div ref={railRef} className="flex min-h-0 shrink-0">
           <ExtremeNavigationRail
             activePage={mainView && mainView !== "new-task" ? mainView : "home"}
+            homePreview={sidebarPreview && railCollapsed}
+            onHomeEnter={() => {
+              if (!railCollapsed) return;
+              cancelSidebarPreviewClose();
+              setSidebarPreview(true);
+            }}
+            onHomeLeave={closeSidebarPreviewSoon}
             onItemMouseDown={(event) => {
               // 保留输入框焦点，方便回到同一条对话时恢复光标。
               if (event.button === 0 && !mainView && focusedComposer()) event.preventDefault();
@@ -2944,6 +3453,8 @@ export function ExtremeCoreView() {
               openContentPage(page);
             }}
           />
+        </div>
+        <div className="extreme-core-workspace relative m-2 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[12px] bg-content">
           <TaskSidebar
             entries={workspaceEntries}
             currentId={workspaceId}
@@ -2951,35 +3462,14 @@ export function ExtremeCoreView() {
             busy={executing || workspaceRunning || uploading || probing}
             /* 新建任务 = 主动开一条空白对话（唯一会主动建记录的地方之一）。 */
             onNew={() => {
-              switchRequest.current += 1;
-              if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
-              setSwitchingWorkspace(null);
+              setSidebarPreview(false);
               openContentPage("new-task");
             }}
             onOpen={(id) => {
+              setSidebarPreview(false);
               if (id !== workspaceId) composerFocusOnReturn.current = null;
               setMainView(null);
-              if (id === useExtremeStore.getState().workspaceId) {
-                switchRequest.current += 1;
-                if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
-                setSwitchingWorkspace(null);
-                openWorkspace(id);
-                return;
-              }
-              const request = ++switchRequest.current;
-              if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
-              setSwitchingWorkspace(id);
-              /*
-               * 只等一帧：先让"加载中"占位绘制出来，再一次性把新对话 set 进来，
-               * 渲染完成后由下面的 effect 撤掉占位。以前等两帧，占位刚出现就被
-               * 正文顶掉，看起来像闪了一下。
-               */
-              switchFrame.current = requestAnimationFrame(() => {
-                switchFrame.current = null;
-                if (switchRequest.current !== request) return;
-                openWorkspace(id);
-                if (useExtremeStore.getState().workspaceId !== id) setSwitchingWorkspace(null);
-              });
+              openWorkspace(id);
             }}
             onRename={renameWorkspace}
             onDelete={removeWorkspace}
@@ -2991,15 +3481,16 @@ export function ExtremeCoreView() {
             onOutputStyleChange={setOutputStyle}
             hasContext={hasContext}
             onClearCurrent={clearContext}
-            hidden={Boolean(mainView)}
+            hidden={Boolean(mainView) && !sidebarPreview}
+            preview={railCollapsed && sidebarPreview}
+            onPreviewEnter={cancelSidebarPreviewClose}
+            onPreviewLeave={closeSidebarPreviewSoon}
             onShowChat={() => setMainView(null)}
             onOpenHistory={() => setHistoryOpen(true)}
             onNewOnServer={(targetServerId) => {
+              setSidebarPreview(false);
               const target = useDomainStore.getState().servers.find((item) => item.id === targetServerId);
               composerFocusOnReturn.current = null;
-              switchRequest.current += 1;
-              if (switchFrame.current !== null) cancelAnimationFrame(switchFrame.current);
-              setSwitchingWorkspace(null);
               setMainView(null);
               if (!target) {
                 openContentPage("new-task");
@@ -3013,6 +3504,7 @@ export function ExtremeCoreView() {
               }
             }}
             onOpenWorkspacePane={(tab) => {
+              setSidebarPreview(false);
               const wasManaging = Boolean(mainView);
               setMainView(null);
               if (!wasManaging && paneShown && paneTab === tab) {
@@ -3027,8 +3519,7 @@ export function ExtremeCoreView() {
             pendingChanges={pendingChangeCount}
             logLive={logStream?.status === "connecting" || logStream?.status === "live"}
           />
-        </div>
-        <div className="extreme-core-workspace relative m-2 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[12px] bg-content">
+        <div className="extreme-core-content relative flex min-h-0 min-w-0 flex-1">
       {/*
        * 背景按主题分工：深色用官方 **Galaxy**，浅色用官方 **Aero Shards**。
        *
@@ -3140,7 +3631,7 @@ export function ExtremeCoreView() {
             <WelcomeIntro
               hasServer={Boolean(serverId || sessionId)}
               onNewTask={() => openContentPage("new-task")}
-              attachmentCount={attachments.length}
+              attachmentCount={panelAttachments.length}
               remoteRoot={remoteRoot}
               uploading={uploading}
               onUpload={() => void uploadToServer(currentScope())}
@@ -3154,7 +3645,6 @@ export function ExtremeCoreView() {
 
 
           <ChatColumn
-            switching={Boolean(switchingWorkspace)}
             welcome={welcome}
             scrollRef={scrollRef}
             stickToBottom={stickToBottom}
@@ -3162,6 +3652,9 @@ export function ExtremeCoreView() {
             scrollToBottom={scrollToBottom}
             messages={messages}
             asking={asking}
+            activeTaskId={activeTask?.id}
+            suppressWait={stopping || Boolean(staleTask) || Boolean(activeTask?.sessionId && !sessionId)}
+            uncertainTaskId={staleTask ?? (activeTask?.sessionId && !sessionId ? activeTask.id : undefined)}
             taskRunning={asking || executing || workspaceRunning}
             attachments={attachments}
             sessionTasks={sessionTasks}
@@ -3173,10 +3666,18 @@ export function ExtremeCoreView() {
             editMessage={editMessage}
             retryInterrupted={retryInterrupted}
             resendMessage={resendMessage}
+            restoreMessageToDraft={restoreMessageToDraft}
             openChanges={openChanges}
-            onOpenOutput={(taskId) => {
+            onOpenTerminal={workspaceId && serverId ? openReplyTerminal : undefined}
+            onOpenOutput={(taskId, stepId) => {
               if (!workspaceId || !sessionTasks[taskId]) return;
-              setOutputSelection({ workspaceId, taskId });
+              outputSelectionNonceRef.current += 1;
+              setOutputSelection({
+                workspaceId,
+                taskId,
+                stepId,
+                nonce: outputSelectionNonceRef.current,
+              });
               openPaneTab("terminal", "output");
             }}
             locateStep={locateStep}
@@ -3196,9 +3697,11 @@ export function ExtremeCoreView() {
               void decideApprovalById(allow, callId, taskId)
             }
             onOpenServiceDetail={(item) => {
+              if (workspaceId) useServiceListPanel.getState().showDetail(workspaceId);
               openServiceDetail(workspaceId, item);
             }}
             onAskServiceIntent={askServiceIntent}
+            windowControllerRef={windowControllerRef}
           />
 
           <StatusStack
@@ -3222,6 +3725,8 @@ export function ExtremeCoreView() {
           />
 
           <ComposerDockTray
+            workspaceId={workspaceId}
+            foregroundEnqueueNonce={foregroundEnqueueNonce}
             planCard={planCard}
             planTaskStatus={planCard ? sessionTasks[planCard.taskId]?.status : undefined}
             onFocusStep={focusPlanStep}
@@ -3237,12 +3742,27 @@ export function ExtremeCoreView() {
             changedFilesCount={workspaceChangedFilesCount}
             changedFiles={workspaceChangedFiles}
             onSelectChangedFile={(taskId, changeId) => openChanges(taskId, changeId)}
-            onOpenChangesPane={() => openPaneTab("changes")}
+            onOpenChangesPane={openAllChanges}
           />
 
           <ComposerPanel
             draft={draft}
+            quotes={currentQuotes}
+            onRemoveQuote={(index) => {
+              if (!workspaceId) return;
+              setQuotesByWorkspace((current) => {
+                const list = current[workspaceId] ?? [];
+                const next = list.filter((_, position) => position !== index);
+                if (next.length === 0) {
+                  const copy = { ...current };
+                  delete copy[workspaceId];
+                  return copy;
+                }
+                return { ...current, [workspaceId]: next };
+              });
+            }}
             onDraftChange={setDraft}
+            onPasteText={handlePasteText}
             onSend={(text, selection, modeOverride) => {
               const ownerKey = useExtremeStore.getState().workspaceId ?? "__welcome__";
               if (sendingByWorkspaceRef.current.has(ownerKey)) {
@@ -3255,18 +3775,34 @@ export function ExtremeCoreView() {
               }
               const seq = (sendSeqRef.current += 1);
               sendingByWorkspaceRef.current.set(ownerKey, seq);
+              const quotesToSend = workspaceId ? quotesByWorkspace[workspaceId] ?? [] : [];
               const release = () => {
                 // 只释放自己这一代：上一次运行的收尾不能解开下一次的锁。
                 if (sendingByWorkspaceRef.current.get(ownerKey) === seq) {
                   sendingByWorkspaceRef.current.delete(ownerKey);
                 }
               };
-              void ask(text, 0, undefined, { selection, sendMode: modeOverride, onAccepted: release }).finally(release);
+              void ask(text, 0, undefined, {
+                selection,
+                sendMode: modeOverride,
+                quotes: quotesToSend,
+                onAccepted: () => {
+                  if (workspaceId && quotesToSend.length > 0) {
+                    setQuotesByWorkspace((current) => {
+                      if (!current[workspaceId]) return current;
+                      const copy = { ...current };
+                      delete copy[workspaceId];
+                      return copy;
+                    });
+                  }
+                  release();
+                },
+              }).finally(release);
             }}
             onCancel={stopRun}
             busy={canStop}
             onOpenAttachments={() => openPaneTab("attachments")}
-            onOpenChangesPane={() => openPaneTab("changes")}
+            onOpenChangesPane={openAllChanges}
             onClearContext={clearContext}
             onNewWorkspace={() => {
               openContentPage("new-task");
@@ -3276,6 +3812,20 @@ export function ExtremeCoreView() {
             attachmentNames={activeTaskAttachmentNames}
             planSteps={planCard?.plan.steps.filter((step) => !step.superseded).length ?? 0}
             selectedAttachments={composerAttachments.map((item) => item.path ?? item.name)}
+            selectedAttachmentPreviews={composerAttachments.map((item) => item.text?.trim() ?? "")}
+            onRemoveAttachmentAt={(index) => {
+              const target = composerAttachments[index];
+              if (!target) return;
+              setSelectedAttachmentIds((ids) => ids.filter((id) => id !== target.id));
+              if (target.inlineText) {
+                const referenced = useExtremeStore
+                  .getState()
+                  .messages.some((msg) => msg.attachmentIds?.includes(target.id));
+                if (!referenced) {
+                  setAttachments((list) => list.filter((item) => item.id !== target.id));
+                }
+              }
+            }}
             onRemoveAttachment={(name) => {
               // 输入区里删掉的附件 = 右栏取消勾选（文件本身仍在会话里）。
               // 用路径做标识：不同目录下的同名文件不会一起被删掉。
@@ -3308,7 +3858,7 @@ export function ExtremeCoreView() {
             onProviderChange={setProviderId}
             modelSettings={modelSettings}
             onModelSettingChange={setModelSetting}
-            running={asking}
+            running={asking || executing || workspaceRunning}
             sendWhileRunning={sendWhileRunning}
             onSendWhileRunningChange={setSendWhileRunning}
             maxRows={composerMaxRows}
@@ -3417,7 +3967,7 @@ export function ExtremeCoreView() {
                   key={workspaceId}
                   workspaceId={workspaceId}
                   url={browserByWorkspace[workspaceId] ?? null}
-                  suspended={Boolean(mainView)}
+                  suspended={Boolean(mainView) || paneTab !== "browser"}
                   onUrlChange={(url) => setBrowserUrl(workspaceId, url)}
                 />
               ) : null
@@ -3449,9 +3999,14 @@ export function ExtremeCoreView() {
             onAddTerminalOutput={() => void addTerminalOutput()}
             onExpand={() => setPaneView("expanded")}
             onRestore={() => setPaneView("split")}
-            attachments={attachments}
-            selectedIds={selectedAttachmentIds}
-            onSelectedChange={setSelectedAttachmentIds}
+            attachments={panelAttachments}
+            selectedIds={panelSelectedIds}
+            onSelectedChange={(next) => {
+              const inlineIds = selectedAttachmentIds.filter((id) =>
+                attachments.some((item) => item.id === id && item.inlineText),
+              );
+              setSelectedAttachmentIds([...next, ...inlineIds]);
+            }}
             onPreviewAttachment={(id) => handleAttachmentPreview({ uid: id })}
             onRetryAttachment={(id) => {
               const state = useExtremeStore.getState();
@@ -3487,7 +4042,7 @@ export function ExtremeCoreView() {
               setPaneTab("terminal");
               setTerminalPane("output");
             }}
-            outputCount={activeTask?.steps.length ?? 0}
+            outputCount={outputTask?.steps.length ?? 0}
             files={
               <RemoteWorkspacePanel
                 embedded
@@ -3501,7 +4056,7 @@ export function ExtremeCoreView() {
                 }
                 onReset={() => setWorkspaceTarget(null)}
                 onClose={collapsePane}
-                attachments={attachments}
+                attachments={panelAttachments}
                 preview={preview}
                 follow={
                   workspaceTarget
@@ -3523,9 +4078,48 @@ export function ExtremeCoreView() {
 
             manual={<ManualTerminal workspaceId={workspaceId} sessionId={sessionId} />}
             output={
-              <CommandOutput key={outputTask?.id ?? workspaceId} task={outputTask} />
+              <CommandOutput
+                key={`${workspaceId ?? "none"}:${outputTask?.id ?? "none"}`}
+                task={outputTask}
+                target={
+                  outputSelection?.workspaceId === workspaceId &&
+                  outputSelection.taskId === outputTask?.id
+                    ? outputSelection
+                    : undefined
+                }
+                onLocateInChat={locateChatStep}
+              />
             }
+            servicesListActive={serviceListSelection?.mode === "list" && Boolean(selectedServiceList)}
             services={
+              serviceListSelection?.mode === "list" && selectedServiceList ? (
+                <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-2 pb-4">
+                  <ServiceListCard
+                    panel
+                    list={selectedServiceList}
+                    sessionId={sessionId ?? undefined}
+                    onOpenDetail={(item) => {
+                      if (workspaceId) useServiceListPanel.getState().showDetail(workspaceId);
+                      openServiceDetail(workspaceId, item);
+                    }}
+                    onAskServiceIntent={askServiceIntent}
+                    onOpenRemotePath={(path, targetSessionId) => {
+                      const boundSession = targetSessionId || sessionId;
+                      if (!boundSession) return;
+                      void openWorkspaceTarget({ kind: "directory", path, sessionId: boundSession }, { previewFile: true });
+                    }}
+                  />
+                </div>
+              ) : <>
+              {selectedServiceList && workspaceId && (
+                <Tooltip label={t("返回服务列表")}>
+                  <button type="button" aria-label={t("返回服务列表")}
+                    onClick={() => useServiceListPanel.getState().showList(workspaceId, selectedServiceList.listId)}
+                    className="mx-3 mt-2 grid size-7 shrink-0 self-start place-items-center rounded-md text-fg-muted hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
+                    <ChevronLeft size={16} aria-hidden="true" />
+                  </button>
+                </Tooltip>
+              )}
               <ServiceDetailPane
                 target={workspaceId ? serviceDetailTargetByWorkspace[workspaceId] : undefined}
                 fallbackSessionId={sessionId}
@@ -3546,9 +4140,11 @@ export function ExtremeCoreView() {
                 }}
                 onAskServiceIntent={askServiceIntent}
               />
+              </>
             }
           />
         )}
+        </div>
         </div>
       </div>
 
@@ -3566,8 +4162,23 @@ export function ExtremeCoreView() {
           setHistoryOpen(false);
           setMainView(null);
           openWorkspace(id);
-          // 切过去之后 effect 再滚到消息：这里只记下目标。
-          setHistoryFocus({ workspaceId: id, taskId });
+          // 切过去之后统一由定位 effect 挂载并滚到消息，同时同步右栏到这次历史执行。
+          historyLocateNonceRef.current += 1;
+          setHistoryFocus({
+            workspaceId: id,
+            taskId,
+            nonce: historyLocateNonceRef.current,
+          });
+        }}
+        onResumeTask={(task, extraInstruction) => {
+          setHistoryOpen(false);
+          setMainView(null);
+          return resumeTask(task, extraInstruction);
+        }}
+        onFollowUpTask={(task, instruction) => {
+          setHistoryOpen(false);
+          setMainView(null);
+          return followUpTask(task, instruction);
         }}
       />
       {filePreview && (

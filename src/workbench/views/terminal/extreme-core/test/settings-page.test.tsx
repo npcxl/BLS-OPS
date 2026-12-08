@@ -18,6 +18,7 @@ import {
   useExtremeSettingsStore,
 } from "@/stores/extreme-settings-store";
 import { useExtremeStore } from "@/stores/extreme-store";
+import { emptyServer, useDomainStore } from "@/stores/domain-store";
 import { useSettingsNavigation } from "@/workbench/settings-navigation";
 import { ExtremeSettingsPage } from "../view/ExtremeSettingsPage";
 
@@ -33,6 +34,74 @@ describe("超能设置页", () => {
     useSettingsNavigation.setState({ extremeCategory: "models" });
     useExtremeStore.getState().exit();
     document.body.innerHTML = "";
+  });
+
+  it("浅色外观可即时切换，并保存为超能设置", async () => {
+    vi.spyOn(opsApi, "aiProviderList").mockResolvedValue([]);
+    useSettingsNavigation.setState({ extremeCategory: "appearance" });
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    try {
+      await act(async () => root.render(<ExtremeSettingsPage onManagePermissions={() => undefined} onManageMcp={() => undefined} />));
+      const group = holder.querySelector(".extreme-appearance-cards")!;
+      const radios = Array.from(group.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+      expect(radios.map((radio) => radio.labels?.[0]?.textContent?.trim())).toEqual(["默认", "护眼", "渐变"]);
+      expect(radios.filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(["default"]);
+
+      for (const appearance of ["eye-comfort", "gradient"]) {
+        const radio = radios.find((item) => item.value === appearance)!;
+        await act(async () => radio.click());
+        expect(radios.filter((item) => item.checked)).toEqual([radio]);
+        expect(useExtremeSettingsStore.getState().appearance).toBe(appearance);
+        const saved = JSON.parse(localStorage.getItem("bls-ops.extreme-settings.v1") ?? "{}");
+        expect(saved.appearance).toBe(appearance);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("导入无服务器配置的备份时必须逐条选择服务器", async () => {
+    const previousServers = useDomainStore.getState().servers;
+    useDomainStore.setState({ servers: [{ ...emptyServer(), id: "server-b", name: "B", host: "b.example", username: "root" }] });
+    vi.spyOn(opsApi, "aiProviderList").mockResolvedValue([]);
+    vi.spyOn(opsApi, "extremeChatImportPreview").mockResolvedValue({
+      serverMode: "assign", servers: 0, appVersion: "1", exportedAt: 1, bytes: 100, workspaces: 1, messages: 1, tasks: 0,
+      items: [{ id: "chat-a", title: "历史对话", server: "A", messages: 1, updatedAt: 1 }],
+    });
+    const imported = vi.spyOn(opsApi, "extremeChatImport").mockResolvedValue({ importedWorkspaces: 0, importedMessages: 0, importedTasks: 0, workspaces: [] });
+    dialogMocks.open.mockResolvedValue("/tmp/manual.blschat");
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    try {
+      await act(async () => root.render(<ExtremeSettingsPage onManagePermissions={() => undefined} onManageMcp={() => undefined} />));
+      const backup = [...holder.querySelectorAll<HTMLButtonElement>(".settings-navigation nav button")].find((b) => b.textContent === "恢复与备份")!;
+      await act(async () => backup.click());
+      await act(async () => holder.querySelector<HTMLButtonElement>('[data-testid="extreme-chat-import-btn"]')!.click());
+      const confirm = document.querySelector<HTMLButtonElement>('[data-testid="extreme-chat-import-confirm"]')!;
+      expect(confirm.disabled).toBe(true);
+      const select = document.querySelector<HTMLSelectElement>('[aria-label="为 历史对话 选择服务器"]')!;
+      await act(async () => { select.value = "server-b"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+      expect(confirm.disabled).toBe(false);
+      const hostMatchSwitch = document.querySelector<HTMLElement>(
+        '[role="switch"][aria-label="跨机按主机地址自动关联服务器"]',
+      )!;
+      expect(hostMatchSwitch.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+      await act(async () => confirm.click());
+      expect(imported).toHaveBeenCalledWith(
+        "/tmp/manual.blschat",
+        { "chat-a": "server-b" },
+        {
+          pinToTop: true,
+          markImportedTitle: true,
+          titleSuffix: "（导入）",
+          matchServerByHost: false,
+        },
+      );
+    } finally {
+      await act(async () => root.unmount()); holder.remove(); useDomainStore.setState({ servers: previousServers });
+    }
   });
 
   it("改默认上下文即时保存，并同步到跟随默认的当前会话", async () => {
@@ -173,6 +242,7 @@ describe("超能设置页", () => {
       tasks: 1,
       items: [
         {
+          id: "old-ws-1",
           title: "排查 Nginx 502",
           server: "prod-a",
           messages: 2,
@@ -232,7 +302,7 @@ describe("超能设置页", () => {
       )!;
       await act(async () => confirmExport.click());
       expect(syncSpy).toHaveBeenCalled();
-      expect(exportSpy).toHaveBeenCalledWith("/tmp/bls-ops-chats.blschat", [existingWsId]);
+      expect(exportSpy).toHaveBeenCalledWith("/tmp/bls-ops-chats.blschat", [existingWsId], "included");
       expect(holder.querySelector('[data-testid="extreme-chat-archive-notice"]')?.textContent).toContain(
         "已导出 1 条对话",
       );
@@ -247,12 +317,33 @@ describe("超能设置页", () => {
       expect(modal).toBeTruthy();
       expect(modal.textContent).toContain("排查 Nginx 502");
       expect(modal.textContent).toContain("重新分配全新 ID");
+      expect(modal.textContent).toContain("导入选项与说明");
+      expect(modal.textContent).toContain("导入后置顶显示");
+      expect(modal.textContent).toContain("标题追加「（导入）」标识");
+      expect(modal.textContent).toContain("跨机按主机地址自动关联服务器");
+
+      // 用户在弹窗中按需调整导入行为：关闭标题标识、开启跨机按主机地址匹配
+      const titleMarkSwitch = modal.querySelector<HTMLButtonElement>(
+        '[role="switch"][aria-label="标题追加「（导入）」标识"]',
+      )!;
+      const hostMatchSwitch = modal.querySelector<HTMLButtonElement>(
+        '[role="switch"][aria-label="跨机按主机地址自动关联服务器"]',
+      )!;
+      expect(titleMarkSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(hostMatchSwitch.getAttribute("aria-checked")).toBe("false");
+      await act(async () => titleMarkSwitch.click());
+      await act(async () => hostMatchSwitch.click());
 
       const confirmBtn = document.querySelector<HTMLButtonElement>(
         '[data-testid="extreme-chat-import-confirm"]',
       )!;
       await act(async () => confirmBtn.click());
-      expect(importSpy).toHaveBeenCalledWith("/tmp/bls-ops-chats.blschat");
+      expect(importSpy).toHaveBeenCalledWith("/tmp/bls-ops-chats.blschat", undefined, {
+        pinToTop: true,
+        markImportedTitle: false,
+        titleSuffix: "（导入）",
+        matchServerByHost: true,
+      });
 
       // 现有对话保留 + 新导入对话以全新 ID 追加进列表
       const allIds = useExtremeStore.getState().workspaces.map((w) => w.id);
@@ -322,7 +413,7 @@ describe("超能设置页", () => {
       )!;
       expect(selectedButton.disabled).toBe(false);
       await act(async () => selectedButton.click());
-      expect(exportSpy).toHaveBeenCalledWith("/tmp/one.blschat", [onlyId]);
+      expect(exportSpy).toHaveBeenCalledWith("/tmp/one.blschat", [onlyId], "included");
     } finally {
       await act(async () => root.unmount());
       holder.remove();

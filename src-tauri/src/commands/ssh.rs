@@ -189,9 +189,7 @@ fn resolve_secrets(
     let private_key = TransientAuth::provided(&transient.private_key);
     match (password, private_key) {
         // 两种临时材料同时给出时无法判断用户想用哪一个，直接拒绝而不是猜。
-        (Some(_), Some(_)) => {
-            Err("临时认证只能选择密码或私钥其中一种，请只保留一项".to_string())
-        }
+        (Some(_), Some(_)) => Err("临时认证只能选择密码或私钥其中一种，请只保留一项".to_string()),
         (None, Some(key)) => Ok(CredentialSecrets {
             credential_type: "private_key".to_string(),
             secret: key.to_string(),
@@ -281,10 +279,7 @@ fn build_target(
 }
 
 /// 按表单草稿解析目标（测试连接与保存后立即连接共用同一条路径）。
-fn build_draft_target(
-    conn: &Connection,
-    draft: &ConnectionDraft,
-) -> Result<ConnectTarget, String> {
+fn build_draft_target(conn: &Connection, draft: &ConnectionDraft) -> Result<ConnectTarget, String> {
     draft.validate()?;
     let secrets = resolve_secrets(conn, draft.credential_id.clone(), draft.transient())?;
     assemble_target(
@@ -765,10 +760,7 @@ async fn ssh_connect_internal(
         if let Some(draft) = draft {
             let resolved = build_draft_target(&conn, &draft)
                 .map_err(|error| OpsError::new("config", error))?;
-            let label = format!(
-                "{}@{}:{}",
-                resolved.username, resolved.host, resolved.port
-            );
+            let label = format!("{}@{}:{}", resolved.username, resolved.host, resolved.port);
             (String::new(), label, resolved)
         } else {
             match server_id {
@@ -985,7 +977,11 @@ async fn ssh_connect_internal(
 mod draft_tests {
     use super::*;
 
-    fn auth(password: Option<&str>, private_key: Option<&str>, passphrase: Option<&str>) -> TransientAuth {
+    fn auth(
+        password: Option<&str>,
+        private_key: Option<&str>,
+        passphrase: Option<&str>,
+    ) -> TransientAuth {
         TransientAuth {
             password: password.map(str::to_string),
             private_key: private_key.map(str::to_string),
@@ -1041,8 +1037,7 @@ mod draft_tests {
     fn empty_transient_values_mean_not_provided() {
         let conn = crate::commands::test_support::db();
         // 空串不能被当成"空密码"拿去认证。
-        let error =
-            resolve_secrets(&conn, None, auth(Some(""), Some(""), Some(""))).unwrap_err();
+        let error = resolve_secrets(&conn, None, auth(Some(""), Some(""), Some(""))).unwrap_err();
         assert!(error.contains("凭据"));
     }
 
@@ -1086,7 +1081,10 @@ mod draft_tests {
                 passphrase: None,
                 proxy_jump_id: None,
             };
-            assert!(build_draft_target(&conn, &draft).is_err(), "{host}:{port} {username}");
+            assert!(
+                build_draft_target(&conn, &draft).is_err(),
+                "{host}:{port} {username}"
+            );
         }
     }
 

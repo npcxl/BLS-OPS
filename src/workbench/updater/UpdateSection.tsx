@@ -64,7 +64,7 @@ export function UpdateSection() {
   const guard = useGuardedUpdate();
 
   const phase = useUpdaterStore((s) => s.phase);
-  const currentVersion = useUpdaterStore((s) => s.currentVersion);
+  const updaterVersion = useUpdaterStore((s) => s.currentVersion);
   const release = useUpdaterStore((s) => s.release);
   const progress = useUpdaterStore((s) => s.progress);
   const error = useUpdaterStore((s) => s.error);
@@ -72,6 +72,8 @@ export function UpdateSection() {
   const lastCheckedAt = useUpdaterStore((s) => s.lastCheckedAt);
   const autoCheck = useUpdaterStore((s) => s.autoCheck);
   const appInfo = useDomainStore((s) => s.appInfo);
+  // App information may arrive after the updater is initialized.
+  const currentVersion = appInfo?.version || updaterVersion;
   /** 只剩"外链打开失败"这一条本地提示；复制反馈已交给 `copyTextWithFeedback`。 */
   const [notice, setNotice] = useState<string | null>(null);
   // Sanitised again at the render site: the UI shows text the user can copy

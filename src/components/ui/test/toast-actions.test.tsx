@@ -75,6 +75,18 @@ describe("toast 的错误通知", () => {
     unmount();
   });
 
+  it("带操作的信息提示使用消息卡片并保留操作", async () => {
+    const { toast, unmount } = await mountHost();
+    const action = vi.fn();
+    act(() => toast.pushToast("需要处理", "info", { detail: "更多信息", actions: [{ label: "处理", onClick: action }] }));
+    const status = document.querySelector('[role="status"]');
+    expect(status?.textContent).toContain("更多信息");
+    const button = buttons().find((entry) => entry.textContent?.includes("处理"));
+    act(() => button?.click());
+    expect(action).toHaveBeenCalledOnce();
+    unmount();
+  });
+
   it("结果未知不给重试按钮", async () => {
     const { toast, unmount } = await mountHost();
 
@@ -89,6 +101,21 @@ describe("toast 的错误通知", () => {
     expect(retryButton).toBeUndefined();
     expect(document.body.textContent).toContain("Outcome unknown");
 
+    unmount();
+  });
+
+  it("长错误摘要和多条错误提示可滚动，操作保持可用", async () => {
+    const { toast, unmount } = await mountHost();
+    act(() => {
+      toast.pushToast("错误摘要".repeat(300), "error");
+      toast.pushToast("另一个错误", "error");
+    });
+    const alerts = document.querySelectorAll('[role="alert"]');
+    const stack = alerts[0].closest(".fixed");
+    expect(stack?.className).toContain("max-h-[70vh]");
+    expect(stack?.className).toContain("overflow-y-auto");
+    expect(alerts[0].querySelector("p")?.className).toContain("max-h-[30vh]");
+    expect(alerts[1].textContent).toContain("另一个错误");
     unmount();
   });
 

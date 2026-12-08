@@ -22,6 +22,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::extreme_chat_archive_servers::{self, ArchivedServer};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -35,7 +36,7 @@ use uuid::Uuid;
 pub const MAGIC: &[u8; 8] = b"BLSCHAT\x01";
 const HEADER_LEN: usize = 8 + 32;
 const ARCHIVE_FORMAT: &str = "bls-ops.extreme-chats.v1";
-const ARCHIVE_VERSION: u32 = 1;
+const ARCHIVE_VERSION: u32 = 2;
 /// 单个压缩包上限（16 MiB），防止误选超大非备份文件耗尽内存。
 const MAX_ARCHIVE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// 解压后 JSON 上限（64 MiB），防止恶意或异常压缩炸弹。
@@ -95,6 +96,10 @@ pub struct ChatArchiveEnvelope {
     pub workspaces: Vec<Value>,
     #[serde(default)]
     pub tasks: Vec<ArchivedTask>,
+    #[serde(default)]
+    pub server_mode: Option<String>,
+    #[serde(default)]
+    pub servers: Vec<ArchivedServer>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -112,6 +117,7 @@ pub struct ExtremeChatExportSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtremeChatPreviewItem {
+    pub id: String,
     pub title: String,
     pub server: String,
     pub messages: usize,
@@ -121,6 +127,8 @@ pub struct ExtremeChatPreviewItem {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtremeChatImportPreview {
+    pub server_mode: Option<String>,
+    pub servers: usize,
     pub app_version: String,
     pub exported_at: i64,
     pub bytes: u64,
@@ -128,6 +136,23 @@ pub struct ExtremeChatImportPreview {
     pub messages: usize,
     pub tasks: usize,
     pub items: Vec<ExtremeChatPreviewItem>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtremeChatImportOptions {
+    /// 是否将导入对话的活跃时间设为当前时刻（置顶显示）。
+    #[serde(default)]
+    pub pin_to_top: bool,
+    /// 是否给导入对话标题追加区分后缀（例如「（导入）」）。
+    #[serde(default)]
+    pub mark_imported_title: bool,
+    /// 标题后缀文案（前端按当前语言传入，默认「（导入）」）。
+    #[serde(default)]
+    pub title_suffix: Option<String>,
+    /// 原 serverId 在本机不存在时，是否按主机地址唯一匹配自动关联本机服务器。
+    #[serde(default)]
+    pub match_server_by_host: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,11 +226,16 @@ pub fn decode_archive(raw: &[u8]) -> Result<ChatArchiveEnvelope, String> {
     if envelope.format != ARCHIVE_FORMAT {
         return Err(format!("不支持的对话备份格式：{}", envelope.format));
     }
-    if envelope.version != ARCHIVE_VERSION {
+    if envelope.version != 1 && envelope.version != ARCHIVE_VERSION {
         return Err(format!(
             "不支持的对话备份版本：v{}（当前支持 v{}）",
             envelope.version, ARCHIVE_VERSION
         ));
+    }
+    if envelope.version == 2
+        && !matches!(envelope.server_mode.as_deref(), Some("included" | "assign"))
+    {
+        return Err("备份缺少有效的服务器关联方式".into());
     }
     if envelope.workspaces.is_empty() {
         return Err("备份文件中不包含任何可导入的对话".into());
@@ -359,6 +389,19 @@ pub fn export_chats(
     workspace_ids: Option<&[String]>,
     app_version: &str,
 ) -> Result<ExtremeChatExportSummary, String> {
+    export_chats_with_mode(conn, target, workspace_ids, app_version, None)
+}
+
+pub fn export_chats_with_mode(
+    conn: &Connection,
+    target: &Path,
+    workspace_ids: Option<&[String]>,
+    app_version: &str,
+    server_mode: Option<&str>,
+) -> Result<ExtremeChatExportSummary, String> {
+    if !matches!(server_mode, None | Some("included") | Some("assign")) {
+        return Err("不支持的服务器导出方式".into());
+    }
     let filter: Option<HashSet<&str>> = workspace_ids
         .filter(|ids| !ids.is_empty())
         .map(|ids| ids.iter().map(String::as_str).collect());
@@ -449,15 +492,46 @@ pub fn export_chats(
         }
     }
 
+    let servers = if server_mode == Some("included") {
+        let ids: HashSet<String> = workspaces
+            .iter()
+            .map(|ws| {
+                ws.get("serverId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+                    .ok_or("所选对话有未关联服务器，无法连同服务器导出")
+            })
+            .collect::<Result<_, _>>()?;
+        extreme_chat_archive_servers::collect_servers(conn, &ids)?
+    } else {
+        Vec::new()
+    };
+    if server_mode == Some("assign") {
+        for ws in &mut workspaces {
+            if let Some(obj) = ws.as_object_mut() {
+                obj.insert("serverId".into(), Value::Null);
+            }
+        }
+        for task in &mut tasks {
+            task.server_id = None;
+        }
+    }
     let exported_at = now_ms();
     let messages_count = count_messages(&workspaces);
     let envelope = ChatArchiveEnvelope {
         format: ARCHIVE_FORMAT.to_string(),
-        version: ARCHIVE_VERSION,
+        version: if server_mode.is_some() {
+            ARCHIVE_VERSION
+        } else {
+            1
+        },
         app_version: app_version.to_string(),
         exported_at,
         workspaces,
         tasks,
+        server_mode: server_mode.map(str::to_string),
+        servers,
     };
 
     let (encoded, uncompressed_bytes) = encode_archive(&envelope)?;
@@ -481,6 +555,11 @@ pub fn preview_chat_import(path: &Path) -> Result<ExtremeChatImportPreview, Stri
         .workspaces
         .iter()
         .map(|ws| ExtremeChatPreviewItem {
+            id: ws
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             title: extract_workspace_title(ws),
             server: ws
                 .get("server")
@@ -496,6 +575,8 @@ pub fn preview_chat_import(path: &Path) -> Result<ExtremeChatImportPreview, Stri
         .collect();
 
     Ok(ExtremeChatImportPreview {
+        server_mode: envelope.server_mode.clone(),
+        servers: envelope.servers.len(),
         app_version: envelope.app_version,
         exported_at: envelope.exported_at,
         bytes,
@@ -506,14 +587,115 @@ pub fn preview_chat_import(path: &Path) -> Result<ExtremeChatImportPreview, Stri
     })
 }
 
-fn load_local_server_ids(conn: &Connection) -> HashSet<String> {
-    let Ok(mut stmt) = conn.prepare("SELECT id FROM servers") else {
-        return HashSet::new();
+#[derive(Debug, Clone)]
+struct LocalServerEntry {
+    id: String,
+    host: String,
+    port: i64,
+    username: String,
+}
+
+#[derive(Debug, Default)]
+struct LocalServers {
+    ids: HashSet<String>,
+    entries: Vec<LocalServerEntry>,
+}
+
+fn load_local_servers(conn: &Connection) -> LocalServers {
+    let mut out = LocalServers::default();
+    let Ok(mut stmt) = conn.prepare("SELECT id, host, port, username FROM servers") else {
+        // 兼容只含 id 列的精简单测表。
+        if let Ok(mut fallback) = conn.prepare("SELECT id FROM servers") {
+            if let Ok(rows) = fallback.query_map([], |row| row.get::<_, String>(0)) {
+                out.ids = rows.filter_map(Result::ok).collect();
+            }
+        }
+        return out;
     };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return HashSet::new();
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok(LocalServerEntry {
+            id: row.get(0)?,
+            host: row.get::<_, String>(1).unwrap_or_default(),
+            port: row.get::<_, i64>(2).unwrap_or(22),
+            username: row.get::<_, String>(3).unwrap_or_default(),
+        })
+    }) else {
+        return out;
     };
-    rows.filter_map(Result::ok).collect()
+    for entry in rows.flatten() {
+        out.ids.insert(entry.id.clone());
+        out.entries.push(entry);
+    }
+    out
+}
+
+/// 解析 `user@host:port` / `user@host` / `host:port` / `host`（支持 `[ipv6]:port`）。
+fn parse_host_spec(raw: &str) -> Option<(Option<&str>, &str, Option<i64>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (user, rest) = match trimmed.rsplit_once('@') {
+        Some((u, r)) if !u.trim().is_empty() && !r.trim().is_empty() => (Some(u.trim()), r.trim()),
+        _ => (None, trimmed),
+    };
+    if let Some(bracket_end) = rest.strip_prefix('[').and_then(|s| s.find(']')) {
+        let host = &rest[1..1 + bracket_end];
+        let tail = &rest[2 + bracket_end..];
+        let port = tail.strip_prefix(':').and_then(|p| p.parse::<i64>().ok());
+        return (!host.is_empty()).then_some((user, host, port));
+    }
+    if let Some((h, p)) = rest.rsplit_once(':') {
+        if !h.contains(':') {
+            if let Ok(port) = p.parse::<i64>() {
+                return (!h.is_empty()).then_some((user, h, Some(port)));
+            }
+        }
+    }
+    Some((user, rest, None))
+}
+
+fn resolve_local_server_id(
+    local: &LocalServers,
+    orig_server_id: Option<&str>,
+    ws_host: Option<&str>,
+    match_by_host: bool,
+) -> Option<String> {
+    if let Some(sid) = orig_server_id.filter(|s| local.ids.contains(*s)) {
+        return Some(sid.to_string());
+    }
+    if !match_by_host {
+        return None;
+    }
+    let (want_user, want_host, want_port) = ws_host.and_then(parse_host_spec)?;
+    let matches: Vec<&str> = local
+        .entries
+        .iter()
+        .filter(|srv| {
+            srv.host.eq_ignore_ascii_case(want_host)
+                && want_user.is_none_or(|u| srv.username == u)
+                && want_port.is_none_or(|p| srv.port == p)
+        })
+        .map(|srv| srv.id.as_str())
+        .collect();
+    // 严格唯一匹配：恰好命中 1 台时才自动绑定，避免多台同地址服务器误绑。
+    if matches.len() == 1 {
+        Some(matches[0].to_string())
+    } else {
+        None
+    }
+}
+
+fn append_imported_suffix(base: &str, suffix: &str) -> String {
+    let trimmed = base.trim();
+    if trimmed.is_empty() {
+        return suffix.trim().to_string();
+    }
+    if trimmed.ends_with(suffix) || trimmed.ends_with("（导入）") || trimmed.ends_with("(Imported)")
+    {
+        return trimmed.to_string();
+    }
+    format!("{trimmed}{suffix}")
 }
 
 fn remap_task_id(old_id: &str, map: &mut HashMap<String, String>) -> String {
@@ -577,6 +759,8 @@ fn rewrite_part(
     new_ws_id: &str,
     resolved_server_id: Option<&str>,
     task_map: &mut HashMap<String, String>,
+    reassigned: bool,
+    original_server_id: Option<&str>,
 ) {
     let Some(obj) = part.as_object_mut() else {
         return;
@@ -702,6 +886,28 @@ fn rewrite_part(
                             );
                             item_obj.insert("sessionId".to_string(), Value::String(String::new()));
                             item_obj.insert("fromHistory".to_string(), Value::Bool(true));
+                            let source_matches = original_server_id.is_some()
+                                && item_obj.get("serverId").and_then(Value::as_str)
+                                    == original_server_id;
+                            if reassigned || (original_server_id.is_some() && !source_matches) {
+                                if let Some(target) = item_obj.remove("target") {
+                                    item_obj.insert("historicalTarget".into(), target);
+                                }
+                                if let Some(actions) = item_obj.remove("actions") {
+                                    item_obj.insert("historicalActions".into(), actions);
+                                }
+                                if let Some(paths) = item_obj.remove("configPaths") {
+                                    item_obj.insert("historicalConfigPaths".into(), paths);
+                                }
+                                if let Some(ports) = item_obj.remove("ports") {
+                                    item_obj.insert("historicalPorts".into(), ports);
+                                }
+                                item_obj.insert(
+                                    "target".into(),
+                                    serde_json::json!({"kind":"unknown", "identifier":""}),
+                                );
+                                item_obj.insert("actions".into(), serde_json::json!([]));
+                            }
                             if let Some(sid) = resolved_server_id {
                                 item_obj
                                     .insert("serverId".to_string(), Value::String(sid.to_string()));
@@ -724,10 +930,16 @@ fn rewrite_part(
 
 fn rewrite_workspace_for_import(
     mut ws: Value,
-    local_servers: &HashSet<String>,
+    local_servers: &LocalServers,
+    options: &ExtremeChatImportOptions,
+    pinned_updated_at: Option<i64>,
     ws_map: &mut HashMap<String, String>,
     task_map: &mut HashMap<String, String>,
+    reassigned: bool,
 ) -> Option<(String, i64, Value)> {
+    let base_title = options
+        .mark_imported_title
+        .then(|| extract_workspace_title(&ws));
     let obj = ws.as_object_mut()?;
     let old_ws_id = obj
         .get("id")
@@ -739,11 +951,16 @@ fn rewrite_workspace_for_import(
     let new_ws_id = Uuid::new_v4().to_string();
     ws_map.insert(old_ws_id, new_ws_id.clone());
 
-    let resolved_server_id = obj
-        .get("serverId")
-        .and_then(Value::as_str)
-        .filter(|sid| local_servers.contains(*sid))
-        .map(str::to_string);
+    let original_server_id = obj
+        .remove("__archiveOriginalServerId")
+        .and_then(|value| value.as_str().map(str::to_string));
+    let ws_host = obj.get("host").and_then(Value::as_str).map(str::to_string);
+    let resolved_server_id = resolve_local_server_id(
+        local_servers,
+        obj.get("serverId").and_then(Value::as_str),
+        ws_host.as_deref(),
+        options.match_server_by_host,
+    );
 
     obj.insert("id".to_string(), Value::String(new_ws_id.clone()));
     obj.insert(
@@ -755,6 +972,18 @@ fn rewrite_workspace_for_import(
     );
     obj.insert("sessionId".to_string(), Value::String(String::new()));
     obj.remove("context");
+
+    if let Some(title) = base_title {
+        let suffix = options
+            .title_suffix
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("（导入）");
+        obj.insert(
+            "title".to_string(),
+            Value::String(append_imported_suffix(&title, suffix)),
+        );
+    }
 
     let mut att_map: HashMap<String, String> = HashMap::new();
     if let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) {
@@ -807,7 +1036,14 @@ fn rewrite_workspace_for_import(
             }
             if let Some(parts) = msg_obj.get_mut("parts").and_then(Value::as_array_mut) {
                 for part in parts {
-                    rewrite_part(part, &new_ws_id, resolved_server_id.as_deref(), task_map);
+                    rewrite_part(
+                        part,
+                        &new_ws_id,
+                        resolved_server_id.as_deref(),
+                        task_map,
+                        reassigned,
+                        original_server_id.as_deref(),
+                    );
                 }
             }
         }
@@ -831,11 +1067,12 @@ fn rewrite_workspace_for_import(
         obj.insert("host".to_string(), Value::Null);
     }
 
-    let updated_at = obj
-        .get("updatedAt")
-        .and_then(Value::as_i64)
-        .filter(|t| *t > 0)
-        .unwrap_or_else(now_ms);
+    let updated_at = pinned_updated_at.unwrap_or_else(|| {
+        obj.get("updatedAt")
+            .and_then(Value::as_i64)
+            .filter(|t| *t > 0)
+            .unwrap_or_else(now_ms)
+    });
     obj.insert("updatedAt".to_string(), Value::Number(updated_at.into()));
 
     Some((
@@ -848,17 +1085,138 @@ fn rewrite_workspace_for_import(
 /// 导入对话备份：为所有对话与关联任务重新分配全新 ID，以**新增**方式原子写入数据库，
 /// 绝不覆盖或修改已有历史。
 pub fn import_chats(conn: &mut Connection, path: &Path) -> Result<ExtremeChatImportResult, String> {
-    let (envelope, _bytes) = read_archive_file(path)?;
-    let local_servers = load_local_server_ids(conn);
+    import_chats_with_options(conn, path, None, &ExtremeChatImportOptions::default())
+}
+
+pub fn import_chats_with_mapping(
+    conn: &mut Connection,
+    path: &Path,
+    assignments: Option<HashMap<String, String>>,
+) -> Result<ExtremeChatImportResult, String> {
+    import_chats_with_options(
+        conn,
+        path,
+        assignments,
+        &ExtremeChatImportOptions::default(),
+    )
+}
+
+pub fn import_chats_with_options(
+    conn: &mut Connection,
+    path: &Path,
+    assignments: Option<HashMap<String, String>>,
+    options: &ExtremeChatImportOptions,
+) -> Result<ExtremeChatImportResult, String> {
+    let (mut envelope, _bytes) = read_archive_file(path)?;
+    let mode = envelope.server_mode.as_deref();
+    if !matches!(mode, None | Some("included") | Some("assign")) {
+        return Err("不支持的备份服务器关联方式".into());
+    }
+    if mode.is_some() {
+        let mut ids = HashSet::new();
+        for ws in &envelope.workspaces {
+            let id = ws
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or("备份中的对话缺少标识")?;
+            if !ids.insert(id.to_string()) {
+                return Err("备份中的对话标识重复".into());
+            }
+        }
+    }
+    let source_server_by_workspace: HashMap<String, String> = envelope
+        .workspaces
+        .iter()
+        .filter_map(|ws| {
+            Some((
+                ws.get("id")?.as_str()?.to_string(),
+                ws.get("serverId")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let tx = conn
+        .transaction()
+        .map_err(|error| format!("开启数据库事务失败：{error}"))?;
+    if mode == Some("assign") {
+        let assignments = assignments.ok_or("请为每条对话选择服务器")?;
+        for ws in &mut envelope.workspaces {
+            let obj = ws.as_object_mut().ok_or("备份中的对话格式无效")?;
+            let id = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("备份中的对话缺少标识")?;
+            let server_id = assignments.get(id).ok_or("请为每条对话选择服务器")?;
+            let server = crate::db::get_server(&tx, server_id)
+                .map_err(|e| e.to_string())?
+                .ok_or("所选服务器不存在")?;
+            obj.insert("serverId".into(), Value::String(server.id));
+            obj.insert("server".into(), Value::String(server.name.clone()));
+            obj.insert(
+                "host".into(),
+                Value::String(format!(
+                    "{}@{}:{}",
+                    server.username, server.host, server.port
+                )),
+            );
+            obj.insert(
+                "serverKey".into(),
+                Value::String(
+                    serde_json::json!([
+                        server.name,
+                        format!("{}@{}:{}", server.username, server.host, server.port)
+                    ])
+                    .to_string(),
+                ),
+            );
+        }
+    }
+    if mode == Some("included") {
+        let map = extreme_chat_archive_servers::create_servers_with_options(
+            &tx,
+            &envelope.servers,
+            options.match_server_by_host,
+        )?;
+        for ws in &mut envelope.workspaces {
+            let obj = ws.as_object_mut().ok_or("备份中的对话格式无效")?;
+            let old = obj
+                .get("serverId")
+                .and_then(Value::as_str)
+                .ok_or("备份中的对话缺少服务器关联")?;
+            let original = old.to_string();
+            let new = map.get(&original).ok_or("备份缺少对话关联的服务器配置")?;
+            let local = crate::db::get_server(&tx, new)
+                .map_err(|e| e.to_string())?
+                .ok_or("导入的服务器配置不存在")?;
+            let host = format!("{}@{}:{}", local.username, local.host, local.port);
+            obj.insert("__archiveOriginalServerId".into(), Value::String(original));
+            obj.insert("serverId".into(), Value::String(new.clone()));
+            obj.insert("server".into(), Value::String(local.name.clone()));
+            obj.insert("host".into(), Value::String(host.clone()));
+            obj.insert(
+                "serverKey".into(),
+                Value::String(serde_json::json!([local.name, host]).to_string()),
+            );
+        }
+    }
+    let local_servers = load_local_servers(&tx);
 
     let mut ws_map: HashMap<String, String> = HashMap::new();
     let mut task_map: HashMap<String, String> = HashMap::new();
     let mut rewritten_workspaces: Vec<(String, i64, Value)> = Vec::new();
+    let pin_base_ms = options.pin_to_top.then(now_ms);
 
-    for ws in envelope.workspaces {
-        if let Some(entry) =
-            rewrite_workspace_for_import(ws, &local_servers, &mut ws_map, &mut task_map)
-        {
+    for (idx, ws) in envelope.workspaces.into_iter().enumerate() {
+        let pinned_updated_at = pin_base_ms.map(|base| base.saturating_sub(idx as i64));
+        if let Some(entry) = rewrite_workspace_for_import(
+            ws,
+            &local_servers,
+            options,
+            pinned_updated_at,
+            &mut ws_map,
+            &mut task_map,
+            mode == Some("assign"),
+        ) {
             rewritten_workspaces.push(entry);
         }
     }
@@ -866,10 +1224,6 @@ pub fn import_chats(conn: &mut Connection, path: &Path) -> Result<ExtremeChatImp
     if rewritten_workspaces.is_empty() {
         return Err("备份文件中没有有效的对话记录".into());
     }
-
-    let tx = conn
-        .transaction()
-        .map_err(|error| format!("开启数据库事务失败：{error}"))?;
 
     for (new_ws_id, updated_at, ws_val) in &rewritten_workspaces {
         let payload = serde_json::to_string(ws_val)
@@ -881,6 +1235,15 @@ pub fn import_chats(conn: &mut Connection, path: &Path) -> Result<ExtremeChatImp
         .map_err(|error| format!("写入导入对话失败：{error}"))?;
     }
 
+    let workspace_servers: HashMap<String, String> = rewritten_workspaces
+        .iter()
+        .filter_map(|(id, _, value)| {
+            value
+                .get("serverId")
+                .and_then(Value::as_str)
+                .map(|server| (id.clone(), server.to_string()))
+        })
+        .collect();
     let mut imported_tasks = 0usize;
     for task in &envelope.tasks {
         let new_task_id = remap_task_id(&task.id, &mut task_map);
@@ -889,11 +1252,36 @@ pub fn import_chats(conn: &mut Connection, path: &Path) -> Result<ExtremeChatImp
             .as_deref()
             .and_then(|old| ws_map.get(old))
             .cloned();
-        let resolved_server_id = task
-            .server_id
-            .as_deref()
-            .filter(|sid| local_servers.contains(*sid))
-            .map(str::to_string);
+        let same_source = task
+            .workspace_id
+            .as_ref()
+            .and_then(|id| source_server_by_workspace.get(id))
+            .zip(task.server_id.as_ref())
+            .is_some_and(|(workspace_server, task_server)| workspace_server == task_server);
+        let resolved_server_id =
+            if mode == Some("assign") || (mode == Some("included") && same_source) {
+                new_ws_id
+                    .as_ref()
+                    .and_then(|id| workspace_servers.get(id))
+                    .cloned()
+            } else if mode == Some("included") {
+                None
+            } else {
+                task.server_id
+                    .as_deref()
+                    .filter(|sid| local_servers.ids.contains(*sid))
+                    .map(str::to_string)
+                    .or_else(|| {
+                        if options.match_server_by_host && same_source {
+                            new_ws_id
+                                .as_ref()
+                                .and_then(|id| workspace_servers.get(id))
+                                .cloned()
+                        } else {
+                            None
+                        }
+                    })
+            };
         let status = normalize_imported_task_status(&task.status);
         let plan_json = rewrite_json_task_id(&task.plan_json, &task.id, &new_task_id);
         let outcome_json = rewrite_json_task_id(&task.outcome_json, &task.id, &new_task_id);
@@ -951,7 +1339,11 @@ mod tests {
 
     #[test]
     fn export_limits_match_import_limits() {
-        assert!(validate_archive_size(MAX_DECOMPRESSED_BYTES, Some(MAX_ARCHIVE_FILE_BYTES as usize)).is_ok());
+        assert!(validate_archive_size(
+            MAX_DECOMPRESSED_BYTES,
+            Some(MAX_ARCHIVE_FILE_BYTES as usize)
+        )
+        .is_ok());
         assert!(validate_archive_size(MAX_DECOMPRESSED_BYTES + 1, None).is_err());
         assert!(validate_archive_size(1, Some(MAX_ARCHIVE_FILE_BYTES as usize + 1)).is_err());
     }

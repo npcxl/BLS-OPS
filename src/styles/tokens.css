@@ -240,12 +240,12 @@
   /* ── Fonts ── */
   /* UI（标题 / 按钮 / 正文）：Inter + 思源黑体，非等宽。 */
   --font-ui: Inter, "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Cascadia Mono", monospace;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", monospace;
   /* 终端与命令输出**共用一套**等宽栈：xterm 通过 JS 读 --font-terminal，
      结果面板 / JSON 视图用 --font-command-output，保证两边字形一致。
-     项目不打包字体（体积），机器没装就按栈回退。 */
-  --font-terminal: "Cascadia Mono", "Sarasa Mono SC", "JetBrains Mono", Consolas, monospace;
-  --font-command-output: "Cascadia Mono", "Sarasa Mono SC", "JetBrains Mono", Consolas, monospace;
+     项目不打包字体（体积），机器没装就按栈回退；中文字体兜底避免 Windows 退到细糊的宋体。 */
+  --font-terminal: "Cascadia Mono", "Sarasa Mono SC", "JetBrains Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", monospace;
+  --font-command-output: "Cascadia Mono", "Sarasa Mono SC", "JetBrains Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", monospace;
 
   /* ── Type scale ── */
   /* 小字号整体上调 1px：10–13px 在 2K/高 DPI 下太碎，正文和树节点优先可读性。 */
@@ -268,7 +268,7 @@
 /* macOS 原生字体栈：仅在 data-platform="mac" 生效，Windows 保持原字体栈不变。 */
 :root[data-platform="mac"] {
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Inter, "Noto Sans SC", sans-serif;
-  --font-mono: "SF Mono", Menlo, Monaco, "JetBrains Mono", monospace;
-  --font-terminal: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", monospace;
-  --font-command-output: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", monospace;
+  --font-mono: "SF Mono", Menlo, Monaco, "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
+  --font-terminal: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
+  --font-command-output: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
 }

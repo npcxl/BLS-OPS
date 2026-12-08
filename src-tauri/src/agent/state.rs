@@ -107,6 +107,9 @@ pub struct AgentSnapshot {
     /// 本轮已核验并展示的结构化服务列表（重进 / 恢复时回放）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_lists: Vec<super::services::ServiceListPayload>,
+    /// 后端确认的当前运行阶段：`model_requesting` / `queued` / `executing` / `waiting`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_phase: Option<String>,
     pub updated_at: i64,
 }
 
@@ -130,6 +133,7 @@ impl AgentSnapshot {
             plan_required: false,
             effort: None,
             service_lists: Vec::new(),
+            runtime_phase: None,
             updated_at: crate::db::AppDb::now(),
         }
     }

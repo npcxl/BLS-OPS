@@ -5,13 +5,13 @@
  * plan_json」收敛成同一个 `TaskCardModel`，卡片、历史详情、任务 Tab 都渲染
  * 这一个东西，避免三处各写一套状态映射。
  */
-import type { AgentOutcome } from "@/api/types/agent";
+import type { AgentOutcome, AgentRuntimePhase } from "@/api/types/agent";
 import type { ExtremeTaskRecord } from "@/api/types/extreme";
 import { i18n } from "@/i18n";
 import type { DeployStep } from "./deploy-plan";
 import type { TaskKind, TaskStatus } from "./task";
 
-/** 历史状态 → 卡片状态。后端存的是 success/failed/cancelled/running/waiting。 */
+/** 历史状态 → 卡片状态。后端存的是 success/failed/cancelled/running/waiting，合并失联记录后可能为 interrupted。 */
 export function statusOf(raw: string): TaskStatus {
   switch (raw) {
     case "success":
@@ -20,6 +20,8 @@ export function statusOf(raw: string): TaskStatus {
       return "failed";
     case "cancelled":
       return "cancelled";
+    case "interrupted":
+      return "interrupted";
     case "waiting":
       return "waiting";
     case "running":
@@ -32,7 +34,7 @@ export function statusOf(raw: string): TaskStatus {
   }
 }
 
-/** 卡片状态 → 历史状态（写库用）。 */
+/** 卡片状态 → 历史状态（写库与列表筛选共用）。 */
 export function statusForRecord(status: TaskStatus): string {
   switch (status) {
     case "done":
@@ -41,6 +43,8 @@ export function statusForRecord(status: TaskStatus): string {
       return "failed";
     case "cancelled":
       return "cancelled";
+    case "interrupted":
+      return "interrupted";
     case "waiting":
       return "waiting";
     case "confirming":
@@ -48,6 +52,22 @@ export function statusForRecord(status: TaskStatus): string {
     default:
       return "running";
   }
+}
+
+/**
+ * 哪些任务支持走「检查点恢复（`agent_resume`）」继续跑：
+ * - 必须是已中断 / 手动中止 / 失败，且至少有一条 Agent 工具步骤作为检查点；
+ * - 已完成（`done`）或无步骤记录走「基于此任务加需求（新开一轮）」而非检查点恢复。
+ */
+export function canResumeFromCheckpoint(task: TaskCardModel): boolean {
+  if (
+    task.status !== "interrupted" &&
+    task.status !== "cancelled" &&
+    task.status !== "failed"
+  ) {
+    return false;
+  }
+  return task.steps.some((step) => step.kind === "tool");
 }
 
 const KINDS: TaskKind[] = ["deploy", "query", "probe", "build", "automation"];
@@ -168,6 +188,8 @@ export interface TaskCardModel {
   artifacts: TaskArtifact[];
   /** 终态验证结论：`verified` / `partial` / `needs_info`。 */
   outcome?: AgentOutcome | null;
+  /** 后端确认的当前运行阶段（仅运行中有效，终态置空）。 */
+  runtimePhase?: AgentRuntimePhase | null;
 }
 
 export function stepProgress(steps: DeployStep[]): { done: number; total: number; current?: DeployStep } {
@@ -223,7 +245,7 @@ export function interruptedChildSteps(steps: DeployStep[], t: (key: string) => s
   return steps.map((step) => {
     if (!step.groupId?.startsWith("children-")) return step;
     if (step.state === "pending") return { ...step, state: "skipped", detail: t("任务中断，子任务未开始") };
-    if (step.state === "running") return { ...step, state: "failed", detail: t("任务中断，子任务结果未知"), stderr: t("任务中断，子任务结果未知") };
+    if (step.state === "running") return { ...step, state: "skipped", stale: true, detail: t("任务中断，子任务结果未知") };
     // 中断前的完成结果只能当线索：服务器状态可能已经变化。
     if (step.state === "success") return { ...step, stale: true };
     return step;
@@ -248,10 +270,11 @@ export function settleTerminalSteps(
       ? t("任务已停止，此步骤未完成")
       : t("任务已中断，此步骤结果未知");
   return afterChild.map((step) => {
-    if (step.state !== "running" && step.state !== "waiting") return step;
+    if (step.state !== "running" && step.state !== "waiting" && step.state !== "pending") return step;
     return {
       ...step,
       state: "skipped",
+      stale: step.stale || step.state === "running" || undefined,
       detail: step.detail ? `${step.detail} · ${fallbackNote}` : fallbackNote,
     };
   });
@@ -275,11 +298,15 @@ export function cardFromRecord(
   const planIsEmpty = !record.planJson?.trim() || record.planJson.trim() === "[]";
   const kind = recordGoal ? kindOfGoal(recordGoal) : kindOf(record.kind);
   /*
-   * 从库里读出来的 `running` / `waiting` 一定是**上次进程留下的**：任务句柄
-   * 只在内存里，进程退出就没有任何东西会再推进它。标成「已中断」，并允许
+   * 从库里读出来的 `running` / `waiting` / `confirming` / `interrupted` 一定是**上次进程留下的**：
+   * 任务句柄只在内存里，进程退出就没有任何东西会再推进它。标成「已中断」，并允许
    * 从检查点恢复；不能继续显示成"执行中"。
    */
-  const interrupted = record.status === "running" || record.status === "waiting";
+  const interrupted =
+    record.status === "running" ||
+    record.status === "waiting" ||
+    record.status === "confirming" ||
+    record.status === "interrupted";
   const finalStatus: TaskStatus = interrupted ? "interrupted" : statusOf(record.status);
   if (
     interrupted ||
@@ -455,11 +482,27 @@ export function mergeHistory(
   const map = new Map<string, ExtremeTaskRecord>();
   for (const record of records) {
     const goal = record.goal?.trim() ?? "";
+    const liveCard = live[record.id];
+    /*
+     * 仅停留在数据库里的 `running` / `waiting` / `confirming` 且当前进程内存里没有
+     * 对应实时句柄的记录，一定是上次应用退出或断连留下的孤儿任务：
+     * 统一收敛为 `interrupted`，让左侧列表、状态筛选与右侧详情卡片口径完全一致，
+     * 不再伪装成「执行中 / 等待用户」长期置顶。
+     */
+    const orphanedActive =
+      !liveCard &&
+      (record.status === "running" ||
+        record.status === "waiting" ||
+        record.status === "confirming");
     map.set(record.id, {
       ...record,
       goal,
       kind: goal ? kindOfGoal(goal) : kindOf(record.kind),
       risk: riskOfPlan(record.planJson) ?? normalizeRisk(record.risk),
+      status: orphanedActive ? "interrupted" : record.status,
+      summary: orphanedActive
+        ? i18n.t("上次运行已中断：最后一步是否生效需要先在服务器上核对。")
+        : record.summary,
     });
   }
   for (const card of Object.values(live)) {
@@ -478,6 +521,8 @@ export function mergeHistory(
       risk: riskOfSteps(card.steps),
       summary: card.result || record?.summary || "",
       planJson: JSON.stringify(card.steps),
+      outcomeJson: card.outcome ? JSON.stringify(card.outcome) : record?.outcomeJson,
+      cwd: card.cwd ?? record?.cwd,
       createdAt: card.createdAt ?? record?.createdAt ?? Date.now(),
     });
   }

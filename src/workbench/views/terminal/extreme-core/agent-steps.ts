@@ -5,7 +5,7 @@
  * `DeployStep[]`：卡片、历史详情、右栏读到的是同一个东西，不会出现
  * "聊天里 3 步、历史里 5 步"这种对不上的情况。
  */
-import type { AgentEvent, AgentOutcome, AgentStep } from "@/api/types/agent";
+import type { AgentEvent, AgentOutcome, AgentRuntimePhase, AgentStep } from "@/api/types/agent";
 import type { DeployStep, StepState } from "./deploy-plan";
 import { kindOfGoal, settleTerminalSteps, titleOf, type TaskCardModel } from "./task-view";
 import { isTerminal, type TaskKind, type TaskStatus } from "./task";
@@ -330,9 +330,11 @@ export function toDeploySteps(steps: AgentStep[], t: Translate): DeployStep[] {
       id: `agent-${step.index}`,
       kind: "tool",
       groupId: step.groupId ?? undefined,
+      planStepId: step.planStepId ?? undefined,
       sourceTool: step.tool,
       childUsage: step.childUsage ?? undefined,
       server: step.server ?? undefined,
+      cwd: step.cwd || undefined,
       serverId: step.serverId ?? undefined,
       sessionId: step.sessionId ?? undefined,
       childId: step.childId ?? undefined,
@@ -448,6 +450,20 @@ function firstLine(value: string): string {
   return value.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
 }
 
+export function normalizeRuntimePhase(
+  value: string | null | undefined,
+): AgentRuntimePhase | null {
+  if (
+    value === "model_requesting" ||
+    value === "queued" ||
+    value === "executing" ||
+    value === "waiting"
+  ) {
+    return value;
+  }
+  return null;
+}
+
 /** 用事件 / 快照重建卡片（保留发起消息、创建时间与用户改的名称）。 */
 export function cardFromAgent(input: {
   taskId: string;
@@ -464,6 +480,8 @@ export function cardFromAgent(input: {
   cwd?: string;
   /** 终态验证结论（由后端按真实步骤判定）。 */
   outcome?: AgentOutcome | null;
+  /** 后端确认的实时运行阶段（仅非终态保留）。 */
+  runtimePhase?: AgentRuntimePhase | string | null;
   existing?: TaskCardModel;
   now?: number;
   t: Translate;
@@ -508,6 +526,11 @@ export function cardFromAgent(input: {
       input.status === "success" || input.status === "failed"
         ? input.outcome ?? input.existing?.outcome ?? null
         : null,
+    runtimePhase: isTerminal(taskStatus)
+      ? null
+      : input.runtimePhase !== undefined
+        ? normalizeRuntimePhase(input.runtimePhase)
+        : input.existing?.runtimePhase ?? null,
     // 写过的文件直接给预览入口：用户能立刻对照备份看到改成了什么。
     artifacts: input.steps
       .filter((step) => step.state === "success" && step.tool === "write_file" && step.path)

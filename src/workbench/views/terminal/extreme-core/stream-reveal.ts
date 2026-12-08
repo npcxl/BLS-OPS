@@ -6,15 +6,23 @@
  * 2. 正在增长的末尾段落长期停在纯文本，直到空行或结束才突然整块炸成富文本。
  */
 
-const MIN_STREAM_CPS = 68;
-const MAX_STREAM_CPS = 760;
-const MIN_DRAIN_CPS = 560;
-const DRAIN_TARGET_SECONDS = 0.18;
-const DEFAULT_CHUNK_INTERVAL_MS = 120;
-const MIN_HORIZON_MS = 85;
-const MAX_HORIZON_MS = 240;
-const EWMA_ALPHA = 0.28;
+const MIN_STREAM_CPS = 55;
+const MAX_STREAM_CPS = 135;
+const MAX_BURST_STREAM_CPS = 260;
+const MIN_DRAIN_CPS = 105;
+const MAX_DRAIN_CPS = 185;
+const MAX_LARGE_DRAIN_CPS = 360;
+const DRAIN_TARGET_SECONDS = 1.1;
+const DEFAULT_CHUNK_INTERVAL_MS = 240;
+const MIN_HORIZON_MS = 220;
+const MAX_HORIZON_MS = 420;
+const EWMA_ALPHA = 0.25;
 const SEGMENT_WINDOW = 32;
+
+/** 统一批出字节拍（ms）：一批一批节奏感浮现，避免逐字抖动或整段倾倒。 */
+export const REVEAL_BATCH_INTERVAL_MS = 68;
+/** 最后一批朦胧动效落稳时间（ms），与 x-markdown-fade-in 时长对齐避免尾帧硬切。 */
+export const REVEAL_SETTLE_MS = 520;
 
 const clamp = (value: number, min: number, max: number): number =>
   value < min ? min : value > max ? max : value;
@@ -64,6 +72,50 @@ export function alignToGraphemeBoundary(text: string, length: number): number {
   return end;
 }
 
+const ASCII_WORD_CHAR = /[A-Za-z0-9_./-]/;
+const PHRASE_BREAK_CHAR = /[，。、；：！？,.!?;:\s]/;
+
+/**
+ * 把一批出字的切点对齐到自然词组/标点边界：
+ * - 永不把 emoji 或代理对劈成两半；
+ * - 不在英文单词或标识符中间硬切（最多顺延 6 字符带出整词）；
+ * - 前方 1~4 字符内恰好遇到标点/空白/换行时顺带收齐短语，一批一批读起来更顺眼。
+ */
+export function alignToBatchBoundary(text: string, length: number): number {
+  let end = alignToGraphemeBoundary(text, length);
+  if (end <= 0 || end >= text.length) return end;
+
+  // 不在连续 Markdown 语法符（如 ** / ``）中间切断
+  if (
+    (text[end - 1] === "*" && text[end] === "*") ||
+    (text[end - 1] === "`" && text[end] === "`")
+  ) {
+    while (end < text.length && text[end] === text[end - 1]) end += 1;
+    return alignToGraphemeBoundary(text, end);
+  }
+
+  // 英文词 / 路径标识符：最多顺延 6 字符带出完整词
+  if (ASCII_WORD_CHAR.test(text[end - 1]) && ASCII_WORD_CHAR.test(text[end])) {
+    const wordLimit = Math.min(text.length, end + 6);
+    let cursor = end;
+    while (cursor < wordLimit && ASCII_WORD_CHAR.test(text[cursor])) cursor += 1;
+    if (cursor < text.length && !ASCII_WORD_CHAR.test(text[cursor])) {
+      end = cursor;
+    }
+  }
+
+  // 前方 1~4 字符内遇到标点或换行，顺手把短语收完整
+  const phraseLimit = Math.min(text.length, end + 4);
+  for (let i = end; i < phraseLimit; i += 1) {
+    if (PHRASE_BREAK_CHAR.test(text[i])) {
+      end = i + 1;
+      break;
+    }
+  }
+
+  return alignToGraphemeBoundary(text, end);
+}
+
 /**
  * 计算两段文本的公共前缀长度（不劈开代理对）。
  *
@@ -102,8 +154,10 @@ export interface RevealStepResult {
 /**
  * 计算本帧应推进的 UTF-16 字符数与结余分数。
  *
- * * 流式进行中：按 chunk 到达节奏平滑追赶，突发大块数据平滑展开而非一帧倾倒；
- * * 收尾排空期（`draining`）：温和加速在 ~240ms 内自然播完，不突兀截断也不拖延。
+ * * 流式进行中：维持自然可读的顺滑流速（约 42~160 字/秒），把突发大块数据平滑拆帧，
+ *   不再一次倾倒半屏文字；仅在超长积压时温和提速避免落后过久。
+ * * 收尾排空期（`draining`）：在约 0.7s 起步的柔和节奏内播完剩余内容（典型回复
+ *   约 115~280 字/秒），彻底消除「正在整理 → 突然整段炸出来」的生硬跳变。
  */
 export function computeRevealStep({
   remaining,
@@ -113,15 +167,22 @@ export function computeRevealStep({
   credit,
 }: RevealStepInput): RevealStepResult {
   if (remaining <= 0) return { advance: 0, credit: 0 };
-  const clampedDeltaSec = clamp(deltaMs, 4, 64) / 1000;
+  const clampedDeltaSec = clamp(deltaMs, 4, 140) / 1000;
   let cps: number;
   if (draining) {
-    const drainCap = Math.max(1800, remaining / 0.18);
+    // 中短回复保持与流式一致的从容节奏，仅对超大积压温和提速避免拖沓。
+    const drainCap =
+      remaining > 700
+        ? clamp(remaining / 2.2, MAX_DRAIN_CPS, MAX_LARGE_DRAIN_CPS)
+        : MAX_DRAIN_CPS;
     cps = clamp(remaining / DRAIN_TARGET_SECONDS, MIN_DRAIN_CPS, drainCap);
   } else {
     const horizonSec = clamp(chunkIntervalMs, MIN_HORIZON_MS, MAX_HORIZON_MS) / 1000;
-    // 正常突发限制在顺滑流速内；极端超大积压 (>2500 字) 温和抬高上限避免落后太久。
-    const dynamicMax = Math.max(MAX_STREAM_CPS, remaining / 1.4);
+    // 统一锁定在舒适可读的匀速带（55~135 字/秒）；仅超长积压 (>650 字) 温和提速。
+    const dynamicMax =
+      remaining > 650
+        ? clamp(remaining / 2.6, MAX_STREAM_CPS, MAX_BURST_STREAM_CPS)
+        : MAX_STREAM_CPS;
     cps = clamp(remaining / horizonSec, MIN_STREAM_CPS, dynamicMax);
   }
   const nextCredit = credit + cps * clampedDeltaSec;

@@ -15,6 +15,7 @@
  */
 import type { ContextMode, OutputStyle, PickedContext } from "./chat-context";
 import type { ModelSelection } from "./model-choice";
+import type { MessageContextCard } from "@/stores/extreme-store";
 
 /** 附件在队列里的**快照**：正文仍按 id 回会话取，取不到就只报路径。 */
 export interface QueueAttachment {
@@ -39,6 +40,8 @@ export interface QueueAttachment {
   text?: string;
   /** 二进制标记（大文件内容仍走 payload 缓存，不复制进队列）。 */
   binary?: boolean;
+  /** 会话内生成的纯文本 .txt 附件（无需 SFTP 暂存）。 */
+  inlineText?: boolean;
 }
 
 export interface QueuedSend {
@@ -48,6 +51,8 @@ export interface QueuedSend {
   /** 入队时这条对话绑定的服务器（serverId）：派发前要确认没被换绑。 */
   serverId?: string | null;
   text: string;
+  /** 入队那一刻附带的上下文卡片（短引用 / 短终端输出）。 */
+  contextCards?: MessageContextCard[];
   /** 入队那一刻选中的附件（顺序即用户勾选顺序）。 */
   attachments: QueueAttachment[];
   /** 入队那一刻锁定的模型 / 强度 / 预算。 */
@@ -79,6 +84,7 @@ export function queuedSend(
     workspaceId: input.workspaceId,
     serverId: input.serverId,
     text: input.text,
+    contextCards: input.contextCards,
     attachments: input.attachments,
     selection: input.selection,
     context: input.context,
@@ -89,8 +95,9 @@ export function queuedSend(
   };
 }
 
-/** 追加到队尾：同一对话连续排队时保持提交顺序。 */
+/** 追加到队尾：同一对话连续排队时保持提交顺序，并按 id 去重避免连点重复入队。 */
 export function enqueueSend(queue: QueuedSend[], item: QueuedSend): QueuedSend[] {
+  if (queue.some((existing) => existing.id === item.id)) return queue;
   return [...queue, item];
 }
 

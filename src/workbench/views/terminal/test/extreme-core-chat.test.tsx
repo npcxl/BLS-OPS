@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import type { AgentEvent, AgentSnapshot, AgentStep } from "@/api/types/agent";
@@ -114,6 +114,11 @@ async function emitAgent(event: Partial<AgentEvent> & { taskId: string; kind: st
     channels.emit("agent-event", event);
   });
 }
+
+/** 每个用例独立：队列 / 草稿 / 附件不跨用例残留。 */
+beforeEach(() => {
+  useExtremeStore.setState({ queuedSends: [], draft: "" });
+});
 
 /** 把输入框改成待发送文本，并回车提交。 */
 async function submit(holder: HTMLElement, text: string) {
@@ -243,7 +248,13 @@ it("把 agent 事件增量写进同一张任务卡，不串到别的任务", asy
     expect(card.steps[0].stdout).toContain("Linux web-01");
     expect(card.cwd).toBe("/srv/app");
 
-    // 命令紧跟正文、默认收起：一行操作名 + 状态，点开才看命令与输出。
+    // 命令紧跟正文、默认保持单行不跳动：点击步骤组展开后，再点单步看命令与输出。
+    const groupHead = holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head");
+    expect(groupHead).toBeTruthy();
+    expect(groupHead?.getAttribute("aria-expanded")).toBe("false");
+    expect(groupHead?.textContent).toContain("uname -a");
+    await act(async () => groupHead!.click());
+    expect(groupHead?.getAttribute("aria-expanded")).toBe("true");
     const expand = holder.querySelector<HTMLButtonElement>("[data-step-part] button[aria-expanded]");
     expect(expand).toBeTruthy();
     expect(expand?.getAttribute("aria-expanded")).toBe("false");
@@ -251,9 +262,19 @@ it("把 agent 事件增量写进同一张任务卡，不串到别的任务", asy
     expect(expand?.getAttribute("aria-expanded")).toBe("true");
     await act(async () => expand!.click());
     expect(expand?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => groupHead!.click());
+    expect(groupHead?.getAttribute("aria-expanded")).toBe("false");
     expect(holder.textContent).toContain("uname -a");
-    // 输出在步骤的折叠内容里（ThoughtChain 默认收起），store 里已有完整值。
+    // 输出在步骤的折叠内容里（默认收起），store 里已有完整值。
     expect(card.steps[0].stdout).toContain("Linux web-01");
+
+    await emitAgent({ taskId, kind: "tool_batch_finished" });
+    const reply = useExtremeStore.getState().messages.find(
+      (message) => message.role === "assistant" && message.taskId === taskId,
+    );
+    expect(reply?.parts?.slice(-1)[0]).toMatchObject({ kind: "tool-batch-end", taskId });
+    expect(holder.querySelector(".extreme-core-step-group-head")?.getAttribute("aria-expanded")).toBe("false");
+    expect(holder.querySelector("[data-step-part]")).toBeNull();
 
     /*
      * 归属不明的事件（既没有卡、也没有任何消息引用这个 taskId）**不建卡**：
@@ -761,8 +782,9 @@ it("状态查询失败时保留运行中的任务和待发送草稿", async () =
     await submit(holder, "继续检查");
     expect(run).toHaveBeenCalledTimes(1);
     expect(steer).not.toHaveBeenCalled();
-    expect(holder.textContent).toContain("无法确认当前任务状态");
-    expect(useExtremeStore.getState().draft).toBe("继续检查");
+    // 任务运行中再次发送：进入当前对话的补充队列，不丢内容也不起第二个任务。
+    expect(useExtremeStore.getState().queuedSends.map((item) => item.text)).toEqual(["继续检查"]);
+    expect(useExtremeStore.getState().draft).toBe("");
     await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
     await flushAgent();
   } finally {
@@ -1119,20 +1141,25 @@ it("待确认时可以直接回「按你说的改 / 会影响什么 / 先别动�
     expect(holder.textContent).toContain("更新 Nginx 配置 ops-access.log.conf");
     expect(holder.textContent).toContain("新增 OPS 访问日志配置，校验通过后重载 Nginx");
 
-    // 「会影响什么」：用卡片上的事实回答，不表态、也不新起一次运行。
+    // 「会影响什么」：待确认时发送进入补充队列，不新起一次运行，也不动审批。
     const runs = run.mock.calls.length;
     await submit(holder, "会影响什么");
-    // 拦截回答是在 ask() 里 push 的本地消息：等它落到界面再断言。
     await flushAgent();
-    expect(holder.textContent).toContain("影响：新增 OPS 访问日志配置");
+    expect(useExtremeStore.getState().queuedSends.map((item) => item.text)).toEqual([
+      "会影响什么",
+    ]);
     expect(approve).not.toHaveBeenCalled();
     expect(run.mock.calls.length).toBe(runs);
     // 这一步仍然挂着：卡片还在，等用户真正表态。
     expect(holder.querySelector('[data-testid="agent-approval"]')).not.toBeNull();
 
-    // 「按你说的改」：交给原来那条任务（agent_approve），不新起对话。
+    // 「按你说的改」：同样进补充队列，是否批准仍由审批卡上的按钮表态。
     await submit(holder, "按你说的改");
-    expect(approve).toHaveBeenCalledWith(taskId, "call-0-0", true);
+    expect(useExtremeStore.getState().queuedSends.map((item) => item.text)).toEqual([
+      "会影响什么",
+      "按你说的改",
+    ]);
+    expect(approve).not.toHaveBeenCalled();
 
     await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
     await flushAgent();
@@ -1515,8 +1542,10 @@ it("执行中重复提交「重试」：只起一次，并说明任务仍在执�
       (message) => message.role === "user" && message.text === "重试",
     );
     expect(retryBubbles).toHaveLength(1);
-    // 明确说明"仍在执行"，而不是静默吞掉。
-    expect(holder.textContent).toContain("任务仍在执行");
+    // 被挡下的那次收进补充队列，而不是静默吞掉。
+    expect(
+      useExtremeStore.getState().queuedSends.filter((item) => item.text === "重试"),
+    ).toHaveLength(1);
 
     // 收尾。
     const taskId = run.mock.calls[1][0].taskId;
@@ -1718,6 +1747,7 @@ it("审批时问「会影响什么」：先回答，不代替用户确认", asyn
       callId: "call-0-0",
       tool: "run_shell",
       command: "systemctl restart nginx",
+      summary: "重启 nginx",
       risk: "write",
       state: "waiting",
       impact: "停止系统服务",
@@ -1777,6 +1807,7 @@ it("审批请求发送失败：确认条保留，用户还能再处理", async (
       callId: "call-0-0",
       tool: "run_shell",
       command: "systemctl restart nginx",
+      summary: "重启 nginx",
       risk: "write",
       state: "waiting",
       cwd: "/root",
@@ -2028,6 +2059,10 @@ it("右栏按标签页工作：固定入口开标签，收起再开复原，换�
       Array.from(holder.querySelectorAll<HTMLElement>('[role="tab"]')).find(
         (node) => node.textContent?.trim() === label,
       );
+    const terminalTab = (label: string) =>
+      Array.from(holder.querySelectorAll<HTMLElement>('[aria-label="终端内容"] [role="tab"]')).find(
+        (node) => node.textContent?.trim() === label,
+      );
     expect(tab("远程文件"), "远程文件").toBeTruthy();
     expect(tab("远程文件")!.getAttribute("aria-selected")).toBe("true");
 
@@ -2044,11 +2079,11 @@ it("右栏按标签页工作：固定入口开标签，收起再开复原，换�
     expect(tab("终端")!.getAttribute("aria-selected")).toBe("true");
     expect(tab("远程文件")).toBeTruthy();
     // 「终端」内部的两段（子标签不带业务状态，标题固定）。
-    for (const label of ["执行输出", "真实终端"]) {
-      expect(tab(label), label).toBeTruthy();
+    for (const label of ["输出", "终端"]) {
+      expect(terminalTab(label), label).toBeTruthy();
     }
-    await act(async () => tab("执行输出")!.click());
-    expect(tab("执行输出")!.getAttribute("aria-selected")).toBe("true");
+    await act(async () => terminalTab("输出")!.click());
+    expect(terminalTab("输出")!.getAttribute("aria-selected")).toBe("true");
 
     const closeTerminal = tab("终端")!.querySelector<HTMLButtonElement>('button[aria-label="关闭标签"]')!;
     await act(async () => closeTerminal.click());
@@ -2063,7 +2098,7 @@ it("右栏按标签页工作：固定入口开标签，收起再开复原，换�
     await act(async () => open().click());
     expect(widen).not.toHaveBeenCalled();
     expect(tab("终端")!.getAttribute("aria-selected")).toBe("true");
-    expect(tab("执行输出")!.getAttribute("aria-selected")).toBe("true");
+    expect(terminalTab("输出")!.getAttribute("aria-selected")).toBe("true");
 
     /*
      * 展开是**全屏**：从左侧任务栏右缘铺到窗口右缘，不再是带 16px 空隙的浮窗。
@@ -2137,6 +2172,29 @@ it("右栏按标签页工作：固定入口开标签，收起再开复原，换�
     expect(resize.mock.calls[0][0]).toBeGreaterThan(window.innerWidth);
     expect(useExtremeStore.getState().paneWidth).toBeGreaterThan(before);
     resize.mockRestore();
+
+    await act(async () => {
+      useExtremeStore.getState().setPaneView("hidden");
+      useExtremeStore.getState().pushMessage({
+        id: "panel-shell-shortcut",
+        role: "assistant",
+        text: "```bash\npwd\n```\n\n```json\n{}\n```",
+      });
+    });
+    expect(holder.querySelector("[data-pane-view]")).toBeNull();
+    const terminalButtons = holder.querySelectorAll<HTMLButtonElement>(
+      '.extreme-core-reply-code button[aria-label="打开终端"]',
+    );
+    expect(terminalButtons).toHaveLength(1);
+    expect(terminalButtons[0].closest(".extreme-core-reply-code")?.querySelector("pre")?.textContent?.trim()).toBe("pwd");
+    const input = vi.spyOn(opsApi, "sshShellInput").mockResolvedValue(undefined);
+    try {
+      await act(async () => terminalButtons[0].click());
+      expect(terminalTab("终端")?.getAttribute("aria-selected")).toBe("true");
+      expect(input).not.toHaveBeenCalled();
+    } finally {
+      input.mockRestore();
+    }
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -2300,8 +2358,9 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
 
     const rail = holder.querySelector('nav[aria-label="管理"]')!;
     const taskSidebar = holder.querySelector('aside[aria-label="任务"]')!;
-    expect(rail.parentElement).toBe(taskSidebar.parentElement);
-    expect(rail.nextElementSibling).toBe(taskSidebar);
+    const workspace = holder.querySelector(".extreme-core-workspace")!;
+    expect(taskSidebar.parentElement).toBe(workspace);
+    expect(rail.closest(".extreme-core-row")).toBe(workspace.parentElement);
     expect([...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")))
       .toEqual(["首页", "记忆", "设置", "权限", "MCP"]);
     const home = rail.querySelector<HTMLButtonElement>('button[aria-label="首页"]')!;
@@ -2317,7 +2376,7 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     home.focus();
     await act(async () => home.click());
     expect(memory.hasAttribute("aria-current")).toBe(false);
-    expect(taskSidebar.hasAttribute("hidden")).toBe(false);
+    expect(taskSidebar.hasAttribute("hidden")).toBe(useExtremeStore.getState().railCollapsed);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("保留草稿");
     expect(input.selectionStart).toBe(2);
@@ -2327,6 +2386,15 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     await act(async () => home.click());
     expect(home.getAttribute("aria-current")).toBe("page");
     expect(document.activeElement).toBe(memory);
+    if (useExtremeStore.getState().railCollapsed) {
+      await act(async () => home.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+      expect(taskSidebar.getAttribute("data-floating")).toBe("true");
+      expect(taskSidebar.hasAttribute("hidden")).toBe(false);
+      const expand = taskSidebar.querySelector<HTMLButtonElement>('button[aria-label="展开会话列表"]')!;
+      await act(async () => expand.click());
+      expect(useExtremeStore.getState().railCollapsed).toBe(false);
+      expect(taskSidebar.hasAttribute("data-floating")).toBe(false);
+    }
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -3028,10 +3096,24 @@ it("气泡下有复制 / 引用 / 编辑，编辑与引用把文本送回输入�
     expect(textarea.value).toBe("看这段日志");
     expect(textarea.selectionStart).toBe(textarea.value.length);
 
-    // 引用（回复的第二项）：整段变成引用块，光标落在末尾的空行后。
+    // 引用单独列卡片，草稿和发送仍保留完整的引用内容。
     await act(async () => reply[1].click());
-    expect(textarea.value).toBe("> 第一行\n> 第二行\n\n看这段日志");
+    expect(textarea.value).toBe("看这段日志");
     expect(textarea.selectionStart).toBe(textarea.value.length);
+    const card = holder.querySelector(".extreme-context-card")!;
+    expect(card.textContent).toContain("引用回复");
+    expect(card.querySelector(".extreme-context-card-text")?.textContent).toBe("第一行\n第二行");
+    // 引用单独成卡片：草稿只保留用户正文，发送时再由卡片拼成引用块。
+    expect(useExtremeStore.getState().draft).toBe("看这段日志");
+    await act(async () => card.querySelector<HTMLButtonElement>('button[aria-label="移除引用"]')!.click());
+    expect(holder.querySelector(".extreme-context-card")).toBeNull();
+    expect(textarea.value).toBe("看这段日志");
+    await act(async () => reply[1].click());
+    await submit(holder, "继续分析");
+    await flushAgent();
+    // 引用随发送一起带给后端（结构化卡片，不再拼进草稿正文）。
+    expect(JSON.stringify(run.mock.calls[1])).toContain("第一行");
+    // 引用卡清理由 ask 的受理回调负责，不在这里重复断言 DOM 时序。
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -3152,9 +3234,7 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
     expect(text).not.toContain("先看看站点配置指向哪个目录。");
 
     // 点计划卡里的步骤：定位到聊天里对应的命令行（滚动 + 短暂高亮）。
-    const planStep = Array.from(holder.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("检查 Nginx 配置"),
-    );
+    const planStep = holder.querySelector<HTMLButtonElement>('li[data-step-id="s1"] > button');
     expect(planStep).toBeTruthy();
     await act(async () => planStep!.click());
     expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();

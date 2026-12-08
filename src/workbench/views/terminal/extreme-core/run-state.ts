@@ -39,6 +39,19 @@ export interface RunStateInput {
   stale: boolean;
 }
 
+/** 计划阶段和工具操作使用各自的证据，计划计数只认阶段的 done。 */
+export function planStageLabel(state: string, t: (key: string) => string): string {
+  switch (state) {
+    case "running": return t("执行中");
+    case "waiting": return t("等待你的确认");
+    case "verifying": return t("结果待核实");
+    case "done": return t("已完成");
+    case "failed": return t("失败");
+    case "skipped": return t("已跳过");
+    default: return t("待执行");
+  }
+}
+
 /** 终态：这些都可以显示"结束"（中断也是结束，只是还能恢复）。 */
 const TERMINAL: RunState[] = ["done", "failed", "cancelled", "interrupted"];
 
@@ -79,7 +92,7 @@ export function runStateLabel(state: RunState, t: (key: string) => string): stri
     case "stopping":
       return t("正在停止…");
     case "stale":
-      return t("状态待核对");
+      return t("结果待核实");
     case "done":
       return t("已完成");
     case "failed":

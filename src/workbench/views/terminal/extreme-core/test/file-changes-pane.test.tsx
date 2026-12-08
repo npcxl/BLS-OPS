@@ -527,3 +527,91 @@ it("refetches the detail when the actual diff supersedes the preview", async () 
     await i18n.changeLanguage(language);
   }
 });
+
+/** 点击「打开全部 Diff」时（focus.showAll）：跨多轮展示全部变更文件，并自动展开所有折叠文件。 */
+it("shows all changed files across runs and expands collapsed diffs when focus.showAll triggers", async () => {
+  const r1File = change({
+    id: "c-r1",
+    taskId: "task-1",
+    path: "/srv/db/schema.sql",
+    createdAt: 10,
+    updatedAt: 10,
+  });
+  const r2File = change({
+    id: "c-r2",
+    taskId: "task-2",
+    path: "/srv/app/config.yaml",
+    createdAt: 20,
+    updatedAt: 20,
+  });
+  useExtremeStore.setState({
+    fileChanges: { [r1File.id]: r1File, [r2File.id]: r2File },
+  });
+  list.mockResolvedValue([r1File, r2File]);
+  detail.mockImplementation(async (_id: string) =>
+    detailOf(_id === r1File.id ? r1File : r2File),
+  );
+
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    // 1) 初始定位到单轮 task-1：只能看到 schema.sql
+    await act(async () =>
+      root.render(
+        <FileChangesPane
+          workspaceId="w1"
+          serverName="prod"
+          sessionId="ssh-1"
+          focus={{ taskId: "task-1", changeId: "c-r1", nonce: 1 }}
+          onOpenRemotePath={() => undefined}
+        />,
+      ),
+    );
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(holder.querySelector('[data-change-id="c-r1"]')).toBeTruthy();
+    expect(holder.querySelector('[data-change-id="c-r2"]')).toBeNull();
+
+    // 折叠 schema.sql，验证「打开全部 Diff」会重新全部展开
+    const toggle = holder.querySelector<HTMLButtonElement>('[data-change-id="c-r1"] button[aria-expanded]')!;
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // 2) 触发 focus.showAll（「打开全部 Diff」）：切到「全部变更」，两轮文件全部展示且均展开
+    await act(async () =>
+      root.render(
+        <FileChangesPane
+          workspaceId="w1"
+          serverName="prod"
+          sessionId="ssh-1"
+          focus={{ showAll: true, nonce: 2 }}
+          onOpenRemotePath={() => undefined}
+        />,
+      ),
+    );
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(holder.textContent ?? "").toContain("全部变更");
+    expect(holder.querySelector('[data-change-id="c-r1"]')).toBeTruthy();
+    expect(holder.querySelector('[data-change-id="c-r2"]')).toBeTruthy();
+    expect(
+      holder
+        .querySelector<HTMLButtonElement>('[data-change-id="c-r1"] button[aria-expanded]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    vi.unstubAllGlobals();
+    await i18n.changeLanguage(language);
+  }
+});

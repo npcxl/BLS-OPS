@@ -39,6 +39,9 @@ pub mod editor_sync;
 pub mod env_probe;
 /// 超能模式对话的压缩导出与安全导入（`.blschat`，含 SHA-256 校验与全量 ID 重分配）。
 pub mod extreme_chat_archive;
+mod extreme_chat_archive_servers;
+#[cfg(test)]
+mod extreme_chat_archive_tests;
 /// journald log querying (P3-1.2).
 pub mod journal;
 mod keyring;
@@ -589,6 +592,7 @@ pub fn run() {
             commands::extreme_browser_navigate,
             commands::extreme_browser_show,
             commands::extreme_browser_history,
+            commands::extreme_browser_history_state,
             commands::extreme_browser_reload,
             commands::extreme_browser_close,
             // ---- P5.5 用户知识库 ----

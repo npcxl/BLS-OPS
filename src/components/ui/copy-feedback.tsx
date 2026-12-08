@@ -74,7 +74,7 @@ export function useCopyFeedback(timeoutMs: number = COPY_NOTICE_MS) {
  *
  * 父元素需要 `relative`（各结果视图的根容器都已加）。
  *
- * 放在内容区底部、分页栏上方：不覆盖顶部筛选 / 导出等操作。
+ * 放在内容区右下角、分页栏上方：不覆盖顶部筛选 / 导出等操作。
  */
 export function CopyNotice({
   status,
@@ -92,7 +92,7 @@ export function CopyNotice({
       aria-live="polite"
       role="status"
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-14 z-20 flex justify-center px-4",
+        "pointer-events-none absolute bottom-14 right-4 z-20 flex max-w-[calc(100%-2rem)] justify-end",
         className,
       )}
     >

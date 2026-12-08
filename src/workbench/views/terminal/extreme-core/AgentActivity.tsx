@@ -11,7 +11,7 @@ import { reportStatusLabel } from "./execution-report";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { TaskSteps } from "./TaskSteps";
-import type { TaskArtifact, TaskCardModel } from "./task-view";
+import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
 import { durationText } from "./format-time";
 
 export function isAgentActivity(task: TaskCardModel) {
@@ -86,6 +86,7 @@ export function AgentActivity({
   onResume,
   onOpenChanges,
   hideSteps = false,
+  hideResume = false,
 }: {
   task: TaskCardModel;
   onPreview?: (artifact: TaskArtifact, sessionId: string) => void;
@@ -100,6 +101,8 @@ export function AgentActivity({
    * 不再重复一份折叠的步骤列表。
    */
   hideSteps?: boolean;
+  /** 上方未执行计划提示已提供「继续执行」入口时避免重复渲染按钮。 */
+  hideResume?: boolean;
 }) {
   const { t } = useTranslation();
   /*
@@ -122,11 +125,7 @@ export function AgentActivity({
    * 没有产物 / 结果 / 变更 / 续跑时整块不渲染（也不留常驻计数）。
    */
   if (hideSteps) {
-    const canResume = Boolean(
-      onResume &&
-        (task.status === "interrupted" ||
-          (task.status === "failed" && task.steps.length > 0)),
-    );
+    const canResume = Boolean(!hideResume && onResume && canResumeFromCheckpoint(task));
     const canChanges = Boolean(onOpenChanges && hasFileWrites(task) && settled(task));
     const hasArtifacts = Boolean(onPreview && task.artifacts.length > 0);
     if (!reports?.length && !canResume && !canChanges && !hasArtifacts) return null;
@@ -256,15 +255,13 @@ export function AgentActivity({
           )}
         </div>
       </Think>
-      {onResume &&
-        (task.status === "interrupted" ||
-          (task.status === "failed" && task.steps.length > 0)) && (
-          <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-11">
-            <Button variant="ghost" size="xs" className="gap-1 text-accent" onClick={() => onResume(task)}>
-              {t("继续执行")}
-            </Button>
-          </div>
-        )}
+      {onResume && canResumeFromCheckpoint(task) && (
+        <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-11">
+          <Button variant="ghost" size="xs" className="gap-1 text-accent" onClick={() => onResume(task)}>
+            {t("继续执行")}
+          </Button>
+        </div>
+      )}
       {reports && reports.length > 0 && (
         <ExecutionResults reports={reports} sessionId={task.sessionId} serverId={task.serverId} onOpenTarget={onOpenTarget} />
       )}

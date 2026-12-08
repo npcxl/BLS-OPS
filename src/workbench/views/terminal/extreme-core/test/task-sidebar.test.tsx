@@ -453,4 +453,43 @@ describe("超能左栏", () => {
       holder.remove();
     }
   });
+
+  it("不同服务器任务活跃时间变化时，左侧服务器分组顺序保持稳定不上下跳动", () => {
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const aliyunOld = { ...entry("w-ali", "查看 docker", "aliyun"), updatedAt: 1000 };
+    const jdNew = { ...entry("w-jd", "查看 k8s", "jd-001"), updatedAt: 9000 };
+    const unlinked = {
+      ...entry("w-none", "历史记录", "unlinked"),
+      serverId: null,
+      server: "",
+      updatedAt: 9999,
+    };
+    try {
+      act(() => {
+        root.render(
+          <TaskSidebar
+            entries={[unlinked, jdNew, aliyunOld]}
+            currentId="w-ali"
+            currentTitle="查看 docker"
+            busy={false}
+            onNew={() => undefined}
+            onOpen={() => undefined}
+            onRename={() => undefined}
+            onDelete={() => undefined}
+            outputStyle="auto"
+            onOutputStyleChange={() => undefined}
+            hasContext={false}
+          />,
+        );
+      });
+      const text = holder.textContent ?? "";
+      expect(text.indexOf("aliyun")).toBeGreaterThan(-1);
+      expect(text.indexOf("jd-001")).toBeGreaterThan(text.indexOf("aliyun"));
+      expect(text.indexOf("未关联服务器")).toBeGreaterThan(text.indexOf("jd-001"));
+    } finally {
+      act(() => root.unmount());
+      holder.remove();
+    }
+  });
 });

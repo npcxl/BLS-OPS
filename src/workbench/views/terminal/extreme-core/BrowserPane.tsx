@@ -1,11 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { BrandChromeIcon, ChevronLeft, ChevronRight, RefreshCw } from "@/components/icons";
+import { ExternalLink } from "@/components/icons/lucide";
 import { opsApi } from "@/api/ops-api";
+import { toAppError } from "@/lib/app-error";
+import { openExternal } from "@/lib/open-external";
 import { useExtremeStore } from "@/stores/extreme-store";
+import { normalizeBrowserAddress } from "./browser-address";
+import { browserViewportBounds } from "./browser-viewport";
 import { ExtremeIconButton } from "./ExtremeIconButton";
+import "./browser-pane.css";
 
 /**
  * 右栏内置浏览器。
@@ -34,10 +39,15 @@ export function BrowserPane({
   suspended?: boolean;
 }) {
   const { t } = useTranslation();
+  const mountId = useId();
   const hostRef = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState(url ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadingSince, setLoadingSince] = useState<number | null>(null);
+  const loading = loadingSince !== null;
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
+  const [history, setHistory] = useState({ canGoBack: false, canGoForward: false });
   const [modalBlocked, setModalBlocked] = useState(false);
   const modalBlockedRef = useRef(false);
   const paneDragging = useExtremeStore((state) => state.paneDragging);
@@ -48,30 +58,55 @@ export function BrowserPane({
   const created = useRef(false);
   const visible = useRef(false);
   const generation = useRef(0);
-  const navGuardUntil = useRef(0);
+  const navigationCount = useRef(0);
+  /** 仅记录因 bounds / show 临时失败挂出的错误，边界恢复后自动收起，避免残留红条。 */
+  const transientErrorRef = useRef<string | null>(null);
   const onUrlChangeRef = useRef(onUrlChange);
   onUrlChangeRef.current = onUrlChange;
+
+  const sessionFor = useCallback((token: number) => `${workspaceId}:${mountId}:${token}`, [mountId, workspaceId]);
+
+  const refreshHistory = useCallback(async () => {
+    if (!created.current || suspendedRef.current) return;
+    const token = generation.current;
+    try {
+      const next = await opsApi.extremeBrowserHistoryState(sessionFor(token));
+      if (token !== generation.current) return;
+      setHistory((previous) => previous.canGoBack === next.canGoBack && previous.canGoForward === next.canGoForward ? previous : next);
+    } catch {
+      // A native view can disappear while a history query is in flight.
+    }
+  }, [sessionFor]);
+
+  useEffect(() => {
+    if (loadingSince === null) return;
+    const timer = window.setTimeout(() => {
+      setLoadingSince(null);
+      setLoadTimedOut(true);
+    }, Math.max(0, 30_000 - (Date.now() - loadingSince)));
+    return () => window.clearTimeout(timer);
+  }, [loadingSince]);
+
+  useEffect(() => {
+    if (suspended || !url) return;
+    void refreshHistory();
+    // In-page routing can change browser history without a document load event.
+    const timer = window.setInterval(() => void refreshHistory(), 1200);
+    return () => window.clearInterval(timer);
+  }, [refreshHistory, suspended, url]);
 
   /** 占位区域相对窗口客户区的边界；原生子 WebView 用同一套逻辑坐标。 */
   const rectOf = useCallback(() => {
     const node = hostRef.current;
     if (!node) return null;
     if (!node.isConnected || node.offsetParent === null) return null;
-    const rect = node.getBoundingClientRect();
-    // 原生子视图不会遵守父元素的 overflow：坐标越界就会盖住左侧工作台。
-    // 这里先夹回窗口客户区，宁可少 1px，也不能让网页铺到整个应用上。
-    const x = Math.max(0, Math.min(rect.left, window.innerWidth - 48));
-    const y = Math.max(0, Math.min(rect.top, window.innerHeight - 48));
-    const width = Math.min(rect.width, window.innerWidth - x);
-    const height = Math.min(rect.height, window.innerHeight - y);
-    if (width < 20 || height < 20) return null;
-    return { x, y, width, height };
+    return browserViewportBounds(node.getBoundingClientRect(), window.innerWidth, window.innerHeight);
   }, []);
 
-  const hide = useCallback(async () => {
+  const hide = useCallback(async (token = generation.current) => {
     visible.current = false;
-    await opsApi.extremeBrowserShow(false).catch(() => undefined);
-  }, []);
+    await opsApi.extremeBrowserShow(false, sessionFor(token)).catch(() => undefined);
+  }, [sessionFor]);
 
   /**
    * 只同步边界，不导航、不显示。
@@ -79,45 +114,59 @@ export function BrowserPane({
    * 返回是否落成功。失败（越界 / 容器太小 / 原生不可用）一律保持隐藏，
    * 并把原因交给右栏显示。
    */
-  const syncBounds = useCallback(async (): Promise<boolean> => {
+  const syncBounds = useCallback(async (token = generation.current): Promise<boolean> => {
     const rect = rectOf();
     if (!rect) {
-      await hide();
-      setError(t("网页区域太小或不可用"));
+      await hide(token);
       return false;
     }
     try {
-      await opsApi.extremeBrowserBounds(rect);
+      await opsApi.extremeBrowserBounds({ ...rect, session: sessionFor(token) });
+      if (token === generation.current && transientErrorRef.current) {
+        const stale = transientErrorRef.current;
+        transientErrorRef.current = null;
+        setError((previous) => (previous === stale ? null : previous));
+      }
       return true;
     } catch (cause) {
-      await hide();
-      setError(cause instanceof Error ? cause.message : String(cause));
+      await hide(token);
+      if (token === generation.current) {
+        const message = toAppError(cause).message;
+        transientErrorRef.current = message;
+        setError(message);
+      }
       return false;
     }
-  }, [hide, rectOf, t]);
+  }, [hide, rectOf, sessionFor]);
 
   /** 边界已经有效后才显示；任何异步返回都要核对请求版本。 */
   const showIfPossible = useCallback(
     async (token: number) => {
       if (token !== generation.current) return;
-      if (suspendedRef.current) return;
+      if (suspendedRef.current || modalBlockedRef.current || useExtremeStore.getState().paneDragging) return;
       if (!created.current) return;
       if (visible.current) return;
-      const ok = await syncBounds();
-      if (!ok || token !== generation.current) return;
+      const ok = await syncBounds(token);
+      if (!ok || token !== generation.current || suspendedRef.current) return;
       if (modalBlockedRef.current || useExtremeStore.getState().paneDragging) return;
-      await opsApi.extremeBrowserShow(true).catch((cause: unknown) => {
-        visible.current = false;
-        setError(cause instanceof Error ? cause.message : String(cause));
-      });
-      if (token !== generation.current) {
+      try {
+        await opsApi.extremeBrowserShow(true, sessionFor(token));
+      } catch (cause) {
+        if (token === generation.current) {
+          const message = toAppError(cause).message;
+          transientErrorRef.current = message;
+          setError(message);
+        }
+        return;
+      }
+      if (token !== generation.current || suspendedRef.current || modalBlockedRef.current || useExtremeStore.getState().paneDragging) {
         // 迟到的旧请求不能把网页盖回新对话 / 新标签。
-        await hide();
+        await hide(token);
         return;
       }
       visible.current = true;
     },
-    [hide, syncBounds],
+    [hide, sessionFor, syncBounds],
   );
 
   /** 打开 / 导航到地址；创建时后端只落 bounds 并保持隐藏。 */
@@ -127,34 +176,47 @@ export function BrowserPane({
       const rect = rectOf();
       if (!rect) {
         setError(t("网页区域太小或不可用"));
-        return;
+        return false;
       }
       setBusy(true);
       setError(null);
+      setLoadTimedOut(false);
+      setLoadingSince(Date.now());
+      const navigationBefore = navigationCount.current;
       try {
         if (!created.current) {
-          await opsApi.extremeBrowserOpen({
+          const didNavigate = await opsApi.extremeBrowserOpen({
             url: target,
-            session: `${workspaceId}:${token}`,
+            workspaceId,
+            session: sessionFor(token),
             ...rect,
           });
+          if (token !== generation.current) return false;
           created.current = true;
+          if (didNavigate === false) setLoadingSince(null);
         } else {
-          await opsApi.extremeBrowserNavigate(target, `${workspaceId}:${token}`);
+          await opsApi.extremeBrowserNavigate(target, sessionFor(token));
         }
-        if (token !== generation.current) return;
-        current.current = target;
+        if (token !== generation.current) return false;
+        if (navigationBefore === navigationCount.current) current.current = target;
         await showIfPossible(token);
+        void refreshHistory();
+        return token === generation.current;
       } catch (cause) {
-        if (token !== generation.current) return;
+        if (token !== generation.current) return false;
         created.current = false;
+        setLoadingSince(null);
         await hide();
-        setError(cause instanceof Error ? cause.message : String(cause));
+        if (token === generation.current) {
+          transientErrorRef.current = null;
+          setError(toAppError(cause).message);
+        }
+        return false;
       } finally {
         if (token === generation.current) setBusy(false);
       }
     },
-    [hide, rectOf, showIfPossible, t, workspaceId],
+    [hide, rectOf, refreshHistory, sessionFor, showIfPossible, t, workspaceId],
   );
 
   /**
@@ -169,12 +231,14 @@ export function BrowserPane({
     if (workspaceChanged) {
       lastWorkspace.current = workspaceId;
       generation.current += 1;
+      current.current = "";
       created.current = false;
       visible.current = false;
-      navGuardUntil.current = Date.now() + 500;
-      void opsApi.extremeBrowserShow(false).catch(() => undefined);
       setBusy(false);
       setError(null);
+      setLoadingSince(null);
+      setLoadTimedOut(false);
+      setHistory({ canGoBack: false, canGoForward: false });
     }
     setAddress(url ?? "");
     if (!url) {
@@ -186,7 +250,7 @@ export function BrowserPane({
 
     const token = generation.current;
     const frame = requestAnimationFrame(() => {
-      if (token === generation.current) void openAt(url);
+      if (token === generation.current && !suspendedRef.current) void openAt(url);
     });
     return () => cancelAnimationFrame(frame);
   }, [workspaceId, url, hide, openAt]);
@@ -210,31 +274,30 @@ export function BrowserPane({
   // 标签 / 对话卸载：立即隐藏（页面和地址由后端保留，下次复用）。
   useEffect(
     () => () => {
+      const token = generation.current;
       generation.current += 1;
-      visible.current = false;
-      void opsApi.extremeBrowserShow(false).catch(() => undefined);
+      void hide(token);
     },
-    [],
+    [hide],
   );
 
   // 尺寸 / 位置变化只更新 bounds；不重新导航，也不把已隐藏的网页重新显示。
   useEffect(() => {
     const node = hostRef.current;
     if (!node) return undefined;
-    const observer = new ResizeObserver(() => {
-      if (!created.current) return;
-      void syncBounds();
-    });
-    observer.observe(node);
     const onResize = () => {
-      if (created.current) void syncBounds();
+      if (!created.current) return;
+      if (visible.current) void syncBounds();
+      else void showIfPossible(generation.current);
     };
+    const observer = new ResizeObserver(onResize);
+    observer.observe(node);
     window.addEventListener("resize", onResize);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", onResize);
     };
-  }, [syncBounds]);
+  }, [showIfPossible, syncBounds]);
 
   // 拖动期间临时隐藏；边界落定后再显示（地址与页面都在）。
   useEffect(() => {
@@ -259,9 +322,12 @@ export function BrowserPane({
         const { url: next, session } = event.payload ?? {};
         if (disposed || typeof next !== "string" || !/^https?:\/\//i.test(next)) return;
         // 事件必须属于**当前对话 + 当前请求版本**：旧页面 / 旧对话的迟到导航不能盖回来。
-        if (session !== `${workspaceId}:${generation.current}`) return;
-        // 切对话后的短时间内旧页面可能还在发导航事件：不能盖回新页面。
-        if (Date.now() < navGuardUntil.current) return;
+        if (session !== sessionFor(generation.current)) return;
+        navigationCount.current += 1;
+        if (current.current.split("#", 1)[0] !== next.split("#", 1)[0]) {
+          setLoadingSince(Date.now());
+          setLoadTimedOut(false);
+        }
         setAddress(next);
         current.current = next;
         onUrlChangeRef.current(next);
@@ -271,7 +337,21 @@ export function BrowserPane({
       disposed = true;
       void unlisten.then((stop) => stop?.());
     };
-  }, [workspaceId]);
+  }, [sessionFor]);
+
+  useEffect(() => {
+    let disposed = false;
+    const unlisten = listen<{ session: string; loading: boolean }>("extreme-browser-load", (event) => {
+      if (disposed || event.payload?.session !== sessionFor(generation.current)) return;
+      setLoadingSince(event.payload.loading ? Date.now() : null);
+      setLoadTimedOut(false);
+      if (!event.payload.loading) void refreshHistory();
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      void unlisten.then((stop) => stop?.());
+    };
+  }, [refreshHistory, sessionFor]);
 
   /*
    * Modal 会盖在主 WebView 上，但子 WebView 是原生同级视图，会浮在最上面。
@@ -312,75 +392,126 @@ export function BrowserPane({
   }, [hide, modalBlocked, showIfPossible]);
 
   const navigate = async (raw: string) => {
-    const next = raw.trim();
-    if (!/^https?:\/\//i.test(next)) {
-      setError(t("只支持 http / https 网址"));
+    const next = normalizeBrowserAddress(raw);
+    if (!next) {
+      setError(t("请输入有效的 HTTP 或 HTTPS 网址。"));
       return;
     }
     if (!created.current) {
-      await openAt(next);
-      onUrlChange(next);
+      if (await openAt(next)) onUrlChange(current.current || next);
       return;
     }
 
     const token = generation.current;
     setBusy(true);
     setError(null);
+    setLoadTimedOut(false);
+    setLoadingSince(Date.now());
+    const navigationBefore = navigationCount.current;
     try {
-      await opsApi.extremeBrowserNavigate(next, `${workspaceId}:${token}`);
+      await opsApi.extremeBrowserNavigate(next, sessionFor(token));
       if (token !== generation.current) return;
-      current.current = next;
-      onUrlChange(next);
+      if (navigationBefore === navigationCount.current) {
+        current.current = next;
+        onUrlChange(next);
+      }
       await showIfPossible(token);
     } catch (cause) {
       if (token !== generation.current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setLoadingSince(null);
+      transientErrorRef.current = null;
+      setError(toAppError(cause).message);
     } finally {
       if (token === generation.current) setBusy(false);
     }
   };
 
+  const runBrowserAction = async (action: () => Promise<void>, showProgress = false) => {
+    const token = generation.current;
+    transientErrorRef.current = null;
+    setError(null);
+    if (showProgress) {
+      setBusy(true);
+      setLoadingSince(Date.now());
+      setLoadTimedOut(false);
+    }
+    try {
+      await action();
+    } catch (cause) {
+      if (token === generation.current) {
+        if (showProgress) setLoadingSince(null);
+        transientErrorRef.current = null;
+        setError(toAppError(cause).message);
+      }
+    } finally {
+      if (showProgress && token === generation.current) setBusy(false);
+    }
+  };
+
+  const loadedAddress = url && current.current ? current.current : null;
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="flex min-w-0 items-center gap-1 overflow-hidden border-b border-line/70 px-2 py-1.5">
-        <ExtremeIconButton
-          label={t("后退")}
-          icon={ChevronLeft}
-          onClick={() => void opsApi.extremeBrowserHistory(-1).catch(() => undefined)}
-        />
-        <ExtremeIconButton
-          label={t("前进")}
-          icon={ChevronRight}
-          onClick={() => void opsApi.extremeBrowserHistory(1).catch(() => undefined)}
-        />
-        <ExtremeIconButton
-          label={t("刷新")}
-          icon={RefreshCw}
-          onClick={() => void opsApi.extremeBrowserReload().catch(() => undefined)}
-        />
+    <div className="extreme-browser flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="extreme-browser-toolbar" data-busy={busy || loading}>
+        <div className="extreme-browser-navigation">
+          <ExtremeIconButton
+            label={t("后退")}
+            icon={ChevronLeft}
+            disabled={!loadedAddress || busy || !history.canGoBack}
+            onClick={() => void runBrowserAction(() => opsApi.extremeBrowserHistory(-1, sessionFor(generation.current)))}
+          />
+          <ExtremeIconButton
+            label={t("前进")}
+            icon={ChevronRight}
+            disabled={!loadedAddress || busy || !history.canGoForward}
+            onClick={() => void runBrowserAction(() => opsApi.extremeBrowserHistory(1, sessionFor(generation.current)))}
+          />
+          <ExtremeIconButton
+            label={t("刷新")}
+            icon={RefreshCw}
+            disabled={!loadedAddress || busy}
+            onClick={() => void runBrowserAction(() => opsApi.extremeBrowserReload(sessionFor(generation.current)), true)}
+          />
+        </div>
         <form
-          className="flex min-w-0 flex-1 items-center gap-1"
+          className="extreme-browser-address"
           onSubmit={(event) => {
             event.preventDefault();
+            if (busy) return;
             void navigate(address);
           }}
         >
-          <BrandChromeIcon size={12} className="shrink-0 text-fg-subtle" />
+          <span aria-hidden="true"><BrandChromeIcon size={14} /></span>
           <input
             value={address}
             onChange={(event) => setAddress(event.target.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+              event.stopPropagation();
+              setAddress(url ?? "");
+              event.currentTarget.blur();
+            }}
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            autoCapitalize="none"
             placeholder={t("输入网址，回车打开")}
             aria-label={t("浏览器地址")}
             spellCheck={false}
-            className="min-w-0 flex-1 rounded-[6px] border border-line bg-surface-1 px-2 py-0.5 font-mono text-10 text-fg outline-none focus:border-accent"
           />
         </form>
         <ExtremeIconButton
-          label={t("在 Chrome 中打开")}
-          icon={BrandChromeIcon}
-          disabled={!current.current}
+          label={t("在默认浏览器中打开")}
+          icon={ExternalLink}
+          disabled={!loadedAddress}
           onClick={() => {
-            if (current.current) void openUrl(current.current).catch(() => undefined);
+            if (!loadedAddress) return;
+            void runBrowserAction(async () => {
+              if (!(await openExternal(loadedAddress))) {
+                throw new Error(t("无法打开默认浏览器"));
+              }
+            });
           }}
         />
       </div>
@@ -403,16 +534,18 @@ export function BrowserPane({
           )}
         </p>
       )}
-      {busy && (
-        <div className="border-b border-line/70 px-2 py-1 text-10 text-fg-subtle">
-          {t("加载中…")}
-        </div>
+      {loading && <span role="status" className="sr-only">{t("加载中…")}</span>}
+      {loadTimedOut && !error && (
+        <p role="status" className="border-b border-line px-2 py-1 text-11 text-fg-muted">
+          {t("网页仍未报告加载完成，可刷新重试。")}
+        </p>
       )}
 
       <div ref={hostRef} className="relative min-h-0 flex-1 bg-surface-2">
         {!url && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4 text-center text-11 text-fg-subtle">
-            {t("网址会在这里打开；也可以直接输入地址。")}
+          <div className="extreme-browser-empty">
+            <span aria-hidden="true"><BrandChromeIcon size={24} /></span>
+            <span>{t("网址会在这里打开；也可以直接输入地址。")}</span>
           </div>
         )}
       </div>

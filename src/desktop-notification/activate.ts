@@ -56,7 +56,9 @@ export function ensureNotificationActivation(): void {
           useExtremeStore.getState().openWorkspace(action.workspaceId);
         }
         if (action.taskId) {
-          useExtremeStore.getState().setFocusTaskId(action.taskId);
+          useExtremeStore.getState().setFocusTaskId(action.taskId, {
+            workspaceId: action.workspaceId ?? useExtremeStore.getState().workspaceId,
+          });
         }
         break;
       }

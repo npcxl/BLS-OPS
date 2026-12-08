@@ -38,6 +38,13 @@ describe("超能设置 store", () => {
     expect(notificationAllowed("success")).toBe(false);
   });
 
+  it("正常动效作为独立偏好保存，后续设置更新不会重置", () => {
+    useExtremeSettingsStore.getState().update({ motion: "normal" });
+    useExtremeSettingsStore.getState().update({ followLatest: false });
+    expect(useExtremeSettingsStore.getState().motion).toBe("normal");
+    expect(JSON.parse(localStorage.getItem(KEY) ?? "{}").motion).toBe("normal");
+  });
+
   it("长期记忆开关保存并可恢复默认", () => {
     useExtremeSettingsStore.getState().update({ memoryEnabled: false });
     expect(useExtremeSettingsStore.getState().memoryEnabled).toBe(false);

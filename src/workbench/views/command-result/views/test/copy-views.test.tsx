@@ -211,6 +211,8 @@ describe("复制提示（共用 CopyNotice）", () => {
       });
       const layer = container.querySelector('[data-testid="copy-notice"]')?.closest('[role="status"]');
       expect(layer?.className).toContain("absolute");
+      expect(layer?.className).toContain("right-4");
+      expect(container.querySelector('[data-testid="copy-notice"]')?.className).toContain("!w-fit");
       expect(layer?.className).toContain("pointer-events-none");
       expect(layer?.getAttribute("aria-live")).toBe("polite");
       await act(async () => {

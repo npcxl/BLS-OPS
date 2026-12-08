@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitStreamingMarkdown } from "../stream-markdown";
+import { splitStableBlocks, splitStreamingMarkdown } from "../stream-markdown";
 
 /** 代码围栏是否都成对（切点落在未闭合围栏里就会被判出来）。 */
 function fencesBalanced(text: string): boolean {
@@ -60,5 +60,29 @@ describe("流式 Markdown 切分", () => {
   it("闭合围栏之后的正文重新开始累积", () => {
     const text = "```\ncode\n```\n\n新的段落";
     expect(splitStreamingMarkdown(text).stable).toBe("```\ncode\n```\n\n");
+  });
+});
+
+describe("splitStableBlocks 按块切分", () => {
+  it("按段落拆成独立块，后续新块追加时前面块文本保持不变", () => {
+    const first = splitStableBlocks("第一段。\n\n第二段。\n\n");
+    const second = splitStableBlocks("第一段。\n\n第二段。\n\n第三段。\n\n");
+    expect(first).toEqual(["第一段。", "第二段。"]);
+    expect(second).toEqual(["第一段。", "第二段。", "第三段。"]);
+    expect(second.slice(0, first.length)).toEqual(first);
+  });
+
+  it("闭合代码围栏内部含空行时保持整块不劈裂", () => {
+    const md = "说明段落\n\n```bash\necho a\n\necho b\n```\n\n总结段落\n\n";
+    expect(splitStableBlocks(md)).toEqual([
+      "说明段落",
+      "```bash\necho a\n\necho b\n```",
+      "总结段落",
+    ]);
+  });
+
+  it("包含引用式链接定义时退回整块避免跨块引用失效", () => {
+    const md = "查看 [官网][home]。\n\n[home]: https://example.com\n\n";
+    expect(splitStableBlocks(md)).toEqual([md]);
   });
 });

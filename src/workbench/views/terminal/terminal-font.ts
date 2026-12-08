@@ -18,27 +18,27 @@ export const TERMINAL_FONTS: TerminalFontOption[] = [
   {
     id: "cascadia",
     label: "Cascadia Mono",
-    stack: '"Cascadia Mono", "Sarasa Mono SC", Consolas, monospace',
+    stack: '"Cascadia Mono", "Sarasa Mono SC", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
   },
   {
     id: "sarasa",
     label: "Sarasa Mono SC (CJK)",
-    stack: '"Sarasa Mono SC", "Cascadia Mono", Consolas, monospace',
+    stack: '"Sarasa Mono SC", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
   },
   {
     id: "jetbrains",
     label: "JetBrains Mono",
-    stack: '"JetBrains Mono", "Sarasa Mono SC", Consolas, monospace',
+    stack: '"JetBrains Mono", "Sarasa Mono SC", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
   },
   {
     id: "consolas",
     label: "Consolas",
-    stack: 'Consolas, "Cascadia Mono", monospace',
+    stack: 'Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
   },
   {
     id: "menlo",
     label: "Menlo",
-    stack: 'Menlo, Consolas, monospace',
+    stack: 'Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
   },
   {
     id: "system",

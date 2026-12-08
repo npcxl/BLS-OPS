@@ -14,8 +14,7 @@ export type ExternalBrowser = "default" | "chrome";
  *  1. 指定 `browser: "chrome"` 时先走 Rust `open_external_url` ——
  *     `plugin-opener` 只会交给系统默认浏览器，选不了具体程序；
  *  2. `tauri-plugin-opener`（首选，能力最小）
- *  3. 失败时回退到 Rust 命令 `open_external_url`（`cmd /C start` / `open` /
- *     `xdg-open`）——个别 Windows 环境下 opener 会直接失败，回退保证可用
+ *  3. 前端调用失败时回退到 Rust 命令 `open_external_url`，由桌面端校验并打开地址
  *
  * Chrome 没装时 Rust 自己回退系统默认浏览器，所以指定 Chrome 也不会打不开。
  *
@@ -38,7 +37,7 @@ export async function openExternal(
     await openUrl(url);
     return true;
   } catch (error) {
-    console.warn("[open-external] opener failed; falling back to system command", error);
+    console.warn("[open-external] opener failed; falling back to desktop handler", error);
   }
 
   try {

@@ -2328,8 +2328,18 @@ fn package_manager_writes(segment: &str) -> bool {
         "untap",
     ];
     const DPKG_FLAGS: &[&str] = &[
-        "-i", "--install", "-r", "--remove", "-e", "--erase", "-u", "--upgrade", "-p",
-        "--purge", "--unpack", "--configure",
+        "-i",
+        "--install",
+        "-r",
+        "--remove",
+        "-e",
+        "--erase",
+        "-u",
+        "--upgrade",
+        "-p",
+        "--purge",
+        "--unpack",
+        "--configure",
     ];
 
     let words: Vec<&str> = segment.split_whitespace().collect();
@@ -2346,7 +2356,9 @@ fn package_manager_writes(segment: &str) -> bool {
     if matches!(name.as_str(), "apt" | "apt-get" | "aptitude")
         && words.iter().any(|word| {
             matches!(
-                word.trim_matches(|ch| ch == '"' || ch == '\'').to_ascii_lowercase().as_str(),
+                word.trim_matches(|ch| ch == '"' || ch == '\'')
+                    .to_ascii_lowercase()
+                    .as_str(),
                 "-s" | "--simulate" | "--dry-run"
             )
         })

@@ -159,6 +159,11 @@ describe("toast / alert", () => {
     expect(document.body.textContent).toContain("配置已保存");
     expect(document.body.textContent).toContain("已复制第二项");
     expect(document.body.textContent).not.toContain("已复制第一项");
+    const copy = document.querySelector('[data-testid="copy-notice"]');
+    const stack = copy?.closest(".fixed");
+    expect(stack?.className).toContain("right-4");
+    expect(stack?.textContent).toContain("配置已保存");
+    expect(stack?.textContent).toContain("已复制第二项");
 
     unmount();
   });

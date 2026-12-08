@@ -1,38 +1,18 @@
-/* The Settings viewport remains the only scroll owner. */
-.settings-page .settings-detail--release-notes { background: rgb(var(--surface-2)); }
-.release-notes-page { position: relative; isolation: isolate; display: flex; flex-direction: column; gap: 16px; min-width: 0; padding-bottom: 24px; }
-.release-notes-page > :not(.release-notes-cloud) { position: relative; z-index: 1; }
-.release-notes-cloud { position: absolute; z-index: 0; pointer-events: none; inset: -24px -12px auto; height: 560px; overflow: hidden; contain: paint; }
-.release-notes-cloud i { position: absolute; top: -8%; left: -12%; width: 75%; height: 75%; border-radius: 50%; background: radial-gradient(ellipse, rgb(var(--accent) / .25), transparent 70%); filter: blur(28px); animation: release-cloud-drift 8s ease-in-out infinite alternate; will-change: transform; }
-.release-notes-cloud i:nth-child(2) { top: -14%; left: auto; right: -14%; width: 80%; background: radial-gradient(ellipse, rgb(var(--ai) / .23), transparent 70%); animation-name: release-cloud-drift-right; animation-duration: 11s; animation-delay: -4s; }
-.release-notes-cloud i:nth-child(3) { top: 8%; left: 25%; width: 65%; height: 65%; background: radial-gradient(ellipse, rgb(71 202 210 / .2), transparent 70%); animation-duration: 9s; animation-delay: -3s; }
-@keyframes release-cloud-drift { from { transform: translate3d(-12%, -12%, 0) scale(.85) rotate(-10deg); } to { transform: translate3d(28%, 24%, 0) scale(1.15) rotate(15deg); } }
-@keyframes release-cloud-drift-right { from { transform: translate3d(10%, -8%, 0) scale(1.1) rotate(12deg); } to { transform: translate3d(-25%, 28%, 0) scale(.85) rotate(-14deg); } }
-.release-notes-update-status { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; color: rgb(var(--fg-muted)); font-size: 12px; line-height: 1.7; }
-.release-notes-update-status progress { display: block; margin: 8px auto 0; width: min(100%, 320px); height: 5px; accent-color: rgb(var(--accent)); }
-.release-notes-reading { margin: 0; text-align: center; color: rgb(var(--fg-subtle)); font-size: 11px; line-height: 1.7; }
-.release-notes-read-error { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; border: 1px solid var(--hairline); border-radius: 12px; padding: 10px 14px; color: rgb(var(--fg-muted)); background: rgb(var(--surface-1) / .6); font-size: 12px; }
-.release-notes-list { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.release-notes-filter-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 8px 0 18px; border-bottom: 1px solid var(--hairline); }
-.release-notes-filter-bar > span { color: rgb(var(--fg-subtle)); font-size: 11px; font-variant-numeric: tabular-nums; }
-.release-notes-version-header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
-.release-notes-version-header h2 { flex: 1; min-width: 140px; margin: 0 !important; }
-.release-notes-version-header time { margin-left: auto; padding: 3px 9px; border-radius: 7px; background: rgb(var(--surface-2) / .8); color: rgb(var(--fg-subtle)); font-size: 11px; font-variant-numeric: tabular-nums; }
-.release-notes-version-tag { flex-shrink: 0; padding: 3px 9px; border-radius: 7px; background: rgb(var(--surface-3)); color: rgb(var(--fg-muted)); font: 600 11px/1.6 var(--font-mono); }
-.release-notes-version--latest .release-notes-version-tag { background: rgb(var(--accent)); color: white; }
-.release-notes-version .release-notes-text-section + .release-notes-text-section { margin-top: 18px; }
-.release-notes-body { padding: 24px 26px; border: 1px solid var(--hairline); border-radius: 12px; background: rgb(var(--surface-1) / .76); backdrop-filter: blur(24px) saturate(120%); box-shadow: inset 0 1px 0 rgb(255 255 255 / .1), 0 8px 28px rgb(15 23 42 / .025); color: rgb(var(--fg-muted)); font-size: 13px; line-height: 1.85; overflow-wrap: anywhere; }
-.release-notes-body h2 { margin: 0 0 14px; color: rgb(var(--fg)); font-size: 15px; font-weight: 600; letter-spacing: -.02em; }
-.release-notes-body p { margin: 10px 0; white-space: pre-wrap; }
-.release-notes-body ul { list-style: disc; padding-left: 18px; margin: 10px 0 0; }
-.release-notes-body li { padding-left: 3px; margin: 8px 0; }
-.release-notes-body li::marker { color: rgb(var(--accent) / .75); }
-.release-notes-body strong { color: rgb(var(--fg)); font-weight: 550; }
-.release-notes-body > :last-child { margin-bottom: 0; }
-.release-notes-body code { font-family: var(--font-mono); font-size: 12px; background: rgb(var(--surface-2) / .8); border-radius: 4px; padding: 2px 4px; }
+.release-notes-page { min-width: 0; }
+.release-notes-update-status, .release-notes-read-error { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; color: rgb(var(--fg-muted)); font-size: 12px; }
+.release-notes-update-status progress { width: min(100%, 260px); height: 5px; accent-color: rgb(var(--accent)); }
+.release-notes-reading { color: rgb(var(--fg-subtle)); font-size: 11px; }
+.release-notes-body { min-width: 0; padding: 16px; color: rgb(var(--fg-muted)); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.release-notes-version-header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.release-notes-version-header > span:first-child { flex: 1; }
+.release-notes-version-header time { color: rgb(var(--fg-subtle)); font-size: 11px; }
+.release-notes-version-tag { border-radius: 6px; padding: 2px 8px; background: rgb(var(--fg) / .06); color: rgb(var(--fg-muted)); font-size: 11px; }
+.release-notes-text-section + .release-notes-text-section { margin-top: 18px; }
+.release-notes-body .release-notes-text-section h2 { margin: 0 0 8px; color: rgb(var(--fg)); font-size: 12px; font-weight: 600; }
+.release-notes-body p { margin: 8px 0; white-space: pre-wrap; }
+.release-notes-body ul { list-style: disc; padding-left: 18px; margin: 8px 0; }
+.release-notes-body li { margin: 5px 0; }
+.release-notes-body strong { color: rgb(var(--fg)); }
+.release-notes-body code { font-family: var(--font-mono); }
 .release-notes-body pre { max-width: 100%; overflow: auto; padding: 12px; border-radius: 8px; background: rgb(var(--surface-2)); white-space: pre; }
-.release-notes-body pre code { padding: 0; background: transparent; }
 .settings-update-badge { margin-left: auto; flex-shrink: 0; color: rgb(var(--accent)); font-size: 11px; }
-@supports not (backdrop-filter: blur(1px)) { .release-notes-body { background: rgb(var(--surface-1)); } }
-@media (max-width: 700px) { .release-notes-body { padding: 20px; } }
-@media (prefers-reduced-motion: reduce) { .release-notes-cloud i { animation: none; will-change: auto; } }

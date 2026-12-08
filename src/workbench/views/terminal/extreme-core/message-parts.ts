@@ -25,6 +25,7 @@ export interface MessageTextPart {
   kind: "text";
   id: string;
   text: string;
+  phase?: string;
 }
 
 /**
@@ -108,10 +109,24 @@ export interface MessageServiceListPart {
 export type MessagePart =
   | MessageTextPart
   | MessageStepPart
+  | { kind: "tool-batch-end"; id: string; taskId: string }
   | MessageNotePart
   | MessagePlanPart
   | MessageQuestionPart
   | MessageServiceListPart;
+
+/** 保存真实的工具批次边界，历史回放时不把相邻两轮调用合并；若其后已有正文，插在步骤紧后而非正文末尾。 */
+export function finishToolBatch(parts: MessagePart[], taskId: string): MessagePart[] {
+  for (let index = parts.length - 1; index >= 0; index--) {
+    const part = parts[index];
+    if (part.kind === "tool-batch-end" && part.taskId === taskId) break;
+    if (part.kind === "step" && part.taskId === taskId) {
+      const marker: MessagePart = { kind: "tool-batch-end", id: `batch-end-${part.id}`, taskId };
+      return [...parts.slice(0, index + 1), marker, ...parts.slice(index + 1)];
+    }
+  }
+  return parts;
+}
 
 export interface MessageWithParts {
   id: string;
@@ -174,15 +189,15 @@ export function hasStepParts(parts: MessagePart[]): boolean {
  * 末尾已经是正文片段就接着写；否则（上一段是命令）**另起一段** —— 这就是
  * 「命令结束后，后续正文接在命令行下面」。
  */
-export function appendText(parts: MessagePart[], delta: string): MessagePart[] {
+export function appendText(parts: MessagePart[], delta: string, phase?: string): MessagePart[] {
   if (!delta) return parts;
   const last = parts[parts.length - 1];
-  if (last?.kind === "text") {
+  if (last?.kind === "text" && last.phase === phase) {
     const copy = parts.slice();
     copy[copy.length - 1] = { ...last, text: last.text + delta };
     return copy;
   }
-  return [...parts, { kind: "text", id: nextPartId("text"), text: delta }];
+  return [...parts, { kind: "text", id: nextPartId("text"), text: delta, ...(phase ? { phase } : {}) }];
 }
 
 /**
@@ -428,11 +443,15 @@ export function planForTask(
   messages: { parts?: MessagePart[] }[],
   taskId: string,
 ): AgentPlan | null {
+  let plan: AgentPlan | null = null;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const part = planOf(messages[index]);
-    if (part?.taskId === taskId) return part.plan;
+    for (const part of messages[index].parts ?? []) {
+      if (part.kind !== "plan" || part.taskId !== taskId) continue;
+      if (!plan || part.plan.revision > plan.revision ||
+          (part.plan.revision === plan.revision && part.plan.updatedAt > plan.updatedAt)) plan = part.plan;
+    }
   }
-  return null;
+  return plan;
 }
 
 /** 当前会话最近一版计划（右上角计划卡只显示它）。 */
@@ -441,7 +460,7 @@ export function latestPlan(
 ): { taskId: string; plan: AgentPlan } | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const part = planOf(messages[index]);
-    if (part) return { taskId: part.taskId, plan: part.plan };
+    if (part) return { taskId: part.taskId, plan: planForTask(messages, part.taskId) ?? part.plan };
   }
   return null;
 }

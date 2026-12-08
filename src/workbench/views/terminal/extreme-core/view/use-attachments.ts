@@ -36,6 +36,27 @@ export interface AttachmentDeps {
   openPaneTab: (tab: WorkspacePane, terminal?: TerminalPane) => void;
 }
 
+/** 终端输出与引用回复超过该字数时自动转为 `.txt` 文本附件，未超过则保持卡片形态。 */
+export const CONTEXT_TEXT_FILE_THRESHOLD = 200;
+
+/** 构造会话内纯文本 `.txt` 附件（无需 SFTP 暂存，随消息直接给模型）。 */
+export function createInlineTextAttachment(input: {
+  id: string;
+  name: string;
+  text: string;
+}): ExtremeAttachment {
+  const bytes = new TextEncoder().encode(input.text).byteLength;
+  return {
+    id: input.id,
+    name: input.name,
+    size: bytes,
+    text: input.text,
+    binary: false,
+    inlineText: true,
+    state: "ready",
+  };
+}
+
 export function useAttachments({
   workspaceId,
   sessionId,
@@ -59,13 +80,13 @@ export function useAttachments({
   useEffect(() => {
     if (!workspaceId || !sessionId) return;
     if (permission === "readonly") {
-      if (attachments.some((item) => item.state === "ready" && !item.remotePath && !item.remoteError)) {
+      if (attachments.some((item) => !item.inlineText && item.state === "ready" && !item.remotePath && !item.remoteError)) {
         const message = t("只读模式：附件只在本机读取，不会暂存到服务器。调整权限后才能上传。");
         if (useExtremeStore.getState().notice !== message) setNotice(message);
       }
       return;
     }
-    const next = attachments.find((item) => item.state === "ready" && !item.remotePath &&
+    const next = attachments.find((item) => !item.inlineText && item.state === "ready" && !item.remotePath &&
       !item.remoteError && item.uploadState !== "uploading" && item.uploadState !== "cleaned" &&
       (attachmentSource(item) !== null));
     if (next && !attachments.some((item) => item.uploadState === "uploading")) {
@@ -384,21 +405,45 @@ export function useAttachments({
   const addTerminalOutput = useCallback(async () => {
     if (!workspaceId) return;
     const tail = (await manualShellTail(workspaceId, 120)).trim();
+    if (useExtremeStore.getState().workspaceId !== workspaceId) return;
     if (!tail) {
       setNotice(t("右侧真实终端还没有输出可以加入。"));
       return;
     }
+    const pickedId = `terminal:${workspaceId}`;
+    const snippetId = `snippet-terminal:${workspaceId}`;
+    if (Array.from(tail).length > CONTEXT_TEXT_FILE_THRESHOLD) {
+      const file = createInlineTextAttachment({
+        id: snippetId,
+        name: "terminal-output.txt",
+        text: tail,
+      });
+      setAttachments((list) => {
+        const index = list.findIndex((item) => item.id === snippetId);
+        if (index >= 0) {
+          const next = [...list];
+          next[index] = file;
+          return next;
+        }
+        return [...list, file];
+      });
+      setSelectedAttachmentIds((ids) => (ids.includes(snippetId) ? ids : [...ids, snippetId]));
+      useExtremeStore.getState().removePicked(pickedId);
+      setNotice(null);
+      return;
+    }
+    setSelectedAttachmentIds((ids) => ids.filter((id) => id !== snippetId));
     addPicked([
       {
         kind: "output",
         // 同一条对话重复加入时按 id 去重：只留最新那份。
-        id: `terminal:${workspaceId}`,
+        id: pickedId,
         label: t("真实终端最近 {{n}} 行", { n: tail.split("\n").length }),
         detail: tail,
       },
     ]);
-    setNotice(t("已加入本次对话：{{n}} 行终端输出。", { n: tail.split("\n").length }));
-  }, [addPicked, setNotice, t, workspaceId]);
+    setNotice(null);
+  }, [addPicked, setAttachments, setNotice, setSelectedAttachmentIds, t, workspaceId]);
 
   /**
    * 右键「添加到对话」：把**服务器上的文件**挂成附件，并选中本次发送。

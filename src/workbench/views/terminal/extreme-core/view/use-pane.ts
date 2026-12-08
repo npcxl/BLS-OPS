@@ -33,6 +33,7 @@ export function usePane({ active, workspaceId, setAskError }: PaneDeps) {
   const closePane = useExtremeStore((state) => state.closePane);
   const paneView = useExtremeStore((state) => state.paneView);
   const paneWidth = useExtremeStore((state) => state.paneWidth);
+  const railCollapsed = useExtremeStore((state) => state.railCollapsed);
   const terminalPane = useExtremeStore((state) => state.terminalPane);
 
   const setPaneTab = useExtremeStore((state) => state.setPaneTab);
@@ -73,18 +74,35 @@ export function usePane({ active, workspaceId, setAskError }: PaneDeps) {
    * `nonce` 让"同一个文件再点一次"也能重新滚过去：只比较 taskId / changeId 时
    * 第二次点击不会触发 effect。打开的是右栏标签，**不会**产生第二张审批卡。
    */
+  const focusNonceRef = useRef(0);
+  const nextFocusNonce = () => {
+    focusNonceRef.current = Math.max(Date.now(), focusNonceRef.current + 1);
+    return focusNonceRef.current;
+  };
   const [changeFocus, setChangeFocus] = useState<{
-    taskId: string;
+    taskId?: string;
     changeId?: string;
+    showAll?: boolean;
     nonce: number;
   } | null>(null);
   const openChanges = useCallback(
     (taskId: string, changeId?: string) => {
-      setChangeFocus({ taskId, changeId, nonce: Date.now() });
+      setChangeFocus({ taskId, changeId, nonce: nextFocusNonce() });
       openPaneTab("changes");
     },
     [openPaneTab],
   );
+  /** 打开当前对话的全部 Diff：切到「全部变更」、展开全部文件并清筛选；若已在分栏查看变更则进一步展开为宽屏视图。 */
+  const openAllChanges = useCallback(() => {
+    const state = useExtremeStore.getState();
+    const alreadyOnChangesSplit =
+      state.paneView === "split" && state.paneTab === "changes";
+    setChangeFocus({ showAll: true, nonce: nextFocusNonce() });
+    openPaneTab("changes");
+    if (alreadyOnChangesSplit) {
+      setPaneView("expanded");
+    }
+  }, [openPaneTab, setPaneView]);
   // 换对话：聊天里点开的定位目标属于上一条对话，不能带过去。
   useEffect(() => {
     setChangeFocus(null);
@@ -128,10 +146,12 @@ export function usePane({ active, workspaceId, setAskError }: PaneDeps) {
   useEffect(() => {
     const row = rowRef.current;
     if (!active || !row) return undefined;
+    const taskRail = row.querySelector<HTMLElement>(".extreme-core-task-rail");
     const measure = () => {
       const rail = railRef.current?.clientWidth ?? 0;
+      const taskWidth = taskRail?.dataset.floating === "true" ? 0 : taskRail?.clientWidth ?? 0;
       // The workspace card has an 8px margin on each side.
-      setRoomWidth(Math.max(0, row.clientWidth - rail - 16));
+      setRoomWidth(Math.max(0, row.clientWidth - rail - taskWidth - 16));
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -141,8 +161,9 @@ export function usePane({ active, workspaceId, setAskError }: PaneDeps) {
     const observer = new ResizeObserver(measure);
     observer.observe(row);
     if (railRef.current) observer.observe(railRef.current);
+    if (taskRail) observer.observe(taskRail);
     return () => observer.disconnect();
-  }, [active]);
+  }, [active, railCollapsed]);
   /**
    * `paneWidth` = 用户首选宽度（持久化）；
    * `paneFit` = 当前窗口实际能显示出来的宽度（临时压缩，不写回 store）。
@@ -204,6 +225,7 @@ export function usePane({ active, workspaceId, setAskError }: PaneDeps) {
     openPaneTab,
     changeFocus,
     openChanges,
+    openAllChanges,
     collapsePane,
     togglePane,
     rowRef,

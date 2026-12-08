@@ -141,6 +141,7 @@ import {
   type BackupPreview,
   type BackupSummary,
   type ExtremeChatExportSummary,
+  type ExtremeChatImportOptions,
   type ExtremeChatImportPreview,
   type ExtremeChatImportResult,
 } from "@/api/types/backup";
@@ -310,6 +311,7 @@ export {
   type BackupSection,
   type BackupSummary,
   type ExtremeChatExportSummary,
+  type ExtremeChatImportOptions,
   type ExtremeChatImportPreview,
   type ExtremeChatImportResult,
   type ExtremeChatPreviewItem,
@@ -1566,17 +1568,26 @@ export const opsApi = {
   extremeWorkspaceSync: (workspaces: Record<string, unknown>[]) =>
     invoke<void>("extreme_workspace_sync", { workspaces }),
   /** 导出超能对话与关联任务为压缩、带 SHA-256 校验的 `.blschat` 文件。 */
-  extremeChatExport: (path: string, workspaceIds?: string[]) =>
+  extremeChatExport: (path: string, workspaceIds?: string[], serverMode?: "included" | "assign") =>
     invoke<ExtremeChatExportSummary>("extreme_chat_export", {
       path,
       workspaceIds: workspaceIds && workspaceIds.length > 0 ? workspaceIds : null,
+      serverMode: serverMode ?? null,
     }),
   /** 预览 `.blschat` 对话备份：校验格式、完整性与条数，不写库。 */
   extremeChatImportPreview: (path: string) =>
     invoke<ExtremeChatImportPreview>("extreme_chat_import_preview", { path }),
   /** 导入 `.blschat` 对话备份：为所有对话与任务重分配全新 ID 并以新增方式落库。 */
-  extremeChatImport: (path: string) =>
-    invoke<ExtremeChatImportResult>("extreme_chat_import", { path }),
+  extremeChatImport: (
+    path: string,
+    assignments?: Record<string, string>,
+    options?: ExtremeChatImportOptions,
+  ) =>
+    invoke<ExtremeChatImportResult>("extreme_chat_import", {
+      path,
+      assignments: assignments ?? null,
+      options: options ?? null,
+    }),
   /** 任务历史：按类型 / 状态 / 服务器筛选（不传即全部），新的在前。 */
   extremeTaskList: (filter: ExtremeTaskFilter = {}) =>
     invoke<ExtremeTaskRecord[]>("extreme_task_list", {
@@ -1596,14 +1607,16 @@ export const opsApi = {
   /* ---------------- 右栏内置浏览器（独立子 WebView） ---------------- */
   extremeBrowserOpen: (input: {
     url: string;
-    /** workspaceId + 请求版本：导航事件按它校验归属。 */
+    workspaceId: string;
+    /** 浏览器挂载和请求版本，导航事件按它校验归属。 */
     session: string;
     x: number;
     y: number;
     width: number;
     height: number;
-  }) => invoke<void>("extreme_browser_open", input),
+  }) => invoke<boolean>("extreme_browser_open", input),
   extremeBrowserBounds: (input: {
+    session: string;
     x: number;
     y: number;
     width: number;
@@ -1611,10 +1624,12 @@ export const opsApi = {
   }) => invoke<void>("extreme_browser_bounds", input),
   extremeBrowserNavigate: (url: string, session: string) =>
     invoke<void>("extreme_browser_navigate", { url, session }),
-  extremeBrowserShow: (shown: boolean) => invoke<void>("extreme_browser_show", { shown }),
-  extremeBrowserHistory: (delta: number) =>
-    invoke<void>("extreme_browser_history", { delta }),
-  extremeBrowserReload: () => invoke<void>("extreme_browser_reload"),
+  extremeBrowserShow: (shown: boolean, session: string) => invoke<void>("extreme_browser_show", { shown, session }),
+  extremeBrowserHistory: (delta: number, session: string) =>
+    invoke<void>("extreme_browser_history", { delta, session }),
+  extremeBrowserHistoryState: (session: string) =>
+    invoke<{ canGoBack: boolean; canGoForward: boolean }>("extreme_browser_history_state", { session }),
+  extremeBrowserReload: (session: string) => invoke<void>("extreme_browser_reload", { session }),
   extremeBrowserClose: () => invoke<void>("extreme_browser_close"),
 
   // -- P5.5 用户知识库 -------------------------------------------------------

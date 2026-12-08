@@ -384,4 +384,97 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       holder.remove();
     }
   });
+
+  it("用户选定页签后，后台入队、新计划和切对话只更新计数与数据，不抢切页签；仅当前页签不可用或前台主动入队时切换", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const q1 = makeQueueItem("q-bg-1", "队列项一");
+    const q2 = makeQueueItem("q-bg-2", "后台新增队列项二");
+    const planA = samplePlan(true);
+    const planB = { ...samplePlan(false), taskId: "task-plan-2" };
+
+    const baseProps = {
+      workspaceId: "ws-a",
+      foregroundEnqueueNonce: 0,
+      planCard: planA,
+      planTaskStatus: "running" as const,
+      queueItems: [q1],
+      running: true,
+      onMoveUp: vi.fn(),
+      onEdit: vi.fn(),
+      onDrop: vi.fn(),
+      onRetry: vi.fn(),
+    };
+
+    try {
+      await act(async () => {
+        root.render(<ComposerDockTray {...baseProps} />);
+      });
+      const tray = holder.querySelector<HTMLElement>('[data-testid="composer-dock-tray"]')!;
+      // 用户主动选择「任务列表」页签
+      await act(async () => {
+        holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!.click();
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("plan");
+
+      // 1) 后台入队（queueItems 增长，但 foregroundEnqueueNonce 未递增）：保留「任务列表」页签，仅更新队列计数
+      await act(async () => {
+        root.render(<ComposerDockTray {...baseProps} queueItems={[q1, q2]} />);
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("plan");
+      expect(holder.querySelector('[data-testid="dock-tab-queue"]')?.textContent).toContain("2");
+
+      // 2) 新计划到达（planTaskId 变化）：仍保留用户选定的「任务列表」页签
+      await act(async () => {
+        root.render(<ComposerDockTray {...baseProps} planCard={planB} queueItems={[q1, q2]} />);
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("plan");
+
+      // 3) 切换对话到 ws-b（ws-b 也有计划和队列）：不抢切到队列，保留「任务列表」
+      await act(async () => {
+        root.render(
+          <ComposerDockTray
+            {...baseProps}
+            workspaceId="ws-b"
+            planCard={planA}
+            queueItems={[q1]}
+          />,
+        );
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("plan");
+
+      // 4) 切回 ws-a 后前台主动入队（foregroundEnqueueNonce 递增）：按产品承诺切到队列并展开
+      await act(async () => {
+        root.render(
+          <ComposerDockTray
+            {...baseProps}
+            workspaceId="ws-a"
+            foregroundEnqueueNonce={1}
+            planCard={planB}
+            queueItems={[q1, q2]}
+          />,
+        );
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("queue");
+      expect(holder.querySelector('[data-testid="send-queue-panel"]')).toBeTruthy();
+
+      // 5) 切到没有队列的 ws-c：当前队列页签不可用，自动回退到可用计划页签
+      await act(async () => {
+        root.render(
+          <ComposerDockTray
+            {...baseProps}
+            workspaceId="ws-c"
+            foregroundEnqueueNonce={1}
+            planCard={planA}
+            queueItems={[]}
+          />,
+        );
+      });
+      expect(tray.getAttribute("data-active-tab")).toBe("plan");
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
 });

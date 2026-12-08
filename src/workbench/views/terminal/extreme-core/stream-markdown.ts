@@ -70,7 +70,7 @@ function stableCut(text: string): number {
 }
 
 /**
- * 切成 `stable`（可交给 Markdown 定稿渲染）与 `tail`（还在长，按纯文本显示）。
+ * 切成 `stable`（可交给 Markdown 定稿渲染）与 `tail`（还在长的末尾块）。
  *
  * 恒等式：`stable + tail === text`。一个完整的块都没有时 `stable` 为空串。
  */
@@ -78,7 +78,61 @@ export function splitStreamingMarkdown(text: string): { stable: string; tail: st
   const cut = stableCut(text);
   if (cut <= 0) return { stable: "", tail: text };
   const stable = text.slice(0, cut);
-  // 只有空白（例如开头就连着两个空行）不算定稿块：整段继续按纯文本长。
+  // 只有空白（例如开头就连着两个空行）不算定稿块：整段继续按末尾块长。
   if (stable.trim() === "") return { stable: "", tail: text };
   return { stable, tail: text.slice(cut) };
+}
+
+const REF_LINK_DEF = /^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S/m;
+
+/**
+ * 将已定稿的 `stable` 进一步切分为不可变块数组（段落 / 列表 / 表格 / 闭合代码块）。
+ *
+ * 每完成一块只解析这一块，前面已完成的所有块保持原字符串引用不变，由 `React.memo`
+ * 彻底跳过 `marked` + `DOMPurify` 重解析（从 O(K²) 降到 O(1)），消除长回复边流边卡。
+ * 若正文含 Markdown 引用式链接定义（`[id]: url`），退回整块避免跨块引用失效。
+ */
+export function splitStableBlocks(stable: string): string[] {
+  if (!stable || !stable.trim()) return [];
+  if (REF_LINK_DEF.test(stable)) return [stable];
+
+  const fences = scanFences(stable);
+  const blocks: string[] = [];
+  let start = 0;
+  let pos = 0;
+
+  const pushSlice = (end: number) => {
+    const slice = stable.slice(start, end).trim();
+    if (slice) blocks.push(slice);
+    start = end;
+  };
+
+  while (pos < stable.length) {
+    // 若当前位置正好落进一个闭合围栏块：把围栏前的残留先收口，再把整块围栏作为一个独立块。
+    const fence = fences.find((f) => f.closed && pos >= f.start && pos < f.end);
+    if (fence) {
+      if (fence.start > start) pushSlice(fence.start);
+      pushSlice(fence.end);
+      pos = fence.end;
+      continue;
+    }
+
+    const nextBreak = stable.indexOf("\n\n", pos);
+    const nextFence = fences.find((f) => f.closed && f.start >= pos);
+    if (nextFence && (nextBreak < 0 || nextFence.start < nextBreak)) {
+      if (nextFence.start > start) pushSlice(nextFence.start);
+      pushSlice(nextFence.end);
+      pos = nextFence.end;
+      continue;
+    }
+
+    if (nextBreak < 0) break;
+    let end = nextBreak + 2;
+    while (end < stable.length && stable[end] === "\n") end += 1;
+    pushSlice(end);
+    pos = end;
+  }
+
+  if (start < stable.length) pushSlice(stable.length);
+  return blocks;
 }

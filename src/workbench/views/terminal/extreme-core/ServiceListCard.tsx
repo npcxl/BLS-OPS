@@ -36,6 +36,7 @@ import {
 import { useExtremeStore } from "@/stores/extreme-store";
 import { serviceStatusLabel, serviceSummaryText } from "./service-i18n";
 import { logSourceForService } from "./service-log-source";
+import { useServiceListPanel } from "./service-list-panel-store";
 
 type RowActionPhase =
   | "idle"
@@ -313,6 +314,7 @@ export const ServiceListCard = memo(function ServiceListCard({
   onOpenDetail,
   onOpenRemotePath,
   onAskServiceIntent,
+  panel = false,
 }: {
   list: ServiceListPayload;
   sessionId?: string;
@@ -325,6 +327,8 @@ export const ServiceListCard = memo(function ServiceListCard({
    * 测试替身可以只返回 void。
    */
   onAskServiceIntent?: (prompt: string) => unknown;
+  /** 右侧列表展示全部结果，使用同一套筛选与操作。 */
+  panel?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -345,6 +349,7 @@ export const ServiceListCard = memo(function ServiceListCard({
   const [openMenu, setOpenMenu] = useState<{ id: string; flipUp: boolean } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "issue">("all");
+  const [expanded, setExpanded] = useState(false);
   const [rowStates, setRowStates] = useState<Record<string, RowActionState>>({});
   const [pendingApprovals, setPendingApprovals] = useState<Record<string, ServiceActionApproval>>(
     {},
@@ -646,6 +651,7 @@ export const ServiceListCard = memo(function ServiceListCard({
             });
           }
         } else if (ws) {
+          if (ws) useServiceListPanel.getState().showDetail(ws);
           useExtremeStore.getState().openServiceDetail(ws, item, { focusSection: "config" });
         }
         return;
@@ -792,6 +798,8 @@ export const ServiceListCard = memo(function ServiceListCard({
       );
     });
   }, [list.items, searchQuery, statusFilter, t]);
+  const displayedItems = panel || expanded ? visibleItems : visibleItems.slice(0, 6);
+  const ownerId = list.workspaceId ?? currentWorkspaceId;
 
   const activeApprovals = list.items
     .map((item) => ({ item, approval: pendingApprovals[item.serviceId] }))
@@ -826,6 +834,20 @@ export const ServiceListCard = memo(function ServiceListCard({
             <span className="rounded-full bg-fg/[0.06] px-2 py-0.5 text-10 text-fg-muted">
               {t("只读模式")}
             </span>
+          )}
+          {!panel && ownerId && (
+            <button
+              type="button"
+              data-testid="service-list-open-panel"
+              onClick={() => {
+                if (useExtremeStore.getState().workspaceId !== ownerId) return;
+                useServiceListPanel.getState().showList(ownerId, list.listId);
+                useExtremeStore.getState().openPane("services");
+              }}
+              className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-fg-muted hover:bg-fg/[0.08] hover:text-fg"
+            >
+              {t("在右侧查看")}
+            </button>
           )}
         </div>
       </div>
@@ -892,7 +914,7 @@ export const ServiceListCard = memo(function ServiceListCard({
             {t("没有匹配当前筛选条件的服务")}
           </p>
         )}
-        {visibleItems.map((item) => {
+        {displayedItems.map((item) => {
           const isSelected = activeDetailServiceId === item.serviceId;
           const rowState = rowStates[item.serviceId] ?? { phase: "idle" as RowActionPhase };
           const badge = phaseBadge(rowState, t);
@@ -1355,6 +1377,18 @@ export const ServiceListCard = memo(function ServiceListCard({
           );
         })}
       </div>
+
+      {!panel && visibleItems.length > 6 && (
+        <button
+          type="button"
+          data-testid="service-list-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="mt-1 flex w-full cursor-pointer items-center justify-center rounded-lg px-3 py-2 text-11 text-fg-muted transition-colors hover:bg-fg/[0.06] hover:text-fg"
+        >
+          {expanded ? t("收起服务") : t("展开全部 {{count}} 个服务", { count: visibleItems.length })}
+        </button>
+      )}
 
       {/* 弹窗确认：居中展示目标服务器、服务、风险影响与固定适配器命令，避免沉在长列表底部看不清 */}
       {(() => {

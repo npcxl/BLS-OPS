@@ -1644,7 +1644,7 @@ mod loop_tests {
             messages: Vec<Value>,
             _tools: Value,
             _cancel: &'a AiCancel,
-            on_delta: Arc<dyn Fn(&str) + Send + Sync>,
+            on_delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
         ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
             Box::pin(async move {
                 if let Ok(mut sent) = self.sent.lock() {
@@ -1660,7 +1660,7 @@ mod loop_tests {
                 match reply {
                     Some(FakeReply::Text(content)) => {
                         // 真实实现是一段段回调；假数据把整段当一次增量。
-                        on_delta(&content);
+                        on_delta(&content, None);
                         Ok(ToolReply {
                             message: serde_json::json!({ "role": "assistant", "content": content }),
                             content,
@@ -1757,7 +1757,7 @@ mod loop_tests {
             messages: Vec<Value>,
             tools: Value,
             cancel: &'a AiCancel,
-            delta: Arc<dyn Fn(&str) + Send + Sync>,
+            delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
         ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
             Box::pin(async move {
                 let text = serde_json::to_string(&messages).unwrap();
@@ -2122,7 +2122,7 @@ mod loop_tests {
             messages: Vec<Value>,
             tools: Value,
             cancel: &'a AiCancel,
-            delta: Arc<dyn Fn(&str) + Send + Sync>,
+            delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
         ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
             self.base.chat(messages, tools, cancel, delta)
         }
@@ -2165,7 +2165,11 @@ mod loop_tests {
                 r#"<tool name="mcp__selected__inspect">{"step":42}</tool>"#
             };
             let replies = if planned {
-                vec![r#"<tool name="submit_plan">{"steps":[{"id":"s1","title":"检查","action":"查询","verify":"有结果","kind":"probe"}]}</tool>"#, call, "done"]
+                vec![
+                    r#"<tool name="submit_plan">{"steps":[{"id":"s1","title":"检查","action":"查询","verify":"有结果","kind":"probe"}]}</tool>"#,
+                    call,
+                    "done",
+                ]
             } else {
                 vec![call, "done"]
             };
@@ -2387,7 +2391,7 @@ mod loop_tests {
             messages: Vec<Value>,
             _tools: Value,
             _cancel: &'a AiCancel,
-            _delta: Arc<dyn Fn(&str) + Send + Sync>,
+            _delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
         ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
             Box::pin(async move {
                 let text = serde_json::to_string(&messages).unwrap();
@@ -2541,7 +2545,7 @@ mod loop_tests {
                 messages: Vec<Value>,
                 _tools: Value,
                 _cancel: &'a AiCancel,
-                _delta: Arc<dyn Fn(&str) + Send + Sync>,
+                _delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
             ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
                 Box::pin(async move {
                     let text = serde_json::to_string(&messages).unwrap();
@@ -2656,7 +2660,7 @@ mod loop_tests {
                 messages: Vec<Value>,
                 _tools: Value,
                 _cancel: &'a AiCancel,
-                _delta: Arc<dyn Fn(&str) + Send + Sync>,
+                _delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
             ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
                 Box::pin(async move {
                     let text = serde_json::to_string(&messages).unwrap();
@@ -2771,7 +2775,7 @@ mod loop_tests {
                 messages: Vec<Value>,
                 _tools: Value,
                 _cancel: &'a AiCancel,
-                _delta: Arc<dyn Fn(&str) + Send + Sync>,
+                _delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
             ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
                 Box::pin(async move {
                     let text = serde_json::to_string(&messages).unwrap();
@@ -3975,7 +3979,9 @@ mod loop_tests {
     async fn adaptive_plan_allows_simple_reads_without_a_plan() {
         let io = FakeIo::new(&[READ_CALL, "完成。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        run_loop(&handle, &loop_input(None), &io, None).await.unwrap();
+        run_loop(&handle, &loop_input(None), &io, None)
+            .await
+            .unwrap();
         assert_eq!(io.executed().len(), 1);
         assert!(handle.snapshot().plan.is_none());
     }
@@ -3984,7 +3990,9 @@ mod loop_tests {
     async fn adaptive_plan_tracks_an_explicit_plan_and_its_step() {
         let io = FakeIo::new(&[PLAN_CALL, STEP_READ_CALL, "完成。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        run_loop(&handle, &loop_input(None), &io, None).await.unwrap();
+        run_loop(&handle, &loop_input(None), &io, None)
+            .await
+            .unwrap();
         assert_eq!(io.executed().len(), 1);
         assert_eq!(handle.snapshot().plan.unwrap().steps[0].state, "done");
         assert!(io.kinds().contains(&"plan_updated".to_string()));

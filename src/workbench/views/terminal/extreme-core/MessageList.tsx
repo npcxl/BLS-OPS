@@ -1,6 +1,5 @@
 import { XMarkdown } from "@ant-design/x-markdown";
 import {
-  isValidElement,
   memo,
   useCallback,
   useEffect,
@@ -9,17 +8,20 @@ import {
   useState,
   type ComponentProps,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, FileArchive, Pencil, Quote } from "@/components/icons";
+import { Copy, Pencil, Quote } from "@/components/icons";
 import { Tooltip } from "@/components/ui/tooltip";
+import { ComposerContextCard } from "./ComposerContextCard";
+import { FileKindIcon } from "./FileKindIcon";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { formatSize } from "@/lib/format";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
 import LatticeLoader from "@/components/reactbits/LatticeLoader";
 import { AgentActivity, isAgentActivity } from "./AgentActivity";
-import { AgentStepRun, type AgentStepItem } from "./AgentStepRow";
+import { AgentStepRow, AgentStepRun, type AgentStepItem } from "./AgentStepRow";
 import { chatTime, durationText } from "./format-time";
 import { QuestionCard } from "./QuestionCard";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
@@ -33,25 +35,33 @@ import {
   type MessageServiceListPart,
   type MessageTextPart,
 } from "./message-parts";
-import type { ServiceListItem } from "@/api/types/agent";
-import { splitStreamingMarkdown } from "./stream-markdown";
-import {
-  alignToGraphemeBoundary,
-  commonPrefixLength,
-  computeRevealStep,
-  healStreamingTail,
-  INITIAL_CHUNK_INTERVAL_MS,
-  updateChunkInterval,
-} from "./stream-reveal";
+import type { AgentPlan, ServiceListItem } from "@/api/types/agent";
+import { splitStableBlocks, splitStreamingMarkdown } from "./stream-markdown";
+import { healStreamingTail, REVEAL_SETTLE_MS } from "./stream-reveal";
+import { useBatchedStreamReveal } from "./use-stream-reveal";
+import { syncPlanWithSteps } from "./view/command-output-model";
 import { EC } from "./theme";
 import type { ApprovalEntry } from "./view/types";
 import { TaskCardView } from "./TaskCardView";
 import { isTerminal } from "./task";
-import type { TaskArtifact, TaskCardModel } from "./task-view";
+import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
+import {
+  hasVisibleProse,
+  resolveTurnWaitLabel,
+  stripInternalPlanChatter,
+  summarizeUnfinishedPlan,
+} from "./turn-wait-state";
 import type { WorkspaceTarget } from "./RemoteWorkspacePanel";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import { IntegrityBadge } from "./IntegrityBadge";
+import { ReplyCodeBlock } from "./ReplyCodeBlock";
+import { groupMessagesIntoTurns, type MessageTurn } from "./message-window";
+import {
+  useMessageWindow,
+  type MessageWindowController,
+  type MessageWindowStats,
+} from "./use-message-window";
 
 /**
  * **已定稿**的那半段 Markdown。
@@ -103,25 +113,15 @@ const STREAMING_TAIL_OPTIONS: ComponentProps<typeof XMarkdown>["streaming"] = {
   hasNextChunk: false,
   enableAnimation: true,
   animationConfig: {
-    fadeDuration: 200,
+    fadeDuration: REVEAL_SETTLE_MS,
     easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-    splitBy: "sentence",
+    splitBy: "chunk",
   },
 };
 
-const LARGE_TAIL_THROTTLE_CHARS = 6000;
-const LARGE_TAIL_THROTTLE_MS = 60;
+const LARGE_TAIL_THROTTLE_CHARS = 1800;
+const LARGE_TAIL_THROTTLE_MS = 64;
 
-function isReducedMotionActive(): boolean {
-  if (typeof document !== "undefined") {
-    const root = document.querySelector(".extreme-core");
-    if (root?.getAttribute("data-motion") === "reduced") return true;
-  }
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
-  return false;
-}
 
 /**
  * 正在增长的末尾 Markdown 块：实时渲染富文本（标题 / 加粗 / 列表 / 表格 / 代码块），
@@ -207,185 +207,28 @@ const StreamingTailMarkdown = memo(function StreamingTailMarkdown({
 const MarkdownBody = memo(function MarkdownBody({
   content,
   streaming,
+  phase,
+  revealFresh = false,
+  onRevealingChange,
   sessionId,
   onOpen,
 }: {
   content: string;
   streaming: boolean;
+  phase?: string;
+  /** 实时收到的段落立即渲染；远离视口的长历史可延迟解析。 */
+  revealFresh?: boolean;
+  /** 通知外层当前正文段的前端分批缓冲是否仍在逐字释放。 */
+  onRevealingChange?: (revealing: boolean) => void;
   sessionId?: string;
   onOpen?: OpenTarget;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [visibleContent, setVisibleContent] = useState(() => (streaming ? "" : content));
-  const [draining, setDraining] = useState(false);
-  const displayed = useRef(visibleContent);
-  const target = useRef(content);
-  const streamingRef = useRef(streaming);
-  const drainingRef = useRef(draining);
-  const streamedLiveRef = useRef(false);
-  const chunkIntervalRef = useRef(INITIAL_CHUNK_INTERVAL_MS);
-  const lastChunkAtRef = useRef<number | null>(null);
-  const prevLenRef = useRef(content.length);
-  const creditRef = useRef(0);
-  const frameRef = useRef<number | null>(null);
-  const lastFrameAtRef = useRef<number | null>(null);
-
-  if (streaming && content.length > prevLenRef.current) {
-    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    if (lastChunkAtRef.current !== null) {
-      chunkIntervalRef.current = updateChunkInterval(
-        chunkIntervalRef.current,
-        now - lastChunkAtRef.current,
-      );
-    }
-    lastChunkAtRef.current = now;
-  }
-  prevLenRef.current = content.length;
-
-  target.current = content;
-  streamingRef.current = streaming;
-  drainingRef.current = draining;
-
-  const stopLoop = useCallback(() => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
-    lastFrameAtRef.current = null;
-  }, []);
-
-  const tick = useCallback((time: number) => {
-    frameRef.current = null;
-    const isStreaming = streamingRef.current;
-    const isDraining = drainingRef.current;
-    if (!isStreaming && !isDraining) {
-      lastFrameAtRef.current = null;
-      return;
-    }
-
-    const goal = target.current;
-    let shown = displayed.current;
-
-    if (!goal.startsWith(shown)) {
-      const shared = commonPrefixLength(shown, goal);
-      if (shared === goal.length || (shown.length > 0 && shared < shown.length * 0.5)) {
-        shown = goal;
-        displayed.current = shown;
-        creditRef.current = 0;
-        setVisibleContent(shown);
-      } else {
-        shown = goal.slice(0, shared);
-        displayed.current = shown;
-        setVisibleContent(shown);
-      }
-    }
-
-    const remaining = goal.length - shown.length;
-    if (remaining <= 0) {
-      creditRef.current = 0;
-      lastFrameAtRef.current = null;
-      if (isDraining) {
-        drainingRef.current = false;
-        setDraining(false);
-      }
-      return;
-    }
-
-    const previous = lastFrameAtRef.current ?? time - 16;
-    const deltaMs = Math.max(4, time - previous);
-    lastFrameAtRef.current = time;
-
-    const step = computeRevealStep({
-      remaining,
-      deltaMs,
-      chunkIntervalMs: chunkIntervalRef.current,
-      draining: isDraining,
-      credit: creditRef.current,
-    });
-    creditRef.current = step.credit;
-
-    if (step.advance > 0) {
-      const rawEnd = shown.length + step.advance;
-      const alignedEnd = rawEnd >= goal.length ? goal.length : alignToGraphemeBoundary(goal, rawEnd);
-      if (alignedEnd > shown.length) {
-        if (isStreaming) streamedLiveRef.current = true;
-        shown = goal.slice(0, alignedEnd);
-        displayed.current = shown;
-        setVisibleContent(shown);
-      }
-    }
-
-    if (displayed.current.length < target.current.length) {
-      frameRef.current = requestAnimationFrame(tick);
-    } else {
-      creditRef.current = 0;
-      lastFrameAtRef.current = null;
-      if (drainingRef.current) {
-        drainingRef.current = false;
-        setDraining(false);
-      }
-    }
-  }, []);
-
-  const ensureLoop = useCallback(() => {
-    if (frameRef.current !== null) return;
-    if (displayed.current === target.current) return;
-    lastFrameAtRef.current = null;
-    frameRef.current = requestAnimationFrame(tick);
-  }, [tick]);
-
-  useEffect(() => {
-    if (streaming) {
-      if (drainingRef.current) {
-        drainingRef.current = false;
-        setDraining(false);
-      }
-      if (isReducedMotionActive()) {
-        stopLoop();
-        displayed.current = content;
-        setVisibleContent(content);
-        return;
-      }
-      if (displayed.current !== content) ensureLoop();
-      return;
-    }
-
-    // 流式刚刚结束或切换到工具步骤：如果本段确实处于实时流式播放中且还有积压，
-    // 温和排空剩余正文（~240ms 内自然收尾），不再一帧把大段文字硬拍上屏。
-    const hasBacklog =
-      streamedLiveRef.current &&
-      !isReducedMotionActive() &&
-      displayed.current.length < content.length;
-
-    if (hasBacklog) {
-      if (!drainingRef.current) {
-        drainingRef.current = true;
-        setDraining(true);
-      }
-      ensureLoop();
-      return;
-    }
-
-    stopLoop();
-    if (drainingRef.current) {
-      drainingRef.current = false;
-      setDraining(false);
-    }
-    if (displayed.current !== content) {
-      displayed.current = content;
-      setVisibleContent(content);
-    }
-  }, [content, streaming, ensureLoop, stopLoop]);
-
-  useEffect(() => stopLoop, [stopLoop]);
   /**
-   * 只有**接近视口**的回复才真正解析 Markdown。
-   *
-   * 打开一条长对话时，如果一次性把所有历史都丢给 XMarkdown（解析 + DOMPurify
-   * 消毒），点一下就白屏几秒 —— 这里先渲染纯文本，滚到附近再换成 Markdown。
+   * 只有**接近视口**的历史长回复才延迟解析 Markdown；
+   * 正在流式或刚收到的新鲜回复始终直接富文本呈现，避免长总结首帧闪出裸 Markdown 符号。
    */
-  // 短消息直接解析（成本可忽略）；只有长回复才等滚到附近再解析。
-  const [ready, setReady] = useState(streaming || content.length < 1200);
+  const [ready, setReady] = useState(streaming || revealFresh || content.length < 1200);
 
   useEffect(() => {
     if (ready) return undefined;
@@ -412,6 +255,24 @@ const MarkdownBody = memo(function MarkdownBody({
     return () => observer.disconnect();
   }, [ready, content.length]);
 
+  const reveal = useBatchedStreamReveal(content, streaming, revealFresh);
+  const live = reveal.active;
+  const activeSource = reveal.text;
+  useEffect(() => {
+    onRevealingChange?.(reveal.revealing);
+  }, [onRevealingChange, reveal.revealing]);
+  useEffect(
+    () => () => {
+      onRevealingChange?.(false);
+    },
+    [onRevealingChange],
+  );
+  const { stable, tail } = useMemo(
+    () => (live ? splitStreamingMarkdown(activeSource) : { stable: activeSource, tail: "" }),
+    [live, activeSource],
+  );
+  const stableBlocks = useMemo(() => splitStableBlocks(stable), [stable]);
+
   if (!ready) {
     // 纯文本预览：保留换行，不解析语法（成本几乎为零）。
     return (
@@ -421,37 +282,25 @@ const MarkdownBody = memo(function MarkdownBody({
     );
   }
 
-  const live = streaming || draining;
-  if (live) {
-    const { stable, tail } = splitStreamingMarkdown(visibleContent);
-    return (
-      <div
-        ref={ref}
-        className="extreme-core-markdown-live min-w-0 w-full max-w-full"
-        data-streaming={streaming ? "true" : "draining"}
-      >
-        {stable && <StableMarkdown content={stable} sessionId={sessionId} onOpen={onOpen} />}
-        {tail && <StreamingTailMarkdown content={tail} sessionId={sessionId} onOpen={onOpen} />}
-      </div>
-    );
-  }
-
+  /*
+   * 统一使用「按块 memo 的 StableMarkdown + 末尾 StreamingTailMarkdown」结构：
+   * - 流式与排空期：每批文字在末尾流式块里按统一节奏朦胧浮现，定稿段落转入不可变 StableMarkdown（O(1)）；
+   * - 落稳后：无痕去掉末尾流式壳，前文所有已定稿块零卸载、零全篇重解析闪跳。
+   */
   return (
-    <div ref={ref} className="min-w-0 w-full max-w-full">
-      <XMarkdown
-        className="extreme-core-markdown"
-        content={content}
-        streaming={false}
-        escapeRawHtml
-        config={MARKDOWN_CONFIG}
-        disableDefaultStyles={MARKDOWN_DISABLED_STYLES}
-        components={workspaceComponents}
-        componentsProps={{
-          a: { sessionId, onOpen },
-          code: { sessionId, onOpen },
-        }}
-        dompurifyConfig={MARKDOWN_SANITIZE}
-      />
+    <div
+      ref={ref}
+      className={cn(
+        "extreme-core-markdown-blocks min-w-0 w-full max-w-full",
+        live && "extreme-core-markdown-live",
+      )}
+      data-streaming={live ? "true" : undefined}
+      data-reply-phase={phase}
+    >
+      {stableBlocks.map((block, idx) => (
+        <StableMarkdown key={idx} content={block} sessionId={sessionId} onOpen={onOpen} />
+      ))}
+      {live && tail && <StreamingTailMarkdown content={tail} sessionId={sessionId} onOpen={onOpen} />}
     </div>
   );
 });
@@ -467,7 +316,7 @@ type TurnBlock =
   | { kind: "note"; part: MessageNotePart }
   | { kind: "question"; part: MessageQuestionPart }
   | { kind: "service-list"; part: MessageServiceListPart }
-  | { kind: "steps"; items: AgentStepItem[] }
+  | { kind: "steps"; items: AgentStepItem[]; closed?: boolean }
   /** 平台内部纠错：命令没有执行，收纳成一条可展开的记录。 */
   | { kind: "internal"; items: AgentStepItem[] };
 
@@ -479,18 +328,29 @@ type TurnBlock =
  */
 function turnBlocks(
   parts: MessagePart[],
-  stepTask: TaskCardModel | undefined,
+  taskFor: (id: string) => TaskCardModel | undefined,
   approvalByStep: Map<string, ApprovalEntry>,
+  verbose = false,
 ): TurnBlock[] {
   const blocks: TurnBlock[] = [];
   for (const part of parts) {
+    if (part.kind === "tool-batch-end") {
+      const tail = blocks[blocks.length - 1];
+      if (tail?.kind === "steps" && tail.items[0].part.taskId === part.taskId) tail.closed = true;
+      continue;
+    }
     if (part.kind === "text") {
-      blocks.push({ kind: "text", part });
+      // 私有推理、纯空白增量与非详细模式下被过滤的内部计划播报都不算正文，不进入可见块。
+      if (!hasVisibleProse(part.text, { verbose, phase: part.phase })) continue;
+      const text = verbose ? part.text : stripInternalPlanChatter(part.text);
+      blocks.push({ kind: "text", part: text === part.text ? part : { ...part, text } });
       continue;
     }
     // 计划是卡片数据，不占聊天正文的位置。
     if (part.kind === "plan") continue;
     if (part.kind === "note") {
+      // 非详细模式下执行前说明不渲染，直接跳过以免拆散相邻操作组并触发反复收起/展开。
+      if (!verbose) continue;
       blocks.push({ kind: "note", part });
       continue;
     }
@@ -502,26 +362,34 @@ function turnBlocks(
       blocks.push({ kind: "service-list", part });
       continue;
     }
-    const step = stepTask?.steps.find((item) => item.id === `agent-${part.stepIndex}`);
+    const step = taskFor(part.taskId)?.steps.find((item) => item.id === `agent-${part.stepIndex}`);
     const approval = approvalByStep.get(`${part.taskId}:${part.stepIndex}`);
     const previous = blocks[blocks.length - 1];
     const item: AgentStepItem = { part, step, approval };
     /*
      * 内部纠错（声明冲突 / 看不懂 / 参数不合法）不是用户要读的操作：
-     * 相邻的几次合并成一条默认收起的记录，展开仍能看到完整原因（审计不丢）。
+     * 非详细模式跳过以免打断真实操作合并；详细模式下相邻合并成默认收起的诊断组（审计不丢）。
      * 判定优先用消息上落盘的标记，任务卡还没装回来时也能正确分类；
      * 两者都没有 = 旧记录，按真实执行展示。
      */
     if (part.internal || step?.category === "internal") {
-      if (previous?.kind === "internal") previous.items.push(item);
+      if (!verbose) continue;
+      if (previous?.kind === "internal" && previous.items[0].part.taskId === part.taskId) previous.items.push(item);
       else blocks.push({ kind: "internal", items: [item] });
       continue;
     }
     const childGroup = part.groupId?.startsWith("children-") ? part.groupId : undefined;
     const previousGroup = previous?.kind === "steps" ? previous.items[0]?.part.groupId : undefined;
     const previousChildGroup = previousGroup?.startsWith("children-") ? previousGroup : undefined;
-    if (previous?.kind === "steps" && childGroup === previousChildGroup) previous.items.push(item);
-    else blocks.push({ kind: "steps", items: [item] });
+    const first = previous?.kind === "steps" ? previous.items[0].part : undefined;
+    const sameStage = Boolean(part.planStepId && first?.planStepId === part.planStepId);
+    const canMergeContinuous = !first?.planStepId && !part.planStepId && childGroup === previousChildGroup;
+    if (previous?.kind === "steps" && first?.taskId === part.taskId && (sameStage || canMergeContinuous)) {
+      previous.items.push(item);
+      previous.closed = false;
+    } else {
+      blocks.push({ kind: "steps", items: [item] });
+    }
   }
   return blocks;
 }
@@ -529,35 +397,29 @@ function turnBlocks(
 /**
  * 200ms 内就结束的等待不显示加载行 —— 否则快回复会"闪一下"。
  *
- * 只在等待确实持续时才出现；`active` 一变 false 立刻收起（正文流出、
- * 工具开始执行、任务结束都走这条）。
+ * 只在等待确实持续时才出现；`active` 一变 false 立刻在同一次渲染里撤掉
+ * （正文首字流出、工具开始执行、任务结束都走这条），并按 `ownerKey`（会话 + 运行 + 文本段）
+ * 严格隔离切换对话或新阶段后的计时器状态。
  */
-function useDelayedFlag(active: boolean, delay = 200): boolean {
+function useDelayedFlag(
+  active: boolean,
+  delay = 200,
+  ownerKey?: string,
+): boolean {
   const [visible, setVisible] = useState(false);
+  const prevOwnerRef = useRef(ownerKey);
   useEffect(() => {
+    if (prevOwnerRef.current !== ownerKey) {
+      prevOwnerRef.current = ownerKey;
+      setVisible(false);
+    }
     if (!active) {
       setVisible(false);
       return undefined;
     }
     const timer = window.setTimeout(() => setVisible(true), delay);
     return () => window.clearTimeout(timer);
-  }, [active, delay]);
-  return active && visible;
-}
-
-/**
- * 流式进行中的静默空窗探测（如模型在输出一段正文后转入深度思考或拼装大工具参数）：
- * 只要内容指纹还在增长就重置计时；超过 `delay` ms 无新增且没有活跃步骤时才轻柔提示，
- * 避免界面长时间静止让用户以为卡死。
- */
-function useQuietStreamFlag(active: boolean, fingerprint: string, delay = 950): boolean {
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    setVisible(false);
-    if (!active) return undefined;
-    const timer = window.setTimeout(() => setVisible(true), delay);
-    return () => window.clearTimeout(timer);
-  }, [active, fingerprint, delay]);
+  }, [active, delay, ownerKey]);
   return active && visible;
 }
 
@@ -625,17 +487,23 @@ function stepIsActive(item: AgentStepItem): boolean {
  *
  * 任何时刻最多一个「当前阶段」：
  * * 有步骤在跑 / 等确认 → 步骤行自己就是提示，不再加字；
- * * 步骤刚结束、模型还没开始写 → 末尾一行「正在整理结果」，正文一出就收起。
+ * * 整批操作完成、模型还没开始写 → 末尾一行「思考中」，正文一出就收起。
  */
 function ReplyLoader({ label }: { label: string }) {
   return <LatticeLoader label={label} cellSize={3} gap={1} fontSize={12} showTimer={false} />;
 }
 
 function TurnTimeline({
+  workspaceId,
   messageId,
   parts,
   streaming,
+  allowWait,
+  uncertainTaskId,
+  revealFresh = false,
   stepTask,
+  additionalTasks,
+  plan,
   approvalByStep,
   sessionId,
   onOpen,
@@ -645,16 +513,23 @@ function TurnTimeline({
   onOpenServiceDetail,
   onAskServiceIntent,
 }: {
+  workspaceId?: string | null;
   messageId: string;
   parts: MessagePart[];
   streaming: boolean;
+  allowWait: boolean;
+  uncertainTaskId?: string;
+  /** 本条消息属于当前实时回合（经历过等待/流式），新到的末尾正文应柔和放出。 */
+  revealFresh?: boolean;
   /** 这一轮命令所属的任务卡（消息上的步骤片段都来自同一次运行）。 */
   stepTask?: TaskCardModel;
+  additionalTasks?: Record<string, TaskCardModel>;
+  plan?: { taskId: string; value: AgentPlan };
   approvalByStep: Map<string, ApprovalEntry>;
   sessionId?: string;
   onOpen?: OpenTarget;
   onDecideApproval?: (entry: ApprovalEntry, allow: boolean) => void;
-  onOpenOutput?: () => void;
+  onOpenOutput?: (taskId: string, stepId: string) => void;
   onOpenChanges?: (task: TaskCardModel) => void;
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   onAskServiceIntent?: (prompt: string) => unknown;
@@ -665,36 +540,76 @@ function TurnTimeline({
    * 「执行前说明」与「内部纠错」都属于模型/平台自己的运算痕迹，默认不上屏。
    */
   const verbose = useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
-  const blocks = turnBlocks(parts, stepTask, approvalByStep);
+  const taskFor = (id: string) => stepTask?.id === id ? stepTask : additionalTasks?.[id];
+  const blocks = turnBlocks(parts, taskFor, approvalByStep, verbose);
   const turnServiceLists = blocks
     .filter((block): block is Extract<typeof block, { kind: "service-list" }> => block.kind === "service-list")
     .map((block) => block.part.list);
   const last = blocks[blocks.length - 1];
+  const lastTextPartId = last?.kind === "text" ? last.part.id : null;
+  const [revealingPartId, setRevealingPartId] = useState<string | null>(null);
+  const handleTrailingRevealing = useCallback(
+    (revealing: boolean) => {
+      setRevealingPartId((prev) => {
+        const next = revealing ? lastTextPartId : null;
+        return prev === next ? prev : next;
+      });
+    },
+    [lastTextPartId],
+  );
+  const isRevealingText = Boolean(lastTextPartId && revealingPartId === lastTextPartId);
+  const stepTaskEnded = Boolean(stepTask && isTerminal(stepTask.status));
   const active = blocks.some(
     (block) => block.kind === "steps" && block.items.some(stepIsActive),
   );
   const waitingQuestion = blocks.some(
     (block) => block.kind === "question" && block.part.status === "pending",
   );
-  const stage = streaming && last?.kind === "steps" && !active;
-  /** 步骤刚结束、模型还没吐字的短暂空窗：超过 200ms 才提示，避免闪一下。 */
-  const stageVisible = useDelayedFlag(stage);
-  const tailFingerprint = last
-    ? last.kind === "text"
-      ? `text:${last.part.id}:${last.part.text.length}`
-      : last.kind === "note"
-        ? `note:${last.part.id}:${last.part.text.length}`
-        : last.kind === "service-list"
-          ? `svc:${last.part.id}`
-          : last.kind === "question"
-            ? `q:${last.part.id}:${last.part.status}`
-            : `steps:${last.items.length}`
-    : "empty";
-  const quietThinking = useQuietStreamFlag(
-    streaming && !active && !waitingQuestion && !stage && Boolean(last),
-    tailFingerprint,
-    950,
+  const lastStepPlanStage =
+    last?.kind === "steps" && plan?.taskId === last.items[0]?.part.taskId
+      ? plan.value.steps.find((step) => step.id === last.items[0]?.part.planStepId)
+      : undefined;
+  const hasOpenStepBatch = Boolean(
+    last?.kind === "steps" &&
+      (!last.closed ||
+        lastStepPlanStage?.state === "running" ||
+        lastStepPlanStage?.state === "verifying"),
   );
+  const latestPart = [...parts].reverse().find((part) => {
+    if (part.kind === "note" && !verbose) return false;
+    if (part.kind === "text") {
+      return hasVisibleProse(part.text, { verbose, phase: part.phase });
+    }
+    return true;
+  });
+  const latestPartKind = latestPart?.kind ?? null;
+  const runtimePhase = stepTask?.runtimePhase ?? null;
+  // 区分「此前已写完的进度说明（后面已经跟了 plan / 工具 / 新阶段）」与「此刻正在增长的正文」：
+  // 只有末尾最后一个有效片段就是可见正文，且未收到新一轮 model_requesting / queued 阶段事件时，才视为正文流式态。
+  const isStreamingText =
+    latestPartKind === "text" &&
+    runtimePhase !== "model_requesting" &&
+    runtimePhase !== "queued";
+  const hasVisibleSteps = blocks.some((block) => block.kind === "steps");
+  const waitLabelKey = resolveTurnWaitLabel({
+    allowWait,
+    streaming,
+    taskEnded: stepTaskEnded,
+    hasActiveStep: active,
+    hasOpenStepBatch,
+    waitingQuestion,
+    isRevealingText,
+    isStreamingText,
+    hasVisibleContent: blocks.length > 0,
+    hasSteps: hasVisibleSteps,
+    plan: plan?.value,
+    latestPartKind,
+    runtimePhase,
+  });
+  // 用会话 + 运行 ID + 当前文本段 ID 隔离等待计时器：
+  // 切换对话 / 开始新文本段立即隔离重置，同一运行内阶段交接（如准备执行 → 整理结果）保持连续不闪断。
+  const stageOwnerKey = `${workspaceId ?? "none"}:${stepTask?.id ?? messageId}:${lastTextPartId ?? "none"}`;
+  const stageVisible = useDelayedFlag(Boolean(waitLabelKey), 200, stageOwnerKey);
 
   return (
     <div className="extreme-core-turn" data-live={streaming ? "true" : undefined}>
@@ -712,7 +627,10 @@ function TurnTimeline({
             <MarkdownBody
               key={block.part.id}
               content={content}
+              phase={block.part.phase}
               streaming={streaming && isLast}
+              revealFresh={revealFresh && isLast}
+              onRevealingChange={isLast ? handleTrailingRevealing : undefined}
               sessionId={sessionId}
               onOpen={onOpen}
             />
@@ -767,7 +685,12 @@ function TurnTimeline({
             />
           );
         }
-        const stepTaskEnded = Boolean(stepTask && isTerminal(stepTask.status));
+        const first = block.items[0].part;
+        const operationTask = taskFor(first.taskId);
+        const operationEnded = Boolean(operationTask && isTerminal(operationTask.status));
+        const planStep = plan?.taskId === first.taskId
+          ? plan.value.steps.find((step) => step.id === first.planStepId)
+          : undefined;
         if (block.kind === "internal") {
           /*
            * 平台内部纠错（声明冲突 / 参数不合法）：命令根本没执行，属于平台自己的
@@ -787,40 +710,12 @@ function TurnTimeline({
               </summary>
               <div className="extreme-core-attempts-content">
                 {block.items.map((item) => (
-                  <AgentStepRun
+                  <AgentStepRow
                     key={item.part.id}
-                    items={[item]}
-                    goal={stepTask?.goal}
-                    taskEnded={stepTaskEnded}
-                  />
-                ))}
-              </div>
-            </details>
-          );
-        }
-        /*
-         * 只有**真正执行失败**的一组才收成「N 次操作失败」。
-         * 拒绝 / 权限拦下的步骤是"未执行"，混进来会把"没跑"说成"跑失败了"。
-         */
-        const failedAttempts = block.items.every(
-          (item) =>
-            item.step?.state === "failed" &&
-            !item.approval &&
-            item.step?.category !== "denied" &&
-            item.step?.category !== "internal",
-        );
-        if (failedAttempts) {
-          return (
-            <details key={block.items[0].part.id} className="extreme-core-attempts">
-              <summary>{t("{{count}} 次操作失败（展开查看原因）", { count: block.items.length })}</summary>
-              <div className="extreme-core-attempts-content">
-                {block.items.map((item) => (
-                  <AgentStepRun
-                    key={item.part.id}
-                    items={[item]}
-                    goal={stepTask?.goal}
-                    taskEnded={stepTaskEnded}
-                    onOpenOutput={onOpenOutput}
+                    part={item.part}
+                    step={item.step}
+                    goal={operationTask?.goal}
+                    taskEnded={operationEnded}
                   />
                 ))}
               </div>
@@ -831,22 +726,26 @@ function TurnTimeline({
           <AgentStepRun
             key={block.items[0].part.id}
             items={block.items}
-            goal={stepTask?.goal}
-            taskEnded={stepTaskEnded}
+            taskId={first.taskId}
+            goal={operationTask?.goal}
+            server={operationTask?.server}
+            planStep={planStep}
+            taskEnded={operationEnded}
+            uncertain={uncertainTaskId === first.taskId}
+            batchInProgress={streaming && block === last && (!block.closed || planStep?.state === "running" || planStep?.state === "verifying")}
             onDecide={onDecideApproval}
-            onOpenOutput={onOpenOutput}
-            onOpenChanges={
-              stepTask && onOpenChanges ? () => onOpenChanges(stepTask) : undefined
-            }
+            onOpenOutput={operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
+            onOpenChanges={operationTask && onOpenChanges ? () => onOpenChanges(operationTask) : undefined}
           />
         );
       })}
-      {(stageVisible || quietThinking) && (
+      {stageVisible && waitLabelKey && (
         <div
           className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
           role="status"
+          data-testid="extreme-turn-wait"
         >
-          <ReplyLoader label={stageVisible ? t("正在整理结果") : t("思考中")} />
+          <ReplyLoader label={t(waitLabelKey)} />
         </div>
       )}
     </div>
@@ -944,54 +843,6 @@ function LinkedCode({ children, block, className, sessionId, onOpen }: LinkProps
   );
 }
 
-function extractCodeLanguage(children: ReactNode): string {
-  if (!isValidElement<{ className?: string; lang?: string }>(children)) return "";
-  const { className, lang } = children.props;
-  if (typeof lang === "string" && lang.trim()) return lang.trim();
-  if (typeof className === "string") {
-    const match = /\blanguage-([a-z0-9_+#.-]+)/i.exec(className);
-    if (match?.[1]) return match[1].toLowerCase();
-  }
-  return "";
-}
-
-function ReplyCodeBlock({ children }: { children?: ReactNode }) {
-  const { t } = useTranslation();
-  const codeRef = useRef<HTMLPreElement>(null);
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number>(0);
-  const language = extractCodeLanguage(children);
-
-  useEffect(() => () => window.clearTimeout(timerRef.current), []);
-
-  return (
-    <div className="extreme-core-reply-code">
-      <div className="extreme-core-reply-code-head">
-        <span className="extreme-core-reply-code-lang">{language || "text"}</span>
-        <Tooltip label={copied ? t("已复制") : t("复制代码")}>
-          <button
-            type="button"
-            className="extreme-core-reply-copy"
-            aria-label={t("复制代码")}
-            onClick={() => {
-              const text = codeRef.current?.textContent;
-              if (!text) return;
-              void copyTextWithFeedback(text);
-              setCopied(true);
-              window.clearTimeout(timerRef.current);
-              timerRef.current = window.setTimeout(() => setCopied(false), 1600);
-            }}
-          >
-            {copied ? <Check size={12} strokeWidth={2.5} className="text-success" /> : <Copy size={12} />}
-            <span>{copied ? t("已复制") : t("复制")}</span>
-          </button>
-        </Tooltip>
-      </div>
-      <pre ref={codeRef} className="select-menu">{children}</pre>
-    </div>
-  );
-}
-
 function isEmptyTableCell(node: ReactNode): boolean {
   if (node === null || node === undefined || typeof node === "boolean") return true;
   if (typeof node === "string") return node.trim().length === 0;
@@ -1072,12 +923,18 @@ const MARKDOWN_SANITIZE = {
  * 每帧 reconcile 的节点数从"整段对话"降到"一条"。
  */
 const MessageRow = memo(function MessageRow({
+  workspaceId,
   message,
   attachmentById,
   streaming,
   isLast = false,
+  suppressWait = false,
+  uncertainTaskId,
   task,
   stepTask,
+  additionalTasks,
+  plan,
+  isPlanOwner = false,
   approvalByStep,
   sessionId,
   onPreview,
@@ -1090,17 +947,25 @@ const MessageRow = memo(function MessageRow({
   onEdit,
   onRetryMessage,
   onResendMessage,
+  onRestoreMessageToDraft,
   onOpenServiceDetail,
   onAskServiceIntent,
 }: {
+  workspaceId?: string | null;
   message: ExtremeMessage;
   attachmentById: Map<string, ExtremeAttachment>;
   streaming: boolean;
   /** 最后一条消息：已用时间只挂在它后面。 */
   isLast?: boolean;
+  suppressWait?: boolean;
+  uncertainTaskId?: string;
   task?: TaskCardModel;
   /** 这一轮命令所属的任务卡：步骤行按它解析状态与输出。 */
   stepTask?: TaskCardModel;
+  additionalTasks?: Record<string, TaskCardModel>;
+  plan?: { taskId: string; value: AgentPlan };
+  /** 仅由归属该任务的那条助手消息承接计划未执行收束提示，避免同一任务重复展示。 */
+  isPlanOwner?: boolean;
   /** `<taskId>:<stepIndex>` → 这一步挂起 / 已表态的审批。 */
   approvalByStep: Map<string, ApprovalEntry>;
   sessionId?: string;
@@ -1112,13 +977,15 @@ const MessageRow = memo(function MessageRow({
   /** 审批表态：按同一步骤的 taskId + callId 原地更新。 */
   onDecideApproval?: (entry: ApprovalEntry, allow: boolean) => void;
   /** 展开的命令：在右侧终端查看真实输出。 */
-  onOpenOutput?: (taskId: string) => void;
+  onOpenOutput?: (taskId: string, stepId?: string) => void;
   onQuote?: (message: ExtremeMessage) => void;
   onEdit?: (message: ExtremeMessage) => void;
   /** 回复中断：用原问题重新跑一次。 */
   onRetryMessage?: (message: ExtremeMessage) => void;
-  /** 用户消息没送达：把原文放回输入框。 */
+  /** 用户消息没送达：原位重试发送（不动当前草稿，受理后才清失败状态）。 */
   onResendMessage?: (message: ExtremeMessage) => void;
+  /** 用户消息没送达：仅把内容与附件引用恢复到输入框（不清除原消息失败状态）。 */
+  onRestoreMessageToDraft?: (message: ExtremeMessage) => void;
   /** 点击结构化服务列表「详情」：在右栏打开该服务的详情标签。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
@@ -1135,7 +1002,7 @@ const MessageRow = memo(function MessageRow({
     : false;
   /**
    * 统一用稳定的片段 ID（与 `partsOf()` 一致：`text-${message.id}`）驱动 `TurnTimeline`：
-   * 首个工具步骤到来时，上面的 `MarkdownBody` 不会卸载重建，平滑播完余字，不再整段闪跳。
+   * 首个工具步骤到来时，上面的 `MarkdownBody` 不会卸载重建，前文完整留在原位置。
    */
   const assistantParts = useMemo<MessagePart[] | null>(() => {
     if (mine || message.local) return null;
@@ -1153,10 +1020,19 @@ const MessageRow = memo(function MessageRow({
    * 只看 `!timeline` 不够 —— 先收到计划/空白增量时 timeline 已经有片段，
    * 但屏幕上什么都还没出现，用户只能干等。
    */
-  const visibleText = message.text.trim().length > 0;
-  const hasSteps = timeline ? timeline.some((part) => part.kind === "step") : false;
+  const verbose = useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
+  const visibleText = timeline
+    ? timeline.some(
+        (part) =>
+          part.kind === "text" &&
+          hasVisibleProse(part.text, { verbose, phase: part.phase }),
+      )
+    : hasVisibleProse(message.text, { verbose });
+  const hasSteps = timeline?.some((part) => part.kind === "step" && !part.internal) ?? false;
   const hasQuestion = timeline ? timeline.some((part) => part.kind === "question") : false;
   const hasServiceList = timeline ? timeline.some((part) => part.kind === "service-list") : false;
+  const effectiveTask = stepTask ?? task;
+  const effectiveTaskEnded = Boolean(effectiveTask && isTerminal(effectiveTask.status));
   /*
    * 补充发送后新起的那条回复：不看 `asking`（重进 / 切走再回来时它是 false），
    * 只要还没有任何内容就显示「正在处理」——否则用户会看到一个空气泡，
@@ -1175,8 +1051,60 @@ const MessageRow = memo(function MessageRow({
   /** 本条回复曾在本会话里实时等待首字：首段气泡出现时给一次柔和渐入（历史回放不触发）。 */
   const seenLiveWaitRef = useRef(waiting);
   if (waiting) seenLiveWaitRef.current = true;
-  /** 首段回复的等待：200ms 后才出「思考中」，正文一开始流出就收起。 */
-  const thinking = useDelayedFlag(waiting);
+  /** 本条回复在本会话里处于实时尾部回合（流式或等待过）：用于识别「正在整理结果 → 终态正文一把到达」并柔和放出。 */
+  const liveTurnRef = useRef(isLast && (streaming || waiting));
+  if (isLast && (streaming || waiting)) liveTurnRef.current = true;
+  const revealFresh = isLast && liveTurnRef.current;
+  /** 首段回复的等待：200ms 后才出加载提示，正文/工具一开始就收起。 */
+  const passiveWait = awaitingReply && (!streaming || message.steerPhase === "waiting");
+  const initialWaitLabelKey = resolveTurnWaitLabel({
+    allowWait: !suppressWait,
+    streaming: streaming || awaitingReply,
+    taskEnded: effectiveTaskEnded,
+    hasActiveStep: false,
+    hasOpenStepBatch: false,
+    waitingQuestion: false,
+    hasVisibleContent: false,
+    plan: plan?.value,
+    latestPartKind: null,
+    runtimePhase: effectiveTask?.runtimePhase ?? null,
+  });
+  const thinking = useDelayedFlag(
+    waiting && !suppressWait && !passiveWait && Boolean(initialWaitLabelKey || awaitingReply),
+    200,
+    `${workspaceId ?? "none"}:${effectiveTask?.id ?? message.id}`,
+  );
+  const unfinishedPlan = useMemo(
+    () =>
+      !mine && isPlanOwner && plan
+        ? summarizeUnfinishedPlan({
+            plan: plan.value,
+            streaming,
+            taskEnded: effectiveTaskEnded || Boolean(message.interrupted),
+            task: effectiveTask,
+            interruptReason: message.interruptReason,
+          })
+        : null,
+    [
+      mine,
+      isPlanOwner,
+      plan,
+      streaming,
+      effectiveTaskEnded,
+      message.interrupted,
+      effectiveTask,
+      message.interruptReason,
+    ],
+  );
+  const canResumeUnfinished = Boolean(
+    unfinishedPlan && effectiveTask && onResumeTask && canResumeFromCheckpoint(effectiveTask),
+  );
+  const canRetryUnfinished = Boolean(
+    unfinishedPlan &&
+      !canResumeUnfinished &&
+      onRetryMessage &&
+      !message.interrupted,
+  );
   /*
    * 气泡下的操作条：统一用项目的 `ExtremeIconButton` + `Tooltip`：
    * 模型回复「复制 / 引用」，自己发的「复制 / 编辑」；占位气泡没有正文，
@@ -1203,6 +1131,7 @@ const MessageRow = memo(function MessageRow({
         uploadState: attachmentById.get(item.id)?.uploadState,
         stagedCleaned: attachmentById.get(item.id)?.stagedCleaned,
         integrity: attachmentById.get(item.id)?.integrity,
+        text: attachmentById.get(item.id)?.text,
       }));
     }
     return (message.attachmentIds ?? [])
@@ -1217,6 +1146,7 @@ const MessageRow = memo(function MessageRow({
         uploadState: item.uploadState,
         stagedCleaned: item.stagedCleaned,
         integrity: item.integrity,
+        text: item.text,
       }));
   }, [message.attachmentSnapshot, message.attachmentIds, attachmentById]);
 
@@ -1237,18 +1167,23 @@ const MessageRow = memo(function MessageRow({
         <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
           {sentFiles.map((item) => {
             const uploaded = item.uploadState === "uploaded" || item.uploadState === "deployed";
-            return (
+            const rawPreview = item.text?.trim();
+            const previewText = rawPreview
+              ? rawPreview.length > 1600
+                ? `${rawPreview.slice(0, 1600)}…`
+                : rawPreview
+              : "";
+            const pill = (
               <span
-                key={item.id}
                 className="flex max-w-[240px] items-center gap-1.5 rounded-full px-2.5 py-1 text-11"
                 style={{
                   background: EC.surfaceRaised,
                   border: `1px solid ${EC.border}`,
                   color: EC.fg,
                 }}
-                title={item.remotePath ?? item.path ?? item.name}
+                title={previewText ? undefined : (item.remotePath ?? item.path ?? item.name)}
               >
-                <FileArchive size={12} className="shrink-0" />
+                <FileKindIcon name={item.name} size={13} />
                 <span className="truncate">{item.name}</span>
                 <span className="shrink-0" style={{ color: EC.fgSubtle }}>
                   {formatSize(item.size)}
@@ -1266,11 +1201,38 @@ const MessageRow = memo(function MessageRow({
                 )}
               </span>
             );
+            return previewText ? (
+              <Tooltip
+                key={item.id}
+                label={<span className="extreme-context-tooltip-text">{previewText}</span>}
+                className="extreme-context-tooltip"
+              >
+                {pill}
+              </Tooltip>
+            ) : (
+              <span key={item.id}>{pill}</span>
+            );
           })}
         </div>
       )}
+      {mine && (message.contextCards?.length ?? 0) > 0 && (
+        <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
+          {message.contextCards!.map((card, index) => (
+            <ComposerContextCard
+              key={`${card.kind}:${index}:${card.label}`}
+              kind={card.kind}
+              label={card.label}
+              text={card.text}
+            />
+          ))}
+        </div>
+      )}
       {waiting ? (
-        thinking ? (
+        passiveWait && !suppressWait ? (
+          <p className="extreme-core-reply-wait text-12 text-fg-muted">
+            {t(message.steerPhase === "waiting" ? "已发送，等待当前步骤结束…" : "正在处理…")}
+          </p>
+        ) : thinking ? (
           <div
             className="extreme-core-reply-wait extreme-core-turn-stage"
             role="status"
@@ -1284,12 +1246,14 @@ const MessageRow = memo(function MessageRow({
                     : message.steerPhase === "applied"
                       ? t("已应用，正在处理…")
                       : t("正在处理…")
-                  : t("思考中")
+                  : t(initialWaitLabelKey ?? "思考中")
               }
             />
           </div>
         ) : null
-      ) : (
+      ) : mine &&
+        !message.text.trim() &&
+        (sentFiles.length > 0 || (message.contextCards?.length ?? 0) > 0) ? null : (
         <div
           id={`extreme-message-${message.id}`}
           className={cn(
@@ -1303,15 +1267,21 @@ const MessageRow = memo(function MessageRow({
             message.text
           ) : assistantParts ? (
             <TurnTimeline
+              workspaceId={workspaceId}
               messageId={message.id}
               parts={assistantParts}
               streaming={streaming}
+              allowWait={!suppressWait}
+              uncertainTaskId={uncertainTaskId}
+              revealFresh={revealFresh}
               stepTask={stepTask}
               approvalByStep={approvalByStep}
               sessionId={sessionId}
               onOpen={onOpenWorkspaceTarget}
               onDecideApproval={onDecideApproval}
-              onOpenOutput={stepTask && onOpenOutput ? () => onOpenOutput(stepTask.id) : undefined}
+              onOpenOutput={onOpenOutput}
+              plan={plan}
+              additionalTasks={additionalTasks}
               onOpenChanges={onOpenChanges}
               onOpenServiceDetail={onOpenServiceDetail}
               onAskServiceIntent={onAskServiceIntent}
@@ -1320,6 +1290,7 @@ const MessageRow = memo(function MessageRow({
             <MarkdownBody
               content={message.text}
               streaming={streaming}
+              revealFresh={revealFresh}
               sessionId={sessionId}
               onOpen={onOpenWorkspaceTarget}
             />
@@ -1353,7 +1324,39 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
       )}
-      {/* 自己那句没送到后端：正文还在，旁边给出重发入口（不静默丢弃）。 */}
+      {!mine && unfinishedPlan && (
+        <div
+          data-testid="extreme-plan-incomplete"
+          className="flex max-w-[78%] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-11 text-warning"
+        >
+          <span className="min-w-0">
+            {t("本轮已结束，尚有 {{count}} 步未执行", { count: unfinishedPlan.count })}
+            {unfinishedPlan.reason &&
+            unfinishedPlan.reason !== message.interruptReason?.trim()
+              ? `：${unfinishedPlan.reason}`
+              : ""}
+          </span>
+          {canResumeUnfinished && effectiveTask && onResumeTask && (
+            <button
+              type="button"
+              className="shrink-0 underline underline-offset-2 hover:text-fg"
+              onClick={() => onResumeTask(effectiveTask)}
+            >
+              {t("继续执行")}
+            </button>
+          )}
+          {canRetryUnfinished && onRetryMessage && (
+            <button
+              type="button"
+              className="shrink-0 underline underline-offset-2 hover:text-fg"
+              onClick={() => onRetryMessage(message)}
+            >
+              {t("重试")}
+            </button>
+          )}
+        </div>
+      )}
+      {/* 自己那句没送到后端：正文还在，旁边给出重试与恢复到输入框入口（不静默丢弃）。 */}
       {mine && message.deliveryError && (
         <div
           data-testid="extreme-message-undelivered"
@@ -1365,10 +1368,21 @@ const MessageRow = memo(function MessageRow({
           {onResendMessage && (
             <button
               type="button"
+              data-testid="extreme-message-retry-send"
               className="shrink-0 underline underline-offset-2 hover:text-fg"
               onClick={() => onResendMessage(message)}
             >
-              {t("重发")}
+              {t("重试")}
+            </button>
+          )}
+          {onRestoreMessageToDraft && (
+            <button
+              type="button"
+              data-testid="extreme-message-restore-draft"
+              className="shrink-0 underline underline-offset-2 hover:text-fg"
+              onClick={() => onRestoreMessageToDraft(message)}
+            >
+              {t("恢复到输入框")}
             </button>
           )}
         </div>
@@ -1377,10 +1391,12 @@ const MessageRow = memo(function MessageRow({
       {!waiting && (author || time || canAct) && (
         <div
           className={cn(
-            "extreme-core-message-meta flex items-center gap-1.5 transition-opacity duration-150",
-            mine
-              ? "flex-row-reverse opacity-0 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100"
-              : !isLast && "opacity-75 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
+            "extreme-core-message-meta flex items-center gap-1.5 transition-opacity duration-200",
+            streaming
+              ? "opacity-0"
+              : mine
+                ? "flex-row-reverse opacity-0 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100"
+                : !isLast && "opacity-75 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
           )}
         >
           {canAct && (
@@ -1434,6 +1450,7 @@ const MessageRow = memo(function MessageRow({
                * 入口，不用「正在分析请求」再抢一个阶段提示。
                */
               hideSteps={inlineSteps || (streaming && task.steps.length === 0)}
+              hideResume={canResumeUnfinished}
               onPreview={onPreview}
               onOpenTarget={onOpenWorkspaceTarget}
               onResume={onResumeTask}
@@ -1474,6 +1491,14 @@ const MessageRow = memo(function MessageRow({
 export const MessageList = memo(function MessageList({
   messages,
   asking,
+  activeTaskId,
+  suppressWait = false,
+  uncertainTaskId,
+  workspaceId,
+  scrollRef,
+  stickRef,
+  windowControllerRef,
+  onWindowStats,
   tasks = {},
   attachments = [],
   approvals,
@@ -1488,11 +1513,25 @@ export const MessageList = memo(function MessageList({
   onEdit,
   onRetryMessage,
   onResendMessage,
+  onRestoreMessageToDraft,
   onOpenServiceDetail,
   onAskServiceIntent,
 }: {
   messages: ExtremeMessage[];
   asking: boolean;
+  activeTaskId?: string;
+  suppressWait?: boolean;
+  uncertainTaskId?: string;
+  /** 当前对话 ID：用于切换对话时重置窗口化测量缓存与预加载状态。 */
+  workspaceId?: string | null;
+  /** 外层聊天滚动容器引用：长对话时用于驱动双向懒加载、预加载与锚点补偿。 */
+  scrollRef?: RefObject<HTMLDivElement | null>;
+  /** 贴底意图引用：新消息追加时决定是否自动跟进末尾窗口。 */
+  stickRef?: RefObject<boolean>;
+  /** 暴露给时间轴/步骤定位的跳转控制器（把未挂载轮次瞬间切入 DOM）。 */
+  windowControllerRef?: RefObject<MessageWindowController | null>;
+  /** 窗口统计回调（供压测 Demo 与诊断使用）。 */
+  onWindowStats?: (stats: MessageWindowStats) => void;
   /** 会话里的附件：按 `message.attachmentIds` 解析成气泡上的文件条。 */
   attachments?: ExtremeAttachment[];
   /** 按 taskId 索引的任务卡：挂在发起它的那条消息下面。 */
@@ -1509,15 +1548,17 @@ export const MessageList = memo(function MessageList({
   /** 审批表态（允许 / 拒绝）：原地更新同一步骤的状态。 */
   onDecideApproval?: (allow: boolean, callId: string, taskId: string) => void;
   /** 展开的命令：在右侧终端查看。 */
-  onOpenOutput?: (taskId: string) => void;
+  onOpenOutput?: (taskId: string, stepId?: string) => void;
   /** 引用这条回复：把原文带进输入框，接着问。 */
   onQuote?: (message: ExtremeMessage) => void;
   /** 编辑自己发过的那句：把原文回填输入框重写。 */
   onEdit?: (message: ExtremeMessage) => void;
   /** 回复中断：用原问题重新跑一次。 */
   onRetryMessage?: (message: ExtremeMessage) => void;
-  /** 用户消息没送达：把原文放回输入框。 */
+  /** 用户消息没送达：原位重试发送（不动当前草稿，受理后才清失败状态）。 */
   onResendMessage?: (message: ExtremeMessage) => void;
+  /** 用户消息没送达：仅把内容与附件引用恢复到输入框（不清除原消息失败状态）。 */
+  onRestoreMessageToDraft?: (message: ExtremeMessage) => void;
   /** 点击结构化服务列表「详情」：在右栏打开「服务详情」。 */
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
@@ -1556,6 +1597,7 @@ export const MessageList = memo(function MessageList({
     onEdit,
     onRetryMessage,
     onResendMessage,
+    onRestoreMessageToDraft,
     onOpenServiceDetail,
     onAskServiceIntent,
   });
@@ -1570,6 +1612,7 @@ export const MessageList = memo(function MessageList({
     onEdit,
     onRetryMessage,
     onResendMessage,
+    onRestoreMessageToDraft,
     onOpenServiceDetail,
     onAskServiceIntent,
   };
@@ -1598,7 +1641,36 @@ export const MessageList = memo(function MessageList({
       ),
     [],
   );
-  const openOutput = useCallback((taskId: string) => handlers.current.onOpenOutput?.(taskId), []);
+  const openOutput = useCallback((taskId: string, stepId?: string) => handlers.current.onOpenOutput?.(taskId, stepId), []);
+  const plansByTask = useMemo(() => {
+    const indexed = new Map<string, { taskId: string; value: AgentPlan }>();
+    for (const message of messages) {
+      if (!message.parts) continue;
+      for (const part of message.parts) {
+        if (part.kind !== "plan") continue;
+        const prior = indexed.get(part.taskId)?.value;
+        if (!prior || part.plan.revision > prior.revision ||
+          (part.plan.revision === prior.revision && part.plan.updatedAt >= prior.updatedAt)) {
+          const linkedTask = tasks[part.taskId];
+          const ended = Boolean(linkedTask && isTerminal(linkedTask.status));
+          indexed.set(part.taskId, {
+            taskId: part.taskId,
+            value: syncPlanWithSteps(part.plan, linkedTask?.steps, ended),
+          });
+        }
+      }
+    }
+    return indexed;
+  }, [messages, tasks]);
+  const streamingReply = useMemo(() => {
+    if (!asking) return undefined;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message.role === "assistant" && !message.local && message.steerPhase !== "waiting" &&
+          (!activeTaskId || message.taskId === activeTaskId)) return message;
+    }
+    return undefined;
+  }, [messages, asking, activeTaskId]);
   const quote = useCallback((message: ExtremeMessage) => handlers.current.onQuote?.(message), []);
   const edit = useCallback((message: ExtremeMessage) => handlers.current.onEdit?.(message), []);
   const retry = useCallback(
@@ -1607,6 +1679,10 @@ export const MessageList = memo(function MessageList({
   );
   const resend = useCallback(
     (message: ExtremeMessage) => handlers.current.onResendMessage?.(message),
+    [],
+  );
+  const restoreToDraft = useCallback(
+    (message: ExtremeMessage) => handlers.current.onRestoreMessageToDraft?.(message),
     [],
   );
   const openServiceDetail = useCallback(
@@ -1618,101 +1694,183 @@ export const MessageList = memo(function MessageList({
     [],
   );
 
-  const linked = new Set(messages.map((message) => message.taskId).filter(Boolean) as string[]);
-  /**
-   * 任务归属哪条消息。
-   *
-   * 优先**这一轮的 assistant 回复**（正文与步骤顺序都记在它身上，任务卡因此
-   * 跟在命令后面，而不是跑到用户提问下面）；没有 assistant 引用的旧记录才
-   * 退回第一条带 taskId 的消息。同一 taskId 的多条 assistant 取最后一条
-   * （续跑 / 平台动作会接着写一条新的回复）。
-   */
-  const owner = new Map<string, string>();
-  for (const message of messages) {
-    if (!message.taskId) continue;
-    const current = owner.get(message.taskId);
-    if (!current || message.role === "assistant") owner.set(message.taskId, message.id);
-  }
-  /** 没有对应消息的任务（例如直接由按钮发起）统一排在对话末尾。 */
-  const orphans = Object.values(tasks).filter((task) => !linked.has(task.id));
-  const turns: { key: string; messages: { message: ExtremeMessage; index: number }[] }[] = [];
-  for (const [index, message] of messages.entries()) {
-    if (message.role === "user" || turns.length === 0) {
-      turns.push({ key: message.id, messages: [] });
+  const turnsCacheRef = useRef<{
+    messages: ExtremeMessage[];
+    turns: MessageTurn[];
+    linked: Set<string>;
+    owner: Map<string, string>;
+  } | null>(null);
+
+  const { linked, owner, turns } = useMemo(() => {
+    const prev = turnsCacheRef.current;
+    const nextTurns = groupMessagesIntoTurns(messages, prev);
+    // 流式快路径：仅最后一条消息正文变化且 taskId 未变时直接复用 linked / owner，避免每帧扫 10,000 条。
+    if (
+      prev &&
+      messages.length === prev.messages.length &&
+      messages.length >= 2 &&
+      messages[0] === prev.messages[0] &&
+      messages[messages.length - 2] === prev.messages[messages.length - 2] &&
+      messages[messages.length - 1].taskId === prev.messages[messages.length - 1].taskId
+    ) {
+      const result = {
+        linked: prev.linked,
+        owner: prev.owner,
+        turns: nextTurns,
+      };
+      turnsCacheRef.current = { messages, ...result };
+      return result;
     }
-    turns[turns.length - 1].messages.push({ message, index });
-  }
+    const linkedIds = new Set<string>();
+    const ownerMap = new Map<string, string>();
+    for (let i = 0; i < messages.length; i += 1) {
+      const message = messages[i];
+      if (!message.taskId) continue;
+      linkedIds.add(message.taskId);
+      const current = ownerMap.get(message.taskId);
+      if (!current || message.role === "assistant") ownerMap.set(message.taskId, message.id);
+    }
+    const result = {
+      linked: linkedIds,
+      owner: ownerMap,
+      turns: nextTurns,
+    };
+    turnsCacheRef.current = { messages, ...result };
+    return result;
+  }, [messages]);
+  /** 没有对应消息的任务（例如直接由按钮发起）统一排在对话末尾。 */
+  const orphans = useMemo(
+    () => Object.values(tasks).filter((task) => !linked.has(task.id)),
+    [tasks, linked],
+  );
+
+  const {
+    windowed,
+    range,
+    visibleTurns,
+    topSpacerPx,
+    bottomSpacerPx,
+    totalTurns,
+    listRef,
+    getTurnRef,
+  } = useMessageWindow({
+    turns,
+    totalMessages: messages.length,
+    workspaceId,
+    scrollRef,
+    stickRef,
+    controllerRef: windowControllerRef,
+    onStatsChange: onWindowStats,
+  });
+
+  const atTail = !windowed || range.end >= totalTurns;
 
   return (
     <>
-      <div className="extreme-core-messages">
-        {turns.map((turn) => (
-          <div className="extreme-core-turn" data-chat-turn={turn.key} key={turn.key}>
-          {turn.messages.map(({ message, index }) => {
-          const mine = message.role === "user";
-          const task = message.taskId && owner.get(message.taskId) === message.id
-            ? tasks[message.taskId]
-            : undefined;
-          /*
-           * 步骤行只认**这条消息片段里的 taskId**：旧记录的任务卡挂在用户消息
-           * 上，回复上的命令仍要能读到状态。按单个任务卡传入而不是整个 tasks
-           * 对象，纯文字的历史气泡在别的任务刷新时仍可被 memo 跳过。
-           */
-          const stepTaskId = message.parts?.find((part) => part.kind === "step")?.taskId;
-          const stepTask = stepTaskId ? tasks[stepTaskId] : undefined;
-          /*
-           * 只有"最后一条 + 正在等回复"才是流式；历史消息一次性渲染。
-           * 本机生成的提示（`local`）推送时就是全文，不能按流式逐字补间 ——
-           * 否则平台刚写的一条说明只会显示前几个字。
-           */
-          const streaming =
-            !mine && !message.local && asking && index === messages.length - 1;
-          return (
-            <MessageRow
-              key={message.id}
-              message={message}
-              attachmentById={attachmentById}
-              streaming={streaming}
-              isLast={index === messages.length - 1}
-              task={task}
-              stepTask={stepTask}
-              approvalByStep={approvalByStep}
-              sessionId={sessionId}
-              onPreview={preview}
-              onOpenWorkspaceTarget={openTarget}
-              onResumeTask={resumeTask}
-              onOpenChanges={openChanges}
-              onDecideApproval={decideApproval}
-              onOpenOutput={onOpenOutput ? openOutput : undefined}
-              onQuote={quote}
-              onEdit={edit}
-              onRetryMessage={retry}
-              onResendMessage={resend}
-              onOpenServiceDetail={openServiceDetail}
-              onAskServiceIntent={onAskServiceIntent ? askServiceIntent : undefined}
-            />
-          );
-          })}
-          </div>
-        ))}
-        {orphans.map((task) => isAgentActivity(task) ? (
-          <MemoAgentActivity
-            key={task.id}
-            task={task}
-            onPreview={preview}
-            onOpenTarget={openTarget}
-            onResume={resumeTask}
-            onOpenChanges={openChanges}
+      <div
+        ref={listRef}
+        className="extreme-core-messages"
+        data-windowed={windowed ? "true" : undefined}
+        data-rendered-turns={visibleTurns.length}
+        data-total-turns={totalTurns}
+      >
+        {windowed && topSpacerPx > 0 && (
+          <div
+            data-testid="extreme-messages-top-spacer"
+            aria-hidden="true"
+            style={{ height: topSpacerPx, flexShrink: 0 }}
           />
-        ) : (
-          <div key={task.id} className="max-w-[560px]">
-            <MemoTaskCardView
-              task={task}
-              onPreview={preview}
-              onResume={resumeTask}
-            />
+        )}
+        {visibleTurns.map((turn) => (
+          <div
+            className="extreme-core-turn"
+            data-chat-turn={turn.key}
+            key={turn.key}
+            ref={windowed ? getTurnRef(turn.key) : undefined}
+          >
+            {turn.messages.map(({ message, index }) => {
+              const task =
+                message.taskId && owner.get(message.taskId) === message.id
+                  ? tasks[message.taskId]
+                  : undefined;
+              /*
+               * 步骤行只认**这条消息片段里的 taskId**：旧记录的任务卡挂在用户消息
+               * 上，回复上的命令仍要能读到状态。按单个任务卡传入而不是整个 tasks
+               * 对象，纯文字的历史气泡在别的任务刷新时仍可被 memo 跳过。
+               */
+              const operationTaskIds = message.parts ? new Set(message.parts.flatMap((part) => part.kind === "step" ? [part.taskId] : [])) : undefined;
+              const planTaskId = message.parts?.find((part) => part.kind === "plan")?.taskId;
+              const stepTaskId = operationTaskIds?.values().next().value ?? message.taskId ?? planTaskId;
+              const stepTask = stepTaskId ? tasks[stepTaskId] : undefined;
+              // 本轮流式回复按任务归属确定，排队的补充消息不会抢走进度。
+              const streaming = asking && message === streamingReply;
+              return (
+                <MessageRow
+                  key={message.id}
+                  workspaceId={workspaceId}
+                  message={message}
+                  attachmentById={attachmentById}
+                  streaming={streaming}
+                  suppressWait={suppressWait}
+                  uncertainTaskId={uncertainTaskId === message.taskId || operationTaskIds?.has(uncertainTaskId ?? "") ? uncertainTaskId : undefined}
+                  isLast={index === messages.length - 1}
+                  task={task}
+                  stepTask={stepTask}
+                  additionalTasks={operationTaskIds && operationTaskIds.size > 1 ? tasks : undefined}
+                  plan={stepTaskId ? plansByTask.get(stepTaskId) : undefined}
+                  isPlanOwner={Boolean(
+                    stepTaskId &&
+                      plansByTask.has(stepTaskId) &&
+                      (owner.get(stepTaskId) === message.id || !owner.has(stepTaskId)),
+                  )}
+                  approvalByStep={approvalByStep}
+                  sessionId={sessionId}
+                  onPreview={preview}
+                  onOpenWorkspaceTarget={openTarget}
+                  onResumeTask={resumeTask}
+                  onOpenChanges={openChanges}
+                  onDecideApproval={decideApproval}
+                  onOpenOutput={onOpenOutput ? openOutput : undefined}
+                  onQuote={quote}
+                  onEdit={edit}
+                  onRetryMessage={retry}
+                  onResendMessage={resend}
+                  onRestoreMessageToDraft={onRestoreMessageToDraft ? restoreToDraft : undefined}
+                  onOpenServiceDetail={openServiceDetail}
+                  onAskServiceIntent={onAskServiceIntent ? askServiceIntent : undefined}
+                />
+              );
+            })}
           </div>
         ))}
+        {windowed && bottomSpacerPx > 0 && (
+          <div
+            data-testid="extreme-messages-bottom-spacer"
+            aria-hidden="true"
+            style={{ height: bottomSpacerPx, flexShrink: 0 }}
+          />
+        )}
+        {atTail &&
+          orphans.map((task) =>
+            isAgentActivity(task) ? (
+              <MemoAgentActivity
+                key={task.id}
+                task={task}
+                onPreview={preview}
+                onOpenTarget={openTarget}
+                onResume={resumeTask}
+                onOpenChanges={openChanges}
+              />
+            ) : (
+              <div key={task.id} className="max-w-[560px]">
+                <MemoTaskCardView
+                  task={task}
+                  onPreview={preview}
+                  onResume={resumeTask}
+                />
+              </div>
+            ),
+          )}
       </div>
     </>
   );

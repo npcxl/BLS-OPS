@@ -67,8 +67,8 @@ export function FileChangesPane({
   serverName: string;
   /** 当前连接：断开时只读（历史仍可看）。 */
   sessionId: string | null;
-  /** 从聊天点进来：定位到某次运行 / 某个文件。 */
-  focus?: { taskId: string; changeId?: string; nonce: number } | null;
+  /** 从聊天点进来：定位到某次运行 / 某个文件，或查看本对话全部变更。 */
+  focus?: { taskId?: string; changeId?: string; showAll?: boolean; nonce: number } | null;
   /** 「在远程文件中打开」：只在文件被确认存在时出现。 */
   onOpenRemotePath: (path: string) => void;
 }) {
@@ -152,7 +152,9 @@ export function FileChangesPane({
    * 对话时（切换对话后残留），必须忽略，不能拿它去筛当前对话的文件。
    */
   const focusTaskId =
-    focus && runs.some((run) => run.taskId === focus.taskId) ? focus.taskId : null;
+    focus && !focus.showAll && focus.taskId && runs.some((run) => run.taskId === focus.taskId)
+      ? focus.taskId
+      : null;
 
   const viewKey = useMemo(() => {
     if (!workspaceId) return "";
@@ -174,7 +176,26 @@ export function FileChangesPane({
     return runs[0]?.taskId ?? null;
   }, [focusTaskId, view.taskId, runs]);
 
-  const mode: "pending" | "run" = view.mode;
+  const mode: "pending" | "run" | "all" = view.mode;
+
+  /** 当前对话跨所有运行的全部变更文件（同路径取最新一条，与底栏「变更文件」一致）。 */
+  const allRows = useMemo(() => {
+    const latestByPath = new Map<string, FileChangeSummary>();
+    for (const change of mine) {
+      if (change.status === "unchanged") continue;
+      const prev = latestByPath.get(change.path);
+      if (
+        !prev ||
+        change.createdAt > prev.createdAt ||
+        (change.createdAt === prev.createdAt && change.stepIndex >= prev.stepIndex)
+      ) {
+        latestByPath.set(change.path, change);
+      }
+    }
+    return [...latestByPath.values()].sort(
+      (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.stepIndex - a.stepIndex,
+    );
+  }, [mine]);
 
   /**
    * 本轮**净变化**：同一路径一条，比较首次操作前与最后一次验证后的版本。
@@ -229,17 +250,21 @@ export function FileChangesPane({
   }, [netAvailable, netSet, activeTaskId, mine]);
 
   const visible = useMemo(() => {
-    const base = mode === "pending" ? pending : runRows;
+    const base = mode === "pending" ? pending : mode === "all" ? allRows : runRows;
     return filterChanges(base, view.filter);
-  }, [mode, pending, runRows, view.filter]);
+  }, [mode, pending, allRows, runRows, view.filter]);
 
   const batch = useMemo(
-    () => batchSummary(mode === "pending" ? pending : runRows, mode === "run" && netAvailable),
-    [mode, pending, runRows, netAvailable],
+    () =>
+      batchSummary(
+        mode === "pending" ? pending : mode === "all" ? allRows : runRows,
+        mode === "run" && netAvailable,
+      ),
+    [mode, pending, allRows, runRows, netAvailable],
   );
 
   /** 「已确认发生净变化」的文件数；未确认 / 未采集的条目单独标出来。 */
-  const confirmedFiles = mode === "pending" ? batch.files : batch.changed;
+  const confirmedFiles = mode === "run" ? batch.changed : batch.files;
   const unconfirmedFiles = Math.max(0, batch.files - batch.changed);
 
   const serverLabel = batch.server ?? (batch.files === 0 ? serverName : t("多台服务器"));
@@ -470,8 +495,26 @@ export function FileChangesPane({
     focusTimer.current = null;
   }, []);
   useEffect(() => {
-    if (!focus?.changeId || !focusTaskId) return;
+    if (!focus) return;
     if (appliedFocus.current === focus.nonce) return;
+    if (focus.showAll) {
+      if (runs.length === 0) return;
+      appliedFocus.current = focus.nonce;
+      cancelFocusJump();
+      setCollapsedFiles(new Set());
+      setActiveId(null);
+      setTreeVisible(true);
+      setMenuOpen(false);
+      setPickerOpen(false);
+      remember({ mode: "all", filter: "", changeId: undefined, scrollTop: 0 });
+      const el = scrollRef.current;
+      if (el) {
+        if (typeof el.scrollTo === "function") el.scrollTo({ top: 0, behavior: "smooth" });
+        else el.scrollTop = 0;
+      }
+      return;
+    }
+    if (!focus.changeId || !focusTaskId) return;
     appliedFocus.current = focus.nonce;
     const timer = window.setTimeout(() => {
       focusTimer.current = null;
@@ -484,7 +527,7 @@ export function FileChangesPane({
       if (focusTimer.current === timer) focusTimer.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus?.nonce, focusTaskId]);
+  }, [focus?.nonce, focus?.showAll, focusTaskId, runs.length]);
 
   /** 恢复上次的滚动位置（只在切换对话 / 批次时一次）。 */
   useEffect(() => {
@@ -641,9 +684,11 @@ export function FileChangesPane({
   const chipLabel =
     mode === "pending"
       ? t("待确认的变更")
-      : activeTaskId && runs[0] && activeTaskId !== runs[0].taskId
-        ? t("上一轮")
-        : t("本次运行");
+      : mode === "all"
+        ? t("全部变更")
+        : activeTaskId && runs[0] && activeTaskId !== runs[0].taskId
+          ? t("上一轮")
+          : t("本次运行");
 
   return (
     <div ref={rootRef} className="isolate flex min-h-0 min-w-0 flex-1 flex-col">
@@ -761,6 +806,22 @@ export function FileChangesPane({
             role="menu"
             className="overlay-enter absolute left-2.5 top-[calc(100%-2px)] z-30 w-[288px] max-w-[calc(100%-20px)] overflow-hidden rounded-xl border border-line/75 bg-surface-2/95 py-1 shadow-[0_14px_36px_-10px_rgb(0_0_0/0.32)] backdrop-blur-md"
           >
+            <MenuRow
+              selected={mode === "all"}
+              onClick={() => {
+                cancelFocusJump();
+                setCollapsedFiles(new Set());
+                remember({ mode: "all", filter: "", changeId: undefined });
+                setMenuOpen(false);
+              }}
+            >
+              <span className="min-w-0 flex-1 truncate">{t("全部变更")}</span>
+              {allRows.length > 0 && (
+                <span className="shrink-0 rounded-full bg-fg/10 px-1.5 text-10 leading-4 text-fg-muted tabular-nums">
+                  {allRows.length}
+                </span>
+              )}
+            </MenuRow>
             <MenuRow
               selected={mode === "pending"}
               onClick={() => {

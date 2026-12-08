@@ -5,11 +5,14 @@ import "@/i18n";
 import type { ExtremeMessage } from "@/stores/extreme-store";
 import { MessageList } from "../MessageList";
 import {
+  alignToBatchBoundary,
   alignToGraphemeBoundary,
   commonPrefixLength,
   computeRevealStep,
   healStreamingTail,
   INITIAL_CHUNK_INTERVAL_MS,
+  REVEAL_BATCH_INTERVAL_MS,
+  REVEAL_SETTLE_MS,
 } from "../stream-reveal";
 
 describe("stream-reveal 纯函数", () => {
@@ -21,41 +24,48 @@ describe("stream-reveal 纯函数", () => {
     expect(alignToGraphemeBoundary(text, 100)).toBe(text.length);
   });
 
+  it("批边界对齐：不截断英文词和加粗标记，顺带收齐临近标点短语", () => {
+    expect(alignToBatchBoundary("检查 nginx 服务状态，正常。", 6)).toBe(9);
+    expect(alignToBatchBoundary("先查看状态，再排查日志。", 4)).toBe(6);
+    expect(alignToBatchBoundary("重点 **配置** 核对", 4)).toBe(5);
+  });
+
   it("公共前缀计算：终态轻度规整时保留已显示前缀", () => {
     expect(commonPrefixLength("检查完成：\n\n第一项 ", "检查完成：\n\n第一项\n第二项")).toBe(10);
     expect(commonPrefixLength("🚀abc", "🚀abd")).toBe(4);
   });
 
-  it("节拍器：突发大块数据平滑分帧，排空阶段约 240ms 内顺畅播完", () => {
+  it("节拍器：突发大块数据平滑分批，排空阶段保持从容统一流速", () => {
     const burst = computeRevealStep({
       remaining: 800,
-      deltaMs: 16,
+      deltaMs: REVEAL_BATCH_INTERVAL_MS,
       chunkIntervalMs: INITIAL_CHUNK_INTERVAL_MS,
       draining: false,
       credit: 0,
     });
-    expect(burst.advance).toBeGreaterThan(0);
-    expect(burst.advance).toBeLessThan(80);
+    expect(burst.advance).toBeGreaterThan(4);
+    // 统一批节拍（68ms）每批仅放出自然词组量，不一下子倾倒半屏
+    expect(burst.advance).toBeLessThanOrEqual(20);
 
-    // 排空期推进更快，能在十余帧内播完剩余积压
+    // 排空期按统一舒适速度分批播完（240 字约 1.2~2.2 秒）
     let left = 240;
     let credit = 0;
-    let frames = 0;
-    while (left > 0 && frames < 40) {
+    let batches = 0;
+    while (left > 0 && batches < 80) {
       const step = computeRevealStep({
         remaining: left,
-        deltaMs: 16,
+        deltaMs: REVEAL_BATCH_INTERVAL_MS,
         chunkIntervalMs: INITIAL_CHUNK_INTERVAL_MS,
         draining: true,
         credit,
       });
       left -= step.advance;
       credit = step.credit;
-      frames += 1;
+      batches += 1;
     }
     expect(left).toBe(0);
-    expect(frames).toBeGreaterThan(3);
-    expect(frames).toBeLessThan(25);
+    expect(batches).toBeGreaterThanOrEqual(12);
+    expect(batches).toBeLessThanOrEqual(45);
   });
 
   it("尾巴自愈：自动闭合半截加粗/行内代码，不隐藏表格，不误伤围栏代码", () => {
@@ -98,31 +108,12 @@ describe("MessageList 流式呈现与平滑排空", () => {
     }
   });
 
-  it("流式期间实时渲染富文本并在结束时平滑排空而非一帧倾倒", async () => {
+  it("流式突发大块正文按统一节奏一批一批朦胧浮现，播完后无痕落定", async () => {
+    vi.useFakeTimers();
     const holder = document.body.appendChild(document.createElement("div"));
     const root = createRoot(holder);
     vi.stubGlobal("IntersectionObserver", undefined);
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-
-    const queue = new Map<number, FrameRequestCallback>();
-    let nextId = 1;
-    let clock = 100;
-    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      const id = nextId++;
-      queue.set(id, cb);
-      return id;
-    });
-    const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
-      queue.delete(id);
-    });
-    const stepFrame = async (ms = 16) => {
-      clock += ms;
-      const pending = [...queue.entries()];
-      queue.clear();
-      await act(async () => {
-        for (const [, cb] of pending) cb(clock);
-      });
-    };
 
     try {
       const initial = "**状态摘要**：`nginx` 正常运行，";
@@ -137,12 +128,10 @@ describe("MessageList 流式呈现与平滑排空", () => {
         ),
       );
 
-      // 走 4 帧让实时流式播出一截，并验证半截/完整 Markdown 实时成富文本（非裸星号）
-      for (let i = 0; i < 6; i += 1) await stepFrame(16);
       expect(holder.querySelector('[data-streaming="true"]')).toBeTruthy();
       expect(holder.querySelector("strong")?.textContent).toBe("状态摘要");
 
-      // 突发大块正文紧接着流式结束（asking: false）：应进入 draining 平滑排空，而不是 1 帧全拍出来
+      // 突发大块正文紧接着流式结束（asking: false）：不会一帧拍全，而是分批朦胧放出
       await act(async () =>
         root.render(
           <MessageList
@@ -151,19 +140,26 @@ describe("MessageList 流式呈现与平滑排空", () => {
           />,
         ),
       );
-      expect(holder.querySelector('[data-streaming="draining"]')).toBeTruthy();
-      const midLen = holder.textContent?.length ?? 0;
-      expect(midLen).toBeLessThan(burst.length);
+      expect(holder.querySelector(".extreme-core-markdown-live")).toBeTruthy();
+      expect((holder.textContent ?? "").length).toBeLessThan(burst.length);
 
-      // 连续推进若干帧直到排空完成，平滑落定到最终 Markdown
-      for (let i = 0; i < 30 && queue.size > 0; i += 1) await stepFrame(16);
+      // 推进几拍：内容按批渐增
+      const lenBefore = (holder.textContent ?? "").length;
+      await act(async () => {
+        vi.advanceTimersByTime(REVEAL_BATCH_INTERVAL_MS * 4);
+      });
+      expect((holder.textContent ?? "").length).toBeGreaterThan(lenBefore);
+
+      // 排空 + 尾批朦胧落稳后切回静态 Markdown
+      await act(async () => {
+        vi.advanceTimersByTime(3000 + REVEAL_SETTLE_MS);
+      });
       expect(holder.querySelector(".extreme-core-markdown-live")).toBeNull();
       expect(holder.textContent).toContain("所有核心服务均已通过健康检查");
     } finally {
-      rafSpy.mockRestore();
-      cafSpy.mockRestore();
       await act(async () => root.unmount());
       holder.remove();
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });
@@ -174,28 +170,8 @@ describe("MessageList 流式呈现与平滑排空", () => {
     vi.stubGlobal("IntersectionObserver", undefined);
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
-    const queue = new Map<number, FrameRequestCallback>();
-    let nextId = 1;
-    let clock = 100;
-    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      const id = nextId++;
-      queue.set(id, cb);
-      return id;
-    });
-    const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
-      queue.delete(id);
-    });
-    const stepFrame = async (ms = 16) => {
-      clock += ms;
-      const pending = [...queue.entries()];
-      queue.clear();
-      await act(async () => {
-        for (const [, cb] of pending) cb(clock);
-      });
-    };
-
     try {
-      const text = "我先检查服务器上的 Nginx 配置文件与端口监听状态，确认没有异常后再给出完整清理建议。";
+      const text = "我先检查服务器上的 Nginx 配置。";
       const plainMsg: ExtremeMessage = {
         id: "m-tool",
         role: "assistant",
@@ -206,8 +182,6 @@ describe("MessageList 流式呈现与平滑排空", () => {
         root.render(<MessageList messages={[plainMsg]} asking />),
       );
 
-      await stepFrame(16);
-      await stepFrame(16);
       const liveNodeBefore = holder.querySelector(".extreme-core-markdown-live");
       expect(liveNodeBefore).toBeTruthy();
 
@@ -223,15 +197,66 @@ describe("MessageList 流式呈现与平滑排空", () => {
         root.render(<MessageList messages={[withStep]} asking />),
       );
 
-      // 同一个 DOM 节点保留挂载并进入 draining，没有卸载重建
-      const liveNodeAfter = holder.querySelector(".extreme-core-markdown-live");
+      // 同一个 DOM 节点保留挂载，前文完整显示
+      const liveNodeAfter = holder.querySelector(".extreme-core-markdown-blocks");
       expect(liveNodeAfter).toBe(liveNodeBefore);
-      expect(liveNodeAfter?.getAttribute("data-streaming")).toBe("draining");
+      expect(liveNodeAfter?.textContent?.trim()).toBe(text);
     } finally {
-      rafSpy.mockRestore();
-      cafSpy.mockRestore();
       await act(async () => root.unmount());
       holder.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("「正在整理结果」结束后终态正文一次性到达时仍按批柔和浮现并最终完整落定", async () => {
+    vi.useFakeTimers();
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    vi.stubGlobal("IntersectionObserver", undefined);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    try {
+      // 1) 工具步骤已完成，正处于「正在整理结果」阶段（尚无尾部总结正文）
+      const organizingMsg: ExtremeMessage = {
+        id: "m-organize",
+        role: "assistant",
+        taskId: "t-org",
+        text: "",
+        parts: [
+          { kind: "step", id: "s-org-0", taskId: "t-org", stepIndex: 0, label: "检查服务状态" },
+        ],
+      };
+      await act(async () =>
+        root.render(<MessageList messages={[organizingMsg]} asking />),
+      );
+
+      // 2) 后端终态一次性吐出总结并置 asking = false：不整段硬拍，分批朦胧浮现
+      const summary =
+        "已完成全部检查：Nginx、PostgreSQL 与 Redis 均处于正常运行状态，端口监听、磁盘占用及最近 200 行日志未发现异常报错。建议后续按需开启日志轮转并关注晚高峰内存波动。".repeat(2);
+      const finishedMsg: ExtremeMessage = {
+        ...organizingMsg,
+        text: summary,
+        parts: [
+          ...organizingMsg.parts!,
+          { kind: "text", id: "text-final-org", text: summary },
+        ],
+      };
+      await act(async () =>
+        root.render(<MessageList messages={[finishedMsg]} asking={false} />),
+      );
+
+      expect(holder.querySelector(".extreme-core-markdown-live")).toBeTruthy();
+      expect((holder.textContent ?? "").length).toBeLessThan(summary.length);
+
+      await act(async () => {
+        vi.advanceTimersByTime(3200 + REVEAL_SETTLE_MS);
+      });
+      expect(holder.querySelector(".extreme-core-markdown-live")).toBeNull();
+      expect(holder.textContent).toContain("建议后续按需开启日志轮转");
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });

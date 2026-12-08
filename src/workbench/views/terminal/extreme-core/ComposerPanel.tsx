@@ -20,6 +20,7 @@ import { PERMISSION_HINT, type PermissionMode } from "./permissions";
 import { EC } from "./theme";
 import { PICKED_KIND_LABEL, type ContextMode, type PickedContext } from "./chat-context";
 import { ComposerMenu } from "./ComposerMenu";
+import { ComposerContextCard } from "./ComposerContextCard";
 import { ComposerMcpMenu } from "./view/ComposerMcpMenu";
 import type { McpCapabilityState } from "./view/use-mcp-capabilities";
 import {
@@ -39,6 +40,8 @@ export interface ComposerPanelProps {
   /** 草稿：唯一来源是页面，这里只读写。 */
   draft: string;
   onDraftChange: (value: string) => void;
+  quotes?: readonly { messageId: string; text: string }[];
+  onRemoveQuote?: (index: number) => void;
   /** 点击发送那一刻锁定模型 / 强度 / 预算，页面后续只认这份快照。 */
   onSend: (text: string, selection: ModelSelection, modeOverride?: "steer" | "queue") => void;
   /** 停止：整个聊天区**唯一**的停止入口（Prompt Bar 右下角那个键）。 */
@@ -67,7 +70,13 @@ export interface ComposerPanelProps {
   planSteps?: number;
   /** 右栏勾选、本次发送要带的附件名（输入区只负责展示与移除）。 */
   selectedAttachments: string[];
+  /** 与 `selectedAttachments` 一一对应的文本预览（悬停附件胶囊时显示前 5 行）。 */
+  selectedAttachmentPreviews?: string[];
   onRemoveAttachment: (name: string) => void;
+  /** 按精确下标移除附件，避免同名文件无法逐个移除。 */
+  onRemoveAttachmentAt?: (index: number) => void;
+  /** 拦截纯文本粘贴：返回 true 表示已转为 `.txt` 附件。 */
+  onPasteText?: (text: string) => boolean;
   /** 正在讨论的附件（上下文）。 */
   focusLabel: string | null;
   onClearFocus: () => void;
@@ -284,7 +293,10 @@ export function ComposerPanel({
   attachmentNames = [],
   planSteps = 0,
   selectedAttachments,
+  selectedAttachmentPreviews,
   onRemoveAttachment,
+  onRemoveAttachmentAt,
+  onPasteText,
   focusLabel,
   onClearFocus,
   permission,
@@ -295,6 +307,8 @@ export function ComposerPanel({
   onContextModeChange,
   picked,
   onRemovePicked,
+  quotes = [],
+  onRemoveQuote,
   providers,
   providerId,
   onProviderChange,
@@ -324,8 +338,13 @@ export function ComposerPanel({
   const primarySendKey = sendShortcut === "mod-enter" ? `${modKey}+Enter` : "Enter";
   const altSendKey =
     sendShortcut === "mod-enter" ? `${altKey}+${modKey}+Enter` : `${altKey}+Enter`;
-  const busySendHint =
-    sendWhileRunning === "steer"
+  const attachmentsForceQueue = running && selectedAttachments.length > 0;
+  const effectiveSendWhileRunning: "steer" | "queue" = attachmentsForceQueue
+    ? "queue"
+    : sendWhileRunning;
+  const busySendHint = attachmentsForceQueue
+    ? t("有附件，将在本轮完成后发送")
+    : sendWhileRunning === "steer"
       ? t("{{primary}} 补充给当前任务 · {{alt}} 加入队列", {
           primary: primarySendKey,
           alt: altSendKey,
@@ -505,11 +524,15 @@ export function ComposerPanel({
   const handleSend = (text: string, _detail: PromptBarSendDetail) => {
     // 未连接时不受理（按钮已禁用，这里是回车等路径的最后防线）。
     if (!connected) return;
-    onSend(text, buildSelection());
+    onSend(text, buildSelection(), attachmentsForceQueue ? "queue" : undefined);
   };
 
   const handleAltSend = (text: string, _detail: PromptBarSendDetail) => {
     if (!connected) return;
+    if (attachmentsForceQueue) {
+      onSend(text, buildSelection(), "queue");
+      return;
+    }
     const alt: "steer" | "queue" = sendWhileRunning === "steer" ? "queue" : "steer";
     onSend(text, buildSelection(), alt);
   };
@@ -523,62 +546,51 @@ export function ComposerPanel({
       {/* 与正文同一把尺子：不封顶，随容器铺满（两侧留白由 `extreme-core-composer` 的内边距控制）。 */}
       <div data-extreme-composer className="extreme-core-composer mx-auto w-full">
         {/* 材料在任何范围下都会发出去，所以在任何范围下都要显示（发送前能看到）。 */}
-        {(focusLabel || picked.length > 0 || emptyPickedWarning) && (
-          <div className="flex flex-wrap items-center gap-1.5 px-1 pb-1.5">
-            {emptyPickedWarning && (
-              <span className="flex max-w-full items-center gap-1 rounded-full border border-warning/35 bg-warning/10 px-2.5 py-0.5 text-11 text-warning">
-                {t("自选模式未勾选材料：本次仅发送输入的文字")}
-              </span>
-            )}
+        {(focusLabel || picked.length > 0 || quotes.length > 0) && (
+          <div className="extreme-context-cards">
             {focusLabel && (
-              <span className="flex max-w-full items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-11 text-fg-muted">
-                <span className="truncate" title={focusLabel}>
-                  {t("正在讨论")}：{focusLabel}
-                </span>
-                <Tooltip label={t("取消关注")}>
-                  <button
-                    type="button"
-                    aria-label={t("取消关注")}
-                    onClick={onClearFocus}
-                    className="shrink-0 px-0.5 text-fg-subtle hover:text-fg"
-                  >
-                    ×
-                  </button>
-                </Tooltip>
-              </span>
+              <ComposerContextCard label={t("正在讨论")} text={focusLabel} removeLabel={t("取消关注")} onRemove={onClearFocus} />
             )}
-            {/* 材料：摆在输入框上方，逐个可移除（发送前就知道模型会收到什么）。 */}
+            {quotes.map((quote, index) => (
+              <ComposerContextCard
+                key={`${quote.messageId}:${index}`}
+                label={t("引用回复")}
+                text={quote.text}
+                removeLabel={t("移除引用")}
+                onRemove={() => onRemoveQuote?.(index)}
+              />
+            ))}
             {picked.map((item) => (
-                <span
-                  key={item.id}
-                  className="flex max-w-[220px] items-center gap-1 rounded-full px-2 py-0.5 text-11 text-fg-muted"
-                  style={{ background: EC.surfaceRaised, border: `1px solid ${EC.border}` }}
-                  title={item.detail}
-                >
-                  <span className="shrink-0 text-10 text-fg-subtle">{t(PICKED_KIND_LABEL[item.kind])}</span>
-                  <span className="min-w-0 truncate">{item.label}</span>
-                  <Tooltip label={t("移除 {{name}}", { name: item.label })}>
-                    <button
-                      type="button"
-                      aria-label={t("移除 {{name}}", { name: item.label })}
-                      className="shrink-0 px-0.5 text-fg-subtle hover:text-fg"
-                      onClick={() => onRemovePicked(item.id)}
-                    >
-                      ×
-                    </button>
-                  </Tooltip>
-                </span>
-              ))}
+              <ComposerContextCard
+                key={item.id}
+                kind={item.kind}
+                label={`${t(PICKED_KIND_LABEL[item.kind])} · ${item.label}`}
+                text={item.detail}
+                removeLabel={t("移除 {{name}}", { name: item.label })}
+                onRemove={() => onRemovePicked(item.id)}
+              />
+            ))}
           </div>
         )}
 
         <PromptBar
           className="extreme-core-prompt-bar"
           value={draft}
+          canSendWithoutText={
+            quotes.length > 0 || picked.length > 0 || selectedAttachments.length > 0
+          }
           onChange={onDraftChange}
           attachments={selectedAttachments}
           /* 附件胶囊按扩展名给 vscode 图标：配置 / 日志 / 图片一眼分得清。 */
           renderAttachmentIcon={(file) => <FileKindIcon name={file} size={13} />}
+          renderAttachmentPreview={(_, index) => {
+            const raw = selectedAttachmentPreviews?.[index]?.trim();
+            if (!raw) return undefined;
+            const preview = raw.length > 1600 ? `${raw.slice(0, 1600)}…` : raw;
+            return <span className="extreme-context-tooltip-text">{preview}</span>;
+          }}
+          onRemoveAttachmentAt={onRemoveAttachmentAt}
+          onPasteText={onPasteText}
           onAttachmentsChange={(files) => {
             // 只同步「移除」：右栏勾选仍由页面负责。
             const removed = selectedAttachments.filter((name) => !files.includes(name));
@@ -629,13 +641,13 @@ export function ComposerPanel({
                     onClick={() => setSendModeOpen((value) => !value)}
                     className={cn(
                       "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-11 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent",
-                      sendWhileRunning === "steer"
+                      effectiveSendWhileRunning === "steer"
                         ? "border-accent/40 bg-accent/10 text-accent hover:bg-accent/15"
                         : "border-line/70 bg-surface-2/80 text-fg-muted hover:bg-surface-hover hover:text-fg",
                     )}
                   >
                     <CornerDownLeft size={11} />
-                    <span>{sendWhileRunning === "steer" ? t("补充") : t("排队")}</span>
+                    <span>{effectiveSendWhileRunning === "steer" ? t("补充") : t("排队")}</span>
                   </button>
                 </Tooltip>
               )}
@@ -680,7 +692,7 @@ export function ComposerPanel({
           suspended={suspended}
         />
 
-        <div className="extreme-core-composer-meta flex min-w-0 items-center gap-1.5 px-1 pt-1">
+        <div className="extreme-core-composer-meta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pt-1">
           {/*
            * 能力未登记就明说：后端不认识这个模型名时，思考强度只剩「默认」、
            * 上下文只剩「自动」，不说清楚会被当成功能坏了。修的地方在设置页。
@@ -871,7 +883,9 @@ export function ComposerPanel({
             opaque
           >
             <p className="px-2 pb-1 pt-1.5 text-10 text-fg-subtle">
-              {t("任务执行中，新消息怎么处理")}
+              {attachmentsForceQueue
+                ? t("有附件，将在本轮完成后发送")
+                : t("任务执行中，新消息怎么处理")}
             </p>
             {(["steer", "queue"] as const).map((mode) => (
               <button
@@ -918,6 +932,20 @@ export function ComposerPanel({
               onOpenMarket={() => onOpenMcpMarket?.()}
               onManage={() => onManageMcp?.()}
             />
+          )}
+          {attachmentsForceQueue && (
+            <span
+              role="status"
+              data-testid="extreme-attachments-queue-hint"
+              className="min-w-0 text-10 leading-4 text-fg-muted"
+            >
+              {t("有附件，将在本轮完成后发送")}
+            </span>
+          )}
+          {emptyPickedWarning && (
+            <span role="status" className="min-w-0 text-10 leading-4 text-warning">
+              {t("自选模式未勾选材料：本次仅发送输入的文字")}
+            </span>
           )}
           {/*
            * 这里不再重复显示「正在停止…」：进度由上方状态行统一说明，

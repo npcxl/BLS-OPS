@@ -146,7 +146,7 @@ export function LiveLogPanel({
         role="log"
         data-selectable=""
         aria-live={paused ? "off" : "polite"}
-        className="extreme-core-live-log min-h-0 flex-1 overflow-auto px-2 py-1 font-mono text-10 leading-relaxed text-fg-muted select-text cursor-text"
+        className="extreme-core-live-log min-h-0 flex-1 overflow-auto px-3 py-2 text-[12.5px] leading-[1.6] text-fg/92 select-text cursor-text"
       >
         {lines.length === 0 ? (
           <p className="select-none cursor-default text-fg-subtle">

@@ -25,9 +25,9 @@ use super::changes::{
 use super::protocol::{
     intent_guidance, looks_like_tool_call, merge_plan, parse_tool_calls, plan_guidance,
     plan_status_block, preamble_guidance, preamble_text, redact, reply_language_rule,
-    strip_tool_calls, tail_truncate, thinking_guidance, tool_prompt, AgentEvent, AgentOutcome,
-    AgentPlan, AgentStep, AskUserDraft, Lang, PendingApproval, PendingQuestion, PlanDraft,
-    QuestionAnswer, QuestionOption, StepCategory, ToolCall, ToolRisk, APPROVAL_SECONDS, MAX_ROUNDS,
+    strip_tool_calls, tail_truncate, tool_prompt, AgentEvent, AgentOutcome, AgentPlan, AgentStep,
+    AskUserDraft, Lang, PendingApproval, PendingQuestion, PlanDraft, QuestionAnswer,
+    QuestionOption, StepCategory, ToolCall, ToolRisk, APPROVAL_SECONDS, MAX_ROUNDS,
     MAX_TOTAL_SECONDS, MODEL_OUTPUT_LIMIT, STEP_OUTPUT_LIMIT,
 };
 use super::state::{AgentHandle, AgentSnapshot, ContextBreakdown, ContextUsage, TokenUsage};
@@ -330,7 +330,7 @@ pub(crate) trait AgentIo: Send + Sync {
         tools: Value,
         cancel: &'a AiCancel,
         // 正文增量出口：边生成边交给界面（同一条回复气泡）。
-        on_delta: Arc<dyn Fn(&str) + Send + Sync>,
+        on_delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
     ) -> IoFuture<'a, Result<ToolReply, AiProviderError>>;
 
     /// MCP transport is injectable in tests; production uses the ordinary
@@ -443,7 +443,7 @@ impl AgentIo for ChildIo<'_> {
         messages: Vec<Value>,
         tools: Value,
         cancel: &'a AiCancel,
-        delta: Arc<dyn Fn(&str) + Send + Sync>,
+        delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
     ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
         self.inner.chat(messages, tools, cancel, delta)
     }
@@ -764,7 +764,7 @@ impl AgentIo for LiveIo<'_> {
         messages: Vec<Value>,
         tools: Value,
         cancel: &'a AiCancel,
-        on_delta: Arc<dyn Fn(&str) + Send + Sync>,
+        on_delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
     ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
         Box::pin(async move {
             // 工具调用是一段 JSON（`write_file` 的正文常有几 KB）：放宽输出上限。
@@ -775,7 +775,7 @@ impl AgentIo for LiveIo<'_> {
                     cancel,
                     Some(4000),
                     self.reasoning_effort.as_deref(),
-                    |delta| on_delta(delta),
+                    |delta, phase| on_delta(delta, phase),
                 )
                 .await
         })
@@ -1070,20 +1070,17 @@ pub async fn spawn_agent(
                 ("failed", Some(message))
             }
         };
-        /*
-         * 终态收尾：计划里还在执行 / 等确认的步骤不能永远停在"进行中"。
-         * 成功时把最后一步收成完成；失败 → 失败；停止 → 跳过。
-         */
         handle.update(|snapshot| {
+            snapshot.runtime_phase = None;
             if let Some(plan) = snapshot.plan.as_mut() {
-                let terminal_state = match snapshot.status.as_str() {
-                    "success" => "done",
-                    "failed" => "failed",
-                    _ => "skipped",
-                };
+                // A terminal task is not evidence of a stage's completion.
                 for step in plan.steps.iter_mut() {
-                    if step.state == "running" || step.state == "waiting" {
-                        step.state = terminal_state.to_string();
+                    if !step.superseded {
+                        match step.state.as_str() {
+                            "running" => step.state = "verifying".to_string(),
+                            "waiting" => step.state = "skipped".to_string(),
+                            _ => {}
+                        }
                     }
                 }
                 plan.updated_at = crate::db::AppDb::now();
@@ -1975,13 +1972,8 @@ fn operation_signature(planned: &PlannedTool, cwd: &str) -> String {
     format!("{}\u{1}{}", planned.call.name, planned.display.trim())
 }
 
-/// 把前端传来的消息整理成 OpenAI 兼容的会话：合并 system，再追加工具说明、
-/// 思考强度与任务范围。
-///
-/// `effort` 传的是 [`crate::deployment::ai::resolve_effort`] **已解析**的档位
-/// （`max` 已按模型收敛）；这里不再解读 `input.reasoning_effort` 原值，避免
-/// "界面选 MAX、模型只支持 high，行为段却按 max"这种错位。
-fn conversation(input: &AgentInput, effort: Option<&str>, query_only: bool) -> Vec<Value> {
+/// 合并系统消息并补充工具说明与任务范围。推理强度由模型请求参数控制。
+fn conversation(input: &AgentInput, query_only: bool) -> Vec<Value> {
     let lang = Lang::from_locale(input.locale.as_deref());
     // 回复语言是独立偏好：界面可以是英文，但用户要求用中文回答。
     let reply_lang = match input.reply_language.as_deref() {
@@ -2061,7 +2053,6 @@ fn conversation(input: &AgentInput, effort: Option<&str>, query_only: bool) -> V
             ),
         });
     }
-    system.push_str(thinking_guidance(effort, lang));
     system.push('\n');
     // 执行前说明：MAX 与普通模式都适用（先说什么、验证什么）。
     system.push_str(preamble_guidance(lang));
@@ -2138,7 +2129,7 @@ pub(crate) fn evaluate_outcome(
     }
     let succeeded: Vec<&AgentStep> = steps
         .iter()
-        .filter(|step| step.state == "success")
+        .filter(|step| step.state == "success" && !step.stale)
         .collect();
     let writes: Vec<&AgentStep> = succeeded
         .iter()
@@ -2167,6 +2158,20 @@ pub(crate) fn evaluate_outcome(
         .collect();
     if let Some(check) = verification {
         evidence.push(step_label(check));
+    }
+
+    if let Some(unknown) = steps.iter().rev().find(|step| {
+        step.stale && step.tool == "run_shell" && step.category == Some(StepCategory::Executed)
+    }) {
+        evidence.push(step_label(unknown));
+        return Some(AgentOutcome::partial(
+            if en {
+                "A command has no confirmed exit status."
+            } else {
+                "有命令未收到明确退出状态，结果待核实。"
+            },
+            evidence,
+        ));
     }
 
     if last_write.is_some() && verification.is_none() {
@@ -2764,7 +2769,7 @@ pub(crate) async fn run_loop(
     };
     // 范围在**这次运行开始时**定下来：同一次运行里不随模型换说法漂移。
     let query_only = is_query_only(&input.messages);
-    let mut conversation = conversation(input, resolved_effort, query_only);
+    let mut conversation = conversation(input, query_only);
     // 已表态的操作：true = 允许过，false = 拒绝过；两种都不再第二次弹确认。
     let mut decided_ops: HashMap<String, bool> = HashMap::new();
     /// 已经因为"看不懂"被打回给模型的命令（同一条只打回一次，第二次交用户）。
@@ -2889,9 +2894,11 @@ pub(crate) async fn run_loop(
         };
         handle.update(|snapshot| {
             snapshot.context = Some(context.clone());
+            snapshot.runtime_phase = Some("model_requesting".to_string());
         });
         let mut usage_event = AgentEvent::new(&input.task_id, "context_usage");
         usage_event.context = Some(context);
+        usage_event.runtime_phase = Some("model_requesting".to_string());
         io.emit(usage_event);
         /*
          * 正文**边生成边推**：同一条回复气泡逐段长出来，而不是等整段结束再
@@ -2899,9 +2906,12 @@ pub(crate) async fn run_loop(
          */
         let sink = io.sink();
         let delta_task = input.task_id.clone();
-        let on_delta: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |delta: &str| {
-            sink(AgentEvent::text_delta(&delta_task, delta));
-        });
+        let on_delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync> =
+            Arc::new(move |delta: &str, phase: Option<&str>| {
+                let mut event = AgentEvent::text_delta(&delta_task, delta);
+                event.phase = phase.map(str::to_owned);
+                sink(event);
+            });
         let mut schemas = crate::mcp::append_tool_schemas(
             filter_tool_schemas(
                 tool_schemas_lang(input.plan_required || !input.child_run, lang),
@@ -2915,7 +2925,9 @@ pub(crate) async fn run_loop(
             if !input.plan_required && !input.child_run {
                 for tool in items.iter_mut() {
                     let function = &mut tool["function"];
-                    if input.mcp_tools.iter().any(|binding| function["name"].as_str() == Some(binding.exposed_name.as_str())) {
+                    if input.mcp_tools.iter().any(|binding| {
+                        function["name"].as_str() == Some(binding.exposed_name.as_str())
+                    }) {
                         continue;
                     }
                     if function["name"].as_str() == Some("submit_plan") {
@@ -2925,10 +2937,13 @@ pub(crate) async fn run_loop(
                         continue;
                     }
                     let params = &mut function["parameters"];
-                    if let Some(properties) = params.get_mut("properties").and_then(Value::as_object_mut) {
+                    if let Some(properties) =
+                        params.get_mut("properties").and_then(Value::as_object_mut)
+                    {
                         properties.insert("step".into(), json!({"type":"string", "description":"Existing plan step ID, required only when a plan is active."}));
                     }
-                    if let Some(required) = params.get_mut("required").and_then(Value::as_array_mut) {
+                    if let Some(required) = params.get_mut("required").and_then(Value::as_array_mut)
+                    {
                         required.retain(|field| field.as_str() != Some("step"));
                     }
                 }
@@ -2943,7 +2958,10 @@ pub(crate) async fn run_loop(
                     parameters["properties"]["step"] =
                         json!({"type":"string","description":"Existing plan step ID"});
                     if input.plan_required {
-                        parameters["required"].as_array_mut().unwrap().push(json!("step"));
+                        parameters["required"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("step"));
                     }
                 }
                 items.push(json!({"type":"function","function":{"name":"parallel_readonly_agents","description":"For complex requests only, run 2–6 read-only investigations. Independent tasks run in parallel; use depends_on with task IDs for dependencies. Use server only with an exact id/name from the authorized list; omit for the current server, and ask the user when targets are unclear or ambiguous. Each child returns evidence; writes and questions are unavailable. Do not use for simple queries.","parameters":parameters}}));
@@ -3613,10 +3631,12 @@ pub(crate) async fn run_loop(
                 handle.update(|snapshot| {
                     snapshot.pending_question = Some(question.clone());
                     snapshot.status = "waiting".to_string();
+                    snapshot.runtime_phase = Some("waiting".to_string());
                     snapshot.updated_at = crate::db::AppDb::now();
                 });
                 let mut event = AgentEvent::new(&input.task_id, "question_required");
                 event.question = Some(question.clone());
+                event.runtime_phase = Some("waiting".to_string());
                 io.emit(event);
 
                 match wait_question(
@@ -4913,6 +4933,7 @@ pub(crate) async fn run_loop(
                             cwd: step_cwd,
                             deadline,
                         });
+                        snapshot.runtime_phase = Some("waiting".to_string());
                     });
                     let mut event = AgentEvent::new(&input.task_id, "approval_required");
                     if let Some(step) = handle.step(index) {
@@ -5450,6 +5471,7 @@ pub(crate) async fn run_loop(
                 step.stdout = stdout.clone();
                 step.stderr = stderr.clone();
                 step.exit_code = exit_code;
+                step.stale = planned.call.name == "run_shell" && exit_code.is_none();
                 step.cwd = cwd.clone();
                 step.truncated = truncated;
                 if backup.is_some() {
@@ -5483,7 +5505,9 @@ pub(crate) async fn run_loop(
              * 探测成功不能完成写入步骤；写入成功停在 `verifying`，等这一步要求
              * 的只读核对真的跑过一次才算完成。
              */
-            let next_state = {
+            let next_state = if planned.call.name == "run_shell" && exit_code.is_none() {
+                Some("verifying")
+            } else {
                 let snapshot = handle.snapshot();
                 plan_step_id.as_deref().and_then(|id| {
                     snapshot
@@ -5675,6 +5699,9 @@ pub(crate) async fn run_loop(
             conversation.push(json!({ "role": "assistant", "content": reply.content }));
         }
         conversation.extend(tool_messages);
+        // The whole tool batch is complete. Individual tool results can arrive
+        // while the remaining calls in this batch are still being executed.
+        io.emit(AgentEvent::new(&input.task_id, "tool_batch_finished"));
     }
 
     Err(StopReason::Failed(match lang {
@@ -5973,15 +6000,11 @@ fn finish_answer_plan(io: &dyn AgentIo, handle: &AgentHandle, task_id: &str) {
     let Some(plan) = snapshot.plan.as_ref() else {
         return;
     };
-    // 只完成**纯回答**步骤：动作 / 探查步骤没有真实工具事件就不算做完。
-    let answers: Vec<String> = plan
-        .steps
-        .iter()
-        .filter(|step| !step.superseded && step.kind == "answer" && step.state != "done")
-        .map(|step| step.id.clone())
-        .collect();
-    for id in answers {
-        update_plan_step(io, handle, task_id, &id, "done", None);
+    let mut active = plan.steps.iter().filter(|step| !step.superseded);
+    if let Some(step) = active.next() {
+        if active.next().is_none() && step.kind == "answer" && step.state == "pending" {
+            update_plan_step(io, handle, task_id, &step.id, "done", None);
+        }
     }
 }
 

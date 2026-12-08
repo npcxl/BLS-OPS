@@ -3,16 +3,17 @@
  *
  * 只负责排版与把回调接上 —— 滚动意图、任务卡与审批都在各自的模块里。
  */
-import { type RefObject } from "react";
+import { useCallback, useRef, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown } from "@/components/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { Spinner } from "@/components/ui/loading";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
 import { MessageList } from "../MessageList";
+import { ReplyTerminalContext } from "../ReplyCodeBlock";
 import { DeployPlanPanel } from "../DeployPlanPanel";
 import { MessageTimeline } from "../MessageTimeline";
+import type { MessageWindowController, MessageWindowStats } from "../use-message-window";
 import type { DeployStep } from "../deploy-plan";
 import type { TaskArtifact, TaskCardModel } from "../task-view";
 import type { WorkspaceTarget } from "../RemoteWorkspacePanel";
@@ -20,7 +21,6 @@ import type { AgentPlan, ServiceListItem } from "@/api/types/agent";
 import type { ApprovalEntry } from "./types";
 
 export interface ChatColumnProps {
-  switching?: boolean;
   welcome: boolean;
   scrollRef: RefObject<HTMLDivElement | null>;
   stickToBottom: RefObject<boolean>;
@@ -28,6 +28,9 @@ export interface ChatColumnProps {
   scrollToBottom: (options?: { smooth?: boolean }) => void;
   messages: ExtremeMessage[];
   asking: boolean;
+  activeTaskId?: string;
+  suppressWait?: boolean;
+  uncertainTaskId?: string;
   taskRunning?: boolean;
   attachments: ExtremeAttachment[];
   sessionTasks: Record<string, TaskCardModel>;
@@ -39,9 +42,11 @@ export interface ChatColumnProps {
   editMessage: (message: ExtremeMessage) => void;
   retryInterrupted: (message: ExtremeMessage) => void;
   resendMessage: (message: ExtremeMessage) => void;
+  restoreMessageToDraft?: (message: ExtremeMessage) => void;
   /** 任务结果里的「查看变更」：按 taskId 打开右栏对应的那一轮。 */
   openChanges: (taskId: string, changeId?: string) => void;
-  onOpenOutput: (taskId: string) => void;
+  onOpenOutput: (taskId: string, stepId?: string) => void;
+  onOpenTerminal?: () => void;
   /** 计划步骤定位：滚到聊天里对应的那条命令。 */
   locateStep?: (stepId: string) => void;
   plan: DeployStep[] | null | undefined;
@@ -64,10 +69,13 @@ export interface ChatColumnProps {
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   /** 点击未适配服务的 AI 操作按钮：将意图交给 AI 走通用工具与权限流程。 */
   onAskServiceIntent?: (prompt: string) => unknown;
+  /** 可选外部窗口控制器：供上层页面（历史任务定位 / 压测 Demo）按需确保消息挂载。 */
+  windowControllerRef?: RefObject<MessageWindowController | null>;
+  /** 可选窗口统计回调（压测 Demo / 诊断用）。 */
+  onWindowStats?: (stats: MessageWindowStats) => void;
 }
 
 export function ChatColumn({
-  switching = false,
   welcome,
   scrollRef,
   stickToBottom,
@@ -75,6 +83,9 @@ export function ChatColumn({
   scrollToBottom,
   messages,
   asking,
+  activeTaskId,
+  suppressWait,
+  uncertainTaskId,
   taskRunning = false,
   attachments,
   sessionTasks,
@@ -86,8 +97,10 @@ export function ChatColumn({
   editMessage,
   retryInterrupted,
   resendMessage,
+  restoreMessageToDraft,
   openChanges,
   onOpenOutput,
+  onOpenTerminal,
   locateStep,
   plan,
   panelOpen,
@@ -103,27 +116,22 @@ export function ChatColumn({
   onDecideApproval,
   onOpenServiceDetail,
   onAskServiceIntent,
+  windowControllerRef: externalWindowControllerRef,
+  onWindowStats,
 }: ChatColumnProps) {
   const { t } = useTranslation();
+  const internalWindowControllerRef = useRef<MessageWindowController | null>(null);
+  const windowControllerRef = externalWindowControllerRef ?? internalWindowControllerRef;
+  const ensureMessageMounted = useCallback(
+    (messageId: string) => windowControllerRef.current?.ensureMessageMounted(messageId) ?? false,
+    [],
+  );
+  const jumpWindowToBottom = useCallback(() => {
+    windowControllerRef.current?.jumpToBottom();
+  }, []);
   // 贴底判定不在这里做：真实输入（滚轮 / 触摸 / 按键）在 `useChatScroll` 里监听。
   return (
           <div className="extreme-core-chat-layout relative flex min-h-0 flex-1" data-scrolled-top="false">
-          {switching && (
-            /*
-             * 切换任务时只给一条安静的"加载中"，不铺骨架屏：
-             * 消息是一次性 set 进来的，骨架屏只显示两三帧就换成正文，
-             * 那一闪反而像卡顿。这里用实色遮罩把未就绪的列表整个盖住，
-             * 等新对话渲染完再整块露出。
-             */
-            <div
-              className="absolute inset-0 z-30 flex items-center justify-center gap-2 bg-content"
-              role="status"
-              aria-live="polite"
-            >
-              <Spinner size={15} strokeWidth={1.8} />
-              <span className="text-11 text-fg-subtle">{t("Loading")}</span>
-            </div>
-          )}
           <div
             ref={scrollRef}
             tabIndex={0}
@@ -134,9 +142,18 @@ export function ChatColumn({
           >
             <div className="extreme-core-column mx-auto w-full">
 
+              <ReplyTerminalContext.Provider value={onOpenTerminal}>
               <MessageList
               messages={messages}
               asking={asking}
+              activeTaskId={activeTaskId}
+              suppressWait={suppressWait}
+              uncertainTaskId={uncertainTaskId}
+              workspaceId={workspaceId}
+              scrollRef={scrollRef}
+              stickRef={stickToBottom}
+              windowControllerRef={windowControllerRef}
+              onWindowStats={onWindowStats}
               attachments={attachments}
               tasks={sessionTasks}
               approvals={approvals}
@@ -151,9 +168,11 @@ export function ChatColumn({
               onEdit={editMessage}
               onRetryMessage={retryInterrupted}
               onResendMessage={resendMessage}
+              onRestoreMessageToDraft={restoreMessageToDraft}
               onOpenServiceDetail={onOpenServiceDetail}
               onAskServiceIntent={onAskServiceIntent}
             />
+              </ReplyTerminalContext.Provider>
 
               {/* 部署过程：面板只读步骤与状态，执行循环与取消标记留在页面。 */}
               <DeployPlanPanel
@@ -170,19 +189,21 @@ export function ChatColumn({
               />
             </div>
           </div>
-          {/* 消息时间轴：贴在正文左缘，独立于左侧会话列表；欢迎页与切换中不显示。 */}
-          {!welcome && !switching && (
+          {/* 消息时间轴贴在聊天区域左缘，不受居中正文宽度影响。 */}
+          {!welcome && (
             <MessageTimeline
               messages={messages}
               asking={asking}
               workspaceId={workspaceId}
               scrollRef={scrollRef}
               stick={stickToBottom}
+              onEnsureMessage={ensureMessageMounted}
+              onJumpToBottom={jumpWindowToBottom}
             />
           )}
           {/* 顶部渐隐层：放在滚动内容之外，同时覆盖正文与时间轴，不拦截指针与文本拖选。 */}
-          {!welcome && !switching && <div aria-hidden="true" className="extreme-core-chat-top-fade" />}
-          {!welcome && !switching && (
+          {!welcome && <div aria-hidden="true" className="extreme-core-chat-top-fade" />}
+          {!welcome && (
             <div
               className={cn(
                 "extreme-core-scroll-control absolute bottom-4 left-1/2 z-20 -translate-x-1/2 transition-all duration-150 ease-out",
@@ -203,7 +224,10 @@ export function ChatColumn({
                   data-testid="scroll-to-bottom-btn"
                   tabIndex={atBottom ? -1 : 0}
                   aria-label={t("Scroll to bottom")}
-                  onClick={() => scrollToBottom({ smooth: true })}
+                  onClick={() => {
+                    jumpWindowToBottom();
+                    scrollToBottom({ smooth: true });
+                  }}
                   className="extreme-core-scroll-btn grid size-9 cursor-pointer place-items-center rounded-full border border-line/75 bg-surface-2/95 text-fg-muted shadow-[0_4px_14px_-4px_rgba(0,0,0,0.16),0_1px_2px_rgba(0,0,0,0.06)] backdrop-blur-md transition-all duration-150 ease-out hover:-translate-y-0.5 hover:border-line-strong/80 hover:bg-surface-hover hover:text-fg active:translate-y-0 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent"
                 >
                   {taskRunning ? (

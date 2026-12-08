@@ -20,11 +20,15 @@ export interface DeployStep {
   kind: StepKind;
   /** Agent 事件的操作组，供恢复时识别并行子任务。 */
   groupId?: string;
+  /** 关联的计划步骤 id（用于同步计划状态与对话定位）。 */
+  planStepId?: string;
   sourceTool?: string;
   /** 子代理模型请求累计估算量，与主任务上下文分开。 */
   childUsage?: { requests: number; inputTokens: number; outputTokens: number };
   /** 子任务绑定的服务器（主 Agent 自己的步骤为空）。 */
   server?: string;
+  /** 实际执行目录，旧记录可能没有。 */
+  cwd?: string;
   serverId?: string;
   sessionId?: string;
   /** 子任务在父任务里的稳定 id。 */

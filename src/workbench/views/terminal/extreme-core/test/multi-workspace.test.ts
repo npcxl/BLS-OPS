@@ -228,6 +228,36 @@ describe("异步回写按归属落库", () => {
     );
   });
 
+  it("多任务并发流式更新不改写 updatedAt，防止左侧任务列表上下乱跳", () => {
+    enter("srv-a", "aliyun", "sess-a1", "root@10.0.0.1:22");
+    const a = store().workspaceId!;
+    store().pushMessage({ id: "a-u", role: "user", text: "任务 A" });
+    store().pushMessage({ id: "a-r", role: "assistant", text: "" });
+    store().addWorkspace([]);
+    const b = store().workspaceId!;
+    store().pushMessage({ id: "b-u", role: "user", text: "任务 B" });
+    store().pushMessage({ id: "b-r", role: "assistant", text: "" });
+
+    // 明确拉开两个并发任务的初始 updatedAt（B 更新，排在 A 前面）
+    useExtremeStore.setState((state) => ({
+      workspaces: state.workspaces.map((item) =>
+        item.id === a ? { ...item, updatedAt: 1000 } : item.id === b ? { ...item, updatedAt: 2000 } : item,
+      ),
+    }));
+
+    // 模拟 A、B 交替收到流式文本增量与后台助手消息：两者的 updatedAt 均保持不变
+    store().patchMessageIn(a, "a-r", { text: "A 正在输出..." });
+    store().appendToMessage("b-r", "B 正在输出...");
+    store().pushMessageTo(a, { id: "a-done", role: "assistant", text: "A 完成" });
+
+    expect(workspace(a).updatedAt).toBe(1000);
+    expect(workspace(b).updatedAt).toBe(2000);
+
+    // 只有用户主动在 A 里再发新提问时，A 的 updatedAt 才会上移
+    store().pushMessageTo(a, { id: "a-u2", role: "user", text: "A 追加新提问" });
+    expect(workspace(a).updatedAt).toBeGreaterThan(2000);
+  });
+
   it("给非当前对话追加消息不会出现在当前界面", () => {
     enter("srv-a", "生产", "sess-a1", "root@10.0.0.1:22");
     const a = store().workspaceId!;

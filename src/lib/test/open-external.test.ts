@@ -36,6 +36,14 @@ describe("external links", () => {
     expect(h.invoke).not.toHaveBeenCalled();
   });
 
+  it("uses the desktop opener when the frontend scope rejects an HTTP URL", async () => {
+    const url = "https://example.com/?a=1&b=2";
+    h.openUrl.mockRejectedValueOnce(new Error(`Not allowed to open url ${url}`));
+    h.invoke.mockResolvedValueOnce(undefined);
+    await expect(openExternal(url)).resolves.toBe(true);
+    expect(h.invoke).toHaveBeenCalledWith("open_external_url", { url, browser: "default" });
+  });
+
   it("reports failure only when every path fails", async () => {
     h.openUrl.mockRejectedValue(new Error("no handler"));
     h.invoke.mockRejectedValue(new Error("spawn failed"));

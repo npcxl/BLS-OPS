@@ -418,14 +418,16 @@ pub async fn extreme_chat_export(
     state: State<'_, AppState>,
     path: String,
     workspace_ids: Option<Vec<String>>,
+    server_mode: Option<String>,
 ) -> OpsResult<crate::extreme_chat_archive::ExtremeChatExportSummary> {
     let target = chat_archive_path(&path)?;
     let conn = state.db.open().map_err(db_error)?;
-    crate::extreme_chat_archive::export_chats(
+    crate::extreme_chat_archive::export_chats_with_mode(
         &conn,
         &target,
         workspace_ids.as_deref(),
         env!("CARGO_PKG_VERSION"),
+        server_mode.as_deref(),
     )
     .map_err(|error| OpsError::from_stage("io", error))
 }
@@ -445,10 +447,13 @@ pub async fn extreme_chat_import_preview(
 pub async fn extreme_chat_import(
     state: State<'_, AppState>,
     path: String,
+    assignments: Option<std::collections::HashMap<String, String>>,
+    options: Option<crate::extreme_chat_archive::ExtremeChatImportOptions>,
 ) -> OpsResult<crate::extreme_chat_archive::ExtremeChatImportResult> {
     let target = chat_archive_path(&path)?;
     let mut conn = state.db.open().map_err(db_error)?;
-    crate::extreme_chat_archive::import_chats(&mut conn, &target)
+    let opts = options.unwrap_or_default();
+    crate::extreme_chat_archive::import_chats_with_options(&mut conn, &target, assignments, &opts)
         .map_err(|error| OpsError::from_stage("io", error))
 }
 

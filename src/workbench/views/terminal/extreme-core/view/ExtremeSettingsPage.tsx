@@ -22,6 +22,7 @@ import {
   type ExtremeChatImportPreview,
 } from "@/api/ops-api";
 import { isMacOS, modKeyLabel } from "@/lib/platform";
+import { useDomainStore } from "@/stores/domain-store";
 import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
 import {
   appendImportedWorkspaces,
@@ -57,6 +58,12 @@ import { AiProviderSettings } from "@/workbench/settings-ai";
 import { SettingsLayout, type SettingsNavItem } from "@/workbench/SettingsLayout";
 import { useSettingsNavigation, type ExtremeSettingsCategory } from "@/workbench/settings-navigation";
 import { ListGroup, Switch } from "@/workbench/settings-parts";
+import { ExtremeAppearanceCards } from "./ExtremeAppearanceCards";
+import {
+  DEFAULT_EXTREME_CHAT_IMPORT_OPTIONS,
+  ExtremeChatImportModal,
+  type ExtremeChatImportOptionDraft,
+} from "./ExtremeChatImportModal";
 
 const CATEGORIES: readonly SettingsNavItem<ExtremeSettingsCategory>[] = [
   { id: "models", title: "模型与供应商", icon: Cpu },
@@ -200,6 +207,13 @@ export function ExtremeSettingsPage({
   /** 会话选择在独立弹窗中完成。 */
   const [exportPickerOpen, setExportPickerOpen] = useState(false);
   const [exportSelected, setExportSelected] = useState<string[]>([]);
+  const [exportServerMode, setExportServerMode] = useState<"included" | "assign">("included");
+  const [importAssignments, setImportAssignments] = useState<Record<string, string>>({});
+  const [importOptions, setImportOptions] = useState<ExtremeChatImportOptionDraft>(() => ({
+    ...DEFAULT_EXTREME_CHAT_IMPORT_OPTIONS,
+  }));
+  const servers = useDomainStore((state) => state.servers);
+  const refreshServers = useDomainStore((state) => state.refreshServers);
 
   useEffect(() => {
     let live = true;
@@ -334,7 +348,7 @@ export function ExtremeSettingsPage({
         if (!(await flushWorkspacesToDb())) {
           throw new Error(t("对话同步失败，未导出备份。请检查存储状态后重试。"));
         }
-        const summary = await opsApi.extremeChatExport(path, exportSelected);
+        const summary = await opsApi.extremeChatExport(path, exportSelected, exportServerMode);
         setExportPickerOpen(false);
         setArchiveNotice({
           tone: "success",
@@ -355,7 +369,7 @@ export function ExtremeSettingsPage({
         setArchiveBusy(null);
       }
     },
-    [exportSelected, t],
+    [exportSelected, exportServerMode, t],
   );
 
   const handlePickImportArchive = useCallback(async () => {
@@ -369,6 +383,8 @@ export function ExtremeSettingsPage({
       });
       if (!picked || Array.isArray(picked)) return;
       const preview = await opsApi.extremeChatImportPreview(picked);
+      setImportAssignments({});
+      setImportOptions({ ...DEFAULT_EXTREME_CHAT_IMPORT_OPTIONS });
       setPendingImport({ path: picked, preview });
     } catch (cause) {
       setArchiveNotice({ tone: "danger", text: toErrorMessage(cause) });
@@ -382,11 +398,25 @@ export function ExtremeSettingsPage({
     setArchiveBusy("import");
     setArchiveNotice(null);
     try {
-      const result = await opsApi.extremeChatImport(pendingImport.path);
+      const isAssign = pendingImport.preview.serverMode === "assign";
+      const result = await opsApi.extremeChatImport(
+        pendingImport.path,
+        isAssign ? importAssignments : undefined,
+        {
+          pinToTop: importOptions.pinToTop,
+          markImportedTitle: importOptions.markImportedTitle,
+          titleSuffix: t("（导入）"),
+          matchServerByHost: isAssign ? false : importOptions.matchServerByHost,
+        },
+      );
       const imported = Array.isArray(result.workspaces)
         ? (result.workspaces as unknown as ExtremeWorkspace[])
         : [];
       appendImportedWorkspaces(imported);
+      let refreshFailed = false;
+      if (pendingImport.preview.serverMode === "included") {
+        try { await refreshServers(); } catch { refreshFailed = true; }
+      }
       setPendingImport(null);
       setArchiveNotice({
         tone: "success",
@@ -397,14 +427,14 @@ export function ExtremeSettingsPage({
             messages: result.importedMessages,
             tasks: result.importedTasks,
           },
-        ),
+        ) + (refreshFailed ? ` ${t("服务器列表刷新失败，请重新打开应用后查看。")}` : ""),
       });
     } catch (cause) {
       setArchiveNotice({ tone: "danger", text: toErrorMessage(cause) });
     } finally {
       setArchiveBusy(null);
     }
-  }, [pendingImport, t]);
+  }, [pendingImport, importAssignments, importOptions, refreshServers, t]);
 
   return (
     <SettingsLayout
@@ -799,6 +829,10 @@ export function ExtremeSettingsPage({
         </Section>
 
         <Section hidden={category !== "appearance"}>
+          <ExtremeAppearanceCards
+            value={settings.appearance}
+            onChange={(appearance) => settings.update({ appearance })}
+          />
           <Toggle
             label={t("跟随最新回复")}
             description={t("在底部时平滑跟随；向上阅读时暂停，点「回到底部」恢复。")}
@@ -821,13 +855,14 @@ export function ExtremeSettingsPage({
           </Row>
           <Row
             label={t("动效")}
-            hint={t("跟随系统会尊重系统的减弱动效偏好；减弱后只压缩时长，不改变结果。")}
+            hint={t("跟随系统会尊重系统的减弱动效偏好；选择正常动效可在应用内恢复加载动画。")}
           >
             <SelectBox
               testId="motion-mode"
               value={settings.motion}
               options={[
                 { value: "system", label: t("跟随系统") },
+                { value: "normal", label: t("正常动效") },
                 { value: "reduced", label: t("减弱动效") },
               ]}
               onChange={(value: MotionMode) => settings.update({ motion: value })}
@@ -864,6 +899,17 @@ export function ExtremeSettingsPage({
               {archiveNotice.text}
             </p>
           )}
+          <fieldset className="mb-3 space-y-2 rounded-xl bg-fg/[0.03] p-3">
+            <legend className="text-12 font-medium text-fg">{t("服务器关联方式")}</legend>
+            <label className="flex items-start gap-2 text-11 text-fg">
+              <input type="radio" name="chat-server-mode" checked={exportServerMode === "included"} onChange={() => setExportServerMode("included")} />
+              <span>{t("关联服务器导出：同时备份服务器和跳板机配置，导入时匹配或创建并关联；不包含密码、私钥和凭据，新建的服务器需重新配置；服务器分组不导出。")}</span>
+            </label>
+            <label className="flex items-start gap-2 text-11 text-fg">
+              <input type="radio" name="chat-server-mode" checked={exportServerMode === "assign"} onChange={() => setExportServerMode("assign")} />
+              <span>{t("不导出服务器配置：导入时为每条对话选择已有服务器。历史服务记录仅供参考，需要重新检查。")}</span>
+            </label>
+          </fieldset>
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-12 text-fg-muted">{t("已选 {{n}} / {{total}}", { n: exportSelected.length, total: exportCandidates.length })}</span>
             <Button variant="ghost" size="xs" onClick={() => setExportSelected(allExportSelected ? [] : exportCandidates.map((item) => item.id))}>
@@ -883,91 +929,19 @@ export function ExtremeSettingsPage({
         </div>
       </Modal>
 
-      <Modal
-        open={pendingImport !== null}
-        width={480}
-        title={t("导入对话")}
-        description={
-          pendingImport
-            ? t("来自 {{path}} · 版本 {{version}} · {{size}}", {
-                path: pendingImport.path,
-                version: pendingImport.preview.appVersion || "—",
-                size: formatArchiveSize(pendingImport.preview.bytes),
-              })
-            : undefined
-        }
-        onClose={() => {
-          if (archiveBusy !== "import") setPendingImport(null);
-        }}
-      >
-        {pendingImport && (
-          <div data-testid="extreme-chat-import-modal" className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2 rounded-[10px] bg-fg/[0.04] px-3 py-2 text-11 text-fg">
-              <span>
-                {t("{{workspaces}} 条对话 · {{messages}} 条消息 · {{tasks}} 条任务", {
-                  workspaces: pendingImport.preview.workspaces,
-                  messages: pendingImport.preview.messages,
-                  tasks: pendingImport.preview.tasks,
-                })}
-              </span>
-            </div>
-
-            {pendingImport.preview.items.length > 0 && (
-              <div className="max-h-48 overflow-y-auto rounded-[10px] bg-fg/[0.03] p-1">
-                {pendingImport.preview.items.slice(0, 8).map((item, idx) => (
-                  <div
-                    key={`${item.title}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-11"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-fg">
-                      {item.title || t("未命名对话")}
-                    </span>
-                    {item.server && (
-                      <span className="shrink-0 truncate text-10 text-fg-subtle">
-                        {item.server}
-                      </span>
-                    )}
-                    <span className="shrink-0 font-mono text-10 text-fg-subtle">
-                      {t("{{n}} 条消息", { n: item.messages })}
-                    </span>
-                  </div>
-                ))}
-                {pendingImport.preview.items.length > 8 && (
-                  <p className="px-2.5 py-1 text-10 text-fg-subtle">
-                    {t("其余 {{n}} 条对话", { n: pendingImport.preview.items.length - 8 })}
-                  </p>
-                )}
-              </div>
-            )}
-
-            <p className="text-11 leading-relaxed text-fg-muted">
-              {t(
-                "导入将以新增方式保存，所有对话与关联任务均会重新分配全新 ID，不会覆盖或影响现有记录。",
-              )}
-            </p>
-
-            <div className="mt-1 flex items-center justify-end gap-2">
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={archiveBusy === "import"}
-                onClick={() => setPendingImport(null)}
-              >
-                {t("取消")}
-              </Button>
-              <Button
-                variant="secondary"
-                size="xs"
-                data-testid="extreme-chat-import-confirm"
-                disabled={archiveBusy === "import"}
-                onClick={() => void handleConfirmImport()}
-              >
-                {archiveBusy === "import" ? t("导入中…") : t("确认导入（新增）")}
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      <ExtremeChatImportModal
+        pendingImport={pendingImport}
+        busy={archiveBusy === "import"}
+        errorText={archiveNotice?.tone === "danger" ? archiveNotice.text : null}
+        servers={servers}
+        assignments={importAssignments}
+        onAssignmentsChange={setImportAssignments}
+        options={importOptions}
+        onOptionsChange={setImportOptions}
+        formatSize={formatArchiveSize}
+        onClose={() => setPendingImport(null)}
+        onConfirm={() => void handleConfirmImport()}
+      />
     </SettingsLayout>
   );
 }

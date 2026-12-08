@@ -15,8 +15,10 @@
  * 5. `useReducedMotion`：减少动态效果时不做缓动，直接落到目标值。
  */
 import {
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -109,12 +111,20 @@ const LineSidebar = ({
   const reduce = useReducedMotion();
   const listRef = useRef<HTMLUListElement>(null);
   const itemRefs = useRef<(HTMLLIElement | null)[]>([]);
-  const targetsRef = useRef<number[]>([]);
+  const centersRef = useRef<number[]>([]);
   const currentRef = useRef<number[]>([]);
+  const writtenRef = useRef<number[]>([]);
+  const hoveringRef = useRef(false);
+  const pointerClientYRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastRef = useRef(0);
   const smoothingRef = useRef(smoothing);
   const reduceRef = useRef(reduce);
+  const falloffRef = useRef(falloff);
+  const proximityRef = useRef(proximityRadius);
+  const itemGapRef = useRef(itemGap);
+  const showLabelRef = useRef(showLabel);
+  const itemCountRef = useRef(items.length);
   const [innerActive, setInnerActive] = useState<number | null>(defaultActive);
   /** 受控优先；`undefined` 才算非受控（`null` 是"没有高亮"的有效值）。 */
   const resolvedActive = activeIndex !== undefined ? activeIndex : innerActive;
@@ -123,28 +133,97 @@ const LineSidebar = ({
   activeRef.current = resolvedActive;
   smoothingRef.current = smoothing;
   reduceRef.current = reduce;
+  falloffRef.current = falloff;
+  proximityRef.current = proximityRadius;
+  itemGapRef.current = itemGap;
+  showLabelRef.current = showLabel;
+  itemCountRef.current = items.length;
 
-  // Single rAF loop that eases every item's --effect toward its target using
-  // frame-rate independent exponential smoothing, so color, shift and scale
-  // all move together without staggering CSS transitions.
+  // 仅在刻度数量或间距变化时缓存各刻度中心坐标，避免 pointermove 期间循环读取 offsetTop 触发强制同步重排。
+  useLayoutEffect(() => {
+    const count = items.length;
+    const centers = new Array<number>(count);
+    if (!showLabel) {
+      // 刻度模式下每行固定 10px 高 + itemGap 间距（首行含 py-2 = 8px 上内边距）。
+      const step = 10 + itemGap;
+      for (let i = 0; i < count; i++) {
+        centers[i] = 8 + i * step + 5;
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        const el = itemRefs.current[i];
+        centers[i] = el ? el.offsetTop + el.offsetHeight / 2 : 0;
+      }
+    }
+    centersRef.current = centers;
+    currentRef.current.length = count;
+    writtenRef.current.length = count;
+    for (let i = 0; i < count; i++) {
+      if (currentRef.current[i] === undefined) currentRef.current[i] = 0;
+      if (writtenRef.current[i] === undefined) writtenRef.current[i] = -1;
+    }
+  }, [items.length, itemGap, showLabel]);
+
+  // Single continuous rAF loop: never cancelled on pointermove.
+  // Reads list top at most once per frame, updates only changed ticks, and drives
+  // pure GPU compositor properties (transform + opacity) at locked 60/120fps.
   const runFrame = useCallback((now: number) => {
-    const dt = Math.min((now - lastRef.current) / 1000, 0.05);
+    const dt = Math.min(Math.max((now - lastRef.current) / 1000, 0.001), 0.05);
     lastRef.current = now;
     const tau = Math.max(smoothingRef.current, 1) / 1000;
     const k = reduceRef.current ? 1 : 1 - Math.exp(-dt / tau);
+    const ease = FALLOFF_CURVES[falloffRef.current] ?? FALLOFF_CURVES.smooth;
+    const active = activeRef.current;
+    const hovering = hoveringRef.current && pointerClientYRef.current !== null;
+    const radius = Math.max(proximityRef.current, 1);
+
+    let pointerY = 0;
+    if (hovering && listRef.current) {
+      pointerY = (pointerClientYRef.current as number) - listRef.current.getBoundingClientRect().top;
+    }
 
     let moving = false;
-    const items = itemRefs.current;
-    for (let i = 0; i < items.length; i++) {
-      const el = items[i];
+    const count = itemCountRef.current;
+    const nodes = itemRefs.current;
+    const centers = centersRef.current;
+    const curArr = currentRef.current;
+    const writtenArr = writtenRef.current;
+
+    for (let i = 0; i < count; i++) {
+      const el = nodes[i];
       if (!el) continue;
-      const target = Math.max(targetsRef.current[i] || 0, activeRef.current === i ? 1 : 0);
-      const cur = currentRef.current[i] || 0;
+
+      let pointerWave = 0;
+      if (hovering) {
+        const distance = Math.abs(pointerY - (centers[i] ?? 0));
+        if (distance < radius) {
+          pointerWave = ease(1 - distance / radius);
+        }
+      }
+
+      let activeWave = 0;
+      if (active !== null) {
+        const stepDist = Math.abs(i - active);
+        if (stepDist === 0) {
+          activeWave = 1;
+        } else if (!hovering && stepDist < 4) {
+          // 未悬停时以当前活跃刻度为中心形成对称波浪渐变，与指针靠近时的弧线一致。
+          activeWave = ease(Math.max(0, 1 - stepDist / 4));
+        }
+      }
+
+      const target = pointerWave > activeWave ? pointerWave : activeWave;
+      const cur = curArr[i] || 0;
       const next = cur + (target - cur) * k;
-      const settled = reduceRef.current || Math.abs(target - next) < 0.0015;
+      const settled = reduceRef.current || Math.abs(target - next) < 0.001;
       const value = settled ? target : next;
-      currentRef.current[i] = value;
-      el.style.setProperty('--effect', value.toFixed(4));
+      curArr[i] = value;
+
+      const prevWritten = writtenArr[i] ?? -1;
+      if (Math.abs(value - prevWritten) >= 0.0005 || (settled && value !== prevWritten)) {
+        writtenArr[i] = value;
+        el.style.setProperty('--effect', value.toFixed(4));
+      }
       if (!settled) moving = true;
     }
 
@@ -152,35 +231,24 @@ const LineSidebar = ({
   }, []);
 
   const startLoop = useCallback(() => {
-    if (rafRef.current != null) {
-      cancelAnimationFrame(rafRef.current);
-    }
-    lastRef.current = performance.now();
+    // 绝不取消正在进行的 rAF：高频 pointermove 下只更新指针坐标，由单条 rAF 连续平滑推进。
+    if (rafRef.current != null) return;
+    lastRef.current = performance.now() - 16;
     rafRef.current = requestAnimationFrame(runFrame);
   }, [runFrame]);
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLUListElement>) => {
-      const list = listRef.current;
-      if (!list) return;
-      const rect = list.getBoundingClientRect();
-      const pointerY = e.clientY - rect.top;
-      const ease = FALLOFF_CURVES[falloff] ?? FALLOFF_CURVES.linear;
-      const items = itemRefs.current;
-      for (let i = 0; i < items.length; i++) {
-        const el = items[i];
-        if (!el) continue;
-        const center = el.offsetTop + el.offsetHeight / 2;
-        const distance = Math.abs(pointerY - center);
-        targetsRef.current[i] = ease(Math.max(0, 1 - distance / proximityRadius));
-      }
+      hoveringRef.current = true;
+      pointerClientYRef.current = e.clientY;
       startLoop();
     },
-    [falloff, proximityRadius, startLoop]
+    [startLoop]
   );
 
   const handlePointerLeave = useCallback(() => {
-    targetsRef.current = targetsRef.current.map(() => 0);
+    hoveringRef.current = false;
+    pointerClientYRef.current = null;
     startLoop();
   }, [startLoop]);
 
@@ -194,7 +262,7 @@ const LineSidebar = ({
 
   useEffect(() => {
     startLoop();
-  }, [resolvedActive, startLoop]);
+  }, [resolvedActive, items.length, startLoop]);
 
   useEffect(
     () => () => {
@@ -237,14 +305,17 @@ const LineSidebar = ({
         ref={listRef}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
-        className={`m-0 flex list-none flex-col [gap:var(--item-gap)] ${showLabel ? 'py-4' : 'py-0'}`}
+        onWheel={() => {
+          if (hoveringRef.current) startLoop();
+        }}
+        className={`m-0 flex list-none flex-col [gap:var(--item-gap)] ${showLabel ? 'py-4' : 'py-2'}`}
       >
         {items.map((label, index) => {
           const current = resolvedActive === index;
           if (!showLabel) {
             /*
-             * 刻度模式：线在流内，外面是真正的 button，点击区域 28×16，
-             * 键盘可聚焦、Enter / Space 原生触发。
+             * 刻度模式：紧凑细尺样式（单行 10px 高 × 20px 宽，点击仍顺手），
+             * 仅由 GPU 合成属性（transform + opacity）驱动波浪形变，零主线程重绘与 transition 冲突。
              */
             const tick = (
               <button
@@ -252,23 +323,27 @@ const LineSidebar = ({
                 aria-label={itemLabel?.(index, label)}
                 aria-current={current ? 'true' : undefined}
                 onClick={() => handleClick(index, label)}
-                className="group flex h-4 w-7 cursor-pointer touch-manipulation items-center border-0 bg-transparent p-0 outline-none select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                className="group flex h-2.5 w-5 cursor-pointer touch-manipulation items-center border-0 bg-transparent p-0 outline-none select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 <span
                   aria-hidden="true"
-                  className="block h-[length:var(--marker-thickness)] w-[length:var(--marker-length)] origin-left [background-color:color-mix(in_srgb,var(--accent-color)_calc(var(--effect,0)*100%),var(--marker-color))] [transform:scaleX(calc(0.7+var(--effect,0)*0.5))] group-focus-visible:[background-color:var(--accent-color)] group-focus-visible:[transform:scaleX(1)]"
+                  className={
+                    current
+                      ? 'block h-[length:var(--marker-thickness)] w-[length:var(--marker-length)] origin-left rounded-full will-change-[transform,opacity] [background-color:var(--accent-color)] [transform:translateZ(0)_scaleX(calc(var(--tick-scale)+var(--effect,0)*(1-var(--tick-scale))))]'
+                      : 'block h-[length:var(--marker-thickness)] w-[length:var(--marker-length)] origin-left rounded-full will-change-[transform,opacity] [background-color:var(--marker-color)] [opacity:calc(0.36+var(--effect,0)*0.34)] [transform:translateZ(0)_scaleX(calc(var(--tick-scale)+var(--effect,0)*(1-var(--tick-scale))))] group-hover:[background-color:var(--accent-color)] group-hover:opacity-100 group-focus-visible:[background-color:var(--accent-color)] group-focus-visible:opacity-100 group-focus-visible:[transform:translateZ(0)_scaleX(1)]'
+                  }
                 />
               </button>
             );
             return (
               <li
-                key={`${label}-${index}`}
+                key={index}
                 ref={el => {
                   itemRefs.current[index] = el;
                 }}
                 data-line-item={index}
                 data-active={current ? '' : undefined}
-                className="relative flex h-4 w-7 flex-none items-center"
+                className="relative flex h-2.5 w-5 flex-none items-center"
               >
                 {wrapTick ? wrapTick(index, label, tick) : tick}
               </li>
@@ -309,4 +384,4 @@ const LineSidebar = ({
   );
 };
 
-export default LineSidebar;
+export default memo(LineSidebar);

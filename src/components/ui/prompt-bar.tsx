@@ -111,6 +111,12 @@ export interface PromptBarProps {
   /** 受控附件名（右栏勾选的结果）；不传时由 `onAttach` 往内部列表里加。 */
   attachments?: string[];
   onAttachmentsChange?: (files: string[]) => void;
+  /** 按精确下标移除附件，避免同名文件无法移除。 */
+  onRemoveAttachmentAt?: (index: number) => void;
+  /** 悬停附件胶囊时的预览内容（如文本文件前 5 行）。 */
+  renderAttachmentPreview?: (file: string, index: number) => ReactNode;
+  /** 拦截纯文本粘贴：返回 true 表示调用方已接管（例如转为 `.txt` 附件），阻止写入输入框。 */
+  onPasteText?: (text: string) => boolean;
   placeholder?: string;
   sources?: PromptBarSource[];
   commands?: PromptBarCommand[];
@@ -128,6 +134,8 @@ export interface PromptBarProps {
   busy?: boolean;
   /** 外部原因禁止发送（如服务器未连接）：按钮禁用并给出原因，草稿仍可编辑。 */
   sendDisabled?: boolean;
+  /** A controlled composer may supply sendable context outside the text field. */
+  canSendWithoutText?: boolean;
   sendDisabledReason?: string;
   /** 运行中输入正文时，发送键的语义提示（如「加入队列」/「补充给当前任务」）。 */
   busySendLabel?: string;
@@ -257,6 +265,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onEffortChange,
   busy = false,
   sendDisabled = false,
+  canSendWithoutText = false,
   sendDisabledReason,
   busySendLabel,
   sendOnModEnter = false,
@@ -269,6 +278,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onChange,
   attachments: controlledAttachments,
   onAttachmentsChange,
+  onRemoveAttachmentAt,
+  renderAttachmentPreview,
+  onPasteText,
   background = '#27272a',
   color = '#f5f5f5',
   menuBackground = '#323236',
@@ -360,7 +372,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const cursor = Math.min(active, Math.max(0, list.length - 1));
   // 本项目只发正文：附件是右栏勾选的上下文，不能单独发空消息。
   // sendDisabled 只拦发送，不拦 busy 时的「停止」—— 断连了也要能停。
-  const canSend = draft.trim().length > 0 && !sendDisabled;
+  const hasSendContent = draft.trim().length > 0 || canSendWithoutText;
+  const canSend = hasSendContent && !sendDisabled;
   const armed = busy || canSend;
   const controlledEffortIndex = effortValue !== undefined ? efforts.indexOf(effortValue) : -1;
   const activeEffortIndex = controlledEffortIndex >= 0 ? controlledEffortIndex : effortIndex;
@@ -580,7 +593,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
   };
   const stepAt = (i: number) => `calc(${EDGE}px + (100% - ${EDGE * 2}px) * ${i / Math.max(1, efforts.length - 1)})`;
-  const fillAt = (i: number) => (i === efforts.length - 1 ? '100%' : `calc(${stepAt(i)} + 7px)`);
+  const fillAt = (i: number) => (i === efforts.length - 1 ? '100%' : `calc(${stepAt(i)} + ${EDGE}px)`);
 
   const pick = (row: Row) => {
     if (open === 'model') {
@@ -678,7 +691,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         e.preventDefault();
         setDismissed(true);
         closeMenus();
-      } else if (busy && draft.trim().length === 0) {
+      } else if (busy && !hasSendContent) {
         // Codex 交互：输入为空、无弹层时按 Esc 停止当前运行。
         e.preventDefault();
         latest.current.onStop?.();
@@ -786,8 +799,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
                         style={{ left: stepAt(i) }}
                       />
                     ))}
-                    <span className="absolute -top-[3px] -ml-[7px] h-7 w-3.5 rounded-[8px] shadow-[0_2px_6px_rgba(0,0,0,0.25)] [left:var(--pb-effort-x)] [background:var(--pb-ink)] [transition:left_220ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:[transition:none]">
-                      <span className="prompt-effort-pulse absolute inset-0 rounded-[8px] [background:var(--pb-spark)] [opacity:var(--effort-opacity)]" />
+                    <span className="absolute top-0 -ml-[11px] size-[22px] rounded-full shadow-[0_2px_6px_rgba(0,0,0,0.25)] [left:var(--pb-effort-x)] [background:var(--pb-ink)] [transition:left_220ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:[transition:none]">
+                      <span className="prompt-effort-pulse absolute inset-0 rounded-full [background:var(--pb-spark)] [opacity:var(--effort-opacity)]" />
                     </span>
                   </div>
                 </>
@@ -874,27 +887,47 @@ const PromptBar: React.FC<PromptBarProps> = ({
       >
         {attachments.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
-            {attachments.map((file, i) => (
-              <span
-                key={`${file}-${i}`}
-                className="inline-flex h-[26px] items-center gap-1.5 rounded-lg pr-1 pl-2 text-11 [animation:prompt-bar-pop_200ms_cubic-bezier(0.23,1,0.32,1)_both] [background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] motion-reduce:[animation:none]"
-              >
-                {renderAttachmentIcon ? (
-                  renderAttachmentIcon(file)
-                ) : (
-                  <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
-                )}
-                <span className="max-w-[144px] truncate">{file}</span>
-                <button
-                  type="button"
-                  className="inline-grid h-[18px] w-[18px] cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent p-0 text-inherit opacity-60 outline-none [transition:opacity_120ms_ease,background-color_120ms_ease] hover:opacity-100 hover:[background:color-mix(in_srgb,var(--pb-ink)_10%,transparent)]"
-                  aria-label={t('Remove {{file}}', { file })}
-                  onClick={() => setAttachments(a => a.filter((_, j) => j !== i))}
+            {attachments.map((file, i) => {
+              const preview = renderAttachmentPreview?.(file, i);
+              const content = (
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  {renderAttachmentIcon ? (
+                    renderAttachmentIcon(file)
+                  ) : (
+                    <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
+                  )}
+                  <span className="max-w-[144px] truncate">{file}</span>
+                </span>
+              );
+              return (
+                <span
+                  key={`${file}-${i}`}
+                  className="inline-flex h-[26px] items-center gap-1.5 rounded-lg pr-1 pl-2 text-11 [animation:prompt-bar-pop_200ms_cubic-bezier(0.23,1,0.32,1)_both] [background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] motion-reduce:[animation:none]"
                 >
-                  <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
-                </button>
-              </span>
-            ))}
+                  {preview ? (
+                    <Tooltip label={preview} className="extreme-context-tooltip">
+                      {content}
+                    </Tooltip>
+                  ) : (
+                    content
+                  )}
+                  <button
+                    type="button"
+                    className="inline-grid h-[18px] w-[18px] cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent p-0 text-inherit opacity-60 outline-none [transition:opacity_120ms_ease,background-color_120ms_ease] hover:opacity-100 hover:[background:color-mix(in_srgb,var(--pb-ink)_10%,transparent)]"
+                    aria-label={t('Remove {{file}}', { file })}
+                    onClick={() => {
+                      if (onRemoveAttachmentAt) {
+                        onRemoveAttachmentAt(i);
+                      } else {
+                        setAttachments(a => a.filter((_, j) => j !== i));
+                      }
+                    }}
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         ) : null}
 
@@ -911,6 +944,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
             setDismissed(false);
             closeMenus();
             setActive(0);
+          }}
+          onPaste={e => {
+            const pasted = e.clipboardData?.getData('text/plain');
+            if (pasted && onPasteText?.(pasted)) {
+              e.preventDefault();
+            }
           }}
           onKeyDown={onKeyDown}
         />

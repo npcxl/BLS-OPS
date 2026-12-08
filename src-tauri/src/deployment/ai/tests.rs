@@ -768,7 +768,7 @@ fn tool_round_sends_reasoning_effort_and_returns_reasoning_content() {
         &AiCancel::new(),
         Some(512),
         Some("high"),
-        |_| {},
+        |_, _| {},
     ))
     .expect("tool reply");
 
@@ -787,6 +787,37 @@ fn tool_round_sends_reasoning_effort_and_returns_reasoning_content() {
 }
 
 #[test]
+fn tool_stream_preserves_provider_phases_and_excludes_internal_text() {
+    let server = MockServer::spawn(vec![tool_round_reply(sse(&[
+        r#"{"choices":[{"delta":{"phase":"analysis","content":"private"}}]}"#,
+        r#"{"choices":[{"delta":{"phase":"commentary","content":"Checking."}}]}"#,
+        r#"{"choices":[{"delta":{"phase":"final"}}]}"#,
+        r#"{"choices":[{"delta":{"content":"Ready."}}]}"#,
+    ]))]);
+    let mut visible = Vec::new();
+    let reply = block_on(advisor(&server, "test-key").chat_with_tools_stream(
+        vec![],
+        serde_json::json!([]),
+        &AiCancel::new(),
+        Some(512),
+        Some("high"),
+        |text, phase| visible.push((text.to_owned(), phase.map(str::to_owned))),
+    ))
+    .expect("reply");
+    assert_eq!(
+        visible,
+        vec![
+            ("Checking.".into(), Some("commentary".into())),
+            ("Ready.".into(), Some("final".into())),
+        ]
+    );
+    assert_eq!(reply.content, "Ready.");
+    // Without a subsequent tool round, private reasoning is not replayed to the provider.
+    assert!(reply.message.get("reasoning_content").is_none());
+    assert_eq!(reply.message["content"], "Checking.Ready.");
+}
+
+#[test]
 fn default_effort_keeps_temperature_and_omits_reasoning_effort() {
     let server = MockServer::spawn(vec![tool_round_reply(sse(&[
         r#"{"choices":[{"delta":{"content":"机器正常。"}}]}"#,
@@ -800,7 +831,7 @@ fn default_effort_keeps_temperature_and_omits_reasoning_effort() {
         &AiCancel::new(),
         Some(512),
         None,
-        |_| {},
+        |_, _| {},
     ))
     .expect("reply");
 

@@ -291,6 +291,9 @@ pub struct AgentResumeRequest {
     /// 回复语言覆盖（`zh` / `en`）；不传 = 跟随界面语言。
     #[serde(default)]
     pub reply_language: Option<String>,
+    /// 恢复执行时用户追加或调整的补充需求（可选）。
+    #[serde(default)]
+    pub extra_instruction: Option<String>,
 }
 
 /// 把历史 `plan_json`（DeployStep[]）还原成 Agent 步骤。
@@ -462,6 +465,30 @@ fn resume_brief(record: &ExtremeTaskRecord, steps: &[AgentStep], cwd: &str, lang
     )
 }
 
+fn apply_resume_extra_instruction(
+    brief: &mut String,
+    goal: &mut String,
+    extra: Option<&str>,
+    lang: Lang,
+) {
+    let Some(trimmed) = extra.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    brief.push_str(&match lang {
+        Lang::Zh => format!(
+            "\n【用户补充需求】用户在恢复执行时追加了新要求：\n{trimmed}\n请先按规则只读核对已完成步骤，再在继续执行时一并满足该补充需求；如与旧步骤冲突，以用户最新补充需求为准。\n"
+        ),
+        Lang::En => format!(
+            "\n[Additional user requirement] The user added an instruction when resuming:\n{trimmed}\nVerify completed steps read-only first, then fulfill this additional requirement as you continue; if it conflicts with older steps, follow the user's latest instruction.\n"
+        ),
+    });
+    let label = match lang {
+        Lang::Zh => "补充需求：",
+        Lang::En => "Additional requirement: ",
+    };
+    *goal = format!("{goal}\n\n{label}{trimmed}");
+}
+
 /// 从检查点恢复执行（任务历史里「继续执行」）。
 #[tauri::command]
 pub async fn agent_resume(
@@ -558,6 +585,12 @@ pub async fn agent_resume(
     if let Some(plan) = request.plan.as_ref() {
         brief.push_str(&plan_status_block(plan, lang));
     }
+    apply_resume_extra_instruction(
+        &mut brief,
+        &mut goal,
+        request.extra_instruction.as_deref(),
+        lang,
+    );
     let permission_mode = PermissionMode::from_wire(
         request.permission_mode.as_deref(),
         request.auto_approve_writes,
@@ -1023,5 +1056,39 @@ mod tests {
         assert_eq!(steps[2].state, "failed");
         assert_eq!(steps[2].category, None);
         assert_eq!(steps[2].blocked, None);
+    }
+
+    #[test]
+    fn resume_extra_instruction_appends_in_zh_and_en() {
+        use super::{apply_resume_extra_instruction, Lang};
+        let mut brief_zh = String::from("原检查点");
+        let mut goal_zh = String::from("清理旧备份");
+        apply_resume_extra_instruction(
+            &mut brief_zh,
+            &mut goal_zh,
+            Some("  改为保留最近 3 份  "),
+            Lang::Zh,
+        );
+        assert!(brief_zh.contains("【用户补充需求】"));
+        assert!(brief_zh.contains("改为保留最近 3 份"));
+        assert!(goal_zh.contains("补充需求：改为保留最近 3 份"));
+
+        let mut brief_en = String::from("checkpoint");
+        let mut goal_en = String::from("Clean backups");
+        apply_resume_extra_instruction(
+            &mut brief_en,
+            &mut goal_en,
+            Some("Keep latest 3"),
+            Lang::En,
+        );
+        assert!(brief_en.contains("[Additional user requirement]"));
+        assert!(goal_en.contains("Additional requirement: Keep latest 3"));
+
+        // 空白补充不修改原检查点与目标
+        let mut brief_empty = String::from("orig");
+        let mut goal_empty = String::from("goal");
+        apply_resume_extra_instruction(&mut brief_empty, &mut goal_empty, Some("   "), Lang::Zh);
+        assert_eq!(brief_empty, "orig");
+        assert_eq!(goal_empty, "goal");
     }
 }

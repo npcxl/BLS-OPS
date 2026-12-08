@@ -1,4 +1,3 @@
-import { NotificationSurface } from "@/components/ui/notification-surface";
 /**
  * 输入区上方的**运行状态堆栈**：错误、确认条、连接/通知、停止与队列。
  *
@@ -6,10 +5,9 @@ import { NotificationSurface } from "@/components/ui/notification-surface";
  * 这里只负责呈现与把动作转发回对应入口。
  */
 import { useTranslation } from "react-i18next";
-import { X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { NoticePill } from "@/components/ui/copy-notice-surface";
 import { StatusNotice } from "@/components/ui/status";
-import { Tooltip } from "@/components/ui/tooltip";
 import type { ExtremeMessage, TerminalPane, WorkspacePane } from "@/stores/extreme-store";
 import { AgentApprovalCard } from "../AgentApprovalCard";
 import type { TaskCardModel } from "../task-view";
@@ -135,27 +133,15 @@ export function StatusStack({
           {/* 断连与重连反馈已收拢至右侧悬浮弹窗 `ServerConnectionPopover`，这里不再重复铺横幅。 */}
 
           {/*
-           * 操作反馈条：`setNotice` 写的都是"刚才发生了什么"（拒绝、送达失败、
-           * 停止中不能发送…）。以前只写不显示，等于没有反馈。
+           * 操作反馈条：复用全应用统一的 `NoticePill`（图标 + 自适应紧凑宽度 + 关闭按钮），
+           * 不再拉宽成空心大胶囊。
            */}
-          {showNotice && (
-            <div className="mb-1 flex min-w-0 shrink-0 justify-center px-4">
-              <div className="w-full max-w-[28rem]">
-              <NotificationSurface role="status" className="!p-3">
-              <div className="flex items-start gap-1.5 text-11 text-fg-muted">
-                <span className="min-w-0 break-words py-0.5">{notice}</span>
-                <Tooltip label={t("关闭提示")}>
-                  <button
-                    type="button"
-                    aria-label={t("关闭提示")}
-                    className="grid size-5 shrink-0 place-items-center rounded text-fg-subtle hover:bg-surface-hover hover:text-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
-                    onClick={() => setNotice(null)}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </Tooltip>
-              </div>
-              </NotificationSurface>
+          {showNotice && notice && (
+            <div className="mb-1.5 flex min-w-0 shrink-0 justify-center px-4" role="status" aria-live="polite">
+              <div className="max-w-[min(32rem,100%)]">
+                <NoticePill tone="info" onDismiss={() => setNotice(null)}>
+                  {notice}
+                </NoticePill>
               </div>
             </div>
           )}
@@ -195,7 +181,7 @@ export function StatusStack({
                 className="mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-11 text-warning"
               >
                 <span className="min-w-0 flex-1">
-                  {t("状态待核对：这次运行的进度没有拿到，可能仍在服务器上执行。")}
+                  {t("结果待核实：尚未收到服务器的执行结果。")}
                 </span>
                 <Button size="xs" variant="ghost" onClick={() => void recheckTask(staleTask)}>
                   {t("重新核对")}
@@ -211,7 +197,7 @@ export function StatusStack({
            * `showStopOverdue` 时不再显示这一行：同一个停止动作已经有一条
            * 「停止还没有被后端确认」，两句话并排只会让用户不知道该信哪条。
            */}
-          {!hasApprovals && !showStopOverdue && (stopPending || executing) && statusLine && (
+          {!showStopOverdue && (stopPending || (executing && !hasApprovals)) && statusLine && (
             <div className="shrink-0 px-4">
               <div
                 role="status"

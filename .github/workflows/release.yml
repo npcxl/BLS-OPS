@@ -12,9 +12,8 @@ name: Release
 #     → the version is computed, committed, tagged and built.
 #   * push a `vX.Y.Z` tag → the version is taken from the tag and only built.
 #
-# The result is always a **draft** release: the updater reads
-# `/releases/latest/download/latest.json`, and GitHub's `latest` ignores
-# drafts, so nothing reaches users until a human publishes it.
+# Build as a draft, then publish only after the updater manifest and bilingual
+# release notes have been finalized. Update RELEASE_NOTES.md before each release.
 
 on:
   push:
@@ -291,7 +290,7 @@ jobs:
         
           releaseName: "Ops Workbench v__VERSION__"
         
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           # Generates latest.json next to the installers — the file the running
           # app reads from /releases/latest/download/.
@@ -374,5 +373,9 @@ jobs:
             -H "Accept: application/octet-stream" > latest.json
           export ASSET_MAP
           node scripts/rewrite-updater-urls.mjs latest.json
+          # The bilingual release body and updater notes must come from the same file.
+          node scripts/sync-release-notes.mjs RELEASE_NOTES.md latest.json
+          gh release edit "$TAG" --notes-file RELEASE_NOTES.md
           # `gh release upload` matches via the release *list*, so drafts work.
           gh release upload "$TAG" latest.json --clobber
+          gh release edit "$TAG" --draft=false

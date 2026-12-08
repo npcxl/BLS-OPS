@@ -26,10 +26,16 @@ export function ExtremeNavigationRail({
   activePage,
   onOpenPage,
   onItemMouseDown,
+  onHomeEnter,
+  onHomeLeave,
+  homePreview,
 }: {
   activePage: ExtremeNavigationPage;
   onOpenPage: (page: ExtremeNavigationPage) => void;
   onItemMouseDown: MouseEventHandler<HTMLButtonElement>;
+  onHomeEnter?: () => void;
+  onHomeLeave?: () => void;
+  homePreview?: boolean;
 }) {
   const { t } = useTranslation();
   const mac = isMacOS();
@@ -48,6 +54,9 @@ export function ExtremeNavigationRail({
       label={t("管理")}
       onSelect={onOpenPage}
       onItemMouseDown={onItemMouseDown}
+      onItemPointerEnter={(id) => { if (id === "home") onHomeEnter?.(); }}
+      onItemPointerLeave={(id) => { if (id === "home") onHomeLeave?.(); }}
+      hideTooltipFor={homePreview ? "home" : null}
       footer={
         mac ? (
           <BrandLogoMark

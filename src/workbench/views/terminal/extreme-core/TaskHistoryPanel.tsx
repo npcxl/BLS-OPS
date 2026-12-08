@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowRight, History, Loader2, Trash2, X } from "@/components/icons";
+import { ArrowRight, History, Loader2, Play, Trash2, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
@@ -14,11 +14,16 @@ import { cn } from "@/lib/cn";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { Select } from "@/components/ui/select";
 import { TaskCardView } from "./TaskCardView";
-import type { TaskArtifact } from "./task-view";
-import { cardFromRecord, filterHistory, mergeHistory } from "./task-view";
+import type { TaskArtifact, TaskCardModel } from "./task-view";
+import {
+  canResumeFromCheckpoint,
+  cardFromRecord,
+  filterHistory,
+  mergeHistory,
+} from "./task-view";
 
 const KINDS = ["all", "deploy", "query", "probe", "build", "automation"] as const;
-const STATUSES = ["all", "running", "waiting", "success", "failed", "cancelled"] as const;
+const STATUSES = ["all", "running", "waiting", "interrupted", "success", "failed", "cancelled"] as const;
 
 const KIND_LABEL: Record<string, string> = {
   all: "全部",
@@ -33,6 +38,7 @@ const STATUS_LABEL: Record<string, string> = {
   all: "全部",
   running: "执行中",
   waiting: "等待用户",
+  interrupted: "已中断",
   success: "成功",
   failed: "失败",
   cancelled: "已取消",
@@ -60,6 +66,8 @@ export function TaskHistoryPanel({
   onPreview,
   onOpenWorkspace,
   onOpenTask,
+  onResumeTask,
+  onFollowUpTask,
 }: {
   open: boolean;
   onClose: () => void;
@@ -68,6 +76,10 @@ export function TaskHistoryPanel({
   onOpenWorkspace: (workspaceId: string) => void;
   /** 打开原对话并**跳到发起这条任务的那条消息**（父级负责滚动与右栏定位）。 */
   onOpenTask?: (workspaceId: string, taskId: string) => void;
+  /** 从检查点继续执行中断 / 中止 / 失败任务（可附带补充需求）；父级负责切回原对话或新建对话。 */
+  onResumeTask?: (task: TaskCardModel, extraInstruction?: string) => void | Promise<void>;
+  /** 基于已完成或无检查点的历史任务加需求发起新一轮执行；父级负责切回原对话或新建对话。 */
+  onFollowUpTask?: (task: TaskCardModel, instruction: string) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   const layer = useOverlayLayer(open, "history");
@@ -84,6 +96,9 @@ export function TaskHistoryPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renameState, setRenameState] = useState<"idle" | "saving" | "saved">("idle");
+  const [extraOpen, setExtraOpen] = useState(false);
+  const [extraDraft, setExtraDraft] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
 
   useOverlayFocusTrap({ open, panelRef, layerId: layer.id, onRequestClose: onClose, initialFocus: "panel" });
 
@@ -140,11 +155,23 @@ export function TaskHistoryPanel({
   useEffect(() => {
     setRenameDraft(detail?.name ?? "");
     setRenameState("idle");
+    setExtraOpen(false);
+    setExtraDraft("");
+    setActionBusy(false);
   }, [detail?.id, detail?.name]);
   const live = detail ? liveTasks[detail.id] : undefined;
   const liveActive = live
     ? live.status === "running" || live.status === "confirming" || live.status === "waiting"
     : false;
+  // 真正仍在当前进程执行的实时任务直接用 live 卡片，避免被 cardFromRecord 误判为「已中断」。
+  const detailCard = useMemo(
+    () => (detail ? (live && liveActive ? live : cardFromRecord(detail)) : null),
+    [detail, live, liveActive],
+  );
+  const canResumeDetail = Boolean(
+    detailCard && !liveActive && onResumeTask && canResumeFromCheckpoint(detailCard),
+  );
+  const canFollowUpDetail = Boolean(detailCard && !liveActive && onFollowUpTask);
   const canOpenWorkspace = detail?.workspaceId
     ? workspaces.some((workspace) => workspace.id === detail.workspaceId)
     : false;
@@ -324,7 +351,9 @@ export function TaskHistoryPanel({
                             ? "text-danger"
                             : record.status === "success"
                               ? "text-success"
-                              : "text-fg-subtle",
+                              : record.status === "interrupted" || record.status === "waiting"
+                                ? "text-warning"
+                                : "text-fg-subtle",
                         )}
                       >
                         {t(STATUS_LABEL[record.status] ?? record.status)}
@@ -386,9 +415,9 @@ export function TaskHistoryPanel({
                     {t("删除这条记录")}
                   </Button>
                 </div>
-                {/* 重命名：清空后保存 = 恢复显示用户目标。 */}
+                {/* 重命名：清空后保存 = 恢复显示用户目标。与下方 TaskCardView 使用不同 key，防止同级 key 冲突导致卸载失败。 */}
                 <form
-                  key={detail.id}
+                  key={`rename-${detail.id}`}
                   className="flex items-center gap-1.5"
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -419,12 +448,126 @@ export function TaskHistoryPanel({
                         : t("保存名称")}
                   </button>
                 </form>
-                <TaskCardView
-                  key={detail.id}
-                  task={cardFromRecord(detail)}
-                  defaultExpanded
-                  onPreview={onPreview}
-                />
+
+                {detailCard && !liveActive && (canResumeDetail || canFollowUpDetail) && (
+                  <div
+                    data-testid="task-history-continue-bar"
+                    className="space-y-2 rounded-xl border border-line/60 bg-surface-2/70 px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canResumeDetail && (
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          className="gap-1"
+                          disabled={actionBusy}
+                          data-testid="task-history-resume-btn"
+                          onClick={() => {
+                            setActionBusy(true);
+                            void Promise.resolve(onResumeTask?.(detailCard)).finally(() =>
+                              setActionBusy(false),
+                            );
+                          }}
+                        >
+                          <Play size={11} />
+                          {t("继续执行")}
+                        </Button>
+                      )}
+                      {(canResumeDetail || canFollowUpDetail) && (
+                        <Button
+                          variant={canResumeDetail ? "secondary" : "primary"}
+                          size="xs"
+                          disabled={actionBusy}
+                          data-testid="task-history-extra-toggle"
+                          onClick={() => setExtraOpen((openFlag) => !openFlag)}
+                        >
+                          {canResumeDetail
+                            ? t("补充需求继续")
+                            : detailCard.status === "done"
+                              ? t("基于此任务加需求")
+                              : t("补充需求重新执行")}
+                        </Button>
+                      )}
+                      <span className="ml-auto text-10 text-fg-subtle">
+                        {canOpenWorkspace
+                          ? t("将在原对话中继续")
+                          : detail.server
+                            ? t("原对话已删除，将在 {{server}} 新开对话继续", {
+                                server: detail.server,
+                              })
+                            : t("原对话已删除，将在对应服务器新开对话继续")}
+                      </span>
+                    </div>
+
+                    {extraOpen && (
+                      <form
+                        key={`extra-${detail.id}`}
+                        className="space-y-2"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const trimmed = extraDraft.trim();
+                          if (!trimmed) return;
+                          setActionBusy(true);
+                          const run = canResumeDetail
+                            ? onResumeTask?.(detailCard, trimmed)
+                            : onFollowUpTask?.(detailCard, trimmed);
+                          void Promise.resolve(run).finally(() => setActionBusy(false));
+                        }}
+                      >
+                        <textarea
+                          rows={2}
+                          value={extraDraft}
+                          onChange={(event) => setExtraDraft(event.target.value)}
+                          placeholder={
+                            canResumeDetail
+                              ? t("输入补充或调整的需求，将结合检查点继续执行…")
+                              : t("输入新需求，将带入此任务上下文发起新一轮执行…")
+                          }
+                          aria-label={t("补充需求")}
+                          data-testid="task-history-extra-input"
+                          className="w-full resize-none rounded-[8px] border border-line bg-surface-1 px-2.5 py-1.5 text-11 text-fg outline-none focus:border-accent"
+                        />
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={actionBusy}
+                            onClick={() => {
+                              setExtraOpen(false);
+                              setExtraDraft("");
+                            }}
+                          >
+                            {t("取消")}
+                          </Button>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="xs"
+                            disabled={actionBusy || !extraDraft.trim()}
+                            data-testid="task-history-extra-submit"
+                          >
+                            {canResumeDetail ? t("带需求继续") : t("发送并执行")}
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
+
+                {detailCard && (
+                  <TaskCardView
+                    key={`card-${detail.id}`}
+                    task={detailCard}
+                    defaultExpanded
+                    onPreview={onPreview}
+                    onResume={
+                      canResumeDetail && onResumeTask
+                        ? (task) => void onResumeTask(task)
+                        : undefined
+                    }
+                  />
+                )}
               </div>
             ) : (
               <EmptyState

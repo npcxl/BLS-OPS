@@ -19,6 +19,7 @@ import type { AgentPlan, AgentPlanStep } from "@/api/types/agent";
 import { cn } from "@/lib/cn";
 import type { QueuedSend } from "./send-queue";
 import { isTerminal, type TaskStatus } from "./task";
+import { planStageLabel } from "./run-state";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import { FileKindIcon } from "./FileKindIcon";
 
@@ -115,8 +116,8 @@ function StepStatusIcon({ step, taskEnded }: { step: AgentPlanStep; taskEnded: b
     case "done":
       return <CheckCircle2 size={14} className="text-success/90" />;
     case "running":
-    case "verifying":
       return <StarburstSpinner className="text-accent" />;
+    case "verifying":
     case "waiting":
       return <span className="size-2 rounded-full bg-warning" aria-hidden="true" />;
     case "failed":
@@ -144,6 +145,10 @@ function currentAttentionStep(steps: AgentPlanStep[]): AgentPlanStep | undefined
 }
 
 export interface ComposerDockTrayProps {
+  /** 当前对话 ID：切对话只更新数据与计数，不因队列/计划变化抢切用户已选页签。 */
+  workspaceId?: string | null;
+  /** 仅在前台对话由用户主动入队时递增，用于区分前台入队与后台入队。 */
+  foregroundEnqueueNonce?: number;
   /** 当前对话的最近一版执行计划（任务列表）。 */
   planCard: { taskId: string; plan: AgentPlan } | null;
   planTaskStatus?: TaskStatus;
@@ -175,6 +180,8 @@ export interface ComposerDockTrayProps {
  *   队列清空后自动回到「任务列表」（若有）。
  */
 export function ComposerDockTray({
+  workspaceId,
+  foregroundEnqueueNonce,
   planCard,
   planTaskStatus,
   onFocusStep,
@@ -237,8 +244,12 @@ export function ComposerDockTray({
   /** 用户手动滚动任务列表查看历史步骤后暂停自动跟进；切换任务 / 重新展开时恢复。 */
   const planUserScrolledRef = useRef(false);
 
+  const prevWorkspaceIdRef = useRef(workspaceId);
+  const prevForegroundEnqueueNonceRef = useRef(foregroundEnqueueNonce);
   const prevQueueCountRef = useRef(queueItems.length);
   const prevPlanTaskIdRef = useRef(planTaskId);
+  /** 用户是否已手动选定过页签：非前台入队（后台入队 / 新计划 / 切对话）不抢占用户当前选择。 */
+  const userSelectedTabRef = useRef<ComposerDockTab | null>(null);
 
   // 正在行内编辑的队列项如果已被自动派发或删除，自动退出编辑态。
   useEffect(() => {
@@ -257,57 +268,91 @@ export function ComposerDockTray({
     input.select();
   }, [editingQueueId]);
 
-  // 队列消息发送入队时：最高优先级，自动切到「队列消息」并展开。
+  // 统一协调页签切换与回退：
+  // 1) 切对话只同步引用并校验当前页签是否仍可用，不抢切用户已选页签；
+  // 2) 仅当前台明确入队（foregroundEnqueueNonce 递增；或未传该 prop 时同对话队列增长）才切到「队列消息」并展开；
+  // 3) 后台入队、新计划到达只更新数据与计数；仅当当前页签不可用时才回退到可用项。
   useEffect(() => {
-    const prev = prevQueueCountRef.current;
-    prevQueueCountRef.current = queueItems.length;
-    if (queueItems.length > prev) {
-      setActiveTab("queue");
-      setExpanded(true);
-      return;
-    }
-    if (queueItems.length === 0 && activeTab === "queue") {
-      if (hasPlan) {
-        setActiveTab("plan");
-        setExpanded(defaultPlanExpanded(planTaskId));
-      } else {
-        setExpanded(false);
-      }
-    }
-  }, [queueItems.length, activeTab, hasPlan, planTaskId]);
+    const workspaceChanged = prevWorkspaceIdRef.current !== workspaceId;
+    const prevQueue = prevQueueCountRef.current;
+    const prevPlan = prevPlanTaskIdRef.current;
+    const prevNonce = prevForegroundEnqueueNonceRef.current;
 
-  // 变更文件清空时退出变更预览 Tab。
-  useEffect(() => {
-    if (!canExpandChanges && activeTab === "changes") {
+    prevWorkspaceIdRef.current = workspaceId;
+    prevQueueCountRef.current = queueItems.length;
+    prevPlanTaskIdRef.current = planTaskId;
+    prevForegroundEnqueueNonceRef.current = foregroundEnqueueNonce;
+
+    const tabAvailable = (tab: ComposerDockTab) =>
+      tab === "queue" ? hasQueue : tab === "plan" ? hasPlan : canExpandChanges;
+
+    const fallbackToAvailable = () => {
       if (hasQueue) {
         setActiveTab("queue");
         setExpanded(true);
       } else if (hasPlan) {
         setActiveTab("plan");
         setExpanded(defaultPlanExpanded(planTaskId));
+      } else if (canExpandChanges) {
+        setActiveTab("changes");
+        setExpanded(true);
       } else {
         setExpanded(false);
       }
-    }
-  }, [canExpandChanges, activeTab, hasQueue, hasPlan, planTaskId]);
+    };
 
-  // 切换对话或新计划出现时：无队列则按该任务记忆恢复任务列表状态；有队列保持队列优先。
-  useEffect(() => {
-    if (prevPlanTaskIdRef.current === planTaskId) return;
-    prevPlanTaskIdRef.current = planTaskId;
-    setNotesOpen(false);
-    if (hasQueue) {
+    if (workspaceChanged) {
+      setNotesOpen(false);
+      if (foregroundEnqueueNonce !== undefined && foregroundEnqueueNonce !== prevNonce && hasQueue) {
+        setActiveTab("queue");
+        setExpanded(true);
+        return;
+      }
+      if (!tabAvailable(activeTab)) {
+        fallbackToAvailable();
+      }
+      return;
+    }
+
+    const explicitForegroundEnqueue =
+      foregroundEnqueueNonce !== undefined
+        ? foregroundEnqueueNonce !== prevNonce && hasQueue
+        : queueItems.length > prevQueue;
+
+    if (explicitForegroundEnqueue) {
       setActiveTab("queue");
       setExpanded(true);
       return;
     }
-    if (hasPlan) {
-      setActiveTab("plan");
-      setExpanded(defaultPlanExpanded(planTaskId));
-    } else {
-      setExpanded(false);
+
+    if (prevPlan !== planTaskId) {
+      setNotesOpen(false);
+      if (!tabAvailable(activeTab)) {
+        fallbackToAvailable();
+      } else if (
+        hasPlan &&
+        activeTab === "plan" &&
+        userSelectedTabRef.current === null
+      ) {
+        setExpanded(defaultPlanExpanded(planTaskId));
+      }
+      return;
     }
-  }, [planTaskId, hasPlan, hasQueue, planTaskStatus]);
+
+    if (!tabAvailable(activeTab)) {
+      fallbackToAvailable();
+    }
+  }, [
+    workspaceId,
+    foregroundEnqueueNonce,
+    queueItems.length,
+    planTaskId,
+    planTaskStatus,
+    hasPlan,
+    hasQueue,
+    canExpandChanges,
+    activeTab,
+  ]);
 
   // 点击外部或按 Esc 收起计划说明浮层。
   useEffect(() => {
@@ -425,6 +470,7 @@ export function ComposerDockTray({
 
   const handlePlanTabClick = () => {
     if (!hasPlan) return;
+    userSelectedTabRef.current = "plan";
     if (effectiveTab === "plan") {
       const next = !expanded;
       setExpanded(next);
@@ -438,6 +484,7 @@ export function ComposerDockTray({
 
   const handleQueueTabClick = () => {
     if (!hasQueue) return;
+    userSelectedTabRef.current = "queue";
     if (effectiveTab === "queue") {
       setExpanded((prev) => !prev);
     } else {
@@ -452,6 +499,7 @@ export function ComposerDockTray({
       onOpenChangesPane?.();
       return;
     }
+    userSelectedTabRef.current = "changes";
     if (effectiveTab === "changes") {
       setExpanded((prev) => !prev);
     } else {
@@ -558,6 +606,7 @@ export function ComposerDockTray({
                   !taskEnded && (step.state === "running" || step.state === "verifying");
                 const isCurrent = attentionStep?.id === step.id && isRunning;
                 const label = step.title || step.action || step.id;
+                const status = taskEnded && step.state === "running" ? "verifying" : step.state;
                 return (
                   <li key={step.id} data-step-id={step.id}>
                     <button
@@ -586,6 +635,7 @@ export function ComposerDockTray({
                       >
                         {label}
                       </span>
+                      <span className="shrink-0 text-11 text-fg-subtle">{planStageLabel(status, t)}</span>
                     </button>
                   </li>
                 );

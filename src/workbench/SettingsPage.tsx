@@ -33,8 +33,6 @@ export function SettingsPage() {
       heading={t("Module: Settings")}
       category={active}
       onCategoryChange={setCategory}
-      fullWidth={active === "release-notes"}
-      detailClassName={active === "release-notes" ? "settings-detail--release-notes" : undefined}
       items={CATEGORIES.map((item) => ({
         ...item,
         title: t(item.title),

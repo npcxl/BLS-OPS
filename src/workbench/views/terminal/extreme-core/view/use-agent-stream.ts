@@ -22,14 +22,16 @@ import type {
   AgentStep,
 } from "@/api/types/agent";
 import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
+import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { notifyTaskOutcome } from "@/desktop-notification/task";
-import { cardFromAgent, mergeAgentStep, stepTitle } from "../agent-steps";
+import { cardFromAgent, mergeAgentStep, normalizeRuntimePhase, stepTitle } from "../agent-steps";
 import { settleTerminalSteps } from "../task-view";
 import { attachAgentEvents } from "./agent-events";
 import { notifyAgentFinished, snapshotFromEvent } from "../agent-run";
 import {
   appendText,
   expireQuestions,
+  finishToolBatch,
   partsOf,
   partsText,
   replaceTrailingText,
@@ -50,7 +52,9 @@ import {
   type StreamFilter,
 } from "../chat-actions";
 import { cardFromRecord, riskOfSteps, statusForRecord, type TaskCardModel } from "../task-view";
+import { isTerminal } from "../task";
 import { stripPanelAction } from "../panel-target";
+import { hasVisibleProse } from "../turn-wait-state";
 import type { TFn } from "./helpers";
 import { approvalKeyOf, type ApprovalEntry } from "./types";
 
@@ -170,14 +174,16 @@ export function useAgentStream(deps: AgentStreamDeps) {
   const streamFilters = useRef<Map<string, StreamFilter>>(new Map());
   /** 还没写进 store 的原始增量：一帧最多提交一次。 */
   const textBuffers = useRef<
-    Map<string, { ownerId: string; messageId: string; raw: string }>
+    Map<string, { ownerId: string; messageId: string; raw: string; phase?: string }>
   >(new Map());
   /** `tool_output` 的累积值（taskId + stepIndex）：一帧最多合并一次。 */
   const toolBuffers = useRef<
     Map<string, { event: AgentEvent; stdout: string; stderr: string }>
   >(new Map());
-  /** 合帧句柄：正文与工具输出共用，一帧只提交一次。 */
+  /** 合帧句柄：正文与工具输出共用，按节流窗口合批提交，避免 60fps 触发整棵工作台树重渲染。 */
   const flushFrame = useRef<number | null>(null);
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStreamFlushAt = useRef<number>(0);
   /** 立即处理分支的实现（rAF 里也要能用最新闭包）。 */
   const applyAgentEventRef = useRef<(payload: AgentEvent, snapshot?: AgentSnapshot) => void>(
     () => undefined,
@@ -254,6 +260,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
     const state = useExtremeStore.getState();
     const message = messageOf(state, buffer.ownerId, buffer.messageId);
     if (!message) return;
+    const verbose = useExtremeSettingsStore.getState().toolDetails === "expanded";
+    let trailingText = message.text + out;
     /*
      * 只追加这一帧新增的可见文本：整段覆盖会把过滤器压住的尾巴冲掉。
      *
@@ -261,16 +269,30 @@ export function useAgentStream(deps: AgentStreamDeps) {
      * 上一段是命令就另起一段。还没有命令的纯文字回复不写 `parts`，历史存储
      * 不会为每句话多存一份副本。
      */
-    if (message.parts?.length) {
-      const parts = appendText(message.parts, out);
+    if (message.parts?.length || buffer.phase) {
+      const parts = appendText(partsOf(message), out, buffer.phase);
+      const tail = parts[parts.length - 1];
+      trailingText = tail?.kind === "text" ? tail.text : "";
       state.patchMessageIn(buffer.ownerId, buffer.messageId, {
         text: partsText(parts),
         parts,
       });
-      return;
+    } else {
+      state.patchMessageIn(buffer.ownerId, buffer.messageId, { text: trailingText });
     }
-    state.patchMessageIn(buffer.ownerId, buffer.messageId, { text: message.text + out });
-  }, []);
+    // 首个真实可见字符落盘时，在同一次状态交接里清掉「等待模型/排队」阶段；
+    // 纯空白增量、私有推理或被过滤的内部计划话术不清除等待态。
+    if (hasVisibleProse(trailingText, { verbose, phase: buffer.phase })) {
+      const existing = useExtremeStore.getState().tasks[taskId];
+      if (
+        existing &&
+        !isTerminal(existing.status) &&
+        (existing.runtimePhase === "model_requesting" || existing.runtimePhase === "queued")
+      ) {
+        upsertTask({ ...existing, runtimePhase: null });
+      }
+    }
+  }, [upsertTask]);
 
   /** 累积的工具输出合并成一条事件：一帧只让任务卡重算一次。 */
   const flushToolOutput = useCallback(() => {
@@ -288,9 +310,14 @@ export function useAgentStream(deps: AgentStreamDeps) {
     }
   }, []);
 
-  /** 一帧一次：把这一帧攒下的正文与工具输出提交掉。 */
+  /** 合批提交缓冲里的正文与工具输出；首片立即走 rAF，连续流式按 ~48ms 合并以大幅降低主线程压力。 */
   const flushStreams = useCallback(() => {
     flushFrame.current = null;
+    if (flushTimer.current !== null) {
+      clearTimeout(flushTimer.current);
+      flushTimer.current = null;
+    }
+    lastStreamFlushAt.current = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (textBuffers.current.size > 0) {
       for (const taskId of [...textBuffers.current.keys()]) flushStreamText(taskId, false);
     }
@@ -298,8 +325,20 @@ export function useAgentStream(deps: AgentStreamDeps) {
   }, [flushStreamText, flushToolOutput]);
 
   const scheduleFlush = useCallback(() => {
-    if (flushFrame.current !== null) return;
-    flushFrame.current = requestAnimationFrame(flushStreams);
+    if (flushFrame.current !== null || flushTimer.current !== null) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const elapsed = now - lastStreamFlushAt.current;
+    // 首片或停顿后立刻进下一帧，零首字延迟；高频连续到达时合批 ~48ms，把顶层工作台重渲染降到 1/3。
+    if (elapsed >= 48) {
+      flushFrame.current = requestAnimationFrame(flushStreams);
+      return;
+    }
+    flushTimer.current = setTimeout(() => {
+      flushTimer.current = null;
+      if (flushFrame.current === null) {
+        flushFrame.current = requestAnimationFrame(flushStreams);
+      }
+    }, Math.max(8, 48 - elapsed));
   }, [flushStreams]);
 
   /**
@@ -408,9 +447,14 @@ export function useAgentStream(deps: AgentStreamDeps) {
     const { existing, ownerId, reply } = found;
     if (existing && existing.status !== "running" && existing.status !== "confirming") return;
     if (reply?.role !== "assistant") return;
+    if (payload.phase === "analysis" || payload.phase === "reasoning") return;
     let buffer = textBuffers.current.get(payload.taskId);
+    if (buffer && buffer.phase !== payload.phase) {
+      flushStreamText(payload.taskId, true);
+      buffer = undefined;
+    }
     if (!buffer) {
-      buffer = { ownerId, messageId: reply.id, raw: "" };
+      buffer = { ownerId, messageId: reply.id, raw: "", phase: payload.phase };
       textBuffers.current.set(payload.taskId, buffer);
       const filter = createStreamFilter();
       /*
@@ -419,8 +463,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
        * 不能喂整条消息：前面的片段属于已经结束的轮次，里面有 `[[upload]]` 之类
        * 的内部标记也不该再参与过滤状态（命令之后的正文是一个新的片段）。
        */
-      const known = trailingText(partsOf(reply));
-      if (known) filter.push(known);
+      const last = partsOf(reply).slice(-1)[0];
+      if (last?.kind === "text" && last.phase === payload.phase) filter.push(last.text);
       streamFilters.current.set(payload.taskId, filter);
     }
     buffer.raw += payload.content ?? "";
@@ -490,15 +534,33 @@ export function useAgentStream(deps: AgentStreamDeps) {
       return;
     }
     const { existing, ownerId, owner, isCurrent, reply } = found;
+    if (existing && ["done", "failed", "cancelled", "interrupted"].includes(existing.status) && !done) return;
+
+    if (payload.kind === "tool_batch_finished") {
+      if (reply?.role === "assistant") {
+        const state = useExtremeStore.getState();
+        const message = messageOf(state, ownerId, reply.id);
+        if (message) {
+          const previous = partsOf(message);
+          const parts = finishToolBatch(previous, payload.taskId);
+          if (parts !== previous) state.patchMessageIn(ownerId, reply.id, { parts });
+        }
+      }
+      if (existing && !isTerminal(existing.status)) {
+        const nextPhase = normalizeRuntimePhase(payload.runtimePhase);
+        if (existing.runtimePhase !== nextPhase) {
+          upsertTask({ ...existing, runtimePhase: nextPhase });
+        }
+      }
+      return;
+    }
 
     const rawSteps =
-      snapshot?.steps && snapshot.steps.length > 0
-        ? snapshot.steps
-        : mergeAgentStep(agentStepsRef.current.get(payload.taskId) ?? [], payload);
+      snapshot?.steps ?? mergeAgentStep(agentStepsRef.current.get(payload.taskId) ?? [], payload);
     const steps = done
       ? rawSteps.map((step) =>
-          step.state === "running" || step.state === "waiting"
-            ? { ...step, state: "skipped" }
+          step.state === "running" || step.state === "waiting" || step.state === "pending"
+            ? { ...step, state: "skipped", stale: step.stale || step.state === "running" }
             : step,
         )
       : rawSteps;
@@ -576,6 +638,13 @@ export function useAgentStream(deps: AgentStreamDeps) {
           if (parts !== message.parts) {
             state.patchMessageIn(ownerId, reply.id, { parts });
           }
+        }
+      }
+      if (existing && !isTerminal(existing.status)) {
+        // 计划刚登记完成：上一轮的 model_requesting 已结束，等新一轮 context_usage 或后端显式阶段再标「正在准备执行…」。
+        const nextPhase = normalizeRuntimePhase(payload.runtimePhase);
+        if (existing.runtimePhase !== nextPhase) {
+          upsertTask({ ...existing, runtimePhase: nextPhase });
         }
       }
       return;
@@ -802,17 +871,17 @@ export function useAgentStream(deps: AgentStreamDeps) {
           kind === "cancelled" && reply.text.trim()
             ? null
             : terminalReplyText(kind, authoritative, current, t("已停止。"));
-        if (text) {
+        if (text || kind !== "finished") {
           /*
            * **失败 / 停止也要在气泡上留痕**：用户已经看到的那半段正文不删，
            * 只标清"回复中断 + 原因"，并给重试入口（切走再回来仍然在）。
            */
           const hadText = Boolean(reply.text.trim());
-          const parts = reply.parts?.length
+          const parts = text && reply.parts?.length
             ? replaceTrailingText(reply.parts, text)
             : undefined;
           patchMessageIn(ownerId, reply.id, {
-            ...(parts ? { parts, text: partsText(parts) } : { text }),
+            ...(parts ? { parts, text: partsText(parts) } : text ? { text } : {}),
             model: payload.model ?? reply.model,
             interrupted:
               kind === "failed"
@@ -871,6 +940,19 @@ export function useAgentStream(deps: AgentStreamDeps) {
                 ? "running"
                 : existing?.status ?? "running";
 
+    const runtimePhase =
+      terminal
+        ? null
+        : payload.runtimePhase !== undefined
+          ? normalizeRuntimePhase(payload.runtimePhase)
+          : payload.kind === "tool_started"
+            ? "executing"
+            : payload.kind === "approval_required" || payload.kind === "question_required"
+              ? "waiting"
+              : payload.kind === "approval_withdrawn" || payload.kind === "question_answered"
+                ? null
+                : existing?.runtimePhase ?? null;
+
     const card = cardFromAgent({
       taskId: payload.taskId,
       server: existing?.server ?? owner?.server ?? "",
@@ -885,6 +967,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
       cwd: payload.cwd ?? existing?.cwd,
       // 终态验证结论：由后端按真实步骤判定，前端只展示。
       outcome: payload.outcome ?? null,
+      runtimePhase,
       existing,
       t,
     });
@@ -969,8 +1052,20 @@ export function useAgentStream(deps: AgentStreamDeps) {
       return;
     }
     const context = snapshot?.context ?? payload.context;
-    if (context && locateTask(payload.taskId)) setTaskUsage(payload.taskId, context);
-    if (payload.kind === "context_usage") return;
+    const foundForUsage = context || payload.kind === "context_usage" ? locateTask(payload.taskId) : null;
+    if (context && foundForUsage) setTaskUsage(payload.taskId, context);
+    if (payload.kind === "context_usage") {
+      // 新一轮模型请求开始前先把缓冲里的旧正文落盘，避免旧正文首字与新一轮等待阶段交错。
+      flushStreamText(payload.taskId, true);
+      const currentTask = useExtremeStore.getState().tasks[payload.taskId] ?? foundForUsage?.existing;
+      if (currentTask && !isTerminal(currentTask.status)) {
+        const nextPhase = normalizeRuntimePhase(payload.runtimePhase) ?? "model_requesting";
+        if (currentTask.runtimePhase !== nextPhase) {
+          upsertTask({ ...currentTask, runtimePhase: nextPhase });
+        }
+      }
+      return;
+    }
     if (payload.kind === "text_delta") {
       queueTextDelta(payload);
       return;
@@ -1183,6 +1278,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
             error: snapshot.status === "failed" ? snapshot.error : undefined,
             cwd: snapshot.cwd,
             outcome: snapshot.outcome ?? null,
+            runtimePhase: snapshot.runtimePhase ?? null,
             existing,
             t,
           });

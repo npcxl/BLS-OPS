@@ -58,6 +58,7 @@ export interface ExtremeChatExportSummary {
 }
 
 export interface ExtremeChatPreviewItem {
+  id: string;
   title: string;
   server: string;
   messages: number;
@@ -66,6 +67,8 @@ export interface ExtremeChatPreviewItem {
 
 /** 超能对话导入前校验预览（只读，不写库）。 */
 export interface ExtremeChatImportPreview {
+  serverMode?: "included" | "assign" | null;
+  servers?: number;
   appVersion: string;
   exportedAt: number;
   bytes: number;
@@ -73,6 +76,18 @@ export interface ExtremeChatImportPreview {
   messages: number;
   tasks: number;
   items: ExtremeChatPreviewItem[];
+}
+
+/** 超能对话导入行为选项（在导入预览弹窗中由用户按需调整）。 */
+export interface ExtremeChatImportOptions {
+  /** 开启后将导入对话的活跃时间设为当前时刻（置顶显示）；关闭则保留原记录时间。 */
+  pinToTop: boolean;
+  /** 开启后给导入对话标题追加区分标识（如「（导入）」）；关闭则保持原标题不变。 */
+  markImportedTitle: boolean;
+  /** 标题后缀文案（按当前界面语言传入）。 */
+  titleSuffix?: string;
+  /** 跨机导入时按主机地址严格唯一匹配本机已有服务器；关闭或存在多台同地址服务器时避免误绑。 */
+  matchServerByHost: boolean;
 }
 
 /** 超能对话导入结果（全量重分配 ID 后的新增对话列表）。 */

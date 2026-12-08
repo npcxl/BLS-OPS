@@ -1,4 +1,4 @@
-import type { MouseEventHandler, ReactNode } from "react";
+import type { MouseEventHandler, PointerEventHandler, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { NavModule } from "@/workbench/types";
@@ -60,11 +60,17 @@ function RailButton({
   active,
   onClick,
   onMouseDown,
+  onPointerEnter,
+  onPointerLeave,
+  hideTooltip,
 }: {
   item: NavigationRailItem<string>;
   active: boolean;
   onClick: () => void;
   onMouseDown?: MouseEventHandler<HTMLButtonElement>;
+  onPointerEnter?: PointerEventHandler<HTMLButtonElement>;
+  onPointerLeave?: PointerEventHandler<HTMLButtonElement>;
+  hideTooltip?: boolean;
 }) {
   const { t } = useTranslation();
   const Icon = item.icon;
@@ -74,6 +80,8 @@ function RailButton({
       type="button"
       onClick={onClick}
       onMouseDown={onMouseDown}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
       aria-label={label}
       aria-current={active ? "page" : undefined}
       className={cn(
@@ -85,9 +93,9 @@ function RailButton({
       )}
     >
       <Icon size={19} className="transition-transform duration-200 group-hover:scale-110" color="currentColor" />
-      <span aria-hidden="true" className="pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-[8px] bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 shadow-lg transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
+      {!hideTooltip && <span aria-hidden="true" className="pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-[8px] bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 shadow-lg transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
         {label}
-      </span>
+      </span>}
     </button>
   );
 }
@@ -98,6 +106,9 @@ export function PrimaryNavigationRail<T extends string>({
   label,
   onSelect,
   onItemMouseDown,
+  onItemPointerEnter,
+  onItemPointerLeave,
+  hideTooltipFor,
   footer,
 }: {
   items: readonly NavigationRailItem<T>[];
@@ -105,6 +116,9 @@ export function PrimaryNavigationRail<T extends string>({
   label: string;
   onSelect: (id: T) => void;
   onItemMouseDown?: MouseEventHandler<HTMLButtonElement>;
+  onItemPointerEnter?: (id: T) => void;
+  onItemPointerLeave?: (id: T) => void;
+  hideTooltipFor?: T | null;
   footer?: ReactNode;
 }) {
   return (
@@ -122,6 +136,9 @@ export function PrimaryNavigationRail<T extends string>({
             active={activeId === item.id}
             onClick={() => onSelect(item.id)}
             onMouseDown={onItemMouseDown}
+            onPointerEnter={() => onItemPointerEnter?.(item.id)}
+            onPointerLeave={() => onItemPointerLeave?.(item.id)}
+            hideTooltip={hideTooltipFor === item.id}
           />
         ),
       )}

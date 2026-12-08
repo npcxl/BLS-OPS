@@ -17,7 +17,6 @@ import { useTranslation } from "react-i18next";
 import { NotificationSurface } from "@/components/ui/notification-surface";
 import type { AnimatedIconHandle } from "@/components/icons";
 import {
-  CheckCircle2,
   ChevronDown,
   Copy,
   Info,
@@ -31,7 +30,7 @@ import {
 import TriangleAlertIcon from "@/components/its-hover/triangle-alert-icon";
 import { Button } from "@/components/ui/button";
 import { COPY_NOTICE_MS } from "@/components/ui/copy-feedback";
-import { CopyNoticeSurface } from "@/components/ui/copy-notice-surface";
+import { CopyNoticeSurface, NoticePill } from "@/components/ui/copy-notice-surface";
 import { OVERLAY_Z } from "@/components/ui/overlay";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
@@ -88,6 +87,11 @@ const ERROR_TTL_MS = 8000;
 const NOTE_TTL_MS = 3200;
 /** 详情超过这个长度就折叠，避免一条提示占掉半个屏幕。 */
 const DETAIL_COLLAPSE_AT = 160;
+
+/** Messages with context or actions need the full message card. */
+function isMessage(item: ToastItem): boolean {
+  return item.tone === "error" || item.tone === "warning" || Boolean(item.title || item.label || item.detail || item.outcomeUnknown || item.actions?.length);
+}
 
 let items: ToastItem[] = [];
 const timers = new Map<string, number>();
@@ -213,7 +217,7 @@ export function pushToast(
   }
 
   const combined = [...items, next];
-  const isAlert = (entry: ToastItem) => entry.tone === "error" || entry.tone === "warning";
+  const isAlert = isMessage;
   // 分池裁剪：顶部告警、底部复制胶囊、右下角轻提示互不挤占。
   const alerts = combined.filter(isAlert).slice(-MAX_ALERTS);
   const copyNotes = combined
@@ -285,10 +289,9 @@ export function ToastHost() {
 
   if (visible.length === 0) return null;
 
-  const isAlert = (item: ToastItem) => item.tone === "error" || item.tone === "warning";
+  const isAlert = isMessage;
   const alerts = visible.filter(isAlert);
-  // 复制提示单独一组：它用的是和面板内 `CopyNotice` **同一颗胶囊**，
-  // 位置也必须是同一处（底部居中），否则"已复制"在应用里仍然有两种位置。
+  // 复制提示与面板内使用同一颗紧凑通知，单独限流。
   const copyNotes = visible.filter((item) => !isAlert(item) && item.variant === "copy");
   const notes = visible.filter((item) => !isAlert(item) && item.variant !== "copy");
 
@@ -296,7 +299,7 @@ export function ToastHost() {
     <>
       {alerts.length > 0 && (
         <div
-          className="glass-host pointer-events-none fixed left-1/2 top-3 flex w-[min(600px,calc(100vw-2rem))] -translate-x-1/2 flex-col items-center gap-2"
+          className="glass-host pointer-events-auto fixed left-1/2 top-3 flex max-h-[70vh] w-[min(600px,calc(100vw-2rem))] -translate-x-1/2 flex-col items-center gap-2 overflow-y-auto"
           style={{ zIndex: OVERLAY_Z.toast }}
         >
           {alerts.map((item) => (
@@ -304,21 +307,14 @@ export function ToastHost() {
           ))}
         </div>
       )}
-      {copyNotes.length > 0 && (
+      {(copyNotes.length > 0 || notes.length > 0) && (
         <div
-          className="pointer-events-none fixed inset-x-0 bottom-4 flex flex-col items-center gap-1.5 px-4"
+          className="pointer-events-none fixed bottom-4 right-4 flex max-h-[calc(100vh-2rem)] w-[min(320px,calc(100vw-2rem))] flex-col items-end justify-end gap-1.5"
           style={{ zIndex: OVERLAY_Z.toast }}
         >
           {copyNotes.map((item) => (
             <NoteCard key={item.id} item={item} />
           ))}
-        </div>
-      )}
-      {notes.length > 0 && (
-        <div
-          className="pointer-events-none fixed bottom-4 right-4 flex w-[320px] flex-col gap-1.5"
-          style={{ zIndex: OVERLAY_Z.toast }}
-        >
           {notes.map((item) => (
             <NoteCard key={item.id} item={item} />
           ))}
@@ -340,7 +336,7 @@ function AlertCard({ item }: { item: ToastItem }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const iconRef = useRef<AnimatedIconHandle>(null);
-  const warning = item.tone === "warning";
+  const warning = item.tone !== "error";
   const longDetail = (item.detail?.length ?? 0) > DETAIL_COLLAPSE_AT;
   const showDetail = !!item.detail && (!longDetail || expanded);
   const hasContext = !!(item.label || item.title || item.outcomeUnknown);
@@ -352,18 +348,22 @@ function AlertCard({ item }: { item: ToastItem }) {
   }, []);
 
   return (
-    <NotificationSurface className="pointer-events-auto mx-auto w-full">
+    <NotificationSurface className="pointer-events-auto mx-auto w-full shrink-0">
       <div
         role={warning ? "status" : "alert"}
         aria-live={warning ? "polite" : "assertive"}
         className="overlay-enter relative w-full"
       >
         <div className="flex items-center gap-2.5">
-          <TriangleAlertIcon
-            ref={iconRef}
-            size={16}
-            className={cn("shrink-0", warning ? "text-warning" : "text-danger")}
-          />
+          {item.tone === "info" || item.tone === "success" ? (
+            <Info size={16} className="shrink-0 text-fg-muted" />
+          ) : (
+            <TriangleAlertIcon
+              ref={iconRef}
+              size={16}
+              className={cn("shrink-0", warning ? "text-warning" : "text-danger")}
+            />
+          )}
           <div className="min-w-0 flex-1">
             {hasContext && (
               <div className="mb-0.5 flex flex-wrap items-center gap-1.5">
@@ -387,7 +387,7 @@ function AlertCard({ item }: { item: ToastItem }) {
                 )}
               </div>
             )}
-            <p className="break-words text-13 font-semibold leading-snug text-fg">{item.message}</p>
+            <p className="max-h-[30vh] overflow-y-auto break-words text-13 font-semibold leading-snug text-fg">{item.message}</p>
           </div>
           <button
             type="button"
@@ -465,7 +465,7 @@ function CopyErrorButton({ item }: { item: ToastItem }) {
 /** 右下角轻提示：信息 / 成功。 */
 function NoteCard({ item }: { item: ToastItem }) {
   const success = item.tone === "success";
-  // 复制类：容器已经是底部居中的一列，这里只负责同一颗胶囊。
+  // 复制类与面板内共用紧凑通知。
   if (item.variant === "copy")
     return (
       <div className="pointer-events-none flex justify-center" role="status" aria-live="polite">
@@ -473,14 +473,10 @@ function NoteCard({ item }: { item: ToastItem }) {
       </div>
     );
   return (
-    <NotificationSurface className="pointer-events-auto">
-      <div className="flex items-start gap-2 text-12" role="status" aria-live="polite">
-        {success ? <CheckCircle2 size={15} className="shrink-0 text-success" /> : <Info size={15} className="shrink-0 text-fg-subtle" />}
-        <span className="min-w-0 flex-1 break-words leading-snug">{item.message}</span>
-        <button type="button" aria-label="dismiss" className="shrink-0 opacity-60 hover:opacity-100" onClick={() => dismissToast(item.id)}>
-          <X size={11} />
-        </button>
-      </div>
-    </NotificationSurface>
+    <div className="pointer-events-auto max-w-full" role="status" aria-live="polite">
+      <NoticePill tone={success ? "success" : "info"} compact onDismiss={() => dismissToast(item.id)}>
+        {item.message}
+      </NoticePill>
+    </div>
   );
 }

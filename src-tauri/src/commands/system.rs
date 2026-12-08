@@ -6,7 +6,7 @@
 /// 交给 `Command` 执行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreferredBrowser {
-    /// 系统默认浏览器：`plugin-opener` / `start` / `open` / `xdg-open`。
+    /// 系统默认浏览器。
     System,
     /// Google Chrome。没装或启动失败时回退系统默认浏览器。
     Chrome,
@@ -24,18 +24,21 @@ impl PreferredBrowser {
     }
 }
 
-/// 只放行 http(s)：拒绝 `file:` / `shell:` / 自定义协议，避免把任意字符串
-/// 交给系统命令执行。
+/// 外链必须是没有嵌入凭据的 HTTP(S) URL。
 fn http_url(raw: &str) -> Option<&str> {
-    let url = raw.trim();
-    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+    let text = raw.trim();
+    if !(text.starts_with("https://") || text.starts_with("http://")) {
+        return None;
+    }
+    let url = tauri::Url::parse(text).ok()?;
+    (url.host().is_some() && url.username().is_empty() && url.password().is_none()).then_some(text)
 }
 
 /// 用指定浏览器打开外部 URL；`browser` 缺省 = 系统默认浏览器。
 ///
 /// 前端优先走 `plugin-opener`；该插件在个别 Windows 环境下会直接失败
 /// （更新面板的「前往 GitHub 手动下载」曾出现「打开浏览器失败」），
-/// 此时回退到系统命令。
+/// 此时从已校验的桌面命令调用系统浏览器。
 #[tauri::command]
 pub fn open_external_url(url: String, browser: Option<String>) -> crate::ops_error::OpsResult<()> {
     use crate::ops_error::OpsError;
@@ -51,23 +54,8 @@ pub fn open_external_url(url: String, browser: Option<String>) -> crate::ops_err
         return Ok(());
     }
 
-    open_with_system(url).map_err(|error| OpsError::from_stage("local", error).retryable())
-}
-
-fn open_with_system(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("cmd")
-        // 第一个参数是窗口标题；传空字符串，避免 URL 被当作标题吞掉。
-        .args(["/C", "start", "", url])
-        .spawn();
-
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(url).spawn();
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(url).spawn();
-
-    result.map(|_| ())
+    tauri_plugin_opener::open_url(url, None::<&str>)
+        .map_err(|error| OpsError::from_stage("local", error).retryable())
 }
 
 /// Chrome 可执行文件的候选位置。
@@ -139,6 +127,12 @@ mod tests {
             Some("https://example.com/a")
         );
         assert_eq!(http_url("http://example.com"), Some("http://example.com"));
+        assert_eq!(
+            http_url("https://example.com/?a=1&b=2"),
+            Some("https://example.com/?a=1&b=2")
+        );
+        assert_eq!(http_url("https://"), None);
+        assert_eq!(http_url("https://user:pass@example.com"), None);
         assert_eq!(http_url("file:///etc/passwd"), None);
         assert_eq!(http_url("javascript:alert(1)"), None);
         assert_eq!(http_url(""), None);

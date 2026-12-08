@@ -19,6 +19,10 @@
 
 :root[data-material="solid"] .extreme-core { background: rgb(var(--shell)); }
 
+:root[data-theme="light"] .app-shell:is([data-extreme-appearance="gradient"], [data-extreme-appearance="eye-comfort"]) .extreme-core {
+  background: transparent;
+}
+
 /* 浅色对话工作台用中性纸面，品牌色留给操作与状态。 */
 :root[data-theme="light"] .extreme-core[data-welcome="false"] {
   --app: 246 246 245;
@@ -61,6 +65,27 @@
   color: rgb(var(--fg));
 }
 
+/* 暖色纸面延伸到对话、右侧工作区和超能设置。状态色继续使用全局主题。 */
+:root[data-theme="light"] .app-shell[data-extreme-appearance="eye-comfort"] .extreme-core {
+  --shell: var(--extreme-eye-comfort-shell);
+  --app: 246 242 234;
+  --content: var(--extreme-eye-comfort-content);
+  --surface-1: 246 242 233;
+  --surface-2: var(--extreme-eye-comfort-content);
+  --surface-3: 239 234 224;
+  --surface-hover: 235 229 218;
+  --surface-active: 230 223 210;
+  --line: 221 213 199;
+  --line-strong: 174 162 144;
+  --divider: 226 218 205;
+  --fg: 39 36 31;
+  --fg-muted: 86 80 70;
+  --fg-subtle: 104 96 84;
+  --tab-hover: 235 229 218;
+  --tab-active: 230 223 210;
+  --extreme-user-bubble: rgb(var(--surface-hover));
+}
+
 :root[data-theme="light"] .extreme-core[data-welcome="false"] .extreme-core-pane-tabs [data-tab-active="true"] > svg {
   color: rgb(var(--fg));
 }
@@ -96,23 +121,23 @@
   transition: min-width 160ms ease;
 }
 .extreme-topbar-leading[data-align-chat="true"] {
-  min-width: 262px;
+  min-width: 298px;
 }
 .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
-  min-width: 192px;
+  min-width: 228px;
 }
 .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
-  min-width: 260px;
+  min-width: 296px;
 }
-@media (max-width: 960px) {
+@media (max-width: 850px) {
   .extreme-topbar-leading[data-align-chat="true"] {
-    min-width: 214px;
+    min-width: 248px;
   }
   .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
-    min-width: 144px;
+    min-width: 178px;
   }
   .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
-    min-width: 212px;
+    min-width: 246px;
   }
 }
 @media (max-width: 640px) {
@@ -179,7 +204,7 @@
 
 .extreme-core .extreme-core-task-rail,
 .extreme-core[data-welcome="true"] .extreme-core-task-rail {
-  background: transparent;
+  background: rgb(var(--fg) / .026);
   border-color: transparent;
   box-shadow: none;
   -webkit-backdrop-filter: none;
@@ -347,19 +372,14 @@
   }
 }
 
-@media (min-width: 1180px) {
-  @container extreme-chat (min-width: 360px) {
-    /* 正文和时间轴共用内边距，32px 的刻度栏始终落在聊天列内。 */
-    .extreme-core-chat,
-    .extreme-core-timeline {
-      padding-inline: 2rem;
-    }
-
-    .extreme-core-timeline {
-      display: block;
-    }
+@container extreme-chat (min-width: 360px) {
+  /* 时间轴固定在聊天区域左侧，正文保留独立的居中宽度和边距。 */
+  .extreme-core-chat {
+    padding-inline: 1.5rem;
   }
-
+  .extreme-core-timeline {
+    display: block;
+  }
 }
 
 .extreme-core[data-welcome="true"] .extreme-core-main {
@@ -374,7 +394,7 @@
   padding: 0;
 }
 
-.extreme-core-row[data-managing="true"] .extreme-core-workspace > aside[data-pane-view] {
+.extreme-core-row[data-managing="true"] .extreme-core-content > aside[data-pane-view] {
   display: none;
 }
 
@@ -590,7 +610,40 @@
 .extreme-core-turn .extreme-core-markdown > :last-child { margin-bottom: 0; }
 .extreme-core-turn-stage { font-size: 12px; }
 
-/* ---------------- Antigravity 风格流式呈现与柔和渐入 ---------------- */
+/* ---------------- Antigravity 风格流式呈现与朦胧感分批浮现 ---------------- */
+/* 覆盖 @ant-design/x-markdown 默认纯透明度淡入：每一批新出文字由轻雾柔焦渐变为清晰锐利。 */
+@keyframes x-markdown-fade-in {
+  0% {
+    opacity: 0;
+    filter: blur(5px);
+  }
+  42% {
+    opacity: 0.72;
+    filter: blur(1.8px);
+  }
+  100% {
+    opacity: 1;
+    filter: none;
+  }
+}
+
+@keyframes extreme-stream-mist {
+  0% {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(2px);
+  }
+  50% {
+    opacity: 0.8;
+    filter: blur(1.2px);
+  }
+  100% {
+    opacity: 1;
+    filter: none;
+    transform: translateY(0);
+  }
+}
+
 @keyframes extreme-stream-rise {
   from {
     opacity: 0;
@@ -602,42 +655,44 @@
   }
 }
 
-@keyframes extreme-stream-fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 /* 已定稿块与实时流式尾块之间保持与完整 Markdown 一致的段间距，切换时零跳动。 */
+.extreme-core-markdown-blocks > .extreme-core-markdown + .extreme-core-markdown,
 .extreme-core-markdown-live > .extreme-core-stream-tail {
   margin-block-start: .65em;
 }
+.extreme-core-markdown-blocks > .extreme-core-markdown:first-child,
 .extreme-core-markdown-live > .extreme-core-stream-tail:first-child {
   margin-block-start: 0;
 }
 
-/* 实时流式尾块里新长出的列表项、表格行与代码块轻柔淡入，避免整块硬切。 */
-.extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote) {
-  animation: extreme-stream-fade 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* 实时流式尾块里新长出的列表项、表格行与代码块同步轻雾浮现，避免硬切。 */
+.extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote, li) {
+  animation: extreme-stream-mist 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* 流式对话中新增的步骤 / 卡片 / 状态条柔和浮现（历史回放不触发）。 */
 .extreme-core-reply-enter,
-.extreme-core-turn[data-live="true"] > :is(.extreme-core-step, .extreme-core-step-group, .extreme-core-turn-note, .extreme-core-question),
+.extreme-core-turn[data-live="true"] > :is(.extreme-core-step, .extreme-core-step-group, .extreme-core-turn-note, .extreme-core-question) {
+  animation: extreme-stream-rise 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 .extreme-core-turn-stage-enter {
-  animation: extreme-stream-rise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: extreme-step-wave-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote),
+  .extreme-core-stream-tail span,
+  .extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote, li),
   .extreme-core-reply-enter,
   .extreme-core-turn[data-live="true"] > :is(.extreme-core-step, .extreme-core-step-group, .extreme-core-turn-note, .extreme-core-question),
   .extreme-core-turn-stage-enter {
-    animation: none;
+    animation: none !important;
+    filter: none !important;
   }
+}
+.extreme-core[data-motion="reduced"] .extreme-core-stream-tail span,
+.extreme-core[data-motion="reduced"] .extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote, li) {
+  animation: none !important;
+  filter: none !important;
 }
 
 .extreme-core-scroll-indicator {
@@ -783,29 +838,30 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: rgb(var(--fg-muted));
+  color: rgb(var(--fg));
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
 }
 
-/* Codex 式极简工具活动行：静息态无硬边框，运行/失败/展开态呈现柔和层次。 */
+/* 反重力式极简工具活动行：全程去框化，仅用图标、字重与柔和悬停表达状态，不套多层红/灰盒子。 */
 .extreme-core-step {
   width: 100%;
   min-width: 0;
   overflow: hidden;
-  border: 1px solid transparent;
-  border-radius: 10px;
+  border: 0;
+  border-radius: 7px;
   background: transparent;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: background-color 140ms ease;
 }
 .extreme-core-step:hover {
   background: rgb(var(--fg) / .035);
 }
-.extreme-core-step-running {
-  border-color: rgb(var(--accent) / .28);
-  background: rgb(var(--accent) / .04);
-}
+.extreme-core-step-running { color: rgb(var(--fg)); }
 .extreme-core-step[data-state="failed"] {
-  border-color: rgb(var(--danger) / .28);
-  background: rgb(var(--danger) / .03);
+  background: transparent;
+}
+.extreme-core-step[data-state="failed"]:hover {
+  background: rgb(var(--danger) / .045);
 }
 .extreme-core-step-diff-link {
   display: inline-flex;
@@ -891,7 +947,6 @@
   border-radius: 50%;
   background: rgb(var(--line-strong));
 }
-.extreme-core-step-minus { color: rgb(var(--fg-subtle)); }
 /* 失败时收起也露出一行关键原因（stderr / stdout 首行）。 */
 .extreme-core-step-reason {
   padding: 0 9px 6px 29px;
@@ -919,9 +974,9 @@
   border-radius: 8px;
   background: rgb(var(--surface-1));
   color: rgb(var(--fg));
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
+  font-family: var(--font-command-output, var(--font-mono));
+  font-size: 12px;
+  line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   cursor: text;
@@ -945,19 +1000,164 @@
 .extreme-core-step-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   width: 100%;
   min-width: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
 }
-.extreme-core-step-group-head { padding-inline: 6px; }
+.extreme-core-step-group-head {
+  position: relative;
+  overflow: hidden;
+  padding: 5px 8px;
+  min-height: 30px;
+  border-radius: 8px;
+  color: rgb(var(--fg-muted));
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.extreme-core-step-group-head:hover {
+  background: rgb(var(--fg) / .038);
+  color: rgb(var(--fg));
+}
+.extreme-core-step-group[data-state="running"][data-expanded="false"] .extreme-core-step-group-title {
+  background: linear-gradient(
+    90deg,
+    rgb(var(--fg-muted)) 0%,
+    rgb(var(--fg-muted)) 34%,
+    rgb(var(--fg)) 50%,
+    rgb(var(--fg-muted)) 66%,
+    rgb(var(--fg-muted)) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: extreme-step-text-shimmer 2.1s linear infinite;
+}
+.extreme-core-step-wave-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  overflow: hidden;
+}
+.extreme-core-step-wave-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  will-change: transform, opacity, clip-path;
+}
+.extreme-core-step-wave-out {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  animation: extreme-step-wave-out 300ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+.extreme-core-step-wave-in {
+  animation: extreme-step-wave-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes extreme-step-wave-out {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    clip-path: inset(0 0 0 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(6px, -5px, 0);
+    clip-path: inset(0 0 0 100%);
+  }
+}
+@keyframes extreme-step-wave-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(-4px, 5px, 0);
+    clip-path: inset(0 100% 0 0);
+  }
+  40% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes extreme-step-text-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+.extreme-core-step-group-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: rgb(var(--fg));
+}
+.extreme-core-step-group-duration::before {
+  content: none;
+}
+.extreme-core-step-chevron-icon {
+  color: rgb(var(--fg-subtle) / .7);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+}
+.extreme-core-step-group-head:hover .extreme-core-step-chevron-icon,
+.extreme-core-step-group-head[aria-expanded="true"] .extreme-core-step-chevron-icon {
+  color: rgb(var(--fg-muted));
+}
+.extreme-core-step-group-head[aria-expanded="true"] .extreme-core-step-chevron-icon {
+  transform: rotate(90deg);
+}
+.extreme-core-step-summary-meta {
+  flex: none;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgb(var(--fg-subtle));
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
 .extreme-core-step-group-rows {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-inline-start: 12px;
-  padding-inline-start: 10px;
-  border-inline-start: 1.5px solid var(--hairline);
+  gap: 1px;
+  margin: 2px 0 4px 14px;
+  padding: 2px 0 2px 12px;
+  border-inline-start: 1.5px solid rgb(var(--line) / .7);
+  animation: extreme-step-rows-open 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+@keyframes extreme-step-rows-open {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .extreme-core-step-chevron-icon { transition: none; }
+  .extreme-core-step-group[data-state="running"][data-expanded="false"] .extreme-core-step-group-title {
+    background: none;
+    color: rgb(var(--fg));
+    animation: none;
+  }
+  .extreme-core-step-wave-out,
+  .extreme-core-step-wave-in,
+  .extreme-core-step-group-rows { animation: none; }
+}
+.extreme-core[data-motion="reduced"] .extreme-core-step-chevron-icon { transition: none; }
+.extreme-core[data-motion="reduced"] .extreme-core-step-group[data-state="running"][data-expanded="false"] .extreme-core-step-group-title {
+  background: none;
+  color: rgb(var(--fg));
+  animation: none;
+}
+.extreme-core[data-motion="reduced"] .extreme-core-step-wave-out,
+.extreme-core[data-motion="reduced"] .extreme-core-step-wave-in,
+.extreme-core[data-motion="reduced"] .extreme-core-step-group-rows { animation: none; }
+
 
 .extreme-core-markdown {
   min-width: 0;
@@ -1019,6 +1219,32 @@
   border-radius: 12px;
   background: rgb(var(--surface-1));
 }
+.extreme-terminal-switch {
+  width: min(132px, 100%);
+}
+.extreme-terminal-switch [role="tablist"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgb(var(--fg) / .06);
+}
+.extreme-terminal-switch [role="tab"] {
+  min-width: 0;
+  padding-inline: 4px;
+  border-radius: 7px;
+  text-align: center;
+}
+.extreme-terminal-switch [role="tab"][aria-selected="true"] {
+  background: rgb(var(--surface-2));
+  box-shadow: 0 1px 3px rgb(0 0 0 / .12);
+}
+.extreme-terminal-switch [role="tab"]:focus-visible {
+  outline: 1px solid rgb(var(--line-strong));
+  outline-offset: -1px;
+}
+
 .extreme-core-reply-code-head {
   display: flex;
   cursor: default;
@@ -1040,6 +1266,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   user-select: none;
+}
+.extreme-core-reply-code-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
 }
 .extreme-core-reply-copy {
   display: inline-flex;
@@ -1153,9 +1385,13 @@
 .extreme-core-markdown button { cursor: pointer; }
 .extreme-core-markdown hr { margin-block: 1.15em; border: 0; border-top: 1px solid var(--hairline); }
 
-/* 实时日志与命令执行输出区：与对话正文一致，允许直接划选复制并使用输入光标（I-beam）。 */
+/* 实时日志与命令执行输出区：与终端共用清晰等宽字体栈，允许直接划选复制并使用输入光标（I-beam）。 */
 .extreme-core-live-log,
 .extreme-core-command-output {
+  font-family: var(--font-command-output, var(--font-mono));
+  font-feature-settings: "liga" 0;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   cursor: text;
   user-select: text;
   -webkit-user-select: text;
@@ -1229,27 +1465,9 @@
 }
 
 /*
- * 完整视图：右栏从任务列表右缘铺到窗口右缘。
- *
- * 右栏与 `main` 是兄弟（都在 `extreme-core-row` 里），所以不能用 `inset-0`
- * —— 那会连左侧任务列表一起盖住。rail 宽度只有三种（常规 / 窄屏 / 收起），
- * 用变量交给 `:has()` 选择，不依赖 JS 量宽度。
+ * 完整视图铺满内容区；任务列表位于内容区之外，仍然可见。
  */
-.extreme-core-row {
-  --extreme-rail-w: 216px;
-}
-
-.extreme-core-row:has(.extreme-core-task-rail[data-collapsed="true"]) {
-  --extreme-rail-w: 48px;
-}
-
 .extreme-core-pane-expanded { left: 0; }
-
-@media (max-width: 960px) {
-  .extreme-core-row {
-    --extreme-rail-w: 168px;
-  }
-}
 
 /*
  * 完整视图：面板铺满右侧，输入框与队列**不再显示**。
@@ -1258,8 +1476,8 @@
  * 现在直接隐藏，退出全屏再回到对话；选择器挂到 row 上 —— 右栏不是
  * `main` 的子元素。
  */
-.extreme-core-workspace:has(> aside[data-pane-view="expanded"]) .extreme-core-composer-wrap,
-.extreme-core-workspace:has(> aside[data-pane-view="expanded"]) .extreme-core-send-queue {
+.extreme-core-content:has(> aside[data-pane-view="expanded"]) .extreme-core-composer-wrap,
+.extreme-core-content:has(> aside[data-pane-view="expanded"]) .extreme-core-send-queue {
   display: none;
 }
 
@@ -1395,18 +1613,28 @@
 }
 
 /*
- * 会话左栏宽度：展开 216 / 收起 48（只留图标）。
+ * 会话左栏宽度与设置页对齐；收起时不占用宽度。
  *
  * 宽度写在 CSS 里而不是 utility：窄屏那条 `@media` 需要能和收起态共存，
  * 靠 `[data-collapsed]` 提高特异性比在每个断点里再补一套类更稳。
  */
 .extreme-core-task-rail {
-  width: 216px;
+  width: 240px;
   transition: width 160ms ease;
 }
 
 .extreme-core-task-rail[data-collapsed="true"] {
-  width: 48px;
+  width: 0;
+}
+
+.extreme-core .extreme-core-task-rail[data-floating="true"] {
+  position: absolute;
+  z-index: 40;
+  inset: 0 auto 0 0;
+  width: min(280px, 100%);
+  background: rgb(var(--content));
+  border-right: 1px solid rgb(var(--fg) / .08);
+  box-shadow: 8px 0 28px rgb(0 0 0 / .12);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1414,13 +1642,20 @@
 }
 
 @media (max-width: 960px) {
-  .extreme-core-task-rail { width: 168px; }
   .extreme-core-remote-rail {
     position: absolute;
     z-index: 15;
     inset: 0 0 0 auto;
     width: min(340px, calc(100% - 168px));
   }
+}
+
+@media (max-width: 850px) {
+  .extreme-core-task-rail:not([data-floating="true"]) { width: 190px; }
+}
+
+@media (max-width: 560px) {
+  .extreme-core-task-rail:not([data-floating="true"]) { width: 145px; }
 }
 
 /* 工具行左侧的「+」：圆形描边按钮 */

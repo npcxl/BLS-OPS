@@ -12,7 +12,8 @@ import type { EffortChoice } from "@/workbench/views/terminal/extreme-core/model
 export type ReplyLanguage = "auto" | "zh" | "en";
 export type PlanCardMode = "expand" | "collapsed";
 export type ToolDetailMode = "collapsed" | "expanded";
-export type MotionMode = "system" | "reduced";
+export type MotionMode = "system" | "normal" | "reduced";
+export type ExtremeAppearance = "default" | "eye-comfort" | "gradient";
 export type NewTaskPane = "open" | "closed";
 export type SendShortcut = "enter" | "mod-enter";
 export type SendWhileRunningMode = "steer" | "queue";
@@ -52,6 +53,7 @@ export interface ExtremeSettings {
   notifications: NotificationSettings;
   followLatest: boolean;
   newTaskPane: NewTaskPane;
+  appearance: ExtremeAppearance;
   motion: MotionMode;
   memoryEnabled: boolean;
 }
@@ -78,6 +80,7 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
    * 需要时用户自己展开（设置里仍可改成默认打开）。
    */
   newTaskPane: "closed",
+  appearance: "default",
   motion: "system",
   memoryEnabled: true,
 };
@@ -140,7 +143,10 @@ function normalize(raw: unknown): ExtremeSettings {
     followLatest: value.followLatest !== false,
     // 缺字段（旧版本存下来的设置）按收起处理：默认不替用户打开右栏。
     newTaskPane: value.newTaskPane === "open" ? "open" : "closed",
-    motion: value.motion === "reduced" ? "reduced" : "system",
+    appearance: value.appearance === "eye-comfort" || value.appearance === "gradient"
+      ? value.appearance
+      : DEFAULT_EXTREME_SETTINGS.appearance,
+    motion: value.motion === "reduced" || value.motion === "normal" ? value.motion : "system",
     memoryEnabled: value.memoryEnabled !== false,
   };
 }

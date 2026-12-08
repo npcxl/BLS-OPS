@@ -391,6 +391,24 @@
     background: rgb(var(--shell));
   }
 
+  :root {
+    --extreme-gradient-background:
+      radial-gradient(ellipse at 0% 0%, #edf4fb 0%, transparent 59%),
+      radial-gradient(ellipse at 96% 0%, #f4f0f8 0%, transparent 56%),
+      radial-gradient(ellipse at 100% 100%, #fbf5ee 0%, transparent 51%),
+      linear-gradient(150deg, #f6f8fb 0%, #fafbfc 58%, #faf8f6 100%);
+    --extreme-eye-comfort-shell: 238 233 223;
+    --extreme-eye-comfort-content: 250 247 240;
+  }
+
+  :root[data-theme="light"] .app-shell[data-extreme-appearance="gradient"] {
+    background: var(--extreme-gradient-background);
+  }
+
+  :root[data-theme="light"] .app-shell[data-extreme-appearance="eye-comfort"] {
+    background: rgb(var(--extreme-eye-comfort-shell));
+  }
+
   /* 浮层面板：无描边线条，靠柔和投影与实色表面承托层次。 */
   .glass-panel {
     background: rgb(var(--overlay));

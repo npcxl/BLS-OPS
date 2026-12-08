@@ -113,7 +113,7 @@ describe("文案", () => {
   it("每种状态都有具体说法", () => {
     expect(runStateLabel("analyzing", t)).toBe("正在分析…");
     expect(runStateLabel("stopping", t)).toBe("正在停止…");
-    expect(runStateLabel("stale", t)).toBe("状态待核对");
+    expect(runStateLabel("stale", t)).toBe("结果待核实");
     expect(runStateLabel("waiting", t)).toBe("等待你确认");
     expect(runStateLabel("idle", t)).toBe("");
   });

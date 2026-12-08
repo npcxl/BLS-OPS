@@ -21,6 +21,7 @@ import { PaneTabBar, type PaneTab } from "@/components/ui/pane-tab-bar";
 import { ToolbarIcon } from "@/workbench/views/terminal/ToolbarIcon";
 import { RunPlanPanel } from "./RunPlanPanel";
 import { ExtremeIconButton } from "./ExtremeIconButton";
+import { WorkspaceOpenTabsButton } from "./WorkspaceOpenTabsButton";
 import { attachmentReadState } from "./attachments";
 import { describeIntegrity } from "./attachments/integrity";
 import type { RunRecord } from "./run-plan";
@@ -96,6 +97,7 @@ export function WorkspacePanel({
   pendingChanges = 0,
   browser,
   services,
+  servicesListActive = false,
   attachments,
   selectedIds,
   onSelectedChange,
@@ -163,6 +165,7 @@ export function WorkspacePanel({
   pendingChanges?: number;
   browser: ReactNode;
   services?: ReactNode;
+  servicesListActive?: boolean;
   attachments: ExtremeAttachment[];
   /** 勾选 = 用于本次发送；状态由页面持有（输入区要显示数量）。 */
   selectedIds: string[];
@@ -271,7 +274,7 @@ export function WorkspacePanel({
         ) : undefined,
     },
     browser: { label: t("浏览器"), icon: BrandChromeIcon },
-    services: { label: t("服务详情"), icon: Server },
+    services: { label: t(servicesListActive ? "服务列表" : "服务详情"), icon: Server },
   };
   /*
    * 本版先隐藏「文件变更」入口（组件、数据与 Diff 逻辑都保留）。
@@ -304,7 +307,12 @@ export function WorkspacePanel({
    * 分栏与完整视图两处都用同一份，免得两边入口数量悄悄走歪。
    */
   const paneTrailing = (
-    <div role="toolbar" aria-label={t("远程工作区")} className="flex shrink-0 items-center border-l border-divider/70 pl-1">
+    <div role="toolbar" aria-label={t("远程工作区")} className="flex shrink-0 items-center">
+      <WorkspaceOpenTabsButton
+        tabs={items}
+        activeTab={activeTab}
+        onSelect={(id) => onTabChange(id as WorkspacePane)}
+      />
       <ToolbarIcon label={t("远程文件")} icon={FolderOpen} onClick={() => onOpenPaneTab("files")} />
       <ToolbarIcon
         label={t("服务器终端")}
@@ -540,12 +548,13 @@ export function WorkspacePanel({
 
       {activeTab === "terminal" && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="px-2 pt-1.5">
+          <div className="px-3 pt-1.5">
             <PaneTabBar
+              className="extreme-terminal-switch"
               size="sm"
               tabs={[
-                { id: "output", label: t("执行输出") },
-                { id: "manual", label: t("真实终端") },
+                { id: "output", label: t("输出") },
+                { id: "manual", label: t("终端") },
               ]}
               value={terminalTab}
               onChange={(id) => onTerminalTabChange(id as TerminalPane)}
@@ -585,10 +594,12 @@ export function WorkspacePanel({
        */}
 
 
-      {activeTab === "browser" && (
+      {visibleTabs.includes("browser") && (
         // 留出两边手柄的 10px：原生子 WebView 会盖住同位置的主 WebView 元素，
         // 不留缝的话右缘外拖 / 左缘内拖在浏览器标签下点不到。
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col px-3">{browser}</div>
+        <div hidden={activeTab !== "browser"} className={activeTab === "browser" ? "flex min-h-0 min-w-0 flex-1 flex-col px-3" : undefined}>
+          {browser}
+        </div>
       )}
 
       {activeTab === "services" && (

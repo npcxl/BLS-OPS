@@ -1,9 +1,12 @@
+import { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ShortcutsWindow } from "@/workbench/ShortcutsWindow";
 import { DesktopMenuRoot } from "@/desktop-menu/menu-window";
 import { prepareDesktopMenu } from "@/desktop-menu/bridge";
 import { DesktopNotificationWindow } from "@/desktop-notification/window";
+
+const Chat10kDemo = lazy(() => import("@/workbench/views/terminal/extreme-core/demo/Chat10kDemo"));
 import { initTheme } from "@/hooks/use-theme";
 import { initDensity } from "@/hooks/use-density";
 import { initTerminalFont } from "@/workbench/views/terminal/terminal-font";
@@ -82,6 +85,10 @@ const content =
     <DesktopMenuRoot />
   ) : view === "desktop-notification" ? (
     <DesktopNotificationWindow />
+  ) : view === "chat-10k-demo" ? (
+    <Suspense fallback={null}>
+      <Chat10kDemo />
+    </Suspense>
   ) : (
     <App />
   );

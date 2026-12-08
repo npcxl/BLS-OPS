@@ -111,6 +111,15 @@ describe("UpdateSection", () => {
     expect(container.textContent).toContain("Never");
   });
 
+  it("updates the installed version when application information arrives after initialization", async () => {
+    useDomainStore.setState({ appInfo: null });
+    useUpdaterStore.setState({ currentVersion: null });
+    await mount();
+    expect(container.textContent).not.toContain("v0.1.43");
+    await act(async () => useDomainStore.setState({ appInfo: appInfo("0.1.43") }));
+    expect(container.textContent).toContain("v0.1.43");
+  });
+
   it("asks before installing while an SSH session is live", async () => {
     await store().check({ manual: true });
     withSession();

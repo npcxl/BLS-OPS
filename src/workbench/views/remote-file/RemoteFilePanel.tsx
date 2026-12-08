@@ -47,6 +47,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { fileKind, isEditableKind } from "@/lib/file-kind";
 import { copyTextWithFeedback as copyText } from "@/lib/clipboard-feedback";
 import { cn } from "@/lib/cn";
+import { toAppError } from "@/lib/app-error";
 import type { PreviewTarget } from "@/workbench/views/preview/FilePreviewModal";
 import { useDirSizeStore } from "@/stores/dir-size-store";
 import { activityLabel, useTransferStore, useTransferSync } from "@/stores/transfer-store";
@@ -1169,7 +1170,16 @@ function RemoteFilePanelImpl({
           <p className="px-3 py-3 text-11 text-fg-subtle">{t("This folder is empty. Drop local files here to upload.")}</p>
         )}
 
-        {status.state === "error" && (
+        {status.state === "error" && embedded && (
+          <div role="alert" className="flex flex-col items-center gap-1 px-4 py-8 text-center">
+            <p className="text-12 font-medium text-fg-muted">{t("Could not read this folder")}</p>
+            <p className="max-w-sm break-words text-11 leading-relaxed text-fg-subtle">
+              {toAppError(status.error).message}
+            </p>
+          </div>
+        )}
+
+        {status.state === "error" && !embedded && (
           <ErrorState
             error={status.error}
             compact
@@ -1180,8 +1190,11 @@ function RemoteFilePanelImpl({
         )}
 
         {status.state === "disconnected" && (
-          <div className="flex items-center gap-2 px-3 py-3 text-11 text-fg-subtle">
-            <Pause size={13} />
+          <div className={cn(
+            "text-11 text-fg-subtle",
+            embedded ? "px-4 py-8 text-center" : "flex items-center gap-2 px-3 py-3",
+          )}>
+            {!embedded && <Pause size={13} />}
             {t("Connection lost. File browsing is unavailable.")}
           </div>
         )}

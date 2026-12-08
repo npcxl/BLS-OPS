@@ -5,6 +5,7 @@
  */
 import { opsApi } from "@/api/ops-api";
 import type { AgentApproval } from "@/api/types/agent";
+import type { ExtremeMessage } from "@/stores/extreme-store";
 import { i18n } from "@/i18n";
 import { classifySite, parseNginxConfig, staticDirs } from "../site-discovery";
 import type { VerifiedTarget } from "../task-context";
@@ -64,6 +65,29 @@ export function quoteBlock(text: string): string {
     .map((line) => (line.trim() ? `> ${line}` : ">"))
     .join("\n");
   return `${quoted}\n\n`;
+}
+
+/** Keep the persisted draft and send format intact while presenting its quotes separately. */
+export function splitReplyQuotes(draft: string, messages: ExtremeMessage[]) {
+  const quotes: { messageId: string; text: string; markdown: string }[] = [];
+  let body = draft;
+  if (body.startsWith(">")) {
+    const candidates = messages.filter((message) => message.role === "assistant" && message.text.trim());
+    while (body.startsWith(">")) {
+      let match: (typeof quotes)[number] | undefined;
+      for (const message of candidates) {
+        const markdown = quoteBlock(message.text);
+        if (body.startsWith(markdown) || body === markdown.trimEnd()) {
+          match = { messageId: message.id, text: message.text, markdown };
+          break;
+        }
+      }
+      if (!match) break;
+      quotes.push(match);
+      body = body.slice(match.markdown.length);
+    }
+  }
+  return { body, quotes, prefix: quotes.map((quote) => quote.markdown).join("") };
 }
 
 /**

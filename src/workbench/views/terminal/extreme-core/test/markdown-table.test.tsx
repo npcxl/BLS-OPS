@@ -5,6 +5,7 @@ import "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import { createStreamFilter, visibleStream } from "../chat-actions";
 import { MessageList } from "../MessageList";
+import { REVEAL_SETTLE_MS } from "../stream-reveal";
 
 function streamBy(raw: string, size: number): string {
   const filter = createStreamFilter();
@@ -174,6 +175,7 @@ describe("Markdown 表格末列渲染与流式定稿", () => {
   });
 
   it("表格在回复末尾：流式期间允许最后一行生成，结束后用权威全文定稿且保持净化规则", async () => {
+    vi.useFakeTimers();
     const partial = [
       "检查完成：",
       "",
@@ -196,8 +198,11 @@ describe("Markdown 表格末列渲染与流式定稿", () => {
       asking: true,
     });
     try {
-      // 结束流式后用权威全文定稿。
+      // 结束流式后用权威全文定稿；终态仍会柔和浮现一小段，推进定时器直到落定。
       await view.rerender([{ id: "m-end", role: "assistant", text: full }], false);
+      await act(async () => {
+        vi.advanceTimersByTime(3200 + REVEAL_SETTLE_MS);
+      });
 
       const rows = [...view.holder.querySelectorAll("tbody tr")];
       expect(rows).toHaveLength(2);
@@ -208,6 +213,7 @@ describe("Markdown 表格末列渲染与流式定稿", () => {
       expect(view.holder.querySelector("script")).toBeNull();
     } finally {
       await view.cleanup();
+      vi.useRealTimers();
     }
   });
 });

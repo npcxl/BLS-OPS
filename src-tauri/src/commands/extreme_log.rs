@@ -191,11 +191,7 @@ fn build_command(source: &LogSource, lines: u32) -> Result<String, String> {
 ///
 /// `server` 传的是服务器 id / 名称 / 主机之一；对不上就拒绝，避免把 A 机器的
 /// 日志面板接到 B 机器的会话上（多任务并行时最容易串）。
-fn verify_session_server(
-    state: &AppState,
-    session_id: &str,
-    server: &str,
-) -> Result<(), String> {
+fn verify_session_server(state: &AppState, session_id: &str, server: &str) -> Result<(), String> {
     let server = server.trim();
     if server.is_empty() {
         return Ok(());

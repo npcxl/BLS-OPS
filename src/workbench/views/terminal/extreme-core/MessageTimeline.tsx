@@ -17,6 +17,7 @@ import LineSidebar from "@/components/ui/line-sidebar";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ExtremeMessage } from "@/stores/extreme-store";
 import { previewSnippet } from "./format-time";
+import { MAX_TIMELINE_TICKS, sampleTimelineIndices } from "./message-window";
 import type { ChatScroll } from "./use-chat-scroll";
 
 interface Turn {
@@ -59,12 +60,18 @@ export function MessageTimeline({
   workspaceId,
   scrollRef,
   stick,
+  onEnsureMessage,
+  onJumpToBottom,
 }: {
   messages: ExtremeMessage[];
   asking: boolean;
   workspaceId: string | null;
   scrollRef: RefObject<HTMLDivElement | null>;
   stick: ChatScroll["stick"];
+  /** 目标消息尚未挂载（长对话窗口化）时先切入挂载窗口再定位。 */
+  onEnsureMessage?: (messageId: string) => boolean;
+  /** 跳到最后一轮时先切回尾部挂载窗口。 */
+  onJumpToBottom?: () => void;
 }) {
   const { t } = useTranslation();
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -80,58 +87,149 @@ export function MessageTimeline({
    * 一轮 = 一条用户消息 + 它后面、下一条用户消息之前的全部助手内容。
    *
    * 预览优先取**模型回复**（排除本机回执）：审批回执属于这一轮，但不该
-   * 顶掉真正的回答摘要。
+   * 顶掉真正的回答摘要。单遍 O(N) 构建，且流式末尾更新时走 O(1) 增量快路径。
    */
+  const turnsCacheRef = useRef<{
+    messages: ExtremeMessage[];
+    asking: boolean;
+    turns: Turn[];
+  } | null>(null);
+
   const turns = useMemo<Turn[]>(() => {
+    const prev = turnsCacheRef.current;
+    if (prev && messages === prev.messages && prev.asking === asking) return prev.turns;
+    if (
+      prev &&
+      prev.turns.length > 0 &&
+      messages.length === prev.messages.length &&
+      messages.length >= 1
+    ) {
+      const lastIdx = messages.length - 1;
+      const lastMsg = messages[lastIdx];
+      const prevLast = prev.messages[lastIdx];
+      let prefixUnchanged = true;
+      for (let i = 0; i < lastIdx; i += 1) {
+        if (messages[i] !== prev.messages[i]) {
+          prefixUnchanged = false;
+          break;
+        }
+      }
+      if (prefixUnchanged) {
+        if (lastMsg === prevLast && prev.asking === asking) return prev.turns;
+        if (lastMsg.role === "assistant" && prevLast.role === "assistant") {
+          const nextTurns = prev.turns.slice();
+          const tailIdx = nextTurns.length - 1;
+          const tail = nextTurns[tailIdx];
+          const answer =
+            !lastMsg.local && lastMsg.text.trim()
+              ? previewSnippet([lastMsg], ANSWER_LIMIT)
+              : asking
+                ? t("回复中")
+                : tail.answer;
+          nextTurns[tailIdx] = {
+            ...tail,
+            answer,
+            live: asking,
+          };
+          turnsCacheRef.current = { messages, asking, turns: nextTurns };
+          return nextTurns;
+        }
+      }
+    }
+
     const list: Turn[] = [];
     for (let index = 0; index < messages.length; index += 1) {
       const message = messages[index];
       if (message.role !== "user") continue;
+      let lastReply: ExtremeMessage | undefined;
       let end = messages.length;
       for (let next = index + 1; next < messages.length; next += 1) {
-        if (messages[next].role === "user") {
+        const item = messages[next];
+        if (item.role === "user") {
           end = next;
           break;
         }
+        if (item.role === "assistant" && !item.local && item.text.trim()) {
+          lastReply = item;
+        }
       }
-      const replies = messages
-        .slice(index + 1, end)
-        .filter((item) => item.role === "assistant" && !item.local && item.text.trim());
-      const last = replies[replies.length - 1];
       const live = asking && end === messages.length;
+      const firstLineEnd = message.text.indexOf("\n");
+      const rawQuestion = firstLineEnd >= 0 ? message.text.slice(0, firstLineEnd) : message.text;
       list.push({
         id: message.id,
-        question: (message.text.trim().split("\n")[0] ?? "").slice(0, QUESTION_LIMIT),
-        answer: last ? previewSnippet([last], ANSWER_LIMIT) : live ? t("回复中") : "",
+        question: rawQuestion.trim().slice(0, QUESTION_LIMIT),
+        answer: lastReply ? previewSnippet([lastReply], ANSWER_LIMIT) : live ? t("回复中") : "",
         live,
       });
     }
+    turnsCacheRef.current = { messages, asking, turns: list };
     return list;
   }, [messages, asking, t]);
 
   // 滚动监听只需要"用户消息 id 列表"，不必在每个流式 delta 上重新绑定。
-  const turnIds = useMemo(() => turns.map((turn) => turn.id).join("\u0001"), [turns]);
+  const turnIds = useMemo(
+    () => `${turns.length}:${turns[0]?.id ?? ""}:${turns[turns.length - 1]?.id ?? ""}`,
+    [turns],
+  );
+  const turnIdSet = useMemo(() => new Set(turns.map((turn) => turn.id)), [turns]);
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
+  const turnIdSetRef = useRef(turnIdSet);
+  turnIdSetRef.current = turnIdSet;
 
-  const activeIndex = turns.findIndex((turn) => turn.id === activeId);
-  const controlledActive = activeIndex >= 0 ? activeIndex : null;
+  const activeIndex = useMemo(() => {
+    if (!activeId) return -1;
+    for (let i = 0; i < turns.length; i += 1) {
+      if (turns[i].id === activeId) return i;
+    }
+    return -1;
+  }, [turns, activeId]);
 
-  /** 当前阅读到的那一轮：视口顶部往下 32px 以内、最后一条已进入的用户消息。 */
+  /**
+   * 超长对话（如 10,000 条消息 = 5,000 轮）抽样为至多 `MAX_TIMELINE_TICKS` 根刻度，
+   * 强制保留首轮、末轮与当前活跃轮，防止挂载数千个 Tooltip/LineSidebar 节点造成卡顿。
+   */
+  const sampledActiveForPicker =
+    turns.length > MAX_TIMELINE_TICKS && activeIndex >= 0 ? activeIndex : null;
+  const sampledIndices = useMemo(
+    () => sampleTimelineIndices(turns.length, sampledActiveForPicker, MAX_TIMELINE_TICKS),
+    [turns.length, sampledActiveForPicker],
+  );
+  const sampledIndicesRef = useRef(sampledIndices);
+  sampledIndicesRef.current = sampledIndices;
+  const sampledItems = useMemo(
+    () => sampledIndices.map((idx) => turns[idx]?.question ?? ""),
+    [sampledIndices, turns],
+  );
+  const controlledActive = useMemo(() => {
+    if (activeIndex < 0) return null;
+    if (turns.length <= MAX_TIMELINE_TICKS) return activeIndex;
+    const mapped = sampledIndices.indexOf(activeIndex);
+    return mapped >= 0 ? mapped : null;
+  }, [sampledIndices, activeIndex, turns.length]);
+
+  /**
+   * 当前阅读到的那一轮：视口顶部往下 32px 以内、最后一条已进入的用户消息。
+   * 仅扫描当前已挂载的 `[data-message-id]` 节点（窗口化长对话下为 O(已挂载数) 而非 O(总消息数)）。
+   */
   const measure = useCallback(() => {
     const box = scrollRef.current;
     if (!box) return;
     const line = box.getBoundingClientRect().top + 32;
+    const allowed = turnIdSetRef.current;
+    const nodes = box.querySelectorAll<HTMLElement>("[data-message-id]");
     let current: string | null = null;
-    for (const turn of turnsRef.current) {
-      const element = box.querySelector<HTMLElement>(
-        `[data-message-id="${turn.id.replace(/"/g, '\\"')}"]`,
-      );
-      if (!element) continue;
-      if (element.getBoundingClientRect().top <= line) current = turn.id;
+    let firstMounted: string | null = null;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const element = nodes[i];
+      const id = element.dataset.messageId;
+      if (!id || !allowed.has(id)) continue;
+      if (firstMounted === null) firstMounted = id;
+      if (element.getBoundingClientRect().top <= line) current = id;
       else break;
     }
-    setActiveId(current ?? turnsRef.current[0]?.id ?? null);
+    setActiveId(current ?? firstMounted ?? turnsRef.current[0]?.id ?? null);
   }, [scrollRef]);
 
   useEffect(() => {
@@ -164,8 +262,8 @@ export function MessageTimeline({
   /** 刻度很多时，让当前高亮留在刻度区可视范围内（只滚刻度，不动聊天）。 */
   useEffect(() => {
     const rail = railRef.current;
-    if (!rail || activeIndex < 0) return;
-    const tick = rail.querySelector<HTMLElement>(`[data-line-item="${activeIndex}"]`);
+    if (!rail || controlledActive === null) return;
+    const tick = rail.querySelector<HTMLElement>(`[data-line-item="${controlledActive}"]`);
     if (!tick) return;
     const pad = 10;
     const top =
@@ -175,7 +273,7 @@ export function MessageTimeline({
     } else if (top + tick.offsetHeight > rail.scrollTop + rail.clientHeight - pad) {
       rail.scrollTo({ top: top + tick.offsetHeight - rail.clientHeight + pad });
     }
-  }, [activeIndex]);
+  }, [controlledActive]);
 
   /**
    * 跳到某一轮：只在聊天容器里滚。
@@ -189,20 +287,33 @@ export function MessageTimeline({
       if (!box) return;
       setActiveId(turn.id);
       if (isLast) {
+        onJumpToBottom?.();
         stick.current = true;
-        box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+        requestAnimationFrame(() => {
+          box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+        });
         return;
       }
       stick.current = false;
-      const element = box.querySelector<HTMLElement>(
-        `[data-message-id="${turn.id.replace(/"/g, '\\"')}"]`,
-      );
-      if (!element) return;
-      const top =
-        box.scrollTop + element.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
-      box.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+      const selector = `[data-message-id="${turn.id.replace(/"/g, '\\"')}"]`;
+      const scrollToElement = (element: HTMLElement, behavior: ScrollBehavior) => {
+        const top =
+          box.scrollTop + element.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
+        box.scrollTo({ top: Math.max(0, top), behavior });
+      };
+      const existing = box.querySelector<HTMLElement>(selector);
+      if (existing) {
+        scrollToElement(existing, "smooth");
+        return;
+      }
+      if (onEnsureMessage?.(turn.id)) {
+        requestAnimationFrame(() => {
+          const mounted = box.querySelector<HTMLElement>(selector);
+          if (mounted) scrollToElement(mounted, "auto");
+        });
+      }
     },
-    [scrollRef, stick],
+    [onEnsureMessage, onJumpToBottom, scrollRef, stick],
   );
 
   /**
@@ -215,22 +326,26 @@ export function MessageTimeline({
   const edgeDir = useRef(0);
   const edgePower = useRef(0);
   const edgeFrame = useRef(0);
+  const edgeLast = useRef(0);
 
   const stopEdgeScroll = useCallback(() => {
     if (edgeFrame.current) cancelAnimationFrame(edgeFrame.current);
     edgeFrame.current = 0;
     edgeDir.current = 0;
     edgePower.current = 0;
+    edgeLast.current = 0;
   }, []);
 
-  const runEdgeScroll = useCallback(() => {
+  const runEdgeScroll = useCallback((now: number) => {
     const rail = railRef.current;
     if (!rail || edgeDir.current === 0) {
       edgeFrame.current = 0;
       return;
     }
+    const dt = edgeLast.current > 0 ? Math.min((now - edgeLast.current) / 16.667, 2.5) : 1;
+    edgeLast.current = now;
     const max = rail.scrollHeight - rail.clientHeight;
-    const speed = 1.5 + edgePower.current * 9;
+    const speed = (1.5 + edgePower.current * 9) * dt;
     const next = rail.scrollTop + edgeDir.current * speed;
     if (max <= 0 || next <= 0 || next >= max) {
       rail.scrollTop = Math.max(0, Math.min(max, next));
@@ -327,11 +442,42 @@ export function MessageTimeline({
     };
   }, [turns.length]);
 
+  const itemLabel = useCallback(
+    (index: number) => {
+      const realIndex = sampledIndicesRef.current[index] ?? index;
+      return t("跳到第 {{n}} 轮：{{question}}", {
+        n: realIndex + 1,
+        question: turnsRef.current[realIndex]?.question || t("新任务"),
+      });
+    },
+    [t],
+  );
+
+  const wrapTick = useCallback((index: number, _label: string, tick: ReactElement) => {
+    const realIndex = sampledIndicesRef.current[index] ?? index;
+    const turn = turnsRef.current[realIndex];
+    if (!turn) return tick;
+    return (
+      <Tooltip side="right" delay={120} label={<TurnPreview turn={turn} />}>
+        {tick}
+      </Tooltip>
+    );
+  }, []);
+
+  const handleTimelineItemClick = useCallback(
+    (index: number) => {
+      const realIndex = sampledIndicesRef.current[index] ?? index;
+      const list = turnsRef.current;
+      const turn = list[realIndex];
+      if (turn) jump(turn, realIndex === list.length - 1);
+    },
+    [jump],
+  );
+
   if (turns.length === 0) return null;
 
   return (
     <div ref={hostRef} className="extreme-core-timeline pointer-events-none absolute inset-0 z-10">
-      <div className="extreme-core-column relative mx-auto h-full w-full">
         <div
           ref={dockRef}
           data-visible={visible ? "true" : "false"}
@@ -341,57 +487,41 @@ export function MessageTimeline({
               setFocusedWithin(false);
             }
           }}
-          className="extreme-core-timeline-dock absolute inset-y-0 -left-8 flex w-8 flex-col"
+          className="extreme-core-timeline-dock absolute inset-y-0 left-1 flex w-5 flex-col"
         >
           <div
             ref={railRef}
             onPointerMove={onRailPointerMove}
             onPointerLeave={stopEdgeScroll}
-            // flex + 子项 my-auto：轮次少时整条刻度在可视高度里上下居中；
-            // 轮次多到溢出时 auto margin 归零，仍然从顶部开始滚，不会裁掉第一根。
-            className="extreme-core-timeline-rail relative flex max-h-full flex-col overflow-y-auto py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            // h-full + flex + 子项 my-auto：轮次少时整条刻度在视口高度内上下居中；
+            // 顶部 48px 渐隐遮罩始终停留在视口顶端不会误裁居中刻度；轮次溢出时 auto margin 归零从顶开始滚。
+            className="extreme-core-timeline-rail relative flex h-full max-h-full flex-col overflow-y-auto py-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             <LineSidebar
               className="my-auto"
-              items={turns.map((turn) => turn.question)}
+              items={sampledItems}
               showIndex={false}
               showLabel={false}
               showMarker
               // 受控高亮：由正文滚动位置决定；点击只是把高亮先切过去。
               activeIndex={controlledActive}
-              // 刻度只做"这是第几轮"的提示，不需要抢正文注意力：
-              // 线长 10、2px 粗、相邻间隔 6 —— 更像一条细密的尺子。
-              markerLength={10}
+              // 紧凑细尺：静态短刻度 5px（16 × 0.3125），活跃/悬停波峰 16px，
+              // 单行 10px + 1px 间距 = 11px 节距，既细腻省空间又不影响点选。
+              markerLength={16}
               markerThickness={2}
-              itemGap={6}
-              proximityRadius={40}
+              tickScale={0.3125}
+              itemGap={1}
+              proximityRadius={44}
               falloff="smooth"
-              smoothing={90}
+              smoothing={55}
               accentColor="rgb(var(--accent))"
-              markerColor="rgb(var(--fg-subtle) / 0.45)"
-              itemLabel={(index) =>
-                t("跳到第 {{n}} 轮：{{question}}", {
-                  n: index + 1,
-                  question: turns[index]?.question || t("新任务"),
-                })
-              }
-              wrapTick={(index, _label, tick: ReactElement) => (
-                <Tooltip
-                  side="right"
-                  delay={120}
-                  label={<TurnPreview turn={turns[index]} />}
-                >
-                  {tick}
-                </Tooltip>
-              )}
-              onItemClick={(index) => {
-                const turn = turns[index];
-                if (turn) jump(turn, index === turns.length - 1);
-              }}
+              markerColor="rgb(var(--fg-subtle))"
+              itemLabel={itemLabel}
+              wrapTick={wrapTick}
+              onItemClick={handleTimelineItemClick}
             />
           </div>
         </div>
-      </div>
     </div>
   );
 }

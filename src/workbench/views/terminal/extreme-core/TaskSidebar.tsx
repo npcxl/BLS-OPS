@@ -3,8 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   BrandChromeIcon,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
+  PanelRight,
   Copy,
   CopyPlus,
   FileDiff,
@@ -90,7 +89,7 @@ const ROW_STATUS = {
   waiting: { label: "待确认", className: "bg-warning" },
   running: {
     label: "运行中",
-    className: "border border-accent/35 border-t-accent motion-safe:animate-spin",
+    className: "border border-accent/35 border-t-accent animate-spin",
   },
   failed: { label: "失败", className: "bg-danger" },
   unread: { label: "有新结果", className: "bg-accent" },
@@ -161,6 +160,9 @@ function TaskSidebarInner({
   paneShown = false,
   pendingChanges = 0,
   logLive = false,
+  preview = false,
+  onPreviewEnter,
+  onPreviewLeave,
 }: {
   entries: ExtremeWorkspace[];
   currentId: string | null;
@@ -198,6 +200,9 @@ function TaskSidebarInner({
   paneShown?: boolean;
   pendingChanges?: number;
   logLive?: boolean;
+  preview?: boolean;
+  onPreviewEnter?: () => void;
+  onPreviewLeave?: () => void;
 }) {
   const { t } = useTranslation();
   const current = entries.find((entry) => entry.id === currentId);
@@ -236,14 +241,9 @@ function TaskSidebarInner({
       return next;
     });
   }, [currentId, entries]);
-  /*
-   * 左栏开合**按任务**记在 store 里。
-   *
-   * 这里不再监听 welcome：空白任务切走再切回时 welcome 仍然是 true，
-   * 以前那个 effect 会把用户手动展开的左栏又折回去。新建时的默认收起
-   * 由 `addWorkspace` / `ensureWorkspace` 只写一次。
-   */
-  const collapsed = useExtremeStore((state) => state.railCollapsed);
+  /* 左栏开合是所有对话共享的界面偏好。 */
+  const railCollapsed = useExtremeStore((state) => state.railCollapsed);
+  const collapsed = railCollapsed && !preview;
   const storeSetRailCollapsed = useExtremeStore((state) => state.setRailCollapsed);
 
   /** 收/展左栏。收起时顺带把筛选放回「全部」，否则列表被一个看不见的条件限制着。 */
@@ -398,6 +398,18 @@ function TaskSidebarInner({
     const key = entry.serverId ?? "unlinked";
     grouped.set(key, [...(grouped.get(key) ?? []), entry]);
   }
+  // 服务器分组按名称稳定排序（未关联放最后；同名服务器按最近活跃排前），避免不同服务器任务交替活动时整组上下互跳。
+  const sortedGroups = [...grouped.entries()].sort(([keyA, groupA], [keyB, groupB]) => {
+    if (keyA === "unlinked" && keyB !== "unlinked") return 1;
+    if (keyB === "unlinked" && keyA !== "unlinked") return -1;
+    const labelA = (groupA[0]?.server || keyA).toLowerCase();
+    const labelB = (groupB[0]?.server || keyB).toLowerCase();
+    return (
+      labelA.localeCompare(labelB, "en", { numeric: true }) ||
+      (groupB[0]?.updatedAt || 0) - (groupA[0]?.updatedAt || 0) ||
+      keyA.localeCompare(keyB, "en", { numeric: true })
+    );
+  });
   const rows: (
     | { kind: "pinned-header"; count: number }
     | { kind: "group"; key: string; entry: ExtremeWorkspace }
@@ -409,7 +421,7 @@ function TaskSidebarInner({
     }
     rows.push(...pinnedVisible.map((entry) => ({ kind: "entry" as const, entry, pinned: true })));
   }
-  for (const [key, group] of grouped) {
+  for (const [key, group] of sortedGroups) {
     if (!collapsed && !tasksCollapsed) rows.push({ kind: "group", key, entry: group[0] });
     if (collapsed || tasksCollapsed || normalizedQuery || effectiveTaskFilter !== "all" || !foldedServers.has(key)) {
       rows.push(...group.map((entry) => ({ kind: "entry" as const, entry, pinned: false })));
@@ -597,9 +609,12 @@ function TaskSidebarInner({
 
   return (
     <aside
-      className={cn("extreme-core-task-rail extreme-core-frosted shrink-0 flex-col overflow-hidden", hidden ? "hidden" : "flex")}
-      hidden={hidden}
+      className={cn("extreme-core-task-rail extreme-core-frosted shrink-0 flex-col overflow-hidden", (hidden || collapsed) ? "hidden" : "flex")}
+      hidden={hidden || collapsed}
       data-collapsed={collapsed ? "true" : "false"}
+      data-floating={preview ? "true" : undefined}
+      onPointerEnter={preview ? onPreviewEnter : undefined}
+      onPointerLeave={preview ? onPreviewLeave : undefined}
       aria-label={t("任务")}
     >
       {collapsed ? (
@@ -611,7 +626,7 @@ function TaskSidebarInner({
               onClick={() => setRailCollapsed(false)}
               className="grid size-6 place-items-center rounded-[6px] text-fg-subtle transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
             >
-              <ChevronRight size={13} />
+              <PanelRight size={14} />
             </button>
           </Tooltip>
           <Tooltip label={t("新建任务")} side="right" delay={140}>
@@ -644,8 +659,21 @@ function TaskSidebarInner({
         </div>
       ) : (
         <>
+          <div className="flex items-center justify-between px-6 pb-3 pt-6">
+            <h1 className="text-[20px] font-semibold tracking-[-0.4px] text-fg">{t("对话")}</h1>
+            <Tooltip label={t(preview ? "展开会话列表" : "收起侧栏")}>
+              <button
+                type="button"
+                aria-label={t(preview ? "展开会话列表" : "收起侧栏")}
+                onClick={() => setRailCollapsed(!preview)}
+                className="grid size-6 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <PanelRight size={14} />
+              </button>
+            </Tooltip>
+          </div>
           {/* 顶部主菜单区（参考 Antigravity：新建任务 + 任务历史/收件箱）。 */}
-          <div className="flex items-center gap-1 px-2 pb-0.5 pt-2">
+          <div className="flex items-center gap-1 px-2 pb-0.5">
             <Button
               variant="ghost"
               size="xs"
@@ -655,16 +683,6 @@ function TaskSidebarInner({
             >
               <Plus size={13} /> {t("新建任务")}
             </Button>
-            <Tooltip label={t("收起侧栏")}>
-              <button
-                type="button"
-                aria-label={t("收起侧栏")}
-                onClick={() => setRailCollapsed(true)}
-                className="grid size-5 shrink-0 place-items-center rounded-[4px] text-fg-subtle transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                <ChevronLeft size={13} />
-              </button>
-            </Tooltip>
           </div>
           {onOpenHistory && (
             <div className="px-1.5 pb-1">

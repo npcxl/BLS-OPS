@@ -5,6 +5,7 @@ import type { DeployStep } from "../deploy-plan";
 import { isAgentActivity, showAgentActivity } from "../AgentActivity";
 import {
   artifactsOf,
+  canResumeFromCheckpoint,
   cardFromRecord,
   cardFromPlan,
   filterHistory,
@@ -54,8 +55,9 @@ describe("任务卡视图模型", () => {
     ];
     const card = cardFromRecord(record({ status: "running", planJson: JSON.stringify(steps) }));
     expect(card.status).toBe("interrupted");
-    expect(card.steps.map((step) => step.state)).toEqual(["failed", "skipped", "success"]);
-    expect(card.steps[0].stderr).toBe(i18n.t("任务中断，子任务结果未知"));
+    expect(card.steps.map((step) => step.state)).toEqual(["skipped", "skipped", "success"]);
+    expect(card.steps[0].detail).toBe(i18n.t("任务中断，子任务结果未知"));
+    expect(card.steps[0].stale).toBe(true);
     // 中断前已完成的结果只能当线索：必须标记为需要重新核实。
     expect(card.steps[2].stale).toBe(true);
   });
@@ -240,6 +242,28 @@ describe("任务卡视图模型", () => {
       i18n.t("{{done}}/{{total}} 步完成", { done: 1, total: 2 }),
     );
     expect(artifactsOf(card.steps)).toHaveLength(1);
+  });
+
+  it("孤儿 running/waiting 记录在 mergeHistory 中统一收敛为 interrupted，且 cancelled/interrupted/failed 有工具步骤时支持恢复", () => {
+    const toolPlan = JSON.stringify([
+      { id: "agent-0", kind: "tool", title: "查状态", detail: "", state: "success", risk: "read" },
+    ]);
+    const merged = mergeHistory(
+      [
+        record({ id: "orphan-run", status: "running", planJson: toolPlan, createdAt: 10 }),
+        record({ id: "orphan-wait", status: "waiting", planJson: toolPlan, createdAt: 9 }),
+      ],
+      {},
+    );
+    expect(merged.map((item) => item.status)).toEqual(["interrupted", "interrupted"]);
+    expect(filterHistory(merged, { status: "running" })).toHaveLength(0);
+    expect(filterHistory(merged, { status: "interrupted" })).toHaveLength(2);
+
+    expect(canResumeFromCheckpoint(cardFromRecord(record({ status: "cancelled", planJson: toolPlan })))).toBe(true);
+    expect(canResumeFromCheckpoint(cardFromRecord(record({ status: "interrupted", planJson: toolPlan })))).toBe(true);
+    expect(canResumeFromCheckpoint(cardFromRecord(record({ status: "failed", planJson: toolPlan })))).toBe(true);
+    expect(canResumeFromCheckpoint(cardFromRecord(record({ status: "success", planJson: toolPlan })))).toBe(false);
+    expect(canResumeFromCheckpoint(cardFromRecord(record({ status: "cancelled", planJson: "[]" })))).toBe(false);
   });
 });
 

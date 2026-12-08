@@ -228,7 +228,7 @@ impl AgentIo for ChangeIo {
         _messages: Vec<serde_json::Value>,
         _tools: serde_json::Value,
         _cancel: &'a AiCancel,
-        on_delta: Arc<dyn Fn(&str) + Send + Sync>,
+        on_delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
     ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
         Box::pin(async move {
             let reply = self
@@ -238,7 +238,7 @@ impl AgentIo for ChangeIo {
                 .and_then(|mut queue| queue.pop_front());
             match reply {
                 Some(content) => {
-                    on_delta(&content);
+                    on_delta(&content, None);
                     Ok(ToolReply {
                         message: json!({ "role": "assistant", "content": content }),
                         content,

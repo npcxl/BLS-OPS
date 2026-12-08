@@ -7,7 +7,7 @@
  * 连续多条短命令由一个组承载（见 `AgentStepRun`）：只在**相邻**步骤之间合并，
  * 中间夹着正文就分开 —— 那说明模型在解释，不是一串机械执行。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStepTitle } from "./step-title-i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
@@ -30,13 +30,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
-import ThoughtLine from "@/components/reactbits/ThoughtLine";
 import { AgentApprovalCard } from "./AgentApprovalCard";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import type { DeployStep } from "./deploy-plan";
 import { durationText } from "./format-time";
 import type { MessageStepPart } from "./message-parts";
 import type { ApprovalEntry } from "./view/types";
+import type { AgentPlanStep } from "@/api/types/agent";
+import { planStageLabel } from "./run-state";
 
 function firstLine(value: string | undefined): string {
   return (
@@ -57,8 +58,10 @@ function rowState(
   part: MessageStepPart,
   approval: ApprovalEntry | undefined,
   taskEnded = false,
+  uncertain = false,
 ): string {
   if (part.denied || approval?.phase === "denied") return "skipped";
+  if (step?.stale) return "unverified";
   if (approval && (approval.phase === "pending" || approval.phase === "sending" || approval.phase === "failed")) {
     return taskEnded ? "skipped" : "waiting";
   }
@@ -67,9 +70,8 @@ function rowState(
     return taskEnded ? "skipped" : "approved";
   }
   const raw = step?.state ?? "pending";
-  if (taskEnded && (raw === "running" || raw === "waiting")) {
-    return "skipped";
-  }
+  if ((taskEnded || uncertain) && raw === "running") return "unverified";
+  if (taskEnded && (raw === "waiting" || raw === "pending")) return "skipped";
   return raw;
 }
 
@@ -82,28 +84,29 @@ function failureReason(step: DeployStep | undefined): string {
   return "";
 }
 
-/** 运行中步骤的实时计时（秒）：避免长命令看起来卡死。 */
-function useLiveElapsed(active: boolean): number {
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    if (!active) {
-      setElapsed(0);
-      return undefined;
-    }
-    const began = Date.now();
-    setElapsed(0);
-    const timer = window.setInterval(() => {
-      setElapsed(Math.max(0, Math.floor((Date.now() - began) / 1000)));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return elapsed;
-}
-
-function liveClock(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return mins > 0 ? `${mins}:${String(secs).padStart(2, "0")}` : `${secs}s`;
+function StepOutput({ value, label, copyLabel, error = false }: {
+  value: string;
+  label: string;
+  copyLabel: string;
+  error?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [showAll, setShowAll] = useState(false);
+  const long = value.length > 8000;
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <p className="extreme-core-step-meta">{label}</p>
+        <ExtremeIconButton label={copyLabel} icon={Copy} iconSize={11} className="size-6 shrink-0" onClick={() => void copyTextWithFeedback(value)} />
+      </div>
+      <pre data-selectable="" className={cn("extreme-core-step-code", error && "extreme-core-step-stderr")}>
+        {long && !showAll ? value.slice(0, 8000) : value}
+      </pre>
+      {long && <button type="button" className="mt-1 text-fg-muted underline" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+        {showAll ? t("收起长输出") : t("显示完整输出")}
+      </button>}
+    </div>
+  );
 }
 
 /** 按工具类型给一枚轻图标，让读/列/写/命令/MCP 一眼可辨。 */
@@ -122,8 +125,10 @@ export function AgentStepRow({
   part,
   approval,
   goal,
+  server,
   taskId,
   taskEnded = false,
+  uncertain = false,
   onDecide,
   onOpenOutput,
   onOpenChanges,
@@ -132,10 +137,12 @@ export function AgentStepRow({
   part: MessageStepPart;
   approval?: ApprovalEntry;
   goal?: string | null;
+  server?: string;
   /** 只有同一任务里的步骤才能被计划卡命中（两轮都叫 s1 时靠它区分）。 */
   taskId?: string;
   /** 所属任务已进入终态（已停止 / 已中断 / 完成 / 失败）：不再允许步骤继续显示「运行中」。 */
   taskEnded?: boolean;
+  uncertain?: boolean;
   onDecide?: (allow: boolean) => void;
   onOpenOutput?: () => void;
   onOpenChanges?: () => void;
@@ -145,7 +152,7 @@ export function AgentStepRow({
     useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
   // 默认展开只决定**首次挂载**；当前对话里手动收起 / 展开优先。
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const state = rowState(step, part, approval, taskEnded);
+  const state = rowState(step, part, approval, taskEnded, uncertain);
   const running = state === "running";
   const waiting = state === "waiting";
   /*
@@ -155,27 +162,22 @@ export function AgentStepRow({
    */
   const internal = step?.category === "internal";
   const blocked = step?.category === "denied";
-  const denied =
-    (state === "skipped" && (Boolean(part.denied) || approval?.phase === "denied")) ||
-    blocked;
+  const userDenied = state === "skipped" && (Boolean(part.denied) || approval?.phase === "denied");
+  const denied = userDenied || blocked;
   // 被平台拦下 / 内部纠错都不是红色"失败"。
   const failed = state === "failed" && !internal && !blocked;
   // `DeployStep.title` 已经是后端 summary / 命令首行算出来的操作名。
   const localize = useStepTitle();
   const title = localize(part.label?.trim() || step?.title || t("工具调用"));
-  const liveSeconds = useLiveElapsed(running);
-  const duration = running
-    ? liveSeconds > 0
-      ? liveClock(liveSeconds)
-      : ""
-    : !waiting && step?.elapsedMs
-      ? durationText(step.elapsedMs, t)
-      : "";
+  const duration = !running && !waiting && step?.elapsedMs
+    ? durationText(step.elapsedMs, t)
+    : "";
   // 只有真实执行失败才在收起状态露一行红色原因；内部纠错的原因留在展开详情里。
   const childInvestigation = step?.sourceTool === "child_agent" || step?.sourceTool === "parallel_readonly_agents";
-  const reason = !denied && !internal && !childInvestigation ? failureReason(step) : "";
+  const reason = failed && !childInvestigation ? failureReason(step) : "";
   const canExpand = Boolean(
-    step?.command || step?.script || step?.stdout || step?.stderr || step?.rollback || step?.backupPath,
+    step?.command || step?.script || step?.stdout || step?.stderr || step?.rollback || step?.backupPath ||
+      step?.cwd || step?.server || step?.exitCode != null || onOpenOutput,
   );
   const approvalPending = waiting && approval && onDecide;
   const canOpenDiff = Boolean(
@@ -189,21 +191,19 @@ export function AgentStepRow({
    * 状态文案。任务卡还没接回来（`step` 缺失）时不写「待执行」——
    * 那会让一条已经跑完的历史命令看起来像还没开始。
    */
-  const statusText = running
-    ? t("运行中")
+  const statusText = state === "unverified"
+    ? t("结果待核实")
     : internal
       ? // 内部纠错也是"没执行"：状态只说实话，为什么由展开里的说明负责。
         t("未执行")
       : state === "approved"
-        ? t("已批准")
+        ? t("已批准，等待执行")
         : denied
-          ? t("未执行")
+          ? userDenied ? `${t("已拒绝")} · ${t("未执行")}` : t("未执行")
           : waiting
             ? t("等待你的确认")
             : state === "success"
-              ? step?.stale
-                ? t("需重新核实")
-                : t("已完成")
+              ? t("已完成")
               : failed
                 ? t("失败")
                 : state === "skipped"
@@ -235,7 +235,9 @@ export function AgentStepRow({
       >
         <span className="extreme-core-step-icon">
           {running ? (
-            <Loader2 size={12} className="animate-spin" />
+            <Loader2 size={12} className="motion-safe:animate-spin" />
+          ) : state === "unverified" ? (
+            <TriangleAlert size={12} className="text-warning" />
           ) : failed ? (
             <XCircle size={12} className="text-danger" />
           ) : denied || state === "skipped" ? (
@@ -249,29 +251,14 @@ export function AgentStepRow({
           )}
         </span>
         <ToolKindGlyph tool={step?.sourceTool} />
-        {/*
-         * 运行中用官方 ThoughtLine（呼吸 + 微光），结束后换回普通标题：
-         * 快命令一结束就直接是结果，不会先亮一下再收。
-         */}
-        {running ? (
-          <ThoughtLine
-            label={title}
-            working
-            glyph="none"
-            collapsible={false}
-            fontSize={12}
-            showTimer={false}
-            className="extreme-core-step-thought"
-          />
-        ) : (
-          <span className="extreme-core-step-title">{title}</span>
-        )}
+        {running && <span className="extreme-core-step-status">{t("执行中")}</span>}
+        <span className="extreme-core-step-title">{title}</span>
         {step?.server && step.sourceTool === "child_agent" && (
           <span className="extreme-core-step-status text-fg-subtle" title={t("子任务服务器")}>
             @{step.server}
           </span>
         )}
-        {statusText && (
+        {statusText && !running && (
           <span
             className={cn(
               "extreme-core-step-status",
@@ -332,6 +319,8 @@ export function AgentStepRow({
 
       {!approvalPending && expanded && (
         <div className="extreme-core-step-detail">
+          {(step?.server || server) && <p className="extreme-core-step-meta">{t("服务器")} · {step?.server || server}</p>}
+          {step?.cwd && <p className="extreme-core-step-meta break-all">{t("工作目录")} · <code>{step.cwd}</code></p>}
           {step?.detail && <p className="extreme-core-step-meta">{step.detail}</p>}
           {step?.risk && step.risk !== "read" && (
             <p className="extreme-core-step-meta">
@@ -378,36 +367,8 @@ export function AgentStepRow({
               {t("结果来自中断前，服务器状态可能已变化；使用前请重新核实。")}
             </p>
           )}
-          {step?.stdout && (
-            <div>
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <p className="extreme-core-step-meta">{t("输出")}</p>
-                <ExtremeIconButton
-                  label={t("复制输出")}
-                  icon={Copy}
-                  iconSize={11}
-                  className="size-6 shrink-0"
-                  onClick={() => void copyTextWithFeedback(step.stdout!)}
-                />
-              </div>
-              <pre data-selectable="" className="extreme-core-step-code">{step.stdout}</pre>
-            </div>
-          )}
-          {step?.stderr && (
-            <div>
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <p className="extreme-core-step-meta">{internal ? t("诊断详情") : t("错误输出")}</p>
-                <ExtremeIconButton
-                  label={t("复制错误输出")}
-                  icon={Copy}
-                  iconSize={11}
-                  className="size-6 shrink-0"
-                  onClick={() => void copyTextWithFeedback(step.stderr!)}
-                />
-              </div>
-              <pre data-selectable="" className={cn("extreme-core-step-code", !internal && "extreme-core-step-stderr")}>{step.stderr}</pre>
-            </div>
-          )}
+          {step?.stdout && <StepOutput value={step.stdout} label={t("输出")} copyLabel={t("复制输出")} />}
+          {step?.stderr && <StepOutput value={step.stderr} label={internal ? t("诊断详情") : t("错误输出")} copyLabel={t("复制错误输出")} error={!internal} />}
           {step?.truncated && (
             <p className="text-warning">{t("输出过长，已截断（只保留前 8 MiB）")}</p>
           )}
@@ -440,211 +401,317 @@ export interface AgentStepItem {
 }
 
 const ACTIVE = new Set(["running", "waiting", "approved"]);
-const SETTLED = new Set(["success", "skipped", "failed"]);
+const WAVE_EXIT_MS = 320;
+/**
+ * 极快命令的最小驻留时长：连续 50ms 内连跑多条命令时，避免水波动画被半途打断闪烁；
+ * 正常耗时命令（≥ 340ms）与从静止切入新命令时 0ms 立即切换。
+ */
+const MIN_DWELL_MS = 340;
+
+interface TickerFrame {
+  key: string;
+  text: string;
+  tool?: string;
+  meta?: string;
+  live?: boolean;
+}
 
 /**
- * 一条命令或一组相邻命令。
+ * 单行水波切换器：上一条指令从左到右轻柔上浮隐去，下一条从左到右顺滑涌入。
  *
- * 组只在**全部落定**后折叠成一行；有步骤在跑 / 等确认时保持展开，当前那一步
- * 的转动才能被看见。组里的失败在折叠时也会露出一行原因。
+ * - 全程固定单行高度，杜绝自动展开/收起引起的画面抖动；
+ * - 执行过快时自动按最小驻留时间节流合并，保证每条可见步骤都有优雅的过渡节奏。
  */
+function StepWaveTicker({ frame }: { frame: TickerFrame }) {
+  const [current, setCurrent] = useState<TickerFrame>(frame);
+  const [exiting, setExiting] = useState<TickerFrame | null>(null);
+  const [animateEnter, setAnimateEnter] = useState(false);
+  const exitTimerRef = useRef<number | null>(null);
+  const dwellTimerRef = useRef<number | null>(null);
+  const currentRef = useRef<TickerFrame>(frame);
+  const queuedRef = useRef<TickerFrame | null>(null);
+  const lastSwapAtRef = useRef<number>(frame.live ? Date.now() : 0);
+  currentRef.current = current;
+
+  const commitSwap = (next: TickerFrame) => {
+    const prev = currentRef.current;
+    queuedRef.current = null;
+    lastSwapAtRef.current = Date.now();
+    if (next.text !== prev.text) {
+      setExiting(prev);
+      setCurrent(next);
+      setAnimateEnter(true);
+      if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = window.setTimeout(() => {
+        exitTimerRef.current = null;
+        setExiting(null);
+      }, WAVE_EXIT_MS);
+      return;
+    }
+    setCurrent(next);
+  };
+
+  useEffect(() => {
+    const prev = currentRef.current;
+    // 同文案仅更新进度/状态：就地平滑更新，不做水波重绘。
+    if (frame.text === prev.text) {
+      if (dwellTimerRef.current !== null) {
+        window.clearTimeout(dwellTimerRef.current);
+        dwellTimerRef.current = null;
+        queuedRef.current = null;
+      }
+      if (
+        frame.key !== prev.key ||
+        frame.meta !== prev.meta ||
+        frame.tool !== prev.tool ||
+        frame.live !== prev.live
+      ) {
+        setCurrent(frame);
+      }
+      return;
+    }
+
+    const elapsed = Date.now() - lastSwapAtRef.current;
+    const shouldPace = Boolean(prev.live) && elapsed < MIN_DWELL_MS;
+    if (!shouldPace) {
+      if (dwellTimerRef.current !== null) {
+        window.clearTimeout(dwellTimerRef.current);
+        dwellTimerRef.current = null;
+      }
+      commitSwap(frame);
+      return;
+    }
+
+    queuedRef.current = frame;
+    if (dwellTimerRef.current === null) {
+      dwellTimerRef.current = window.setTimeout(() => {
+        dwellTimerRef.current = null;
+        if (queuedRef.current) commitSwap(queuedRef.current);
+      }, Math.max(16, MIN_DWELL_MS - elapsed));
+    }
+  }, [frame]);
+
+  useEffect(
+    () => () => {
+      if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+      if (dwellTimerRef.current !== null) window.clearTimeout(dwellTimerRef.current);
+    },
+    [],
+  );
+
+  const renderLine = (item: TickerFrame, className: string, decorative = false) => (
+    <span
+      key={decorative ? `exit-${item.key}` : item.key}
+      aria-hidden={decorative || undefined}
+      className={cn("extreme-core-step-wave-line", className)}
+    >
+      {item.tool && <ToolKindGlyph tool={item.tool} />}
+      <span className="extreme-core-step-group-title" title={decorative ? undefined : item.text}>
+        {item.text}
+      </span>
+      {item.meta && (
+        <span className="extreme-core-step-summary-meta">{` · ${item.meta}`}</span>
+      )}
+    </span>
+  );
+
+  return (
+    <span className="extreme-core-step-wave-track">
+      {exiting && renderLine(exiting, "extreme-core-step-wave-out", true)}
+      {renderLine(current, animateEnter ? "extreme-core-step-wave-in" : "")}
+    </span>
+  );
+}
+
+/** 按时间顺序选出当前最值得展示的焦点步骤：待确认 > 正在运行 > 已批准 > 即将执行 > 末条。 */
+function pickFocusRow<T extends { state: string }>(rows: T[]): T | undefined {
+  return (
+    rows.find((row) => row.state === "waiting") ??
+    rows.find((row) => row.state === "running") ??
+    rows.find((row) => row.state === "approved") ??
+    rows.find((row) => row.state === "pending") ??
+    rows[rows.length - 1]
+  );
+}
+
+/** The enclosing plan stage is linked by ID. Tool output can update independently. */
 export function AgentStepRun({
   items,
   goal,
+  server,
   taskId,
   taskEnded = false,
-  forceOpen = false,
+  uncertain = false,
+  batchInProgress = false,
+  planStep,
   onDecide,
   onOpenOutput,
   onOpenChanges,
 }: {
   items: AgentStepItem[];
   goal?: string | null;
-  /** 这一组命令属于哪次运行：计划卡定位时按它 + 步骤 id 精确匹配。 */
-  taskId?: string;
-  /** 所属任务已进入终态：不再允许步骤组继续显示「正在执行」。 */
+  server?: string;
+  taskId: string;
   taskEnded?: boolean;
-  /** 定位期间强制展开折叠组，等目标节点挂载后再滚动。 */
-  forceOpen?: boolean;
-  /** 按**具体那一步**的审批表态：组里可能只有一条在等确认。 */
+  uncertain?: boolean;
+  batchInProgress?: boolean;
+  planStep?: AgentPlanStep;
   onDecide?: (entry: ApprovalEntry, allow: boolean) => void;
-  onOpenOutput?: () => void;
+  onOpenOutput?: (stepId: string) => void;
   onOpenChanges?: () => void;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  // 计划卡定位：只展开**命中的那一组**（按 workspaceId + taskId + 计划步骤 id）。
+  const defaultExpanded =
+    useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
+  const [userExpanded, setUserExpanded] = useState<boolean>();
   const reveal = useExtremeStore((state) => state.stepReveal);
   const currentWorkspace = useExtremeStore((state) => state.workspaceId);
   const revealHere = Boolean(
     reveal &&
-      reveal.workspaceId === (currentWorkspace ?? "") &&
-      reveal.taskId === (taskId ?? items[0]?.part.taskId ?? "") &&
-      items.some((item) => item.part.planStepId === reveal.planStepId),
+      reveal.workspaceId === currentWorkspace &&
+      reveal.taskId === taskId &&
+      ((reveal.planStepId && items.some((item) => item.part.planStepId === reveal.planStepId)) ||
+        (reveal.stepIndex !== undefined &&
+          items.some((item) => item.part.stepIndex === reveal.stepIndex))),
   );
-  /*
-   * 定位到折叠组里的命令后**保持展开**。
-   *
-   * 只靠 `revealHere` 的话，300ms 后 store 复位、组重新折叠，目标行直接
-   * 消失 —— 视图被拉走，用户还得再点一次。展开状态留在组件里，定位结束
-   * 也不回弹。
-   */
   useEffect(() => {
-    if (revealHere) setOpen(true);
+    if (revealHere) setUserExpanded(true);
   }, [revealHere]);
-  if (items.length === 1) {
-    const item = items[0];
-    return (
-      <AgentStepRow
-        part={item.part}
-        step={item.step}
-        approval={item.approval}
-        goal={goal}
-        taskId={taskId}
-        taskEnded={taskEnded}
-        onDecide={
-          item.approval && onDecide ? (allow) => onDecide(item.approval!, allow) : undefined
-        }
-        onOpenOutput={onOpenOutput}
-        onOpenChanges={onOpenChanges}
-      />
-    );
-  }
 
-  const states = items.map((item) => rowState(item.step, item.part, item.approval, taskEnded));
-  const active = states.some((state) => ACTIVE.has(state));
-  const runningNow = states.includes("running");
-  const waitingNow = states.includes("waiting");
-  const approvedNow = states.includes("approved");
-  const expanded = active || open || forceOpen || revealHere;
-  // 内部纠错 / 被拦下的步骤不是红色失败；组标题也不该报「N 个失败」。
-  const failed = items.filter(
-    (item) =>
-      rowState(item.step, item.part, item.approval, taskEnded) === "failed" &&
-      item.step?.category !== "denied" &&
-      item.step?.category !== "internal",
-  );
-  const succeeded = states.filter((state) => state === "success").length;
-  const skipped = items.filter((item, index) => {
-    const state = states[index];
-    return state === "skipped" || (state === "failed" &&
-      (item.step?.category === "denied" || item.step?.category === "internal"));
-  }).length;
-  const settled = states.every((state) => SETTLED.has(state));
-  const isChildGroup = items[0]?.part.groupId?.startsWith("children-") ?? false;
-  const elapsedMs = isChildGroup
-    ? items.find((item) => item.step?.sourceTool === "parallel_readonly_agents")?.step?.elapsedMs ?? 0
-    : items.reduce((sum, item) => sum + (item.step?.elapsedMs ?? 0), 0);
-  const duration = settled && elapsedMs > 0 ? durationText(elapsedMs, t) : "";
-  const reason = !isChildGroup && !expanded && failed.length > 0 ? failureReason(failed[0].step) : "";
-  /*
-   * 子任务分组按**真实状态**计数：等待确认、运行中、失败、未执行、完成分开，
-   * 不把"被依赖 / 断线拦下"算成失败，也不把聚合步骤算成一个子任务。
-   */
-  const childItems = items.filter((item) => item.step?.sourceTool === "child_agent");
-  const childStates = childItems.map((item) => ({
-    state: rowState(item.step, item.part, item.approval, taskEnded),
-    blocked: Boolean(item.step?.blocked) || item.step?.category === "denied",
-    stale: Boolean(item.step?.stale),
-  }));
-  const childTotal = childItems.length || Math.max(1, items.length - 1);
-  const childWaiting = childStates.filter((item) => item.state === "waiting").length;
-  const childQueued = childStates.filter(
-    (item) => item.state === "pending" || item.state === "approved",
-  ).length;
-  const childRunning = childStates.filter((item) => item.state === "running").length;
-  const childFailed = childStates.filter(
-    (item) => item.state === "failed" && !item.blocked,
-  ).length;
-  const childSkipped = childStates.filter(
-    (item) => item.state === "skipped" || (item.state === "failed" && item.blocked),
-  ).length;
-  const childSuccess = childStates.filter((item) => item.state === "success" && !item.stale).length;
-  const childStale = childStates.filter((item) => item.stale).length;
-  const staleSuffix = childStale > 0
-    ? t(" · {{stale}} 个需重新核实", { stale: childStale })
+  const rows = items.map((item) => ({ ...item, state: rowState(item.step, item.part, item.approval, taskEnded, uncertain) }));
+  const activeRows = rows.filter((row) => ACTIVE.has(row.state));
+  const waitingRows = rows.filter((row) => row.state === "waiting");
+  const running = rows.some((row) => row.state === "running");
+  const executing = !taskEnded && (!uncertain && batchInProgress || activeRows.length > 0);
+  // 默认始终保持单行安静展示，绝不自动展开/收起造成画面跳动；
+  // 仅在用户主动点开（或开启详细模式 / 计划定位）时展开，审批卡则始终可见。
+  const expanded = userExpanded ?? defaultExpanded;
+  const visibleRows = expanded ? rows : waitingRows;
+  const children = rows.filter((row) => row.step?.sourceTool === "child_agent");
+  const countedRows = rows.filter((row) => row.step?.sourceTool !== "parallel_readonly_agents" ||
+    !children.some((child) => child.part.groupId === row.part.groupId));
+  const totalCount = countedRows.length;
+  const succeeded = countedRows.filter((row) => row.state === "success").length;
+  const failed = countedRows.filter((row) => row.state === "failed" && row.step?.category !== "denied").length;
+  const unverified = countedRows.filter((row) => row.state === "unverified").length;
+  const skipped = countedRows.filter((row) => row.state === "skipped" || row.step?.category === "denied").length;
+  const completedCount = succeeded + failed + skipped + unverified;
+  const waiting = activeRows.some((row) => row.state === "waiting");
+  const approved = activeRows.some((row) => row.state === "approved");
+  const parallelGroups = new Set(rows.filter((row) => row.step?.sourceTool === "parallel_readonly_agents").map((row) => row.part.groupId));
+  // A parallel dispatch already records its wall time. Do not add each child's duration again.
+  const elapsedMs = rows.reduce((total, row) => {
+    if (row.step?.sourceTool === "child_agent" && parallelGroups.has(row.part.groupId)) return total;
+    return total + (row.step?.elapsedMs ?? 0);
+  }, 0);
+  const localizedTitle = useStepTitle();
+  const first = countedRows[0] ?? rows[0];
+  const focusRow = pickFocusRow(countedRows);
+  const focusIndex = focusRow ? Math.max(0, countedRows.indexOf(focusRow)) : 0;
+  const childGroup = children.length > 0 && countedRows.length === children.length;
+  const allSucceeded = !executing && totalCount > 0 && succeeded === totalCount && failed === 0 && skipped === 0 && unverified === 0;
+  // 多步骤 / 多子任务收起运行时，单行标题直接追踪当前焦点步骤（1 → 2 → 3），完成后再平滑切回总览摘要。
+  const liveTickerMode = executing && !expanded && !planStep && Boolean(focusRow);
+  const title = planStep?.title || (liveTickerMode && focusRow
+    ? localizedTitle(focusRow.part.label || focusRow.step?.title || t("工具调用"))
+    : childGroup
+      ? t("{{n}} 个子任务", { n: children.length })
+      : totalCount === 1
+        ? localizedTitle(first.part.label || first.step?.title || t("工具调用"))
+        : executing
+          ? waiting
+            ? t("等待确认")
+            : t("正在执行步骤")
+          : allSucceeded
+            ? t("已完成 {{n}} 个步骤", { n: totalCount })
+            : t("已执行 {{n}} 个步骤", { n: totalCount }));
+  const progressMeta = executing && totalCount > 1
+    ? `${liveTickerMode ? focusIndex + 1 : completedCount}/${totalCount}`
     : "";
-  const childBreakdown = [
-    childWaiting > 0 ? t("{{count}} 个等待确认", { count: childWaiting }) : "",
-    childQueued > 0 ? t("{{count}} 个待执行", { count: childQueued }) : "",
-    childRunning > 0 ? t("{{count}} 个运行中", { count: childRunning }) : "",
-    childFailed > 0 ? t("{{count}} 个失败", { count: childFailed }) : "",
-    childSkipped > 0 ? t("{{count}} 个未执行", { count: childSkipped }) : "",
-    childSuccess > 0 ? t("{{count}} 个完成", { count: childSuccess }) : "",
-  ].filter(Boolean);
-  const actionBreakdown = [
-    succeeded > 0 ? t("{{count}} 个完成", { count: succeeded }) : "",
-    failed.length > 0 ? t("{{count}} 个失败", { count: failed.length }) : "",
+  const summary = [
+    progressMeta,
     skipped > 0 ? t("{{count}} 个未执行", { count: skipped }) : "",
+    failed > 0 ? t("{{count}} 个失败", { count: failed }) : "",
+    childGroup && !liveTickerMode && succeeded > 0 ? t("{{count}} 个完成", { count: succeeded }) : "",
+    unverified > 0 && planStep?.state !== "verifying" ? t("结果待核实") : "",
+    planStep?.superseded ? t("已撤回") : planStep && !executing ? planStageLabel(planStep.state, t) : "",
+    !executing && !planStep && totalCount === 1 && succeeded === 1 ? t("已完成") : "",
   ].filter(Boolean);
-  const label = isChildGroup
-    ? t("{{n}} 个子任务", { n: childTotal }) +
-      (childBreakdown.length > 0 ? ` · ${childBreakdown.join(" · ")}` : "") +
-      staleSuffix
-    : runningNow
-    ? t("正在执行 {{n}} 个操作", { n: items.length })
-    : waitingNow
-      ? t("{{n}} 个操作 · 等待你的确认", { n: items.length })
-      : approvedNow
-        ? t("{{n}} 个操作 · 已批准，等待执行", { n: items.length })
-        : settled && succeeded === items.length
-          ? t("{{n}} 个操作 · 已完成", { n: items.length })
-          : t("{{n}} 个操作", { n: items.length }) +
-            (actionBreakdown.length > 0 ? ` · ${actionBreakdown.join(" · ")}` : "");
-  const hasFailures = isChildGroup ? childFailed > 0 : failed.length > 0;
-  const allSucceeded = isChildGroup ? childSuccess === childTotal : succeeded === items.length;
+  const runningChildren = children.filter((row) => row.state === "running").length;
+  const currentStatus = !expanded && waiting
+    ? t("等待你的确认")
+    : !expanded && approved
+      ? t("已批准")
+      : runningChildren > 1
+        ? t("{{n}} 个子任务执行中", { n: runningChildren })
+        : !expanded && running && (totalCount === 1 || Boolean(planStep))
+          ? t("执行中")
+          : "";
+  const meta = [currentStatus, ...summary].filter(Boolean).join(" · ");
+  const tickerFrame: TickerFrame = {
+    key: liveTickerMode && focusRow
+      ? `live:${focusRow.part.id}`
+      : executing
+        ? `exec:${planStep?.id ?? "group"}:${expanded ? "open" : "closed"}`
+        : `done:${planStep?.id ?? "group"}:${totalCount}:${succeeded}:${failed}:${skipped}`,
+    text: title,
+    tool: liveTickerMode ? focusRow?.step?.sourceTool : undefined,
+    meta,
+    live: liveTickerMode,
+  };
 
   return (
     <div
       className="extreme-core-step-group"
       data-step-group={items.length}
-      data-state={active ? "running" : "settled"}
-      data-task-id={taskId ?? items[0]?.part.taskId ?? undefined}
+      data-expanded={expanded ? "true" : "false"}
+      data-state={running || executing ? "running" : waiting ? "waiting" : undefined}
+      data-task-id={taskId}
     >
       <button
         type="button"
         className="extreme-core-step-group-head"
         aria-expanded={expanded}
-        // 计划卡定位：折叠时只能看到这一行，先点名它属于哪些计划步骤。
-        data-plan-steps={items
-          .map((item) => item.part.planStepId)
-          .filter(Boolean)
-          .join(" ")}
-        onClick={() => setOpen((value) => !value)}
+        data-plan-steps={items.map((item) => item.part.planStepId).filter(Boolean).join(" ")}
+        data-step-indices={items.map((item) => item.part.stepIndex).join(" ")}
+        onClick={() => setUserExpanded(!expanded)}
       >
         <span className="extreme-core-step-icon">
-          {active ? (
-            <Loader2 size={12} className="animate-spin" />
-          ) : hasFailures ? (
-            <XCircle size={12} className="text-danger" />
+          {running || executing ? (
+            <Loader2 size={13} className="shrink-0 text-accent motion-safe:animate-spin" />
+          ) : failed ? (
+            <XCircle size={13} className="shrink-0 text-danger" />
+          ) : unverified || waiting || planStep?.state === "verifying" ? (
+            <TriangleAlert size={13} className="shrink-0 text-warning" />
           ) : allSucceeded ? (
-            <Check size={12} className="text-success" />
+            <Check size={13} className="shrink-0 text-success" />
           ) : (
-            <span className="extreme-core-step-minus">–</span>
+            <Terminal size={13} className="shrink-0 text-fg-subtle" />
           )}
         </span>
-        <span className="extreme-core-step-title">{label}</span>
-        {duration && <span className="extreme-core-step-duration">{duration}</span>}
-        <span className="extreme-core-step-chevron">
-          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        </span>
+        <StepWaveTicker frame={tickerFrame} />
+        {!executing && elapsedMs > 0 && (
+          <span className="extreme-core-step-duration extreme-core-step-group-duration">
+            {durationText(elapsedMs, t)}
+          </span>
+        )}
+        <ChevronRight size={12} className="shrink-0 extreme-core-step-chevron-icon" />
       </button>
-      {reason && <p className="extreme-core-step-reason">{reason}</p>}
-      {expanded && (
+      {visibleRows.length > 0 && (
         <div className="extreme-core-step-group-rows">
-          {items.map((item) => (
+          {visibleRows.map((item) => (
             <AgentStepRow
               key={item.part.id}
               part={item.part}
               step={item.step}
               approval={item.approval}
               goal={goal}
+              server={server}
               taskId={taskId}
               taskEnded={taskEnded}
-              onDecide={
-                item.approval && onDecide ? (allow) => onDecide(item.approval!, allow) : undefined
-              }
-              onOpenOutput={onOpenOutput}
+              uncertain={uncertain}
+              onDecide={item.approval && onDecide ? (allow) => onDecide(item.approval!, allow) : undefined}
+              onOpenOutput={item.step && onOpenOutput ? () => onOpenOutput(item.step!.id) : undefined}
               onOpenChanges={onOpenChanges}
             />
           ))}

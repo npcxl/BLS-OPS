@@ -519,6 +519,8 @@ pub struct AgentEvent {
     /// `finished` / `failed` / `cancelled`。
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub step_index: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
@@ -617,6 +619,9 @@ pub struct AgentEvent {
     /// `service_list`：经后端核验的结构化服务列表（`service-list.v1`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_list: Option<super::services::ServiceListPayload>,
+    /// 后端确认的当前运行阶段：`model_requesting` / `queued` / `executing` / `waiting`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_phase: Option<String>,
 }
 
 impl AgentEvent {
@@ -624,6 +629,7 @@ impl AgentEvent {
         Self {
             task_id: task_id.to_string(),
             kind: kind.to_string(),
+            phase: None,
             step_index: None,
             call_id: None,
             tool: None,
@@ -665,6 +671,7 @@ impl AgentEvent {
             question: None,
             answer: None,
             service_list: None,
+            runtime_phase: None,
         }
     }
 
@@ -677,6 +684,11 @@ impl AgentEvent {
     }
 
     pub fn from_step(task_id: &str, kind: &str, step: &AgentStep) -> Self {
+        let runtime_phase = match kind {
+            "tool_started" => Some("executing".to_string()),
+            "approval_required" => Some("waiting".to_string()),
+            _ => None,
+        };
         Self {
             step_index: Some(step.index),
             call_id: Some(step.call_id.clone()),
@@ -685,6 +697,7 @@ impl AgentEvent {
             risk: Some(step.risk.clone()),
             state: Some(step.state.clone()),
             command: Some(step.command.clone()),
+            runtime_phase,
             script: step.script.clone(),
             summary: step.summary.clone(),
             // 终态事件带上**完整**输出：增量分块只是"边收边长"的观感，真正的

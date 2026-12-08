@@ -19,6 +19,9 @@ export type AgentToolRisk = "read" | "write" | "danger";
 /** 运行状态。`waiting` = 正在等用户确认某一步。 */
 export type AgentRunStatus = "running" | "waiting" | "success" | "failed" | "cancelled";
 
+/** 后端确认的实时运行阶段（只表达可证实事实，缺失时不猜测）。 */
+export type AgentRuntimePhase = "model_requesting" | "queued" | "executing" | "waiting";
+
 /**
  * 任务结论的验证等级。
  *
@@ -53,6 +56,7 @@ export type AgentPlanStepState =
   | "pending"
   | "running"
   | "waiting"
+  | "verifying"
   | "done"
   | "failed"
   | "skipped";
@@ -260,6 +264,8 @@ export interface AgentSnapshot {
   effort?: string | null;
   /** 本轮已核验并展示的结构化服务列表（重进 / 恢复时回放）。 */
   serviceLists?: ServiceListPayload[];
+  /** 后端确认的当前运行阶段（`model_requesting` / `queued` / `executing` / `waiting`）。 */
+  runtimePhase?: AgentRuntimePhase | string | null;
   updatedAt: number;
 }
 
@@ -270,6 +276,7 @@ export type AgentEventKind =
   | "tool_started"
   | "tool_output"
   | "tool_finished"
+  | "tool_batch_finished"
   | "approval_required"
   /** AI 提问 / 用户已回答（带结构化问题与答案）。 */
   | "question_required"
@@ -289,6 +296,8 @@ export type AgentEventKind =
 export interface AgentEvent {
   taskId: string;
   kind: AgentEventKind | string;
+  /** 供应商显式附带的可见内容阶段。普通正文可以没有阶段。 */
+  phase?: string;
   stepIndex?: number;
   callId?: string;
   tool?: string;
@@ -345,6 +354,8 @@ export interface AgentEvent {
   blocked?: string | null;
   /** 执行前说明（只有操作组第一条 `tool_started` 带）。 */
   note?: string | null;
+  /** 后端确认的当前运行阶段（`model_requesting` / `queued` / `executing` / `waiting`）。 */
+  runtimePhase?: AgentRuntimePhase | string | null;
 }
 
 /** 思考强度（供应商原生参数；界面上的 MAX 会先映射成模型最高档）。 */
@@ -444,6 +455,8 @@ export interface AgentResumeRequest {
   commandTimeoutSeconds?: number;
   approvalTimeoutSeconds?: number;
   protectedPaths?: string[];
+  /** 恢复执行时用户追加或调整的补充需求（可选）。 */
+  extraInstruction?: string | null;
 }
 
 /** 需要用户确认的一条写 / 危险操作。 */

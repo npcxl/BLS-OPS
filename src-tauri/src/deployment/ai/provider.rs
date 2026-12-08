@@ -496,7 +496,7 @@ impl OpenAiCompatibleAdvisor {
         mut on_delta: F,
     ) -> Result<ToolReply, AiProviderError>
     where
-        F: FnMut(&str),
+        F: FnMut(&str, Option<&str>),
     {
         use futures_util::StreamExt as _;
 
@@ -563,7 +563,7 @@ impl OpenAiCompatibleAdvisor {
                 let content = match self
                     .chat_stream(fallback.clone(), cancel, |delta| {
                         emitted = true;
-                        on_delta(delta);
+                        on_delta(delta, None);
                     })
                     .await
                 {
@@ -575,7 +575,7 @@ impl OpenAiCompatibleAdvisor {
                             .chat_limited(fallback, cancel, max_output_tokens)
                             .await?;
                         if !plain.is_empty() {
-                            on_delta(&plain);
+                            on_delta(&plain, None);
                         }
                         plain
                     }
@@ -598,6 +598,8 @@ impl OpenAiCompatibleAdvisor {
          * 只随 `ToolReply.message` 一起回灌。
          */
         let mut reasoning = String::new();
+        let mut final_text = String::new();
+        let mut current_phase = None;
         let mut calls: std::collections::BTreeMap<usize, StreamToolCall> =
             std::collections::BTreeMap::new();
         loop {
@@ -610,18 +612,34 @@ impl OpenAiCompatibleAdvisor {
             pending.extend_from_slice(&bytes);
             while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=position).collect();
-                if let Some(delta) =
-                    Self::parse_stream_event(&line, status, &mut full, &mut reasoning, &mut calls)?
-                {
-                    on_delta(&delta);
+                if let Some((delta, phase)) = Self::parse_stream_event(
+                    &line,
+                    status,
+                    &mut full,
+                    &mut reasoning,
+                    &mut calls,
+                    &mut current_phase,
+                )? {
+                    if phase.as_deref() == Some("final") {
+                        final_text.push_str(&delta);
+                    }
+                    on_delta(&delta, phase.as_deref());
                 }
             }
         }
         if !pending.is_empty() {
-            if let Some(delta) =
-                Self::parse_stream_event(&pending, status, &mut full, &mut reasoning, &mut calls)?
-            {
-                on_delta(&delta);
+            if let Some((delta, phase)) = Self::parse_stream_event(
+                &pending,
+                status,
+                &mut full,
+                &mut reasoning,
+                &mut calls,
+                &mut current_phase,
+            )? {
+                if phase.as_deref() == Some("final") {
+                    final_text.push_str(&delta);
+                }
+                on_delta(&delta, phase.as_deref());
             }
         }
 
@@ -677,9 +695,14 @@ impl OpenAiCompatibleAdvisor {
         if has_tools && !reasoning.trim().is_empty() {
             message["reasoning_content"] = serde_json::json!(reasoning);
         }
+        let content = if tool_calls.is_empty() && !final_text.trim().is_empty() {
+            final_text.trim().to_string()
+        } else {
+            full.trim().to_string()
+        };
         Ok(ToolReply {
             message,
-            content: full.trim().to_string(),
+            content,
             tool_calls,
         })
     }
@@ -692,7 +715,8 @@ impl OpenAiCompatibleAdvisor {
         full: &mut String,
         reasoning: &mut String,
         calls: &mut std::collections::BTreeMap<usize, StreamToolCall>,
-    ) -> Result<Option<String>, AiProviderError> {
+        current_phase: &mut Option<String>,
+    ) -> Result<Option<(String, Option<String>)>, AiProviderError> {
         let text = String::from_utf8_lossy(line);
         let text = text.trim();
         let Some(data) = text.strip_prefix("data:") else {
@@ -712,7 +736,11 @@ impl OpenAiCompatibleAdvisor {
                 detail: format!("模型流式响应报错：{}", value["error"]),
             });
         }
-        let delta = &value["choices"][0]["delta"];
+        let choice = &value["choices"][0];
+        let delta = &choice["delta"];
+        if let Some(phase) = delta["phase"].as_str().or_else(|| choice["phase"].as_str()) {
+            *current_phase = Some(phase.to_owned());
+        }
         // 思考内容不回调给界面（那里只显示正文），但必须完整留在 message 里。
         if let Some(thought) = delta["reasoning_content"].as_str() {
             reasoning.push_str(thought);
@@ -737,8 +765,12 @@ impl OpenAiCompatibleAdvisor {
         }
         if let Some(content) = delta["content"].as_str() {
             if !content.is_empty() {
-                full.push_str(content);
-                return Ok(Some(content.to_string()));
+                if matches!(current_phase.as_deref(), Some("analysis" | "reasoning")) {
+                    reasoning.push_str(content);
+                } else {
+                    full.push_str(content);
+                    return Ok(Some((content.to_string(), current_phase.clone())));
+                }
             }
         }
         Ok(None)

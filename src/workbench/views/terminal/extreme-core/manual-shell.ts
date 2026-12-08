@@ -14,6 +14,8 @@ import "@xterm/xterm/css/xterm.css";
 
 import { opsApi } from "@/api/ops-api";
 import { sshShellClosedEvent, sshShellOutputEvent } from "@/lib/events";
+import { subscribeTerminalFont } from "@/workbench/views/terminal/terminal-font";
+import { terminalTheme as baseTerminalTheme } from "@/workbench/views/terminal/theme";
 
 interface ManualShell {
   shellId: string;
@@ -27,13 +29,27 @@ interface ManualShell {
 
 const shells = new Map<string, ManualShell>();
 
-function terminalTheme() {
-  const raw = getComputedStyle(document.documentElement).getPropertyValue("--fg").trim();
-  return {
-    background: "#00000000",
-    foreground: raw ? `rgb(${raw})` : "#c9d1d9",
-    cursor: raw ? `rgb(${raw})` : "#c9d1d9",
-  };
+const FALLBACK_TERMINAL_FONT =
+  '"Cascadia Mono", "Sarasa Mono SC", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace';
+
+function resolveTerminalFont(): string {
+  return (
+    getComputedStyle(document.documentElement).getPropertyValue("--font-terminal").trim() ||
+    FALLBACK_TERMINAL_FONT
+  );
+}
+
+function manualTerminalTheme(host?: HTMLElement) {
+  const isDark = document.documentElement.dataset.theme === "dark";
+  const theme = baseTerminalTheme(isDark);
+  const surface = host?.isConnected
+    ? getComputedStyle(host).getPropertyValue("--surface-1").trim()
+    : "";
+  if (/^\d+\s+\d+\s+\d+$/.test(surface)) {
+    // Readline can draw pasted text with inverse video, which swaps these colors.
+    theme.background = `#${surface.split(/\s+/).map((value) => Number(value).toString(16).padStart(2, "0")).join("")}`;
+  }
+  return theme;
 }
 
 /** 确保这个会话有一条可用的手动终端（已存在就复用）。 */
@@ -46,13 +62,19 @@ export async function ensureManualShell(
   if (existing) disposeManualShell(workspaceId);
 
   const term = new Terminal({
-    fontSize: 11,
-    fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+    fontSize: 13,
+    lineHeight: 1.3,
+    fontWeight: "400",
+    fontWeightBold: "600",
+    fontFamily: resolveTerminalFont(),
+    cursorStyle: "bar",
+    cursorWidth: 2,
     cursorBlink: true,
     scrollback: 2000,
-    allowTransparency: true,
+    minimumContrastRatio: 4.5,
     convertEol: true,
-    theme: terminalTheme(),
+    rightClickSelectsWord: false,
+    theme: manualTerminalTheme(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -71,6 +93,23 @@ export async function ensureManualShell(
     disposers: [],
   };
   shells.set(workspaceId, entry);
+
+  const themeObserver = new MutationObserver(() => {
+    term.options.theme = manualTerminalTheme(host);
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+  const appShell = document.querySelector(".app-shell");
+  if (appShell) {
+    themeObserver.observe(appShell, { attributes: true, attributeFilter: ["data-extreme-appearance"] });
+  }
+  const offFont = subscribeTerminalFont(() => {
+    term.options.fontFamily = resolveTerminalFont();
+    if (entry.host.isConnected) fit.fit();
+  });
+  entry.disposers.push(() => themeObserver.disconnect(), offFont);
 
   term.onData((data) => {
     term.scrollToBottom();
@@ -100,8 +139,11 @@ export function attachManualShell(workspaceId: string, container: HTMLElement): 
   const entry = shells.get(workspaceId);
   if (!entry) return;
   container.appendChild(entry.host);
+  entry.term.options.theme = manualTerminalTheme(entry.host);
 
+  const isAttached = () => entry.host.parentElement === container && container.isConnected;
   const sync = () => {
+    if (!isAttached()) return;
     const { baseY, viewportY } = entry.term.buffer.active;
     entry.fit.fit();
     if (viewportY === baseY) entry.term.scrollToBottom();
@@ -110,6 +152,7 @@ export function attachManualShell(workspaceId: string, container: HTMLElement): 
       .catch(() => undefined);
   };
   requestAnimationFrame(() => {
+    if (!isAttached()) return;
     sync();
     entry.term.focus();
   });
@@ -147,6 +190,11 @@ export function disposeAllManualShells(): void {
 /** 当前会话的终端通道 id（没有就是 null）。 */
 export function manualShellId(workspaceId: string): string | null {
   return shells.get(workspaceId)?.shellId ?? null;
+}
+
+export function manualShellTerminal(workspaceId: string | null, sessionId: string | null): Terminal | null {
+  const entry = workspaceId ? shells.get(workspaceId) : undefined;
+  return entry && entry.sessionId === sessionId ? entry.term : null;
 }
 
 /**

@@ -63,6 +63,24 @@ export interface SentAttachment {
   read?: "text" | "binary" | "failed" | "pending";
 }
 
+/** 历史 / 桌面通知进入某次执行的定位请求（带递增 nonce 以区分对同一目标的多次点击）。 */
+export interface TaskLocateRequest {
+  workspaceId?: string | null;
+  taskId: string;
+  messageId?: string | null;
+  openOutput?: boolean;
+  nonce: number;
+}
+
+let focusTaskLocateNonce = 0;
+
+/** 随用户消息一起发出的上下文卡片（<=200 字的引用回复 / 终端输出等，与输入框卡片同样式）。 */
+export interface MessageContextCard {
+  kind: "quote" | "output" | "path" | "step" | "attachment";
+  label: string;
+  text: string;
+}
+
 export interface ExtremeMessage {
   id: string;
   role: "user" | "assistant";
@@ -136,6 +154,8 @@ export interface ExtremeMessage {
    * 仍能显示"这条消息带了哪个文件、在服务器哪条路径"。
    */
   attachmentSnapshot?: SentAttachment[];
+  /** 随这条用户消息一起发出的上下文卡片（短引用 / 短终端输出，发送后不再铺成大段纯文本）。 */
+  contextCards?: MessageContextCard[];
   /**
    * 这一轮没有正常跑完。
    *
@@ -190,6 +210,8 @@ export interface ExtremeAttachment {
   data?: string;
   /** 是否为二进制（模型只看到元信息）。 */
   binary?: boolean;
+  /** 会话内生成的纯文本附件（如超 200 字的终端输出 / 引用回复 .txt）：直接随正文给模型，无需 SFTP 暂存上传。 */
+  inlineText?: boolean;
   /** 已写到服务器临时目录后的绝对路径（AI 与部署计划引用它）。 */
   remotePath?: string;
   /**
@@ -626,8 +648,8 @@ function writePaneState(state: PaneState) {
  * 来回切换时筛选、打开的文件和滚动位置都必须各自回到原处。
  */
 export interface ChangeViewState {
-  /** `pending` = 待确认的变更；`run` = 某一次运行。 */
-  mode: "pending" | "run";
+  /** `pending` = 待确认的变更；`run` = 某一次运行；`all` = 当前对话全部变更。 */
+  mode: "pending" | "run" | "all";
   /** `run` 模式下选中的运行（taskId）；空 = 最新一次。 */
   taskId?: string;
   /** 选中的文件（changeId）。 */
@@ -656,7 +678,7 @@ function readChangeViews(): Record<string, ChangeViewState> {
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       const raw = (value ?? {}) as Partial<ChangeViewState>;
       out[key] = {
-        mode: raw.mode === "pending" ? "pending" : "run",
+        mode: raw.mode === "pending" ? "pending" : raw.mode === "all" ? "all" : "run",
         taskId: typeof raw.taskId === "string" && raw.taskId ? raw.taskId : undefined,
         changeId: typeof raw.changeId === "string" && raw.changeId ? raw.changeId : undefined,
         filter: typeof raw.filter === "string" ? raw.filter : "",
@@ -713,12 +735,17 @@ const emptyContext = (): ExtremeSessionContext => ({
 export interface ExtremeState {
   active: boolean;
   /**
-   * 计划卡定位期间要临时展开的那一组（按 taskId + 计划步骤 id 精确匹配）。
+   * 计划卡 / 右栏执行输出定位期间要临时展开的那一组（按 taskId + planStepId 或 stepIndex 精确匹配）。
    *
    * 只展开命中的组：同名步骤在别的任务里时不能被顺带展开/滚动。定位结束
    * 后由页面复位，不改变用户手动展开/收起的结果。
    */
-  stepReveal: { workspaceId: string; taskId: string; planStepId: string } | null;
+  stepReveal: {
+    workspaceId: string;
+    taskId: string;
+    planStepId?: string;
+    stepIndex?: number;
+  } | null;
   /** 当前服务器配置 id（`null` = 这条对话未关联任何服务器）。 */
   serverId: string | null;
   /** 进入超能时绑定的服务器展示名。 */
@@ -883,13 +910,12 @@ export interface ExtremeState {
   /**
    * 左栏（会话列表）是否收起。
    *
-   * 只是当前这条对话的镜像：真正的来源是 `railByWorkspace`，切换任务时从
-   * 对应记录恢复。新建任务由创建入口写一次默认值（收起），重新打开不重置。
+   * 全局共享的界面偏好，切换或新建任务时保持不变。
    */
   railCollapsed: boolean;
-  /** 每条对话自己的左栏开合；没有记录时回退到旧全局偏好。 */
+  /** 旧版本的任务级记录，仅保留兼容数据，不再用于恢复开合状态。 */
   railByWorkspace: Record<string, boolean>;
-  /** 手动收起 / 展开左栏：写当前对话的记录（欢迎态只改镜像）。 */
+  /** 手动收起 / 展开左栏，并保存全局偏好。 */
   setRailCollapsed: (collapsed: boolean) => void;
   /** 收起 / 分栏 / 展开视图。 */
   paneView: WorkspacePaneView;
@@ -957,9 +983,14 @@ export interface ExtremeState {
    * `docker compose up` 跑两遍。
    */
   executing: boolean;
-  /** 桌面通知点开后要定位的任务；聊天区消费一次后清空。 */
+  /** 桌面通知或历史入口点开后要定位的任务；定位完成或确认缺失后再消费。 */
   focusTaskId: string | null;
-  setFocusTaskId: (taskId: string | null) => void;
+  focusTaskRequest: TaskLocateRequest | null;
+  setFocusTaskId: (
+    taskId: string | null,
+    options?: { workspaceId?: string | null; messageId?: string | null; openOutput?: boolean },
+  ) => void;
+  clearFocusTask: (nonce?: number) => void;
 
   /**
    * 任务卡（按 taskId）。与 `plan` 的区别：`plan` 只是"当前这一版计划"，
@@ -1010,8 +1041,7 @@ export interface ExtremeState {
     serverHost?: string | null,
     options?: {
       /**
-       * 从「新建任务」进入：沿用进入前的左栏开合。
-       * 不设时保持原逻辑（空白态收起、已有任务恢复自己的记录）。
+       * 兼容旧调用；左栏开合现在始终沿用全局状态。
        */
       keepRail?: boolean;
     },
@@ -1115,11 +1145,16 @@ function snapshot(state: ExtremeState): ExtremeSessionContext {
 function withActiveMessages(
   state: ExtremeState,
   messages: ExtremeMessage[],
+  touchUpdatedAt = false,
 ): ExtremeWorkspace[] {
   if (!state.workspaceId) return state.workspaces;
   return state.workspaces.map((entry) =>
     entry.id === state.workspaceId
-      ? { ...entry, messages, updatedAt: Date.now() }
+      ? {
+          ...entry,
+          messages,
+          updatedAt: touchUpdatedAt || !entry.updatedAt ? Date.now() : entry.updatedAt,
+        }
       : entry,
   );
 }
@@ -1150,12 +1185,11 @@ function withPatchedText(
 function captureWorkspace(state: ExtremeState): ExtremeWorkspace[] {
   return state.workspaces.map((entry) => {
     if (entry.id !== state.workspaceId) return entry;
-    const changed = entry.messages !== state.messages;
     return {
       ...entry,
       messages: state.messages,
       draft: state.draft,
-      updatedAt: changed ? Date.now() : entry.updatedAt,
+      updatedAt: entry.updatedAt || Date.now(),
       context: snapshot(state),
     };
   });
@@ -1251,11 +1285,7 @@ function writePaneViews(map: Record<string, WorkspacePaneView>) {
 }
 
 /**
- * 旧版的**全局**左栏偏好。
- *
- * 新逻辑按任务记录；这一份只用于两件事：
- * 1. 升级前就存在的任务没有专属记录时，按它恢复（明确的回退策略）；
- * 2. 用户手动调整时继续写一份，降级回旧版本仍能保持上次的样子。
+ * 全局左栏偏好；沿用旧键，使升级后保留最近一次手动选择。
  */
 function readLegacyRailCollapsed(): boolean {
   try {
@@ -1306,14 +1336,6 @@ function paneViewFor(
   workspaceId: string,
 ): WorkspacePaneView {
   return paneViews[workspaceId] ?? LEGACY_PANE_VIEW;
-}
-
-/** 一条已有任务该用哪个左栏状态：优先自己的记录，其次旧全局偏好。 */
-function railCollapsedFor(
-  rails: Record<string, boolean>,
-  workspaceId: string,
-): boolean {
-  return rails[workspaceId] ?? LEGACY_RAIL_COLLAPSED;
 }
 
 export const useExtremeStore = create<ExtremeState>()((set, get) => ({
@@ -1369,6 +1391,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   modelSettingsByWorkspace: readModelOverrides(),
   executing: false,
   focusTaskId: null,
+  focusTaskRequest: null,
   tasks: {},
   taskVersions: {},
   reports: {},
@@ -1411,7 +1434,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         ? state.paneViewByWorkspace
         : { ...state.paneViewByWorkspace, [latest.id]: paneView };
       if (paneMap !== state.paneViewByWorkspace) writePaneViews(paneMap);
-      const rail = railCollapsedFor(state.railByWorkspace, latest.id);
+      const rail = state.railCollapsed;
       const railMap = Object.prototype.hasOwnProperty.call(state.railByWorkspace, latest.id)
         ? state.railByWorkspace
         : { ...state.railByWorkspace, [latest.id]: rail };
@@ -1449,7 +1472,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     set({
       active: true,
       workspaceId: null,
-      railCollapsed: false,
     });
   },
   addWorkspace: (folders, attachments = []) => {
@@ -1539,7 +1561,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       ? state.paneViewByWorkspace
       : { ...state.paneViewByWorkspace, [id]: paneView };
     if (paneMap !== state.paneViewByWorkspace) writePaneViews(paneMap);
-    const rail = railCollapsedFor(state.railByWorkspace, id);
+    const rail = state.railCollapsed;
     const railMap = Object.prototype.hasOwnProperty.call(state.railByWorkspace, id)
       ? state.railByWorkspace
       : { ...state.railByWorkspace, [id]: rail };
@@ -1582,10 +1604,9 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
    * 欢迎态**不建记录**：以前这里每次都会 `newWorkspace`，退出再进来就多一条
    * 空对话、应用重启后更是一条都找不回来（内存里的 last 映射丢了）。
    */
-  enter: (serverId, server, sessionId, serverHost, options) => {
+  enter: (serverId, server, sessionId, serverHost) => {
     const state = get();
-    // 新建任务入口：左栏保持用户当前的开合，不被空白态收起、也不被旧任务记录改写。
-    const keepRail = options?.keepRail === true;
+    // 左栏是全局偏好；服务器和任务切换均不修改它。
     const workspaces = captureWorkspace(state);
     const connections = {
       ...state.connections,
@@ -1659,9 +1680,8 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         draft: "",
         chatPrefs: defaultChatPrefs(),
         paneView: "hidden",
-        // 全新的空白态：左栏先收起，把画面让给输入框（这不是"已有任务"）。
-        // 从「新建任务」进来时保留用户当前的开合。
-        railCollapsed: keepRail ? state.railCollapsed : true,
+        // 空白态也保留全局侧栏偏好。
+        railCollapsed: state.railCollapsed,
         rightTab: null,
         panelShown: false,
       });
@@ -1675,7 +1695,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       ? state.paneViewByWorkspace
       : { ...state.paneViewByWorkspace, [target.id]: targetPaneView };
     if (targetPaneMap !== state.paneViewByWorkspace) writePaneViews(targetPaneMap);
-    const targetRail = railCollapsedFor(state.railByWorkspace, target.id);
+    const targetRail = state.railCollapsed;
     const targetRailMap = Object.prototype.hasOwnProperty.call(state.railByWorkspace, target.id)
       ? state.railByWorkspace
       : { ...state.railByWorkspace, [target.id]: targetRail };
@@ -1686,7 +1706,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       chatPrefs: state.chatPrefsByWorkspace[target.id] ?? defaultChatPrefs(),
       paneView: targetPaneView,
       paneViewByWorkspace: targetPaneMap,
-      railCollapsed: keepRail ? state.railCollapsed : targetRail,
+      railCollapsed: targetRail,
       railByWorkspace: targetRailMap,
       server,
       serverHost: serverHost ?? null,
@@ -1864,7 +1884,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     const gone = forgetPane();
     // 切到剩下那条：恢复它自己的布局（旧任务没有记录时按旧全局偏好，并落成记录）。
     const nextView = paneViewFor(gone.paneViewByWorkspace, next.id);
-    const nextRails = railCollapsedFor(gone.railByWorkspace, next.id);
+    const nextRails = state.railCollapsed;
     const nextPaneMap = Object.prototype.hasOwnProperty.call(
       gone.paneViewByWorkspace,
       next.id,
@@ -1950,15 +1970,24 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   pushMessage: (message) =>
     set((state) => {
       const messages = [...state.messages, { createdAt: Date.now(), ...message }];
-      return { messages, workspaces: withActiveMessages(state, messages) };
+      return {
+        messages,
+        workspaces: withActiveMessages(state, messages, message.role === "user"),
+      };
     }),
   pushMessageTo: (workspaceId, message) =>
     set((state) => {
       // 时间戳在入口统一补：两个 push 共用同一份，气泡与落库看到的是同一个值。
+      // 仅用户主动发起新提问时刷新 updatedAt；后台回复/系统提示不重排左栏，避免并发任务来回跳动。
       const stamped = { createdAt: Date.now(), ...message };
+      const touch = message.role === "user";
       const workspaces = state.workspaces.map((entry) =>
         entry.id === workspaceId
-          ? { ...entry, messages: [...entry.messages, stamped], updatedAt: Date.now() }
+          ? {
+              ...entry,
+              messages: [...entry.messages, stamped],
+              updatedAt: touch || !entry.updatedAt ? Date.now() : entry.updatedAt,
+            }
           : entry,
       );
       return {
@@ -1989,14 +2018,20 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     set((state) => {
       const apply = (messages: ExtremeMessage[]) =>
         messages.map((message) => (message.id === id ? withPatchedText(message, patch) : message));
+      const isCurrent = state.workspaceId === workspaceId;
+      const nextCurrentMessages = isCurrent ? apply(state.messages) : state.messages;
       return {
         workspaces: state.workspaces.map((entry) =>
           entry.id === workspaceId
-            ? // 后台任务也要把这条顶到"最近活跃"：左栏排序读的是 updatedAt。
-            { ...entry, messages: apply(entry.messages), updatedAt: Date.now() }
+            ? // 流式增量/工具步骤回写不刷新 updatedAt，避免多个运行中任务在左栏上下互跳。
+            {
+              ...entry,
+              messages: isCurrent ? nextCurrentMessages : apply(entry.messages),
+              updatedAt: entry.updatedAt || Date.now(),
+            }
             : entry,
         ),
-        messages: state.workspaceId === workspaceId ? apply(state.messages) : state.messages,
+        messages: nextCurrentMessages,
       };
     }),
   removeMessage: (id) =>
@@ -2010,7 +2045,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       return {
         workspaces: state.workspaces.map((entry) =>
           entry.id === workspaceId
-            ? { ...entry, messages: apply(entry.messages), updatedAt: Date.now() }
+            ? { ...entry, messages: apply(entry.messages), updatedAt: entry.updatedAt || Date.now() }
             : entry,
         ),
         messages: state.workspaceId === workspaceId ? apply(state.messages) : state.messages,
@@ -2514,14 +2549,9 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     }),
   addPicked: (items) =>
     set((state) => {
-      const seen = new Set(state.chatPrefs.picked.map((item) => item.id));
-      const merged = [...state.chatPrefs.picked];
-      for (const item of items) {
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        merged.push(item);
-      }
-      const next: ChatPrefs = { ...state.chatPrefs, picked: merged };
+      const picked = new Map(state.chatPrefs.picked.map((item) => [item.id, item]));
+      for (const item of items) picked.set(item.id, item);
+      const next: ChatPrefs = { ...state.chatPrefs, picked: [...picked.values()] };
       const map = state.workspaceId
         ? { ...state.chatPrefsByWorkspace, [state.workspaceId]: next }
         : state.chatPrefsByWorkspace;
@@ -2633,7 +2663,28 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       return { modelSettingsByWorkspace: byWorkspace };
     }),
   setExecuting: (executing) => set({ executing }),
-  setFocusTaskId: (focusTaskId) => set({ focusTaskId }),
+  setFocusTaskId: (focusTaskId, options) =>
+    set((state) => {
+      if (!focusTaskId) {
+        return { focusTaskId: null, focusTaskRequest: null };
+      }
+      focusTaskLocateNonce += 1;
+      return {
+        focusTaskId,
+        focusTaskRequest: {
+          workspaceId: options?.workspaceId ?? state.workspaceId,
+          taskId: focusTaskId,
+          messageId: options?.messageId ?? null,
+          openOutput: options?.openOutput ?? false,
+          nonce: focusTaskLocateNonce,
+        },
+      };
+    }),
+  clearFocusTask: (nonce) =>
+    set((state) => {
+      if (nonce !== undefined && state.focusTaskRequest?.nonce !== nonce) return state;
+      return { focusTaskId: null, focusTaskRequest: null };
+    }),
   setDraftText: (draft) => set({ draft }),
   setDraftTextFor: (workspaceId, draft) =>
     set((state) => ({

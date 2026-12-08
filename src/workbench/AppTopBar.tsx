@@ -272,6 +272,19 @@ export function AppTopBar() {
           />
         </div>
 
+        {extremeActive && extremeRailCollapsed && (
+          <button
+            type="button"
+            aria-label={t("展开会话列表")}
+            title={t("展开会话列表")}
+            data-tauri-drag-region="false"
+            onClick={() => useExtremeStore.getState().setRailCollapsed(false)}
+            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-fg-muted transition-colors hover:bg-fg/8 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <PanelRight size={15} />
+          </button>
+        )}
+
         {canExpandSidebar && (
           <button
             type="button"

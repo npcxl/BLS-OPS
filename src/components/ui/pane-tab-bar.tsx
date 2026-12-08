@@ -58,6 +58,7 @@ export function PaneTabBar({
 }) {
   const { t } = useTranslation();
   const stripRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
   const dragRef = useRef<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -99,18 +100,40 @@ export function PaneTabBar({
     };
   }, [tabs.length, size]);
 
+  // Keep the selected tab visible when switching tabs or resizing the panel.
+  // Compare viewport rectangles: offsetLeft can be relative to another ancestor.
+  const activeLabel = tabs.find((tab) => tab.id === value)?.label;
   useEffect(() => {
     const strip = stripRef.current;
-    if (!strip) return;
-    const tab = strip.querySelector<HTMLElement>("[data-tab-active='true']");
-    if (!tab) return;
-    const left = tab.offsetLeft;
-    const right = left + tab.offsetWidth;
-    if (left < strip.scrollLeft) strip.scrollLeft = left;
-    else if (right > strip.scrollLeft + strip.clientWidth) {
-      strip.scrollLeft = right - strip.clientWidth;
-    }
-  }, [value, tabs.length]);
+    const bar = barRef.current;
+    if (!strip || !bar) return undefined;
+    let frame = 0;
+    const reveal = () => {
+      const tab = strip.querySelector<HTMLElement>("[data-tab-active='true']");
+      if (!tab) return;
+      const bounds = strip.getBoundingClientRect();
+      const target = tab.getBoundingClientRect();
+      const inset = strip.scrollWidth > strip.clientWidth ? 20 : 0;
+      if (target.left < bounds.left + inset) {
+        strip.scrollLeft += target.left - bounds.left - inset;
+      } else if (target.right > bounds.right - inset) {
+        strip.scrollLeft += target.right - bounds.right + inset;
+      }
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(reveal);
+    };
+    reveal();
+    // Scroll arrows can appear after the first layout and reduce the strip width.
+    schedule();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    observer?.observe(bar);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [value, tabs.length, activeLabel]);
 
   const move = (delta: number) => {
     const index = tabs.findIndex((tab) => tab.id === value);
@@ -135,6 +158,7 @@ export function PaneTabBar({
 
   return (
     <div
+      ref={barRef}
       className={cn(
         "flex w-full min-w-0 shrink-0 items-center gap-1 py-1",
         className,

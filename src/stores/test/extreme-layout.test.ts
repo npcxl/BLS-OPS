@@ -86,10 +86,26 @@ describe("超能左右栏布局", () => {
     expect(useExtremeStore.getState().railCollapsed).toBe(false);
   });
 
-  it("普通进入没有历史的服务器仍是空白态并收起左栏", () => {
+  it("普通进入没有历史的服务器也保留全局左栏状态", () => {
     resetStore({ railCollapsed: false, workspaceId: null });
     useExtremeStore.getState().enter("srv-2", "staging", "sess-2", "10.0.0.2");
+    expect(useExtremeStore.getState().railCollapsed).toBe(false);
+  });
+
+  it("所有对话共享左栏开合，不受旧任务记录影响", () => {
+    useExtremeStore.getState().addWorkspace([]);
+    const a = useExtremeStore.getState().workspaceId!;
+    useExtremeStore.getState().addWorkspace([]);
+    const b = useExtremeStore.getState().workspaceId!;
+    useExtremeStore.setState({ railByWorkspace: { [a]: false, [b]: true } });
+    useExtremeStore.getState().setRailCollapsed(true);
+    useExtremeStore.getState().openWorkspace(a);
     expect(useExtremeStore.getState().railCollapsed).toBe(true);
+    useExtremeStore.getState().setRailCollapsed(false);
+    useExtremeStore.getState().openWorkspace(b);
+    expect(useExtremeStore.getState().railCollapsed).toBe(false);
+    useExtremeStore.getState().enter("srv-new", "new", "sess-new");
+    expect(useExtremeStore.getState().railCollapsed).toBe(false);
   });
 
   it("在右栏开启的会话中新建任务会收起右栏，但不改动旧会话记录", () => {

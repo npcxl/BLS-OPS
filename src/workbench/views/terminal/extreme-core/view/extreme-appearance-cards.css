@@ -1,0 +1,93 @@
+.extreme-appearance-cards {
+  min-width: 0;
+  margin: 0;
+  padding: 0 10px 12px;
+  border: 0;
+}
+
+.extreme-appearance-cards legend {
+  padding: 9px 0 0;
+}
+
+.extreme-appearance-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.extreme-appearance-option {
+  position: relative;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.extreme-appearance-card {
+  display: block;
+  padding: 5px;
+  border: 1px solid rgb(var(--fg) / 0.12);
+  border-radius: 9px;
+  background: rgb(var(--surface-2));
+  color: rgb(var(--fg));
+}
+
+.extreme-appearance-option:hover .extreme-appearance-card {
+  background: rgb(var(--surface-hover));
+}
+
+.extreme-appearance-option input:checked + .extreme-appearance-card {
+  border-color: rgb(var(--fg) / 0.52);
+  background: rgb(var(--surface-active));
+}
+
+.extreme-appearance-option input:focus-visible + .extreme-appearance-card {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+
+.extreme-appearance-preview {
+  display: flex;
+  height: 57px;
+  padding: 10px 5px 5px 25%;
+  border: 1px solid rgb(29 30 31 / 0.1);
+  border-radius: 5px;
+  background: #eceff2;
+}
+
+.extreme-appearance-preview[data-appearance="eye-comfort"] {
+  background: rgb(var(--extreme-eye-comfort-shell));
+}
+
+.extreme-appearance-preview[data-appearance="gradient"] {
+  background: var(--extreme-gradient-background);
+}
+
+.extreme-appearance-preview-content {
+  flex: 1;
+  border: 1px solid rgb(29 30 31 / 0.09);
+  border-radius: 4px;
+  background: white;
+}
+
+.extreme-appearance-preview[data-appearance="eye-comfort"] .extreme-appearance-preview-content {
+  background: rgb(var(--extreme-eye-comfort-content));
+}
+
+.extreme-appearance-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 3px 1px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.extreme-appearance-check {
+  visibility: hidden;
+  flex: none;
+}
+
+.extreme-appearance-option input:checked + .extreme-appearance-card .extreme-appearance-check {
+  visibility: visible;
+}

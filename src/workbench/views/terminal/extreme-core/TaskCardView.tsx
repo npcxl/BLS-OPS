@@ -17,7 +17,12 @@ import { useStepTitle } from "./step-title-i18n";
 import { TaskSteps } from "./TaskSteps";
 import { isTerminal, statusLabel, type TaskStatus } from "./task";
 import { verificationStep } from "./task-bridge";
-import { stepProgress, type TaskArtifact, type TaskCardModel } from "./task-view";
+import {
+  canResumeFromCheckpoint,
+  stepProgress,
+  type TaskArtifact,
+  type TaskCardModel,
+} from "./task-view";
 import { durationText } from "./format-time";
 
 const TONE: Record<TaskStatus, "neutral" | "warning" | "info" | "success" | "danger"> = {
@@ -190,9 +195,7 @@ export function TaskCardView({
         {progress.total > 0 && <span className="text-11 text-fg-subtle">
           {progress.done}/{progress.total}
         </span>}
-        {onResume &&
-          (task.status === "interrupted" ||
-            (task.status === "failed" && task.steps.length > 0)) && (
+        {onResume && canResumeFromCheckpoint(task) && (
           <Button
             variant="ghost"
             size="xs"

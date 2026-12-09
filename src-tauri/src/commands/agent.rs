@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter as _, State};
 use crate::agent::{
     normalize_carried_steps, plan_status_block, spawn_agent, AgentInput, AgentPlan, AgentServerRef,
     AgentSnapshot, AgentStep, AgentTurn, FileChangeDetail, FileChangeSummary, FileSnapshot, Lang,
-    NetChangeSet, PermissionMode, StepCategory, StoredChange, TokenUsage,
+    NetChangeSet, OperationRecord, PermissionMode, StepCategory, StoredChange, TokenUsage,
 };
 
 fn default_true() -> bool {
@@ -665,6 +665,20 @@ pub fn agent_snapshot(
     task_id: String,
 ) -> OpsResult<Option<AgentSnapshot>> {
     Ok(state.agents.snapshot(&task_id))
+}
+
+/// 一条任务的写操作审计链（按发生顺序）：历史页按 `operation_id` 串联展示。
+#[tauri::command]
+pub fn agent_operation_list(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> OpsResult<Vec<OperationRecord>> {
+    let conn = state
+        .db
+        .open()
+        .map_err(|error| OpsError::new("io", error.to_string()))?;
+    crate::agent::list_task_operations(&conn, &task_id)
+        .map_err(|error| OpsError::new("io", error.to_string()))
 }
 
 /// 用户对一条挂起命令的表态。`false` = 拒绝（或已经超时/结束了）。

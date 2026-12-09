@@ -20,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::changes::{
     parse_snapshot, sanitize, snapshot_command, ChangeDraft, ChangeRegistry, FileChangeSummary,
-    FileSnapshot,
+    FileSnapshot, StreamSanitizer,
 };
 use super::protocol::{
     intent_guidance, looks_like_tool_call, merge_plan, parse_tool_calls, plan_guidance,
@@ -190,6 +190,15 @@ impl PermissionMode {
 
     pub fn is_full(self) -> bool {
         matches!(self, Self::Full)
+    }
+
+    /// 稳定的线上取值：写进操作审计，不随 `Debug` 措辞变化。
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "readonly",
+            Self::Ask => "ask",
+            Self::Full => "full",
+        }
     }
 }
 
@@ -945,6 +954,20 @@ pub async fn spawn_agent(
     verify_session_server(&state, &input.session_id, &input.server, lang)?;
     // 恢复进来的子任务先归一化：未开始 / 结果未知不能被当成成功或仍在运行。
     normalize_carried_steps(&mut input.carry_steps);
+    /*
+     * 恢复时后端记录是"发没发出去"的唯一依据。只要还有已发出、结果未知的
+     * 写操作，就先把核实要求注入对话：模型必须先只读核对，不得直接重放。
+     */
+    if let Ok(conn) = state.db.open() {
+        if let Ok(operations) = super::operations::list_task_operations(&conn, &input.task_id) {
+            if let Some(notice) = super::recovery::notice(&operations, lang) {
+                input.messages.push(AgentTurn {
+                    role: "user".to_string(),
+                    content: notice,
+                });
+            }
+        }
+    }
     let config = {
         let conn = state.db.open().map_err(|error| error.to_string())?;
         crate::db::provider_for(&conn, input.provider_id.as_deref())
@@ -2122,7 +2145,12 @@ fn step_label(step: &AgentStep) -> String {
 /// 不能凭一次随便的只读检查就宣布完成。
 fn evidence_matches(write: &AgentStep, check: &AgentStep) -> bool {
     if let Some(path) = write.path.as_deref() {
-        return check.path.as_deref() == Some(path);
+        if check.path.as_deref() == Some(path) {
+            return true;
+        }
+        // `run_shell` 的只读核对没有 path 字段（如 `cat /tmp/x`）：命令里出现
+        // 同一路径，才算核对了这个文件。
+        return check.tool == "run_shell" && command_mentions_path(&check.command, path);
     }
     match (
         super::operation_trace::service_key(&write.command),
@@ -2131,6 +2159,13 @@ fn evidence_matches(write: &AgentStep, check: &AgentStep) -> bool {
         (Some(expected), Some(actual)) => expected == actual,
         _ => false,
     }
+}
+
+/// 命令（按空白切分）里是否有与目标完全一致的路径 token。
+fn command_mentions_path(command: &str, path: &str) -> bool {
+    command.split_whitespace().any(|token| {
+        token.trim_matches(|ch: char| matches!(ch, '\'' | '"' | ';' | '(' | ')' | ',')) == path
+    })
 }
 
 pub(crate) fn evaluate_outcome(
@@ -3940,6 +3975,7 @@ pub(crate) async fn run_loop(
                                 "{}: cached from the previous run; revalidate current server state before relying on it\n{}",
                                 spec.title, prior
                             );
+                            let (text, _) = sanitize(&text);
                             handle.patch_step(child_index, |step| {
                                 step.state = "success".into();
                                 step.category = Some(StepCategory::Executed);
@@ -4160,6 +4196,7 @@ pub(crate) async fn run_loop(
                             );
                         }
                         let text: String = text.chars().take(MODEL_OUTPUT_LIMIT).collect();
+                        let (text, _) = sanitize(&text);
                         handle.patch_step(child_index, |step| {
                             step.state = if ok { "success" } else if handle.is_cancelled() { "skipped" } else { "failed" }.into();
                             step.category = Some(StepCategory::Executed);
@@ -4187,6 +4224,7 @@ pub(crate) async fn run_loop(
                     .map(|(_, text)| text)
                     .collect::<Vec<_>>()
                     .join("\n\n");
+                let (results, _) = sanitize(&results);
                 handle.patch_step(index, |step| {
                     step.state = if handle.is_cancelled() {
                         "skipped"
@@ -4333,6 +4371,12 @@ pub(crate) async fn run_loop(
                         }
                     }),
                 };
+                // MCP 写入的参数里带 `path` 时记下来：写后核对（cat / sha256sum）
+                // 需要落到同一个文件上，不能因为目标是 MCP 就没有路径。
+                let mcp_path = call_args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 PlannedTool {
                     call: ToolCall {
                         id: call_id.clone(),
@@ -4344,7 +4388,7 @@ pub(crate) async fn run_loop(
                     display: format!("MCP · {} · {}", binding.server_name, binding.tool),
                     summary: Some(binding.description.chars().take(120).collect::<String>()),
                     timeout: Duration::from_secs(120),
-                    path: None,
+                    path: mcp_path,
                     impact: Some(match (lang, basis) {
                         (Lang::Zh, Some(basis)) => format!(
                             "调用 MCP 服务「{}」的工具；参数：{args_text}。{basis}",
@@ -5374,7 +5418,8 @@ pub(crate) async fn run_loop(
                     &planned.call.name,
                     &planned.display,
                     planned.path.as_deref(),
-                    true,
+                    decided_ops.get(&op_signature).copied() == Some(true),
+                    input.permission_mode.as_wire(),
                     crate::db::AppDb::now(),
                 )
             } else {
@@ -5455,35 +5500,66 @@ pub(crate) async fn run_loop(
                     let step_cwd = handle.snapshot().cwd;
                     tokio::spawn(async move {
                         let mut decoder = Utf8StreamDecoder::new();
+                        // 实时回显也要脱敏：按行缓冲，密钥跨块也不会漏。
+                        let mut stdout_sanitizer = StreamSanitizer::new();
+                        let mut stderr_sanitizer = StreamSanitizer::new();
                         let mut sent = 0usize;
+                        let mut last_stderr = false;
+                        let emit = |sent: usize, to_stderr: bool, piece: String| -> usize {
+                                if piece.is_empty() || sent >= LIVE_OUTPUT_LIMIT {
+                                    return sent;
+                                }
+                                let mut take = piece.len().min(LIVE_OUTPUT_LIMIT - sent);
+                                while take < piece.len() && !piece.is_char_boundary(take) {
+                                    take -= 1;
+                                }
+                                if take == 0 {
+                                    return sent;
+                                }
+                                let next = sent + take;
+                                let mut event = AgentEvent::new(&task_id, "tool_output");
+                                event.step_index = Some(index);
+                                event.cwd = Some(step_cwd.clone());
+                                // 字节切片按字符边界切过，`take` 处一定是合法边界。
+                                let piece = piece[..take].to_string();
+                                if to_stderr {
+                                    event.stderr = Some(piece);
+                                } else {
+                                    event.stdout = Some(piece);
+                                }
+                                emitter(event);
+                                next
+                            };
                         while let Some(chunk) = chunks.recv().await {
                             let (to_stderr, bytes) = match chunk {
                                 ExecChunk::Stdout(bytes) => (false, bytes),
                                 ExecChunk::Stderr(bytes) => (true, bytes),
                             };
+                            last_stderr = to_stderr;
                             let text = decoder.feed(&bytes);
                             if text.is_empty() || sent >= LIVE_OUTPUT_LIMIT {
                                 continue;
                             }
-                            let mut take = text.len().min(LIVE_OUTPUT_LIMIT - sent);
-                            while take < text.len() && !text.is_char_boundary(take) {
-                                take -= 1;
-                            }
-                            if take == 0 {
-                                continue;
-                            }
-                            sent += take;
-                            let mut event = AgentEvent::new(&task_id, "tool_output");
-                            event.step_index = Some(index);
-                            event.cwd = Some(step_cwd.clone());
-                            // 字节切片按字符边界切过，`take` 处一定是合法边界。
-                            let piece = text[..take].to_string();
-                            if to_stderr {
-                                event.stderr = Some(piece);
+                            let clean = if to_stderr {
+                                stderr_sanitizer.push(&text)
                             } else {
-                                event.stdout = Some(piece);
-                            }
-                            emitter(event);
+                                stdout_sanitizer.push(&text)
+                            };
+                            sent = emit(sent, to_stderr, clean);
+                        }
+                        // 解码器残留按最后一条流归属；半行也要在流结束时吐出来。
+                        let tail = decoder.flush();
+                        if sent < LIVE_OUTPUT_LIMIT && !tail.is_empty() {
+                            let clean = if last_stderr {
+                                stderr_sanitizer.push(&tail)
+                            } else {
+                                stdout_sanitizer.push(&tail)
+                            };
+                            sent = emit(sent, last_stderr, clean);
+                        }
+                        if sent < LIVE_OUTPUT_LIMIT {
+                            sent = emit(sent, false, stdout_sanitizer.finish());
+                            sent = emit(sent, true, stderr_sanitizer.finish());
                         }
                     })
                 };
@@ -5579,12 +5655,15 @@ pub(crate) async fn run_loop(
                 ),
             };
 
+            // 进入步骤快照（会落历史、进导出）前统一脱敏：密钥值 + 私钥块。
+            let (stored_stdout, _) = sanitize(&stdout);
+            let (stored_stderr, _) = sanitize(&stderr);
             handle.patch_step(index, |step| {
                 step.state = if ok { "success" } else { "failed" }.to_string();
                 // 工具真的跑过：成功 / 失败由 state 与退出码说明，类别不再是内部纠错。
                 step.category = Some(StepCategory::Executed);
-                step.stdout = stdout.clone();
-                step.stderr = stderr.clone();
+                step.stdout = stored_stdout.clone();
+                step.stderr = stored_stderr.clone();
                 step.exit_code = exit_code;
                 step.stale = planned.call.name == "run_shell" && exit_code.is_none();
                 step.cwd = cwd.clone();
@@ -5612,9 +5691,9 @@ pub(crate) async fn run_loop(
             // 操作记录：有退出码 = 执行结果已知（成功/失败）；没有 = 待核实。
             let backup_ref = handle.step(index).and_then(|step| step.backup_path);
             let evidence_line = if ok {
-                first_line(&stdout, 160)
+                first_line(&stored_stdout, 160)
             } else {
-                first_line(&stderr, 160)
+                first_line(&stored_stderr, 160)
             };
             super::operation_trace::finish_write(
                 db,
@@ -5627,9 +5706,9 @@ pub(crate) async fn run_loop(
             );
             // 计划步骤的状态只认这条真实结果：成功 / 失败，证据取真实输出首行。
             let plan_evidence = if ok {
-                first_line(&stdout, 120)
+                first_line(&stored_stdout, 120)
             } else {
-                first_line(&stderr, 120)
+                first_line(&stored_stderr, 120)
             };
             /*
              * 计划步骤按**真实执行 + 验证证据**推进（见 `AgentPlan::next_step_state`）：
@@ -5791,7 +5870,8 @@ pub(crate) async fn run_loop(
                         .unwrap_or_else(|| "signal".to_string())
                 )
             };
-            let (body, cut) = tail_truncate(&redact(&clean), MODEL_OUTPUT_LIMIT);
+            let (clean, _) = sanitize(&clean);
+            let (body, cut) = tail_truncate(&clean, MODEL_OUTPUT_LIMIT);
             let mut result = format!(
                 "<tool_result tool=\"{}\" ok=\"{}\" exit=\"{}\" cwd=\"{}\"{}{}>\n{}\n</tool_result>",
                 planned.call.name,

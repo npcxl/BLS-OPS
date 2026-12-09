@@ -184,6 +184,92 @@ pub fn sanitize(text: &str) -> (String, bool) {
     (masked, touched_lines || touched_keys)
 }
 
+/// 实时流（`tool_output`）的逐行脱敏。
+///
+/// 命令输出是边跑边发的：不能等整段结束再脱敏，也不能因为 `KEY=value` 被
+/// 拆成两块就漏掉。这里按行缓冲（`\n` / `\r` 都算行结束，兼容进度条），
+/// 只吐出完整的行；私钥正文跨行时只保留 BEGIN / END。
+#[derive(Debug, Default)]
+pub struct StreamSanitizer {
+    pending: String,
+    in_private_key: bool,
+}
+
+impl StreamSanitizer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 喂入一段完整 UTF-8 文本，返回此刻可以安全发给界面的片段。
+    pub fn push(&mut self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        self.pending.push_str(text);
+        let Some(end) = last_line_end(&self.pending) else {
+            return String::new();
+        };
+        let complete: String = self.pending.drain(..end).collect();
+        self.scrub(&complete)
+    }
+
+    /// 流结束：把没有行结束符的尾行也处理掉。
+    pub fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let tail = std::mem::take(&mut self.pending);
+        self.scrub(&tail)
+    }
+
+    fn scrub(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let body = line.strip_suffix('\n').unwrap_or(line);
+            let upper = body.to_ascii_uppercase();
+            let is_begin = upper.contains("-----BEGIN") && upper.contains("PRIVATE KEY");
+            let is_end = upper.contains("-----END") && upper.contains("PRIVATE KEY");
+            if is_begin {
+                self.in_private_key = true;
+                out.push_str(line);
+            } else if self.in_private_key {
+                if is_end {
+                    self.in_private_key = false;
+                    out.push_str(line);
+                } else {
+                    out.push_str("***");
+                    if line.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+            } else {
+                let (clean, _) = sanitize(line);
+                out.push_str(&clean);
+            }
+        }
+        out
+    }
+}
+
+/// 最后一行结束符的位置（`\r\n` 按一个结束符处理）。
+fn last_line_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut end = None;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'\n' {
+            end = Some(index + 1);
+        } else if *byte == b'\r' {
+            let next = if bytes.get(index + 1) == Some(&b'\n') {
+                index + 2
+            } else {
+                index + 1
+            };
+            end = Some(next);
+        }
+    }
+    end
+}
+
 fn sha_of(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -1686,6 +1772,37 @@ mod tests {
         let (plain, changed) = sanitize("server {\n  listen 80;\n}\n");
         assert!(!changed);
         assert_eq!(plain, "server {\n  listen 80;\n}\n");
+    }
+
+    #[test]
+    fn stream_sanitizer_keeps_partial_lines_and_masks_secrets() {
+        let mut sanitizer = StreamSanitizer::new();
+        // 密钥被拆成两块：第一块不能先吐出去。
+        assert_eq!(sanitizer.push("API_TOKEN=abc"), "");
+        let out = sanitizer.push("123\nport=22\n");
+        assert!(out.contains("API_TOKEN=***"), "{out}");
+        assert!(!out.contains("abc123"));
+        assert!(out.contains("port=22"));
+        // 没有换行的尾行在结束时才处理。
+        assert_eq!(sanitizer.push("password=tail"), "");
+        let tail = sanitizer.finish();
+        assert_eq!(tail, "password=***");
+    }
+
+    #[test]
+    fn stream_sanitizer_masks_private_key_blocks_and_progress_lines() {
+        let mut sanitizer = StreamSanitizer::new();
+        // 进度条只用 `\r` 也要及时回显。
+        let progress = sanitizer.push("10%\r");
+        assert_eq!(progress, "10%\r");
+        let first = sanitizer.push("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+        assert!(first.contains("BEGIN"));
+        let body = sanitizer.push("b3BlbnNzaC1rZXktdjEAAAAA\nAAAA\n");
+        assert!(body.contains("***"));
+        assert!(!body.contains("b3BlbnNzaC1rZXktdjEAAAAA"));
+        let end = sanitizer.push("-----END OPENSSH PRIVATE KEY-----\n");
+        assert!(end.contains("END"));
+        assert_eq!(sanitizer.finish(), "");
     }
 
     #[test]

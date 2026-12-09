@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { Select } from "@/components/ui/select";
 import { TaskCardView } from "./TaskCardView";
+import { OperationAuditList } from "./OperationAuditList";
 import type { TaskArtifact, TaskCardModel } from "./task-view";
 import {
   canResumeFromCheckpoint,
@@ -554,6 +555,9 @@ export function TaskHistoryPanel({
                     )}
                   </div>
                 )}
+
+                {/* 写操作审计：按 operation_id 串联目标、审批、状态、备份与证据。 */}
+                <OperationAuditList taskId={detail.id} />
 
                 {detailCard && (
                   <TaskCardView

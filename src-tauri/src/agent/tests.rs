@@ -783,7 +783,9 @@ fn backup_path_follows_the_shared_naming_rule() {
     );
     assert_eq!(
         backup.command,
-        "cp -a '/var/www/app/index.html' '/var/www/app/index.html.bls-bak.20260102030405'"
+        "cp -a '/var/www/app/index.html' '/var/www/app/index.html.bls-bak.20260102030405' \
+         && test -s '/var/www/app/index.html.bls-bak.20260102030405' \
+         && cmp -s '/var/www/app/index.html' '/var/www/app/index.html.bls-bak.20260102030405'"
     );
     assert_eq!(
         backup.rollback,
@@ -3378,7 +3380,9 @@ mod loop_tests {
     #[tokio::test]
     async fn finishing_after_a_write_asks_for_verification_once() {
         // 写入 → 模型直接收尾 → 执行器催一次只读验证 → 模型补验 → 才成功。
-        let io = FakeIo::new(&[WRITE_CALL, "改好了。", READ_CALL, "已验证：服务正常。"]);
+        // 验证必须是**针对同一服务**的只读查询；`uname -a` 不能证明 nginx 已恢复。
+        let verify = r#"<tool name="run_shell">{"command":"systemctl status nginx"}</tool>"#;
+        let io = FakeIo::new(&[WRITE_CALL, "改好了。", verify, "已验证：服务正常。"]);
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", true);
 
@@ -3387,7 +3391,7 @@ mod loop_tests {
             .unwrap();
         assert_eq!(content, "已验证：服务正常。");
         assert_eq!(io.executed().len(), 2, "改写后必须再跑一条只读验证");
-        assert!(io.executed()[1].contains("uname -a"));
+        assert!(io.executed()[1].contains("systemctl status nginx"));
         let snapshot = handle.snapshot();
         assert_eq!(snapshot.outcome.unwrap().level, "verified");
         // 催验证是追加给模型的要求，不是把任务判失败。

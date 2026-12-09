@@ -357,6 +357,67 @@ pub fn extreme_workspace_list(state: State<'_, AppState>) -> OpsResult<Vec<serde
     read_workspaces(&conn)
 }
 
+/// 会原样带出用户输入 / 工具结果的字段：入库前必须走同一套脱敏。
+fn carries_secret_text(key: &str) -> bool {
+    matches!(
+        key,
+        "text"
+            | "draft"
+            | "output"
+            | "command"
+            | "args"
+            | "stdout"
+            | "stderr"
+            | "content"
+            | "toolReport"
+            | "retryNote"
+    )
+}
+
+/// 把一段 JSON 里的所有字符串当作待脱敏正文处理（`args` 这类嵌套对象也覆盖）。
+fn sanitize_secret_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            let (clean, touched) = crate::agent::sanitize(text);
+            if touched {
+                *text = clean;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                sanitize_secret_strings(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for child in map.values_mut() {
+                sanitize_secret_strings(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 对话快照入库前的脱敏：只碰正文类字段，标识 / 时间 / 状态保持原样。
+fn sanitize_workspace_payload(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                sanitize_workspace_payload(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if carries_secret_text(key) {
+                    sanitize_secret_strings(child);
+                } else {
+                    sanitize_workspace_payload(child);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 用前端当前的全量快照覆盖对话表。
 ///
 /// 前端原本每 800ms 全量写一次 localStorage；这里复用同一份快照，事务内
@@ -368,18 +429,22 @@ fn write_workspaces(
     let tx = conn.transaction().map_err(db_error)?;
     tx.execute("DELETE FROM extreme_workspaces", [])
         .map_err(db_error)?;
-    for workspace in workspaces {
-        let Some(id) = workspace.get("id").and_then(|value| value.as_str()) else {
+    for mut workspace in workspaces {
+        let Some(id) = workspace
+            .get("id")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
             continue;
         };
-        let id = id.trim();
-        if id.is_empty() {
-            continue;
-        }
         let updated_at = workspace
             .get("updatedAt")
             .and_then(|value| value.as_i64())
             .unwrap_or(0);
+        // 粘贴引用、附件文本、工具输出都随对话快照落库；导出也读这份数据。
+        sanitize_workspace_payload(&mut workspace);
         let payload = serde_json::to_string(&workspace).map_err(db_error)?;
         tx.execute(
             "INSERT OR REPLACE INTO extreme_workspaces (id, payload_json, updated_at)
@@ -457,10 +522,25 @@ pub async fn extreme_chat_import(
         .map_err(|error| OpsError::from_stage("io", error))
 }
 
+/// 任务历史里的 JSON（计划步骤 / 结论）同样可能带命令输出：入库前统一脱敏。
+fn sanitize_history_json(raw: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return raw.to_string();
+    };
+    sanitize_workspace_payload(&mut value);
+    serde_json::to_string(&value).unwrap_or_else(|_| raw.to_string())
+}
+
 /// 保存（或覆盖）一条任务记录。
 #[tauri::command]
 pub fn extreme_task_save(state: State<'_, AppState>, task: ExtremeTaskRecord) -> OpsResult<()> {
     let conn = state.db.open().map_err(db_error)?;
+    let plan_json = sanitize_history_json(&task.plan_json);
+    let outcome_json = if task.outcome_json.trim().is_empty() {
+        task.outcome_json.clone()
+    } else {
+        sanitize_history_json(&task.outcome_json)
+    };
     conn.execute(
         "INSERT INTO extreme_tasks (id, kind, server, server_id, workspace_id, session_id, status, name, goal, risk, summary, plan_json, outcome_json, cwd, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -492,8 +572,8 @@ pub fn extreme_task_save(state: State<'_, AppState>, task: ExtremeTaskRecord) ->
             task.goal,
             task.risk,
             task.summary,
-            task.plan_json,
-            task.outcome_json,
+            plan_json,
+            outcome_json,
             task.cwd,
             task.created_at,
         ],
@@ -792,5 +872,57 @@ mod workspace_tests {
         )
         .expect("sync");
         assert_eq!(read_workspaces(&conn).expect("list").len(), 0);
+    }
+
+    #[test]
+    fn task_plan_json_is_redacted_before_storage() {
+        let raw = r#"[{"command":"mysql --password=hunter2","stdout":"API_TOKEN=abc123\nok"}]"#;
+        let out = sanitize_history_json(raw);
+        assert!(!out.contains("hunter2"));
+        assert!(!out.contains("abc123"));
+        assert!(out.contains("ok"));
+        // 非 JSON 原样返回，不因脱敏失败丢掉历史。
+        assert_eq!(sanitize_history_json("not json"), "not json");
+    }
+
+    #[test]
+    fn sync_redacts_pasted_text_and_tool_output() {
+        let mut conn = db();
+        write_workspaces(
+            &mut conn,
+            vec![serde_json::json!({
+                "id": "w",
+                "updatedAt": 1,
+                "draft": "API_TOKEN=draft-secret",
+                "messages": [{
+                    "id": "m",
+                    "role": "user",
+                    "text": "DATABASE_PASSWORD=hunter2\nkeep me",
+                    "contextCards": [{ "kind": "paste", "label": "env", "text": "API_TOKEN=abc123" }],
+                    "tools": [{ "tool": "run_shell", "output": "secret: sk-leaked", "command": "curl -H 'Bearer t0ken'" }]
+                }]
+            })],
+        )
+        .expect("sync");
+        let rows = read_workspaces(&conn).expect("list");
+        assert!(!rows[0]["draft"]
+            .as_str()
+            .unwrap()
+            .contains("draft-secret"));
+        let message = &rows[0]["messages"][0];
+        assert!(!message["text"].as_str().unwrap().contains("hunter2"));
+        assert!(message["text"].as_str().unwrap().contains("keep me"));
+        assert!(!message["contextCards"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("abc123"));
+        assert!(!message["tools"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("sk-leaked"));
+        assert!(!message["tools"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("t0ken"));
     }
 }

@@ -21,15 +21,16 @@ mod locks;
 mod operation_trace;
 mod operations;
 mod protocol;
+mod recovery;
 mod runner;
 mod services;
 mod state;
 mod tools;
 
 pub use changes::{
-    parse_snapshot, snapshot_command, ChangeDraft, ChangeRegistry, FileChangeDetail,
+    parse_snapshot, sanitize, snapshot_command, ChangeDraft, ChangeRegistry, FileChangeDetail,
     FileChangeSummary, FileDiff, FileSnapshot, NetChangeSet, SnapshotView, StoredChange,
-    MAX_SNAPSHOT_BYTES,
+    StreamSanitizer, MAX_SNAPSHOT_BYTES,
 };
 pub use operations::{
     attach_approval, get_operation, list_pending_verify, list_task_operations, new_operation_id,

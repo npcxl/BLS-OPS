@@ -19,6 +19,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 use tokio::sync::Mutex;
 
+use crate::agent::StreamSanitizer;
 use crate::ops_error::{OpsError, OpsResult};
 use crate::ssh::utf8_stream::Utf8StreamDecoder;
 use crate::ssh::ExecChunk;
@@ -261,10 +262,12 @@ pub async fn extreme_log_start(
     let stream_id = request.stream_id.clone();
     let (sink, mut chunks) = tokio::sync::mpsc::unbounded_channel::<ExecChunk>();
 
-    // 转发：分块 → 补 UTF-8 → Channel。日志是给人看的，不需要再截断。
+    // 转发：分块 → 补 UTF-8 → 脱敏 → Channel。日志是给人看的，不需要再截断。
     let forward_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         let mut decoder = Utf8StreamDecoder::new();
+        // 日志同样可能包含密钥 / 私钥：与 Agent 工具输出走同一套流式脱敏。
+        let mut sanitizer = StreamSanitizer::new();
         let mut first = true;
         while let Some(chunk) = chunks.recv().await {
             let bytes = match chunk {
@@ -292,12 +295,21 @@ pub async fn extreme_log_start(
                     }
                     rest.push_str(line);
                 }
-                if !rest.is_empty() {
-                    let _ = on_event.send(LogEvent::line(rest));
+                let clean = sanitizer.push(&rest);
+                if !clean.is_empty() {
+                    let _ = on_event.send(LogEvent::line(clean));
                 }
                 continue;
             }
-            let _ = on_event.send(LogEvent::line(text));
+            let clean = sanitizer.push(&text);
+            if !clean.is_empty() {
+                let _ = on_event.send(LogEvent::line(clean));
+            }
+        }
+        // 没有换行符的尾行也要发出去（脱敏后再发）。
+        let tail = sanitizer.finish();
+        if !tail.is_empty() {
+            let _ = on_event.send(LogEvent::line(tail));
         }
         /*
          * 流结束：只有用户主动停止才算 `closed`（界面显示"已停止"）。

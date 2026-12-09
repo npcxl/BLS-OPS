@@ -19,7 +19,7 @@ use uuid::Uuid;
 /// `sent` 表示命令已经交给 SSH 会话；`pending_verify` 表示**已经发出但还没拿到
 /// 可信结果**（断线、超时、进程重启）——恢复时既不能当作成功，也不能直接重放。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum OperationStatus {
     /// 已记录意图，还没拿到审批（或无需审批）。
     Intent,

@@ -79,8 +79,52 @@ pub(crate) fn service_target(display: &str) -> Option<(OperationTargetKind, Stri
 }
 
 /// 只取服务/容器的稳定键（`systemd:nginx` / `docker:web`），供完成判定比较。
+///
+/// 与 [`service_target`] 不同：这里也接受 `status` / `is-active` / `inspect`
+/// 这类**只读核对**形态。写后验收最常用的证据恰恰是这些查询，不能因为不是
+/// 写操作就认不出同一个目标。
 pub(crate) fn service_key(display: &str) -> Option<String> {
-    service_target(display).map(|(_, key)| key)
+    let words: Vec<&str> = display.split_whitespace().collect();
+    if let Some(pos) = words.iter().position(|word| *word == "systemctl") {
+        let mut rest = words[pos + 1..]
+            .iter()
+            .filter(|word| !word.starts_with('-'));
+        if let (Some(verb), Some(unit)) = (rest.next(), rest.next()) {
+            if matches!(
+                *verb,
+                "restart"
+                    | "start"
+                    | "stop"
+                    | "reload"
+                    | "enable"
+                    | "disable"
+                    | "try-restart"
+                    | "status"
+                    | "is-active"
+                    | "is-enabled"
+                    | "show"
+            ) {
+                let unit = unit.trim_end_matches(".service");
+                if !unit.is_empty() {
+                    return Some(format!("systemd:{unit}"));
+                }
+            }
+        }
+    }
+    if let Some(pos) = words.iter().position(|word| *word == "docker") {
+        let mut rest = words[pos + 1..]
+            .iter()
+            .filter(|word| !word.starts_with('-'));
+        if let (Some(verb), Some(name)) = (rest.next(), rest.next()) {
+            if matches!(
+                *verb,
+                "restart" | "start" | "stop" | "rm" | "kill" | "inspect" | "logs" | "stats"
+            ) {
+                return Some(format!("docker:{name}"));
+            }
+        }
+    }
+    None
 }
 
 /// 写锁用的资源键：能确定资源时锁具体资源，返回 `None` 表示锁整台服务器。
@@ -129,6 +173,7 @@ pub(crate) fn begin_write(
     display: &str,
     path: Option<&str>,
     approved: bool,
+    permission: &str,
     now: i64,
 ) -> Option<OperationTrace> {
     let db = db?;
@@ -140,7 +185,23 @@ pub(crate) fn begin_write(
         }
     };
     let (kind, key) = target_of(tool, path, display);
-    let intent = serde_json::json!({ "tool": tool, "display": display, "path": path }).to_string();
+    /*
+     * 命令级目标的键就是命令正文：`--password=...` 这类参数不能原样进审计。
+     * 文件 / 服务键是归一后的路径或单元名，保持原样（不能把路径里合法的
+     * "key:" 片段误伤）。
+     */
+    let key = if kind == OperationTargetKind::Command {
+        super::changes::sanitize(&key).0
+    } else {
+        key
+    };
+    let intent = serde_json::json!({
+        "tool": tool,
+        "display": super::changes::sanitize(display).0,
+        "path": path,
+        "permission": permission,
+    })
+    .to_string();
     let record = match start_operation(
         &conn,
         NewOperation {
@@ -303,6 +364,7 @@ mod tests {
             "写入 /tmp/a",
             Some("/tmp/./a"),
             true,
+            "ask",
             1000,
         )
         .expect("trace");
@@ -330,6 +392,40 @@ mod tests {
                 .expect("row");
             assert_eq!(record.status, OperationStatus::PendingVerify);
         }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn command_targets_and_display_are_redacted() {
+        let dir = std::env::temp_dir().join(format!("bls-ops-op-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let db = AppDb::new(dir.join("test.sqlite"));
+        db.init().expect("init db");
+
+        let trace = begin_write(
+            Some(&db),
+            "task-1",
+            None,
+            "srv-1",
+            "run_shell",
+            "mysql --password=hunter2 -e 'select 1'",
+            None,
+            false,
+            "full",
+            3000,
+        )
+        .expect("trace");
+
+        let conn = db.open().expect("open");
+        let record = get_operation(&conn, &trace.id)
+            .expect("query")
+            .expect("row");
+        assert_eq!(record.target_kind, OperationTargetKind::Command);
+        assert!(record.target_key.contains("mysql"));
+        assert!(!record.target_key.contains("hunter2"));
+        assert!(!record.intent_json.contains("hunter2"));
+        drop(conn);
 
         std::fs::remove_dir_all(&dir).ok();
     }

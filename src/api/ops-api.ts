@@ -19,6 +19,7 @@ import type {
 } from "@/api/types/mcp";
 import type { LogEvent, LogStartRequest } from "@/api/types/panel";
 import type {
+  AgentOperationRecord,
   AgentResumeRequest,
   AgentSnapshot,
   AgentStartRequest,
@@ -236,6 +237,8 @@ export {
   type AgentApproval,
   type AgentEvent,
   type AgentEventKind,
+  type AgentOperationRecord,
+  type AgentOperationStatus,
   type AgentResumeRequest,
   type AgentRunStatus,
   type AgentSnapshot,
@@ -1423,6 +1426,9 @@ export const opsApi = {
     invoke<AgentSnapshot>("agent_start", { request }),
   aiAgentSnapshot: (taskId: string) =>
     invoke<AgentSnapshot | null>("agent_snapshot", { taskId }),
+  /** 一条任务的写操作审计链（按发生顺序）：历史页按 operation_id 串联。 */
+  aiAgentOperationList: (taskId: string) =>
+    invoke<AgentOperationRecord[]>("agent_operation_list", { taskId }),
   aiAgentApprove: (taskId: string, callId: string, allow: boolean) =>
     invoke<boolean>("agent_approve", { taskId, callId, allow }),
   /** 回答 AI 挂起的选择题：选项 ID + 可选自定义文字。 */

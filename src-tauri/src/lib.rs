@@ -539,6 +539,7 @@ pub fn run() {
             // 超能 Agent：多轮循环跑在 Rust 侧，前端只收事件与审批
             commands::agent_start,
             commands::agent_snapshot,
+            commands::agent_operation_list,
             commands::agent_approve,
             commands::agent_answer_question,
             commands::agent_steer,

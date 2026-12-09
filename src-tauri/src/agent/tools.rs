@@ -110,10 +110,17 @@ pub fn shell_has_delete(command: &str) -> bool {
 }
 
 /// 生成备份计划（与前端 `planWriteBackup` 同一命名规则）。
+///
+/// 备份不只是 `cp`：写完之后立刻核对**存在、非空、内容一致**，任何一项不满足
+/// 都按失败处理，由调用方阻止依赖这份备份的写入。
 pub fn plan_write_backup(target: &str, stamp: u64) -> BackupPlan {
     let path = format!("{target}{BACKUP_MARK}{stamp}");
     BackupPlan {
-        command: format!("cp -a {} {}", shell_quote(target), shell_quote(&path)),
+        command: format!(
+            "cp -a {src} {dst} && test -s {dst} && cmp -s {src} {dst}",
+            src = shell_quote(target),
+            dst = shell_quote(&path)
+        ),
         rollback: format!("cp -a {} {}", shell_quote(&path), shell_quote(target)),
         path,
     }
@@ -147,7 +154,7 @@ fn shell_backup_script(targets: &[String], stamp: u64, retention_days: u32) -> S
         let backup = format!("{target}{BACKUP_MARK}{stamp}");
         script.push_str(&format!(
             "if [ -e {target} ]; then\n\
-             \x20 if cp -a {target} {backup}; then printf '\\n{marker}%s\\n' {backup}; \
+             \x20 if cp -a {target} {backup} && test -s {backup} && cmp -s {target} {backup}; then printf '\\n{marker}%s\\n' {backup}; \
              else printf '\\n{fail}\\n'; __bls_bfail=1; fi\n\
              fi\n",
             target = shell_quote(target),

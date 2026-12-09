@@ -269,6 +269,39 @@ export interface AgentSnapshot {
   updatedAt: number;
 }
 
+/** 状态迁移的审计状态（后端 `OperationStatus`）。 */
+export type AgentOperationStatus =
+  | "intent"
+  | "approved"
+  | "sent"
+  | "executed"
+  | "verified"
+  | "failed"
+  | "pending_verify"
+  | "rejected"
+  | "unexecuted"
+  | "cancelled";
+
+/** 一条写操作审计记录（按 `id` 即 operation_id 串联执行、审批、备份与证据）。 */
+export interface AgentOperationRecord {
+  id: string;
+  workspaceId?: string | null;
+  taskId: string;
+  serverId: string;
+  /** 实际执行账号；当前版本尚未绑定，可能为空串。 */
+  account: string;
+  targetKind: "file" | "service" | "container" | "command" | "unknown";
+  targetKey: string;
+  /** 意图快照 JSON：工具、展示文本、路径与当时的权限模式。 */
+  intentJson: string;
+  approvalJson?: string | null;
+  status: AgentOperationStatus | string;
+  backupRef?: string | null;
+  evidenceJson?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type AgentEventKind =
   /** 模型正文增量：边生成边追加到**同一条**回复气泡。 */
   | "text_delta"

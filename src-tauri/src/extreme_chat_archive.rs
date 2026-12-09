@@ -83,6 +83,39 @@ pub struct ArchivedTask {
     pub changes_json: Option<String>,
     #[serde(default)]
     pub created_at: i64,
+    /// 写操作审计链：导出时一并带走，导入时按新 task id 重新挂回。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<ArchivedOperation>,
+}
+
+/// 一条写操作审计记录（`agent_operations` 的归档形态）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedOperation {
+    pub id: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    pub task_id: String,
+    #[serde(default)]
+    pub server_id: String,
+    #[serde(default)]
+    pub account: String,
+    pub target_kind: String,
+    #[serde(default)]
+    pub target_key: String,
+    #[serde(default)]
+    pub intent_json: String,
+    #[serde(default)]
+    pub approval_json: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub backup_ref: Option<String>,
+    #[serde(default)]
+    pub evidence_json: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,6 +483,43 @@ pub fn export_chats_with_mode(
         return Err("当前没有可导出的对话记录".into());
     }
 
+    /*
+     * 写操作审计单独查一次并按 task 分组：历史页与导出都按 operation_id 串联。
+     * 老库若还没有这张表，导出照常进行（审计是附加信息，不是导出的前提）。
+     */
+    let mut operations_by_task: HashMap<String, Vec<ArchivedOperation>> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, workspace_id, task_id, server_id, account, target_kind, target_key, \
+         intent_json, approval_json, status, backup_ref, evidence_json, created_at, updated_at \
+         FROM agent_operations ORDER BY created_at ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok(ArchivedOperation {
+                id: row.get(0)?,
+                workspace_id: row.get(1)?,
+                task_id: row.get(2)?,
+                server_id: row.get(3)?,
+                account: row.get(4)?,
+                target_kind: row.get(5)?,
+                target_key: row.get(6)?,
+                intent_json: row.get(7)?,
+                approval_json: row.get(8)?,
+                status: row.get(9)?,
+                backup_ref: row.get(10)?,
+                evidence_json: row.get(11)?,
+                created_at: row.get(12)?,
+                updated_at: row.get(13)?,
+            })
+        }) {
+            for record in rows.flatten() {
+                operations_by_task
+                    .entry(record.task_id.clone())
+                    .or_default()
+                    .push(record);
+            }
+        }
+    }
+
     let mut task_stmt = conn
         .prepare(
             "SELECT id, kind, server, server_id, workspace_id, session_id, status, name, goal, risk, summary, plan_json, outcome_json, cwd, changes_json, created_at
@@ -476,18 +546,20 @@ pub fn export_chats_with_mode(
                 cwd: row.get(13)?,
                 changes_json: row.get(14)?,
                 created_at: row.get(15)?,
+                operations: Vec::new(),
             })
         })
         .map_err(|error| format!("查询关联任务失败：{error}"))?;
 
     let mut tasks = Vec::new();
     for row in task_rows {
-        let task = row.map_err(|error| format!("读取任务行失败：{error}"))?;
+        let mut task = row.map_err(|error| format!("读取任务行失败：{error}"))?;
         let belongs_to_ws = task
             .workspace_id
             .as_deref()
             .is_some_and(|ws_id| exported_ws_ids.contains(ws_id));
         if belongs_to_ws || referenced_task_ids.contains(&task.id) {
+            task.operations = operations_by_task.remove(&task.id).unwrap_or_default();
             tasks.push(task);
         }
     }
@@ -1312,6 +1384,46 @@ pub fn import_chats_with_options(
             ],
         )
         .map_err(|error| format!("写入导入任务失败：{error}"))?;
+        /*
+         * 审计链跟着任务走：重新分配 operation_id，但保留目标、审批、状态、
+         * 备份与证据，导入后的历史仍能按 id 串起来。
+         */
+        for operation in &task.operations {
+            let new_ws = operation
+                .workspace_id
+                .as_deref()
+                .and_then(|old| ws_map.get(old))
+                .cloned()
+                .or_else(|| new_ws_id.clone());
+            let op_server = resolved_server_id
+                .clone()
+                .or_else(|| Some(operation.server_id.clone()).filter(|id| !id.is_empty()))
+                .or_else(|| task.server_id.clone())
+                .unwrap_or_else(|| task.server.clone());
+            tx.execute(
+                "INSERT INTO agent_operations (id, workspace_id, task_id, server_id, account, \
+                 target_kind, target_key, intent_json, approval_json, status, backup_ref, \
+                 evidence_json, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    crate::agent::new_operation_id(),
+                    new_ws,
+                    new_task_id,
+                    op_server,
+                    operation.account,
+                    operation.target_kind,
+                    operation.target_key,
+                    operation.intent_json,
+                    operation.approval_json,
+                    operation.status,
+                    operation.backup_ref,
+                    operation.evidence_json,
+                    operation.created_at,
+                    operation.updated_at,
+                ],
+            )
+            .map_err(|error| format!("写入导入操作记录失败：{error}"))?;
+        }
         imported_tasks += 1;
     }
 
@@ -1375,6 +1487,22 @@ mod tests {
                  cwd TEXT NOT NULL DEFAULT '',
                  changes_json TEXT,
                  created_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE agent_operations (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 workspace_id TEXT,
+                 task_id TEXT NOT NULL,
+                 server_id TEXT NOT NULL,
+                 account TEXT NOT NULL DEFAULT '',
+                 target_kind TEXT NOT NULL,
+                 target_key TEXT NOT NULL DEFAULT '',
+                 intent_json TEXT NOT NULL DEFAULT '{}',
+                 approval_json TEXT,
+                 status TEXT NOT NULL,
+                 backup_ref TEXT,
+                 evidence_json TEXT,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
              );",
         )
         .unwrap();
@@ -1482,6 +1610,17 @@ mod tests {
             [],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO agent_operations (id, workspace_id, task_id, server_id, account, \
+             target_kind, target_key, intent_json, approval_json, status, backup_ref, \
+             evidence_json, created_at, updated_at) \
+             VALUES ('op-orig-1', 'ws-orig-1', 'task-orig-1', 'srv-local', '', 'file', \
+             '/etc/nginx/nginx.conf', '{\"tool\":\"write_file\",\"permission\":\"ask\"}', \
+             NULL, 'verified', '/etc/nginx/nginx.conf.bls-bak-1', '{\"exitKnown\":true}', \
+             1700000000000, 1700000000001)",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1584,6 +1723,45 @@ mod tests {
         assert_eq!(imported_ws_id, ws1_id);
         assert!(imported_changes.contains(new_task_id_1));
         assert!(!imported_changes.contains("task-orig-1"));
+
+        // 写操作审计跟着任务走：两次导入各留一条，id 全新、目标与证据保留。
+        let mut op_stmt = conn
+            .prepare(
+                "SELECT id, task_id, target_key, status, intent_json, backup_ref \
+                 FROM agent_operations ORDER BY created_at ASC",
+            )
+            .unwrap();
+        let ops: Vec<(String, String, String, String, String, Option<String>)> = op_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(ops.len(), 3, "original + two imports");
+        assert!(ops.iter().any(|(id, ..)| id == "op-orig-1"));
+        let imported_ops: Vec<_> = ops
+            .iter()
+            .filter(|(_, task_id, ..)| task_id != "task-orig-1")
+            .cloned()
+            .collect();
+        assert_eq!(imported_ops.len(), 2);
+        for (id, task_id, target, status, intent, backup) in &imported_ops {
+            assert_ne!(id.as_str(), "op-orig-1");
+            assert_ne!(task_id.as_str(), "task-orig-1");
+            assert_eq!(target, "/etc/nginx/nginx.conf");
+            assert_eq!(status, "verified");
+            assert!(intent.contains("\"permission\":\"ask\""));
+            assert_eq!(backup.as_deref(), Some("/etc/nginx/nginx.conf.bls-bak-1"));
+        }
+        assert_ne!(imported_ops[0].0, imported_ops[1].0);
 
         let _ = fs::remove_file(&archive_path);
     }

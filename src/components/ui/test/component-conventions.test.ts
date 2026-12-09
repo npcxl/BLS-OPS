@@ -14,7 +14,11 @@
  */
 import { describe, expect, it } from "vitest";
 
-const SOURCES = import.meta.glob("/src/**/*.tsx", {
+/**
+ * 用相对 glob，不写 `/src/...`：Windows 下 Vite 会把根绝对路径拼成
+ * `../../c:/...` 这种无法解析的 import（CI 在 Linux 上不会暴露）。
+ */
+const SOURCES = import.meta.glob("../../../**/*.tsx", {
   query: "?raw",
   import: "default",
   eager: true,
@@ -25,12 +29,21 @@ const ALLOWED: Array<{ prefix: string; reason: string }> = [
   { prefix: "/src/components/ui/", reason: "公共控件实现目录" },
 ];
 
-function businessSources(): Array<[string, string]> {
-  return Object.entries(SOURCES).filter(
-    ([path]) =>
-      !/\.test\.tsx$/.test(path) &&
-      !ALLOWED.some(({ prefix }) => path.startsWith(prefix)),
-  );
+/** 把相对 glob 键解析成统一的 `/src/...`，过滤与报错都用它。 */
+function canonicalPath(key: string): string {
+  const path = decodeURIComponent(new URL(key, import.meta.url).pathname).replace(/\\/g, "/");
+  const marker = path.indexOf("/src/");
+  return marker >= 0 ? path.slice(marker) : path;
+}
+
+function businessSources(): Array<readonly [string, string]> {
+  return Object.entries(SOURCES)
+    .map(([path, text]) => [canonicalPath(path), text] as const)
+    .filter(
+      ([path]) =>
+        !/\.test\.tsx$/.test(path) &&
+        !ALLOWED.some(({ prefix }) => path.startsWith(prefix)),
+    );
 }
 
 function scan(pattern: RegExp): string[] {

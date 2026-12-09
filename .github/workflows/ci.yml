@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # `prod` 是新的生产主分支；`main` 保留为历史/回滚分支，暂时继续跑 CI。
+    branches: [prod, main]
   pull_request:
   workflow_dispatch:
 

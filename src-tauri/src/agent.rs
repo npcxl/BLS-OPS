@@ -17,6 +17,9 @@
 //! 所有校验、风险判定、备份与 cwd 包装都在这一个目录里，不允许散落到别处。
 
 mod changes;
+mod locks;
+mod operation_trace;
+mod operations;
 mod protocol;
 mod runner;
 mod services;
@@ -27,6 +30,11 @@ pub use changes::{
     parse_snapshot, snapshot_command, ChangeDraft, ChangeRegistry, FileChangeDetail,
     FileChangeSummary, FileDiff, FileSnapshot, NetChangeSet, SnapshotView, StoredChange,
     MAX_SNAPSHOT_BYTES,
+};
+pub use operations::{
+    attach_approval, get_operation, list_pending_verify, list_task_operations, new_operation_id,
+    record_outcome, start_operation, transition, NewOperation, OperationRecord, OperationStatus,
+    OperationTargetKind,
 };
 pub use protocol::{
     merge_plan, parse_tool_calls, plan_guidance, plan_status_block, preamble_guidance,

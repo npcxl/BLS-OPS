@@ -38,6 +38,14 @@ import type { MessageStepPart } from "./message-parts";
 import type { ApprovalEntry } from "./view/types";
 import type { AgentPlanStep } from "@/api/types/agent";
 import { planStageLabel } from "./run-state";
+import {
+  distributionLabels,
+  outcomeStatusText,
+  settledCount,
+  stepOutcome,
+  tallyOutcomes,
+  unexecutedReason,
+} from "./step-state";
 
 function firstLine(value: string | undefined): string {
   return (
@@ -50,29 +58,6 @@ function firstLine(value: string | undefined): string {
 
 function clip(value: string, limit = 140): string {
   return value.length <= limit ? value : `${value.slice(0, limit)}…`;
-}
-
-/** 这一行的实际状态（拒绝 = 未执行，优先于任务卡里的 failed）。 */
-function rowState(
-  step: DeployStep | undefined,
-  part: MessageStepPart,
-  approval: ApprovalEntry | undefined,
-  taskEnded = false,
-  uncertain = false,
-): string {
-  if (part.denied || approval?.phase === "denied") return "skipped";
-  if (step?.stale) return "unverified";
-  if (approval && (approval.phase === "pending" || approval.phase === "sending" || approval.phase === "failed")) {
-    return taskEnded ? "skipped" : "waiting";
-  }
-  // 已允许、工具还没真正开始：先显示「已批准」；`tool_started` 到了再变运行中。
-  if (approval?.phase === "allowed" && (!step || step.state === "waiting" || step.state === "pending")) {
-    return taskEnded ? "skipped" : "approved";
-  }
-  const raw = step?.state ?? "pending";
-  if ((taskEnded || uncertain) && raw === "running") return "unverified";
-  if (taskEnded && (raw === "waiting" || raw === "pending")) return "skipped";
-  return raw;
 }
 
 /** 失败时那句话：stderr 首行 > stdout 首行 > 退出码。 */
@@ -152,7 +137,7 @@ export function AgentStepRow({
     useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
   // 默认展开只决定**首次挂载**；当前对话里手动收起 / 展开优先。
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const state = rowState(step, part, approval, taskEnded, uncertain);
+  const state = stepOutcome({ step, part, approval, taskEnded, uncertain });
   const running = state === "running";
   const waiting = state === "waiting";
   /*
@@ -160,12 +145,11 @@ export function AgentStepRow({
    * * `internal` 平台内部纠错：命令没执行，不是服务器失败；
    * * `denied`   权限 / 审批 / 安全边界拦下，或用户拒绝。
    */
-  const internal = step?.category === "internal";
-  const blocked = step?.category === "denied";
-  const userDenied = state === "skipped" && (Boolean(part.denied) || approval?.phase === "denied");
-  const denied = userDenied || blocked;
-  // 被平台拦下 / 内部纠错都不是红色"失败"。
-  const failed = state === "failed" && !internal && !blocked;
+  const internal = step?.category === "internal" || Boolean(part.internal);
+  const userDenied = state === "unexecuted" && (Boolean(part.denied) || approval?.phase === "denied");
+  // 未执行（含待确认时取消）不是红色"失败"。是否被权限拦下由展开里的原因说明。
+  const denied = state === "unexecuted";
+  const failed = state === "failed";
   // `DeployStep.title` 已经是后端 summary / 命令首行算出来的操作名。
   const localize = useStepTitle();
   const title = localize(part.label?.trim() || step?.title || t("工具调用"));
@@ -175,6 +159,12 @@ export function AgentStepRow({
   // 只有真实执行失败才在收起状态露一行红色原因；内部纠错的原因留在展开详情里。
   const childInvestigation = step?.sourceTool === "child_agent" || step?.sourceTool === "parallel_readonly_agents";
   const reason = failed && !childInvestigation ? failureReason(step) : "";
+  /*
+   * 未执行也要在收起状态给出**有来源**的原因（用户拒绝 / 只读拦截 / 待确认时结束），
+   * 否则用户只能看到一个「未执行」去猜为什么。没有证据时返回空串，不编理由。
+   */
+  const skippedReason = denied && !internal && !userDenied ? unexecutedReason({ step, part, approval }, t) : "";
+  const note = reason || skippedReason;
   const canExpand = Boolean(
     step?.command || step?.script || step?.stdout || step?.stderr || step?.rollback || step?.backupPath ||
       step?.cwd || step?.server || step?.exitCode != null || onOpenOutput,
@@ -188,29 +178,11 @@ export function AgentStepRow({
       step.state === "success",
   );
   /*
-   * 状态文案。任务卡还没接回来（`step` 缺失）时不写「待执行」——
+   * 状态文案只有一处来源：未执行 / 结果待核实 / 已完成 / 失败 / 待确认。
+   * 任务卡还没接回来（`step` 缺失）时不写「待执行」——
    * 那会让一条已经跑完的历史命令看起来像还没开始。
    */
-  const statusText = state === "unverified"
-    ? t("结果待核实")
-    : internal
-      ? // 内部纠错也是"没执行"：状态只说实话，为什么由展开里的说明负责。
-        t("未执行")
-      : state === "approved"
-        ? t("已批准，等待执行")
-        : denied
-          ? userDenied ? `${t("已拒绝")} · ${t("未执行")}` : t("未执行")
-          : waiting
-            ? t("等待你的确认")
-            : state === "success"
-              ? t("已完成")
-              : failed
-                ? t("失败")
-                : state === "skipped"
-                  ? t("已跳过")
-                  : step
-                    ? t("待执行")
-                    : "";
+  const statusText = outcomeStatusText(state, { step, part, approval }, t);
 
   return (
     <div
@@ -240,7 +212,7 @@ export function AgentStepRow({
             <TriangleAlert size={12} className="text-warning" />
           ) : failed ? (
             <XCircle size={12} className="text-danger" />
-          ) : denied || state === "skipped" ? (
+          ) : denied ? (
             <Minus size={12} className="text-fg-subtle" />
           ) : state === "success" ? (
             <Check size={12} className="text-success" />
@@ -299,8 +271,12 @@ export function AgentStepRow({
         )}
       </button>
 
-      {/* 失败不展开也给出关键原因：一行，够判断要不要点开。 */}
-      {!approvalPending && reason && !expanded && <p className="extreme-core-step-reason">{reason}</p>}
+      {/* 失败不展开也给出关键原因；未执行给出有来源的原因：一行，够判断要不要点开。 */}
+      {!approvalPending && note && !expanded && (
+        <p className={cn("extreme-core-step-reason", !reason && "extreme-core-step-reason-muted")}>
+          {note}
+        </p>
+      )}
 
       {approvalPending && (
         <div className="extreme-core-step-approval">
@@ -524,12 +500,12 @@ function StepWaveTicker({ frame }: { frame: TickerFrame }) {
 }
 
 /** 按时间顺序选出当前最值得展示的焦点步骤：待确认 > 正在运行 > 已批准 > 即将执行 > 末条。 */
-function pickFocusRow<T extends { state: string }>(rows: T[]): T | undefined {
+function pickFocusRow<T extends { outcome: string }>(rows: T[]): T | undefined {
   return (
-    rows.find((row) => row.state === "waiting") ??
-    rows.find((row) => row.state === "running") ??
-    rows.find((row) => row.state === "approved") ??
-    rows.find((row) => row.state === "pending") ??
+    rows.find((row) => row.outcome === "waiting") ??
+    rows.find((row) => row.outcome === "running") ??
+    rows.find((row) => row.outcome === "approved") ??
+    rows.find((row) => row.outcome === "pending") ??
     rows[rows.length - 1]
   );
 }
@@ -578,26 +554,47 @@ export function AgentStepRun({
     if (revealHere) setUserExpanded(true);
   }, [revealHere]);
 
-  const rows = items.map((item) => ({ ...item, state: rowState(item.step, item.part, item.approval, taskEnded, uncertain) }));
-  const activeRows = rows.filter((row) => ACTIVE.has(row.state));
-  const waitingRows = rows.filter((row) => row.state === "waiting");
-  const running = rows.some((row) => row.state === "running");
+  const rows = items.map((item) => ({
+    ...item,
+    outcome: stepOutcome({
+      step: item.step,
+      part: item.part,
+      approval: item.approval,
+      taskEnded,
+      uncertain,
+    }),
+  }));
+  const activeRows = rows.filter((row) => ACTIVE.has(row.outcome));
+  const waitingRows = rows.filter((row) => row.outcome === "waiting");
+  const running = rows.some((row) => row.outcome === "running");
   const executing = !taskEnded && (!uncertain && batchInProgress || activeRows.length > 0);
   // 默认始终保持单行安静展示，绝不自动展开/收起造成画面跳动；
   // 仅在用户主动点开（或开启详细模式 / 计划定位）时展开，审批卡则始终可见。
   const expanded = userExpanded ?? defaultExpanded;
   const visibleRows = expanded ? rows : waitingRows;
   const children = rows.filter((row) => row.step?.sourceTool === "child_agent");
-  const countedRows = rows.filter((row) => row.step?.sourceTool !== "parallel_readonly_agents" ||
-    !children.some((child) => child.part.groupId === row.part.groupId));
-  const totalCount = countedRows.length;
-  const succeeded = countedRows.filter((row) => row.state === "success").length;
-  const failed = countedRows.filter((row) => row.state === "failed" && row.step?.category !== "denied").length;
-  const unverified = countedRows.filter((row) => row.state === "unverified").length;
-  const skipped = countedRows.filter((row) => row.state === "skipped" || row.step?.category === "denied").length;
-  const completedCount = succeeded + failed + skipped + unverified;
-  const waiting = activeRows.some((row) => row.state === "waiting");
-  const approved = activeRows.some((row) => row.state === "approved");
+  /*
+   * 统计口径这里只有一份：内部纠错不占分母（命令没发到服务器），并行派发的
+   * 父行与子任务不重复计数。其余按真实结果分四类，没执行 / 结果未知不混进
+   * "已执行"里 —— 那正是「已执行 6 个步骤 · 6 个未执行」的来源。
+   */
+  const countedRows = rows.filter(
+    (row) =>
+      !row.step || (row.step.category !== "internal" && !row.part.internal),
+  ).filter(
+    (row) =>
+      row.step?.sourceTool !== "parallel_readonly_agents" ||
+      !children.some((child) => child.part.groupId === row.part.groupId),
+  );
+  const tally = tallyOutcomes(countedRows.map((row) => row.outcome));
+  const totalCount = tally.total;
+  const succeeded = tally.success;
+  const failed = tally.failed;
+  const unexecuted = tally.unexecuted;
+  const unverified = tally.unverified;
+  const completedCount = settledCount(tally);
+  const waiting = activeRows.some((row) => row.outcome === "waiting");
+  const approved = activeRows.some((row) => row.outcome === "approved");
   const parallelGroups = new Set(rows.filter((row) => row.step?.sourceTool === "parallel_readonly_agents").map((row) => row.part.groupId));
   // A parallel dispatch already records its wall time. Do not add each child's duration again.
   const elapsedMs = rows.reduce((total, row) => {
@@ -609,7 +606,7 @@ export function AgentStepRun({
   const focusRow = pickFocusRow(countedRows);
   const focusIndex = focusRow ? Math.max(0, countedRows.indexOf(focusRow)) : 0;
   const childGroup = children.length > 0 && countedRows.length === children.length;
-  const allSucceeded = !executing && totalCount > 0 && succeeded === totalCount && failed === 0 && skipped === 0 && unverified === 0;
+  const allSucceeded = !executing && totalCount > 0 && succeeded === totalCount;
   // 多步骤 / 多子任务收起运行时，单行标题直接追踪当前焦点步骤（1 → 2 → 3），完成后再平滑切回总览摘要。
   const liveTickerMode = executing && !expanded && !planStep && Boolean(focusRow);
   const title = planStep?.title || (liveTickerMode && focusRow
@@ -622,22 +619,42 @@ export function AgentStepRun({
           ? waiting
             ? t("等待确认")
             : t("正在执行步骤")
-          : allSucceeded
-            ? t("已完成 {{n}} 个步骤", { n: totalCount })
-            : t("已执行 {{n}} 个步骤", { n: totalCount }));
+          // 中性标题：不把"跑完 / 没跑"的判断藏进标题，真实分布交给下面一行。
+          : t("{{n}} 项操作", { n: totalCount }));
   const progressMeta = executing && totalCount > 1
     ? `${liveTickerMode ? focusIndex + 1 : completedCount}/${totalCount}`
     : "";
+  /*
+   * 单个步骤直接说结果；多个步骤给完整分布。全被拦下时只剩「N 项未执行」，
+   * 不会再出现标题说"已执行"、后面又说"未执行"的自相矛盾。
+   */
+  const distribution = !executing && totalCount === 1
+    ? [
+        succeeded === 1
+          ? t("已完成")
+          : failed === 1
+            ? t("失败")
+            : unexecuted === 1
+              ? t("未执行")
+              : unverified === 1
+                ? t("结果待核实")
+                : "",
+      ]
+    : distributionLabels(tally, t);
   const summary = [
     progressMeta,
-    skipped > 0 ? t("{{count}} 个未执行", { count: skipped }) : "",
-    failed > 0 ? t("{{count}} 个失败", { count: failed }) : "",
-    childGroup && !liveTickerMode && succeeded > 0 ? t("{{count}} 个完成", { count: succeeded }) : "",
-    unverified > 0 && planStep?.state !== "verifying" ? t("结果待核实") : "",
-    planStep?.superseded ? t("已撤回") : planStep && !executing ? planStageLabel(planStep.state, t) : "",
-    !executing && !planStep && totalCount === 1 && succeeded === 1 ? t("已完成") : "",
+    ...distribution,
+    planStep?.superseded
+      ? t("已撤回")
+      : planStep && !executing
+        ? // 计划阶段说「已完成」但组里还有没执行 / 待核实的步骤时会自相矛盾：
+          // 这种情况只保留真实分布，由计划卡自己表达阶段状态。
+          planStep.state === "done" && (unexecuted > 0 || unverified > 0)
+          ? ""
+          : planStageLabel(planStep.state, t)
+        : "",
   ].filter(Boolean);
-  const runningChildren = children.filter((row) => row.state === "running").length;
+  const runningChildren = children.filter((row) => row.outcome === "running").length;
   const currentStatus = !expanded && waiting
     ? t("等待你的确认")
     : !expanded && approved
@@ -653,7 +670,7 @@ export function AgentStepRun({
       ? `live:${focusRow.part.id}`
       : executing
         ? `exec:${planStep?.id ?? "group"}:${expanded ? "open" : "closed"}`
-        : `done:${planStep?.id ?? "group"}:${totalCount}:${succeeded}:${failed}:${skipped}`,
+        : `done:${planStep?.id ?? "group"}:${totalCount}:${succeeded}:${failed}:${unexecuted}:${unverified}`,
     text: title,
     tool: liveTickerMode ? focusRow?.step?.sourceTool : undefined,
     meta,

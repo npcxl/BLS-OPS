@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConfigProvider } from "antd";
 import { useTranslation } from "react-i18next";
-import { opsApi } from "@/api/ops-api";
+import { opsApi, toErrorMessage } from "@/api/ops-api";
 import type {
   AgentStep,
 } from "@/api/types/agent";
@@ -23,7 +23,12 @@ import {
   effectivePermission,
   useExtremePermissionsStore,
 } from "@/stores/extreme-permissions-store";
-import { enterExtremeForServer } from "./enter-extreme";
+import {
+  connectExtremeSession,
+  enterExtremeForServer,
+  enterExtremeWithSession,
+  raiseHostKeyChallenge,
+} from "./enter-extreme";
 import FilePreviewModal from "@/workbench/views/preview/FilePreviewModal";
 import { ComposerPanel } from "./ComposerPanel";
 import { WorkspacePanel } from "./WorkspacePanel";
@@ -115,7 +120,8 @@ import {
   type RunStatus,
 } from "./run-plan";
 import "./extreme-core.css";
-import { focusComposerEnd, quoteBlock } from "./view/helpers";
+import { focusComposerEnd } from "./view/helpers";
+import type { DraftTextCard } from "./chat-context";
 import { approvalKeyOf, type ActionResult } from "./view/types";
 import { latestPlan, planForTask } from "./message-parts";
 import { CommandOutput, type CommandOutputTarget } from "./view/CommandOutput";
@@ -126,7 +132,6 @@ import { useApprovalActions } from "./view/use-approval-actions";
 import { usePane } from "./view/use-pane";
 import {
   CONTEXT_TEXT_FILE_THRESHOLD,
-  createInlineTextAttachment,
   useAttachments,
 } from "./view/use-attachments";
 import { pickPlanRow } from "./view/locate-plan-step";
@@ -1139,8 +1144,6 @@ export function ExtremeCoreView() {
     envProbeKeyRef.current = null;
     setPreflight(null);
     setPreflightError(null);
-    setAskError(null);
-    setRetryMessage(null);
     setNotice(null);
     setPreview(null);
     // 草稿跟着**对话**走：store 里已经切到目标那条了，这里只同步本地输入框。
@@ -1173,8 +1176,6 @@ export function ExtremeCoreView() {
     setFocusId(null);
     setFilePreview(null);
     setCandidates(null);
-    setAskError(null);
-    setRetryMessage(null);
     setNotice(null);
     // 「停止没有确认」也只属于上一个对话：切走后不该跟着出现。
     setStopOverdueId(null);
@@ -1205,6 +1206,27 @@ export function ExtremeCoreView() {
       marker && item.remotePath?.includes(marker))?.remotePath;
     setRemoteRoot(path && marker ? path.slice(0, path.indexOf(marker) + marker.length - 1) : null);
   }, [workspaceId, sessionId]);
+
+  // 重连仍是同一条对话，保留刚失败的请求以供重试。
+  useLayoutEffect(() => {
+    setAskError(null);
+    setRetryMessage(null);
+  }, [workspaceId]);
+
+  // 后端可能先发现 SSH 已关闭，本地连接记录还来不及收到关闭事件。
+  useEffect(() => {
+    if (!askError || !serverId || !sessionId) return;
+    let cancelled = false;
+    void opsApi.sshStatus(sessionId).then((connected) => {
+      const store = useExtremeStore.getState();
+      if (cancelled || connected !== false || store.connections[serverId]?.sessionId !== sessionId) return;
+      useSessionStore.getState().remove(sessionId);
+      store.markDisconnected(serverId);
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [askError, serverId, sessionId]);
 
   // 只读预检：同一条 SSH 会话进入时跑一次；在普通模式和超能模式间切换不重复执行。
   useEffect(() => {
@@ -1529,7 +1551,7 @@ export function ExtremeCoreView() {
           Boolean(card.originMessageId) &&
           state.messages.some((message) => message.id === card.originMessageId),
     );
-    if (retryMessage) {
+    if (retryMessage && state.messages.some((message) => message.id === retryMessage.id)) {
       const card = cards
         .filter((item) => item.originMessageId === retryMessage.id)
         .sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -2801,6 +2823,7 @@ export function ExtremeCoreView() {
     [openPaneTab, setBrowserUrl, setFilePreview, t],
   );
 
+  const retryingWorkspaces = useRef(new Set<string>());
   /** 当前正在发起重连的服务器 id、最近一次失败摘要与短暂成功回执：统一由右侧悬浮弹窗呈现。 */
   const [reconnectingServerId, setReconnectingServerId] = useState<string | null>(null);
   const [reconnectError, setReconnectError] = useState<{
@@ -2855,6 +2878,7 @@ export function ExtremeCoreView() {
   const reconnect = () => {
     if (reconnecting) return;
     const state = useExtremeStore.getState();
+    if (state.workspaceId && retryingWorkspaces.current.has(state.workspaceId)) return;
     const target = state.serverId
       ? useDomainStore.getState().servers.find((item) => item.id === state.serverId)
       : undefined;
@@ -2934,39 +2958,95 @@ export function ExtremeCoreView() {
     [draft, setDraft, setNotice, t],
   );
 
-  /**
-   * 「重试」入口在**中断的那条回复**旁边：用同一个原问题重跑。
-   *
-   * 复用原任务卡（`retry.of`），不会每次重试都多出一张卡。
-   */
+  const [retryingWorkspace, setRetryingWorkspace] = useState<string | null>(null);
+  const retryConversation = useCallback(
+    async (source: ExtremeMessage, card?: TaskCardModel, assistant?: ExtremeMessage): Promise<void> => {
+      const { workspaceId: owner, serverId: targetId, sessionId: boundSession, tasks } =
+        useExtremeStore.getState();
+      if (!owner || !targetId || retryingWorkspaces.current.has(owner)) return;
+      const stillHere = () => {
+        const current = useExtremeStore.getState();
+        return current.workspaceId === owner && current.serverId === targetId;
+      };
+      if (Object.values(tasks).some((task) =>
+        task.workspaceId === owner && (task.status === "running" || task.status === "confirming"),
+      )) {
+        setAskError(t("任务仍在执行：等它结束或点「停止」后再重试。"));
+        return;
+      }
+
+      retryingWorkspaces.current.add(owner);
+      setRetryingWorkspace(owner);
+      setRetryMessage(source);
+      try {
+        const connected = boundSession && await opsApi.sshStatus(boundSession);
+        if (!stillHere()) return;
+        if (!connected) {
+          if (Object.values(useSessionStore.getState().sessions).some(
+            (session) => session.serverId === targetId && session.status === "connecting",
+          )) {
+            setAskError(t("正在重新连接服务器…"));
+            return;
+          }
+          const target = useDomainStore.getState().servers.find((item) => item.id === targetId);
+          if (!target) {
+            setAskError(t("这台服务器已经不在服务器列表里：无法自动重连，请从服务器列表重新进入。"));
+            return;
+          }
+          const attempt = await connectExtremeSession(target);
+          if (attempt.kind === "challenge") {
+            const clearChallengeSession = () => useSessionStore.getState().remove(attempt.sessionId);
+            if (!stillHere()) {
+              clearChallengeSession();
+              return;
+            }
+            setAskError(t("请先确认 {{name}} 的主机指纹以完成连接。", { name: target.name }));
+            raiseHostKeyChallenge(attempt.result, {
+              retry: () => {
+                clearChallengeSession();
+                if (stillHere()) void retryConversation(source, card, assistant);
+              },
+              cancel: clearChallengeSession,
+            });
+            return;
+          }
+          if (!stillHere()) return;
+          if (attempt.kind === "error") {
+            setAskError(attempt.message);
+            return;
+          }
+          enterExtremeWithSession(target, attempt.sessionId, { workspaceId: owner });
+        }
+        if (!stillHere()) return;
+        setRetryingWorkspace((current) => current === owner ? null : current);
+        const accepted = await ask(source, 0, { of: card, bubble: source }, { workspaceId: owner });
+        if (accepted && assistant) {
+          patchMessageIn(owner, assistant.id, { interrupted: null, interruptReason: null });
+        }
+      } catch (error) {
+        if (stillHere()) setAskError(toErrorMessage(error));
+      } finally {
+        retryingWorkspaces.current.delete(owner);
+        setRetryingWorkspace((current) => current === owner ? null : current);
+      }
+    },
+    [ask, patchMessageIn, setNotice, t],
+  );
+
   const retryInterrupted = useCallback(
     (assistant: ExtremeMessage) => {
       const state = useExtremeStore.getState();
       const list = state.messages;
       const at = list.findIndex((item) => item.id === assistant.id);
       if (at < 0) return;
-      const source = [...list.slice(0, at)].reverse().find((item) => item.role === "user");
-      if (!source) return;
-      const running = Object.values(state.tasks).some(
-        (task) =>
-          task.workspaceId === state.workspaceId &&
-          (task.status === "running" || task.status === "confirming"),
-      );
-      if (running) {
-        setNotice(t("任务仍在执行：等它结束或点「停止」后再重试。"));
-        return;
-      }
       const card = assistant.taskId ? state.tasks[assistant.taskId] : undefined;
-      // 重新发起前收掉旧标记：否则会看到两个"回复中断"。
-      if (state.workspaceId) {
-        patchMessageIn(state.workspaceId, assistant.id, {
-          interrupted: null,
-          interruptReason: null,
-        });
-      }
-      void ask(source, 0, { of: card, bubble: source });
+      const preceding = list.slice(0, at);
+      const source = (card?.originMessageId
+        ? preceding.find((item) => item.role === "user" && item.id === card.originMessageId)
+        : undefined) ?? preceding.reverse().find((item) => item.role === "user");
+      if (source) void retryConversation(source, card, assistant);
     },
-    [ask, patchMessageIn, setNotice, t],
+    [retryConversation],
   );
 
   const askServiceIntent = useCallback(
@@ -3088,94 +3168,31 @@ export function ExtremeCoreView() {
     [attachments, draft, setDraft, setSelectedAttachmentIds],
   );
 
-  /**
-   * 引用一条模型回复：整段作为引用块插到草稿**前面**，原有草稿留着。
-   *
-   * 用户点「引用」通常是"对这段继续追问"，手头可能已经写了一半，直接覆盖就
-   * 丢了。
-   */
-  /**
-   * 显式按对话保存通过点击「引用」按钮加入的短引用回复（<= 200 字）。
-   * 不再靠解析草稿开头的 `> ` 猜测，用户直接粘贴以 `>` 开头的文本不会被误判为引用回复。
-   */
-  const [quotesByWorkspace, setQuotesByWorkspace] = useState<
-    Record<string, { messageId: string; text: string; markdown: string }[]>
-  >({});
-  const currentQuotes = useMemo(
-    () => (workspaceId ? quotesByWorkspace[workspaceId] ?? [] : []),
-    [quotesByWorkspace, workspaceId],
-  );
+  const [textCardsByWorkspace, setTextCardsByWorkspace] = useState<Record<string, DraftTextCard[]>>({});
+  const currentTextCards = workspaceId ? textCardsByWorkspace[workspaceId] ?? [] : [];
 
-  const attachUniqueInlineText = useCallback(
-    (baseName: string, text: string, fixedId?: string) => {
-      const existingAttachments = useExtremeStore.getState().attachments;
-      const existingItem = fixedId
-        ? existingAttachments.find((item) => item.id === fixedId)
-        : undefined;
-      let fileName = existingItem?.name;
-      if (!fileName) {
-        const usedNames = new Set(existingAttachments.map((item) => item.name));
-        fileName = `${baseName}.txt`;
-        let suffix = 2;
-        while (usedNames.has(fileName)) {
-          fileName = `${baseName}-${suffix}.txt`;
-          suffix += 1;
-        }
-      }
-      const id = fixedId ?? `snippet-${baseName}:${crypto.randomUUID()}`;
-      const file = createInlineTextAttachment({ id, name: fileName, text });
-      setAttachments((list) => {
-        const index = list.findIndex((item) => item.id === id);
-        if (index >= 0) {
-          const next = [...list];
-          next[index] = file;
-          return next;
-        }
-        return [...list, file];
-      });
-      setSelectedAttachmentIds((ids) => (ids.includes(id) ? ids : [...ids, id]));
-    },
-    [setAttachments, setSelectedAttachmentIds],
-  );
+  const addTextCard = useCallback((card: DraftTextCard) => {
+    const store = useExtremeStore.getState();
+    const owner = store.workspaceId ?? store.ensureWorkspace();
+    if (!owner) return false;
+    setTextCardsByWorkspace((current) => {
+      const list = current[owner] ?? [];
+      if (list.some((item) => item.id === card.id)) return current;
+      return { ...current, [owner]: [...list, card] };
+    });
+    return true;
+  }, []);
 
-  /** 直接 Ctrl+V 粘贴超过 200 字的长文本时自动转为 `pasted-text.txt` 附件（支持悬停 5 行预览）。 */
-  const handlePasteText = useCallback(
-    (pasted: string): boolean => {
-      const trimmed = pasted.trim();
-      if (Array.from(trimmed).length <= CONTEXT_TEXT_FILE_THRESHOLD) return false;
-      attachUniqueInlineText("pasted-text", pasted);
-      return true;
-    },
-    [attachUniqueInlineText],
-  );
+  const handlePasteText = useCallback((pasted: string) => {
+    if (Array.from(pasted.trim()).length <= CONTEXT_TEXT_FILE_THRESHOLD) return false;
+    return addTextCard({ id: crypto.randomUUID(), kind: "paste", text: pasted });
+  }, [addTextCard]);
 
-  const quoteMessage = useCallback(
-    (message: ExtremeMessage) => {
-      const trimmed = message.text.trim();
-      if (!trimmed) return;
-      // 超过 200 字的引用转为会话内 `.txt` 附件，避免气泡里堆出超大段纯文本；<= 200 字保持卡片形态。
-      if (Array.from(trimmed).length > CONTEXT_TEXT_FILE_THRESHOLD) {
-        attachUniqueInlineText("quoted-reply", trimmed, `snippet-quote:${message.id}`);
-        focusComposerEnd();
-        return;
-      }
-      const owner = useExtremeStore.getState().workspaceId;
-      if (!owner) return;
-      setQuotesByWorkspace((current) => {
-        const list = current[owner] ?? [];
-        if (list.some((quote) => quote.messageId === message.id)) return current;
-        return {
-          ...current,
-          [owner]: [
-            ...list,
-            { messageId: message.id, text: message.text, markdown: quoteBlock(message.text) },
-          ],
-        };
-      });
-      focusComposerEnd();
-    },
-    [attachUniqueInlineText],
-  );
+  const quoteMessage = useCallback((message: ExtremeMessage) => {
+    if (!message.text.trim()) return;
+    addTextCard({ id: `quote:${message.id}`, kind: "quote", text: message.text });
+    focusComposerEnd();
+  }, [addTextCard]);
 
   /**
    * 执行一条清理请求：只删平台暂存副本，失败保留路径与原因可重试。
@@ -3234,6 +3251,7 @@ export function ExtremeCoreView() {
      * 部署成功后的清理询问（按任务）决定，避免"清个屏把线上备份也带走"。
      */
     setMessages([]);
+    if (workspaceId) setTextCardsByWorkspace((current) => ({ ...current, [workspaceId]: [] }));
     // 清空界面 = 不再持有本机句柄：大文件不能因为"清空了列表"还占着内存。
     for (const item of attachments) dropAttachmentFile(item.id);
     setAttachments(() => []);
@@ -3245,7 +3263,7 @@ export function ExtremeCoreView() {
     setPreview(null);
   };
 
-  const hasContext = messages.length > 0 || attachments.length > 0 || !!plan?.length;
+  const hasContext = messages.length > 0 || attachments.length > 0 || currentTextCards.length > 0 || !!plan?.length;
 
   /*
    * **提前 return 必须在所有 hooks 之后**。
@@ -3706,7 +3724,11 @@ export function ExtremeCoreView() {
 
           <StatusStack
             askError={askError}
-            retryMessage={retryMessage}
+            retrying={Boolean(workspaceId && retryingWorkspace === workspaceId)}
+            onRetry={retryMessage ? () => {
+              const retry = resolveRetrySource();
+              if (retry) void retryConversation(retry.message, retry.card);
+            } : undefined}
             currentApprovals={currentApprovals}
             tasks={tasks}
             decideApprovalById={decideApprovalById}
@@ -3747,12 +3769,12 @@ export function ExtremeCoreView() {
 
           <ComposerPanel
             draft={draft}
-            quotes={currentQuotes}
-            onRemoveQuote={(index) => {
+            textCards={currentTextCards}
+            onRemoveTextCard={(id) => {
               if (!workspaceId) return;
-              setQuotesByWorkspace((current) => {
+              setTextCardsByWorkspace((current) => {
                 const list = current[workspaceId] ?? [];
-                const next = list.filter((_, position) => position !== index);
+                const next = list.filter((card) => card.id !== id);
                 if (next.length === 0) {
                   const copy = { ...current };
                   delete copy[workspaceId];
@@ -3775,7 +3797,7 @@ export function ExtremeCoreView() {
               }
               const seq = (sendSeqRef.current += 1);
               sendingByWorkspaceRef.current.set(ownerKey, seq);
-              const quotesToSend = workspaceId ? quotesByWorkspace[workspaceId] ?? [] : [];
+              const cardsToSend = textCardsByWorkspace[ownerKey] ?? [];
               const release = () => {
                 // 只释放自己这一代：上一次运行的收尾不能解开下一次的锁。
                 if (sendingByWorkspaceRef.current.get(ownerKey) === seq) {
@@ -3785,14 +3807,13 @@ export function ExtremeCoreView() {
               void ask(text, 0, undefined, {
                 selection,
                 sendMode: modeOverride,
-                quotes: quotesToSend,
+                textCards: cardsToSend.map(({ kind, text }) => ({ kind, text, label: t(kind === "paste" ? "粘贴文本" : "引用文本") })),
                 onAccepted: () => {
-                  if (workspaceId && quotesToSend.length > 0) {
-                    setQuotesByWorkspace((current) => {
-                      if (!current[workspaceId]) return current;
-                      const copy = { ...current };
-                      delete copy[workspaceId];
-                      return copy;
+                  if (cardsToSend.length > 0) {
+                    const sent = new Set(cardsToSend.map((card) => card.id));
+                    setTextCardsByWorkspace((current) => {
+                      const remaining = (current[ownerKey] ?? []).filter((card) => !sent.has(card.id));
+                      return { ...current, [ownerKey]: remaining };
                     });
                   }
                   release();

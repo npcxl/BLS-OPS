@@ -1,6 +1,6 @@
 import { i18n } from "@/i18n";
 import { formatSize } from "@/lib/format";
-import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
+import type { ExtremeAttachment, ExtremeMessage, MessageContextCard } from "@/stores/extreme-store";
 
 /** 界面是不是英文：这些文案都会进模型上下文，必须跟界面语言一致。 */
 function isEnglish(): boolean {
@@ -18,6 +18,26 @@ function isEnglish(): boolean {
 export type ContextMode = "session" | "only" | "picked";
 
 export type OutputStyle = "auto" | "brief" | "detailed" | "structured";
+
+export interface DraftTextCard {
+  id: string;
+  kind: "quote" | "paste";
+  text: string;
+}
+
+export function isInlineTextContext(card: MessageContextCard): boolean {
+  return card.kind === "paste" || card.kind === "quote";
+}
+
+export function renderContextCardText(card: MessageContextCard, en = false): string {
+  if (isInlineTextContext(card)) return card.text;
+  return `${en ? `[${card.label}]` : `【${card.label}】`}\n${card.text}`;
+}
+
+export function messageWithInlineText(message: ExtremeMessage): string {
+  return [...(message.contextCards ?? []).filter(isInlineTextContext).map((card) => card.text), message.text]
+    .filter(Boolean).join("\n\n");
+}
 
 export const CONTEXT_MODES: readonly ContextMode[] = ["session", "only", "picked"];
 export const OUTPUT_STYLES: readonly OutputStyle[] = ["auto", "brief", "detailed", "structured"];

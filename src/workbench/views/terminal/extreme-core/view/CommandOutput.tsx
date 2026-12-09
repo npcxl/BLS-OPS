@@ -31,6 +31,7 @@ import { ExtremeIconButton } from "../ExtremeIconButton";
 import type { DeployStep } from "../deploy-plan";
 import { durationText } from "../format-time";
 import { useStepTitle } from "../step-title-i18n";
+import { deployStepOutcome } from "../step-state";
 import type { TaskCardModel } from "../task-view";
 import { useChatScroll } from "../use-chat-scroll";
 import {
@@ -138,13 +139,9 @@ function OutputRecordRow({
       ? durationText(step.elapsedMs, t)
       : "";
 
+  // 进度只算真正成功过的子任务：被拦下 / 未执行不能算完成。
   const groupDoneCount = isGroup
-    ? childrenSteps.filter(
-        (child) =>
-          child.state === "success" ||
-          child.state === "failed" ||
-          child.state === "skipped",
-      ).length
+    ? childrenSteps.filter((child) => child.state === "success" && !child.stale).length
     : 0;
   const groupFailedCount = isGroup
     ? childrenSteps.filter(
@@ -176,7 +173,10 @@ function OutputRecordRow({
                 ? t("子任务失败")
                 : t("失败")
               : step.state === "skipped"
-                ? t("已跳过")
+                ? // 没有证据说明命令是否发出：不能只写「已跳过」。
+                  deployStepOutcome(step, { ended: true }) === "unexecuted"
+                  ? t("未执行")
+                  : t("结果待核实")
                 : "";
 
   const stdout = step.stdout ?? "";

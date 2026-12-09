@@ -1811,7 +1811,7 @@ mod loop_tests {
             mcp_calls: Mutex::new(Vec::new()),
         };
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        let result = run_loop(&handle, &parallel_input(), &io, None).await;
+        let result = run_loop(&handle, &parallel_input(), &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         let commands = io.base.executed();
         assert!(commands.iter().any(|c| c.contains("df -h")), "{commands:?}");
@@ -1861,7 +1861,7 @@ mod loop_tests {
             content: "看看这台服务器最近稳不稳".into(),
         }];
 
-        let result = run_loop(&handle, &input, &io, None).await;
+        let result = run_loop(&handle, &input, &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(io.base.executed().len(), 2);
         let snapshot = handle.snapshot();
@@ -1897,7 +1897,7 @@ mod loop_tests {
         let mut input = parallel_input();
         input.plan_required = true;
 
-        let result = run_loop(&handle, &input, &io, None).await;
+        let result = run_loop(&handle, &input, &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         let commands = io.executed();
         assert_eq!(commands.len(), 2, "{commands:?}");
@@ -1937,7 +1937,7 @@ mod loop_tests {
             read_only: true,
             config: crate::mcp::McpServerConfig::default(),
         }];
-        assert!(run_loop(&handle, &input, &io, None).await.is_ok());
+        assert!(run_loop(&handle, &input, &io, None, None).await.is_ok());
         assert_eq!(io.mcp_calls.lock().unwrap().len(), 2);
         assert!(handle
             .snapshot()
@@ -1971,7 +1971,7 @@ mod loop_tests {
             read_only: false,
             config: crate::mcp::McpServerConfig::default(),
         }];
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
         assert!(io.mcp_calls.lock().unwrap().is_empty());
     }
 
@@ -1997,7 +1997,7 @@ mod loop_tests {
             stale: true,
             ..Default::default()
         });
-        assert!(run_loop(&handle, &input, &io, None).await.is_ok());
+        assert!(run_loop(&handle, &input, &io, None, None).await.is_ok());
         let commands = io.base.executed();
         let disk = commands.iter().position(|c| c.contains("df -h")).unwrap();
         let memory = commands.iter().position(|c| c.contains("free -h")).unwrap();
@@ -2013,7 +2013,7 @@ mod loop_tests {
         };
         io.base.failures.lock().unwrap().push("df -h".into());
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        let _ = run_loop(&handle, &parallel_input(), &io, None).await;
+        let _ = run_loop(&handle, &parallel_input(), &io, None, None).await;
         assert!(!io.base.executed().iter().any(|c| c.contains("free -h")));
         assert!(handle
             .snapshot()
@@ -2034,7 +2034,7 @@ mod loop_tests {
         };
         io.base.failures.lock().unwrap().push("free -h".to_string());
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        let _ = run_loop(&handle, &parallel_input(), &io, None).await;
+        let _ = run_loop(&handle, &parallel_input(), &io, None, None).await;
         let snapshot = handle.snapshot();
         let aggregate = snapshot
             .steps
@@ -2065,7 +2065,7 @@ mod loop_tests {
         let cancel = AiCancel::new();
         let handle = AgentHandle::new(loop_snapshot(), cancel.clone());
         let input = parallel_input();
-        let (result, _) = tokio::join!(run_loop(&handle, &input, &io, None), async {
+        let (result, _) = tokio::join!(run_loop(&handle, &input, &io, None, None), async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             cancel.cancel();
         });
@@ -2179,7 +2179,7 @@ mod loop_tests {
             let mut binding = mcp_binding("inspect", true);
             binding.input_schema = json!({"type":"object","properties":{"step":{"type":"integer"}},"required":["step"]});
             input.mcp_tools = vec![binding];
-            run_loop(&handle, &input, &io, None).await.unwrap();
+            run_loop(&handle, &input, &io, None, None).await.unwrap();
             assert_eq!(*io.args.lock().unwrap(), vec![json!({"step":42})]);
             if planned {
                 assert_eq!(handle.snapshot().plan.unwrap().steps[0].state, "done");
@@ -2206,7 +2206,7 @@ mod loop_tests {
         input.auto_approve_writes = true;
         input.mcp_tools = vec![mcp_binding("write_file", false)];
         decide_later(handle.clone(), "call-0-0", true);
-        let result = run_loop(&handle, &input, &io, None).await;
+        let result = run_loop(&handle, &input, &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         assert!(
             io.base.kinds().contains(&"approval_required".to_string()),
@@ -2227,7 +2227,7 @@ mod loop_tests {
         input.auto_approve_writes = true;
         input.mcp_tools = vec![mcp_binding("delete_file", true)];
         cancel_later(handle.clone());
-        let result = run_loop(&handle, &input, &io, None).await;
+        let result = run_loop(&handle, &input, &io, None, None).await;
         assert!(
             matches!(result, Err(StopReason::Cancelled(_))),
             "{result:?}"
@@ -2246,7 +2246,7 @@ mod loop_tests {
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
         let mut input = loop_input(None);
         input.mcp_tools = vec![mcp_binding("inspect", true)];
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
         let step = &handle.snapshot().steps[0];
         assert_eq!(step.state, "failed");
         assert!(step.stderr.contains("MCP 调用失败"), "{}", step.stderr);
@@ -2268,7 +2268,7 @@ mod loop_tests {
         let mut input = parallel_input();
         input.child_run = true;
         input.permission_mode = crate::agent::PermissionMode::ReadOnly;
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
         let steps = handle.snapshot().steps;
         assert!(steps.iter().all(|step| step.tool != "child_agent"));
         let returned = serde_json::to_string(&io.last_messages()).unwrap();
@@ -2290,7 +2290,7 @@ mod loop_tests {
         input.child_run = true;
         input.permission_mode = crate::agent::PermissionMode::ReadOnly;
 
-        let result = run_loop(&handle, &input, &io, None).await;
+        let result = run_loop(&handle, &input, &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         let commands = io.executed();
         assert_eq!(commands.len(), 2, "{commands:?}");
@@ -2324,7 +2324,7 @@ mod loop_tests {
         input.child_run = true;
         input.permission_mode = crate::agent::PermissionMode::ReadOnly;
         input.auto_approve_writes = false;
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
         assert!(io.executed().is_empty());
         assert!(!io.kinds().contains(&"approval_required".to_string()));
         // 被拦下的写操作要作为请求回到主 Agent，不能静默少做一步。
@@ -2444,7 +2444,7 @@ mod loop_tests {
         let io = MultiServerIo::new(Vec::new(), true);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
         let input = multi_server_input();
-        let result = run_loop(&handle, &input, &io, None).await;
+        let result = run_loop(&handle, &input, &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         let seen = io.seen.lock().unwrap().clone();
         assert!(
@@ -2485,7 +2485,7 @@ mod loop_tests {
         let io = MultiServerIo::new(vec!["ssh-b".to_string()], false);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
         let input = multi_server_input();
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
         let seen = io.seen.lock().unwrap().clone();
         assert!(
             seen.iter().all(|(session, _)| session == "ssh-a"),
@@ -2578,7 +2578,7 @@ mod loop_tests {
         };
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
         let input = parallel_input();
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
         let steps = handle.snapshot().steps;
         let children: Vec<_> = steps
             .iter()
@@ -2704,7 +2704,7 @@ mod loop_tests {
             stale: true,
             ..Default::default()
         }];
-        assert!(run_loop(&handle, &input, &io, None).await.is_ok());
+        assert!(run_loop(&handle, &input, &io, None, None).await.is_ok());
         let executed = io.base.executed();
         assert!(
             !executed.iter().any(|command| command.contains("df -h")),
@@ -2816,7 +2816,7 @@ mod loop_tests {
             read_only: true,
             config: crate::mcp::McpServerConfig::default(),
         }];
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
         assert_eq!(
             *io.calls.lock().unwrap(),
             0,
@@ -2928,7 +2928,7 @@ mod loop_tests {
         let io = FakeIo::new(&[READ_CALL, "是一台 Linux 机器。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "是一台 Linux 机器。");
@@ -2953,7 +2953,7 @@ mod loop_tests {
         let mut input = loop_input(None);
         input.permission_mode = crate::agent::PermissionMode::ReadOnly;
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert!(io.executed().is_empty(), "只读模式绝不下发写命令");
         assert!(
             !io.kinds().contains(&"approval_required".to_string()),
@@ -2977,7 +2977,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", false);
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         assert!(io.executed().is_empty(), "用户拒绝后绝不执行");
         let steps = handle.snapshot().steps;
@@ -3002,7 +3002,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", true);
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert!(content.contains("验证完成") || content.contains("解压完成"));
@@ -3046,7 +3046,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         allow_two_later(handle.clone());
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert!(content.contains("线上") || content.contains("验证完成"));
@@ -3089,7 +3089,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", true);
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert!(content.contains("验证完成") || content.contains("重试成功"));
@@ -3138,7 +3138,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", true);
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         let executed = io.executed();
         assert!(
             result.is_ok(),
@@ -3193,7 +3193,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", false);
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "好的，不执行解压。");
@@ -3220,7 +3220,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", true);
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert_eq!(result.unwrap(), "验证通过：服务正常。");
         let executed = io.executed();
         assert_eq!(
@@ -3340,7 +3340,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         steer_later(handle.clone(), "只看容器里的");
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert_eq!(result.unwrap(), "只查了容器里的服务。");
         assert!(io.executed().is_empty(), "撤回的写操作绝不能执行");
         assert_eq!(handle.snapshot().steps[0].state, "skipped");
@@ -3367,7 +3367,7 @@ mod loop_tests {
         let mut input = loop_input(None);
         input.carry_steps = vec![outcome_step(0, "read", "success", "uname -a")];
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "从检查点继续完成。");
         let steps = handle.snapshot().steps;
         assert_eq!(steps.len(), 1);
@@ -3382,7 +3382,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", true);
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "已验证：服务正常。");
@@ -3400,7 +3400,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         cancel_later(handle.clone());
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert!(
             matches!(result, Err(StopReason::Cancelled(ref message)) if message.contains("已停止")),
             "{result:?}"
@@ -3422,7 +3422,7 @@ mod loop_tests {
         ]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        let result = run_loop(&handle, &loop_input(Some(2)), &io, None).await;
+        let result = run_loop(&handle, &loop_input(Some(2)), &io, None, None).await;
         match result {
             Err(StopReason::Failed(message)) => {
                 assert!(message.contains("轮"), "{message}");
@@ -3439,7 +3439,7 @@ mod loop_tests {
         io.server_ok = false;
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert!(
             matches!(result, Err(StopReason::Failed(ref message)) if message.contains("不是")),
             "{result:?}"
@@ -3452,7 +3452,7 @@ mod loop_tests {
         let io = FakeIo::new(&[SUDO_CALL, "需要你手动开权限。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert!(result.is_ok());
         assert!(io.executed().is_empty(), "sudo 默认禁用");
         assert!(handle.snapshot().steps[0].stderr.contains("sudo"));
@@ -3466,7 +3466,7 @@ mod loop_tests {
         ]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert_eq!(result.unwrap(), "抱歉，重来。");
         assert!(io.executed().is_empty());
         let steps = handle.snapshot().steps;
@@ -3485,7 +3485,7 @@ mod loop_tests {
         input.auto_approve_writes = true;
         input.allow_sudo = true;
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "服务正常。");
         assert_eq!(io.executed().len(), 2, "写操作 + 必要的只读验证");
         assert!(
@@ -3504,7 +3504,7 @@ mod loop_tests {
         input.auto_approve_writes = true;
         input.allow_sudo = true;
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert!(content.contains("验证完成") || content.contains("解压完成"));
         assert_eq!(
             io.executed()
@@ -3528,7 +3528,7 @@ mod loop_tests {
         input.auto_approve_writes = true;
         input.allow_sudo = true;
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "已列出。");
         assert_eq!(io.executed().len(), 1, "只读查询应直接执行");
         assert!(
@@ -3552,7 +3552,7 @@ mod loop_tests {
         input.auto_approve_writes = true;
         input.allow_sudo = true;
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "规则已确认。");
         assert_eq!(io.executed().len(), 2, "危险操作 + 必要的只读验证");
         assert_eq!(
@@ -3575,7 +3575,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", false);
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert!(result.is_ok());
         assert_eq!(
             io.kinds()
@@ -3599,7 +3599,7 @@ mod loop_tests {
             content: "查一下当前跑了哪些服务".to_string(),
         }];
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "只查到 nginx 在跑。");
         assert!(io.executed().is_empty(), "只查询任务不许执行写操作");
         assert!(
@@ -3616,7 +3616,7 @@ mod loop_tests {
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         decide_later(handle.clone(), "call-0-0", false);
 
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert!(result.is_ok());
         assert_eq!(
             io.kinds()
@@ -3651,7 +3651,7 @@ mod loop_tests {
         };
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "完成。");
@@ -3679,7 +3679,7 @@ mod loop_tests {
             output_tokens: 200,
         });
 
-        run_loop(&handle, &input, &io, None).await.unwrap();
+        run_loop(&handle, &input, &io, None, None).await.unwrap();
         let context = handle.snapshot().context.expect("应当记录上下文用量");
         assert_eq!(context.cumulative.requests, 5);
         assert!(context.cumulative.input_tokens > 1000);
@@ -3737,7 +3737,7 @@ mod loop_tests {
             failures: Mutex::new(Vec::new()),
         };
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "容器正常。");
@@ -3796,7 +3796,7 @@ mod loop_tests {
             failures: Mutex::new(Vec::new()),
         };
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "容器正常。");
@@ -3869,7 +3869,7 @@ mod loop_tests {
         };
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "机器正常。");
@@ -3892,7 +3892,7 @@ mod loop_tests {
             Some("  先看最近一小时  ".to_string()),
         );
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "按生产环境继续。");
@@ -3915,7 +3915,7 @@ mod loop_tests {
         let io = FakeIo::new(&[bad, "我改成一句普通回答。"]);
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
 
-        let content = run_loop(&handle, &loop_input(None), &io, None)
+        let content = run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(content, "我改成一句普通回答。");
@@ -3942,7 +3942,7 @@ mod loop_tests {
         });
 
         let before = crate::db::AppDb::now();
-        let result = run_loop(&handle, &loop_input(None), &io, None).await;
+        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
         assert!(result.is_ok(), "{result:?}");
         let (deadline, resolved) = observed.await.unwrap();
         assert!(resolved);
@@ -3979,7 +3979,7 @@ mod loop_tests {
     async fn adaptive_plan_allows_simple_reads_without_a_plan() {
         let io = FakeIo::new(&[READ_CALL, "完成。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        run_loop(&handle, &loop_input(None), &io, None)
+        run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(io.executed().len(), 1);
@@ -3990,7 +3990,7 @@ mod loop_tests {
     async fn adaptive_plan_tracks_an_explicit_plan_and_its_step() {
         let io = FakeIo::new(&[PLAN_CALL, STEP_READ_CALL, "完成。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
-        run_loop(&handle, &loop_input(None), &io, None)
+        run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(io.executed().len(), 1);
@@ -4005,7 +4005,7 @@ mod loop_tests {
         let mut input = loop_input(None);
         input.plan_required = true;
 
-        run_loop(&handle, &input, &io, None).await.unwrap();
+        run_loop(&handle, &input, &io, None, None).await.unwrap();
         let plan = handle.snapshot().plan.expect("plan should be present");
         assert_eq!(plan.revision, 2);
         assert_eq!(plan.steps[0].state, "done");
@@ -4019,7 +4019,7 @@ mod loop_tests {
         let mut input = loop_input(None);
         input.plan_required = true;
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "机器是 Linux。");
         assert_eq!(io.executed().len(), 1, "计划前的那条命令绝不能下发");
         assert!(
@@ -4057,7 +4057,7 @@ mod loop_tests {
         let mut input = loop_input(None);
         input.plan_required = true;
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "没有执行。");
         assert!(io.executed().is_empty(), "未知步骤的命令不能执行");
         assert_eq!(handle.snapshot().plan.unwrap().steps[0].state, "pending");
@@ -4076,7 +4076,7 @@ mod loop_tests {
         let io = FakeIo::new(&[READ_CALL, READ_CALL, "完成。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        run_loop(&handle, &loop_input(None), &io, None)
+        run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         assert_eq!(io.executed().len(), 2);
@@ -4101,7 +4101,7 @@ mod loop_tests {
         let io = FakeIo::new(&[reply.as_str(), "机器正常。"]);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
 
-        run_loop(&handle, &loop_input(None), &io, None)
+        run_loop(&handle, &loop_input(None), &io, None, None)
             .await
             .unwrap();
         let started = io
@@ -4132,7 +4132,7 @@ mod loop_tests {
         // 第 0 轮是提交计划；写入在第 1 轮、步骤 index 0。
         decide_later(handle.clone(), "call-1-0", true);
 
-        let content = run_loop(&handle, &input, &io, None).await.unwrap();
+        let content = run_loop(&handle, &input, &io, None, None).await.unwrap();
         assert_eq!(content, "验证通过。");
         assert_eq!(io.executed().len(), 2, "写入 + 只读验证");
         let approvals = io
@@ -4164,7 +4164,7 @@ mod loop_tests {
             input.plan_required = true;
             decide_later(handle.clone(), "call-1-0", true);
 
-            run_loop(&handle, &input, &io, None).await.unwrap();
+            run_loop(&handle, &input, &io, None, None).await.unwrap();
             let snapshot = handle.snapshot();
             let plan = snapshot.plan.unwrap();
             assert_eq!(plan.step("restart").unwrap().state, expected_step);
@@ -4227,7 +4227,7 @@ mod loop_tests {
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
         let mut input = loop_input(None);
         input.messages[0].content = "看看服务器上的 MinIO".to_string();
-        let _ = run_loop(&handle, &input, &io, None).await;
+        let _ = run_loop(&handle, &input, &io, None, None).await;
 
         let snap = handle.snapshot();
         // 1) 首次在无探测证据前上报被拦截；执行 run_shell 成功后再次上报通过并写入快照。

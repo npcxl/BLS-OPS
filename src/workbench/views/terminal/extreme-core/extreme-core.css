@@ -954,6 +954,10 @@
   font-size: 11.5px;
   overflow-wrap: anywhere;
 }
+/* 「未执行」的原因不是错误：用弱化色，避免把权限拦截画成服务器故障。 */
+.extreme-core-step-reason-muted {
+  color: rgb(var(--fg-subtle));
+}
 .extreme-core-step-detail {
   display: flex;
   flex-direction: column;

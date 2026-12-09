@@ -14,6 +14,8 @@ import { useTranslation } from "react-i18next";
 import { Copy, Pencil, Quote } from "@/components/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ComposerContextCard } from "./ComposerContextCard";
+import { CollapsedMessageText } from "./InlineMessageText";
+import { isInlineTextContext, messageWithInlineText } from "./chat-context";
 import { FileKindIcon } from "./FileKindIcon";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
@@ -993,7 +995,10 @@ const MessageRow = memo(function MessageRow({
 }) {
   const { t } = useTranslation();
   const mine = message.role === "user";
-  const wideUserMessage = mine && (Array.from(message.text).length > 120 || message.text.split("\n").length > 3);
+  const inlineUserText = mine && Boolean(message.contextCards?.some(isInlineTextContext));
+  const messageBody = inlineUserText ? messageWithInlineText(message) : message.text;
+  const otherContextCards = message.contextCards?.filter((card) => !isInlineTextContext(card));
+  const wideUserMessage = mine && (messageBody.length > 120 || messageBody.split("\n").length > 3);
   /** 这一轮记下了正文与步骤的顺序：按发生顺序内联渲染。 */
   const timeline = !mine && message.parts?.length ? message.parts : null;
   const inlineSteps = timeline
@@ -1110,7 +1115,7 @@ const MessageRow = memo(function MessageRow({
    * 模型回复「复制 / 引用」，自己发的「复制 / 编辑」；占位气泡没有正文，
    * 不给按钮。复制走项目剪贴板插件，失败会提示，不会假装成功。
    */
-  const canAct = !waiting && !streaming && message.text.trim().length > 0;
+  const canAct = !waiting && !streaming && messageBody.trim().length > 0;
   const author = mine ? null : message.model ? `${t("模型")}：${message.model}` : null;
   const time = chatTime(message.createdAt, t);
   /**
@@ -1215,9 +1220,9 @@ const MessageRow = memo(function MessageRow({
           })}
         </div>
       )}
-      {mine && (message.contextCards?.length ?? 0) > 0 && (
+      {mine && Boolean(otherContextCards?.length) && (
         <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
-          {message.contextCards!.map((card, index) => (
+          {otherContextCards?.map((card, index) => (
             <ComposerContextCard
               key={`${card.kind}:${index}:${card.label}`}
               kind={card.kind}
@@ -1252,7 +1257,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         ) : null
       ) : mine &&
-        !message.text.trim() &&
+        !messageBody.trim() &&
         (sentFiles.length > 0 || (message.contextCards?.length ?? 0) > 0) ? null : (
         <div
           id={`extreme-message-${message.id}`}
@@ -1264,7 +1269,7 @@ const MessageRow = memo(function MessageRow({
           )}
         >
           {mine ? (
-            message.text
+            inlineUserText ? <CollapsedMessageText text={messageBody} /> : messageBody
           ) : assistantParts ? (
             <TurnTimeline
               workspaceId={workspaceId}
@@ -1380,7 +1385,7 @@ const MessageRow = memo(function MessageRow({
               type="button"
               data-testid="extreme-message-restore-draft"
               className="shrink-0 underline underline-offset-2 hover:text-fg"
-              onClick={() => onRestoreMessageToDraft(message)}
+              onClick={() => onRestoreMessageToDraft(inlineUserText ? { ...message, text: messageBody } : message)}
             >
               {t("恢复到输入框")}
             </button>
@@ -1409,13 +1414,13 @@ const MessageRow = memo(function MessageRow({
               <ExtremeIconButton
                 label={t("复制")}
                 icon={Copy}
-                onClick={() => void copyTextWithFeedback(message.text)}
+                onClick={() => void copyTextWithFeedback(messageBody)}
               />
               {mine ? (
                 <ExtremeIconButton
                   label={t("编辑")}
                   icon={Pencil}
-                  onClick={() => onEdit?.(message)}
+                  onClick={() => onEdit?.(inlineUserText ? { ...message, text: messageBody } : message)}
                 />
               ) : message.local ? null : (
                 <ExtremeIconButton

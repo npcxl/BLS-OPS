@@ -305,7 +305,8 @@ it("counts a successful and a blocked operation separately in the group header",
   });
   try {
     const group = view.holder.querySelector(".extreme-core-step-group-head");
-    expect(group?.textContent).toContain("1 个未执行");
+    expect(group?.textContent).toContain("1 项未执行");
+    expect(group?.textContent).toContain("1 项成功");
     await act(async () => (group as HTMLButtonElement).click());
     expect(view.holder.textContent).toContain("已完成");
     expect(view.holder.textContent).toContain("未执行");
@@ -337,7 +338,7 @@ it("shows parallel wall time and keeps child diagnostics behind the individual s
   });
   try {
     const group = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
-    expect(group.textContent).toContain("2 个子任务 · 1 个失败 · 1 个完成");
+    expect(group.textContent).toContain("2 个子任务 · 1 项成功 · 1 项失败");
     expect(group.querySelector(".extreme-core-step-duration")?.textContent).toBe("5 秒");
     await act(async () => group.click());
     expect(view.holder.textContent).not.toContain("internal child details");
@@ -547,7 +548,8 @@ it("连续无正文分隔的多批操作合并为单行水波步骤流，中间�
     await view.rerender(<MessageList messages={[{ ...message, parts: closedParts }]} asking tasks={{ "task-1": taskOf(finishedSteps) }} />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
     expect(head().getAttribute("aria-expanded")).toBe("false");
-    expect(head().textContent).toContain("已完成 2 个步骤");
+    expect(head().textContent).toContain("2 项操作");
+    expect(head().textContent).toContain("2 项成功");
     expect(view.holder.textContent).toContain("正在整理结果");
 
     // 下一批操作与前一批之间没有正文：继续并入同一个单行水波条，旧摘要水波滑出、新命令滑入。
@@ -685,8 +687,8 @@ it("多子任务按 1→2→3 追踪当前步骤，且极快切换时节流驻�
     );
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 380)); });
     expect(head().textContent).toContain("3 个子任务");
-    expect(head().textContent).toContain("2 个失败");
-    expect(head().textContent).toContain("1 个完成");
+    expect(head().textContent).toContain("2 项失败");
+    expect(head().textContent).toContain("1 项成功");
   } finally {
     await view.cleanup();
     await i18n.changeLanguage(language);

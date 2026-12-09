@@ -23,7 +23,7 @@ describe("右侧断连悬浮弹窗与重连反馈", () => {
     await i18n.changeLanguage(prevLang);
   });
 
-  it("未连接时在右侧展示紧凑浮卡，支持点击重连与收起为胶囊", async () => {
+  it("未连接时在右侧持续提供重新连接入口", async () => {
     const onReconnect = vi.fn();
     const holder = document.body.appendChild(document.createElement("div"));
     const root = createRoot(holder);
@@ -52,10 +52,7 @@ describe("右侧断连悬浮弹窗与重连反馈", () => {
     await act(async () => reconnectBtn.click());
     expect(onReconnect).toHaveBeenCalledTimes(1);
 
-    // 收起为右上角胶囊后，依然可直接点「重新连接」。
-    const collapseBtn = card.querySelector('button[aria-label="收起提示"]') as HTMLButtonElement;
-    await act(async () => collapseBtn.click());
-    expect(holder.querySelector('[data-testid="server-connection-pill"]')).not.toBeNull();
+    expect([...card.querySelectorAll("button")]).toEqual([reconnectBtn]);
 
     await act(async () => root.unmount());
   });
@@ -114,6 +111,8 @@ describe("右侧断连悬浮弹窗与重连反馈", () => {
     expect(errorCard.getAttribute("data-state")).toBe("error");
     expect(errorCard.textContent).toContain("连接超时 (tcp)");
     expect(errorCard.textContent).toContain("重试连接");
+    expect([...errorCard.querySelectorAll("button")].map((button) => button.textContent?.trim()))
+      .toEqual(["重试连接"]);
 
     // 3. 重连成功短暂回执
     await act(async () => {
@@ -131,6 +130,11 @@ describe("右侧断连悬浮弹窗与重连反馈", () => {
     const okCard = holder.querySelector('[data-testid="server-connection-popover"]')!;
     expect(okCard.getAttribute("data-state")).toBe("reconnected");
     expect(okCard.textContent).toContain("已重新连接到 aliyun");
+
+    await act(async () => root.render(
+      <ServerConnectionPopover disconnected={false} serverExists reconnecting={false} onReconnect={() => undefined} />,
+    ));
+    expect(holder.querySelector('[data-testid="server-connection-popover"]')).toBeNull();
 
     await act(async () => root.unmount());
   });

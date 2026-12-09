@@ -8,14 +8,15 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { NoticePill } from "@/components/ui/copy-notice-surface";
 import { StatusNotice } from "@/components/ui/status";
-import type { ExtremeMessage, TerminalPane, WorkspacePane } from "@/stores/extreme-store";
+import type { TerminalPane, WorkspacePane } from "@/stores/extreme-store";
 import { AgentApprovalCard } from "../AgentApprovalCard";
 import type { TaskCardModel } from "../task-view";
 import { approvalKeyOf, type ApprovalEntry } from "./types";
 
 export interface StatusStackProps {
   askError: string | null;
-  retryMessage: ExtremeMessage | null;
+  retrying: boolean;
+  onRetry?: () => void;
   currentApprovals: ApprovalEntry[];
   tasks: Record<string, TaskCardModel>;
   decideApprovalById: (allow: boolean, callId: string, taskId: string) => Promise<void>;
@@ -37,7 +38,8 @@ export interface StatusStackProps {
 
 export function StatusStack({
   askError,
-  retryMessage,
+  retrying,
+  onRetry,
   currentApprovals,
   tasks,
   decideApprovalById,
@@ -80,15 +82,18 @@ export function StatusStack({
                       {t("在左栏「设置」里配置默认模型与 API Key。")}
                     </span>
                   )}
-                  {/*
-                   * 不给「重试」按钮：直接回一句「重试」就走同一条路由
-                   * （`Sender` → `ask` → 上一个问题作为上下文重新发起）。
-                   */}
-                  {retryMessage && (
-                    <span className="ml-2 text-fg-subtle">{t("回复「重试」重新执行。")}</span>
+                  {onRetry && (
+                    <Button size="xs" variant="ghost" className="ml-2" disabled={retrying} onClick={onRetry}>
+                      {t("重试")}
+                    </Button>
                   )}
                 </StatusNotice>
               </div>
+            </div>
+          )}
+          {retrying && (
+            <div role="status" className="mx-auto w-full max-w-[var(--extreme-chat-max-w)] px-4 pt-2 text-11 text-fg-muted">
+              {t("正在检查服务器连接…")}
             </div>
           )}
 

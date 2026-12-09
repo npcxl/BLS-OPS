@@ -3,13 +3,13 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { TerminalComposer } from "../TerminalComposer";
 
-vi.mock("@/components/ui/curved-input", () => ({
-  CurvedInput: ({ value, onCaretPosition }: {
+vi.mock("../TerminalCommandField", () => ({
+  TerminalCommandField: ({ value, onCaretPosition }: {
     value: string;
     onCaretPosition: (point: { x: number; y: number }) => void;
   }) => {
     useEffect(() => onCaretPosition({ x: 100, y: 100 }), [onCaretPosition]);
-    return <input value={value} readOnly />;
+    return <textarea value={value} readOnly />;
   },
 }));
 
@@ -33,7 +33,7 @@ it.each(["click", "keyboard"])("fills the chosen candidate by %s without running
       <TerminalComposer sessionId="test" cwd={null} home={null}
         disabled={false} interactive={false} history={[]} onSubmit={onSubmit} onInterrupt={() => {}} />,
     ));
-    const input = holder.querySelector("input")!;
+    const input = holder.querySelector("textarea")!;
     await act(async () => input.focus());
     const candidate = document.querySelector<HTMLButtonElement>('button[title="dockerd "]')!;
     expect(candidate).toBeTruthy();

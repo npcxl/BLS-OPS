@@ -106,6 +106,15 @@ describe("计划 / 执行结果", () => {
     expect(runReport(t, []).status).toBe("failed");
   });
 
+  it("未执行的步骤不算全部通过", () => {
+    const allSkipped = runReport(t, [{ state: "skipped" }, { state: "skipped" }]);
+    expect(allSkipped.status).toBe("partial");
+    expect(allSkipped.title).toBe("2 个步骤未执行");
+    const mixed = runReport(t, [{ state: "success" }, { state: "skipped" }]);
+    expect(mixed.status).toBe("partial");
+    expect(mixed.title).toBe("1 个步骤通过，1 个未执行");
+  });
+
   it("状态文案与之一一对应", () => {
     expect(reportStatusLabel("requested", t)).toBe("已请求");
     expect(reportStatusLabel("success", t)).toBe("已成功");

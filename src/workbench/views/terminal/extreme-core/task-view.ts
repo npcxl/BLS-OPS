@@ -194,19 +194,18 @@ export interface TaskCardModel {
 
 export function stepProgress(steps: DeployStep[]): { done: number; total: number; current?: DeployStep } {
   /*
-   * 进度只统计**用户关心的操作**：
+   * 进度只统计**用户关心的、真正完成的**操作：
    * * 平台内部纠错的步骤没有发到服务器，不该占一个分母（否则"3/5 步完成"
    *   里有两步根本没跑过）；
-   * * 被权限 / 用户拦下的步骤是"未执行"，不能算进完成数。
+   * * 被权限 / 用户拦下的步骤是"未执行"，不能算进完成数；
+   * * 中断前的结果（`stale`）需要重新核实，也不算完成。
    */
   const counted = steps.filter((step) => step.category !== "internal");
   const total = counted.length;
   let done = 0;
   let current: DeployStep | undefined;
   for (const step of counted) {
-    const ran = step.state === "success";
-    const planSkipped = step.state === "skipped" && step.category !== "denied";
-    if (ran || planSkipped) done += 1;
+    if (step.state === "success" && !step.stale) done += 1;
     else if (!current && step.state !== "pending" && step.state !== "waiting") current = step;
   }
   return { done, total, current };
@@ -257,6 +256,12 @@ export function interruptedChildSteps(steps: DeployStep[], t: (key: string) => s
  *
  * 子任务沿用 `interruptedChildSteps` 的语义；普通步骤里仍停在 `running` / `waiting`
  * 的统一收敛成 `skipped`，避免界面继续转圈和跳秒。
+ *
+ * 收尾时顺手写下**能证明的状态来源**：
+ * * `running` → 已经发出，结果未知（`uncertain` / `interrupted_unknown`）；
+ * * `waiting` / `pending` → 还没开始，确认没发出（`cancelled` / `interrupted_pending`）。
+ *
+ * 这样重开历史或切换会话后，界面不会把可能执行过的命令写成「未执行」。
  */
 export function settleTerminalSteps(
   steps: DeployStep[],
@@ -271,10 +276,25 @@ export function settleTerminalSteps(
       : t("任务已中断，此步骤结果未知");
   return afterChild.map((step) => {
     if (step.state !== "running" && step.state !== "waiting" && step.state !== "pending") return step;
+    const running = step.state === "running";
+    const notStarted =
+      status === "interrupted"
+        ? "interrupted_pending"
+        : status === "cancelled"
+          ? "cancelled"
+          : "not_started";
+    const blocked =
+      step.blocked ||
+      (running
+        ? status === "interrupted"
+          ? "interrupted_unknown"
+          : "uncertain"
+        : notStarted);
     return {
       ...step,
       state: "skipped",
-      stale: step.stale || step.state === "running" || undefined,
+      stale: step.stale || running || undefined,
+      blocked,
       detail: step.detail ? `${step.detail} · ${fallbackNote}` : fallbackNote,
     };
   });

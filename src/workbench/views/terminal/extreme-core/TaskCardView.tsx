@@ -24,6 +24,7 @@ import {
   type TaskCardModel,
 } from "./task-view";
 import { durationText } from "./format-time";
+import { deployStepOutcome, distributionLabels, tallyOutcomes } from "./step-state";
 
 const TONE: Record<TaskStatus, "neutral" | "warning" | "info" | "success" | "danger"> = {
   inspecting: "info",
@@ -86,6 +87,16 @@ export function TaskCardView({
   );
   /** 完成后显示真实执行耗时：createdAt → 最后一次 updatedAt。 */
   const elapsed = task.updatedAt - task.createdAt;
+  /*
+   * 任务列表与对话里的步骤组必须说同一件事：成功 / 失败 / 未执行 / 待核实。
+   * 旧实现把 `skipped` 算进完成数，全被拦下时列表会显示 6/6，与聊天里
+   * 「6 项未执行」对不上。
+   */
+  const agentSteps = task.steps.some((step) => step.kind === "tool");
+  const tally = tallyOutcomes(
+    task.steps.map((step) => deployStepOutcome(step, { ended: isTerminal(task.status) })),
+  );
+  const distribution = agentSteps ? distributionLabels(tally, t).join(" · ") : "";
 
   return (
     <section className="min-w-0 overflow-hidden rounded-xl border border-line/60 bg-surface-2 text-fg">
@@ -112,11 +123,16 @@ export function TaskCardView({
             {t("拟改动")}：{writes.map((step) => localize(step.title)).join(t("、"))}
           </p>
         )}
-        {progress.total > 0 && <p className="text-12 text-fg-muted">
+        {progress.total > 0 && (!agentSteps || running) && <p className="text-12 text-fg-muted">
           {t("当前")}：
           {progress.total > 0 ? `${progress.done}/${progress.total}` : "—"}
           {progress.current ? ` · ${localize(progress.current.title)}` : ""}
         </p>}
+        {distribution && (
+          <p className="text-12 text-fg-muted" data-testid="task-step-distribution">
+            {t("执行情况")}：{distribution}
+          </p>
+        )}
         <p className={cn("whitespace-pre-wrap break-words text-12 leading-5", task.status === "failed" ? "text-danger" : "text-fg-muted")}>{task.result}</p>
         {/* 关键结果按任务类型取不同字段，避免每种任务一个卡片组件。 */}
         {/*
@@ -192,7 +208,7 @@ export function TaskCardView({
           {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           {expanded ? t("收起详情") : t("查看步骤")}
         </Button>
-        {progress.total > 0 && <span className="text-11 text-fg-subtle">
+        {progress.total > 0 && (!agentSteps || running) && <span className="text-11 text-fg-subtle">
           {progress.done}/{progress.total}
         </span>}
         {onResume && canResumeFromCheckpoint(task) && (

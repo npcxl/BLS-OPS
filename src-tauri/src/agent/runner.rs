@@ -1045,7 +1045,14 @@ pub async fn spawn_agent(
             reasoning_effort,
             lang,
         };
-        let outcome = run_loop(&guard.handle, &input, &io, guidance_effort.as_deref()).await;
+        let outcome = run_loop(
+            &guard.handle,
+            &input,
+            &io,
+            guidance_effort.as_deref(),
+            Some(state.db.as_ref()),
+        )
+        .await;
         let (kind, message) = match outcome {
             Ok(content) => {
                 handle.update(|snapshot| {
@@ -2108,6 +2115,24 @@ fn step_label(step: &AgentStep) -> String {
 /// * 没有任何成功步骤（或只读任务一步都没跑）→ `needs_info`；
 /// * 最后一次失败之后没有成功步骤 → `partial`（结论只覆盖了前面成功的部分）；
 /// * 其余 → `verified`，证据取写入与验证步骤的命令首行。
+/// 验证步骤必须与写入**指向同一目标**：同一个文件，或同一个 systemd 单元 /
+/// 容器身份。无关的只读检查（看磁盘、看别的服务）不能把改动标成已验证。
+///
+/// 写入没有可确定的目标（例如 `bash deploy.sh`）时一律不匹配：影响范围不明，
+/// 不能凭一次随便的只读检查就宣布完成。
+fn evidence_matches(write: &AgentStep, check: &AgentStep) -> bool {
+    if let Some(path) = write.path.as_deref() {
+        return check.path.as_deref() == Some(path);
+    }
+    match (
+        super::operation_trace::service_key(&write.command),
+        super::operation_trace::service_key(&check.command),
+    ) {
+        (Some(expected), Some(actual)) => expected == actual,
+        _ => false,
+    }
+}
+
 pub(crate) fn evaluate_outcome(
     steps: &[AgentStep],
     query_only: bool,
@@ -2139,6 +2164,7 @@ pub(crate) fn evaluate_outcome(
     let last_write = writes.iter().map(|step| step.index).max();
     // Child results may come from another host or describe a different check.
     let verification = last_write.and_then(|last| {
+        let write = steps.iter().find(|step| step.index == last)?;
         succeeded.iter().rev().find(|step| {
             step.index > last
                 && step.risk == "read"
@@ -2147,6 +2173,7 @@ pub(crate) fn evaluate_outcome(
                     step.tool.as_str(),
                     "child_agent" | "parallel_readonly_agents"
                 )
+                && evidence_matches(write, step)
         })
     });
 
@@ -2758,6 +2785,7 @@ pub(crate) async fn run_loop(
     input: &AgentInput,
     io: &dyn AgentIo,
     resolved_effort: Option<&str>,
+    db: Option<&crate::db::AppDb>,
 ) -> Result<String, StopReason> {
     let started = Instant::now();
     let rounds = input.max_rounds.unwrap_or(MAX_ROUNDS).clamp(1, 80);
@@ -4085,7 +4113,7 @@ pub(crate) async fn run_loop(
                         } else {
                             handle.patch_step(child_index, |step| step.state = "running".into());
                             if let Some(step) = handle.step(child_index) { io.emit(AgentEvent::from_step(&input.task_id, "tool_started", &step)); }
-                            match tokio::time::timeout(CHILD_TIMEOUT, Box::pin(run_loop(&child_handle, &child, child_io, resolved_effort))).await {
+                            match tokio::time::timeout(CHILD_TIMEOUT, Box::pin(run_loop(&child_handle, &child, child_io, resolved_effort, None))).await {
                                 Ok(result) => result,
                                 Err(_) => Err(StopReason::Failed("Investigation timed out; server command state may be unknown".to_string())),
                             }
@@ -5158,6 +5186,40 @@ pub(crate) async fn run_loop(
             }
 
             /*
+             * 写锁：能确定目标的文件写只锁该资源；影响无法判定的命令锁整台服务器。
+             * 锁覆盖后面的备份、写入与结果记录，离开本轮作用域时自动释放。
+             * 等待超时说明另一个任务正占着目标：明确告诉用户，不静默排队。
+             */
+            let _write_lock = if risk != ToolRisk::Read {
+                let server_id = input.server_id.as_deref().unwrap_or(&input.server);
+                let resource = super::operation_trace::lock_key_of(
+                    &planned.call.name,
+                    planned.path.as_deref(),
+                    &planned.display,
+                );
+                match super::locks::ResourceLocks::shared()
+                    .acquire(
+                        server_id,
+                        resource.as_deref(),
+                        &input.task_id,
+                        Duration::from_secs(120),
+                    )
+                    .await
+                {
+                    Ok(guard) => Some(guard),
+                    Err(error) => {
+                        let reason = error.to_string();
+                        fail_step_denied(io, handle, index, &reason, "lock-timeout");
+                        tool_messages
+                            .push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+
+            /*
              * 普通 shell 的写操作：拿不到明确目标与前后快照。
              *
              * 这里**不猜**改了哪个文件（`sed -i` / `tee` / 脚本里的重定向都可能
@@ -5265,6 +5327,59 @@ pub(crate) async fn run_loop(
                 .map(|secs| Duration::from_secs(secs.clamp(30, 3600)))
                 .unwrap_or(planned.timeout);
             let timeout = cmd_timeout.min(remaining);
+            /*
+             * 写操作在**发出之前**先落一条记录：进程崩溃 / 断线时，这条 intent
+             * 是"到底发没发出去"的唯一依据。记录失败不影响执行（旁路）。
+             */
+            /*
+             * 锁内最终复查：等待锁的这段时间里，预览依赖的文件可能又被别的
+             * 会话改过。已确认的预览只对当时那一版有效，过期就不再写入。
+             */
+            if risk != ToolRisk::Read {
+                if let Some(id) = change_id.as_deref() {
+                    let stale = match io.changes().record(id) {
+                        Some(record) => match (planned.path.as_deref(), record.before.clone()) {
+                            (Some(path), Some(before)) => {
+                                match io.read_snapshot(&input.session_id, path).await {
+                                    Ok(Some(current)) => {
+                                        before.exists != current.exists || before.sha != current.sha
+                                    }
+                                    _ => false,
+                                }
+                            }
+                            _ => false,
+                        },
+                        None => false,
+                    };
+                    if stale {
+                        let reason = ui(
+                            lang,
+                            "等待写入期间目标文件被修改，已停止这次写入（请重新发起修改）",
+                            "The target file changed while waiting to write; the write was stopped (start the change again)",
+                        );
+                        fail_step_denied(io, handle, index, &reason, "preview_stale");
+                        tool_messages
+                            .push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
+                        continue;
+                    }
+                }
+            }
+
+            let operation_trace = if risk != ToolRisk::Read {
+                super::operation_trace::begin_write(
+                    db,
+                    &input.task_id,
+                    input.workspace_id.as_deref(),
+                    input.server_id.as_deref().unwrap_or(&input.server),
+                    &planned.call.name,
+                    &planned.display,
+                    planned.path.as_deref(),
+                    true,
+                    crate::db::AppDb::now(),
+                )
+            } else {
+                None
+            };
             let began = Instant::now();
 
             /*
@@ -5494,6 +5609,22 @@ pub(crate) async fn run_loop(
             } else {
                 uncertain_ops.remove(&op_signature);
             }
+            // 操作记录：有退出码 = 执行结果已知（成功/失败）；没有 = 待核实。
+            let backup_ref = handle.step(index).and_then(|step| step.backup_path);
+            let evidence_line = if ok {
+                first_line(&stdout, 160)
+            } else {
+                first_line(&stderr, 160)
+            };
+            super::operation_trace::finish_write(
+                db,
+                operation_trace,
+                ok,
+                exit_code.is_some(),
+                backup_ref.as_deref(),
+                &evidence_line,
+                crate::db::AppDb::now(),
+            );
             // 计划步骤的状态只认这条真实结果：成功 / 失败，证据取真实输出首行。
             let plan_evidence = if ok {
                 first_line(&stdout, 120)

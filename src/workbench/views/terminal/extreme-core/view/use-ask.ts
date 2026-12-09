@@ -59,7 +59,7 @@ import {
 import { planForTask } from "../message-parts";
 import { parsePanelAction, stripPanelAction, type PanelRequest } from "../panel-target";
 import { attachmentReadState } from "../attachments";
-import { PICKED_KIND_LABEL, shouldAttachTerminalTail, terminalTailBlock } from "../chat-context";
+import { PICKED_KIND_LABEL, renderContextCardText, shouldAttachTerminalTail, terminalTailBlock } from "../chat-context";
 import { explicitMemory } from "../memory-intent";
 import { approvalIntent, isRetryIntent, isStopIntent, routeIntent } from "../intent";
 import type { LogSource } from "@/api/types/panel";
@@ -78,6 +78,7 @@ import type { RequestScope, ScopeTracker } from "../request-scope";
 import type { ServiceCandidate } from "../update-plan";
 import { contextsOfTasks } from "../task-bridge";
 import { cardFromRecord, type TaskCardModel } from "../task-view";
+import { builtinsForTurn } from "../security-audit";
 import { explainApproval } from "./helpers";
 import { buildMessages } from "./prompt";
 import type { ActionResult, ApprovalEntry } from "./types";
@@ -350,7 +351,7 @@ export function useAsk(deps: AskDeps) {
       /** 对未送达的失败用户消息原地重试：复用原气泡与原附件引用，不动当前草稿，受理后才清除失败状态。 */
       retryUndelivered?: ExtremeMessage;
       /** 随本条消息发出的短引用卡片（<= 200 字），发送后以卡片呈现，不铺成大段纯文本。 */
-      quotes?: { messageId: string; text: string; markdown: string }[];
+      textCards?: MessageContextCard[];
       /** 队列派发：目标对话 / 附件 / 模型都来自入队那一刻的快照。 */
       queued?: QueuedSend;
       /** 动作续跑：明确回到发起它的那条对话（可能已在后台）。 */
@@ -403,18 +404,16 @@ export function useAsk(deps: AskDeps) {
       ? (queued.contextCards ?? [])
       : options?.retryUndelivered
         ? (options.retryUndelivered.contextCards ?? [])
-        : [
-            ...(options?.quotes ?? []).map((quote) => ({
-              kind: "quote" as const,
-              label: t("引用回复"),
-              text: quote.text.trim(),
-            })),
-            ...chatPrefs.picked.map((item) => ({
-              kind: item.kind,
-              label: `${t(PICKED_KIND_LABEL[item.kind])} · ${item.label}`,
-              text: item.detail,
-            })),
-          ];
+        : typeof input === "object" && input.contextCards
+          ? input.contextCards
+          : [
+              ...(options?.textCards ?? []),
+              ...chatPrefs.picked.map((item) => ({
+                kind: item.kind,
+                label: `${t(PICKED_KIND_LABEL[item.kind])} · ${item.label}`,
+                text: item.detail,
+              })),
+            ];
     const hasAttachedPayload =
       contextCardsForSend.length > 0 ||
       Boolean(queued?.attachments.length) ||
@@ -593,7 +592,7 @@ export function useAsk(deps: AskDeps) {
       const steerPayload =
         contextCardsForSend.length > 0
           ? `${contextCardsForSend
-              .map((card) => `【${card.label}】\n${card.text}`)
+              .map((card) => renderContextCardText(card))
               .join("\n\n")}${text ? `\n\n${text}` : ""}`
           : text;
       // 刚清完草稿后的版本号：只有草稿自此次提交后从未被编辑且仍为空，失败时才自动恢复。
@@ -671,7 +670,8 @@ export function useAsk(deps: AskDeps) {
         });
       }
     }
-    if (interactive && executing && isStopIntent(text)) {
+    const hasExplicitTextCards = Boolean(options?.textCards?.length);
+    if (interactive && !hasExplicitTextCards && executing && isStopIntent(text)) {
       pushUserMessage(text);
       const currentPlanTask =
         planTaskIdRef.current ?? useExtremeStore.getState().planTaskId;
@@ -688,7 +688,7 @@ export function useAsk(deps: AskDeps) {
      * 执行中回「停」：Agent 循环在 Rust 侧，必须**通知后端**停下来
      * （当前命令跑完再停）；只清界面状态等于让它继续在服务器上跑。
      */
-    if (interactive && asking && isStopIntent(text)) {
+    if (interactive && !hasExplicitTextCards && asking && isStopIntent(text)) {
       pushUserMessage(text);
       void cancelAsk();
       return true;
@@ -700,7 +700,7 @@ export function useAsk(deps: AskDeps) {
      * 时存在歧义，明确提示用户直接点击对应审批卡。
      */
     if (interactive && hasPendingApproval && primaryApproval) {
-      const decision = approvalIntent(text);
+      const decision = hasExplicitTextCards ? undefined : approvalIntent(text);
       if (decision) {
         if (openApprovals.length > 1) {
           setNoticeHere(
@@ -753,7 +753,7 @@ export function useAsk(deps: AskDeps) {
      * B 里一句 "1" / "n" 不能被当成在回答 A。不是自己那条就完全不碰，
      * 让这句话照常走问答。
      */
-    if (interactive && logChoices) {
+    if (interactive && !hasExplicitTextCards && logChoices) {
       const here = useExtremeStore.getState();
       const tracker = scopeTracker.current!;
       const mine = tracker.accept(logChoices.scope, {
@@ -774,7 +774,7 @@ export function useAsk(deps: AskDeps) {
      * 无论是否受理，用户说的这句话都**立刻上屏并清空输入框** —— 之前这条路径
      * 直接 `ask(旧消息)`，界面上什么都不出现，看起来像"没发出去"。
      */
-    if (interactive && isRetryIntent(text)) {
+    if (interactive && !hasExplicitTextCards && isRetryIntent(text)) {
       // 部署任务在跑也算"仍在执行"：重试会和它抢同一台机器。
       if (busy || executing) {
         // 不受理就不重复显示这句话（第一条已经上屏了），只说明为什么没动。
@@ -1120,6 +1120,14 @@ export function useAsk(deps: AskDeps) {
       setNotice(message);
       return false;
     }
+    /*
+     * 本轮实际启用的内置技能：用户勾选 + 按意图临时启用（安全巡检）。
+     * 只影响这一条请求；不写回勾选，下一条仍按用户自己的选择。
+     */
+    const turnBuiltins = builtinsForTurn(
+      mcpAtRequest?.status === "ready" ? mcpAtRequest.builtins : [],
+      text,
+    );
     /** 这条对话正显示在眼前：只有此时才允许动草稿 / 滚动 / 输入状态。 */
     const foregroundHere = () => scopeForeground(scopeAtRequest, scopeWorld());
     // 统一使用发起时的归属快照，避免渲染闭包落后时丢掉刚完成的对话。
@@ -1428,6 +1436,7 @@ export function useAsk(deps: AskDeps) {
         memories,
         memoryStatus,
         historyWarning,
+        builtins: turnBuiltins,
       });
       const tailBlock = terminalTailBlock(terminalTail);
       if (tailBlock) messages.unshift({ role: "system", content: tailBlock });
@@ -1479,7 +1488,8 @@ export function useAsk(deps: AskDeps) {
         allowSudo: scopeAtRequest.permission !== "readonly" && allowSudoAtRequest,
         ...backupSnapshot(),
         enabledMcpTools: mcp?.tools ?? [],
-        ...(mcp ? { enabledBuiltins: mcp.builtins } : {}),
+        // 用户勾选 + 本轮按意图启用的技能（安全巡检）：后端据此过滤工具。
+        ...(mcp ? { enabledBuiltins: turnBuiltins } : {}),
         // 续跑同一个 taskId：后端从已知累计继续加，不把之前几轮清零。
         carryUsage: useExtremeStore.getState().taskUsage[taskId]?.cumulative ?? null,
       });

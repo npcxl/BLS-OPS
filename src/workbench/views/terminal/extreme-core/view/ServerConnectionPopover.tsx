@@ -4,9 +4,8 @@
  * 替代过去分散在聊天顶部、输入框上方与右栏顶部的三条重复横幅：
  * - 新任务欢迎页居中显示，已有对话保持右侧紧凑浮卡；
  * - 点击「重新连接」后就地呈现旋转加载、失败原因重试或连接成功短暂回执；
- * - 用户想专注读历史时可一键折成右上角极简胶囊，随时点开重连。
+ * - 断开期间始终保留重新连接或选择服务器的入口。
  */
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -15,7 +14,6 @@ import {
   RefreshCw,
   Server,
   Unplug,
-  X,
 } from "@/components/icons";
 import { NotificationSurface } from "@/components/ui/notification-surface";
 import { Button } from "@/components/ui/button";
@@ -49,22 +47,6 @@ export function ServerConnectionPopover({
   onSelectServer,
 }: ServerConnectionPopoverProps) {
   const { t } = useTranslation();
-  const [minimized, setMinimized] = useState(false);
-
-  // 切到连接中、报错或刚连上时自动展开，确保用户立刻看到状态反馈。
-  useEffect(() => {
-    if (reconnecting || reconnectError || reconnectedName) {
-      setMinimized(false);
-    }
-  }, [reconnecting, reconnectError, reconnectedName]);
-
-  // 恢复正常连接且没有成功回执时复位折叠状态。
-  useEffect(() => {
-    if (!disconnected && !reconnectedName) {
-      setMinimized(false);
-    }
-  }, [disconnected, reconnectedName]);
-
   if (!disconnected && !reconnectedName) return null;
 
   // 重连成功短暂回执：由上层定时器自动收起。
@@ -85,41 +67,6 @@ export function ServerConnectionPopover({
           </p>
           <p className="mt-0.5 text-11 text-fg-muted">{t("已连接，可以继续发送与执行")}</p>
         </div></div></NotificationSurface>
-      </div>
-    );
-  }
-
-  // 用户手动收起：留一枚轻量右侧胶囊，随时一键重连或展开。
-  if (minimized) {
-    return (
-      <div
-        role="status"
-        data-testid="server-connection-pill"
-        className="pointer-events-auto absolute right-3 top-3 z-30"
-      >
-        <NotificationSurface className="!p-2">
-        <div className="flex items-center gap-1.5">
-        <span className="size-1.5 shrink-0 rounded-full bg-danger" aria-hidden="true" />
-        <button
-          type="button"
-          onClick={() => setMinimized(false)}
-          className="cursor-pointer text-11 text-fg-muted transition-colors hover:text-fg"
-        >
-          {t("未连接")}
-        </button>
-        {serverExists ? (
-          <Button size="xs" variant="primary" className="h-5 rounded-full px-2 text-10" onClick={onReconnect}>
-            {t("重新连接")}
-          </Button>
-        ) : (
-          onSelectServer && (
-            <Button size="xs" variant="secondary" className="h-5 rounded-full px-2 text-10" onClick={onSelectServer}>
-              {t("选择服务器")}
-            </Button>
-          )
-        )}
-        </div>
-        </NotificationSurface>
       </div>
     );
   }
@@ -198,16 +145,6 @@ export function ServerConnectionPopover({
           </p>
         </div>
 
-        {!reconnecting && (
-          <button
-            type="button"
-            aria-label={t("收起提示")}
-            onClick={() => setMinimized(true)}
-            className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-fg-subtle transition-colors hover:bg-fg/[0.08] hover:text-fg"
-          >
-            <X size={12} aria-hidden="true" />
-          </button>
-        )}
       </div>
 
       <div className="mt-2.5 flex items-center justify-end gap-1.5">

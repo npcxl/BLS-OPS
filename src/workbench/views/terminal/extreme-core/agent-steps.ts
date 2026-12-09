@@ -5,7 +5,13 @@
  * `DeployStep[]`：卡片、历史详情、右栏读到的是同一个东西，不会出现
  * "聊天里 3 步、历史里 5 步"这种对不上的情况。
  */
-import type { AgentEvent, AgentOutcome, AgentRuntimePhase, AgentStep } from "@/api/types/agent";
+import type {
+  AgentEvent,
+  AgentOutcome,
+  AgentRuntimePhase,
+  AgentSnapshot,
+  AgentStep,
+} from "@/api/types/agent";
 import type { DeployStep, StepState } from "./deploy-plan";
 import { kindOfGoal, settleTerminalSteps, titleOf, type TaskCardModel } from "./task-view";
 import { isTerminal, type TaskKind, type TaskStatus } from "./task";
@@ -93,13 +99,24 @@ function blankStep(index: number, event: AgentEvent): AgentStep {
 export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep[] {
   if (event.stepIndex === undefined) return steps;
   const index = event.stepIndex;
-  const position = steps.findIndex((step) => step.index === index);
+  /*
+   * 关联顺序：**步骤序号优先，调用 ID 作为兜底**。
+   *
+   * 后端在一条任务里递增分配 index（续跑从历史之后继续），所以 index 就是
+   * 这一行的身份；事件里的 callId 可能来自更早的一次调用（重放 / 乱序），
+   * 单凭它反而会把结果写到另一行。只有 index 找不到时才按 callId 认领。
+   */
+  const byIndex = steps.findIndex((step) => step.index === index);
+  const byCall = event.callId
+    ? steps.findIndex((step) => step.callId && step.callId === event.callId)
+    : -1;
+  const position = byIndex >= 0 ? byIndex : byCall;
   const current = position >= 0 ? steps[position] : blankStep(index, event);
   /*
    * 完成事件可能乱序 / 重复到达（子任务并发结束时尤其明显）：
    * * 终态之后不再接受 `tool_started` / `tool_output`，不能把完成改回运行中；
    * * 运行中收到旧的 `pending` 也不回退到队列；
-   * * `tool_finished` 里不合法的 running/pending 不覆盖已有状态。
+   * * 已经确认的 success / failed 不被迟到的另一个终态改写。
    */
   const terminal = ["success", "failed", "skipped"].includes(current.state);
   if (position >= 0 && event.kind === "tool_started" &&
@@ -114,13 +131,31 @@ export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep
       stderr: current.stderr + (event.stderr ?? ""),
     };
   } else if (event.kind === "tool_finished") {
+    const category =
+      event.category === undefined || event.category === null
+        ? current.category
+        : stepCategory(event);
+    /*
+     * 真正的执行结果到了：`skipped` 只是"没拿到结果"时的收尾，不是服务器事实。
+     * 清掉中断留下的 stale / blocked，否则界面仍会把它当成"结果待核实"。
+     * 权限拒绝 / 内部纠错仍保留各自的类别与原因。
+     */
+    const resolved =
+      (event.state === "success" || event.state === "failed") &&
+      event.category !== "denied" &&
+      event.category !== "internal" &&
+      !event.blocked;
+    const confirmed =
+      current.state === "success" || current.state === "failed"
+        ? current.state
+        : (event.state ?? "success");
     next = {
       ...current,
       // 终态事件不能把步骤改回 running/pending（乱序 / 重复事件防护）。
       state:
         event.state === "running" || event.state === "pending"
           ? current.state
-          : (event.state ?? "success"),
+          : confirmed,
       stdout:
         event.stdout !== undefined && event.stdout !== null ? event.stdout : current.stdout,
       stderr:
@@ -140,14 +175,11 @@ export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep
       serverId: event.serverId ?? current.serverId,
       sessionId: event.sessionId ?? current.sessionId,
       childId: event.childId ?? current.childId,
-      stale: event.stale ?? current.stale,
+      stale: event.stale !== undefined ? event.stale : resolved ? false : current.stale,
       // 分类跟着终态事件走；旧后端没带就保留已有值（不猜成内部纠错）。
-      category:
-        event.category === undefined || event.category === null
-          ? current.category
-          : stepCategory(event),
+      category,
       // 同一条命令的终态才是"没执行"的权威来源；没带就保留原值。
-      blocked: event.blocked ?? current.blocked,
+      blocked: resolved ? null : event.blocked ?? current.blocked,
     };
   } else {
     next = {
@@ -185,9 +217,24 @@ export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep
   return copy;
 }
 
+/**
+ * 事件 / 快照 → 这一步之后的完整步骤列表。
+ *
+ * **空快照不能清空已有步骤**：终态事件会顺带生成一份 `steps: []` 的事件快照，
+ * 唤醒 `waitForAgentRun` 后又走一遍终态快照；无条件采用它会把刚执行完的命令
+ * 全部抹掉，展开明细只剩下消息标题、整组退化成「结果待核实」。
+ */
+export function stepsForEvent(
+  current: AgentStep[],
+  snapshot: AgentSnapshot | undefined,
+  event: AgentEvent,
+): AgentStep[] {
+  const snapshotSteps = snapshot?.steps ?? [];
+  return snapshotSteps.length > 0 ? snapshotSteps : mergeAgentStep(current, event);
+}
+
 /** 快照里的步骤 → 内部步骤（字段补齐，防止旧记录缺字段）。 */
-export function stepsFromSnapshot(steps: AgentStep[] | undefined): AgentStep[] {
-  return (steps ?? []).map((step) => ({
+export function stepsFromSnapshot(steps: AgentStep[] | undefined): AgentStep[] {  return (steps ?? []).map((step) => ({
     ...blankStep(step.index, {} as AgentEvent),
     ...step,
     path: step.path ?? null,
@@ -256,6 +303,7 @@ const BLOCKED_HINT: Record<string, string> = {
   user_denied: "你拒绝了这个操作，没有执行",
   expired: "等待确认超时，没有执行",
   cancelled: "任务已停止，没有执行",
+  not_started: "任务结束时这一步没有开始，命令没有发出",
   sudo: "这一步需要提权（sudo），当前未允许，没有执行",
   permission: "权限或授权不足，没有执行",
   withdrawn: "已按你补充的新要求撤回，没有执行",
@@ -291,9 +339,18 @@ function stateNote(state: string, t: Translate): string {
       return t("已完成");
     case "running":
       return t("执行中");
+    // `skipped` 只代表「没有拿到成功/失败」：是否真的没发出由 `blocked` 证明。
+    case "skipped":
+      return t("未执行");
     default:
       return "";
   }
+}
+
+/** 这些代码说明命令可能已经发出：历史卡片不能写成「未执行」。 */
+function unknownBlocked(step: Pick<AgentStep, "blocked"> | undefined): boolean {
+  const code = step?.blocked?.trim();
+  return code === "uncertain" || code === "interrupted_unknown";
 }
 
 /** Agent 步骤 → 任务卡步骤。 */
@@ -311,7 +368,11 @@ export function toDeploySteps(steps: AgentStep[], t: Translate): DeployStep[] {
         ? blockedNote(step, t) || t("平台在执行前退回了这一步，命令没有发到服务器")
         : category === "denied"
           ? blockedNote(step, t) || t("未执行（权限或确认拦住）")
-          : stateNote(step.state, t);
+          : unknownBlocked(step)
+            ? t("结果待核实")
+            : step.stale
+              ? t("结果来自中断前，需要重新核实")
+              : stateNote(step.state, t);
     const waiting = step.state === "waiting";
     /*
      * 待确认的那一步：完整命令与影响都在确认卡里，链上只留一句"在下方确认"，
@@ -418,9 +479,16 @@ export function agentSummary(
       });
     case "success": {
       const completed = executed.filter((step) => step.state === "success" && !step.stale);
-      return completed.length > 0
-        ? t("已完成 {{n}} 步", { n: completed.length })
-        : t("已完成");
+      if (completed.length > 0) return t("已完成 {{n}} 步", { n: completed.length });
+      /*
+       * 有步骤但一步都没真正完成（全被拦下 / 中断收尾）：不能写「已完成」。
+       * 纯聊天没有步骤，仍按正常完成处理。
+       */
+      const notRun = steps.filter(
+        (step) => step.state === "skipped" || step.state === "waiting" || step.state === "pending",
+      ).length;
+      if (notRun > 0) return t("没有步骤完成：{{n}} 步未执行", { n: notRun });
+      return t("已完成");
     }
     case "failed": {
       // 这里只承担"第一层摘要"：完整原因在展开的步骤详情里，不把整段错误铺进卡片。

@@ -376,7 +376,7 @@ async fn preview_and_actual_diff_come_from_the_server() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", true);
 
-    let result = run_loop(&handle, &input(), &io, None).await;
+    let result = run_loop(&handle, &input(), &io, None, None).await;
     assert!(result.is_ok(), "{result:?}");
 
     let list = io.registry.list(Some("workspace-1"), Some("task-change"));
@@ -432,7 +432,7 @@ async fn an_external_change_before_approval_forces_a_new_preview() {
     // 旧确认被拦下之后，会按当前内容生成新预览并重新等确认。
     decide_later(handle.clone(), "call-0-0-r1", true);
 
-    let result = run_loop(&handle, &input(), &io, None).await;
+    let result = run_loop(&handle, &input(), &io, None, None).await;
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(io.writes(), 1, "旧预览没有执行，新预览批准后才写一次");
 
@@ -474,7 +474,7 @@ async fn a_rejected_preview_keeps_the_file_untouched() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", false);
 
-    let result = run_loop(&handle, &input(), &io, None).await;
+    let result = run_loop(&handle, &input(), &io, None, None).await;
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(io.writes(), 0, "拒绝后绝不写服务器");
 
@@ -503,7 +503,7 @@ async fn a_failed_write_is_reported_without_a_fake_after() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", true);
 
-    let _ = run_loop(&handle, &input(), &io, None).await;
+    let _ = run_loop(&handle, &input(), &io, None, None).await;
     let list = io.registry.list(None, None);
     assert_eq!(list[0].status, "write_failed");
     assert_eq!(list[0].stage, "proposed", "没有实际回读就不冒充实际变更");
@@ -529,7 +529,7 @@ async fn a_readback_failure_is_reported_without_pretending_it_succeeded() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", true);
 
-    let _ = run_loop(&handle, &input(), &io, None).await;
+    let _ = run_loop(&handle, &input(), &io, None, None).await;
     let list = io.registry.list(None, None);
     let record = list.first().expect("写入之后要留一条记录");
     assert_eq!(record.status, "readback_failed");
@@ -552,7 +552,7 @@ async fn an_unreadable_file_is_not_rendered_as_a_fake_diff() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", true);
 
-    let _ = run_loop(&handle, &input(), &io, None).await;
+    let _ = run_loop(&handle, &input(), &io, None, None).await;
     let list = io.registry.list(None, None);
     let record = list.first().expect("读不到原文也要留一条说明");
     assert_eq!(record.status, "unavailable");
@@ -578,7 +578,7 @@ async fn a_shell_write_is_marked_as_uncollected() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", true);
 
-    let _ = run_loop(&handle, &input(), &io, None).await;
+    let _ = run_loop(&handle, &input(), &io, None, None).await;
     let list = io.registry.list(None, None);
     let shell = list
         .iter()
@@ -604,7 +604,7 @@ async fn a_restart_leaves_no_change_record() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", true);
 
-    let _ = run_loop(&handle, &input(), &io, None).await;
+    let _ = run_loop(&handle, &input(), &io, None, None).await;
     assert!(
         io.registry.list(None, None).is_empty(),
         "重启服务没有文件变更，不该留记录"
@@ -627,7 +627,7 @@ async fn a_shell_write_with_a_known_target_gets_a_real_diff() {
     let handle = Arc::new(AgentHandle::new(snapshot(), AiCancel::new()));
     decide_later(handle.clone(), "call-0-0", true);
 
-    let result = run_loop(&handle, &input(), &io, None).await;
+    let result = run_loop(&handle, &input(), &io, None, None).await;
     assert!(result.is_ok(), "{result:?}");
 
     let list = io.registry.list(Some("workspace-1"), Some("task-change"));

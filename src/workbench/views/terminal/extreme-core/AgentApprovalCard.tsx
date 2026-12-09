@@ -134,7 +134,8 @@ export function AgentApprovalCard({
       : stepState === "failed"
         ? t("已允许 · 执行失败")
         : stepState === "skipped"
-          ? t("已允许 · 已跳过")
+          ? // 已允许但没拿到结果：可能已经发出，不能写成"已跳过"。
+            t("已允许 · 结果待核实")
           : t("已允许 · 正在执行");
 
   /*

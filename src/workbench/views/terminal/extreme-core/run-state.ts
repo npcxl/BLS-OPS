@@ -47,7 +47,8 @@ export function planStageLabel(state: string, t: (key: string) => string): strin
     case "verifying": return t("结果待核实");
     case "done": return t("已完成");
     case "failed": return t("失败");
-    case "skipped": return t("已跳过");
+    // 计划阶段没执行也是"未执行"，和步骤行保持同一套说法。
+    case "skipped": return t("未执行");
     default: return t("待执行");
   }
 }

@@ -191,11 +191,13 @@ pub fn builtin_tool_allowed(name: &str, builtins: Option<&[String]>) -> bool {
         // `show_service_list` 只是把 `discover_services` 的结果画成卡片，属于同一项能力：
         // 用户关掉服务发现后，这张卡片也不该还留在工具清单里。
         "run_shell" | "shell" | "discover_services" | "show_service_list" => [
-            "inspect", "logs", "docker", "nginx", "systemd", "dns", "database",
+            "inspect", "security", "logs", "docker", "nginx", "systemd", "dns", "database",
         ]
         .iter()
         .any(|id| has(id)),
-        "read_file" | "list_dir" | "write_file" | "unarchive" => has("files"),
+        // 安全巡检是只读检查：需要读文件与列目录，但不需要写入能力。
+        "read_file" | "list_dir" => has("files") || has("security"),
+        "write_file" | "unarchive" => has("files"),
         _ => true,
     }
 }
@@ -4736,6 +4738,28 @@ mod builtin_filter_tests {
 
         let old_client = filter_tool_schemas(tool_schemas(false), None);
         assert!(names(&old_client).contains(&"run_shell".to_string()));
+    }
+
+    #[test]
+    fn security_skill_exposes_read_only_tools_only() {
+        /*
+         * 安全巡检只需要「看」：shell / 文件读取 / 服务发现都要有；
+         * 写入与解压属于变更能力，未勾选 `files` 时不能顺带放开。
+         */
+        let security = names(&filter_tool_schemas(
+            tool_schemas(false),
+            Some(&["security".to_string()]),
+        ));
+        for name in ["run_shell", "read_file", "list_dir", "show_service_list"] {
+            assert!(
+                security.contains(&name.to_string()),
+                "security skill should expose {name}"
+            );
+        }
+        assert!(!security.contains(&"write_file".to_string()));
+        assert!(!security.contains(&"unarchive".to_string()));
+        // 控制工具不随能力过滤消失。
+        assert!(security.contains(&"ask_user".to_string()));
     }
 }
 

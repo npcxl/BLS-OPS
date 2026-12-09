@@ -24,7 +24,7 @@ import type {
 import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { notifyTaskOutcome } from "@/desktop-notification/task";
-import { cardFromAgent, mergeAgentStep, normalizeRuntimePhase, stepTitle } from "../agent-steps";
+import { cardFromAgent, normalizeRuntimePhase, stepTitle, stepsForEvent } from "../agent-steps";
 import { settleTerminalSteps } from "../task-view";
 import { attachAgentEvents } from "./agent-events";
 import { notifyAgentFinished, snapshotFromEvent } from "../agent-run";
@@ -534,7 +534,33 @@ export function useAgentStream(deps: AgentStreamDeps) {
       return;
     }
     const { existing, ownerId, owner, isCurrent, reply } = found;
-    if (existing && ["done", "failed", "cancelled", "interrupted"].includes(existing.status) && !done) return;
+    /*
+     * 任务已经收尾之后才到的**工具结果**仍然要收：断线 / 乱序时
+     * `finished` 可能先到，真实的 `tool_finished` 后到。丢掉它就会把一次
+     * 确实执行过的命令永久显示成「未执行 / 结果待核实」。
+     *
+     * 只接受权威的 `tool_finished`（带完整 stdout / stderr / 退出码）；
+     * 迟到的 `tool_started` / `approval_*` 会让已确认的终态看起来又跑起来了。
+     */
+    const confirmedTerminal =
+      existing?.status === "done" ||
+      existing?.status === "failed" ||
+      existing?.status === "cancelled";
+    const lateResult = Boolean(confirmedTerminal && !done && payload.kind === "tool_finished");
+    if (existing && confirmedTerminal && !done && !lateResult) return;
+    /*
+     * 重复 / 互相矛盾的结束事件：**保留已确认的终态**。
+     * `interrupted` 是前端推断，不是后端确认的终态，真正的结束事件可以修正它。
+     */
+    if (
+      confirmedTerminal &&
+      done &&
+      ((existing.status === "done" && payload.kind !== "finished") ||
+        (existing.status === "failed" && payload.kind !== "failed") ||
+        (existing.status === "cancelled" && payload.kind !== "cancelled"))
+    ) {
+      return;
+    }
 
     if (payload.kind === "tool_batch_finished") {
       if (reply?.role === "assistant") {
@@ -555,14 +581,37 @@ export function useAgentStream(deps: AgentStreamDeps) {
       return;
     }
 
-    const rawSteps =
-      snapshot?.steps ?? mergeAgentStep(agentStepsRef.current.get(payload.taskId) ?? [], payload);
+    /*
+     * 空快照不能清空已有步骤（见 `stepsForEvent`）。
+     *
+     * 终态事件会顺带生成一份 `steps: []` 的事件快照，唤醒 `waitForAgentRun`
+     * 后又走一遍终态快照；无条件采用它会把刚执行完的命令全部抹掉，展开明细
+     * 只剩消息标题、整组退化成「结果待核实」。
+     */
+    const rawSteps = stepsForEvent(
+      agentStepsRef.current.get(payload.taskId) ?? [],
+      snapshot,
+      payload,
+    );
+    /*
+     * 终态收尾要**留下状态来源**：运行中的步骤可能已经发出（结果未知），
+     * 待确认 / 未开始的步骤能确认没发出。只写 `skipped` 会让界面无法区分，
+     * 重开后不是把已发出的命令说成"未执行"，就是把没发出的说成"待核实"。
+     */
+    const settledBlocked = payload.kind === "cancelled" ? "cancelled" : "not_started";
     const steps = done
-      ? rawSteps.map((step) =>
-          step.state === "running" || step.state === "waiting" || step.state === "pending"
-            ? { ...step, state: "skipped", stale: step.stale || step.state === "running" }
-            : step,
-        )
+      ? rawSteps.map((step) => {
+          if (step.state !== "running" && step.state !== "waiting" && step.state !== "pending") {
+            return step;
+          }
+          const running = step.state === "running";
+          return {
+            ...step,
+            state: "skipped" as const,
+            stale: step.stale || running,
+            blocked: step.blocked ?? (running ? "uncertain" : settledBlocked),
+          };
+        })
       : rawSteps;
     agentStepsRef.current.set(payload.taskId, steps);
 
@@ -926,19 +975,26 @@ export function useAgentStream(deps: AgentStreamDeps) {
     }
 
     const status =
-      payload.kind === "finished"
-        ? "success"
-        : payload.kind === "failed"
-          ? "failed"
-          : payload.kind === "cancelled"
-            ? "cancelled"
-            : payload.kind === "approval_required" ||
-                payload.kind === "question_required"
-              ? "waiting"
-              : payload.kind === "approval_withdrawn" ||
-                  payload.kind === "question_answered"
-                ? "running"
-                : existing?.status ?? "running";
+      // 迟到结果只补步骤，不把已确认的终态改回运行中。
+      lateResult
+        ? existing?.status === "done"
+          ? "success"
+          : existing?.status === "failed"
+            ? "failed"
+            : "cancelled"
+        : payload.kind === "finished"
+          ? "success"
+          : payload.kind === "failed"
+            ? "failed"
+            : payload.kind === "cancelled"
+              ? "cancelled"
+              : payload.kind === "approval_required" ||
+                  payload.kind === "question_required"
+                ? "waiting"
+                : payload.kind === "approval_withdrawn" ||
+                    payload.kind === "question_answered"
+                  ? "running"
+                  : existing?.status ?? "running";
 
     const runtimePhase =
       terminal
@@ -966,7 +1022,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
       error: payload.kind === "failed" ? payload.message : undefined,
       cwd: payload.cwd ?? existing?.cwd,
       // 终态验证结论：由后端按真实步骤判定，前端只展示。
-      outcome: payload.outcome ?? null,
+      // 迟到结果没有新结论时保留原来那条，不能把已验证的任务清成"无结论"。
+      outcome: payload.outcome ?? existing?.outcome ?? null,
       runtimePhase,
       existing,
       t,

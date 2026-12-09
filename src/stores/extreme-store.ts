@@ -77,9 +77,9 @@ export interface TaskLocateRequest {
 
 let focusTaskLocateNonce = 0;
 
-/** 随用户消息一起发出的上下文卡片（<=200 字的引用回复 / 终端输出等，与输入框卡片同样式）。 */
+/** 随用户消息发送的文本上下文。 */
 export interface MessageContextCard {
-  kind: "quote" | "output" | "path" | "step" | "attachment";
+  kind: "quote" | "paste" | "output" | "path" | "step" | "attachment";
   label: string;
   text: string;
 }

@@ -230,9 +230,10 @@ function watchClose(sessionId: string, serverId: string) {
     closedWatchers.get(sessionId)?.();
     closedWatchers.delete(sessionId);
     useSessionStore.getState().remove(sessionId);
-    // 只在这台服务器正被超能使用时标成"未连接"。
-    if (useExtremeStore.getState().serverId === serverId) {
-      useExtremeStore.getState().markDisconnected(serverId);
+    const store = useExtremeStore.getState();
+    // 晚到的旧连接关闭事件不能清掉同一台服务器的新连接。
+    if (store.connections[serverId]?.sessionId === sessionId) {
+      store.markDisconnected(serverId);
     }
   }).then((unlisten) => {
     // 极快断开：listen 还没落定时事件已经来过，直接注销。

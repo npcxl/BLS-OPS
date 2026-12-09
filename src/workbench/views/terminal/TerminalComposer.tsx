@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { CurvedInput } from "@/components/ui/curved-input";
+import { TerminalCommandField } from "./TerminalCommandField";
+import { copyText } from "@/lib/clipboard";
 import { SquareTerminal } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import type { NginxEnvironment } from "@/api/types/environment";
@@ -44,7 +45,7 @@ function commonPrefixOf(list: ComposerItem[]): string {
  *    `docker`；目录/服务/容器异步补进来，不阻塞首选。
  * 2. **同一份列表**：界面只画前 5 条，键盘 ↑↓ 与 Tab 也只在**这 5 条**里走，
  *    不会选中屏幕上根本看不见的候选。
- * 3. **贴着光标**：位置来自 CurvedInput 报的**光标线段下端点**（视口坐标），
+ * 3. **贴着光标**：位置来自输入框报的**光标线段下端点**（视口坐标），
  *    候选栏用 `position: fixed` 独立定位，不受输入框宽度影响。
  */
 export function TerminalComposer({
@@ -102,7 +103,6 @@ export function TerminalComposer({
    */
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** 原生 input 的选区：有选区时 Ctrl+C 复制，而不是清草稿。 */
-  const [selection, setSelection] = useState({ start: 0, end: 0 });
   /**
    * Ctrl+Space 主动打开。
    *
@@ -230,7 +230,7 @@ export function TerminalComposer({
     visible.length > 0 &&
     autoAllowed;
 
-  // 光标坐标去抖：CurvedInput 每帧都报，等值也要跳过，否则形成渲染循环。
+  // 光标位置不变时复用状态，避免候选栏重复定位。
   const updateCaretPos = useCallback((next: { x: number; y: number } | null) => {
     setCaretPos((current) => {
       if (!next) return null;
@@ -391,19 +391,20 @@ export function TerminalComposer({
     <div
       className="shrink-0 border-t border-line-strong/45 bg-surface-1 px-3 pb-2 pt-2.5"
       onFocusCapture={(event) => {
-        if (event.target instanceof HTMLInputElement) setInputFocused(true);
+        if (event.target instanceof HTMLTextAreaElement) setInputFocused(true);
       }}
       onBlurCapture={(event) => {
-        if (event.target instanceof HTMLInputElement) setInputFocused(false);
+        if (event.target instanceof HTMLTextAreaElement) setInputFocused(false);
       }}
       onKeyDown={(event) => {
-        if (!(event.target instanceof HTMLInputElement)) return;
+        const field = event.target;
+        if (!(field instanceof HTMLTextAreaElement)) return;
         // 输入框里的 Ctrl+C 只清草稿，不发 SIGINT（中断走显式按钮）。
         if (event.key === "c" && event.ctrlKey && !event.nativeEvent.isComposing) {
           // 有选区 = 复制选中文字，**草稿保持原样**（这是用户的命令，不能清掉）。
-          if (selection.end > selection.start) {
+          if (field.selectionEnd > field.selectionStart) {
             event.preventDefault();
-            void navigator.clipboard?.writeText(text.slice(selection.start, selection.end));
+            void copyText(field.value.slice(field.selectionStart, field.selectionEnd));
             return;
           }
           // 没有选区才是"清草稿"（也不发 SIGINT，中断走显式按钮）。
@@ -542,6 +543,7 @@ export function TerminalComposer({
             return;
           }
           case "history": {
+            if (text.includes("\n")) return; // 多行草稿里先让上下键移动原生光标。
             event.preventDefault();
             recall(action.delta === 1 ? -1 : 1);
             return;
@@ -666,7 +668,7 @@ export function TerminalComposer({
       )}
 
       <div className="relative">
-        <CurvedInput
+        <TerminalCommandField
           value={text}
           onBeforeInput={(event) => {
             const suppressed = suppressedInputRef.current;
@@ -722,7 +724,6 @@ export function TerminalComposer({
             composingRef.current = next;
             setComposing(next);
           }}
-          onSelectionChange={setSelection}
           caretRequest={caretRequest}
           ghost={ghost}
           placeholder={
@@ -736,13 +737,6 @@ export function TerminalComposer({
           ariaLabel={t("Terminal command")}
           disabled={blocked}
           autoFocus={!blocked}
-          showButton
-          showIcon={false}
-          bend={14}
-          height={54}
-          fontSize={13}
-          cornerRadius={20}
-          shadowSize="sm"
         />
       </div>
 
@@ -750,7 +744,7 @@ export function TerminalComposer({
         <span>
           {barVisible
             ? t("1-6 pick · = / - page · Tab to fill · Esc to close")
-            : t("Tab fills the suggestion · Enter runs it · ↑↓ for history")}
+            : t("Tab to complete · Enter to run · Shift+Enter for a new line")}
         </span>
         <button
           type="button"

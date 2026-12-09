@@ -64,10 +64,11 @@ impl AppDb {
 /// 重启后仍能显示「已验证 / 部分完成」），v26 补 `cwd`（恢复执行时的起点目录），
 /// v27 补模型能力声明，v28 建 `extreme_workspaces`（对话正文也进数据库），
 /// v29 补 `extreme_tasks.changes_json`（文件变更随任务持久化），
-/// v30 建 `mcp_servers`（MCP 服务配置与能力缓存）。
+/// v30 建 `mcp_servers`（MCP 服务配置与能力缓存），v31/v32 建并补充
+/// `extreme_memories`，v33 建 `agent_operations`（写操作的意图、审批、结果与证据）。
 /// 这个常量还决定 `init()` 要不要在迁移前自动备份旧库 —— 落后于真实迁移步数
 /// 时，v18 的库会**跳过**那次备份直接升上来。
-pub const SCHEMA_VERSION: u32 = 32;
+pub const SCHEMA_VERSION: u32 = 33;
 
 /// Project and deployment tables (P3-2.2, P3-2.3).
 ///
@@ -907,6 +908,42 @@ CREATE INDEX IF NOT EXISTS idx_database_query_history_profile
 /// 数据库连接的配置表，供 `migrate()` 与新库初始化共用。
 pub const DATABASE_SCHEMA_SQL: &str = database_schema_sql!();
 
+/// 操作记录（v33）：每次会改变服务器状态的写入都留一条稳定记录。
+///
+/// `target_key` 是**归一后的资源键**（文件用规范化绝对路径、服务用具体单元名），
+/// 供资源锁与「同一目标上的历史操作」查询使用；`intent_json` / `approval_json` /
+/// `evidence_json` 存整份快照，字段还在演进时不必跟着改表。
+macro_rules! agent_operations_schema_sql {
+    () => {
+        r#"
+CREATE TABLE IF NOT EXISTS agent_operations (
+    id TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT,
+    task_id TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    account TEXT NOT NULL DEFAULT '',
+    target_kind TEXT NOT NULL,
+    target_key TEXT NOT NULL DEFAULT '',
+    intent_json TEXT NOT NULL DEFAULT '{}',
+    approval_json TEXT,
+    status TEXT NOT NULL,
+    backup_ref TEXT,
+    evidence_json TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_operations_task
+    ON agent_operations (task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_operations_target
+    ON agent_operations (server_id, target_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_operations_status
+    ON agent_operations (status, updated_at DESC);
+"#
+    };
+}
+
+pub const AGENT_OPERATIONS_SCHEMA_SQL: &str = agent_operations_schema_sql!();
+
 pub(crate) const SCHEMA_SQL: &str = concat!(
     r#"
 CREATE TABLE IF NOT EXISTS servers (
@@ -1015,7 +1052,8 @@ CREATE TABLE IF NOT EXISTS known_hosts (
     deployment_proposal_schema_sql!(),
     deployment_ai_schema_sql!(),
     deployment_session_schema_sql!(),
-    database_schema_sql!()
+    database_schema_sql!(),
+    agent_operations_schema_sql!()
 );
 
 pub(crate) fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
@@ -1422,6 +1460,14 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             "TEXT NOT NULL DEFAULT ''",
         )?;
         conn.pragma_update(None, "user_version", 32u32)?;
+    }
+    if version < 33 {
+        /*
+         * 操作记录（v33）：写操作在**发出之前**落一条 intent，拿到退出码后补结果；
+         * 断线或崩溃时停在"已发出、结果未知"，恢复时据此判断要不要重放。
+         */
+        conn.execute_batch(AGENT_OPERATIONS_SCHEMA_SQL)?;
+        conn.pragma_update(None, "user_version", 33u32)?;
     }
     Ok(())
 }

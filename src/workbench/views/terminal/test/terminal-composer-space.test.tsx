@@ -6,13 +6,13 @@ import { TerminalComposer } from "../TerminalComposer";
 /**
  * 弧形输入栏「空格 / Tab / 浮层」联动的组件级测试。
  *
- * CurvedInput 用受控 `<input>` 替身（真的 SVG 需要 `getSubStringLength` 等
+ * CurvedInput 用受控 `<textarea>` 替身（真的 SVG 需要 `getSubStringLength` 等
  * jsdom 不提供的 API），其余全部走真实逻辑：补全 hook 被 mock 成"永远有两条
  * 候选"，于是能否被 Tab 选中**只取决于浮层是否真的显示** —— 正是要验证的东西。
  */
 
-vi.mock("@/components/ui/curved-input", () => ({
-  CurvedInput: ({
+vi.mock("../TerminalCommandField", () => ({
+  TerminalCommandField: ({
     value,
     onChange,
     onCaretChange,
@@ -25,8 +25,8 @@ vi.mock("@/components/ui/curved-input", () => ({
   }) => {
     useEffect(() => onCaretPosition({ x: 100, y: 100 }), [onCaretPosition]);
     return (
-      <input
-        data-testid="curved-input"
+      <textarea
+        data-testid="terminal-command-field"
         value={value}
         onChange={(event) => {
           onChange(event.target.value);
@@ -92,7 +92,7 @@ beforeEach(async () => {
   await act(async () => {
     renderComposer();
   });
-  const input = holder.querySelector("input")!;
+  const input = holder.querySelector("textarea")!;
   await act(async () => input.focus());
 });
 
@@ -104,8 +104,8 @@ afterEach(async () => {
 
 /** 模拟用户输入（React 受控组件必须走原生 setter + input 事件）。 */
 async function type(value: string, caret?: number) {
-  const input = holder.querySelector<HTMLInputElement>("input")!;
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  const input = holder.querySelector<HTMLTextAreaElement>("textarea")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
     setter.call(input, value);
     // 光标位置决定"当前在编辑哪一段"：命令中间插入空格时必须能复现。
@@ -115,7 +115,7 @@ async function type(value: string, caret?: number) {
 }
 
 async function press(init: KeyboardEventInit) {
-  const input = holder.querySelector<HTMLInputElement>("input")!;
+  const input = holder.querySelector<HTMLTextAreaElement>("textarea")!;
   await act(async () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
   });
@@ -138,7 +138,7 @@ it("按空格只插入空格：浮层收起，Tab 不会填入隐藏候选", asy
 
   // 此时 Tab 被吞掉（不跳焦点），也不能把 `docker ` 改成任何候选。
   await press({ key: "Tab" });
-  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("docker ");
+  expect(holder.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("docker ");
 });
 
 it("空格后继续输入下一个词，浮层立刻回来", async () => {
@@ -162,7 +162,7 @@ it("Tab 填入带尾随空格的候选后，下一轮不会立即弹出", async 
   expect(candidate()).toBeTruthy();
 
   await press({ key: "Tab" });
-  const input = holder.querySelector<HTMLInputElement>("input")!;
+  const input = holder.querySelector<HTMLTextAreaElement>("textarea")!;
   // 填入的是"看到的那条"（首选 docker），并带上尾随空格。
   expect(input.value).toBe("docker ");
   // 尾随空格 = 刚结束一个词 → 浮层不在下一轮立刻弹出来。
@@ -176,7 +176,7 @@ it("命令中间插入空格后按 Tab：不填入隐藏候选，后续参数保
 
   await press({ key: "Tab" });
   // 既不填候选，也不破坏后面已经打好的参数。
-  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("docker  --tail 100");
+  expect(holder.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("docker  --tail 100");
 });
 
 it("Esc 收起后，远程候选晚到也不会重新弹出浮层", async () => {
@@ -194,7 +194,7 @@ it("Esc 收起后，远程候选晚到也不会重新弹出浮层", async () => 
 
   // 隐藏状态下 Tab 也不能填入任何东西。
   await press({ key: "Tab" });
-  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("docker");
+  expect(holder.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("docker");
 });
 
 it("候选栏可见时按数字 2 选中第 2 条，且屏蔽 macOS 中文输入法漏出的数字回声", async () => {
@@ -204,11 +204,11 @@ it("候选栏可见时按数字 2 选中第 2 条，且屏蔽 macOS 中文输入
   // 模拟 macOS WKWebView 开启中文输入法（但未触发 compositionstart）按数字 2：
   // keydown 报 key="Process" / code="Digit2" / isComposing=true，随后又派发 input="dock2"。
   await press({ key: "Process", code: "Digit2", isComposing: true });
-  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("dockerd ");
+  expect(holder.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("dockerd ");
 
   // WebKit 忽略 keydown.preventDefault() 补发的 "dock2" 必须被丢弃，不能把选好的候选覆盖成数字。
   await type("dock2");
-  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("dockerd ");
+  expect(holder.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("dockerd ");
 });
 
 it("候选栏可见时按左右方向键切换高亮候选，再用 Tab 填入", async () => {
@@ -218,5 +218,5 @@ it("候选栏可见时按左右方向键切换高亮候选，再用 Tab 填入",
   // 按右方向键从第 1 条（docker）切到第 2 条（dockerd），按 Tab 填入 dockerd。
   await press({ key: "ArrowRight" });
   await press({ key: "Tab" });
-  expect(holder.querySelector<HTMLInputElement>("input")!.value).toBe("dockerd ");
+  expect(holder.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("dockerd ");
 });

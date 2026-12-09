@@ -142,11 +142,23 @@ export function runReport(
 ): ExecutionReport {
   const done = steps.filter((step) => step.state === "success").length;
   const failed = steps.filter((step) => step.state === "failed").length;
+  // 未执行的步骤不是"通过"：全部通过的前提是它们真的跑过。
+  const skipped = steps.filter((step) => step.state === "skipped").length;
   if (steps.length === 0) {
     return { id: "run", status: "failed", title: t("没有可执行的步骤") };
   }
-  if (failed === 0) {
+  if (failed === 0 && skipped === 0) {
     return { id: "run", status: "success", title: t("{{n}} 个步骤全部通过", { n: done }) };
+  }
+  if (failed === 0) {
+    return {
+      id: "run",
+      status: "partial",
+      title:
+        done > 0
+          ? t("{{ok}} 个步骤通过，{{skipped}} 个未执行", { ok: done, skipped })
+          : t("{{skipped}} 个步骤未执行", { skipped }),
+    };
   }
   return {
     id: "run",

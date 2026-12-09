@@ -11,15 +11,21 @@ import { renderChecks } from "../checks";
 import { PERMISSION_HINT } from "../permissions";
 import {
   historyFor,
+  isInlineTextContext,
   missingPickedHint,
   outputInstruction,
   pickedLines,
   renderManifest,
+  renderContextCardText,
 } from "../chat-context";
 import { MAX_ATTACH_CHARS, MAX_FOCUS_CHARS, MAX_TOTAL_ATTACH_CHARS } from "../attachments";
 
 /** 本条消息自带的会话内文本（粘贴 / 引用 / 终端输出）整体字数上限；更长时明确标注截断，由 Rust 侧再按 token 预算裁剪。 */
 const MAX_INLINE_CHARS = 60_000;
+
+function renderContextCards(message: ExtremeMessage, en: boolean): string {
+  return (message.contextCards ?? []).map((card) => renderContextCardText(card, en)).join("\n\n");
+}
 
 /** 解析某条消息自带的会话内文本片段：优先会话里的附件，其次回落到消息快照里保存的正文。 */
 function inlineFilesOf(
@@ -77,6 +83,7 @@ import type { TaskCardModel } from "../task-view";
 import { sessionFacts } from "../session-facts";
 import type { ExtremeMemory } from "@/api/types/extreme";
 import { CAPABILITY_EN } from "./helpers";
+import { securityAuditEnabled, securityAuditGuidance } from "../security-audit";
 
 export type PromptTurn = { role: "system" | "user" | "assistant"; content: string };
 
@@ -84,7 +91,15 @@ export function buildMessages(
   message: ExtremeMessage,
   scope: ActionScope,
   history: ExtremeMessage[],
-  ctx: { locale: string; historicalTasks?: Record<string, TaskCardModel>; memories?: ExtremeMemory[]; memoryStatus?: string; historyWarning?: string },
+  ctx: {
+    locale: string;
+    historicalTasks?: Record<string, TaskCardModel>;
+    memories?: ExtremeMemory[];
+    memoryStatus?: string;
+    historyWarning?: string;
+    /** 本轮实际启用的内置技能 id（含按意图临时启用的安全巡检）。 */
+    builtins?: string[];
+  },
 ): PromptTurn[] {
   const { locale } = ctx;
   // 快照别名：函数体读的都是发起时的值，不是"现在前台是谁"。
@@ -260,6 +275,14 @@ export function buildMessages(
             .map((command) => `- ${command}`)
             .join("\n")}`,
     );
+  }
+  /*
+   * 内置技能「服务器安全巡检」：范围 / 证据 / 报告格式只在这里注入一次。
+   * 勾选了技能，或用户这句话本身就是安全巡检意图，都按技能要求执行；
+   * 普通问题不会被这段提示词改变。
+   */
+  if (securityAuditEnabled(ctx.builtins, message.text)) {
+    lines.push(securityAuditGuidance(en));
   }
   /*
    * **附件清单始终发送**（含二进制）。
@@ -484,7 +507,7 @@ export function buildMessages(
           MAX_ATTACH_CHARS,
           en,
         );
-        const content = earlierInline ? `${base}${base ? "\n\n" : ""}${earlierInline}` : base;
+        const content = [renderContextCards(turn, en), base, earlierInline].filter(Boolean).join("\n\n");
         return content.trim() ? [{ role: turn.role, content }] : [];
       })
     : historyFor(chatPrefs.context, priorTurns).map((turn) => ({ role: turn.role, content: turn.text }));
@@ -521,22 +544,16 @@ export function buildMessages(
           `本次请求使用下列附件的确切服务器路径。路径不存在或不可读时，指出具体附件并暂停依赖它的操作。不要搜索或替换成历史同名文件。\n` +
           renderManifest(filesForThisTurn)
       : "";
-  const contextCardsBlock =
-    message.contextCards && message.contextCards.length > 0
-      ? `${message.contextCards
-          .map((card) =>
-            en
-              ? `[${card.label}]\n${card.text.trim()}`
-              : `【${card.label}】\n${card.text.trim()}`,
-          )
-          .join("\n\n")}\n\n`
-      : "";
+  const contextCards = renderContextCards(message, en);
+  const contextCardsBlock = contextCards ? `${contextCards}\n\n` : "";
   const currentInline = inlineTextBlock(inlineFilesOf(message, attachments), MAX_INLINE_CHARS, en);
   const userBody = message.text.trim()
     ? `${contextCardsBlock}${message.text}`
-    : contextCardsBlock || currentInline
-      ? `${contextCardsBlock}${en ? "Please handle based on the content provided with this message." : "请结合本条消息附带的内容处理。"}`
-      : "";
+    : message.contextCards?.some(isInlineTextContext)
+      ? contextCards
+      : contextCardsBlock || currentInline
+        ? `${contextCardsBlock}${en ? "Please handle based on the content provided with this message." : "请结合本条消息附带的内容处理。"}`
+        : "";
   const userContent = `${userBody}${currentInline ? `\n\n${currentInline}` : ""}${messageFilesBlock}`;
   return [
     { role: "system" as const, content: lines.join("\n") },

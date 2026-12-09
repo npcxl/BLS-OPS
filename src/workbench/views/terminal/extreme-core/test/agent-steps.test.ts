@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentEvent, AgentStep } from "@/api/types/agent";
+import type { AgentEvent, AgentSnapshot, AgentStep } from "@/api/types/agent";
 import {
   agentSummary,
   cardFromAgent,
@@ -7,6 +7,7 @@ import {
   mergeAgentStep,
   riskLabel,
   stepTitle,
+  stepsForEvent,
   toDeploySteps,
   type Translate,
 } from "../agent-steps";
@@ -528,5 +529,36 @@ describe("内部纠错 / 权限拦截的分类", () => {
     expect(card.steps[0].state).toBe("success");
     expect(card.steps[1].state).toBe("skipped");
     expect(card.steps[1].detail).toContain("任务已停止，此步骤未完成");
+  });
+
+  it("全部被拦下时摘要不冒充「已完成」", () => {
+    let steps = mergeAgentStep([], started({ state: "running" }));
+    steps = mergeAgentStep(
+      steps,
+      finished({ state: "skipped", category: "denied", blocked: "read_only", exitCode: null }),
+    );
+    expect(agentSummary(steps, "success", null, t)).toBe("没有步骤完成：1 步未执行");
+  });
+});
+
+describe("终态事件与快照的步骤来源", () => {
+  it("事件快照没有步骤时保留已执行步骤", () => {
+    let steps = mergeAgentStep([], started({ state: "running" }));
+    steps = mergeAgentStep(steps, finished({ state: "success", stdout: "ok", exitCode: 0 }));
+    const snapshot = { taskId: "task-1", status: "success", steps: [] } as unknown as AgentSnapshot;
+    // 终态事件顺带生成的快照没有步骤：不能拿它清空本地已收到的命令。
+    expect(stepsForEvent(steps, snapshot, { taskId: "task-1", kind: "finished" })).toEqual(steps);
+  });
+
+  it("快照真的带回步骤时才覆盖本地（重进 / 轮询恢复）", () => {
+    const restored = [
+      {
+        ...mergeAgentStep([], started())[0],
+        state: "success" as const,
+        stdout: "restored",
+      },
+    ];
+    const snapshot = { taskId: "task-1", status: "success", steps: restored } as unknown as AgentSnapshot;
+    expect(stepsForEvent([], snapshot, { taskId: "task-1", kind: "finished" })).toBe(restored);
   });
 });

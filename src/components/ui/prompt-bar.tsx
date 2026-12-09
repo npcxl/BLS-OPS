@@ -117,6 +117,8 @@ export interface PromptBarProps {
   renderAttachmentPreview?: (file: string, index: number) => ReactNode;
   /** 拦截纯文本粘贴：返回 true 表示调用方已接管（例如转为 `.txt` 附件），阻止写入输入框。 */
   onPasteText?: (text: string) => boolean;
+  /** Optional inline material shown inside the editor, directly above the text field. */
+  editorPrefix?: ReactNode;
   placeholder?: string;
   sources?: PromptBarSource[];
   commands?: PromptBarCommand[];
@@ -281,6 +283,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onRemoveAttachmentAt,
   renderAttachmentPreview,
   onPasteText,
+  editorPrefix,
   background = '#27272a',
   color = '#f5f5f5',
   menuBackground = '#323236',
@@ -931,6 +934,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           </div>
         ) : null}
 
+        {editorPrefix}
         <textarea
           ref={inputRef}
           className="block w-full resize-none border-0 bg-transparent p-0 text-13 leading-[22px] text-inherit outline-none [font:inherit] [overflow-wrap:anywhere] placeholder:[color:color-mix(in_srgb,var(--pb-ink)_45%,transparent)] [@media(pointer:coarse)]:text-[16px]"

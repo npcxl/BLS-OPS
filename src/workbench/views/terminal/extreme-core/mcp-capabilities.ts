@@ -8,6 +8,7 @@
 
 export type BuiltinMcpId =
   | "inspect"
+  | "security"
   | "logs"
   | "files"
   | "dns"
@@ -38,6 +39,8 @@ export interface BuiltinMcpSkill {
   detail: string;
   /** 需要哪项探测结论；没有 = 只要 SSH 连接就可用。 */
   requires?: "docker" | "nginx" | "systemd" | "database" | "dns";
+  /** 默认是否勾选；缺省 = 可用即勾选。需要用户按需启用的技能这里写 false。 */
+  defaultEnabled?: boolean;
 }
 
 export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
@@ -46,6 +49,18 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     name: "服务器巡检",
     summary: "查看系统状态、进程、端口与资源",
     detail: "通过当前 SSH 连接执行只读命令，适合先了解机器现状。",
+  },
+  {
+    id: "security",
+    name: "服务器安全巡检",
+    summary: "检查暴露面、账号权限、补丁、异常登录与持久化",
+    detail:
+      "只读巡检：先确定范围，再按证据覆盖资产、SSH、补丁、Web/TLS、数据库、凭证、日志与备份；遇到 Docker / K8s / 云资源按实际权限扩展。",
+    /*
+     * 不默认勾选：巡检提示词只应在用户要安全巡检（或手动勾选）时出现，
+     * 否则每条普通对话都会被加上一整段安全要求。
+     */
+    defaultEnabled: false,
   },
   {
     id: "logs",

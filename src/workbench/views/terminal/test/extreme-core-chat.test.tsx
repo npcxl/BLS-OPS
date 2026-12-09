@@ -169,16 +169,14 @@ it("shows structured chat errors and retries the original message once", async (
     await submit(holder, "你是谁");
     expect(holder.textContent).toContain("API Key 无效");
 
-    // 任务按钮已全部移除：错误条只提示「回复重试」，重试走同一条聊天路由。
-    expect(holder.textContent).toContain("回复「重试」");
+    expect([...holder.querySelectorAll("button")].some((button) => button.textContent?.trim() === "重试")).toBe(true);
     await submit(holder, "你是谁");
     await flushAgent();
     expect(holder.textContent).toContain("你好，我是超能助手。");
     expect(useExtremeStore.getState().tasks[run.mock.calls[1][0].taskId]?.status).toBe("done");
 
     /*
-     * 重试现在是**再发一条消息**（没有按钮），所以对话里会有两条提问；
-     * 关键是第二次请求带上了用户的话，并且 taskId 每次独立（取消用它定向）。
+     * 手动重新提交同一句时保留两个气泡，并分别使用独立的任务 ID。
      */
     expect(useExtremeStore.getState().messages.filter((message) => message.role === "user")).toHaveLength(2);
     const first = run.mock.calls[0][0].taskId;
@@ -1321,8 +1319,8 @@ it("重进时发现任务已结束：补上结论与卡片", async () => {
     expect(useExtremeStore.getState().messages.find((message) => message.id === "m-reply")?.text).toContain("机器正常");
     expect(useExtremeStore.getState().messages.find((message) => message.id === "m-later-reply")?.text).toBe("后来问题的回答");
     expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("处理过程");
-    // 计数说的是"执行了几个操作"，不再暴露"工具调用"这类内部说法。
-    expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("1 个操作");
+    // 计数说的是真实结果，不再暴露"工具调用"这类内部说法。
+    expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("1 项成功");
     expect(holder.textContent).not.toContain("工具调用 ·");
   } finally {
     await act(async () => root.unmount());
@@ -1409,6 +1407,71 @@ it("新建任务选择服务器后创建空白对话", async () => {
     useSessionStore.getState().remove(sessionId);
     useDomainStore.setState({ servers: previousServers });
     liveSession.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("点击错误条的重试会先恢复断开的 SSH，再用新会话提交原问题", async () => {
+  const server = { ...emptyServer(), id: "retry-server", name: "retry", host: "203.0.113.82", port: 22 };
+  const oldSession = "retry-disconnected";
+  const previousServers = useDomainStore.getState().servers;
+  const language = i18n.language;
+  const run = vi.spyOn(opsApi, "aiAgentRun")
+    .mockRejectedValueOnce({ stage: "ai", message: "SSH 会话已断开" })
+    .mockImplementation(async ({ taskId }) => snapshot({ taskId, status: "success", content: "检查完成" }));
+  const status = vi.spyOn(opsApi, "sshStatus").mockImplementation(async (id) => id !== oldSession);
+  const connect = vi.spyOn(opsApi, "sshConnectMonitor")
+    .mockRejectedValueOnce(new Error("暂时无法连接"))
+    .mockImplementation(async ({ sessionId }) => ({
+      status: "connected", session_id: sessionId, host: server.host, port: server.port,
+      fingerprint: "SHA256:test", fingerprint_type: "ssh-ed25519",
+    }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  await i18n.changeLanguage("zh-CN");
+  useDomainStore.setState({ servers: [server] });
+  useExtremeStore.getState().enter(server.id, server.name, oldSession, server.host);
+  const retryButton = () => Array.from(holder.querySelectorAll("button")).find(
+    (button) => button.textContent?.trim() === "重试",
+  )!;
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "看看这台机器");
+    await flushAgent();
+    const owner = useExtremeStore.getState().workspaceId;
+    expect(retryButton()).toBeTruthy();
+    const disconnected = holder.querySelector('[data-testid="server-connection-popover"]');
+    expect(disconnected?.getAttribute("data-state")).toBe("disconnected");
+    expect(disconnected?.textContent).toContain("重新连接");
+
+    await act(async () => retryButton().click());
+    expect(holder.textContent).toContain("暂时无法连接");
+    expect(run).toHaveBeenCalledTimes(1);
+
+    await act(async () => retryButton().click());
+    await flushAgent();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(2);
+    const retried = run.mock.calls[1][0];
+    expect(retried).toMatchObject({
+      workspaceId: owner, serverId: server.id, sessionId: connect.mock.calls[1][0].sessionId,
+    });
+    expect(retried.sessionId).not.toBe(oldSession);
+    const retriedMessages = retried.messages;
+    expect(retriedMessages[retriedMessages.length - 1]).toMatchObject({ role: "user", content: "看看这台机器" });
+    expect(useExtremeStore.getState().messages.filter((message) => message.role === "user")).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    for (const [request] of connect.mock.calls) useSessionStore.getState().remove(request.sessionId);
+    useDomainStore.setState({ servers: previousServers });
+    run.mockRestore();
+    connect.mockRestore();
+    status.mockRestore();
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);
@@ -3061,9 +3124,11 @@ it("深色欢迎页挂载 Galaxy，进入对话后卸载背景", async () => {
 
 it("气泡下有复制 / 引用 / 编辑，编辑与引用把文本送回输入框并聚焦末尾", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const replyText = `第一行\n第二行\n第三行\n第四行\n第五行\n${"引用内容".repeat(60)}\n引用结尾`;
+  const pastedText = `${"粘贴内容\n".repeat(45)}粘贴结尾`;
   const snap = vi
     .spyOn(opsApi, "aiAgentSnapshot")
-    .mockImplementation(async (taskId) => snapshot({ taskId, content: "第一行\n第二行" }));
+    .mockImplementation(async (taskId) => snapshot({ taskId, content: replyText }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -3096,23 +3161,41 @@ it("气泡下有复制 / 引用 / 编辑，编辑与引用把文本送回输入�
     expect(textarea.value).toBe("看这段日志");
     expect(textarea.selectionStart).toBe(textarea.value.length);
 
-    // 引用单独列卡片，草稿和发送仍保留完整的引用内容。
+    // 引用显示在输入框内部，草稿和发送仍保留完整原文。
     await act(async () => reply[1].click());
     expect(textarea.value).toBe("看这段日志");
     expect(textarea.selectionStart).toBe(textarea.value.length);
-    const card = holder.querySelector(".extreme-context-card")!;
-    expect(card.textContent).toContain("引用回复");
-    expect(card.querySelector(".extreme-context-card-text")?.textContent).toBe("第一行\n第二行");
+    const card = holder.querySelector('[role="presentation"] .extreme-draft-text-reference')!;
+    expect(card.textContent).toContain("引用文本");
+    expect(card.querySelector(".extreme-draft-text-original")?.textContent).toBe(replyText);
+    expect(card.querySelector("details")?.open).toBe(false);
     // 引用单独成卡片：草稿只保留用户正文，发送时再由卡片拼成引用块。
     expect(useExtremeStore.getState().draft).toBe("看这段日志");
     await act(async () => card.querySelector<HTMLButtonElement>('button[aria-label="移除引用"]')!.click());
-    expect(holder.querySelector(".extreme-context-card")).toBeNull();
+    expect(holder.querySelector(".extreme-draft-text-reference")).toBeNull();
     expect(textarea.value).toBe("看这段日志");
     await act(async () => reply[1].click());
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => pastedText } });
+    await act(async () => textarea.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(true);
+    expect(holder.querySelector("[data-extreme-composer]")?.textContent).toContain("粘贴文本");
+    expect(useExtremeStore.getState().attachments).toHaveLength(0);
     await submit(holder, "继续分析");
     await flushAgent();
     // 引用随发送一起带给后端（结构化卡片，不再拼进草稿正文）。
-    expect(JSON.stringify(run.mock.calls[1])).toContain("第一行");
+    const request = JSON.stringify(run.mock.calls[1]);
+    expect(request).toContain("引用结尾");
+    expect(request).toContain("粘贴结尾");
+    expect(request).not.toMatch(/(?:pasted-text|quoted-reply)\.txt/);
+    expect(request).not.toContain("【引用文本】");
+    expect(request).not.toContain("【粘贴文本】");
+    const body = holder.querySelector('[data-role="user"] .extreme-inline-message-text')!;
+    expect(body.textContent).toBe(`${replyText}\n\n${pastedText}\n\n继续分析`);
+    expect(body.getAttribute("data-collapsed")).toBe("true");
+    const toggle = body.parentElement!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!;
+    await act(async () => toggle.click());
+    expect(body.getAttribute("data-collapsed")).toBe("false");
     // 引用卡清理由 ask 的受理回调负责，不在这里重复断言 DOM 时序。
   } finally {
     await act(async () => root.unmount());
@@ -3274,6 +3357,119 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
     providers.mockRestore();
     vi.unstubAllGlobals();
     Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("结束事件先到、工具结果晚到时保留终态并修正步骤", async () => {
+  let finish!: (value: AgentSnapshot) => void;
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
+    () => new Promise<AgentSnapshot>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ status: "running" }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const sessionId = "extreme-late-result-test";
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.77");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "重启 nginx");
+    const taskId = run.mock.calls[0][0].taskId;
+
+    await emitAgent({
+      taskId,
+      kind: "tool_started",
+      stepIndex: 0,
+      callId: "call-late-1",
+      tool: "run_shell",
+      state: "running",
+      command: "systemctl restart nginx",
+      risk: "write",
+    });
+    // 结束事件先到：这一步只能先收尾成「结果待核实」，不能当成未执行。
+    await emitAgent({ taskId, kind: "finished", content: "已执行。", model: "test-model" });
+    await flushAgent();
+    let card = useExtremeStore.getState().tasks[taskId];
+    expect(card?.status).toBe("done");
+    expect(card?.steps[0]?.state).toBe("skipped");
+    expect(card?.steps[0]?.stale).toBe(true);
+
+    // 真实结果晚到：保留已确认的终态，但把这一步改成真实执行结果。
+    await emitAgent({
+      taskId,
+      kind: "tool_finished",
+      stepIndex: 0,
+      callId: "call-late-1",
+      tool: "run_shell",
+      state: "success",
+      stdout: "ok",
+      exitCode: 0,
+      category: "executed",
+    });
+    await flushAgent();
+    card = useExtremeStore.getState().tasks[taskId];
+    expect(card?.status).toBe("done");
+    expect(card?.steps[0]?.state).toBe("success");
+    expect(card?.steps[0]?.stale).toBeFalsy();
+    expect(card?.steps[0]?.stdout).toBe("ok");
+
+    // 重复的结束事件不能把已确认的步骤改回去。
+    await emitAgent({ taskId, kind: "finished", content: "已执行。", model: "test-model" });
+    await flushAgent();
+    card = useExtremeStore.getState().tasks[taskId];
+    expect(card?.steps[0]?.state).toBe("success");
+    finish(snapshot({ taskId, status: "success", content: "已执行。" }));
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    run.mockRestore();
+    snap.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("从普通对话入口按意图启用安全巡检技能", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot({ content: "巡检完成。" }));
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ content: "巡检完成。" }));
+  const mcp = vi.spyOn(opsApi, "mcpServerList").mockResolvedValue([]);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const sessionId = "extreme-security-skill-test";
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  channels.clear();
+  useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.88");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "检查一下这台服务器的安全");
+    await flushAgent();
+    expect(run).toHaveBeenCalledTimes(1);
+    const request = run.mock.calls[0][0];
+    // 技能按意图启用，不要求用户先手动勾选。
+    expect(request.enabledBuiltins).toContain("security");
+    const system = request.messages.map((message) => message.content).join("\n");
+    expect(system).toContain("内置技能：服务器安全巡检");
+    expect(system).toContain("只检查相关范围");
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    useExtremeStore.setState({ modelSettings: {} });
+    run.mockRestore();
+    snap.mockRestore();
+    mcp.mockRestore();
+    vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);
   }

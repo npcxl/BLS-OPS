@@ -105,7 +105,12 @@ export function selectionForScope(input: {
     const available = builtinAvailable(skill, input.probe, input.connected);
     return (
       available &&
-      chosen({ bySession: input.bySession }, key, `builtin:${skill.id}`, available)
+      chosen(
+        { bySession: input.bySession },
+        key,
+        `builtin:${skill.id}`,
+        available && (skill.defaultEnabled ?? true),
+      )
     );
   }).map((skill) => skill.id);
   const selected = new Set(
@@ -388,7 +393,7 @@ export function useMcpCapabilities(input: {
         source: "BLS-OPS 内置",
         detail: skill.detail,
         available,
-        enabled: chosen({ bySession }, sessionKey, id, available),
+        enabled: chosen({ bySession }, sessionKey, id, available && (skill.defaultEnabled ?? true)),
         status,
       };
     });

@@ -12,6 +12,7 @@ import { useExtremeStore } from "@/stores/extreme-store";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { TaskSteps } from "./TaskSteps";
 import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
+import { deployStepOutcome, distributionLabels, tallyOutcomes } from "./step-state";
 import { durationText } from "./format-time";
 
 export function isAgentActivity(task: TaskCardModel) {
@@ -202,13 +203,13 @@ export function AgentActivity({
             ? t(task.steps.length ? "正在执行" : "正在分析请求")
             : t("处理过程");
   /*
-   * 计数只说用户关心的两件事：真正执行过几次、几次没有执行。
-   * 内部纠错不能算进"执行过"，也不能被悄悄丢掉（它们确实没有跑）。
+   * 计数只说真实结果：成功 / 失败 / 未执行 / 待核实。
+   * 内部纠错与权限拦截不再被算成"执行过的操作"。
    */
-  const executedCount = task.steps.filter(
-    (step) => step.category !== "internal" && step.category !== "denied",
-  ).length;
-  const skippedCount = task.steps.length - executedCount;
+  const tally = tallyOutcomes(
+    task.steps.map((step) => deployStepOutcome(step, { ended: settled(task) })),
+  );
+  const distribution = distributionLabels(tally, t).join(" · ");
   return (
     <>
       <Think
@@ -224,8 +225,7 @@ export function AgentActivity({
             <span>{label}</span>
             {task.steps.length > 0 && (
               <span className="text-fg-muted">
-                {t("{{n}} 个操作", { n: executedCount })}
-                {skippedCount > 0 && ` · ${t("{{n}} 次未执行", { n: skippedCount })}`}
+                {distribution || t("{{n}} 个操作", { n: tally.total })}
               </span>
             )}
             {/* 完成后显示**真实执行耗时**（createdAt → 最后一次 updatedAt），不是当前时刻减开始。 */}

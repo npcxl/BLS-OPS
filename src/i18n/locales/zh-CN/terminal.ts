@@ -19,6 +19,7 @@ export default {
   "Paste failed — the clipboard could not be read": "粘贴失败——无法读取剪贴板",
   "Terminal input could not be sent": "终端输入发送失败",
   "Paste multiple lines?": "粘贴多行文本？",
+  "Tab to complete · Enter to run · Shift+Enter for a new line": "Tab 补全 · 回车执行 · Shift+回车换行",
   "This terminal may execute pasted lines immediately.": "当前终端可能会立即执行粘贴的命令。",
   "Split Vertically": "垂直分栏",
   "Split Horizontally": "水平分栏",

@@ -18,9 +18,10 @@ import PromptBar, {
 import { FileKindIcon } from "./FileKindIcon";
 import { PERMISSION_HINT, type PermissionMode } from "./permissions";
 import { EC } from "./theme";
-import { PICKED_KIND_LABEL, type ContextMode, type PickedContext } from "./chat-context";
+import { PICKED_KIND_LABEL, type ContextMode, type DraftTextCard, type PickedContext } from "./chat-context";
 import { ComposerMenu } from "./ComposerMenu";
 import { ComposerContextCard } from "./ComposerContextCard";
+import { DraftTextReference } from "./InlineMessageText";
 import { ComposerMcpMenu } from "./view/ComposerMcpMenu";
 import type { McpCapabilityState } from "./view/use-mcp-capabilities";
 import {
@@ -40,8 +41,8 @@ export interface ComposerPanelProps {
   /** 草稿：唯一来源是页面，这里只读写。 */
   draft: string;
   onDraftChange: (value: string) => void;
-  quotes?: readonly { messageId: string; text: string }[];
-  onRemoveQuote?: (index: number) => void;
+  textCards?: readonly DraftTextCard[];
+  onRemoveTextCard?: (id: string) => void;
   /** 点击发送那一刻锁定模型 / 强度 / 预算，页面后续只认这份快照。 */
   onSend: (text: string, selection: ModelSelection, modeOverride?: "steer" | "queue") => void;
   /** 停止：整个聊天区**唯一**的停止入口（Prompt Bar 右下角那个键）。 */
@@ -307,8 +308,8 @@ export function ComposerPanel({
   onContextModeChange,
   picked,
   onRemovePicked,
-  quotes = [],
-  onRemoveQuote,
+  textCards = [],
+  onRemoveTextCard,
   providers,
   providerId,
   onProviderChange,
@@ -546,20 +547,11 @@ export function ComposerPanel({
       {/* 与正文同一把尺子：不封顶，随容器铺满（两侧留白由 `extreme-core-composer` 的内边距控制）。 */}
       <div data-extreme-composer className="extreme-core-composer mx-auto w-full">
         {/* 材料在任何范围下都会发出去，所以在任何范围下都要显示（发送前能看到）。 */}
-        {(focusLabel || picked.length > 0 || quotes.length > 0) && (
+        {(focusLabel || picked.length > 0) && (
           <div className="extreme-context-cards">
             {focusLabel && (
               <ComposerContextCard label={t("正在讨论")} text={focusLabel} removeLabel={t("取消关注")} onRemove={onClearFocus} />
             )}
-            {quotes.map((quote, index) => (
-              <ComposerContextCard
-                key={`${quote.messageId}:${index}`}
-                label={t("引用回复")}
-                text={quote.text}
-                removeLabel={t("移除引用")}
-                onRemove={() => onRemoveQuote?.(index)}
-              />
-            ))}
             {picked.map((item) => (
               <ComposerContextCard
                 key={item.id}
@@ -574,10 +566,15 @@ export function ComposerPanel({
         )}
 
         <PromptBar
+          editorPrefix={textCards.length > 0 && (
+            <div className="min-w-0 space-y-1">
+              {textCards.map((card) => <DraftTextReference key={card.id} card={card} onRemove={() => onRemoveTextCard?.(card.id)} />)}
+            </div>
+          )}
           className="extreme-core-prompt-bar"
           value={draft}
           canSendWithoutText={
-            quotes.length > 0 || picked.length > 0 || selectedAttachments.length > 0
+            textCards.length > 0 || picked.length > 0 || selectedAttachments.length > 0
           }
           onChange={onDraftChange}
           attachments={selectedAttachments}

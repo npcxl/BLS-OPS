@@ -905,10 +905,7 @@ mod workspace_tests {
         )
         .expect("sync");
         let rows = read_workspaces(&conn).expect("list");
-        assert!(!rows[0]["draft"]
-            .as_str()
-            .unwrap()
-            .contains("draft-secret"));
+        assert!(!rows[0]["draft"].as_str().unwrap().contains("draft-secret"));
         let message = &rows[0]["messages"][0];
         assert!(!message["text"].as_str().unwrap().contains("hunter2"));
         assert!(message["text"].as_str().unwrap().contains("keep me"));

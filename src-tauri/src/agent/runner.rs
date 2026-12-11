@@ -5506,30 +5506,30 @@ pub(crate) async fn run_loop(
                         let mut sent = 0usize;
                         let mut last_stderr = false;
                         let emit = |sent: usize, to_stderr: bool, piece: String| -> usize {
-                                if piece.is_empty() || sent >= LIVE_OUTPUT_LIMIT {
-                                    return sent;
-                                }
-                                let mut take = piece.len().min(LIVE_OUTPUT_LIMIT - sent);
-                                while take < piece.len() && !piece.is_char_boundary(take) {
-                                    take -= 1;
-                                }
-                                if take == 0 {
-                                    return sent;
-                                }
-                                let next = sent + take;
-                                let mut event = AgentEvent::new(&task_id, "tool_output");
-                                event.step_index = Some(index);
-                                event.cwd = Some(step_cwd.clone());
-                                // 字节切片按字符边界切过，`take` 处一定是合法边界。
-                                let piece = piece[..take].to_string();
-                                if to_stderr {
-                                    event.stderr = Some(piece);
-                                } else {
-                                    event.stdout = Some(piece);
-                                }
-                                emitter(event);
-                                next
-                            };
+                            if piece.is_empty() || sent >= LIVE_OUTPUT_LIMIT {
+                                return sent;
+                            }
+                            let mut take = piece.len().min(LIVE_OUTPUT_LIMIT - sent);
+                            while take < piece.len() && !piece.is_char_boundary(take) {
+                                take -= 1;
+                            }
+                            if take == 0 {
+                                return sent;
+                            }
+                            let next = sent + take;
+                            let mut event = AgentEvent::new(&task_id, "tool_output");
+                            event.step_index = Some(index);
+                            event.cwd = Some(step_cwd.clone());
+                            // 字节切片按字符边界切过，`take` 处一定是合法边界。
+                            let piece = piece[..take].to_string();
+                            if to_stderr {
+                                event.stderr = Some(piece);
+                            } else {
+                                event.stdout = Some(piece);
+                            }
+                            emitter(event);
+                            next
+                        };
                         while let Some(chunk) = chunks.recv().await {
                             let (to_stderr, bytes) = match chunk {
                                 ExecChunk::Stdout(bytes) => (false, bytes),

@@ -53,6 +53,7 @@ import { CopyNotice, useCopyFeedback } from "@/components/ui/copy-feedback";
 import { NoticePill, type NoticeTone } from "@/components/ui/copy-notice-surface";
 import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 
+import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading";
 import { ErrorText, Modal, fieldClass } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
@@ -1942,8 +1943,18 @@ export function TableBrowser({
           )}
 
           <div className="min-h-0 flex-1">
-            {!result && !error ? (
+            {!result && !error && session && session.state !== "lost" ? (
               <LoadingState className="h-full" />
+            ) : !result || !session || session.state === "lost" ? (
+              <EmptyState
+                className="h-full"
+                title={
+                  !session || session.state === "lost"
+                    ? t("数据库未连接")
+                    : t("无法加载表数据")
+                }
+                description={error ?? undefined}
+              />
             ) : (
             // 行号起点用 pageIndex*pageSize：`result.offset` 是 Rust 返回的
             // **下一页起点**（后端已 += 本页行数），首页会被显示成 101 开始。

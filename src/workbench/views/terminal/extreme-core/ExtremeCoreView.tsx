@@ -4144,13 +4144,14 @@ export function ExtremeCoreView() {
               <ServiceDetailPane
                 target={workspaceId ? serviceDetailTargetByWorkspace[workspaceId] : undefined}
                 fallbackSessionId={sessionId}
+                onReconnect={reconnect}
                 onOpenRemotePath={(path) => {
                   const service = workspaceId ? serviceDetailTargetByWorkspace[workspaceId]?.service : undefined;
                   if (!service) return;
                   void openWorkspaceTarget({
                     kind: "directory",
                     path,
-                    sessionId: service.sessionId,
+                    sessionId: sessionId || service.sessionId,
                     serverId: service.serverId,
                   }, { previewFile: true });
                 }}

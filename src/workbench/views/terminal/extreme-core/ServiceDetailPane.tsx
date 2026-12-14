@@ -31,7 +31,7 @@ import {
   X,
   type IconComponent,
 } from "@/components/icons";
-import { opsApi } from "@/api/ops-api";
+import { opsApi, toErrorMessage } from "@/api/ops-api";
 import { Modal } from "@/components/ui/modal";
 import type {
   ServiceActionApproval,
@@ -54,6 +54,7 @@ import {
   useExtremePermissionsStore,
 } from "@/stores/extreme-permissions-store";
 import { useExtremeStore } from "@/stores/extreme-store";
+import { useSessionStore } from "@/stores/session-store";
 import {
   serviceFieldValue,
   serviceLabel,
@@ -574,6 +575,7 @@ export function ServiceDetailPane({
   onOpenRemotePath,
   onOpenLogs,
   onAskServiceIntent,
+  onReconnect,
 }: {
   target: { service: ServiceListItem; nonce: number; focusSection?: "config" } | undefined;
   fallbackSessionId: string | null;
@@ -581,9 +583,16 @@ export function ServiceDetailPane({
   onOpenLogs?: (source: LogSource) => void;
   /** 未绑定专用适配器的服务：把「检查」意图交回对话，由通用工具只读调查。 */
   onAskServiceIntent?: (prompt: string) => unknown;
+  /** 当前服务器连接断开时，供错误区「重试」触发重新连接。 */
+  onReconnect?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
+  const currentServerId = useExtremeStore((s) => s.serverId);
+  const boundServerSessionId = useExtremeStore((s) => {
+    const srvId = target?.service.serverId;
+    return srvId ? (s.connections[srvId]?.sessionId ?? null) : null;
+  });
   const updateServiceItem = useExtremeStore((s) => s.updateServiceItemInWorkspace);
   const permissionMode = useExtremePermissionsStore((s) =>
     effectivePermission(s, target?.service.workspaceId ?? currentWorkspaceId),
@@ -612,6 +621,9 @@ export function ServiceDetailPane({
   const service = target?.service;
   const detail = loadedDetail?.serviceId === service?.serviceId ? loadedDetail : null;
   activeServiceIdRef.current = service?.serviceId ?? null;
+  // 优先使用当前服务器的活连接：断线重连或应用重启后，service.sessionId 仍是历史旧会话。
+  const liveSessionId = boundServerSessionId || fallbackSessionId || null;
+  const resolvedSessionId = liveSessionId || service?.sessionId || "";
 
   const logSource = useMemo(() => (service ? logSourceForService(service) : null), [service]);
 
@@ -652,7 +664,7 @@ export function ServiceDetailPane({
     }
     const seq = ++reqSeqRef.current;
     const expectedServiceId = service.serviceId;
-    const targetSession = service.sessionId || fallbackSessionId || "";
+    const targetSession = resolvedSessionId;
     setLoading(true);
     setError(null);
 
@@ -671,13 +683,23 @@ export function ServiceDetailPane({
         return;
       }
       setDetail(null);
-      setError(err instanceof Error ? err.message : t("加载服务详情失败"));
+      setError(toErrorMessage(err) || t("加载服务详情失败"));
+      const srvId = service.serverId ?? currentServerId;
+      if (targetSession && srvId && typeof opsApi.sshStatus === "function") {
+        void opsApi.sshStatus(targetSession).then((connected) => {
+          const store = useExtremeStore.getState();
+          if (connected === false && store.connections[srvId]?.sessionId === targetSession) {
+            useSessionStore.getState().remove(targetSession);
+            store.markDisconnected(srvId);
+          }
+        }).catch(() => undefined);
+      }
     } finally {
       if (seq === reqSeqRef.current && activeServiceIdRef.current === expectedServiceId) {
         setLoading(false);
       }
     }
-  }, [fallbackSessionId, service, t]);
+  }, [currentServerId, resolvedSessionId, service, t]);
 
   useEffect(() => {
     void load();
@@ -765,7 +787,7 @@ export function ServiceDetailPane({
   const handleQuickAction = useCallback(
     async (spec: ServiceActionSpec) => {
       if (!service || actionBusy || pendingApproval) return;
-      const execSession = service.sessionId || fallbackSessionId || "";
+      const execSession = resolvedSessionId;
       setActionBusy(true);
       try {
         const decision = await opsApi.extremeServiceActionPrepare({
@@ -824,7 +846,7 @@ export function ServiceDetailPane({
    */
   const handleCheck = useCallback(async () => {
     if (!service || !onAskServiceIntent || checking || actionBusy) return;
-    if (!(service.sessionId || fallbackSessionId)) {
+    if (!resolvedSessionId) {
       showFeedback("error", t("连接已断开，请先连接服务器"));
       return;
     }
@@ -883,7 +905,7 @@ export function ServiceDetailPane({
   const statusStyle = statusPillTone(resolvedStatus);
   /** 未适配服务：允许「检查」；「重启」必须等检查确认目标后才由卡片/适配器提供。 */
   const canCheck = service.target.kind === "unknown" && Boolean(onAskServiceIntent);
-  const hasLiveSession = Boolean(service.sessionId || fallbackSessionId);
+  const hasLiveSession = Boolean(resolvedSessionId);
   /*
    * 详情顶部的事实摘要：只写**已取得**的值，没有的明确写「未获取」。
    * 路径只有在服务器已连接且是绝对路径时才给跳转，避免点了没反应。
@@ -903,7 +925,7 @@ export function ServiceDetailPane({
     )
     .map((spec) => {
       if (!isMutatingAction(spec.action)) return spec;
-      if (!fallbackSessionId && !service.sessionId) {
+      if (!resolvedSessionId) {
         return { ...spec, enabled: false, disabledReason: "disconnected" };
       }
       if (permissionMode === "readonly") {
@@ -1180,10 +1202,16 @@ export function ServiceDetailPane({
             <p className="break-words leading-relaxed">{error}</p>
             <button
               type="button"
-              onClick={() => setManualNonce((v) => v + 1)}
+              onClick={() => {
+                if (!liveSessionId && onReconnect) {
+                  onReconnect();
+                } else {
+                  setManualNonce((v) => v + 1);
+                }
+              }}
               className="mt-2 inline-flex h-6 cursor-pointer items-center rounded-[8px] bg-danger/14 px-2.5 text-11 font-medium text-danger transition-colors hover:bg-danger/22"
             >
-              {t("重试")}
+              {!liveSessionId && onReconnect ? t("重新连接") : t("重试")}
             </button>
           </div>
         )}
@@ -1233,7 +1261,7 @@ export function ServiceDetailPane({
               approvalId: apr.approvalId,
               action: apr.action,
               approved: false,
-              execSessionId: apr.sessionId || service.sessionId || fallbackSessionId || "",
+              execSessionId: apr.sessionId || resolvedSessionId,
             });
           }}
         >
@@ -1263,7 +1291,7 @@ export function ServiceDetailPane({
                     approvalId: apr.approvalId,
                     action: apr.action,
                     approved: false,
-                    execSessionId: apr.sessionId || service.sessionId || fallbackSessionId || "",
+                    execSessionId: apr.sessionId || resolvedSessionId,
                   });
                 }}
                 className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] bg-fg/[0.06] px-3.5 text-12 font-medium text-fg-muted transition-colors hover:bg-fg/[0.11] hover:text-fg"
@@ -1280,7 +1308,7 @@ export function ServiceDetailPane({
                     approvalId: apr.approvalId,
                     action: apr.action,
                     approved: true,
-                    execSessionId: apr.sessionId || service.sessionId || fallbackSessionId || "",
+                    execSessionId: apr.sessionId || resolvedSessionId,
                   });
                 }}
                 className={cn(

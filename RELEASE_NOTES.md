@@ -11,6 +11,8 @@
 
 ### 执行与验收
 - 写后验收能正确识别服务状态查询与文件核对，减少「已执行但未验证」的误判。
+- 修复服务器断线重连后服务详情仍复用旧会话导致无法加载的问题，并在断连时支持直接重连。
+- 修复数据库工作台 MySQL/MariaDB 执行 `UPDATE` / `INSERT` / `DELETE` / DDL 语句时未返回执行结果与影响行数的问题，以及连接失败时残留表头的问题。
 - 修复备份校验、流式输出与相关回归测试。
 
 ## English
@@ -26,4 +28,6 @@
 
 ### Execution and verification
 - Post-write verification now recognizes service status checks and file checks correctly, reducing false "executed but unverified" results.
+- Fix service details reusing stale SSH sessions after disconnect/reconnect and allow reconnecting directly when disconnected.
+- Fix MySQL/MariaDB `UPDATE` / `INSERT` / `DELETE` / DDL queries returning no execution result or affected-row count in the database workbench, and hide stale table headers when disconnected.
 - Fix backup validation, streaming output and related regression tests.

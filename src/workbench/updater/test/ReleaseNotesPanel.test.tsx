@@ -7,7 +7,7 @@ import { useDomainStore } from "@/stores/domain-store";
 import { useActivityStore } from "@/stores/activity-store";
 import { useSessionStore } from "@/stores/session-store";
 import { ReleaseNotesPanel } from "../ReleaseNotesPanel";
-import { localizedReleaseNotes } from "../localized-release-notes";
+import { developmentReleaseNotes, localizedReleaseNotes } from "../localized-release-notes";
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), dev: false }));
 vi.mock("@/api/release-notes", () => ({ readLatestReleaseNotes: mocks.read }));
@@ -46,7 +46,12 @@ describe("release notes", () => {
   });
   it("uses local bilingual notes in development without requesting GitHub", async () => {
     mocks.dev = true; await render();
-    expect(holder.textContent).toContain("Extreme conversations");
+    const expectedLine = localizedReleaseNotes(developmentReleaseNotes, "en")
+      .split(/\r?\n/)
+      .map(line => line.replace(/^[#*\-\s]+/, "").trim())
+      .find(Boolean);
+    expect(expectedLine).toBeTruthy();
+    expect(holder.textContent).toContain(expectedLine!);
     expect(holder.textContent).toContain("v1.0.0");
     expect(mocks.read).not.toHaveBeenCalled();
   });

@@ -1387,6 +1387,46 @@ async fn run_script(
         set_index += 1;
     }
 
+    // UPDATE / INSERT / DELETE / DDL 等无列语句只返回 OK 包，`result.is_empty()` 在首轮
+    // 即为 true；必须显式发出一条空列结果集与 `ResultSetEnd`，前端才能展示影响行数与成功反馈。
+    if set_index == 0 && !cancelled && !timed_out && !error_seen && !outcome_unknown {
+        let result_set_id = format!("{query_id}:0");
+        if tx
+            .send(DbBatch::ResultSet {
+                result_set_id: result_set_id.clone(),
+                index: 0,
+                columns: Vec::new(),
+                statement: truncate_sql(&sql),
+            })
+            .await
+            .is_err()
+        {
+            cancelled = true;
+            clean = false;
+        } else {
+            let end_sent = tokio::select! {
+                changed = cancel_rx.changed() => {
+                    let _ = changed;
+                    false
+                }
+                sent = tx.send(DbBatch::ResultSetEnd {
+                    result_set_id,
+                    affected_rows: result.affected_rows(),
+                    last_insert_id: result.last_insert_id().map(|value| value.to_string()),
+                    warnings: result.warnings(),
+                    info: result.info().to_string(),
+                    rows: 0,
+                    bytes: 0,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                }) => sent.is_ok(),
+            };
+            if !end_sent {
+                cancelled = true;
+                clean = false;
+            }
+        }
+    }
+
     // 取消信号可能与"服务器已结束"同时到达：结束前再看一眼标志，
     // 否则用户点了取消却看到 completed。
     if !outcome_unknown && !timed_out && *cancel_rx.borrow() {

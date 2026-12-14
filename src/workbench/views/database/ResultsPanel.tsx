@@ -417,18 +417,21 @@ export function ResultsPanel({
           )}
 
           <div className={columns.length ? "contents" : "min-h-0 flex-1"}>
-            {columns.length > 0 ? null : (
-              <div className="flex h-full flex-col items-center justify-center gap-1 text-12 text-fg-subtle">
+            {columns.length > 0 ? null : active?.error ? null : (
+              <div className="flex h-full flex-col items-center justify-center gap-1 text-12 text-fg-muted">
+                <span className="font-medium text-success">
+                  {t("执行成功")}
+                </span>
                 <span>
                   {t("影响 {{count}} 行", { count: active?.affectedRows ?? 0 })}
                 </span>
                 {active?.lastInsertId && (
-                  <span className="text-10">
+                  <span className="text-10 text-fg-subtle">
                     last_insert_id = {active.lastInsertId}
                   </span>
                 )}
                 {active?.info && (
-                  <span className="max-w-md text-center text-10">{active.info}</span>
+                  <span className="max-w-md text-center text-10 text-fg-subtle">{active.info}</span>
                 )}
               </div>
             )}

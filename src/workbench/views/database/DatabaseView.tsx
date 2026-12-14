@@ -727,8 +727,9 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
       )}
 
       {/* 顶部标签条与右侧列表是同一份工作项的两种展示，只渲染其中一个：
-          两种同时出现会让人分不清哪个才是"当前工作项"。 */}
-      {layout === "top" && (
+          两种同时出现会让人分不清哪个才是"当前工作项"。
+          连接失败且没有任何打开的工作项时隐藏标签条，避免报错页上方挂一条空表头。 */}
+      {layout === "top" && (!showErrorCard || workspaceItems.length > 0) && (
         <DatabaseTabBar
           profileId={profileId}
           connectionName={profile.name}

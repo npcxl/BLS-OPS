@@ -57,6 +57,8 @@ import { completionDialect, createSqlCompletion } from "./sql-completion";
 import { selectPaginationMode } from "./query-edit-plan";
 import "./sql-completion.css";
 
+// 一个会话共享当前库，切库和整段脚本必须作为一个整体排他执行。
+const executingSessions = new Set<string>();
 const EMPTY_DATABASES: DbDatabase[] = [];
 
 /** 一页行数。分页是 SQL 层的 `LIMIT/OFFSET`，与后端 10,000 行的展示预算无关。 */
@@ -185,6 +187,15 @@ export function SqlWorkspace({
     sql: "START TRANSACTION" | "COMMIT" | "ROLLBACK",
     label: string,
   ) => {
+    if (!session || session.state === "lost") {
+      setNotice(t("会话已断开，请重新连接"));
+      return;
+    }
+    if (executingSessions.has(session.session_id)) {
+      setNotice(t("当前连接正在执行查询，请稍后再试"));
+      return;
+    }
+    executingSessions.add(session.session_id);
     setTxnBusy(true);
     setNotice(null);
     try {
@@ -193,6 +204,7 @@ export function SqlWorkspace({
     } catch (failure) {
       setNotice(toDbError(failure).message);
     } finally {
+      executingSessions.delete(session.session_id);
       setTxnBusy(false);
     }
   };
@@ -266,24 +278,26 @@ export function SqlWorkspace({
   const switchDatabase = useCallback(
     async (name: string): Promise<boolean> => {
       if (!session || !name) return false;
-      if (name === session.current_database) return true;
       setSwitchingDb(true);
       try {
-        await databaseApi.useDatabase(session.session_id, name);
-        const info = await databaseApi.sessionInfo(session.session_id);
+        const info = await databaseApi.useDatabase(session.session_id, name);
+        if (info.session_id !== session.session_id || info.current_database !== name ||
+            useDatabaseStore.getState().sessions[profile.id]?.session_id !== session.session_id) {
+          setNotice(t("切换数据库失败，请重新连接后再试"));
+          return false;
+        }
         useDatabaseStore.setState((state) => ({
           sessions: { ...state.sessions, [profile.id]: info },
         }));
         return true;
       } catch (failure) {
-        setContextDatabase(session.current_database ?? null);
         setNotice(toDbError(failure).message);
         return false;
       } finally {
         setSwitchingDb(false);
       }
     },
-    [profile.id, session],
+    [profile.id, session, t],
   );
 
   /** 真正执行：切库 + 提交语句。危险语句的确认在 `execute` 里先过一遍。 */
@@ -292,35 +306,42 @@ export function SqlWorkspace({
       statements: string[],
       page?: { baseSql: string; pageSize: number; offset: number } | null,
     ) => {
-      if (!session || running || cancelling || switchingDb) return;
+      if (!session || running || cancelling || switchingDb || txnBusy) return;
       const current = useDatabaseWorkbenchStore.getState().tabs[tabId];
       if (current?.pendingResultEdits || current?.resultWriteInFlight) {
         setNotice(t("请先应用或还原结果修改，再重新运行查询"));return;
       }
-      // 共享会话可能已被另一个查询页切库；执行前把当前页的库显式切回来。
-      if (contextDatabase && session.current_database !== contextDatabase) {
-        const switched = await switchDatabase(contextDatabase);
-        if (!switched) return;
+      const live = useDatabaseStore.getState().sessions[profile.id];
+      if (!live || live.session_id !== session.session_id || live.state === "lost") {
+        setNotice(t("会话已断开，请重新连接"));
+        return;
       }
-
-      setNotice(null);
-      setHasRun(true);
-      await runStatements({
-        tabId,
-        profileId: profile.id,
-        sessionId: session.session_id,
-        statements,
-        pagination: page
-          ? {
-              baseSql: page.baseSql,
-              pageSize: page.pageSize,
-              offset: page.offset,
-              hasMore: false,
-            }
-          : null,
-      });
+      const id = live.session_id;
+      if (executingSessions.has(id)) {
+        setNotice(t("当前连接正在执行查询，请稍后再试"));
+        return;
+      }
+      executingSessions.add(id);
+      try {
+        if (contextDatabase && live.current_database !== contextDatabase) {
+          if (!(await switchDatabase(contextDatabase))) return;
+        }
+        if (!useDatabaseWorkbenchStore.getState().tabs[tabId] ||
+            useDatabaseStore.getState().sessions[profile.id]?.session_id !== id) return;
+        setNotice(null);
+        setHasRun(true);
+        await runStatements({
+          tabId,
+          profileId: profile.id,
+          sessionId: id,
+          statements,
+          pagination: page ? { ...page, hasMore: false } : null,
+        });
+      } finally {
+        executingSessions.delete(id);
+      }
     },
-    [cancelling, contextDatabase, profile.id, running, runStatements, session, switchDatabase, switchingDb, tabId],
+    [cancelling, contextDatabase, profile.id, running, runStatements, session, switchDatabase, switchingDb, tabId, txnBusy, t],
   );
 
   /**
@@ -402,10 +423,10 @@ export function SqlWorkspace({
   };
 
   const connectionOptions = useMemo(() => {
-    const list = profiles.map((entry) => ({
+    const list = profiles.filter(entry => entry.engine !== "redis").map((entry) => ({
       value: entry.id,
       label: entry.name,
-      hint: `${entry.username}@${entry.host}`,
+      hint: entry.engine === "sqlite" ? entry.engine_options?.path ?? "" : `${entry.username}@${entry.host}`,
     }));
     if (!list.some((entry) => entry.value === profile.id)) {
       list.unshift({
@@ -416,11 +437,6 @@ export function SqlWorkspace({
     }
     return list;
   }, [profile, profiles]);
-
-  // 当前页的库上下文只在“首次进入 / 用户改库”时应用一次；
-  // 其他查询页切换共享会话的 current_database 时不能跟着来回抢占。
-  const appliedContextRef = useRef<string | null>(null);
-  const appliedSessionRef = useRef<string | null>(null);
 
   const databaseOptions = useMemo(() => {
     const list = databases
@@ -434,26 +450,14 @@ export function SqlWorkspace({
     return list;
   }, [contextDatabase, databases, session?.current_database]);
 
+  const sessionId = session?.session_id;
   useEffect(() => {
-    if (!session || databases.length > 0) return;
-    void refreshDatabases(profile.id);
-  }, [databases.length, profile.id, refreshDatabases, session]);
-
-  // 只在首次进入/用户改库时把会话切到该页上下文；
-  // 其他查询页改共享会话时，这里的 ref 会阻止 effect 再切回去。
-  useEffect(() => {
-    if (!session || !contextDatabase) return;
-    if (
-      appliedSessionRef.current === session.session_id &&
-      appliedContextRef.current === contextDatabase
-    ) {
-      return;
+    if (!sessionId) return;
+    const state = useDatabaseStore.getState();
+    if (state.databases[profile.id] === undefined && !state.loading[profile.id] && !state.errors[profile.id]) {
+      void refreshDatabases(profile.id);
     }
-    appliedSessionRef.current = session.session_id;
-    appliedContextRef.current = contextDatabase;
-    if (session.current_database === contextDatabase) return;
-    void switchDatabase(contextDatabase);
-  }, [contextDatabase, session?.session_id, switchDatabase]);
+  }, [profile.id, refreshDatabases, sessionId]);
 
   const handleConnectionChange = (targetId: string) => {
     if (targetId === profile.id) return;
@@ -619,8 +623,13 @@ export function SqlWorkspace({
           placeholder={t("选择数据库")}
           ariaLabel={t("选择数据库")}
           title={t("选择当前查询使用的数据库")}
-          disabled={!session}
-          onChange={(value) => setContextDatabase(value)}
+          disabled={!session || session.state === "lost" || running || cancelling || txnBusy || switchingDb || !!tab?.pendingResultEdits || !!tab?.resultWriteInFlight}
+          onChange={(value) => {
+            if (value === contextDatabase) return;
+            clearResults(tabId);
+            setHasRun(false);
+            setContextDatabase(value);
+          }}
           options={databaseOptions}
         />
         {switchingDb && (
@@ -630,7 +639,7 @@ export function SqlWorkspace({
         <Button
           variant="primary"
           size="xs"
-          disabled={!session || running || cancelling || switchingDb || !sqlText.trim()}
+          disabled={!session || session.state === "lost" || running || cancelling || switchingDb || txnBusy || !sqlText.trim()}
           onClick={() => void execute("auto")}
           title={t("运行选区或光标所在语句（Ctrl+Enter）")}
         >
@@ -640,7 +649,7 @@ export function SqlWorkspace({
         <Button
           variant="ghost"
           size="xs"
-          disabled={!session || running || cancelling || switchingDb || !sqlText.trim()}
+          disabled={!session || session.state === "lost" || running || cancelling || switchingDb || txnBusy || !sqlText.trim()}
           onClick={() => void execute("all")}
           title={t("按顺序执行整段脚本（Ctrl+Shift+Enter）")}
         >

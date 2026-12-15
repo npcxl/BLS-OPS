@@ -67,6 +67,23 @@ describe("MCP 市场目录", () => {
     expect(registryToCatalog({ ...base, packages: [], remotes: [{ type: "streamable-http", url: "https://example.com/{id}" }] }).availability).toBe("unsupported");
   });
 
+  it("优先使用已就绪的安装方式，镜像标签不会重复拼接", () => {
+    const entry = {
+      id: "multi", name: "Multi", publisher: "demo", description: "", version: "9", repositoryUrl: "", websiteUrl: "", remotes: [],
+      packages: [
+        { registryType: "npm", identifier: "demo", version: "1.1", transport: "stdio" },
+        { registryType: "pypi", identifier: "demo-mcp", version: "2.0", transport: "stdio" },
+        { registryType: "oci", identifier: "example.org:5000/acme/demo:stable", version: "3", transport: "stdio" },
+      ],
+    };
+    expect(registryToCatalog(entry, { npx: "missing", uvx: "ready" })).toMatchObject({
+      command: "uvx", args: ["demo-mcp==2.0"],
+    });
+    expect(registryToCatalog(entry, { docker: "ready" }).args).toEqual(["run", "-i", "--rm", "example.org:5000/acme/demo:stable"]);
+    expect(registryToCatalog({ ...entry, packages: [{ ...entry.packages[2], identifier: "example.org:5000/demo" }] }).args?.[3]).toBe("example.org:5000/demo:3");
+    expect(registryToCatalog({ ...entry, packages: [{ ...entry.packages[0], identifier: "--help" }] }).availability).toBe("unsupported");
+  });
+
   it("环境探测按标记解析，缺段按不可用处理", () => {
     const probe = parseMcpProbe(
       "@@@docker\nyes\n@@@nginx\nno\n@@@systemd\nyes\n@@@database\nno\n@@@dns\nyes",

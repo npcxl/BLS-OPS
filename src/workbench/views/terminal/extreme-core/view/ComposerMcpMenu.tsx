@@ -6,9 +6,10 @@
  */
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Plug } from "@/components/icons";
+import { Loader2, Plug } from "@/components/icons";
 import { Checkbox } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
+import { useMcpChecks } from "../mcp-events";
 import { ComposerMenu } from "../ComposerMenu";
 import type { McpCapabilityRow, McpCapabilityState } from "./use-mcp-capabilities";
 
@@ -19,7 +20,9 @@ function statusText(row: McpCapabilityRow, t: (key: string, options?: Record<str
       ? t("仅绑定在{{target}}", { target: row.bindingTarget })
       : t("绑定目标缺失");
   }
-  if (row.kind === "builtin" && row.enabled && !row.available) {
+  if (row.status === "checking") return t("检测中…");
+  if (row.status === "probe-error") return t("检测失败");
+  if (row.kind === "builtin" && row.enabled && row.status === "unavailable") {
     return t("已启用但暂不可用");
   }
   switch (row.status) {
@@ -62,7 +65,8 @@ function CapabilityRow({
 }) {
   const { t } = useTranslation();
   const status = statusText(row, t);
-  const hasError = row.status === "error" || row.status === "no-tools" || Boolean(checkError);
+  const disabled = row.kind === "builtin" && !row.enabled && !row.available;
+  const hasError = row.status === "probe-error" || row.status === "error" || row.status === "no-tools" || Boolean(checkError);
   const dotClass = hasError
     ? "bg-warning"
     : row.status === "ready" && row.available
@@ -74,16 +78,19 @@ function CapabilityRow({
       title={t(row.detail)}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest("button,a,input,label")) return;
-        onToggle(!row.enabled);
+        if (!disabled) onToggle(!row.enabled);
       }}
       className={cn(
         "group flex cursor-pointer items-start gap-2.5 rounded-[10px] px-2 py-1.5 transition-colors duration-150 hover:bg-fg/[0.045]",
-        !row.available && "opacity-70",
+        disabled && "cursor-default",
+        !row.available && "opacity-80",
       )}
     >
       <Checkbox
         className="mt-[3px] cursor-pointer"
         checked={row.enabled}
+        disabled={disabled}
+        aria-label={t(row.name)}
         data-testid={`mcp-cap-${row.id}`}
         onChange={(event) => onToggle(event.target.checked)}
       />
@@ -91,7 +98,7 @@ function CapabilityRow({
         <div className="flex flex-wrap items-center gap-1.5">
           <span
             className={cn(
-              "truncate text-12 font-medium transition-colors duration-150",
+              "truncate text-13 font-medium transition-colors duration-150",
               row.enabled ? "text-fg" : "text-fg-muted group-hover:text-fg",
             )}
           >
@@ -103,15 +110,15 @@ function CapabilityRow({
         </div>
         <div
           className={cn(
-            "mt-0.5 flex flex-wrap items-center gap-1.5 text-10",
+            "mt-0.5 flex flex-wrap items-center gap-1.5 text-11",
             hasError ? "text-warning" : "text-fg-subtle",
           )}
         >
-          <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
-          <span className="min-w-0 truncate">{checkError ? t("检测失败") : status}</span>
-          {onRetry && (row.status === "error" || row.status === "no-tools" || row.status === "untested" || checkError) && (
+          {checking ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" /> : <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />}
+          <span className="min-w-0 truncate">{checking ? t("检测中…") : checkError ? t("检测失败") : status}</span>
+          {onRetry && !checking && (row.status === "error" || row.status === "no-tools" || row.status === "untested" || checkError) && (
             <button type="button" disabled={checking} className="shrink-0 text-accent hover:underline disabled:opacity-50" onClick={onRetry}>
-              {checking ? t("检测中…") : t("重新检测")}
+              {t("重新检测")}
             </button>
           )}
           {row.canEditBinding && (
@@ -149,7 +156,10 @@ export function ComposerMcpMenu({
   const [open, setOpen] = useState(false);
   const builtins = state.rows.filter((row) => row.kind === "builtin");
   const connections = state.rows.filter((row) => row.kind === "mcp");
-  const problems = connections.filter((row) => row.status === "error" || row.status === "no-tools" || Boolean(state.checkErrors?.[row.id.replace(/^mcp:/, "")]));
+  const checks = useMcpChecks();
+  const problems = connections.filter((row) => row.status !== "off" && (
+    row.status === "error" || row.status === "no-tools" || state.checkErrors?.[row.id.slice(4)]
+  ));
 
   return (
     <>
@@ -163,18 +173,19 @@ export function ComposerMcpMenu({
         onClick={() => setOpen((value) => !value)}
         className={cn(
           "flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-10 transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-accent",
-          problems.length > 0
+          problems.length > 0 || state.probeFailed
             ? "bg-warning/10 text-warning hover:bg-warning/15"
             : state.enabledCount > 0
             ? "bg-accent/10 text-accent hover:bg-accent/15"
             : "text-fg-subtle hover:bg-surface-hover hover:text-fg",
         )}
       >
-        <Plug size={10} />
+        {state.probing || state.checkingMcp || checks.size > 0 ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" /> : <Plug size={11} />}
         <span className="shrink-0">MCP</span>
         <span className="shrink-0 tabular-nums">
           · {state.enabledCount > 0 ? t("已启用 {{n}} 项", { n: state.enabledCount }) : t("未启用")}
         </span>
+        {state.probeFailed && <span role="status">· {t("检测失败")}</span>}
         {problems.length > 0 && <span className="shrink-0" role="status">· {t("{{n}} 项异常", { n: problems.length })}</span>}
       </button>
 
@@ -199,12 +210,14 @@ export function ComposerMcpMenu({
               <button
                 type="button"
                 className="rounded-md px-1.5 py-0.5 text-10 font-medium text-fg-subtle transition-colors hover:bg-fg/[0.06] hover:text-fg"
-                onClick={() => state.refresh()}
+                disabled={state.probing || builtins.every((row) => row.status === "disconnected")}
+                onClick={state.refreshProbe ?? state.refresh}
               >
                 {t("重新检测")}
               </button>
             </span>
           </div>
+          {state.probeFailed && <p role="status" className="px-2 py-1 text-11 text-warning">{t("环境检测失败，基础技能仍可使用。请重新检测。")}</p>}
           {builtins.map((row) => (
             <CapabilityRow
               key={row.id}
@@ -261,8 +274,8 @@ export function ComposerMcpMenu({
                   setOpen(false);
                   onManage();
                 }}
-                checking={state.checkingMcp}
-                checkError={state.checkErrors?.[row.id.replace(/^mcp:/, "")]}
+                checking={checks.has(row.id.slice(4))}
+                checkError={row.status === "off" ? undefined : state.checkErrors?.[row.id.replace(/^mcp:/, "")]}
                 onRetry={() => void state.checkMcp?.(row.id.replace(/^mcp:/, ""))}
               />
             ))

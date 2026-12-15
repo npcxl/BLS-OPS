@@ -10,6 +10,7 @@ import type { DbColumn, DbErrorInfo } from "@/api/types/database";
 /** 只取渲染需要的字段，store 里的完整结果集可以直接传入。 */
 export interface StatementResultLike {
   key: string;
+  statusOverride?: string;
   statement: string;
   columns: DbColumn[];
   affectedRows: number;
@@ -87,6 +88,8 @@ export function buildMessageLog(
         lines.push(`> code: ${result.error.code}${state}`);
       }
       if (result.error.detail) lines.push(`> ${result.error.detail}`);
+    } else if (result.statusOverride) {
+      lines.push(`> ${result.statusOverride}`);
     } else if (result.columns.length > 0) {
       lines.push(`> ${t("返回 {{count}} 行", { count: result.receivedRows.toLocaleString() })}`);
     } else {
@@ -119,9 +122,9 @@ export function buildSummaryRows(
   return results.map((result, index) => ({
     key: result.key,
     index: index + 1,
-    ok: !result.error,
-    status: result.error ? t("失败") : t("成功"),
-    counts:
+    ok: !result.error && !result.statusOverride,
+    status: result.error ? t("失败") : result.statusOverride ?? t("成功"),
+    counts: result.statusOverride || result.error ? "—" :
       result.columns.length > 0
         ? t("返回 {{count}} 行", { count: result.receivedRows.toLocaleString() })
         : t("影响 {{count}} 行", { count: result.affectedRows.toLocaleString() }),

@@ -80,6 +80,7 @@ export interface QueryPagination {
 }
 
 export interface DatabaseTabState {
+  runId?: symbol;
   pendingResultEdits?: number;
   resultWriteInFlight?: boolean;
   profileId: string;
@@ -231,12 +232,14 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
   clearResults: (tabId) =>
     set((state) => {
       const tab = state.tabs[tabId];
-      if (!tab || tab.resultWriteInFlight || (tab.pendingResultEdits ?? 0) > 0) return state;
+      if (!tab || tab.runId || tab.resultWriteInFlight || (tab.pendingResultEdits ?? 0) > 0) return state;
       return {
         tabs: {
           ...state.tabs,
           [tabId]: {
             ...tab,
+            queryId: null,
+            pagination: null,
             results: [],
             activeResultKey: null,
             runState: "ready",
@@ -280,10 +283,15 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
 
   runStatements: async ({ tabId, profileId, sessionId, statements, pagination }) => {
     const filtered = statements.map((statement) => statement.trim()).filter(Boolean);
-    if (filtered.length === 0) return;
+    const existing = get().tabs[tabId];
+    if (!filtered.length || existing?.runId || existing?.resultWriteInFlight || existing?.pendingResultEdits) return;
+    const runId = Symbol(tabId);
+    const isCurrent = () => get().tabs[tabId]?.runId === runId;
+    const canStart = () => isCurrent() && get().tabs[tabId].runState === "running";
 
     const reset: DatabaseTabState = {
       ...emptyTab(tabId, profileId),
+      runId,
       sql: get().tabs[tabId]?.sql ?? "",
       pagination: pagination ?? null,
       runState: "running",
@@ -294,13 +302,16 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
     set((state) => ({ tabs: { ...state.tabs, [tabId]: reset } }));
 
     let firstError: DbErrorInfo | null = null;
-    let stopped = false;
     let finalState: DbQueryState = "running";
     /** 最后一条语句返回的行数：判断"是否还有下一页"。 */
     let lastRows = 0;
 
     for (let index = 0; index < filtered.length; index += 1) {
-      if (stopped) break;
+      if (!isCurrent()) return;
+      if (!canStart()) {
+        finalState = "cancelled";
+        break;
+      }
       const statement = filtered[index];
 
       set((state) => {
@@ -316,8 +327,14 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
 
       let started;
       try {
-        started = await startWithRetry(sessionId, statement);
+        started = await startWithRetry(sessionId, statement, canStart);
+        if (!started) {
+          finalState = "cancelled";
+          break;
+        }
       } catch (error) {
+        if (!isCurrent()) return;
+        finalState = "failed";
         const info = toDbError(error);
         firstError = firstError ?? info;
         set((state) => {
@@ -339,8 +356,12 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
             },
           };
         });
-        stopped = true;
         break;
+      }
+
+      if (!isCurrent()) {
+        await databaseApi.queryRelease(started.query_id).catch(() => undefined);
+        return;
       }
 
       set((state) => {
@@ -351,7 +372,10 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
         };
       });
 
+      // Cancel may have been requested before queryStart returned an ID.
+      if (!canStart()) await get().cancel(tabId);
       const statementResult = await drainQuery({
+        isCurrent,
         sessionId,
         generation: started.generation,
         tabId,
@@ -363,7 +387,7 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
         onUpdate: (updater) =>
           set((state) => {
             const tab = state.tabs[tabId];
-            if (!tab) return state;
+            if (tab?.runId !== runId) return state;
             return { tabs: { ...state.tabs, [tabId]: updater(tab) } };
           }),
       });
@@ -387,37 +411,28 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
       if (statementResult.error) {
         firstError = firstError ?? statementResult.error;
       }
-      if (
-        statementResult.state === "failed" ||
-        statementResult.state === "cancelled" ||
-        statementResult.state === "outcome_unknown"
-      ) {
-        // 脚本按顺序执行：出错就停在这里，不继续跑后面的语句。
-        stopped = true;
-      }
-
+      if (!isCurrent()) return; // dispose already released the query
+      set((state) => ({
+        tabs: { ...state.tabs, [tabId]: { ...state.tabs[tabId], queryId: null } },
+      }));
       await databaseApi.queryRelease(started.query_id).catch(() => undefined);
+      if (finalState !== "completed" || firstError) break;
     }
 
     set((state) => {
       const tab = state.tabs[tabId];
-      if (!tab) return state;
+      if (tab?.runId !== runId) return state;
       return {
         tabs: {
           ...state.tabs,
           [tabId]: {
             ...tab,
             queryId: null,
-            // 本页满页就认为可能还有下一页（不做 COUNT，翻到底再没有就是最后一页）。
-            pagination: tab.pagination
+            runId: undefined,
+            pagination: finalState === "completed" && tab.pagination
               ? { ...tab.pagination, hasMore: lastRows >= tab.pagination.pageSize }
               : null,
-            runState:
-              finalState === "cancelled"
-                ? "cancelled"
-                : firstError
-                  ? "failed"
-                  : "completed",
+            runState: toTabRunState(finalState),
             error: firstError,
           },
         },
@@ -427,18 +442,19 @@ export const useDatabaseWorkbenchStore = create<WorkbenchDbState>()((set, get) =
 
   cancel: async (tabId) => {
     const tab = get().tabs[tabId];
-    if (!tab?.queryId) return;
+    if (!tab?.runId) return;
     set((state) => {
       const current = state.tabs[tabId];
       if (!current) return state;
       return { tabs: { ...state.tabs, [tabId]: { ...current, runState: "cancelling" } } };
     });
+    if (!tab.queryId) return;
     try {
       await databaseApi.queryCancel(tab.queryId);
     } catch (error) {
       set((state) => {
         const current = state.tabs[tabId];
-        if (!current) return state;
+        if (current?.queryId !== tab.queryId) return state;
         return {
           tabs: {
             ...state.tabs,
@@ -511,9 +527,10 @@ function statementErrorResult(
   };
 }
 
-async function startWithRetry(sessionId: string, statement: string) {
+async function startWithRetry(sessionId: string, statement: string, canStart: () => boolean) {
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (!canStart()) return null;
     try {
       return await databaseApi.queryStart(sessionId, statement);
     } catch (error) {
@@ -528,6 +545,7 @@ async function startWithRetry(sessionId: string, statement: string) {
 }
 
 interface DrainArgs {
+  isCurrent: () => boolean;
   sessionId: string;
   generation: number;
   tabId: string;
@@ -550,12 +568,13 @@ async function drainQuery(args: DrainArgs): Promise<{
   let rows = 0;
   let elapsedMs = 0;
 
-  for (let guard = 0; guard < 100_000; guard += 1) {
+  for (let guard = 0; guard < 100_000 && args.isCurrent(); guard += 1) {
     let batch;
     const ipcStarted = performance.now();
     try {
       batch = await databaseApi.queryNext(args.queryId);
     } catch (failure) {
+      state = "outcome_unknown";
       error = toDbError(failure);
       break;
     }
@@ -648,16 +667,16 @@ async function drainQuery(args: DrainArgs): Promise<{
               ...tab.results,
               statementErrorResult(key, args.statementIndex, 0, args.statement, payload.error),
             ],
-            activeResultKey: tab.activeResultKey ?? key,
+            activeResultKey: key,
           };
         });
       } else if (payload.kind === "finished") {
         finished = true;
+        state = payload.state;
         rows = payload.rows;
         elapsedMs = payload.elapsed_ms;
         args.onUpdate((tab) => ({
           ...tab,
-          runState: toTabRunState(payload.state),
           elapsedMs: tab.elapsedMs + payload.elapsed_ms,
           receivedRows: tab.receivedRows + payload.rows,
           bytes: tab.bytes + payload.bytes,
@@ -684,9 +703,13 @@ async function drainQuery(args: DrainArgs): Promise<{
     // 否则状态先变终态时会把 Finished 里的行数/截断信息丢掉。
     if (finished) break;
     if (!batch.batch && TERMINAL.includes(state)) break;
+    // 终态先于最后一批数据到达时，达到循环上限也不能误报成功。
+    state = "running";
     // 服务端还在跑但暂时没有数据：`queryNext` 20 秒后返回空批次，继续拉。
   }
 
+  if (!TERMINAL.includes(state)) state = "outcome_unknown";
+  if (error && state === "completed") state = "failed";
   return { state, error, rows, elapsedMs };
 }
 

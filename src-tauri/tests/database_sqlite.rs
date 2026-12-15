@@ -81,6 +81,12 @@ async fn sqlite_session_query_returns_typed_rows() {
         .await
         .expect("open");
     assert_eq!(info.profile_id, "sqlite-test");
+    assert_eq!(info.current_database.as_deref(), Some("main"));
+    assert!(manager.use_database("sqlite-session", "main").await.is_ok());
+    assert!(manager
+        .use_database("sqlite-session", "missing")
+        .await
+        .is_err());
     assert!(
         info.connection.label.starts_with("file:"),
         "SQLite 身份应是文件路径：{}",

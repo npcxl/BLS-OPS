@@ -338,7 +338,12 @@ export function TableBrowser({
    * 显式传 `force=true` 再查一次；React StrictMode 的双执行也不会重复查。
    */
   const load = useCallback(async (force = false) => {
-    if (!session) return;
+    if (!session || session.state === "lost") {
+      ++requestNonce.current;
+      lastLoadKeyRef.current = "";
+      setLoading(false);
+      return;
+    }
     // 未接入表数据浏览的引擎：不发请求，页面上直接显示原因。
     if (browseBlocked) return;
     const loadKey = [
@@ -349,9 +354,15 @@ export function TableBrowser({
       pageSize,
       JSON.stringify(filters),
       JSON.stringify(sorts),
-      cursor?.join("\u0001") ?? "",
+      JSON.stringify(cursor),
     ].join("\u0002");
     if (!force && loadKey === lastLoadKeyRef.current) return;
+    if (lastLoadKeyRef.current !== loadKey) {
+      setResult(null);
+      setEditing(null);
+      setCellDetail(null);
+      if (pageIndex === 0) setTotal(null);
+    }
     lastLoadKeyRef.current = loadKey;
     const nonce = ++requestNonce.current;
     setLoading(true);
@@ -377,6 +388,8 @@ export function TableBrowser({
       if (shouldCount) setTotal(next.exact_rows);
     } catch (failure) {
       if (nonce !== requestNonce.current) return;
+      setResult(null);
+      setTotal(null);
       const info = toDbError(failure);
       setError(info.detail ? `${info.message} · ${info.detail}` : info.message);
     } finally {
@@ -495,6 +508,8 @@ export function TableBrowser({
 
   const canEdit =
     !!session &&
+    session.state !== "lost" &&
+    !!result && !loading && !submitting &&
     !profile.read_only &&
     !editBlocked &&
     detail?.kind === "table" &&
@@ -506,7 +521,7 @@ export function TableBrowser({
    * "引擎没接 / 权限不足 / 视图 / 没有可靠唯一键 / 连接断了" 是五种完全不同的处境，
    * 只灰掉按钮会让用户以为是界面 bug。`null` = 可写。
    */
-  const readOnlyReason = !session
+  const readOnlyReason = !session || session.state === "lost"
     ? t("连接已断开，查询与修改已暂停")
     : profile.read_only
       ? t("该连接被设为只读")
@@ -1292,12 +1307,15 @@ export function TableBrowser({
   };
 
   const submit = async (allowOverride?: boolean, skipExpected?: boolean) => {
-    if (!session || pending.length === 0) return;
+    if (!session || !canEdit || pending.length === 0) return;
     const allow = allowOverride ?? allowNonTransactional;
     const withoutExpected = skipExpected ?? false;
     const live = useDatabaseStore.getState().sessions[profile.id];
+    if (!live || live.state === "lost" || live.session_id !== session.session_id) {
+      setMutationError(t("会话已断开，请重新连接"));
+      return;
+    }
     if (
-      live &&
       (live.transaction === "in_transaction" ||
         live.transaction === "in_transaction_read_only")
     ) {
@@ -1385,7 +1403,8 @@ export function TableBrowser({
 
   const prevPage = () => {
     if (pageIndex === 0) return;
-    if (result?.pagination === "keyset") {
+    // 加载失败时 result 已清空，仍需退回上一页游标。
+    if (cursorStack.length > 1) {
       const stack = [...cursorStack];
       stack.pop();
       setCursorStack(stack);
@@ -1684,7 +1703,7 @@ export function TableBrowser({
           <Button
             variant="ghost"
             size="xs"
-            disabled={loading || !session}
+            disabled={loading || submitting || !session || session.state === "lost"}
             onClick={() => void load(true)}
             title={t("刷新当前页")}
           >
@@ -1929,8 +1948,13 @@ export function TableBrowser({
             </div>
           )}
           {error && (
-            <div className="border-b border-danger/30 bg-danger/10 px-2 py-1 text-11 text-danger">
-              {error}
+            <div role="alert" className="flex items-center gap-3 border-b border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+              <span className="min-w-0 flex-1 break-words">{error}</span>
+              {!result && session && session.state !== "lost" && (
+                <button type="button" disabled={loading} className="shrink-0 underline underline-offset-2" onClick={() => void load(true)}>
+                  {t("重试")}
+                </button>
+              )}
             </div>
           )}
           {gridNotice && (
@@ -1943,7 +1967,7 @@ export function TableBrowser({
           )}
 
           <div className="min-h-0 flex-1">
-            {!result && !error && session && session.state !== "lost" ? (
+            {!result && loading && session && session.state !== "lost" ? (
               <LoadingState className="h-full" />
             ) : !result || !session || session.state === "lost" ? (
               <EmptyState
@@ -1953,7 +1977,6 @@ export function TableBrowser({
                     ? t("数据库未连接")
                     : t("无法加载表数据")
                 }
-                description={error ?? undefined}
               />
             ) : (
             // 行号起点用 pageIndex*pageSize：`result.offset` 是 Rust 返回的
@@ -2139,8 +2162,8 @@ export function TableBrowser({
                   {result.pagination === "keyset"
                     ? t("本页 {{count}} 行", { count: result.rows.length })
                     : t("第 {{from}}–{{to}} 行", {
-                        from: result.offset + 1,
-                        to: result.offset + result.rows.length,
+                        from: pageIndex * pageSize + 1,
+                        to: pageIndex * pageSize + result.rows.length,
                       })}
                   {result.truncated ? ` · ${t("已截断")}` : ""}
                 </span>
@@ -2171,7 +2194,9 @@ export function TableBrowser({
                 <Button
                   variant="ghost"
                   size="xs"
-                  disabled={pageIndex === 0 || loading}
+                  disabled={pageIndex === 0 || loading || submitting || !session || session.state === "lost"}
+                  aria-label={t("上一页")}
+                  title={t("上一页")}
                   onClick={prevPage}
                 >
                   <ChevronLeft size={11} />
@@ -2183,7 +2208,9 @@ export function TableBrowser({
                 <Button
                   variant="ghost"
                   size="xs"
-                  disabled={loading || !result?.has_more}
+                  disabled={loading || submitting || !session || session.state === "lost" || !result?.has_more}
+                  aria-label={t("下一页")}
+                  title={t("下一页")}
                   onClick={nextPage}
                 >
                   <ChevronRight size={11} />
@@ -2194,6 +2221,7 @@ export function TableBrowser({
                 size="sm"
                 value={String(pageSize)}
                 ariaLabel={t("每页行数")}
+                disabled={loading || submitting || !session || session.state === "lost"}
                 onChange={(value) => {
                   setPageSize(Number(value));
                   resetPaging();

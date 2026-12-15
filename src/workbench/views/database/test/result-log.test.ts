@@ -60,6 +60,12 @@ function result(overrides: Partial<StatementResultLike> = {}): StatementResultLi
 }
 
 describe("消息视图", () => {
+  it("中断的查询不能在消息或摘要中报成功", () => {
+    const partial = result({ statusOverride: "结果未知" });
+    expect(buildMessageLog([partial], 4, t)).toContain("> 结果未知");
+    expect(buildSummaryRows([partial], t)[0]).toMatchObject({ ok: false, status: "结果未知", counts: "—" });
+  });
+
   it("SELECT 成功：语句 + 返回行数 + 查询时间（秒）", () => {
     const text = buildMessageLog([result()], 4, t);
     expect(text).toBe(

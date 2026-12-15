@@ -51,7 +51,7 @@ import { DdlPanel } from "./DdlPanel";
 import { EngineImplementationPanel } from "./EngineImplementationPanel";
 import { listenDetachedSqlEvents } from "./detached-sql";
 import { FieldCard } from "./FieldCard";
-import { engineMeta, familyOf } from "./db-engines";
+import { defaultQueryDatabase, engineMeta, familyOf } from "./db-engines";
 import { RedisBrowser } from "./RedisBrowser";
 import { useEngineCatalog } from "./useEngineCatalog";
 import { WorkItemHost } from "./WorkItemHost";
@@ -91,7 +91,6 @@ function NewConnectionPane({ tabId }: { tabId: string }) {
       profile={null}
       onClose={() => closeTabById(tabId)}
       onSaved={(saved) => {
-        closeTabById(tabId);
         openDatabaseTab({
           id: saved.id,
           name: saved.name,
@@ -186,7 +185,8 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
     if (!profileId) return;
     // Redis 连接不走 SQL 会话：键浏览器自己负责建连（db_redis_connect）。
     if (!catalog.ready) return;
-    if (familyOf(profiles.find((entry) => entry.id === profileId)?.engine ?? "") === "redis") {
+    if (!profile) return;
+    if (familyOf(profile.engine) === "redis") {
       void refreshStatus(profileId);
       return;
     }
@@ -196,7 +196,7 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
     }
     void refreshStatus(profileId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileId, catalog.ready]);
+  }, [profileId, profile?.engine, catalog.ready]);
 
   useEffect(() => {
     if (!draggingRight) return;
@@ -248,7 +248,7 @@ function ConnectionWorkspace({ tab }: { tab: WorkspaceTab }) {
     // 上下文优先：从表/结构/对象列表打开时用它们所属的库，
     // 从连接空白处打开时回退到会话当前库 / 连接默认库。
     const target =
-      database ?? session.current_database ?? profile.default_database ?? null;
+      database ?? session.current_database ?? defaultQueryDatabase(profile);
     /*
      * 从某张表新建查询 → 直接带上那张表的 SELECT，用户接着就能改条件。
      * 没有表上下文（标签条上的"新建查询"）→ 从空白开始，**不继承上一次草稿**：

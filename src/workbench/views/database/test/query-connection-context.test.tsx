@@ -83,6 +83,32 @@ describe("multiple resident query hosts and connection context", () => {
     });
   });
 
+  it("does not submit SQL on the previous database after a failed switch", async () => {
+    const start = vi.spyOn(databaseApi, "queryStart");
+    vi.mocked(databaseApi.useDatabase).mockRejectedValue(new Error("switch failed"));
+    useDatabaseStore.setState({
+      sessions: { a: { ...session("a"), current_database: "other" }, b: session("b") },
+    });
+    await mount();
+    await act(async () => useDatabaseWorkspaceStore.getState().setActive(aId));
+    expect(databaseApi.useDatabase).not.toHaveBeenCalled();
+    const run = Array.from(holder.querySelectorAll<HTMLButtonElement>('[data-connection="a"] button'))
+      .find(button => button.textContent?.trim() === "运行当前语句")!;
+    await act(async () => run.click());
+    await act(async () => run.click());
+    expect(databaseApi.useDatabase).toHaveBeenCalledTimes(2);
+    expect(databaseApi.useDatabase).toHaveBeenLastCalledWith("session-a", "old_db");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("does not refetch a cached empty database list when the session object refreshes", async () => {
+    const refresh = vi.spyOn(useDatabaseStore.getState(), "refreshDatabases").mockResolvedValue();
+    useDatabaseStore.setState({ databases: { a: [], b: [] } });
+    await mount();
+    await mount();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("does not let background hosts fight over global activeId", async () => {
     await mount();
     expect(useDatabaseWorkspaceStore.getState().activeId).toBe(bId);

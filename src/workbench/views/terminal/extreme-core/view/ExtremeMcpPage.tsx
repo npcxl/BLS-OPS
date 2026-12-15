@@ -29,12 +29,6 @@ import { i18n } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { openExternal } from "@/lib/open-external";
-import {
-  chosen,
-  mcpSessionKey,
-  useExtremeMcpSelection,
-} from "@/stores/extreme-mcp-selection";
-
 import { opsApi } from "@/api/ops-api";
 import type {
   McpRegistryEntry,
@@ -46,7 +40,8 @@ import type {
   McpServerInput,
   McpServerView,
 } from "@/api/types/mcp";
-import { BUILTIN_MCP_SKILLS } from "../mcp-capabilities";
+import { McpBuiltinSection } from "./McpBuiltinSection";
+import type { McpCapabilityState } from "./use-mcp-capabilities";
 import { backendChangeText } from "../file-changes";
 import {
   catalogInstances,
@@ -55,7 +50,7 @@ import {
   type McpCatalogEntry,
 } from "../mcp-catalog";
 import { isWindows } from "@/lib/platform";
-import { bumpMcpData, checkMcpServer, useMcpHealthVersion } from "../mcp-events";
+import { bumpMcpData, bumpMcpHealth, checkMcpServer, useMcpChecks, useMcpHealthVersion } from "../mcp-events";
 import {
   CommandProbeSummary,
   RuntimeDiagnostics,
@@ -319,7 +314,7 @@ function missingRuntime(server: McpServerView): boolean {
   return (
     server.transport === "stdio" &&
     // 404 日志里也有 "Not Found"，不要把它误判成运行环境缺失。
-    /启动 MCP 服务失败|找不到可执行文件|not recognized|command not found|ENOENT|不是内部或外部命令/i.test(
+    /找不到.*可执行文件|not recognized|command not found|spawn.*ENOENT|不是内部或外部命令/i.test(
       server.error ?? "",
     )
   );
@@ -328,6 +323,7 @@ function missingRuntime(server: McpServerView): boolean {
 function needsAuth(server: McpServerView): boolean {
   return (
     server.status === "error" &&
+    server.transport === "http" &&
     /401|403|unauthoriz|forbidden|authentication|授权/i.test(server.error ?? "")
   );
 }
@@ -345,7 +341,7 @@ type ConnectionState =
 function connectionState(server: McpServerView): ConnectionState {
   if (!server.enabled) return "disabled";
   if (server.status === "connected") {
-    return server.tools.length > 0 ? "connected" : "empty";
+    return server.tools.some((tool) => tool.enabled) ? "connected" : "empty";
   }
   if (server.status === "tools_error") return "tools_error";
   if (server.status === "error") return needsAuth(server) ? "auth" : "error";
@@ -355,16 +351,15 @@ function connectionState(server: McpServerView): ConnectionState {
 /** 失败细分：包下载 / 进程启动 / 握手 / 权限，避免都显示成"连接失败"。 */
 function failureLabel(error: string | null | undefined, t: (key: string) => string): string {
   const text = error ?? "";
+  // 包管理器的具体错误优先于笼统的初始化阶段。
+  if (/包下载失败/.test(text)) return t("包下载失败");
+  if (/镜像拉取失败/.test(text)) return t("镜像拉取失败");
+  if (/包不存在或版本不可用|这个 npm 包不存在/.test(text)) return t("包或版本不可用");
+  if (/Docker 已安装，但服务尚未启动/.test(text)) return t("Docker 服务未启动");
+  if (/找不到.*可执行文件/.test(text)) return t("运行环境未就绪");
+  if (/失败阶段：启动 MCP 进程/.test(text)) return t("MCP 进程启动失败");
   if (/失败阶段：初始化握手/.test(text)) return t("服务握手失败");
   if (/失败阶段：读取服务能力/.test(text)) return t("工具发现失败");
-  if (/失败阶段：启动 MCP 进程/.test(text)) {
-    if (/Docker 已安装，但服务尚未启动/.test(text)) return t("Docker 服务未启动");
-    if (/找不到可执行文件/.test(text)) return t("运行环境未就绪");
-    return t("MCP 进程启动失败");
-  }
-  if (/包下载失败/.test(text)) return t("包下载失败");
-  if (/包不存在或版本不可用|这个 npm 包不存在/.test(text)) return t("包不存在");
-  if (/Docker 已安装，但服务尚未启动/.test(text)) return t("Docker 服务未启动");
   return t("连接失败");
 }
 
@@ -412,16 +407,10 @@ function McpProgress({
     return () => window.clearInterval(timer);
   }, [startedAt]);
   const seconds = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
-  const label =
-    seconds < 3
-      ? local
-        ? t("正在启动本地进程…")
-        : t("正在连接服务…")
-      : seconds < 12
-        ? t("正在握手并读取服务能力…")
-        : local
-          ? t("等待工具发现（首次运行可能正在下载依赖包或拉取镜像）…")
-          : t("等待工具列表…");
+  // IPC 只提供开始和最终结果，不依据耗时推测当前已进入某个阶段。
+  const label = !startedAt ? t("正在保存连接…")
+    : local ? t("正在连接本地服务，首次运行可能需要下载依赖或镜像。")
+    : t("正在连接服务…");
   return (
     <div className="mt-1.5" role="status" aria-live="polite">
       <style>{`
@@ -433,8 +422,8 @@ function McpProgress({
           .mcp-progress-bar { animation: none !important; width: 100% !important; opacity: 0.55; }
         }
       `}</style>
-      <div className="flex items-center gap-2 text-9 text-fg-subtle">
-        <span className="min-w-0 flex-1 truncate">{label}</span>
+      <div className="flex items-center gap-2 text-11 leading-5 text-fg-muted">
+        <span className="min-w-0 flex-1">{label}</span>
         {startedAt && <span className="shrink-0 tabular-nums">{seconds}s</span>}
       </div>
       <div className="mt-1 h-1 overflow-hidden rounded-full bg-surface-active">
@@ -720,7 +709,7 @@ export function ExtremeMcpPage({
   workspaceId,
   serverId,
   serverName,
-  connected,
+  capabilities,
 }: {
   tab?: Tab;
   onTabChange?: (next: Tab) => void;
@@ -729,6 +718,7 @@ export function ExtremeMcpPage({
   serverId: string | null;
   serverName: string;
   connected: boolean;
+  capabilities?: McpCapabilityState;
 }) {
   const { t } = useTranslation();
   const [innerTab, setInnerTab] = useState<Tab>(controlledTab ?? initialTab);
@@ -742,13 +732,20 @@ export function ExtremeMcpPage({
   );
   const mcpVersion = useMcpHealthVersion();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
-  const [detail, setDetail] = useState<{ entry: McpCatalogEntry; values: Record<string, string> } | null>(
+  const [selectedDetail, setDetail] = useState<{ entry: McpCatalogEntry; values: Record<string, string> } | null>(
     null,
   );
   const [draft, setDraft] = useState<Draft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<McpServerView | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [busyStartedAt, setBusyStartedAt] = useState<number | null>(null);
+  const checks = useMcpChecks();
+  const pendingAdds = useRef(new Set<string>());
+  const [pendingTools, setPendingTools] = useState(new Set<string>());
+  const loadVersion = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [saving, setSaving] = useState(false);
   /** 已存在的 stdio 连接启动失败时，给出本机运行环境的安装入口。 */
   const [repairServer, setRepairServer] = useState<McpServerView | null>(null);
@@ -793,16 +790,18 @@ export function ExtremeMcpPage({
   const registryRequest = useRef(0);
   useEffect(() => () => { registryRequest.current += 1; }, []);
   const { error, fail, clear, retry } = useActionError();
-  const bySession = useExtremeMcpSelection((state) => state.bySession);
-  const setChoice = useExtremeMcpSelection((state) => state.setChoice);
-  const sessionKey = mcpSessionKey(workspaceId, serverId);
-
   const load = useCallback(async () => {
-    const list = await opsApi.mcpServerList();
-    setServers(Array.isArray(list) ? list : []);
+    const request = ++loadVersion.current;
+    try {
+      const list = await opsApi.mcpServerList();
+      if (request === loadVersion.current) setServers(Array.isArray(list) ? list : []);
+    } catch (cause) {
+      if (request === loadVersion.current) throw cause;
+    }
   }, []);
 
   const applySavedServer = (saved: McpServerView) => {
+    loadVersion.current++;
     setServers((current) => [saved, ...(current ?? []).filter(({ id }) => id !== saved.id)]);
     bumpMcpData();
   };
@@ -822,12 +821,19 @@ export function ExtremeMcpPage({
 
   const visibleRegistryEntries = useMemo(() => {
     const seen = new Set<string>();
-    return registry.entries.map(registryToCatalog).filter((entry) => {
+    return registry.entries.map((entry) => registryToCatalog(entry, registry.runtimes)).filter((entry) => {
       if (entry.availability === "unsupported" || seen.has(entry.id)) return false;
       seen.add(entry.id);
       return true;
     });
-  }, [registry.entries]);
+  }, [registry.entries, registry.runtimes]);
+
+  // 弹窗打开期间重新检测，展示的包和点击时实际使用的包保持一致。
+  const detail = selectedDetail && {
+    ...selectedDetail,
+    entry: visibleRegistryEntries.find((entry) => entry.id === selectedDetail.entry.id) ?? selectedDetail.entry,
+  };
+  const detailRuntime = detail?.entry.command ? runtimeIdForCommand(detail.entry.command) : null;
 
   const searchRegistry = async (nextQuery: string, cursor: string | null, append: boolean) => {
     const requestId = ++registryRequest.current;
@@ -842,9 +848,14 @@ export function ExtremeMcpPage({
         cursor: result.nextCursor ?? null,
         loading: false,
         loadingMore: false,
-        runtimes: result.runtimes ?? {},
-        runtimeDetails: result.runtimeDetails ?? [],
-        runtimeCheckedAt: result.runtimeCheckedAt ?? null,
+        ...((result.runtimeCheckedAt ?? 0) >= (current.runtimeCheckedAt ?? 0) && result.runtimes
+          ? {
+              runtimes: result.runtimes,
+              runtimeDetails: result.runtimeDetails ?? [],
+              runtimeCheckedAt: result.runtimeCheckedAt ?? null,
+              runtimeError: null,
+            }
+          : {}),
       }));
     } catch (cause) {
       if (requestId !== registryRequest.current) return;
@@ -865,9 +876,11 @@ export function ExtremeMcpPage({
       setRegistry((current) => ({
         ...current,
         runtimeChecking: false,
-        runtimes: report.statuses ?? {},
-        runtimeDetails: report.runtimes ?? [],
-        runtimeCheckedAt: report.checkedAt ?? null,
+        ...(report.checkedAt >= (current.runtimeCheckedAt ?? 0) ? {
+          runtimes: report.statuses,
+          runtimeDetails: report.runtimes,
+          runtimeCheckedAt: report.checkedAt,
+        } : {}),
       }));
       return report;
     } catch (cause) {
@@ -881,11 +894,11 @@ export function ExtremeMcpPage({
   }, []);
 
   const testServer = async (server: McpServerView) => {
-    setBusyId(server.id);
-    setBusyStartedAt(Date.now());
     clear();
     try {
       const result = await checkMcpServer(server.id);
+      if (!mounted.current) { bumpMcpHealth(); return; }
+      loadVersion.current++;
       setServers((current) =>
         (current ?? []).map((item) =>
           item.id === server.id
@@ -905,9 +918,6 @@ export function ExtremeMcpPage({
       bumpMcpData();
     } catch (cause) {
       fail(cause, () => void testServer(server));
-    } finally {
-      setBusyId(null);
-      setBusyStartedAt(null);
     }
   };
 
@@ -950,23 +960,25 @@ export function ExtremeMcpPage({
   };
 
   const toggleTool = async (server: McpServerView, tool: string, enabled: boolean) => {
-    setServers((current) =>
-      (current ?? []).map((item) =>
-        item.id === server.id
-          ? {
-            ...item,
-            tools: item.tools.map((entry) =>
-              entry.name === tool ? { ...entry, enabled } : entry,
-            ),
-          }
-          : item,
-      ),
-    );
+    const key = JSON.stringify([server.id, tool]);
+    if (pendingTools.has(key)) return;
+    setPendingTools((current) => new Set(current).add(key));
     try {
       await opsApi.mcpToolSetEnabled(server.id, tool, enabled);
+      loadVersion.current++;
+      setServers((current) => (current ?? []).map((item) => item.id !== server.id ? item : {
+        ...item,
+        tools: item.tools.map((entry) => entry.name === tool ? { ...entry, enabled } : entry),
+      }));
       bumpMcpData();
     } catch (cause) {
-      fail(cause, () => void load());
+      fail(cause, () => void toggleTool(server, tool, enabled));
+    } finally {
+      setPendingTools((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -997,17 +1009,28 @@ export function ExtremeMcpPage({
     }
   };
 
+  const canAdd = (entry: McpCatalogEntry) => {
+    if (entry.availability === "unsupported" || !servers) return false;
+    if (entry.availability !== "local-runtime") return true;
+    const runtime = runtimeIdForCommand(entry.command ?? "");
+    return Boolean(runtime && !registry.runtimeChecking && !runtimeBlocksAdd(registry.runtimes[runtime] ?? "unknown")
+      && catalogInstances(entry, servers).length === 0);
+  };
+
   /** 目录条目在"必填项齐全 / 本地环境已就绪"时的直接添加路径。 */
   const saveCatalog = async (entry: McpCatalogEntry, values: Record<string, string>) => {
+    if (!canAdd(entry) || pendingAdds.current.has(entry.id)) return;
+    pendingAdds.current.add(entry.id);
     setSaving(true);
     clear();
     try {
       const saved = await opsApi.mcpServerSave(catalogToInput(entry, values, scope));
       applySavedServer(saved);
-      if (saved.enabled) await testServer(saved);
+      if (saved.enabled) void testServer(saved);
     } catch (cause) {
-      fail(cause, () => void saveCatalog(entry, values));
+      fail(cause, () => openDetail(entry));
     } finally {
+      pendingAdds.current.delete(entry.id);
       setSaving(false);
     }
   };
@@ -1045,6 +1068,7 @@ export function ExtremeMcpPage({
     clear();
     try {
       await opsApi.mcpServerDelete(deleteTarget.id);
+      loadVersion.current++;
       setDeleteTarget(null);
       setServers((current) => (current ?? []).filter(({ id }) => id !== deleteTarget.id));
       bumpMcpData();
@@ -1141,7 +1165,7 @@ export function ExtremeMcpPage({
   };
 
   const startCatalog = () => {
-    if (!detail) return;
+    if (!detail || !canAdd(detail.entry)) return;
     const missing = detail.entry.configFields.find(
       (field) => field.required && !detail.values[field.key]?.trim(),
     );
@@ -1175,14 +1199,14 @@ export function ExtremeMcpPage({
   const renderMarketEntry = (entry: McpCatalogEntry) => {
     const instances = catalogInstances(entry, servers ?? []);
     const ready = instances.find((server) => connectionState(server) === "connected");
-    const testing = instances.find((server) => server.id === busyId && server.enabled);
+    const testing = instances.find((server) => checks.has(server.id) && server.enabled);
     const primary = ready ?? testing ?? instances.find((server) => server.enabled) ?? instances[0];
     const state = primary ? connectionState(primary) : null;
-    const pending = Boolean(primary && primary.id === busyId && primary.enabled);
+    const pending = Boolean(primary && checks.has(primary.id) && primary.enabled);
     const canRetry = state === "error" || state === "tools_error";
-    const runtime = entry.transport === "stdio" && (entry.command === "npx" || entry.command === "uvx" || entry.command === "docker")
-      ? (entry.command as McpRuntimeId)
-      : null;
+    const runtime = primary
+      ? (primary.transport === "stdio" ? runtimeIdForCommand(primary.command) : null)
+      : runtimeIdForCommand(entry.command ?? "");
     const runtimeState: McpRuntimeStatus | null = runtime
       ? registry.runtimes[runtime] ?? "unknown"
       : null;
@@ -1197,7 +1221,7 @@ export function ExtremeMcpPage({
       : canRetry ? t("重试")
         : primary ? t("管理")
           : entry.availability === "unsupported" ? t("查看限制")
-            : entry.availability === "local-runtime" ? t("添加") : t("连接");
+            : entry.availability === "local-runtime" ? t("下载并连接") : t("连接");
 
     return (
       <article
@@ -1224,6 +1248,11 @@ export function ExtremeMcpPage({
                   ? t("Docker 已安装，服务尚未启动")
                   : runtimeStatusLabel(runtimeState, t)}
             </p>}
+            {runtime && !primary && (
+              <p className="mt-1 break-all text-11 text-fg-muted">
+                {t("将在本机运行")} <code>{[entry.command, ...(entry.args ?? [])].join(" ")}</code>
+              </p>
+            )}
             {runtime && runtimeBlocked && (
               <div className="mt-1 flex flex-wrap items-center gap-3">
                 <button type="button" className="text-11 text-accent hover:underline" onClick={() => void openExternal(runtimeForCommand(runtime, "").installUrl)}>
@@ -1247,12 +1276,17 @@ export function ExtremeMcpPage({
             )}
           </div>
         </div>
+        {pending && primary && (
+          <div className="px-5 pb-2">
+            <McpProgress startedAt={checks.get(primary.id) ?? null} local={primary.transport === "stdio"} />
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-end gap-2 px-5 pb-4 pt-2">
           <Button size="sm" variant="ghost" onClick={() => openDetail(entry)}>{t("查看详情")}</Button>
           <Button
             size="sm"
             variant="secondary"
-            disabled={servers === null || saving || pending || (!primary && runtimeBlocked) || (canRetry && busyId !== null)}
+            disabled={servers === null || saving || pending || (!primary && !canAdd(entry)) || (canRetry && runtimeBlocked)}
             onClick={() => {
               if (!primary) void addFromMarket(entry);
               else if (canRetry) void testServer(primary);
@@ -1319,7 +1353,7 @@ export function ExtremeMcpPage({
                     setRegistry((current) => ({ ...current, query, entries: [], cursor: null, loading: false, loadingMore: false, error: null, searched: false }));
                   }}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") void searchRegistry(registry.query, null, false);
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing && !registry.loading) void searchRegistry(registry.query, null, false);
                   }}
                 />
                 <Button
@@ -1373,51 +1407,7 @@ export function ExtremeMcpPage({
               )}
             </section>
 
-            <section className="mt-2">
-              <div className="mb-1.5 flex items-center gap-1.5">
-                <h2 className="text-12 font-medium text-fg">{t("内置运维技能")}</h2>
-                <span className="text-10 text-fg-subtle">{t("由 BLS-OPS 现有能力提供")}</span>
-              </div>
-              <p className="mb-1 text-10 text-fg-subtle">
-                {t("当前服务器：{{name}}。勾选后会出现在输入框下栏的 MCP 菜单里。", {
-                  name: serverName || t("未连接"),
-                })}
-              </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {BUILTIN_MCP_SKILLS.map((skill) => {
-                  const id = `builtin:${skill.id}`;
-                  const on = chosen({ bySession }, sessionKey, id, connected);
-                  return (
-                    <label
-                      key={skill.id}
-                      className="flex cursor-pointer items-start gap-3 rounded-xl border border-line/60 bg-surface-2 px-4 py-3 transition-colors hover:border-line-strong hover:bg-surface-hover/40"
-                    >
-                      <Checkbox
-                        className="mt-0.5 cursor-pointer"
-                        checked={on}
-                        onChange={(event) => setChoice(sessionKey, id, event.target.checked)}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-11 text-fg">{t(skill.name)}</span>
-                        <span className="block text-10 text-fg-subtle">{t(skill.summary)}</span>
-                        <span
-                          className={cn(
-                            "block text-9",
-                            connected ? "text-fg-subtle" : "text-warning",
-                          )}
-                        >
-                          {connected
-                            ? t("可用 · 经由 {{server}}", {
-                              server: serverName || t("当前连接"),
-                            })
-                            : t("需要先连接服务器")}
-                        </span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </section>
+            {capabilities && <McpBuiltinSection state={capabilities} serverName={serverName} />}
           </>
         ) : (
           <section>
@@ -1521,12 +1511,12 @@ export function ExtremeMcpPage({
                         <Button
                           variant="ghost"
                           size="xs"
-                          disabled={busyId === server.id}
+                          disabled={checks.has(server.id)}
                           data-testid={`mcp-test-${server.id}`}
                           onClick={() => void testServer(server)}
                         >
                           <RefreshCw size={12} />
-                          {busyId === server.id ? t("测试中…") : t("测试 / 刷新")}
+                          {checks.has(server.id) ? t("测试中…") : t("测试 / 刷新")}
                         </Button>
                         <Button
                           variant="ghost"
@@ -1550,10 +1540,10 @@ export function ExtremeMcpPage({
                       </div>
                     </header>
 
-                    {busyId === server.id && (
+                    {checks.has(server.id) && (
                       <div className="border-t border-line/50 px-3 py-2">
                         <McpProgress
-                          startedAt={busyStartedAt}
+                          startedAt={checks.get(server.id) ?? null}
                           local={server.transport === "stdio"}
                         />
                       </div>
@@ -1574,7 +1564,7 @@ export function ExtremeMcpPage({
                       <details className="mcp-tools border-t border-line/50 px-3 py-2">
                         <summary className="flex cursor-pointer list-none items-center gap-1 text-11 text-fg-muted">
                           <ChevronDown size={12} />
-                          {t("可用能力")}
+                          {server.enabled && server.status === "connected" ? t("可用能力") : t("上次发现的工具")}
                           <span className="text-10 text-fg-subtle">
                             {t("{{tools}} 个工具", { tools: server.tools.length })}
                             {server.resources.length > 0
@@ -1595,6 +1585,8 @@ export function ExtremeMcpPage({
                                 className="mt-0.5 cursor-pointer"
                                 data-testid={`mcp-tool-${server.id}-${tool.name}`}
                                 checked={tool.enabled}
+                                aria-label={tool.name}
+                                disabled={pendingTools.has(JSON.stringify([server.id, tool.name])) || checks.has(server.id)}
                                 onChange={(event) =>
                                   void toggleTool(server, tool.name, event.target.checked)
                                 }
@@ -1683,20 +1675,20 @@ export function ExtremeMcpPage({
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={saving || detail.entry.availability === "unsupported"}
+                disabled={saving || !canAdd(detail.entry)}
                 onClick={startCatalog}
               >
-                {t("添加连接")}
+                {detail.entry.availability === "local-runtime" ? t("下载并连接") : t("添加连接")}
               </Button>
             </>
           }
         >
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-10 text-fg-subtle">{detail.entry.publisher}</span>
+              <span className="text-12 text-fg-muted">{detail.entry.publisher}</span>
               <AvailabilityBadge entry={detail.entry} />
             </div>
-            <p className="whitespace-pre-wrap text-11 leading-5 text-fg-muted">
+            <p className="whitespace-pre-wrap break-words text-12 leading-5 text-fg-muted">
               {t(detail.entry.detail)}
             </p>
             <div className="flex flex-wrap gap-3 text-10">
@@ -1728,17 +1720,18 @@ export function ExtremeMcpPage({
                       : t("无"),
               })}
             </p>
-            {detail.entry.availability !== "addable" && (
-              <p
-                className={cn(
-                  "rounded border px-2 py-1.5 text-10",
-                  detail.entry.availability === "unsupported"
-                    ? "border-line/60 bg-surface-active/40 text-fg-subtle"
-                    : "border-warning/40 bg-warning/10 text-warning",
+            {detail.entry.availability === "local-runtime" && (
+              <div className="rounded-lg bg-surface-2 px-3 py-2 text-12 text-fg-muted">
+                <p className="break-all font-mono text-fg">{[detail.entry.command, ...(detail.entry.args ?? [])].join(" ")}</p>
+                {detailRuntime && <p className="mt-1">{detailRuntime} · {runtimeStatusLabel(registry.runtimes[detailRuntime] ?? "unknown", t)}</p>}
+                <p className="mt-1">{t("首次连接会在本机下载并运行此服务，请确认来源可信。")}</p>
+                {catalogInstances(detail.entry, servers ?? []).length === 0 && !canAdd(detail.entry) && (
+                  <button type="button" disabled={registry.runtimeChecking} className="mt-2 text-warning hover:underline"
+                    onClick={() => void recheckRuntimes()}>
+                    {registry.runtimeChecking ? t("检测中…") : t("重新检测运行环境")}
+                  </button>
                 )}
-              >
-                {detail.entry.availabilityNote ? t(detail.entry.availabilityNote) : detail.entry.availability === "local-runtime" ? t("需要本机安装对应的运行环境。") : t("当前客户端不支持这个传输方式。")}
-              </p>
+              </div>
             )}
             {(() => {
               const existing = catalogInstances(detail.entry, servers ?? []);

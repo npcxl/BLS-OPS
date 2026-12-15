@@ -278,6 +278,42 @@ const redisConnectInFlight = new Map<string, Promise<void>>();
 const sqlConnectInFlight = new Map<string, Promise<DbSessionInfo | null>>();
 const connectionEpoch = new Map<string, number>();
 const statusRevision = new Map<string, number>();
+const metadataRequests = new Map<string, symbol>();
+
+function invalidateConnection(profileId: string) {
+  connectionEpoch.set(profileId, (connectionEpoch.get(profileId) ?? 0) + 1);
+  sqlConnectInFlight.delete(profileId);
+  redisConnectInFlight.delete(profileId);
+  statusRevision.set(profileId, (statusRevision.get(profileId) ?? 0) + 1);
+  for (const key of metadataRequests.keys()) {
+    if (key === profileId || key.startsWith(tablesKey(profileId, ""))) metadataRequests.delete(key);
+  }
+}
+
+export function connectionChanged(old: DatabaseProfile, next: DatabaseProfile, password: string | null) {
+  const fields = [
+    "engine", "host", "port", "username", "default_database", "ssh_server_id",
+    "tls_mode", "tls_ca_path", "tls_server_name", "read_only", "connect_timeout_ms",
+    "query_timeout_ms", "redis_mode", "sentinel_master", "nodes_json",
+  ] as const;
+  const options = (p: DatabaseProfile) => JSON.stringify(Object.entries(p.engine_options ?? {}).sort());
+  return password != null || fields.some((key) => old[key] !== next[key]) || options(old) !== options(next);
+}
+
+function clearConnection(state: DatabaseAssetState, id: string) {
+  const without = <T>(items: Record<string, T>) => Object.fromEntries(
+    Object.entries(items).filter(([key]) => key !== id && !key.startsWith(tablesKey(id, ""))),
+  );
+  return {
+    sessions: without(state.sessions), sessionErrors: without(state.sessionErrors),
+    statuses: without(state.statuses), redisConnecting: without(state.redisConnecting),
+    redisDbIndex: without(state.redisDbIndex), databases: without(state.databases),
+    tables: without(state.tables), details: without(state.details),
+    loading: without(state.loading), errors: without(state.errors),
+    openedDatabases: without(state.openedDatabases),
+  };
+}
+
 const lostSessionError = (): DbErrorInfo => toDbError({
   stage: "tcp", message: i18n.t("会话连接已关闭，请重新连接"),
   detail: i18n.t("原事务与临时表无法恢复；重连不会自动重跑 SQL。"), retryable: true,
@@ -428,63 +464,82 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
       return;
     }
     const key = dbKey(profileId);
+    const request = Symbol(key);
+    metadataRequests.set(key, request);
     set((state) => ({
       loading: { ...state.loading, [key]: true },
       errors: { ...state.errors, [key]: null },
     }));
     try {
       const databases = await databaseApi.databases(profileId);
+      if (metadataRequests.get(key) !== request) return;
       set((state) => ({
         databases: { ...state.databases, [profileId]: databases },
         loading: { ...state.loading, [key]: false },
       }));
     } catch (error) {
+      if (metadataRequests.get(key) !== request) return;
       set((state) => ({
         loading: { ...state.loading, [key]: false },
         errors: { ...state.errors, [key]: toDbError(error) },
       }));
     } finally {
-      await get().refreshStatus(profileId);
+      if (metadataRequests.get(key) === request) {
+        metadataRequests.delete(key);
+        await get().refreshStatus(profileId);
+      }
     }
   },
 
   refreshTables: async (profileId, database) => {
     const key = tablesKey(profileId, database);
+    const request = Symbol(key);
+    metadataRequests.set(key, request);
     set((state) => ({
       loading: { ...state.loading, [key]: true },
       errors: { ...state.errors, [key]: null },
     }));
     try {
       const tables = await databaseApi.tables(profileId, database);
+      if (metadataRequests.get(key) !== request) return;
       set((state) => ({
         tables: { ...state.tables, [key]: tables },
         loading: { ...state.loading, [key]: false },
       }));
     } catch (error) {
+      if (metadataRequests.get(key) !== request) return;
       set((state) => ({
         loading: { ...state.loading, [key]: false },
         errors: { ...state.errors, [key]: toDbError(error) },
       }));
+    } finally {
+      if (metadataRequests.get(key) === request) metadataRequests.delete(key);
     }
   },
 
   refreshTableDetail: async (profileId, database, table) => {
     const key = detailKey(profileId, database, table);
+    const request = Symbol(key);
+    metadataRequests.set(key, request);
     set((state) => ({
       loading: { ...state.loading, [key]: true },
       errors: { ...state.errors, [key]: null },
     }));
     try {
       const detail = await databaseApi.tableDetail(profileId, database, table);
+      if (metadataRequests.get(key) !== request) return;
       set((state) => ({
         details: { ...state.details, [key]: detail },
         loading: { ...state.loading, [key]: false },
       }));
     } catch (error) {
+      if (metadataRequests.get(key) !== request) return;
       set((state) => ({
         loading: { ...state.loading, [key]: false },
         errors: { ...state.errors, [key]: toDbError(error) },
       }));
+    } finally {
+      if (metadataRequests.get(key) === request) metadataRequests.delete(key);
     }
   },
 
@@ -561,6 +616,7 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
     const inflight = redisConnectInFlight.get(profileId);
     if (inflight) return inflight;
 
+    const epoch = connectionEpoch.get(profileId);
     const task = (async () => {
       set((state) => ({
         redisConnecting: { ...state.redisConnecting, [profileId]: true },
@@ -568,11 +624,13 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
       }));
       try {
         const status = await databaseApi.redisConnect(profileId);
+        if (connectionEpoch.get(profileId) !== epoch) return;
         // Redis 的连接状态唯一来源就是 statuses，绝不写 sessions。
         set((state) => ({
           statuses: { ...state.statuses, [profileId]: status },
         }));
       } catch (error) {
+        if (connectionEpoch.get(profileId) !== epoch) return;
         const info = toDbError(error);
         set((state) => ({
           sessionErrors: { ...state.sessionErrors, [profileId]: info },
@@ -580,10 +638,12 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
         // 失败后回读一次：上一次的运行时可能还在，绿灯不能凭旧值亮着。
         void get().refreshStatus(profileId);
       } finally {
-        set((state) => ({
-          redisConnecting: { ...state.redisConnecting, [profileId]: false },
-        }));
-        redisConnectInFlight.delete(profileId);
+        if (connectionEpoch.get(profileId) === epoch) {
+          redisConnectInFlight.delete(profileId);
+          set((state) => ({
+            redisConnecting: { ...state.redisConnecting, [profileId]: false },
+          }));
+        }
       }
     })();
 
@@ -607,18 +667,17 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
     try {
       for (let guard = 0; guard < 200; guard += 1) {
         const response = await databaseApi.queryNext(started.query_id);
-        terminal = response.state;
+        terminal = response.batch?.kind === "finished" ? response.batch.state : response.state;
         if (response.batch?.kind === "error") {
           batchError = response.batch.error;
         }
-        if (
-          terminal === "completed" ||
-          terminal === "cancelled" ||
-          terminal === "failed" ||
-          terminal === "outcome_unknown"
-        ) {
-          break;
+        // 终态可能先于错误批次到达。读完批次后再判断事务结果。
+        if (response.batch?.kind === "finished") break;
+        if (response.batch) {
+          terminal = null;
+          continue;
         }
+        if (["completed", "cancelled", "failed", "outcome_unknown"].includes(terminal)) break;
         // 没到终态就不要无间隔打满 IPC；让后端有机会推进。
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
@@ -659,9 +718,13 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
   },
 
   closeSession: async (profileId) => {
-    connectionEpoch.set(profileId, (connectionEpoch.get(profileId) ?? 0) + 1);
-    sqlConnectInFlight.delete(profileId);
-    statusRevision.set(profileId, (statusRevision.get(profileId) ?? 0) + 1);
+    invalidateConnection(profileId);
+    set((state) => ({
+      redisConnecting: { ...state.redisConnecting, [profileId]: false },
+      loading: Object.fromEntries(Object.entries(state.loading).filter(
+        ([key]) => key !== profileId && !key.startsWith(tablesKey(profileId, "")),
+      )),
+    }));
     const session = get().sessions[profileId];
     if (!session) return;
     set((state) => {
@@ -746,7 +809,11 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
 
   saveProfile: async (profile, password) => {
     const saved = await databaseApi.saveProfile({ profile, password });
+    const old = get().profiles.find((item) => item.id === saved.id);
+    const reset = old && connectionChanged(old, saved, password);
+    if (reset) invalidateConnection(saved.id);
     set((state) => ({
+      ...(reset ? clearConnection(state, saved.id) : {}),
       profiles: state.profiles.some((item) => item.id === saved.id)
         ? state.profiles.map((item) => (item.id === saved.id ? saved : item))
         : [saved, ...state.profiles],
@@ -764,11 +831,9 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
     }
     await databaseApi.deleteProfile(id);
     set((state) => {
-      const databases = { ...state.databases };
-      delete databases[id];
       return {
+        ...clearConnection(state, id),
         profiles: state.profiles.filter((profile) => profile.id !== id),
-        databases,
       };
     });
   },

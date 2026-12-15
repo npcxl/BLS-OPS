@@ -26,7 +26,7 @@ use super::model::{
 use super::profiles;
 use super::query::QueryRegistry;
 use super::runtime::ProfileRuntime;
-use super::session::{SessionEntry, SessionRegistry};
+use super::session::{SessionEntry, SessionKind, SessionRegistry};
 use super::tunnel::TunnelRegistry;
 
 #[derive(Clone, Default)]
@@ -216,6 +216,7 @@ impl DatabaseManager {
                 worker.clone(),
                 runtime.endpoint.read_only,
             ));
+            entry.set_current_database(Some("main".to_string())).await;
             if self.current_epoch(&profile_id).await != epoch
                 || self.session_epoch(session_id).await != session_epoch
                 || !self.is_current_runtime(&runtime).await
@@ -397,8 +398,35 @@ impl DatabaseManager {
             .await
             .ok_or_else(|| DbErrorInfo::new("config", "会话不存在或已断开"))?;
 
-        let mut conn = entry.acquire_conn().await?;
+        match entry.kind {
+            SessionKind::Sqlite => {
+                if database != "main" {
+                    return Err(DbErrorInfo::new(
+                        "database",
+                        "SQLite 只支持当前文件的 main 库",
+                    ));
+                }
+                return Ok(entry.info().await);
+            }
+            SessionKind::Postgres => {
+                let conn = entry.acquire_postgres().await?;
+                let result = conn.select_schema(database).await;
+                let transaction = conn.transaction_state().await;
+                let clean = !conn.is_closed();
+                if result.is_ok() && clean {
+                    entry.set_current_database(Some(database.to_string())).await;
+                }
+                entry.release_postgres(conn, clean, transaction).await;
+                result?;
+                if !clean {
+                    return Err(DbErrorInfo::new("database", "切换 Schema 时连接已断开"));
+                }
+                return Ok(entry.info().await);
+            }
+            SessionKind::MySql => {}
+        }
         let statement = format!("USE {}", driver::quote_identifier(database)?);
+        let mut conn = entry.acquire_conn().await?;
         match conn.query_drop(statement).await {
             Ok(()) => {
                 entry.set_current_database(Some(database.to_string())).await;

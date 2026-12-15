@@ -1065,16 +1065,12 @@ async fn list_capabilities(
         .await
         .map_err(|error| {
             let mut message = error.to_string();
-            /*
-             * 超时几乎都发生在 npx 冷启动上（见 HANDSHAKE_TIMEOUT）。直接给一条
-             * 可以照做的预热命令，比只说"超时"有用得多。
-             */
-            if config.transport == "stdio" && message.contains("超时") {
-                message.push_str(&format!(
-                    "。stdio 服务首次启动要由 npx 下载运行时包（通常 20–60 秒）；可先在终端执行 `{} {}` 预热，再点「测试 / 刷新」",
-                    config.command,
-                    config.args.join(" ")
-                ));
+            // 只给出当前运行环境的提示，避免在错误信息中回显启动参数。
+            if config.transport == "stdio"
+                && message.contains("超时")
+                && message.contains("失败阶段：初始化握手")
+            {
+                message.push_str(startup_timeout_hint(&config.command));
             }
             CapabilityFailure::handshake(message)
         })?;
@@ -1728,6 +1724,16 @@ where
     })
 }
 
+fn startup_timeout_hint(command: &str) -> &'static str {
+    match runtime_label(command) {
+        "uv / uvx" | "Node.js / npx" => {
+            "\n首次启动可能需要下载依赖包。请检查网络或代理后重试，无需重新添加连接。"
+        }
+        "Docker" => "\n首次启动可能需要拉取镜像。请检查 Docker 服务与镜像仓库连接后重试。",
+        _ => "\n请检查本地服务能否启动并响应初始化请求，然后重试。",
+    }
+}
+
 /// 把命令归类成用户能理解的名字（绝对路径也能正确归类）。
 fn runtime_label(command: &str) -> &'static str {
     // 不能只用 `Path::file_name`：它按**当前平台**的分隔符切分，macOS / Linux 上
@@ -1835,6 +1841,7 @@ fn failure_hint(command: &str, logs: &str) -> Option<String> {
         || lower.contains("404 not found")
         || lower.contains("etarget")
         || lower.contains("no matching version")
+        || lower.contains("was not found in the package registry")
     {
         return Some(
             "提示：MCP 包不存在或版本不可用，请核对包名和版本；这是包的问题，不是运行环境缺失。\n\
@@ -1848,6 +1855,8 @@ fn failure_hint(command: &str, logs: &str) -> Option<String> {
         || lower.contains("econnrefused")
         || lower.contains("getaddrinfo")
         || lower.contains("network request failed")
+        || lower.contains("failed to download")
+        || lower.contains("dns error")
         || lower.contains("下不到")
     {
         return Some(
@@ -2521,6 +2530,22 @@ mod tests {
         assert_eq!(runtime_label("docker.exe"), "Docker");
         // 以前用 `contains("uv")` 判断，会把自定义命令误归类。
         assert_eq!(runtime_label("my-uver-mcp"), "本地运行环境");
+    }
+
+    #[test]
+    fn startup_hints_match_runtime_and_uvx_download_failures() {
+        assert!(startup_timeout_hint("npx.cmd").contains("下载依赖包"));
+        assert!(startup_timeout_hint("/opt/homebrew/bin/uvx").contains("下载依赖包"));
+        assert!(startup_timeout_hint("docker.exe").contains("拉取镜像"));
+        assert!(!startup_timeout_hint("custom").contains("npx"));
+        assert!(failure_hint("uvx", "Failed to download package")
+            .unwrap()
+            .contains("包下载失败"));
+        assert!(
+            failure_hint("uvx", "demo was not found in the package registry")
+                .unwrap()
+                .contains("包不存在")
+        );
     }
 
     #[test]

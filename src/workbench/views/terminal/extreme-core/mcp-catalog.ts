@@ -6,6 +6,8 @@
  */
 import type {
   McpRegistryEntry,
+  McpRegistryPackage,
+  McpRuntimeReport,
   McpScope,
   McpServerInput,
   McpServerView,
@@ -115,40 +117,49 @@ export function catalogToInput(
 }
 
 /** 官方 Registry 结果 → 同一种目录条目（只映射，不猜配置）。 */
-export function registryToCatalog(entry: McpRegistryEntry): McpCatalogEntry {
+type LocalPackage = { command: "npx" | "uvx" | "docker"; args: string[] };
+
+// 市场只接受可直接运行的包坐标。自定义命令和参数仍走手动配置。
+function localPackage(pkg: McpRegistryPackage): LocalPackage | null {
+  if (pkg.transport !== "stdio" || pkg.requiresConfiguration) return null;
+  const id = pkg.identifier.trim();
+  const version = pkg.version.trim();
+  if (version && !/^[a-z0-9][a-z0-9._+-]*$/i.test(version)) return null;
+  switch (pkg.registryType.toLowerCase()) {
+    case "npm":
+      if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(id)) return null;
+      return { command: "npx", args: ["-y", version ? id + "@" + version : id] };
+    case "pypi":
+      if (!/^[a-z0-9][\w.-]*$/i.test(id)) return null;
+      return { command: "uvx", args: [version ? id + "==" + version : id] };
+    case "oci": {
+      if (!/^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$/i.test(id)) return null;
+      const pinned = id.slice(id.lastIndexOf("/") + 1).includes(":");
+      return { command: "docker", args: ["run", "-i", "--rm", pinned || !version ? id : id + ":" + version] };
+    }
+    default:
+      return null;
+  }
+}
+
+export function registryToCatalog(
+  entry: McpRegistryEntry,
+  runtimes: McpRuntimeReport["statuses"] = {},
+): McpCatalogEntry {
   const remote = entry.remotes.find((item) => {
     if (item.type !== "streamable-http" || item.requiresConfiguration || /[{}]/.test(item.url)) return false;
     try { return new URL(item.url).protocol === "https:"; } catch { return false; }
   }) ?? null;
-  const pkg = entry.packages.find((item) =>
-    item.transport === "stdio" && !item.requiresConfiguration && Boolean(item.identifier.trim()) &&
-    ["npm", "pypi", "oci"].includes(item.registryType.toLowerCase()),
-  ) ?? null;
+  const packages = entry.packages.map(localPackage).filter((pkg): pkg is LocalPackage => pkg !== null);
+  const pkg = packages.find((item) => runtimes[item.command] === "ready") ?? packages[0];
   const unsupportedNote = !remote && !pkg
     ? entry.remotes.some((item) => item.type === "sse")
       ? "该服务只提供旧版 SSE 传输，当前客户端暂不支持。"
       : "目录没有提供客户端可直接配置的连接方式。"
     : undefined;
 
-  let command = "";
-  let args: string[] = [];
-  if (!remote && pkg) {
-    const version = pkg.version.trim();
-    switch (pkg.registryType.toLowerCase()) {
-      case "npm":
-        command = "npx";
-        args = ["-y", `${pkg.identifier}${version ? `@${version}` : ""}`];
-        break;
-      case "pypi":
-        command = "uvx";
-        args = [`${pkg.identifier}${version ? `==${version}` : ""}`];
-        break;
-      case "oci":
-        command = "docker";
-        args = ["run", "-i", "--rm", `${pkg.identifier}${version ? `:${version}` : ""}`];
-        break;
-    }
-  }
+  const command = remote ? undefined : pkg?.command;
+  const args = remote ? [] : pkg?.args ?? [];
 
   return {
     id: entry.id,

@@ -94,6 +94,10 @@ describe("MCP 页", () => {
       )!;
       await act(async () => checkbox.click());
       expect(toggle).toHaveBeenCalledWith("demo", "read_file", false);
+      expect(checkbox.checked).toBe(false);
+      toggle.mockRejectedValueOnce(new Error("保存失败"));
+      await act(async () => checkbox.click());
+      expect(checkbox.checked).toBe(false);
     } finally {
       await act(async () => root.unmount());
       holder.remove();
@@ -281,10 +285,18 @@ describe("MCP 页", () => {
       expect(row).toBeTruthy();
       const addButton = () =>
         Array.from(row.querySelectorAll<HTMLButtonElement>("button")).find(
-          (button) => button.textContent?.trim() === "添加",
+          (button) => button.textContent?.trim() === "下载并连接",
         )!;
       expect(addButton().disabled).toBe(true);
       expect(row.textContent).toContain("未安装");
+      expect(row.textContent).toContain("uvx demo-mcp==1.0.0");
+      const buttonByText = (el: ParentNode, text: string) =>
+        Array.from(el.querySelectorAll("button")).find((button) => button.textContent?.trim() === text)!;
+      await act(async () => buttonByText(row, "查看详情").click());
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(buttonByText(dialog, "下载并连接").disabled).toBe(true);
+      expect(save).not.toHaveBeenCalled();
+      await act(async () => buttonByText(dialog, "取消").click());
 
       // 重新检测：只刷新运行环境，不清空搜索结果。
       const recheck = holder.querySelector<HTMLButtonElement>('[data-testid="mcp-runtime-recheck"]')!;
@@ -294,7 +306,23 @@ describe("MCP 页", () => {
       expect(holder.querySelector('[data-testid="mcp-runtime-uvx"]')?.textContent).toContain("已就绪");
       expect(addButton().disabled).toBe(false);
 
-      await act(async () => addButton().click());
+      let complete!: (result: Awaited<ReturnType<typeof opsApi.mcpServerTest>>) => void;
+      test.mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+      await act(async () => {
+        const add = addButton();
+        add.click();
+        add.click();
+      });
+      expect(row.textContent).toContain("首次运行可能需要下载依赖或镜像");
+      expect(buttonByText(row, "测试中…").disabled).toBe(true);
+      await act(async () => complete({
+        ok: false, latencyMs: 90, status: "error", error: "失败阶段：初始化握手\n提示：MCP 包下载失败",
+        tools: [], resources: [], prompts: [],
+      }));
+      expect(row.textContent).toContain("包下载失败");
+      await act(async () => buttonByText(row, "重试").click());
+      expect(test).toHaveBeenCalledTimes(2);
+      expect(row.textContent).toContain("已连接但无可用工具");
       expect(save).toHaveBeenCalledTimes(1);
       expect(test).toHaveBeenCalledWith("uvx-instance");
 

@@ -16,16 +16,13 @@ import {
 import { useExtremeStore } from "@/stores/extreme-store";
 import {
   BUILTIN_MCP_SKILLS,
-  MCP_PROBE_SCRIPT,
   builtinAvailable,
-  parseMcpProbe,
   type McpEnvProbe,
 } from "../mcp-capabilities";
 import { bumpMcpHealth, checkMcpServer, useMcpDataVersion } from "../mcp-events";
 import { enabledMcpToolNames } from "../mcp-tools";
 
-const PROBE_KEY = "bls-ops.extreme-mcp-probe.v1";
-const PROBE_TTL = 10 * 60 * 1000;
+import { freshProbe, pendingProbe, useBuiltinMcpProbe } from "./use-builtin-mcp-probe";
 
 export interface McpCapabilityRow {
   id: string;
@@ -36,7 +33,7 @@ export interface McpCapabilityRow {
   available: boolean;
   enabled: boolean;
   /** 状态文案需要的原始信息。 */
-  status: "ready" | "unavailable" | "disconnected" | "off" | "error" | "untested" | "bound-away" | "no-tools";
+  status: "ready" | "checking" | "probe-error" | "unavailable" | "disconnected" | "off" | "error" | "untested" | "bound-away" | "no-tools";
   toolCount?: number;
   /** bound-away 时具体绑在哪个服务器 / 任务。 */
   bindingTarget?: string;
@@ -50,6 +47,8 @@ export type McpSelectionResult =
 export interface McpCapabilityState {
   ready: boolean;
   probing: boolean;
+  probeFailed?: boolean;
+  refreshProbe?: () => void;
   serversLoading: boolean;
   serversError: string | null;
   rows: McpCapabilityRow[];
@@ -66,27 +65,6 @@ export interface McpCapabilityState {
   checkingMcp?: boolean;
   checkMcp?: (id?: string) => Promise<void>;
   checkErrors?: Record<string, string>;
-}
-
-function readProbes(): Record<string, McpEnvProbe> {
-  try {
-    const raw = localStorage.getItem(PROBE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, McpEnvProbe>;
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeProbe(serverId: string, probe: McpEnvProbe) {
-  try {
-    const all = readProbes();
-    all[serverId] = probe;
-    localStorage.setItem(PROBE_KEY, JSON.stringify(all));
-  } catch {
-    // 存不了就只在本次运行内生效。
-  }
 }
 
 /**
@@ -163,39 +141,55 @@ export function useMcpCapabilities(input: {
   const [serversLoading, setServersLoading] = useState(true);
   const [serversError, setServersError] = useState<string | null>(null);
   const [checkingMcp, setCheckingMcp] = useState(false);
-  const [checkErrors, setCheckErrors] = useState<Record<string, string>>({});
+  const [checkFailures, setCheckFailures] = useState<Record<string, { message: string; updatedAt: number }>>({});
+  const lastHealthCheck = useRef(0);
+  const checkErrors = useMemo(() => {
+    const errors: Record<string, string> = {};
+    for (const server of servers ?? []) {
+      const failure = checkFailures[server.id];
+      if (server.enabled && failure && failure.updatedAt === server.updatedAt) errors[server.id] = failure.message;
+    }
+    return errors;
+  }, [checkFailures, servers]);
   const checkRun = useRef(false);
-  const [probe, setProbe] = useState<McpEnvProbe | null>(null);
-  const [probing, setProbing] = useState(false);
-  const [probeTick, setProbeTick] = useState(0);
-  const probeRef = useRef<McpEnvProbe | null>(null);
-  probeRef.current = probe;
+  const liveSession = connected ? sessionId : null;
+  const { probe, probing, probeFailed, refreshProbe } = useBuiltinMcpProbe(
+    serverId, liveSession, active, import.meta.env.MODE !== "test",
+  );
   const serversRef = useRef<McpServerView[] | null>(null);
-  serversRef.current = servers;
+  const loadVersion = useRef(0);
   const loadRef = useRef<Promise<McpServerView[]> | null>(null);
 
   const sessionKey = mcpSessionKey(workspaceId, serverId);
 
   const loadServers = useCallback(async () => {
+    const requestId = ++loadVersion.current;
     setServersLoading(true);
     setServersError(null);
     const request = opsApi
       .mcpServerList()
       .then((list) => {
         const next = Array.isArray(list) ? list : [];
+        if (requestId !== loadVersion.current) return next;
         // 先写 ref：首条消息会在 await 之后立刻读它，不能等下一帧重渲染。
         serversRef.current = next;
         setServers(next);
         return next;
       })
       .catch((cause: unknown) => {
+        if (requestId !== loadVersion.current) throw cause;
+        serversRef.current = null;
+        setServers(null);
         setServersError(
           cause instanceof Error ? cause.message : String(cause),
         );
         throw cause;
       })
       .finally(() => {
-        setServersLoading(false);
+        if (requestId === loadVersion.current) {
+          setServersLoading(false);
+          loadRef.current = null;
+        }
       });
     loadRef.current = request;
     return request;
@@ -207,39 +201,54 @@ export function useMcpCapabilities(input: {
   }, [version, loadServers]);
 
   const checkMcp = useCallback(async (id?: string) => {
-    if (checkRun.current) return;
-    checkRun.current = true;
-    setCheckingMcp(true);
+    if (!id) {
+      if (checkRun.current) return;
+      checkRun.current = true;
+      setCheckingMcp(true);
+    }
     try {
-      const list = serversRef.current ?? await loadServers();
-      for (const server of list) {
-        if (!server.enabled || (id && server.id !== id)) continue;
-        try {
-          await checkMcpServer(server.id);
-          setCheckErrors((current) => {
-            const next = { ...current };
-            delete next[server.id];
-            return next;
-          });
-        } catch (cause) {
-          setCheckErrors((current) => ({ ...current, [server.id]: cause instanceof Error ? cause.message : String(cause) }));
+      const list = await (loadRef.current ?? serversRef.current ?? loadServers());
+      const queue = list.filter((server) => server.enabled && (!id || server.id === id));
+      const worker = async () => {
+        while (queue.length) {
+          const next = queue.shift();
+          if (!next) break;
+          const server = serversRef.current?.find((item) => item.id === next.id);
+          if (!server?.enabled || server.updatedAt !== next.updatedAt) continue;
+          try {
+            await checkMcpServer(server.id);
+            setCheckFailures((current) => {
+              if (!current[server.id]) return current;
+              const updated = { ...current };
+              delete updated[server.id];
+              return updated;
+            });
+            // 先完成的连接立刻刷新，不必等其它服务下载完。
+            bumpMcpHealth();
+          } catch (cause) {
+            const message = cause instanceof Error ? cause.message : String(cause);
+            setCheckFailures((current) => ({
+              ...current, [server.id]: { message, updatedAt: server.updatedAt },
+            }));
+          }
         }
-      }
+      };
+      await Promise.all([worker(), worker()]);
     } catch {
       // loadServers exposes the list failure separately.
     } finally {
-      checkRun.current = false;
-      setCheckingMcp(false);
-      bumpMcpHealth();
+      if (!id) {
+        checkRun.current = false;
+        setCheckingMcp(false);
+      }
     }
   }, [loadServers]);
 
   useEffect(() => {
     if (!active || import.meta.env.MODE === "test") return undefined;
-    let lastCheck = 0;
     const run = () => {
-      if (document.visibilityState === "hidden" || Date.now() - lastCheck < 10 * 60_000) return;
-      lastCheck = Date.now();
+      if (document.visibilityState === "hidden" || Date.now() - lastHealthCheck.current < 10 * 60_000) return;
+      lastHealthCheck.current = Date.now();
       void checkMcp();
     };
     run();
@@ -253,63 +262,11 @@ export function useMcpCapabilities(input: {
     };
   }, [active, checkMcp]);
 
-  // 环境探测：同一会话 10 分钟内复用；重连（sessionId 变了）重新探测。
-  useEffect(() => {
-    if (!connected || !sessionId || !serverId) {
-      setProbe(null);
-      return undefined;
-    }
-    /*
-     * 测试环境不发真实 SSH 探测：避免占用用例里 `sshExec` 的一次性 mock。
-     * 默认只开放"连接即用"的技能；Docker / Nginx 需要真实探测。
-     */
-    if (import.meta.env.MODE === "test") {
-      setProbe({
-        sessionId,
-        checkedAt: Date.now(),
-        docker: false,
-        compose: false,
-        nginx: false,
-        systemd: false,
-        database: false,
-        dns: true,
-        files: true,
-        logs: true,
-        inspect: true,
-      });
-      return undefined;
-    }
-    const cached = readProbes()[serverId] ?? null;
-    if (
-      probeTick === 0 &&
-      cached &&
-      cached.sessionId === sessionId &&
-      Date.now() - cached.checkedAt < PROBE_TTL
-    ) {
-      setProbe(cached);
-      return undefined;
-    }
-    let alive = true;
-    setProbing(true);
-    opsApi
-      .sshExec(sessionId, MCP_PROBE_SCRIPT, 15_000)
-      .then((out) => {
-        if (!alive) return;
-        const next = parseMcpProbe(out.stdout, sessionId);
-        writeProbe(serverId, next);
-        setProbe(next);
-      })
-      .catch(() => {
-        // 探测失败不阻塞对话：保留同会话的旧结论，没有就只启用"连接即用"的技能。
-        if (alive) setProbe(cached && cached.sessionId === sessionId ? cached : null);
-      })
-      .finally(() => {
-        if (alive) setProbing(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [connected, serverId, sessionId, probeTick]);
+  const targetSession = useCallback((id: string | null) => {
+    if (!id) return null;
+    if (id === serverId) return liveSession;
+    return useExtremeStore.getState().connections[id]?.sessionId ?? null;
+  }, [liveSession, serverId]);
 
   /**
    * 按**目标对话 / 服务器**计算勾选，而不是读当前渲染的 sessionKey。
@@ -321,27 +278,17 @@ export function useMcpCapabilities(input: {
       targetServerId: string | null,
       list: McpServerView[],
     ): McpSelectionResult => {
-      const targetConnected = Boolean(
-        targetServerId
-          ? useExtremeStore.getState().connections[targetServerId]?.sessionId
-          : null,
-      );
-      const targetProbe =
-        targetServerId && targetServerId === serverId
-          ? probeRef.current
-          : targetServerId
-            ? (readProbes()[targetServerId] ?? null)
-            : null;
+      const session = targetSession(targetServerId);
       return selectionForScope({
         workspaceId: targetWorkspaceId,
         serverId: targetServerId,
         servers: list,
         bySession: useExtremeMcpSelection.getState().bySession,
-        probe: targetProbe,
-        connected: targetConnected || (targetServerId === serverId && connected),
+        probe: freshProbe(targetServerId, session),
+        connected: Boolean(session),
       });
     },
-    [connected, serverId],
+    [targetSession],
   );
 
   const ensureSelection = useCallback(
@@ -349,9 +296,12 @@ export function useMcpCapabilities(input: {
       targetWorkspaceId: string | null,
       targetServerId: string | null,
     ): Promise<McpSelectionResult> => {
-      if (serversRef.current === null && !serversError) {
+      const pending = pendingProbe(targetServerId, targetSession(targetServerId));
+      if (pending) await pending;
+      if (loadRef.current || (serversRef.current === null && !serversError)) {
         try {
           await (loadRef.current ?? loadServers());
+          while (loadRef.current) await loadRef.current;
         } catch (cause) {
           return {
             status: "error",
@@ -362,7 +312,7 @@ export function useMcpCapabilities(input: {
           };
         }
       }
-      if (serversError) {
+      if (serversError && !serversRef.current) {
         return {
           status: "error",
           message: `MCP 连接列表读取失败：${serversError}`,
@@ -374,18 +324,19 @@ export function useMcpCapabilities(input: {
       }
       return selectionFor(targetWorkspaceId, targetServerId, list);
     },
-    [loadServers, selectionFor, serversError],
+    [loadServers, selectionFor, serversError, targetSession],
   );
 
   const rows = useMemo<McpCapabilityRow[]>(() => {
     const builtinRows: McpCapabilityRow[] = BUILTIN_MCP_SKILLS.map((skill) => {
-      const available = builtinAvailable(skill, probe, connected);
+      const available = builtinAvailable(skill, probe, Boolean(liveSession));
       const id = `builtin:${skill.id}`;
-      const status: McpCapabilityRow["status"] = !connected
+      const status: McpCapabilityRow["status"] = !liveSession
         ? "disconnected"
-        : available
-          ? "ready"
-          : "unavailable";
+        : available ? "ready"
+        : probing ? "checking"
+        : probeFailed ? "probe-error"
+        : "unavailable";
       return {
         id,
         kind: "builtin",
@@ -432,7 +383,7 @@ export function useMcpCapabilities(input: {
     });
 
     return [...builtinRows, ...connectionRows];
-  }, [bySession, connected, probe, servers, sessionKey, serverId, workspaceId]);
+  }, [bySession, liveSession, probe, probing, probeFailed, servers, sessionKey, serverId, workspaceId]);
 
   const selectedBuiltins = useMemo(
     () =>
@@ -465,14 +416,16 @@ export function useMcpCapabilities(input: {
   );
 
   const refresh = useCallback(() => {
-    setProbeTick((value) => value + 1);
+    refreshProbe();
     void loadServers().catch(() => undefined);
-  }, [loadServers]);
+  }, [loadServers, refreshProbe]);
 
   return {
     // 列表加载完成才算 ready；加载失败仍保留错误态，不能当成“没有工具”。
     ready: servers !== null && !serversLoading && !serversError,
     probing,
+    probeFailed,
+    refreshProbe,
     serversLoading,
     serversError,
     rows,

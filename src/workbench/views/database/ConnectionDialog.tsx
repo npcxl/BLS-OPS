@@ -46,7 +46,8 @@ import type {
   TlsMode,
 } from "@/api/types/database";
 import { useDomainStore } from "@/stores/domain-store";
-import { toDbError, useDatabaseStore } from "@/stores/database-store";
+import { useDatabaseWorkspaceStore } from "@/stores/database-workspace-store";
+import { connectionChanged, toDbError, useDatabaseStore } from "@/stores/database-store";
 
 const STAGE_LABEL: Record<string, string> = {
   config: "配置",
@@ -127,6 +128,14 @@ export function ConnectionDialog({
   /** 保存失败的结构化错误：只在这里显示一次，不再另弹全局提示。 */
   const [saveFailure, setSaveFailure] = useState<DbErrorInfo | null>(null);
   const [test, setTest] = useState<ConnectionTestResult | null>(null);
+  const testRevision = useRef(0);
+  const invalidateTest = () => {
+    testRevision.current += 1;
+    setTesting(false);
+    setTest(null);
+    setError(null);
+    setSaveFailure(null);
+  };
   const testResultRef = useRef<HTMLDivElement>(null);
   /** 引擎清单展开、鉴权分区、高级选项与密码明文：纯界面状态，不落配置。 */
   const [engineOpen, setEngineOpen] = useState(false);
@@ -135,12 +144,11 @@ export function ConnectionDialog({
   const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
+    invalidateTest();
     if (!open) return;
     setDraft(profile ? { ...profile } : newProfile());
     setPassword("");
     setClearPassword(false);
-    setError(null);
-    setTest(null);
     setEngineOpen(false);
     setAuthTab("credentials");
     setAdvanced(false);
@@ -157,8 +165,10 @@ export function ConnectionDialog({
     return current && !active.includes(current) ? [current, ...active] : active;
   }, [servers, draft.ssh_server_id]);
 
-  const patch = (value: Partial<DatabaseProfile>) =>
+  const patch = (value: Partial<DatabaseProfile>) => {
+    invalidateTest();
     setDraft((current) => ({ ...current, ...value }));
+  };
 
   const catalog = useEngineCatalog();
   /** 有真实驱动的引擎才给"测试连接"；其余允许先存配置。 */
@@ -192,7 +202,7 @@ export function ConnectionDialog({
       engine,
       host: nextFields?.host ? draft.host || "127.0.0.1" : "",
       port: nextFields?.port
-        ? isDefaultPort(draft.port)
+        ? !draft.port || isDefaultPort(draft.port)
           ? next.defaultPort
           : draft.port
         : 0,
@@ -306,7 +316,7 @@ export function ConnectionDialog({
       .filter((part): part is string => part !== null),
   ].join(" · ");
 
-  const save = async () => {
+  const validate = () => {
     setError(null);
     setSaveFailure(null);
     if (!draft.name.trim()) {
@@ -327,7 +337,7 @@ export function ConnectionDialog({
         setError(t("请填写主机，或提供连接 URI"));
         return;
       }
-      if (!hasUri && (draft.port < 1 || draft.port > 65535)) {
+      if (!hasUri && (!Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535)) {
         setError(t("端口必须在 1 到 65535 之间"));
         return;
       }
@@ -336,7 +346,7 @@ export function ConnectionDialog({
         setError(t("数据库主机不能为空"));
         return;
       }
-      if (draft.port < 1 || draft.port > 65535) {
+      if (!Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) {
         setError(t("端口必须在 1 到 65535 之间"));
         return;
       }
@@ -349,9 +359,24 @@ export function ConnectionDialog({
       setError(t(draft.engine === "oracle" ? "请填写服务名 / SID" : "请填写数据库名"));
       return;
     }
+    return true;
+  };
+
+  const save = async () => {
+    if (busy || testing || !catalog.ready || !validate()) return;
     setBusy(true);
     try {
       const passwordValue = clearPassword ? "" : password ? password : null;
+      if (profile && connectionChanged(profile, draft, passwordValue)) {
+        const txn = useDatabaseStore.getState().sessions[profile.id]?.transaction;
+        const busyItem = useDatabaseWorkspaceStore.getState().items.some(
+          item => item.profileId === profile.id && (item.running || item.pendingCount > 0),
+        );
+        if (busyItem || txn === "in_transaction" || txn === "in_transaction_read_only") {
+          setError(t("请先结束事务、停止查询并处理未提交的修改，再更改连接参数"));
+          return;
+        }
+      }
       const saved = await saveProfile(
         { ...draft, updated_at: Date.now() },
         passwordValue,
@@ -368,15 +393,16 @@ export function ConnectionDialog({
   };
 
   const runTest = async () => {
-    setError(null);
-    setSaveFailure(null);
+    if (testing || busy || !catalog.ready || !engineSupported || !validate()) return;
+    const revision = ++testRevision.current;
     setTest(null);
     setTesting(true);
     try {
       const passwordValue = clearPassword ? "" : password ? password : profile ? null : "";
       const result = await testConnection(draft, passwordValue);
-      setTest(result);
+      if (testRevision.current === revision) setTest(result);
     } catch (failure) {
+      if (testRevision.current !== revision) return;
       const info = toDbError(failure);
       setTest({
         ok: false,
@@ -390,7 +416,7 @@ export function ConnectionDialog({
         read_only: draft.read_only,
       });
     } finally {
-      setTesting(false);
+      if (testRevision.current === revision) setTesting(false);
     }
   };
 
@@ -433,7 +459,7 @@ export function ConnectionDialog({
         variant="outline"
         size="sm"
         className="mr-auto"
-        disabled={busy || testing || !engineSupported}
+        disabled={busy || testing || !catalog.ready || !engineSupported}
         title={engineSupported ? undefined : t("该类型尚未适配，暂不能测试连接")}
         onClick={() => void runTest()}
       >
@@ -443,7 +469,7 @@ export function ConnectionDialog({
       <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
         {t("取消")}
       </Button>
-      <Button variant="primary" size="sm" disabled={busy} onClick={() => void save()}>
+      <Button variant="primary" size="sm" disabled={busy || testing || !catalog.ready} onClick={() => void save()}>
         {busy ? t("保存中…") : profile ? t("保存") : t("保存并连接")}
       </Button>
     </>
@@ -610,7 +636,7 @@ export function ConnectionDialog({
                         className="pr-8"
                         value={password}
                         disabled={clearPassword}
-                        onChange={(event) => setPassword(event.target.value)}
+                        onChange={(event) => { invalidateTest(); setPassword(event.target.value); }}
                         placeholder={profile?.has_password ? "••••••••" : ""}
                       />
                       <button
@@ -640,6 +666,7 @@ export function ConnectionDialog({
                       className="accent-accent"
                       checked={clearPassword}
                       onChange={(event) => {
+                        invalidateTest();
                         setClearPassword(event.target.checked);
                         if (event.target.checked) setPassword("");
                       }}

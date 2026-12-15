@@ -1707,8 +1707,18 @@ export default {
     "Enabled by default once systemctl is detected; restarting key services is still confirmed as a severe action.",
   "数据库排查": "Database troubleshooting",
   "连接 MySQL / PostgreSQL / Redis 排查": "Investigate through MySQL / PostgreSQL / Redis",
-  "检测到数据库客户端或已绑定连接后启用。":
-    "Enabled once a database client or a bound connection is detected.",
+  "检测到 MySQL、MariaDB、PostgreSQL 或 Redis 客户端后启用。":
+    "Enabled when a MySQL, MariaDB, PostgreSQL or Redis client is detected.",
+  "环境检测失败，基础技能仍可使用。请重新检测。": "Environment check failed. Basic skills are still available. Try checking again.",
+  "下载并连接": "Download and connect",
+  "将在本机运行": "Runs locally",
+  "首次连接会在本机下载并运行此服务，请确认来源可信。": "The first connection downloads and runs this service locally. Check that you trust the source.",
+  "重新检测运行环境": "Check runtimes again",
+  "上次发现的工具": "Previously discovered tools",
+  "镜像拉取失败": "Image download failed",
+  "包或版本不可用": "Package or version unavailable",
+  "正在保存连接…": "Saving connections…",
+  "正在连接本地服务，首次运行可能需要下载依赖或镜像。": "Connecting locally. The first run may download packages or images.",
 
   /* ---- 超能：检查项 / 部署计划 / 环境提示 ---- */
   "条件未满足": "Precondition not met",

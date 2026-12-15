@@ -106,7 +106,7 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     id: "database",
     name: "数据库排查",
     summary: "连接 MySQL / PostgreSQL / Redis 排查",
-    detail: "检测到数据库客户端或已绑定连接后启用。",
+    detail: "检测到 MySQL、MariaDB、PostgreSQL 或 Redis 客户端后启用。",
     requires: "database",
   },
 ];
@@ -119,11 +119,11 @@ export const MCP_PROBE_SCRIPT = [
   `echo ${TAG}compose; if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then echo yes; else echo no; fi`,
   `echo ${TAG}nginx; if command -v nginx >/dev/null 2>&1 || test -d /etc/nginx; then echo yes; else echo no; fi`,
   `echo ${TAG}systemd; if command -v systemctl >/dev/null 2>&1; then echo yes; else echo no; fi`,
-  `echo ${TAG}database; if command -v mysql >/dev/null 2>&1 || command -v psql >/dev/null 2>&1 || command -v redis-cli >/dev/null 2>&1; then echo yes; else echo no; fi`,
-  `echo ${TAG}dns; if command -v dig >/dev/null 2>&1 || command -v getent >/dev/null 2>&1; then echo yes; else echo no; fi`,
+  `echo ${TAG}database; if command -v mysql >/dev/null 2>&1 || command -v mariadb >/dev/null 2>&1 || command -v psql >/dev/null 2>&1 || command -v redis-cli >/dev/null 2>&1; then echo yes; else echo no; fi`,
+  `echo ${TAG}dns; if command -v dig >/dev/null 2>&1 || command -v getent >/dev/null 2>&1 || command -v curl >/dev/null 2>&1; then echo yes; else echo no; fi`,
 ].join("; ");
 
-export function parseMcpProbe(stdout: string, sessionId: string): McpEnvProbe {
+export function parseMcpProbe(stdout: string, sessionId: string, strict = false): McpEnvProbe {
   const sections = new Map<string, string>();
   let current = "";
   for (const raw of stdout.split(/\r?\n/)) {
@@ -132,7 +132,13 @@ export function parseMcpProbe(stdout: string, sessionId: string): McpEnvProbe {
       current = line.slice(TAG.length).trim();
       continue;
     }
-    if (current && line) sections.set(current, line);
+    if (current && (line === "yes" || line === "no")) {
+      sections.set(current, line);
+      current = "";
+    }
+  }
+  if (strict && ["docker", "compose", "nginx", "systemd", "database", "dns"].some((key) => !sections.has(key))) {
+    throw new Error("Incomplete MCP probe");
   }
   const yes = (key: string) => sections.get(key) === "yes";
   return {

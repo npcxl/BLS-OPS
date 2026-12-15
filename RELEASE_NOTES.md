@@ -1,33 +1,35 @@
 ## 中文
 
-### 写操作审计与恢复
-- 中断或重启后继续执行时，会先读取后端的写操作记录；已经发出但结果未知的操作必须先做只读核实，不会自动重放。
-- 每次写入都会记录目标、权限模式、审批、状态、备份与证据，任务历史可按操作 ID 查看完整链路。
-- 对话备份导出会一并携带写操作审计记录，导入后仍能按任务对应。
+### 内置运维技能
+- MCP 市场和对话菜单共用当前服务器的检测结果。重连后重新检测，检测失败时仍可使用基础技能，也可以手动重试。
+- 修复市场把所有技能都显示为可用的问题。服务器安全巡检默认关闭，保留已有的手动选择。
 
-### 脱敏
-- 命令输出、MCP 返回、实时日志、粘贴引用、附件文本与对话快照统一脱敏，密钥与私钥正文不会进入历史、导出或界面。
-- 审计记录里的命令参数同样脱敏。
+### 外部 MCP 下载与连接
+- 同一服务提供多种本地安装方式时，优先使用本机已就绪的运行环境。添加前可查看将运行的包或镜像。
+- 市场列表和详情页统一检查运行环境。连接时显示等待时间，区分包下载、镜像拉取和握手失败，重试复用已有连接。
 
-### 执行与验收
-- 写后验收能正确识别服务状态查询与文件核对，减少「已执行但未验证」的误判。
-- 修复服务器断线重连后服务详情仍复用旧会话导致无法加载的问题，并在断连时支持直接重连。
-- 修复数据库工作台 MySQL/MariaDB 执行 `UPDATE` / `INSERT` / `DELETE` / DDL 语句时未返回执行结果与影响行数的问题，以及连接失败时残留表头的问题。
-- 修复备份校验、流式输出与相关回归测试。
+### 交互体验
+- 各连接独立显示检测进度。工具开关保存失败时保留原设置，断开的连接会标明上次发现的工具。
+
+### 普通模式数据库
+- 修改连接参数后清除旧的库表缓存，测试 Redis 连接时保留当前连接和订阅。
+- SQL 脚本在结果读取中断时停止后续语句并提示结果未知。切库失败后，重试仍使用原先选择的目标库。
+- 修复表格分页行号偏移。翻页或筛选失败时清除旧页数据，可直接重试。
 
 ## English
 
-### Write operation audit and recovery
-- Continuing an interrupted or restarted task now reads the backend's write records first; operations that were sent but have an unknown outcome must be verified with read-only checks and are never replayed automatically.
-- Every write records its target, permission mode, approval, status, backup and evidence, and task history shows the full chain by operation ID.
-- Conversation exports carry the write-operation audit records, and imports keep them linked to their tasks.
+### Built-in operations skills
+- The MCP marketplace and chat menu now share checks for the current server. Reconnecting triggers a fresh check. If it fails, basic skills remain available and you can retry manually.
+- Fixed the marketplace showing every skill as available. Server security checks remain off by default and existing manual choices are preserved.
 
-### Redaction
-- Command output, MCP results, live logs, pasted references, attachment text and conversation snapshots are redacted consistently; secret values and private-key bodies no longer reach history, exports or the UI.
-- Command arguments in audit records are redacted as well.
+### External MCP downloads and connections
+- When a service offers several local packages, the marketplace prefers a runtime that is ready on your computer. You can see the package or image before adding it.
+- Listings and details now apply the same runtime checks. Connections show elapsed time and distinguish package download, image pull and handshake failures. Retrying reuses the existing connection.
 
-### Execution and verification
-- Post-write verification now recognizes service status checks and file checks correctly, reducing false "executed but unverified" results.
-- Fix service details reusing stale SSH sessions after disconnect/reconnect and allow reconnecting directly when disconnected.
-- Fix MySQL/MariaDB `UPDATE` / `INSERT` / `DELETE` / DDL queries returning no execution result or affected-row count in the database workbench, and hide stale table headers when disconnected.
-- Fix backup validation, streaming output and related regression tests.
+### Interaction improvements
+- Each connection shows its own check progress. Tool switches keep their previous setting if saving fails, and disconnected services label previously discovered tools.
+
+### Databases in Normal Mode
+- Changing connection settings clears cached database and table lists. Testing Redis keeps the active connection and subscriptions intact.
+- SQL scripts stop after an interrupted read and report an unknown outcome. Retrying a failed database switch keeps the selected target.
+- Fixed incorrect row numbers across pages. If loading a page or applying a filter fails, the previous rows are cleared and you can retry in place.

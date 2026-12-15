@@ -53,6 +53,15 @@ describe("runSessionCommand", () => {
     },
   );
 
+  it("reads trailing errors even if the envelope is already terminal", async () => {
+    api.queryNext
+      .mockResolvedValueOnce({ state: "completed", batch: { kind: "result_set" } })
+      .mockResolvedValueOnce({ state: "completed", batch: { kind: "error", error: { message: "commit failed" } } })
+      .mockResolvedValueOnce({ state: "completed", batch: { kind: "finished", state: "failed" } });
+    await expect(useDatabaseStore.getState().runSessionCommand(PROFILE, "COMMIT")).rejects.toThrow("commit failed");
+    expect(api.queryRelease).toHaveBeenCalledWith("q1");
+  });
+
   it("rejects a non-terminal polling limit", async () => {
     const timers = vi
       .spyOn(globalThis, "setTimeout")

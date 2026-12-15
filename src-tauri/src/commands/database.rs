@@ -86,7 +86,9 @@ pub fn db_profile_get(
 }
 
 fn connection_fields_changed(old: &DatabaseProfile, new: &DatabaseProfile) -> bool {
-    old.host != new.host
+    old.engine != new.engine
+        || old.engine_options != new.engine_options
+        || old.host != new.host
         || old.port != new.port
         || old.username != new.username
         || old.default_database != new.default_database
@@ -124,7 +126,7 @@ pub async fn db_profile_save(
     // 只改名字/注释则保留会话，用户不会因为重命名丢掉正在编辑的查询。
     let reset = old
         .as_ref()
-        .map(|old| connection_fields_changed(old, &saved))
+        .map(|old| request.password.is_some() || connection_fields_changed(old, &saved))
         .unwrap_or(false);
     if reset {
         state.database.close_profile(&saved.id).await;
@@ -158,13 +160,11 @@ pub async fn db_test_connection(
     // Redis 与 MySQL 的测试路径完全平行：建连 + PING + 立即关闭，
     // 不留运行时（测试连接不该有副作用）。
     if plan.profile.engine == ENGINE_REDIS {
-        let profile_id = plan.profile.id.clone();
-        let result = state
+        // 测试使用独立的临时会话，不能关闭此配置正在使用的连接和订阅。
+        return Ok(state
             .redis
             .test_connection(&state.database.tunnels, plan)
-            .await;
-        let _ = state.redis.close_profile(&profile_id).await;
-        return Ok(result);
+            .await);
     }
     Ok(state.database.test_connection(plan).await)
 }

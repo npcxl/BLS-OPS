@@ -255,6 +255,23 @@ impl PostgresConn {
         Ok(sets)
     }
 
+    /// 目录树的数据库层对应当前 PostgreSQL 数据库里的 schema。
+    pub async fn select_schema(&self, schema: &str) -> Result<(), DbErrorInfo> {
+        let selected = self.client.query_opt(
+            "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(nspname), false)
+             FROM pg_catalog.pg_namespace
+             WHERE nspname::text = $1 AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
+            &[&schema],
+        ).await.map_err(|error| map_error(&error, "database"))?;
+        if selected.is_none() {
+            return Err(DbErrorInfo::new(
+                "database",
+                "Schema 不存在或当前账号无权使用",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn server_version(&self) -> Option<String> {
         let sets = self.simple_query("SHOW server_version", 1).await.ok()?;
         sets.first()

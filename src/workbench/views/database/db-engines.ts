@@ -9,11 +9,21 @@
  * "界面说能连、后端说没有驱动"。
  */
 import type {
+  DatabaseProfile,
   DbEngine,
   DriverFamily,
   EngineDescriptor,
   EngineOptions,
 } from "@/api/types/database";
+
+/** PostgreSQL 的下拉列表选择 schema，连接目标库由配置决定。 */
+export function defaultQueryDatabase(profile: DatabaseProfile): string | null {
+  switch (familyOf(profile.engine)) {
+    case "postgres": return profile.engine_options?.schema?.trim() || null;
+    case "sqlite": return "main";
+    default: return profile.default_database ?? null;
+  }
+}
 
 export type EngineTransport = "network" | "file";
 

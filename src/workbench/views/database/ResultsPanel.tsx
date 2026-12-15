@@ -124,13 +124,25 @@ export function ResultsPanel({
    */
   const totalElapsed = totalElapsedMs(results, tab?.elapsedMs);
 
+  const issue =
+    tab?.runState === "outcome_unknown" ? t("结果未知，请勿自动重试") :
+    tab?.runState === "cancelled" ? t("已取消") :
+    tab?.runState === "failed" ? tab.error?.message || t("执行失败") : null;
+  // 已结束的前序语句保留原结果，当前语句未确认前不能报成功。
+  const status = pageBusy ? t(tab?.runState === "running" ? "正在执行…" : "取消中（等待服务器确认）") : issue;
+  const logResults = useMemo(() => status ? results.map(result =>
+    result.statementIndex === tab?.currentStatement && !result.error
+      ? { ...result, statusOverride: status }
+      : result,
+  ) : results, [results, status, tab?.currentStatement]);
+
   /** 消息视图：每个语句一段（语句 → 结果 → 耗时），末尾给总耗时。 */
   const messageText = useMemo(
-    () => buildMessageLog(results, tab?.elapsedMs ?? 0, t),
-    [results, t, tab?.elapsedMs],
+    () => buildMessageLog(logResults, tab?.elapsedMs ?? 0, t),
+    [logResults, t, tab?.elapsedMs],
   );
 
-  const summaryRows = useMemo(() => buildSummaryRows(results, t), [results, t]);
+  const summaryRows = useMemo(() => buildSummaryRows(logResults, t), [logResults, t]);
   const summaryText = useMemo(() => buildSummaryTsv(summaryRows, t), [summaryRows, t]);
 
   const runCopy = useCallback(
@@ -175,11 +187,10 @@ export function ResultsPanel({
   if (!tab) return null;
 
   if (results.length === 0) {
-    return tab.runState === "running" ? (
-      <LoadingState className="h-full" label={t("正在执行…")} />
-    ) : (
-      <EmptyState className="h-full" title={t("这次执行没有返回结果")} />
-    );
+    if (tab.runState === "running" || tab.runState === "cancelling") {
+      return <LoadingState className="h-full" label={tab.runState === "running" ? t("正在执行…") : t("取消中（等待服务器确认）")} />;
+    }
+    return <EmptyState className="h-full" title={issue ?? t("这次执行没有返回结果")} />;
   }
 
   /** 右侧「复制」按钮随当前视图走：日志/摘要整段复制，结果走网格选择。 */
@@ -197,6 +208,7 @@ export function ResultsPanel({
 
   // One warning slot: truncation, cache state and local notices never stack.
   const warning =
+    issue ??
     notice ??
     tab.cacheWarning ??
     (tab.truncated && tab.truncationReason
@@ -245,7 +257,7 @@ export function ResultsPanel({
           {t("摘要")}
         </button>
         <span aria-hidden="true" className="page-tabs__divider" />
-        {results.map((result) => {
+        {results.map((result, index) => {
           const isActive = view === "result" && result.key === (active?.key ?? "");
           return (
             <button
@@ -269,7 +281,7 @@ export function ResultsPanel({
             >
               {result.error && <AlertTriangle size={9} className="text-danger" />}
               <span>
-                {t("结果 {{index}}", { index: result.resultSetIndex + 1 })}
+                {t("结果 {{index}}", { index: index + 1 })}
               </span>
               {result.columns.length > 0 ? (
                 <span className="text-fg-subtle">
@@ -417,7 +429,7 @@ export function ResultsPanel({
           )}
 
           <div className={columns.length ? "contents" : "min-h-0 flex-1"}>
-            {columns.length > 0 ? null : active?.error ? null : (
+            {columns.length > 0 || active?.error || (status && active?.statementIndex === tab.currentStatement) ? null : (
               <div className="flex h-full flex-col items-center justify-center gap-1 text-12 text-fg-muted">
                 <span className="font-medium text-success">
                   {t("执行成功")}

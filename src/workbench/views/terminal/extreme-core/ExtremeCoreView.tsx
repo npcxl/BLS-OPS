@@ -3942,6 +3942,7 @@ export function ExtremeCoreView() {
           )}
           {mainView === "mcp" && (
             <ExtremeMcpPage
+              capabilities={mcpCapabilities}
               tab={mcpTab}
               onTabChange={setMcpTab}
               workspaceId={workspaceId}

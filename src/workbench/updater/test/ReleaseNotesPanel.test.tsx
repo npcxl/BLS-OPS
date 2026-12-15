@@ -46,12 +46,15 @@ describe("release notes", () => {
   });
   it("uses local bilingual notes in development without requesting GitHub", async () => {
     mocks.dev = true; await render();
-    const expectedLine = localizedReleaseNotes(developmentReleaseNotes, "en")
-      .split(/\r?\n/)
-      .map(line => line.replace(/^[#*\-\s]+/, "").trim())
-      .find(Boolean);
-    expect(expectedLine).toBeTruthy();
-    expect(holder.textContent).toContain(expectedLine!);
+    const [zh, en] = developmentReleaseNotes.split(/^## English\s*$/m);
+    const title = (section: string) => section.match(/^### (.+)$/m)?.[1]?.trim();
+    expect(title(en)).toBeTruthy();
+    expect(title(zh)).toBeTruthy();
+    expect(holder.textContent).toContain(title(en));
+    expect(holder.textContent).not.toContain(title(zh));
+    await act(async () => i18n.changeLanguage("zh-CN"));
+    expect(holder.textContent).toContain(title(zh));
+    expect(holder.textContent).not.toContain(title(en));
     expect(holder.textContent).toContain("v1.0.0");
     expect(mocks.read).not.toHaveBeenCalled();
   });

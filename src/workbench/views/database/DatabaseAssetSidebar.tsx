@@ -59,7 +59,7 @@ import {
 } from "@/stores/database-workspace-store";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import { ConnectionDialog } from "./ConnectionDialog";
-import { capabilityAllows, capabilityReason, engineMeta } from "./db-engines";
+import { capabilityAllows, capabilityReason, defaultQueryDatabase, engineMeta } from "./db-engines";
 import { DbEngineIcon } from "./DbEngineIcon";
 import { useObjectMenuBuilder } from "./object-menu";
 import {
@@ -838,8 +838,7 @@ export function DatabaseAssetSidebar() {
                   connectionName: profile.name,
                   database:
                     sessions[profile.id]?.current_database ??
-                    profile.default_database ??
-                    null,
+                    defaultQueryDatabase(profile),
                 });
               },
             },
@@ -1805,10 +1804,13 @@ export function DatabaseAssetSidebar() {
           if (!useDatabaseStore.getState().expandedProfiles[saved.id]) {
             void toggleProfile(saved.id);
           }
-          // 改过配置的 Redis 连接：Rust 侧运行时还握着旧主机/密码/TLS，
-          // 不重建会继续连旧配置（db_redis_connect 只会复用运行时）。
-          if (dialog?.mode === "edit" && saved.engine === "redis") {
-            void redisReconnect(saved.id);
+          if (dialog?.mode === "edit") {
+            const state = useDatabaseStore.getState();
+            if (saved.engine === "redis") {
+              if (!state.statuses[saved.id]?.connected) void state.redisConnect(saved.id);
+            } else if (!state.sessions[saved.id]) {
+              void ensureSession(saved.id);
+            }
           }
         }}
       />

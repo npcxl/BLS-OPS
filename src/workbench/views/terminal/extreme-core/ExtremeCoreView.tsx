@@ -3333,8 +3333,8 @@ export function ExtremeCoreView() {
        * 先建好通道，用户看到的是命令自己跑起来，而不是"你先手动打开终端"。
        */
       if (scopeIsForeground(scope)) openPaneTab("terminal", "manual");
-      await ensureManualShell(scope.workspaceId, scope.sessionId);
-      const sent = await manualShellSend(scope.workspaceId, command);
+      const ready = await ensureManualShell(scope.workspaceId, scope.sessionId);
+      const sent = ready && await manualShellSend(scope.workspaceId, command, scope.sessionId);
       if (!sent) {
         return {
           receipt: t("右侧真实终端打不开：这条会话的终端通道没有起来，重连服务器再试。"),

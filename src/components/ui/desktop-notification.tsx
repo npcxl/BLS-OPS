@@ -24,7 +24,6 @@ import type { RefObject } from "react";
 import GlassSurface from "@/components/ui/glass-surface";
 import { X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { i18n } from "@/i18n";
 import { cn } from "@/lib/cn";
 
 export type DesktopNotificationTone = "info" | "success" | "warning" | "danger";
@@ -54,6 +53,7 @@ export interface DesktopNotificationItem {
   /** 右上角时间，例如「刚刚」。 */
   time?: string;
   actions?: DesktopNotificationAction[];
+  dismissLabel: string;
   onDismiss?: () => void;
 }
 
@@ -230,7 +230,7 @@ export function DesktopNotificationCard({
         {item.onDismiss && (
           <button
             type="button"
-            aria-label={i18n.t("关闭通知")}
+            aria-label={item.dismissLabel}
             className="-mr-0.5 -mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[6px] text-fg-muted transition-colors hover:bg-fg/10 hover:text-fg"
             onClick={(event) => {
               event.stopPropagation();

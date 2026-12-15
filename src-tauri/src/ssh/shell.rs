@@ -22,53 +22,68 @@ pub(crate) const OUTPUT_EVENT_PREFIX: &str = "ssh-shell-output-";
 pub(crate) const CLOSED_EVENT_PREFIX: &str = "ssh-shell-closed-";
 
 struct ShellHandle {
+    recent: Mutex<RecentOutput>,
     write: Mutex<Option<ChannelWriteHalf<client::Msg>>>,
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 static SHELLS: OnceLock<Mutex<HashMap<String, Arc<ShellHandle>>>> = OnceLock::new();
 
-/// 每条通道最近的输出行（给 AI 读"用户刚跑了什么、返回了什么"）。
-static BUFFERS: OnceLock<Mutex<HashMap<String, VecDeque<String>>>> = OnceLock::new();
-
-/// 每条通道保留的最大行数。
-const TAIL_LINES: usize = 2000;
-
 fn registry() -> &'static Mutex<HashMap<String, Arc<ShellHandle>>> {
     SHELLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn buffers() -> &'static Mutex<HashMap<String, VecDeque<String>>> {
-    BUFFERS.get_or_init(|| Mutex::new(HashMap::new()))
+// 仅限制供上下文读取的副本，不截断发给终端的实时事件。
+// 以往这份副本按 shell_id 存在全局表中，关闭终端后仍一直占用内存。
+const TAIL_LINES: usize = 2000;
+const TAIL_BYTES: usize = 1024 * 1024;
+
+#[derive(Default)]
+struct RecentOutput {
+    rows: VecDeque<String>,
+    bytes: usize,
 }
 
-fn append_buffer(shell_id: &str, text: &str) {
-    let Ok(mut guard) = buffers().try_lock() else {
-        return;
-    };
-    let buffer = guard.entry(shell_id.to_string()).or_default();
-    for line in text.split_inclusive('\n') {
-        buffer.push_back(line.trim_end_matches(['\r', '\n']).to_string());
+impl RecentOutput {
+    fn append(&mut self, text: &str) {
+        for line in text.split_inclusive('\n') {
+            let line = line.trim_end_matches(['\r', '\n']);
+            let mut start = line.len().saturating_sub(TAIL_BYTES);
+            while !line.is_char_boundary(start) {
+                start += 1;
+            }
+            let line = &line[start..];
+            while self.rows.len() >= TAIL_LINES || self.bytes + line.len() > TAIL_BYTES {
+                if let Some(old) = self.rows.pop_front() {
+                    self.bytes -= old.len();
+                }
+            }
+            self.bytes += line.len();
+            self.rows.push_back(line.to_owned());
+        }
     }
-    while buffer.len() > TAIL_LINES {
-        buffer.pop_front();
+
+    fn tail(&self, lines: usize) -> String {
+        let start = self.rows.len().saturating_sub(lines.clamp(1, TAIL_LINES));
+        let mut output = String::new();
+        for (i, line) in self.rows.iter().skip(start).enumerate() {
+            if i > 0 {
+                output.push('\n');
+            }
+            output.push_str(line);
+        }
+        output
     }
 }
 
 /// 最近若干行（含提示符与命令回显），供 AI 读取。
 pub(crate) async fn tail(shell_id: &str, lines: usize) -> String {
-    let lines = lines.clamp(1, TAIL_LINES);
-    let guard = buffers().lock().await;
-    let Some(buffer) = guard.get(shell_id) else {
+    let handle = registry().lock().await.get(shell_id).cloned();
+    let Some(handle) = handle else {
         return String::new();
     };
-    let start = buffer.len().saturating_sub(lines);
-    buffer
-        .iter()
-        .skip(start)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n")
+    let recent = handle.recent.lock().await;
+    recent.tail(lines)
 }
 
 /// 在已连接的会话上开一个 PTY shell。
@@ -95,6 +110,7 @@ pub(crate) async fn open(
 
     let (mut read, write) = channel.split();
     let handle = Arc::new(ShellHandle {
+        recent: Mutex::new(RecentOutput::default()),
         write: Mutex::new(Some(write)),
         task: Mutex::new(None),
     });
@@ -117,7 +133,7 @@ pub(crate) async fn open(
                 ChannelMsg::Data { data } => {
                     let text = decoder.feed(&data);
                     if !text.is_empty() {
-                        append_buffer(&key, &text);
+                        task_slot.recent.lock().await.append(&text);
                         let _ = app.emit(&format!("{OUTPUT_EVENT_PREFIX}{key}"), text);
                     }
                 }
@@ -132,7 +148,13 @@ pub(crate) async fn open(
         let _ = app.emit(&format!("{CLOSED_EVENT_PREFIX}{key}"), "closed");
         // 自己退出：只清 writer 与注册表，不要 abort 自己。
         *task_slot.write.lock().await = None;
-        registry().lock().await.remove(&key);
+        let mut handles = registry().lock().await;
+        if handles
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(current, &task_slot))
+        {
+            handles.remove(&key);
+        }
     });
     *handle.task.lock().await = Some(task);
     Ok(())
@@ -172,5 +194,48 @@ pub(crate) async fn close(shell_id: &str) {
             task.abort();
         }
         *handle.write.lock().await = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_keeps_newest_lines_and_preserves_empty_lines() {
+        let mut output = RecentOutput::default();
+        output.append(&"old\n".repeat(TAIL_LINES + 5));
+        output.append("first\r\n\nlast");
+        assert_eq!(output.rows.len(), TAIL_LINES);
+        assert_eq!(output.tail(3), "first\n\nlast");
+        assert_eq!(output.tail(1), "last");
+    }
+
+    #[test]
+    fn long_output_respects_byte_limit_and_utf8_boundaries() {
+        let mut output = RecentOutput::default();
+        output.append("old\n");
+        output.append(&"测".repeat(TAIL_BYTES / 3 + 10));
+        assert_eq!(output.tail(2), "测".repeat(TAIL_BYTES / 3));
+        output.append("last");
+        assert_eq!(output.bytes, 4);
+        assert_eq!(output.tail(TAIL_LINES), "last");
+    }
+
+    #[tokio::test]
+    async fn closing_a_shell_releases_its_recent_output() {
+        let id = "test-recent-output";
+        let handle = Arc::new(ShellHandle {
+            recent: Mutex::new(RecentOutput::default()),
+            write: Mutex::new(None),
+            task: Mutex::new(None),
+        });
+        handle.recent.lock().await.append("test");
+        let weak = Arc::downgrade(&handle);
+        registry().lock().await.insert(id.to_string(), handle);
+        assert_eq!(tail(id, 1).await, "test");
+        close(id).await;
+        assert!(weak.upgrade().is_none());
+        assert!(tail(id, 1).await.is_empty());
     }
 }

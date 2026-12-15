@@ -393,14 +393,6 @@ function ensureBridge(): Promise<UnlistenFn[]> {
   return bridgeReady;
 }
 
-/** 应用启动后调一次：预创建隐藏的菜单窗口，第一次右键不用等 WebView 启动。 */
-export function prepareDesktopMenu(): void {
-  if (!isTauri()) return;
-  void invoke("desktop_menu_prepare", { theme: currentTheme() }).catch(() => {
-    // 预创建失败不影响右键：真正打开时会再试一次。
-  });
-}
-
 /**
  * 在桌面菜单窗口里打开菜单。
  *

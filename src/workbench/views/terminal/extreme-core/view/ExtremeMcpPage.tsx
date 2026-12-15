@@ -29,7 +29,8 @@ import { i18n } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { openExternal } from "@/lib/open-external";
-import { opsApi } from "@/api/ops-api";
+import { McpAuthorization, needsAuth } from "./McpAuthorization";
+import { opsApi, toErrorMessage } from "@/api/ops-api";
 import type {
   McpRegistryEntry,
   McpRuntimeDetail,
@@ -40,6 +41,8 @@ import type {
   McpServerInput,
   McpServerView,
 } from "@/api/types/mcp";
+import { McpDownloads, McpProgressBar } from "./McpDownloads";
+import { beginDownload, inProgress, removeDownload, updateDownload, useMcpDownloads } from "../mcp-downloads";
 import { McpBuiltinSection } from "./McpBuiltinSection";
 import type { McpCapabilityState } from "./use-mcp-capabilities";
 import { backendChangeText } from "../file-changes";
@@ -320,14 +323,6 @@ function missingRuntime(server: McpServerView): boolean {
   );
 }
 
-function needsAuth(server: McpServerView): boolean {
-  return (
-    server.status === "error" &&
-    server.transport === "http" &&
-    /401|403|unauthoriz|forbidden|authentication|授权/i.test(server.error ?? "")
-  );
-}
-
 type ConnectionState =
   | "disabled"
   | "unknown"
@@ -343,8 +338,9 @@ function connectionState(server: McpServerView): ConnectionState {
   if (server.status === "connected") {
     return server.tools.some((tool) => tool.enabled) ? "connected" : "empty";
   }
+  if (needsAuth(server)) return "auth";
   if (server.status === "tools_error") return "tools_error";
-  if (server.status === "error") return needsAuth(server) ? "auth" : "error";
+  if (server.status === "error") return "error";
   return "unknown";
 }
 
@@ -413,25 +409,11 @@ function McpProgress({
     : t("正在连接服务…");
   return (
     <div className="mt-1.5" role="status" aria-live="polite">
-      <style>{`
-        @keyframes mcp-progress-slide {
-          0% { transform: translateX(-110%); }
-          100% { transform: translateX(340%); }
-        }
-        @media (prefers-reduced-motion: reduce) {
-          .mcp-progress-bar { animation: none !important; width: 100% !important; opacity: 0.55; }
-        }
-      `}</style>
       <div className="flex items-center gap-2 text-11 leading-5 text-fg-muted">
         <span className="min-w-0 flex-1">{label}</span>
         {startedAt && <span className="shrink-0 tabular-nums">{seconds}s</span>}
       </div>
-      <div className="mt-1 h-1 overflow-hidden rounded-full bg-surface-active">
-        <span
-          className="mcp-progress-bar block h-full w-1/3 rounded-full bg-accent/70"
-          style={{ animation: "mcp-progress-slide 1.4s ease-in-out infinite" }}
-        />
-      </div>
+      <McpProgressBar label={label} />
     </div>
   );
 }
@@ -735,10 +717,13 @@ export function ExtremeMcpPage({
   const [selectedDetail, setDetail] = useState<{ entry: McpCatalogEntry; values: Record<string, string> } | null>(
     null,
   );
+  const [authId, setAuthId] = useState<string | null>(null);
+  const authServer = servers?.find((item) => item.id === authId);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<McpServerView | null>(null);
   const checks = useMcpChecks();
-  const pendingAdds = useRef(new Set<string>());
+  const downloads = useMcpDownloads();
+  const adding = (id: string) => downloads.some((item) => item.catalogId === id && inProgress(item));
   const [pendingTools, setPendingTools] = useState(new Set<string>());
   const loadVersion = useRef(0);
   const mounted = useRef(false);
@@ -801,6 +786,7 @@ export function ExtremeMcpPage({
   }, []);
 
   const applySavedServer = (saved: McpServerView) => {
+    if (!mounted.current) { bumpMcpHealth(); return; }
     loadVersion.current++;
     setServers((current) => [saved, ...(current ?? []).filter(({ id }) => id !== saved.id)]);
     bumpMcpData();
@@ -835,9 +821,11 @@ export function ExtremeMcpPage({
   };
   const detailRuntime = detail?.entry.command ? runtimeIdForCommand(detail.entry.command) : null;
 
+  const shortQuery = registry.query.trim().length > 0 && Array.from(registry.query.trim()).length < 3;
   const searchRegistry = async (nextQuery: string, cursor: string | null, append: boolean) => {
     const requestId = ++registryRequest.current;
     const query = nextQuery.trim();
+    if (query && Array.from(query).length < 3) return;
     setRegistry((current) => ({ ...current, loading: true, loadingMore: append, error: null, searched: true, resultQuery: query, ...(append ? {} : { entries: [], cursor: null }) }));
     try {
       const result = await opsApi.mcpRegistrySearch(query, cursor, 20);
@@ -859,7 +847,12 @@ export function ExtremeMcpPage({
       }));
     } catch (cause) {
       if (requestId !== registryRequest.current) return;
-      setRegistry((current) => ({ ...current, loading: false, loadingMore: false, error: cause instanceof Error ? cause.message : String(cause) }));
+      const message = toErrorMessage(cause);
+      const error = /\b429\b/.test(message) ? t("搜索过于频繁，请稍后重试。")
+        : /timed? ?out|timeout|超时/i.test(message) ? t("搜索超时，请检查网络后重试。")
+        : /\b5\d{2}\b/.test(message) ? t("MCP 市场暂时不可用，请稍后重试。")
+        : t("暂时无法搜索 MCP 市场，请检查网络后重试。");
+      setRegistry((current) => ({ ...current, loading: false, loadingMore: false, error }));
     }
   };
 
@@ -887,16 +880,28 @@ export function ExtremeMcpPage({
       setRegistry((current) => ({
         ...current,
         runtimeChecking: false,
-        runtimeError: cause instanceof Error ? cause.message : String(cause),
+        runtimeError: toErrorMessage(cause),
       }));
       return null;
     }
   }, []);
 
-  const testServer = async (server: McpServerView) => {
+  const testServer = async (server: McpServerView, ticket?: number) => {
+    // 仅追踪用户发起的市场任务。定期健康检查继续复用 checkMcpServer，不进入下载列表。
+    const previous = useMcpDownloads.getState().find((item) => item.serverId === server.id);
+    const token = ticket ?? (previous
+      ? beginDownload(previous.catalogId, server.name, server.transport === "stdio", server.id)
+      : null);
     clear();
     try {
       const result = await checkMcpServer(server.id);
+      if (token != null) {
+        const state = connectionState({ ...server, ...result });
+        updateDownload(token, {
+          phase: result.ok && state === "connected" ? "done" : "attention",
+          result: connectionLabel(state, (key) => key, result.error),
+        });
+      }
       if (!mounted.current) { bumpMcpHealth(); return; }
       loadVersion.current++;
       setServers((current) =>
@@ -917,7 +922,11 @@ export function ExtremeMcpPage({
       );
       bumpMcpData();
     } catch (cause) {
-      fail(cause, () => void testServer(server));
+      if (token != null) {
+        updateDownload(token, { phase: "attention", result: failureLabel(toErrorMessage(cause), (key) => key) });
+      }
+      if (mounted.current) fail(cause, () => void testServer(server));
+      else bumpMcpHealth();
     }
   };
 
@@ -937,7 +946,7 @@ export function ExtremeMcpPage({
       setRepairReport(report);
       return report;
     } catch (cause) {
-      setRepairError(cause instanceof Error ? cause.message : String(cause));
+      setRepairError(toErrorMessage(cause));
       return null;
     } finally {
       setRepairChecking(false);
@@ -1010,7 +1019,7 @@ export function ExtremeMcpPage({
   };
 
   const canAdd = (entry: McpCatalogEntry) => {
-    if (entry.availability === "unsupported" || !servers) return false;
+    if (entry.availability === "unsupported" || !servers || adding(entry.id)) return false;
     if (entry.availability !== "local-runtime") return true;
     const runtime = runtimeIdForCommand(entry.command ?? "");
     return Boolean(runtime && !registry.runtimeChecking && !runtimeBlocksAdd(registry.runtimes[runtime] ?? "unknown")
@@ -1019,19 +1028,22 @@ export function ExtremeMcpPage({
 
   /** 目录条目在"必填项齐全 / 本地环境已就绪"时的直接添加路径。 */
   const saveCatalog = async (entry: McpCatalogEntry, values: Record<string, string>) => {
-    if (!canAdd(entry) || pendingAdds.current.has(entry.id)) return;
-    pendingAdds.current.add(entry.id);
-    setSaving(true);
+    if (!canAdd(entry)) return;
+    const token = beginDownload(entry.id, entry.name, entry.availability === "local-runtime");
+    if (token === null) return;
     clear();
     try {
       const saved = await opsApi.mcpServerSave(catalogToInput(entry, values, scope));
       applySavedServer(saved);
-      if (saved.enabled) void testServer(saved);
+      if (!saved.enabled) {
+        updateDownload(token, { serverId: saved.id, phase: "done", result: "已停用" });
+        return;
+      }
+      updateDownload(token, { serverId: saved.id, phase: "connecting" });
+      void testServer(saved, token);
     } catch (cause) {
-      fail(cause, () => openDetail(entry));
-    } finally {
-      pendingAdds.current.delete(entry.id);
-      setSaving(false);
+      updateDownload(token, { phase: "attention", result: "保存失败" });
+      if (mounted.current) fail(cause, () => openDetail(entry));
     }
   };
 
@@ -1068,6 +1080,7 @@ export function ExtremeMcpPage({
     clear();
     try {
       await opsApi.mcpServerDelete(deleteTarget.id);
+      removeDownload(deleteTarget.id);
       loadVersion.current++;
       setDeleteTarget(null);
       setServers((current) => (current ?? []).filter(({ id }) => id !== deleteTarget.id));
@@ -1202,7 +1215,8 @@ export function ExtremeMcpPage({
     const testing = instances.find((server) => checks.has(server.id) && server.enabled);
     const primary = ready ?? testing ?? instances.find((server) => server.enabled) ?? instances[0];
     const state = primary ? connectionState(primary) : null;
-    const pending = Boolean(primary && checks.has(primary.id) && primary.enabled);
+    const savingEntry = downloads.some((item) => item.catalogId === entry.id && item.phase === "saving");
+    const pending = adding(entry.id) || Boolean(primary && checks.has(primary.id) && primary.enabled);
     const canRetry = state === "error" || state === "tools_error";
     const runtime = primary
       ? (primary.transport === "stdio" ? runtimeIdForCommand(primary.command) : null)
@@ -1214,10 +1228,12 @@ export function ExtremeMcpPage({
     const runtimeDetail = runtime
       ? registry.runtimeDetails.find((item) => item.id === runtime) ?? null
       : null;
-    const status = pending ? t("正在连接服务…")
+    const status = savingEntry ? t("正在保存连接…") : pending ? t("正在连接服务…")
       : state === "unknown" ? t("已添加 · 未验证")
         : state ? connectionLabel(state, t, primary?.error) : null;
-    const action = pending ? t("测试中…")
+    const action = savingEntry ? t("保存中") : pending
+      ? adding(entry.id) && entry.availability === "local-runtime" ? t("下载并连接中…") : t("测试中…")
+      : state === "auth" ? t("配置授权")
       : canRetry ? t("重试")
         : primary ? t("管理")
           : entry.availability === "unsupported" ? t("查看限制")
@@ -1289,7 +1305,11 @@ export function ExtremeMcpPage({
             disabled={servers === null || saving || pending || (!primary && !canAdd(entry)) || (canRetry && runtimeBlocked)}
             onClick={() => {
               if (!primary) void addFromMarket(entry);
-              else if (canRetry) void testServer(primary);
+              else if (state === "auth") setAuthId(primary.id);
+              else if (canRetry) {
+                const token = beginDownload(entry.id, entry.name, primary.transport === "stdio", primary.id);
+                if (token != null) void testServer(primary, token);
+              }
               else setTab("connections");
             }}
           >
@@ -1311,18 +1331,19 @@ export function ExtremeMcpPage({
           ? t("本应用内已配置的全部 MCP 连接，含市场添加、JSON 导入与自定义配置。")
           : undefined
       }
-      headerActions={
-        tab === "connections" ? (
-          <div className="flex shrink-0 items-center gap-1.5">
+      headerActions={downloads.length > 0 || tab === "connections" ? (
+        <>
+          <McpDownloads servers={servers} onAuthorize={(server) => setAuthId(server.id)} onRetry={(server) => void testServer(server)} />
+          {tab === "connections" && (<>
             <Button variant="ghost" size="sm" onClick={openImport} data-testid="mcp-import">
               {t("导入 JSON")}
             </Button>
             <Button variant="secondary" size="sm" onClick={openCustom} data-testid="mcp-custom-add">
               <Plus size={13} /> {t("自定义添加")}
             </Button>
-          </div>
-        ) : undefined
-      }
+          </>)}
+        </>
+      ) : undefined}
     >
       <div className="flex flex-col gap-3">
         {error ? <ErrorState error={error} compact onRetry={retry} /> : null}
@@ -1345,6 +1366,7 @@ export function ExtremeMcpPage({
                 <input
                   className="h-8 min-w-0 flex-1 bg-transparent px-1 text-12 text-fg outline-none placeholder:text-fg-subtle"
                   data-testid="mcp-registry-search"
+                  aria-describedby={shortQuery ? "mcp-query-hint" : undefined}
                   placeholder={t("关键词，例如 postgres、github")}
                   value={registry.query}
                   onChange={(event) => {
@@ -1359,31 +1381,37 @@ export function ExtremeMcpPage({
                 <Button
                   variant="secondary"
                   size="sm"
-                  disabled={registry.loading}
+                  disabled={registry.loading || shortQuery}
                   onClick={() => void searchRegistry(registry.query, null, false)}
                 >
                   {registry.loading && !registry.loadingMore ? <><Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> {t("搜索中…")}</> : t("搜索")}
                 </Button>
               </div>
+              {shortQuery && (
+                <p id="mcp-query-hint" role="status" className="mt-2 px-1 text-12 text-fg-muted">
+                  {t("请输入至少 3 个字符，或留空浏览全部服务。")}
+                </p>
+              )}
               {registry.loading && !registry.loadingMore && (
                 <div className="mt-3 rounded-xl border border-line/60 bg-surface-2 px-4 py-4" role="status" aria-live="polite" data-testid="mcp-registry-loading">
                   <div className="mb-3 flex items-center gap-2 text-11 text-fg-muted"><Loader2 size={13} className="animate-spin motion-reduce:animate-none" />{t("正在搜索 MCP 服务…")}</div>
                   {[0, 1, 2].map((row) => <div key={row} className="flex items-center gap-3 py-2 motion-safe:animate-pulse"><span className="size-9 rounded-lg bg-surface-active/60" /><span className="flex flex-1 flex-col gap-2"><span className="h-2.5 w-1/3 rounded bg-surface-active/60" /><span className="h-2 w-2/3 rounded bg-surface-active/40" /></span></div>)}
                 </div>
               )}
-              {!registry.loading && !registry.error && registry.searched && visibleRegistryEntries.length === 0 && <p className="mt-3 rounded-xl border border-line/60 bg-surface-2 px-5 py-6 text-12 text-fg-muted">{t("没有找到匹配的 MCP 服务，请尝试其他关键词。")}</p>}
+              {!registry.loading && !registry.error && registry.searched && visibleRegistryEntries.length === 0 && (
+                <div role="status" className="mt-3 rounded-xl bg-surface-2 px-5 py-6 text-center text-12 leading-relaxed text-fg-muted">
+                  {registry.entries.length || registry.cursor
+                    ? t("本页没有适配当前客户端的 MCP 服务。")
+                    : t("没有找到匹配的 MCP 服务，请尝试其他关键词。")}
+                </div>
+              )}
               {registry.error && (
-                <div className="mt-2 flex items-center gap-2 text-10 text-danger">
-                  <span className="min-w-0 flex-1 break-words">
-                    {backendChangeText(registry.error, t)}
-                  </span>
-                  <button
-                    type="button"
-                    className="shrink-0 underline underline-offset-2"
-                    onClick={() => void searchRegistry(registry.query, null, false)}
-                  >
+                <div role="alert" className="mt-3 flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3 text-12 leading-relaxed text-fg-muted">
+                  <span className="min-w-0 flex-1 break-words">{registry.error}</span>
+                  <Button size="sm" variant="secondary"
+                    onClick={() => void searchRegistry(registry.resultQuery, registry.cursor, Boolean(registry.cursor))}>
                     {t("重试")}
-                  </button>
+                  </Button>
                 </div>
               )}
               {(visibleRegistryEntries.length > 0 || registry.cursor) && (
@@ -1391,7 +1419,7 @@ export function ExtremeMcpPage({
                   <div className="flex flex-col gap-3">
                     {visibleRegistryEntries.map(renderMarketEntry)}
                   </div>
-                  {registry.cursor && (
+                  {registry.cursor && !registry.error && (
                     <Button
                       variant="ghost"
                       size="xs"
@@ -1480,6 +1508,10 @@ export function ExtremeMcpPage({
                             <p className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-10 text-danger">
                               {backendChangeText(server.error, t)}
                             </p>
+                            {server.enabled && needsAuth(server) && (
+                              <Button size="xs" variant="secondary" disabled={checks.has(server.id)}
+                                onClick={() => setAuthId(server.id)}>{t("配置授权")}</Button>
+                            )}
                             {missingRuntime(server) && (
                               <button
                                 type="button"
@@ -1787,6 +1819,23 @@ export function ExtremeMcpPage({
             ))}
           </div>
         </Modal>
+      )}
+
+      {authServer && (
+        <McpAuthorization
+          key={authServer.id}
+          server={authServer}
+          docs={visibleRegistryEntries.find((entry) => entry.urlTemplate === authServer.url)?.docsUrl}
+          onClose={() => setAuthId(null)}
+          onEdit={() => { setAuthId(null); setDraft(draftFromServer(authServer)); }}
+          onSave={async (input) => {
+            const saved = await opsApi.mcpServerSave(input);
+            setAuthId(null);
+            applySavedServer(saved);
+            setTab("connections");
+            if (saved.enabled) void testServer(saved);
+          }}
+        />
       )}
 
       {draft && (

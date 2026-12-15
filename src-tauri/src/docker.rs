@@ -407,6 +407,26 @@ fn string_at(value: &serde_json::Value, pointer: &str) -> String {
         .to_string()
 }
 
+/// Docker Compose records project files in declaration order, separated by commas.
+/// Keep the legacy colon delimiter only between absolute paths.
+pub(crate) fn compose_file_names(raw: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for entry in raw.split(',') {
+        let mut rest = entry.trim();
+        while let Some(idx) = rest.find(":/") {
+            let file = rest[..idx].trim();
+            if !file.is_empty() {
+                files.push(file.to_string());
+            }
+            rest = &rest[idx + 1..];
+        }
+        if !rest.is_empty() {
+            files.push(rest.to_string());
+        }
+    }
+    files
+}
+
 /// 解析 `docker inspect --format '{{json .}}'` 的单对象输出。
 ///
 /// 纯函数：不碰网络，样本固定，边界（缺字段 / 未发布端口 / 无 compose 标签）
@@ -501,13 +521,7 @@ pub fn parse_inspect(raw: &str) -> Result<ContainerConfig> {
     }
 
     let compose_files = label("com.docker.compose.project.config_files")
-        .map(|files| {
-            files
-                .split(',')
-                .map(|file| file.trim().to_string())
-                .filter(|file| !file.is_empty())
-                .collect()
-        })
+        .map(|files| compose_file_names(&files))
         .unwrap_or_default();
 
     Ok(ContainerConfig {

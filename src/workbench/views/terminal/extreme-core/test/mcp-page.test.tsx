@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import type { McpServerView } from "@/api/types/mcp";
+import { clearDownloadHistory } from "../mcp-downloads";
 import { ExtremeMcpPage } from "../view/ExtremeMcpPage";
 
 function server(): McpServerView {
@@ -42,6 +43,7 @@ describe("MCP 页", () => {
   });
 
   afterEach(() => {
+    clearDownloadHistory();
     vi.restoreAllMocks();
     document.body.innerHTML = "";
   });
@@ -314,7 +316,7 @@ describe("MCP 页", () => {
         add.click();
       });
       expect(row.textContent).toContain("首次运行可能需要下载依赖或镜像");
-      expect(buttonByText(row, "测试中…").disabled).toBe(true);
+      expect(buttonByText(row, "下载并连接中…").disabled).toBe(true);
       await act(async () => complete({
         ok: false, latencyMs: 90, status: "error", error: "失败阶段：初始化握手\n提示：MCP 包下载失败",
         tools: [], resources: [], prompts: [],
@@ -330,6 +332,66 @@ describe("MCP 页", () => {
       const recheckAgain = holder.querySelector<HTMLButtonElement>('[data-testid="mcp-runtime-recheck"]')!;
       await act(async () => recheckAgain.click());
       expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("首次下载独立于搜索结果和页面挂载，失败可直接重试且不重复保存", async () => {
+    const saved = { ...server(), id: "saved-id", catalogId: "registry:test", name: "Demo MCP" };
+    const list = vi.spyOn(opsApi, "mcpServerList").mockResolvedValue([]);
+    vi.spyOn(opsApi, "mcpRegistrySearch").mockResolvedValue({
+      servers: [{
+        id: "registry:test", name: "Demo MCP", description: "Demo", publisher: "Demo",
+        version: "1.0", repositoryUrl: "", websiteUrl: "", remotes: [],
+        packages: [{ registryType: "npm", identifier: "demo-mcp", version: "1.0", transport: "stdio" }],
+      }],
+      runtimes: { npx: "ready", uvx: "ready", docker: "ready" },
+    });
+    let finish!: (result: Awaited<ReturnType<typeof opsApi.mcpServerTest>>) => void;
+    const save = vi.spyOn(opsApi, "mcpServerSave").mockResolvedValue(saved);
+    const test = vi.spyOn(opsApi, "mcpServerTest")
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ ...saved, ok: true, status: "connected", latencyMs: 12 });
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const render = () => root.render(<ExtremeMcpPage workspaceId="w" serverId="s" serverName="demo" connected />);
+    const downloads = () => holder.querySelector<HTMLButtonElement>('[data-testid="mcp-downloads"]')!;
+    try {
+      await act(async () => render());
+      const input = holder.querySelector<HTMLInputElement>('[data-testid="mcp-registry-search"]')!;
+      await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      const add = Array.from(holder.querySelectorAll("button")).find((button) => button.textContent?.trim() === "下载并连接")!;
+      await act(async () => add.click());
+      list.mockResolvedValue([saved]);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "other");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(holder.querySelector('[data-testid="mcp-market-registry:test"]')).toBeNull();
+      expect(downloads().textContent).toContain("Demo MCP");
+      expect(downloads().textContent).toContain("下载并连接中");
+      const local = Array.from(holder.querySelectorAll<HTMLButtonElement>(".settings-nav-item")).find((button) => button.textContent?.includes("本地连接"))!;
+      await act(async () => local.click());
+      expect(downloads().textContent).toContain("Demo MCP");
+      await act(async () => root.render(null));
+      await act(async () => render());
+      expect(downloads().textContent).toContain("Demo MCP");
+      await act(async () => downloads().click());
+      const panel = document.querySelector('[data-testid="mcp-download-list"]')!;
+      expect(panel.querySelector('[role="progressbar"]')).toBeTruthy();
+      await act(async () => finish({
+        ok: false, latencyMs: 11, status: "error", error: "MCP 包下载失败",
+        tools: [], resources: [], prompts: [],
+      }));
+      expect(panel.textContent).toContain("包下载失败");
+      expect(panel.querySelector('[role="progressbar"]')).toBeNull();
+      await act(async () => panel.querySelector("button")!.click());
+      expect(save).toHaveBeenCalledOnce();
+      expect(test).toHaveBeenCalledTimes(2);
+      expect(test).toHaveBeenLastCalledWith("saved-id");
+      expect(panel.textContent).toContain("已连接");
     } finally {
       await act(async () => root.unmount());
       holder.remove();

@@ -2,10 +2,8 @@ import { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ShortcutsWindow } from "@/workbench/ShortcutsWindow";
-import { DesktopMenuRoot } from "@/desktop-menu/menu-window";
-import { prepareDesktopMenu } from "@/desktop-menu/bridge";
-import { DesktopNotificationWindow } from "@/desktop-notification/window";
-
+const DesktopMenuRoot = lazy(() => import("@/desktop-menu/menu-window").then(m => ({ default: m.DesktopMenuRoot })));
+const DesktopNotificationWindow = lazy(() => import("@/desktop-notification/window").then(m => ({ default: m.DesktopNotificationWindow })));
 const Chat10kDemo = lazy(() => import("@/workbench/views/terminal/extreme-core/demo/Chat10kDemo"));
 import { initTheme } from "@/hooks/use-theme";
 import { initDensity } from "@/hooks/use-density";
@@ -73,8 +71,6 @@ if (view !== "context-menu" && view !== "desktop-notification") {
   initDensity();
   // 终端字体同样是 CSS 变量：启动就应用，终端还没打开时结果面板也不跑偏。
   initTerminalFont();
-  // 预创建隐藏的菜单窗口：第一次右键不用等 WebView 初始化。
-  prepareDesktopMenu();
 }
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
@@ -82,9 +78,9 @@ const content =
   view === "shortcuts" ? (
     <ShortcutsWindow />
   ) : view === "context-menu" ? (
-    <DesktopMenuRoot />
+    <Suspense fallback={null}><DesktopMenuRoot /></Suspense>
   ) : view === "desktop-notification" ? (
-    <DesktopNotificationWindow />
+    <Suspense fallback={null}><DesktopNotificationWindow /></Suspense>
   ) : view === "chat-10k-demo" ? (
     <Suspense fallback={null}>
       <Chat10kDemo />

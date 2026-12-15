@@ -1,12 +1,10 @@
 /**
  * 主窗口 ↔ 通知窗口的桥（主窗口侧）。
  *
- * 通知窗口是固定大小的池（[`MAX_VISIBLE`] 个槽，见 Rust 的
- * `desktop_notification.rs`）：主窗口只管推数据和关某一条，排列、间距、
- * 补位、排队全部由原生管理器做。浏览器预览（没有 Tauri）直接跳过。
+ * 首次通知按需创建一个窗口，后续由原生管理器排队并复用。
  */
+import { i18n } from "@/i18n";
 import * as tauriCore from "@tauri-apps/api/core";
-import { isMacOS } from "@/lib/platform";
 
 const { invoke } = tauriCore;
 
@@ -68,24 +66,12 @@ export interface DesktopNotificationPayload {
   buttons?: { key: string; label: string }[];
 }
 
-/** 只准备一次：重复调用会浪费 IPC，也可能和正在创建的那批窗口抢主线程。 */
-let prepared = false;
-
-/** 预创建窗口池（隐藏）。主窗口挂载后调一次（macOS 走系统原生通知，无需预创建浮窗池）。 */
-export function prepareDesktopNotificationWindows(): void {
-  if (prepared || !isTauri()) return;
-  prepared = true;
-  if (isMacOS()) return;
-  void invoke("desktop_notification_prepare").catch((error) => {
-    // 预创建失败不影响推送：push 里还会再确保一次。
-    console.warn("[desktop-notification] prepare failed", error);
-  });
-}
-
 /** 推一条通知给原生管理器：有空槽就显示，没有就排队。 */
 export function pushDesktopNotification(payload: DesktopNotificationPayload): void {
   if (!isTauri()) return;
-  void invoke("desktop_notification_push", { payload }).catch((error) => {
+  // 常驻通知不持续采集桌面。主窗口提供译文，避免浮窗重复加载整套语言包。
+  const notice = { ...payload, solid: payload.durationMs === 0, dismissLabel: i18n.t("关闭通知") };
+  void invoke("desktop_notification_push", { payload: notice }).catch((error) => {
     console.warn("[desktop-notification] push failed", error);
   });
 }
@@ -105,23 +91,6 @@ export function dismissDesktopNotification(id: string): void {
 export function clearExtremeNotifications(): void {
   if (!isTauri()) return;
   void invoke("desktop_notification_clear_extreme").catch(() => undefined);
-}
-
-/** 点击通知：原生侧把 action 转给主窗口，由 `activate.ts` 执行。 */
-export function activateDesktopNotification(id: string): void {
-  if (!isTauri()) return;
-  void invoke("desktop_notification_activate", { id }).catch(() => undefined);
-}
-
-/**
- * 通知上的审批按钮：把 `key` 转给主窗口。
- *
- * **不在这里关闭通知**：主窗口会把同 id 的通知更新成「已允许 / 已拒绝」，
- * 由新 payload 的 `durationMs` 自己到期 —— 否则用户点完只看到通知消失。
- */
-export function decideDesktopNotification(id: string, key: string): void {
-  if (!isTauri()) return;
-  void invoke("desktop_notification_decide", { id, key }).catch(() => undefined);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -31,7 +31,7 @@ import {
   X,
   type IconComponent,
 } from "@/components/icons";
-import { opsApi, toErrorMessage } from "@/api/ops-api";
+import { opsApi } from "@/api/ops-api";
 import { Modal } from "@/components/ui/modal";
 import type {
   ServiceActionApproval,
@@ -39,7 +39,6 @@ import type {
   ServiceActionSpec,
   ServiceDetailConfigItem,
   ServiceDetailField,
-  ServiceDetailPayload,
   ServiceDetailSection,
   ServiceDetailSectionKind,
   ServiceKind,
@@ -54,7 +53,7 @@ import {
   useExtremePermissionsStore,
 } from "@/stores/extreme-permissions-store";
 import { useExtremeStore } from "@/stores/extreme-store";
-import { useSessionStore } from "@/stores/session-store";
+import { useServiceDetail } from "./useServiceDetail";
 import {
   serviceFieldValue,
   serviceLabel,
@@ -206,7 +205,7 @@ function ConfigItemRow({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [copied, setCopied] = useState(false);
-  const canOpenRemote = Boolean(item.path.startsWith("/") && onOpenRemotePath);
+  const canOpenRemote = Boolean(item.path.startsWith("/") && item.state !== "unavailable" && onOpenRemotePath);
   const hasPreview = typeof item.content === "string";
 
   useEffect(() => {
@@ -283,9 +282,9 @@ function ConfigItemRow({
       </div>
       <div
         title={item.path}
-        className="truncate px-3 pb-2.5 font-mono text-10 text-fg-subtle select-text"
+        className="break-all px-3 pb-3 font-mono text-11 leading-relaxed text-fg-subtle select-text"
       >
-        <RemoteDetailPath path={item.path} onOpen={onOpenRemotePath} />
+        <RemoteDetailPath path={item.path} onOpen={canOpenRemote ? onOpenRemotePath : undefined} />
       </div>
       {expanded && hasPreview && (
         <div className="px-2 pb-2">
@@ -508,7 +507,7 @@ function DetailSectionGroup({
               />
             ))}
           {items.length > 0 && (
-            <div className="space-y-1.5">
+            <div className="space-y-2.5">
               {items.map((item, idx) => (
                 <ConfigItemRow
                   key={`${item.path}-${idx}`}
@@ -566,7 +565,7 @@ function isMutatingAction(action: ServiceActionKind): boolean {
  * 右侧「服务详情」标签页（消费 `service-detail.v1`）。
  *
  * - 严格绑定被点击服务的原服务器（`service.serverName` / `service.sessionId`）。
- * - 切换服务或任务时递增请求序号，忽略上一次迟到的返回结果。
+ * - 切换服务或任务时隔离请求，忽略上一次迟到的返回结果。
  * - 展示经脱敏的配置摘要与远程文件入口，绝不泄露环境变量值、凭据、令牌或私钥。
  */
 export function ServiceDetailPane({
@@ -588,7 +587,6 @@ export function ServiceDetailPane({
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
-  const currentServerId = useExtremeStore((s) => s.serverId);
   const boundServerSessionId = useExtremeStore((s) => {
     const srvId = target?.service.serverId;
     return srvId ? (s.connections[srvId]?.sessionId ?? null) : null;
@@ -598,9 +596,6 @@ export function ServiceDetailPane({
     effectivePermission(s, target?.service.workspaceId ?? currentWorkspaceId),
   );
 
-  const [loadedDetail, setDetail] = useState<ServiceDetailPayload | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [manualNonce, setManualNonce] = useState(0);
   const [actionBusy, setActionBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -612,19 +607,18 @@ export function ServiceDetailPane({
   } | null>(null);
   const [pendingApproval, setPendingApproval] = useState<ServiceActionApproval | null>(null);
 
-  /** 请求序号 + 当前服务标识：防止切换服务后旧请求的迟到结果覆盖新详情。 */
-  const reqSeqRef = useRef(0);
-  const activeServiceIdRef = useRef<string | null>(null);
+  const activeScope = useRef<string | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
   const feedbackTimerRef = useRef<number | null>(null);
 
   const service = target?.service;
-  const detail = loadedDetail?.serviceId === service?.serviceId ? loadedDetail : null;
-  activeServiceIdRef.current = service?.serviceId ?? null;
   // 优先使用当前服务器的活连接：断线重连或应用重启后，service.sessionId 仍是历史旧会话。
   const liveSessionId = boundServerSessionId || fallbackSessionId || null;
   const resolvedSessionId = liveSessionId || service?.sessionId || "";
 
+  const { scope, detail, sections, error, loading, slow } = useServiceDetail(
+    service, resolvedSessionId, target?.nonce, manualNonce,
+  );
   const logSource = useMemo(() => (service ? logSourceForService(service) : null), [service]);
 
   const showFeedback = useCallback(
@@ -642,69 +636,21 @@ export function ServiceDetailPane({
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    activeScope.current = scope;
+    if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
     setActionFeedback(null);
     setPendingApproval(null);
     setActionBusy(false);
     setChecking(false);
     return () => {
+      activeScope.current = null;
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = null;
       }
     };
-  }, [service?.serviceId]);
-
-  const load = useCallback(async () => {
-    if (!service) {
-      setDetail(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    const seq = ++reqSeqRef.current;
-    const expectedServiceId = service.serviceId;
-    const targetSession = resolvedSessionId;
-    setLoading(true);
-    setError(null);
-
-    try {
-      const next = await opsApi.extremeServiceDetail({
-        serviceId: service.serviceId,
-        service,
-        sessionId: targetSession,
-      });
-      if (seq !== reqSeqRef.current || activeServiceIdRef.current !== expectedServiceId) {
-        return;
-      }
-      setDetail(next);
-    } catch (err) {
-      if (seq !== reqSeqRef.current || activeServiceIdRef.current !== expectedServiceId) {
-        return;
-      }
-      setDetail(null);
-      setError(toErrorMessage(err) || t("加载服务详情失败"));
-      const srvId = service.serverId ?? currentServerId;
-      if (targetSession && srvId && typeof opsApi.sshStatus === "function") {
-        void opsApi.sshStatus(targetSession).then((connected) => {
-          const store = useExtremeStore.getState();
-          if (connected === false && store.connections[srvId]?.sessionId === targetSession) {
-            useSessionStore.getState().remove(targetSession);
-            store.markDisconnected(srvId);
-          }
-        }).catch(() => undefined);
-      }
-    } finally {
-      if (seq === reqSeqRef.current && activeServiceIdRef.current === expectedServiceId) {
-        setLoading(false);
-      }
-    }
-  }, [currentServerId, resolvedSessionId, service, t]);
-
-  useEffect(() => {
-    void load();
-    // target?.nonce 变化（例如操作完成后刷新或重新点击详情）也会触发重读。
-  }, [load, target?.nonce, manualNonce]);
+  }, [scope]);
 
   // 从卡片点击「查看配置」进来时，加载完成后平滑滚动到配置区。
   useEffect(() => {
@@ -737,7 +683,7 @@ export function ServiceDetailPane({
           sessionId: params.execSessionId,
           permissionMode,
         });
-        if (activeServiceIdRef.current !== svc.serviceId) return;
+        if (activeScope.current !== scope) return;
         if (res.updatedItem) {
           updateServiceItem(svc.workspaceId ?? currentWorkspaceId, res.updatedItem);
         }
@@ -773,15 +719,15 @@ export function ServiceDetailPane({
           showFeedback("error", res.message || t("操作执行失败"));
         }
       } catch (err) {
-        if (activeServiceIdRef.current !== svc.serviceId) return;
+        if (activeScope.current !== scope) return;
         showFeedback("error", err instanceof Error ? err.message : t("操作执行失败"));
       } finally {
-        if (activeServiceIdRef.current === svc.serviceId) {
+        if (activeScope.current === scope) {
           setActionBusy(false);
         }
       }
     },
-    [currentWorkspaceId, permissionMode, showFeedback, t, updateServiceItem],
+    [currentWorkspaceId, permissionMode, scope, showFeedback, t, updateServiceItem],
   );
 
   const handleQuickAction = useCallback(
@@ -801,7 +747,7 @@ export function ServiceDetailPane({
           autoApproveWrites: permissionMode === "full",
           locale: i18n.language,
         });
-        if (activeServiceIdRef.current !== service.serviceId) return;
+        if (activeScope.current !== scope) return;
         if (decision.kind === "blocked") {
           showFeedback("error", decision.message);
           setActionBusy(false);
@@ -819,7 +765,7 @@ export function ServiceDetailPane({
           execSessionId: execSession,
         });
       } catch (err) {
-        if (activeServiceIdRef.current !== service.serviceId) return;
+        if (activeScope.current !== scope) return;
         showFeedback("error", err instanceof Error ? err.message : t("操作准备失败"));
         setActionBusy(false);
       }
@@ -827,11 +773,12 @@ export function ServiceDetailPane({
     [
       actionBusy,
       currentWorkspaceId,
-      fallbackSessionId,
+      resolvedSessionId,
       i18n.language,
       pendingApproval,
       permissionMode,
       runExecute,
+      scope,
       service,
       showFeedback,
       t,
@@ -858,7 +805,7 @@ export function ServiceDetailPane({
           { server: service.serverName, name: service.name },
         ),
       );
-      if (activeServiceIdRef.current !== service.serviceId) return;
+      if (activeScope.current !== scope) return;
       if (outcome === false) {
         showFeedback("error", t("检查请求未能发出"));
         return;
@@ -867,15 +814,16 @@ export function ServiceDetailPane({
       setManualNonce((v) => v + 1);
       showFeedback("ok", t("检查完成"));
     } catch (err) {
-      if (activeServiceIdRef.current !== service.serviceId) return;
+      if (activeScope.current !== scope) return;
       showFeedback("error", err instanceof Error ? err.message : t("检查失败"));
     } finally {
-      if (activeServiceIdRef.current === service.serviceId) setChecking(false);
+      if (activeScope.current === scope) setChecking(false);
     }
   }, [
     actionBusy,
     checking,
-    fallbackSessionId,
+    resolvedSessionId,
+    scope,
     onAskServiceIntent,
     service,
     showFeedback,
@@ -910,9 +858,21 @@ export function ServiceDetailPane({
    * 详情顶部的事实摘要：只写**已取得**的值，没有的明确写「未获取」。
    * 路径只有在服务器已连接且是绝对路径时才给跳转，避免点了没反应。
    */
-  const knownConfigPath = (service.configPaths ?? []).find((path) => path.startsWith("/")) ?? null;
-  const knownPorts = (service.ports ?? []).filter(Boolean).slice(0, 4).join(", ");
-  const knownEvidence = (service.evidence ?? []).filter(Boolean).slice(0, 2).join(" · ");
+  const configs = detail?.sections.find((s) => s.kind === "config-files")?.items ?? [];
+  const hostConfigs = resolvedKind === "compose"
+    ? configs.filter((item) => item.label === "Compose 配置" && item.readable).map((item) => item.path)
+    : [];
+  const paths = [...new Set([...hostConfigs, ...(service.configPaths ?? [])])].filter((path) =>
+    path.startsWith("/") && !configs.some((item) => item.path === path && item.state === "unavailable"),
+  );
+  const knownConfigPath = paths[0] ?? null;
+  const portFields = detail?.sections.find((s) => s.kind === "ports")?.fields ?? [];
+  const livePorts = portFields.map(({ label, value }) =>
+    !value || value === label || /^端口 \d+$/.test(label) ? value || label : [serviceFieldValue(label, value, t), label].join(" → "),
+  );
+  const knownPorts = (livePorts.length ? livePorts : service.ports ?? []).filter(Boolean).join(", ");
+  const source = detail?.sections.find((s) => s.kind === "overview")?.fields?.find((f) => f.label === "验证来源");
+  const knownEvidence = source?.value || (service.evidence ?? []).filter(Boolean).join(" · ");
   const canOpenConfig = Boolean(knownConfigPath && hasLiveSession);
 
   const quickActions = service.actions
@@ -986,11 +946,16 @@ export function ServiceDetailPane({
                 {canOpenConfig && knownConfigPath ? (
                   <button
                     type="button"
-                    title={knownConfigPath}
-                    onClick={() => onOpenRemotePath(knownConfigPath)}
+                    title={paths.join("\n")}
+                    disabled={paths.length > 1 && !configs.length}
+                    onClick={() => {
+                      if (paths.length === 1) onOpenRemotePath(knownConfigPath);
+                      else scrollBodyRef.current?.querySelector('[data-testid="service-detail-section-config-files"]')
+                        ?.scrollIntoView({ block: "start" });
+                    }}
                     className="min-w-0 cursor-pointer truncate font-mono text-accent hover:underline"
                   >
-                    {knownConfigPath}
+                    {paths.length > 1 ? t("{{n}} 个文件", { n: paths.length }) : knownConfigPath}
                   </button>
                 ) : (
                   <span
@@ -1042,9 +1007,10 @@ export function ServiceDetailPane({
             disabled={loading}
             title={t("刷新详情")}
             aria-label={t("刷新详情")}
-            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-fg-subtle transition-colors hover:bg-fg/[0.08] hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-fg-subtle transition-colors hover:bg-fg/[0.08] hover:text-fg disabled:cursor-wait"
           >
-            <RefreshCw size={13} className={cn(loading && "animate-spin")} />
+            <RefreshCw size={13} className={cn(slow && "animate-spin")} />
+            {slow && <span className="sr-only" role="status">{t("正在读取服务详情…")}</span>}
           </button>
         </div>
 
@@ -1182,21 +1148,9 @@ export function ServiceDetailPane({
       {/* 内容区：分组眉标 + 柔和层次面，无硬描边与横线 */}
       <div
         ref={scrollBodyRef}
+        aria-busy={loading}
         className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 pb-5 pt-1"
       >
-        {loading && !detail && (
-          <div className="space-y-3" role="status">
-            <div className="flex items-center gap-2 px-1 text-11 text-fg-subtle">
-              <Loader2 size={13} className="animate-spin text-accent" />
-              <span>{t("正在读取服务详情…")}</span>
-            </div>
-            <div className="space-y-2 rounded-[12px] bg-fg/[0.03] p-3">
-              <div className="h-3 w-2/3 animate-pulse rounded bg-fg/[0.07]" />
-              <div className="h-3 w-1/2 animate-pulse rounded bg-fg/[0.05]" />
-              <div className="h-3 w-5/6 animate-pulse rounded bg-fg/[0.06]" />
-            </div>
-          </div>
-        )}
         {error && (
           <div className="rounded-[12px] bg-danger/[0.08] p-3 text-11 text-danger">
             <p className="break-words leading-relaxed">{error}</p>
@@ -1215,18 +1169,17 @@ export function ServiceDetailPane({
             </button>
           </div>
         )}
-        {detail &&
-          detail.sections.map((section, idx) => (
-            <DetailSectionGroup
-              key={`${section.kind}-${idx}`}
-              section={section}
-              hostMounts={resolvedKind === "docker" || resolvedKind === "compose" || resolvedKind === "nginx_instance"}
-              autoExpandConfig={target?.focusSection === "config"}
-              logSource={logSource}
-              onOpenLogs={onOpenLogs}
-              onOpenRemotePath={onOpenRemotePath}
-            />
-          ))}
+        {sections.map((section, idx) => (
+          <DetailSectionGroup
+            key={`${section.kind}-${idx}`}
+            section={section}
+            hostMounts={resolvedKind === "docker" || resolvedKind === "compose" || resolvedKind === "nginx_instance"}
+            autoExpandConfig={target?.focusSection === "config"}
+            logSource={logSource}
+            onOpenLogs={onOpenLogs}
+            onOpenRemotePath={onOpenRemotePath}
+          />
+        ))}
       </div>
 
       {/* 右栏快捷操作确认弹窗（与左侧服务卡片共用同一套居中弹窗体验） */}

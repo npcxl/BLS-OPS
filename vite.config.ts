@@ -20,6 +20,7 @@ export default defineConfig(async () => ({
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        desktopNotification: fileURLToPath(new URL("./desktop-notification.html", import.meta.url)),
         desktopMenu: fileURLToPath(new URL("./desktop-menu.html", import.meta.url)),
       },
     },

@@ -33,13 +33,11 @@ import {
   type DesktopNotificationPhase,
   type DesktopNotificationTone,
 } from "@/components/ui/desktop-notification";
-import {
-  activateDesktopNotification,
-  decideDesktopNotification,
-  type DesktopNotificationAction,
-} from "@/desktop-notification/bridge";
+import type { DesktopNotificationAction } from "./bridge";
 
 interface NotificationPayload {
+  dismissLabel?: string;
+  solid?: boolean;
   id: string;
   title: string;
   body?: string | null;
@@ -153,7 +151,7 @@ export function DesktopNotificationWindow() {
     setPhase(next);
   }, []);
 
-  // 主窗口切换浅色/深色主题或系统主题变化时，同步已预热的通知槽主题。
+  // 主窗口切换浅色/深色主题或系统主题变化时，同步通知窗口主题。
   useEffect(() => {
     applyWindowTheme();
     const onStorage = (event: StorageEvent) => {
@@ -171,6 +169,7 @@ export function DesktopNotificationWindow() {
 
   useEffect(() => {
     let alive = true;
+    let receivedEvent = false;
     const unlisteners: Array<() => void> = [];
 
     void (async () => {
@@ -178,6 +177,7 @@ export function DesktopNotificationWindow() {
         "desktop-notification:show",
         (event) => {
           if (!alive) return;
+          receivedEvent = true;
           const incoming = event.payload;
           // 同 id 就地更新（例如审批 pending → sending → allowed）：
           // 保留已建立的 WebGL 玻璃与首帧状态，避免卡片瞬间透明并重等 700ms 退回实色。
@@ -193,35 +193,29 @@ export function DesktopNotificationWindow() {
           // 槽被复用：旧通知的帧和首帧回调不能影响新通知。
           currentIdRef.current = incoming.id;
           resetState();
+          if (incoming.solid) enterPhase("solid");
           setNotification(incoming);
         },
       );
+      if (!alive) return offShow();
+      unlisteners.push(offShow);
       const offReset = await listen("desktop-notification:reset", () => {
         if (!alive) return;
+        receivedEvent = true;
         currentIdRef.current = null;
         setNotification(null);
         resetState();
       });
-      unlisteners.push(offShow, offReset);
+      if (!alive) return offReset();
+      unlisteners.push(offReset);
 
-      // 事件可能早于页面就绪：主动拉一次本槽当前的通知。
-      // 窗口池刚创建时管理器可能还没就绪（返回 null），短暂重试几次；
-      // 之后 push 的事件会正常送达，不需要一直轮询。
-      for (let attempt = 0; attempt < 5 && alive; attempt += 1) {
-        const pending = await invoke<NotificationPayload | null>(
-          "desktop_notification_pending",
-        ).catch(() => null);
-        if (!alive) return;
-        if (pending) {
-          if (currentIdRef.current === null) {
-            currentIdRef.current = pending.id;
-            shownAtRef.current = performance.now();
-            setNotification(pending);
-          }
-          return;
-        }
-        await new Promise((resolve) => window.setTimeout(resolve, 200));
-      }
+      // 管理器在建窗前就已就绪。只补取一次，不能让迟到的快照覆盖后续事件。
+      const pending = await invoke<NotificationPayload | null>("desktop_notification_pending");
+      if (!alive || receivedEvent || !pending) return;
+      currentIdRef.current = pending.id;
+      shownAtRef.current = performance.now();
+      if (pending.solid) enterPhase("solid");
+      setNotification(pending);
     })().catch((error) => {
       console.warn("[desktop-notification] init failed", error);
     });
@@ -245,7 +239,7 @@ export function DesktopNotificationWindow() {
       const last = lastPresentedRef.current;
       if (last && last.id === id && last.height === height) return;
       lastPresentedRef.current = { id, height };
-      void invoke("desktop_notification_present", { height }).catch((error) => {
+      void invoke("desktop_notification_present", { id, height }).catch((error) => {
         // 上报失败时清空记录，允许下一次布局变化重试。
         if (lastPresentedRef.current?.id === id && lastPresentedRef.current.height === height) {
           lastPresentedRef.current = null;
@@ -275,7 +269,7 @@ export function DesktopNotificationWindow() {
   // 帧拉取：按 notification.id 绑定（同 id 原地更新不重建监听）；单飞状态收敛在本次 effect 内。
   const notificationId = notification?.id ?? null;
   useEffect(() => {
-    if (!notificationId) return;
+    if (!notificationId || phaseRef.current === "solid") return;
     let alive = true;
     let pulling = false;
 
@@ -393,7 +387,7 @@ export function DesktopNotificationWindow() {
   /** 点击卡片：把动作转给主窗口（跳转/安装更新），并收起这条通知。 */
   const handleActivate = useCallback(() => {
     if (!notification) return;
-    activateDesktopNotification(notification.id);
+    void invoke("desktop_notification_activate", { id: notification.id }).catch(() => undefined);
     requestDismiss();
   }, [notification, requestDismiss]);
 
@@ -448,6 +442,7 @@ export function DesktopNotificationWindow() {
         item={{
           id: notification.id,
           title: notification.title,
+          dismissLabel: notification.dismissLabel ?? "Dismiss notification",
           body: notification.body ?? undefined,
           source: notification.source ?? undefined,
           meta: notification.meta ?? undefined,
@@ -459,7 +454,8 @@ export function DesktopNotificationWindow() {
             onClick: () => {
               if (decidedRef.current) return;
               decidedRef.current = button.key;
-              decideDesktopNotification(notification.id, button.key);
+              void invoke("desktop_notification_decide", { id: notification.id, key: button.key })
+                .catch(() => { decidedRef.current = null; });
             },
           })),
         }}

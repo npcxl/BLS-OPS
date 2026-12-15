@@ -144,6 +144,44 @@ afterEach(async () => {
 });
 
 describe("结构化服务列表与右侧服务详情（service-list.v1 / service-detail.v1）", () => {
+  it("只为实时新增的服务卡片播放入场，刷新和重进对话时不重复", async () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(720);
+    const animate = vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(() => ({
+      cancel: vi.fn(), finished: Promise.resolve(),
+    } as unknown as Animation));
+    const list = makeList(Array.from({ length: 10 }, (_, i) => makeItem({ serviceId: "row-" + i })));
+    const reply = (withCard: boolean, key = "turn") => (
+      <MessageList
+        key={key}
+        messages={[{
+          id: "answer", role: "assistant", text: "服务状态",
+          parts: withCard
+            ? [{ kind: "service-list", id: "list-part", taskId: "task-1", list: { ...list } }]
+            : [{ kind: "text", id: "intro", text: "服务状态" }],
+        }]}
+        asking attachments={[]} tasks={{}} sessionId="sess-a" onPreview={vi.fn()}
+      />
+    );
+    try {
+      const { holder, rerender } = await mount(reply(false));
+      animate.mockClear();
+      await rerender(reply(true));
+      const rowDelays = () => animate.mock.calls.flatMap(([, options]) =>
+        typeof options === "object" && options.delay ? [options.delay] : []);
+      expect(rowDelays()).toEqual([40, 62, 84, 106, 128, 150]);
+      expect(holder.querySelectorAll('[role="listitem"]')).toHaveLength(6);
+      animate.mockClear();
+      await rerender(reply(true));
+      await rerender(reply(true, "return"));
+      expect(rowDelays()).toEqual([]);
+      await rerender(<div data-motion="reduced"><ServiceListCard list={list} revealFresh /></div>);
+      expect(rowDelays()).toEqual([]);
+    } finally {
+      animate.mockRestore();
+      width.mockRestore();
+    }
+  });
+
   it("普通 Markdown 表格与结构化服务列表共存：普通表格不出现操作列，服务列表带可操作按钮", async () => {
     const list = makeList([makeItem()]);
     const messages: ExtremeMessage[] = [
@@ -1522,7 +1560,7 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
       target: { kind: "unknown", identifier: "frps" },
       actions: [{ action: "detail", risk: "read", enabled: true }],
     });
-    mockedApi.extremeServiceDetail.mockResolvedValueOnce({
+    const frpsDetail = {
       type: "service-detail.v1",
       serviceId: "svc_frps_1",
       workspaceId: "ws-1",
@@ -1563,7 +1601,9 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
           ],
         },
       ],
-    } satisfies ServiceDetailPayload);
+    } satisfies ServiceDetailPayload;
+    // 首次打开和检查结束后的自动刷新各读取一次。
+    mockedApi.extremeServiceDetail.mockResolvedValueOnce(frpsDetail).mockResolvedValueOnce(frpsDetail);
 
     const onOpenRemotePath = vi.fn();
     const onAskServiceIntent = vi.fn();
@@ -1604,6 +1644,7 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(onAskServiceIntent.mock.calls[0][0]).toContain("只读检查");
     expect(onAskServiceIntent.mock.calls[0][0]).toContain("frps");
     expect(holder.textContent).toContain("检查完成");
+    expect(mockedApi.extremeServiceDetail).toHaveBeenCalledTimes(2);
   });
 
   it("服务详情：服务器未连接时检查与重启都禁用并说明连接状态", async () => {

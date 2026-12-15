@@ -1,0 +1,16 @@
+@keyframes mcp-progress-slide {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(310%); }
+}
+
+.mcp-progress-bar {
+  animation: mcp-progress-slide 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcp-progress-bar {
+    animation: none;
+    opacity: 0.55;
+    margin: auto;
+  }
+}

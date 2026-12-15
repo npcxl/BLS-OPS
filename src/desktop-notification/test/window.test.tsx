@@ -122,6 +122,26 @@ describe("DesktopNotificationWindow 渲染与生命周期", () => {
     document.body.innerHTML = "";
   });
 
+  it("常驻实色提醒不拉取桌面帧或创建 WebGL，关闭后清理订阅", async () => {
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    await act(async () => root.render(<DesktopNotificationWindow />));
+    await act(async () => {
+      mocks.emit("desktop-notification:show", {
+        id: "extreme-running", title: "后台运行", durationMs: 0, solid: true, dismissLabel: "关闭通知",
+      });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(holder.querySelector('button[aria-label="关闭通知"]')).not.toBeNull();
+    expect(holder.querySelector(".bg-surface-1")).not.toBeNull();
+    expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === "desktop_notification_frame")).toBe(false);
+    expect(mocks.glassState.mounts).toBe(0);
+    await act(async () => mocks.emit("desktop-notification:reset"));
+    expect(holder.textContent).toBe("");
+    await act(async () => root.unmount());
+    expect([...mocks.handlers.values()].flat()).toHaveLength(0);
+  });
+
   it("同 id 就地更新不重置玻璃与首帧，不闪烁也不重建 GlassSurface", async () => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "desktop_notification_pending") return null;

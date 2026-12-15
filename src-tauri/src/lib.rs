@@ -23,7 +23,7 @@ pub mod deployment_adapter;
 pub mod deployment_collector;
 /// 桌面级右键菜单：独立透明窗口、屏幕定位与动作路由。
 pub mod desktop_menu;
-/// 桌面右下角通知：一条通知一个独立窗口，固定窗口池 + 队列 + 右下角堆叠。
+/// 桌面右下角通知：首次使用时建窗，后续排队复用。
 mod desktop_notification;
 /// 桌面浮窗（菜单 / 通知）共用的原生窗口几何操作。
 mod desktop_surface;
@@ -263,7 +263,6 @@ pub fn run() {
             // 窗口材质：light/dark 切换时同步 Acrylic 与原生主题
             window_material::app_window_material,
             // 桌面级右键菜单（独立透明窗口）
-            desktop_menu::desktop_menu_prepare,
             desktop_menu::desktop_menu_show,
             desktop_menu::desktop_menu_pending,
             desktop_menu::desktop_menu_report,
@@ -275,8 +274,7 @@ pub fn run() {
             desktop_menu::desktop_menu_cancel,
             desktop_menu::desktop_menu_blur,
             desktop_menu::desktop_menu_key,
-            // 桌面右下角通知（每条一个独立窗口，固定窗口池 + 队列）
-            desktop_notification::desktop_notification_prepare,
+            // 桌面右下角通知（单窗口 + 队列）
             desktop_notification::desktop_notification_push,
             desktop_notification::desktop_notification_pending,
             desktop_notification::desktop_notification_present,

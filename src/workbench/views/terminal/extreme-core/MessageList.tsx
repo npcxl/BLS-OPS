@@ -503,6 +503,7 @@ function TurnTimeline({
   allowWait,
   uncertainTaskId,
   revealFresh = false,
+  initialServiceLists,
   stepTask,
   additionalTasks,
   plan,
@@ -523,6 +524,7 @@ function TurnTimeline({
   uncertainTaskId?: string;
   /** 本条消息属于当前实时回合（经历过等待/流式），新到的末尾正文应柔和放出。 */
   revealFresh?: boolean;
+  initialServiceLists?: ReadonlySet<string>;
   /** 这一轮命令所属的任务卡（消息上的步骤片段都来自同一次运行）。 */
   stepTask?: TaskCardModel;
   additionalTasks?: Record<string, TaskCardModel>;
@@ -665,6 +667,7 @@ function TurnTimeline({
             <ServiceListCard
               key={block.part.id}
               list={block.part.list}
+              revealFresh={revealFresh && !initialServiceLists?.has(block.part.list.listId)}
               sessionId={sessionId}
               onOpenDetail={onOpenServiceDetail}
               onAskServiceIntent={onAskServiceIntent}
@@ -1035,6 +1038,11 @@ const MessageRow = memo(function MessageRow({
     : hasVisibleProse(message.text, { verbose });
   const hasSteps = timeline?.some((part) => part.kind === "step" && !part.internal) ?? false;
   const hasQuestion = timeline ? timeline.some((part) => part.kind === "question") : false;
+  // 切回仍在运行的对话时，首屏已有的卡片按历史内容直接显示。
+  const [initialServiceLists] = useState(() => {
+    const ids = timeline?.flatMap((part) => part.kind === "service-list" ? [part.list.listId] : []);
+    return ids?.length ? new Set(ids) : undefined;
+  });
   const hasServiceList = timeline ? timeline.some((part) => part.kind === "service-list") : false;
   const effectiveTask = stepTask ?? task;
   const effectiveTaskEnded = Boolean(effectiveTask && isTerminal(effectiveTask.status));
@@ -1279,6 +1287,7 @@ const MessageRow = memo(function MessageRow({
               allowWait={!suppressWait}
               uncertainTaskId={uncertainTaskId}
               revealFresh={revealFresh}
+              initialServiceLists={initialServiceLists}
               stepTask={stepTask}
               approvalByStep={approvalByStep}
               sessionId={sessionId}

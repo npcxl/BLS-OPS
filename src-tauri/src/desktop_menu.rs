@@ -506,17 +506,6 @@ fn plan_layout(
     }
 }
 
-/// 预创建菜单窗口（隐藏）。应用启动后调一次，第一次右键就不用等 WebView 初始化。
-#[tauri::command]
-pub async fn desktop_menu_prepare(app: tauri::AppHandle, theme: String) -> Result<(), String> {
-    ensure_window(&app, &normalize_theme(&theme))
-        .map(|_| ())
-        .map_err(|error| {
-            eprintln!("[desktop-menu] prepare failed: {error}");
-            error
-        })
-}
-
 /// 打开（或就地替换）菜单。
 #[tauri::command]
 pub async fn desktop_menu_show(
@@ -532,9 +521,8 @@ pub async fn desktop_menu_show(
     collect_actions(&payload.items, &mut actions)?;
 
     let theme = normalize_theme(&payload.theme);
-    // 预创建只保证第一次右键不用等 WebView 冷启动；创建失败不影响这次
-    // show（真正的窗口在 present 前还会再确保一次），不能因此丢掉菜单。
-    let _ = ensure_window(&app, &theme);
+    let cold = app.get_webview_window(MENU_LABEL).is_none();
+    ensure_window(&app, &theme)?;
 
     let previous = {
         let mut guard = lock_session()?;
@@ -580,14 +568,18 @@ pub async fn desktop_menu_show(
     //
     // 注意：这里在 async 命令里，不能跨 await 持有会话锁。
     let request_id = payload.request_id.clone();
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_millis(PAGE_RESPONSE_TIMEOUT);
+    // 首次打开包含 WebView 冷启动，复用时仍按原超时回退。
+    let timeout = if cold { 2000 } else { PAGE_RESPONSE_TIMEOUT };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout);
     loop {
-        let measured = lock_session()?
-            .as_ref()
-            .is_some_and(|session| session.request_id == request_id && session.measure.is_some());
-        if measured {
-            break;
+        match lock_session()?.as_ref() {
+            Some(session) if session.request_id == request_id => {
+                if session.measure.is_some() {
+                    break;
+                }
+            }
+            // 旧的异步请求已取消或被替换，不能让旧计时器销毁新菜单。
+            _ => return Ok(()),
         }
         if std::time::Instant::now() >= deadline {
             eprintln!("[desktop-menu] menu page unresponsive; rebuilding window");

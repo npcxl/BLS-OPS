@@ -658,7 +658,7 @@
 /* 已定稿块与实时流式尾块之间保持与完整 Markdown 一致的段间距，切换时零跳动。 */
 .extreme-core-markdown-blocks > .extreme-core-markdown + .extreme-core-markdown,
 .extreme-core-markdown-live > .extreme-core-stream-tail {
-  margin-block-start: .65em;
+  margin-block-start: .95em;
 }
 .extreme-core-markdown-blocks > .extreme-core-markdown:first-child,
 .extreme-core-markdown-live > .extreme-core-stream-tail:first-child {
@@ -1163,13 +1163,16 @@
 .extreme-core[data-motion="reduced"] .extreme-core-step-group-rows { animation: none; }
 
 
+.extreme-core-markdown-blocks {
+  padding: 5px clamp(4px, 1.6%, 14px);
+}
 .extreme-core-markdown {
   min-width: 0;
   cursor: text;
   color: rgb(var(--fg));
   font-size: 14px;
-  line-height: 1.68;
-  letter-spacing: -.004em;
+  line-height: 1.88;
+  letter-spacing: .008em;
   overflow-wrap: anywhere;
 }
 .extreme-core-message-notice .extreme-core-markdown {
@@ -1179,7 +1182,7 @@
 }
 .extreme-core-markdown > :first-child { margin-block-start: 0; }
 .extreme-core-markdown > :last-child { margin-block-end: 0; }
-.extreme-core-markdown p { margin-block: .65em; }
+.extreme-core-markdown p { margin-block: .95em; }
 .extreme-core-markdown :is(h1, h2, h3, h4, h5, h6) {
   margin-block: 1.15em .4em;
   color: rgb(var(--fg));
@@ -1195,13 +1198,15 @@
 .extreme-core-markdown :is(ul, ol) { margin-block: .55em; padding-inline-start: 1.4em; }
 .extreme-core-markdown ul { list-style: disc; }
 .extreme-core-markdown ol { list-style: decimal; }
-.extreme-core-markdown li { margin-block: .26em; padding-inline-start: .14em; }
+.extreme-core-markdown li { margin-block: .45em; padding-inline-start: .24em; }
 .extreme-core-markdown li::marker {
   color: rgb(var(--fg-subtle) / .85);
   font-variant-numeric: tabular-nums;
 }
 .extreme-core-markdown li > :is(p, ul, ol) { margin-block: .28em; }
 .extreme-core-markdown :not(pre) > code {
+  margin-inline: .12em;
+  overflow-wrap: anywhere;
   padding: .12em .42em;
   border: 1px solid var(--hairline);
   border-radius: 6px;

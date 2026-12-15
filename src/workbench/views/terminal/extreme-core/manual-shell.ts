@@ -20,6 +20,7 @@ import { terminalTheme as baseTerminalTheme } from "@/workbench/views/terminal/t
 interface ManualShell {
   shellId: string;
   sessionId: string;
+  opening?: Promise<boolean>;
   term: Terminal;
   fit: FitAddon;
   host: HTMLDivElement;
@@ -56,9 +57,9 @@ function manualTerminalTheme(host?: HTMLElement) {
 export async function ensureManualShell(
   workspaceId: string,
   sessionId: string,
-): Promise<void> {
+): Promise<boolean> {
   const existing = shells.get(workspaceId);
-  if (existing && existing.sessionId === sessionId) return;
+  if (existing?.sessionId === sessionId) return existing.opening ?? false;
   if (existing) disposeManualShell(workspaceId);
 
   const term = new Terminal({
@@ -116,22 +117,56 @@ export async function ensureManualShell(
     void opsApi.sshShellInput(shellId, data).catch(() => undefined);
   });
 
-  const offOutput = await listen<string>(sshShellOutputEvent(shellId), (event) => {
-    const { baseY, viewportY } = term.buffer.active;
-    term.write(event.payload, () => {
-      if (viewportY === baseY && term.buffer.active.viewportY >= baseY) term.scrollToBottom();
-    });
-  });
-  const offClosed = await listen(sshShellClosedEvent(shellId), () => {
-    term.write("\r\n[连接已关闭]\r\n");
-  });
-  entry.disposers.push(offOutput, offClosed);
+  // 面板挂载和命令请求可能同时到达，共用同一次初始化。
+  entry.opening = openManualShell(workspaceId, entry);
+  return entry.opening;
+}
 
-  await opsApi
-    .sshShellOpen(sessionId, shellId, term.cols, term.rows)
-    .catch((cause: unknown) => {
-      term.write(`\r\n${cause instanceof Error ? cause.message : String(cause)}\r\n`);
+async function openManualShell(workspaceId: string, entry: ManualShell): Promise<boolean> {
+  const { term, shellId, sessionId } = entry;
+  const active = () => shells.get(workspaceId) === entry;
+  const subscriptions: Array<() => void> = [];
+  const release = () => {
+    for (const off of subscriptions.splice(0)) off();
+  };
+  entry.disposers.push(release);
+  // 每次 await 返回时，原会话都可能已经被替换或关闭。
+  const register = (off: () => void) => {
+    if (!active()) {
+      off();
+      return false;
+    }
+    subscriptions.push(off);
+    return true;
+  };
+  try {
+    const offOutput = await listen<string>(sshShellOutputEvent(shellId), (event) => {
+      if (!active()) return;
+      const { baseY, viewportY } = term.buffer.active;
+      term.write(event.payload, () => {
+        if (active() && viewportY === baseY && term.buffer.active.viewportY >= baseY) term.scrollToBottom();
+      });
     });
+    if (!register(offOutput)) return false;
+    const offClosed = await listen(sshShellClosedEvent(shellId), () => {
+      if (active()) term.write("\r\n[连接已关闭]\r\n");
+    });
+    if (!register(offClosed)) return false;
+
+    await opsApi.sshShellOpen(sessionId, shellId, term.cols, term.rows);
+    const close = () => { void opsApi.sshShellClose(shellId).catch(() => undefined); };
+    // 只在通道实际创建后关闭，避免关闭请求早于后端注册。
+    if (!active()) {
+      close();
+      return false;
+    }
+    entry.disposers.push(close);
+    return true;
+  } catch (cause) {
+    release();
+    if (active()) term.write("\r\n" + (cause instanceof Error ? cause.message : String(cause)) + "\r\n");
+    return false;
+  }
 }
 
 /** 把终端挂到面板容器上（组件卸载时只摘掉 DOM，不销毁实例）。 */
@@ -179,7 +214,6 @@ export function disposeManualShell(workspaceId: string): void {
   for (const off of entry.disposers) off();
   entry.host.remove();
   entry.term.dispose();
-  void opsApi.sshShellClose(entry.shellId).catch(() => undefined);
 }
 
 /** 退出超能时清掉所有会话。 */
@@ -217,15 +251,16 @@ export async function manualShellTail(workspaceId: string, lines = 120): Promise
 export async function manualShellSend(
   workspaceId: string,
   command: string,
+  sessionId: string,
 ): Promise<boolean> {
   const entry = shells.get(workspaceId);
-  if (!entry) return false;
+  if (!entry || entry.sessionId !== sessionId || !(await entry.opening) || shells.get(workspaceId) !== entry) return false;
   entry.term.scrollToBottom();
   try {
     await opsApi.sshShellInput(entry.shellId, `${command}\n`);
   } catch {
     return false;
   }
-  entry.term.focus();
+  if (shells.get(workspaceId) === entry) entry.term.focus();
   return true;
 }

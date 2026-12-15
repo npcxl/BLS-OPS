@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   ChevronRight,
   FileCode2,
   Loader2,
@@ -36,6 +37,7 @@ import {
 import { useExtremeStore } from "@/stores/extreme-store";
 import { serviceStatusLabel, serviceSummaryText } from "./service-i18n";
 import { logSourceForService } from "./service-log-source";
+import { SERVICE_PREVIEW_COUNT, ServiceCardReveal, ServiceRows, useServiceExpansion } from "./ServiceListMotion";
 import { useServiceListPanel } from "./service-list-panel-store";
 
 type RowActionPhase =
@@ -315,6 +317,7 @@ export const ServiceListCard = memo(function ServiceListCard({
   onOpenRemotePath,
   onAskServiceIntent,
   panel = false,
+  revealFresh = false,
 }: {
   list: ServiceListPayload;
   sessionId?: string;
@@ -329,6 +332,7 @@ export const ServiceListCard = memo(function ServiceListCard({
   onAskServiceIntent?: (prompt: string) => unknown;
   /** 右侧列表展示全部结果，使用同一套筛选与操作。 */
   panel?: boolean;
+  revealFresh?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
@@ -349,7 +353,7 @@ export const ServiceListCard = memo(function ServiceListCard({
   const [openMenu, setOpenMenu] = useState<{ id: string; flipUp: boolean } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "issue">("all");
-  const [expanded, setExpanded] = useState(false);
+  const { expanded, transition, toggle, settle } = useServiceExpansion();
   const [rowStates, setRowStates] = useState<Record<string, RowActionState>>({});
   const [pendingApprovals, setPendingApprovals] = useState<Record<string, ServiceActionApproval>>(
     {},
@@ -798,7 +802,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       );
     });
   }, [list.items, searchQuery, statusFilter, t]);
-  const displayedItems = panel || expanded ? visibleItems : visibleItems.slice(0, 6);
+  const displayedItems = panel || expanded || transition === "closing" ? visibleItems : visibleItems.slice(0, SERVICE_PREVIEW_COUNT);
   const ownerId = list.workspaceId ?? currentWorkspaceId;
 
   const activeApprovals = list.items
@@ -808,12 +812,17 @@ export const ServiceListCard = memo(function ServiceListCard({
     );
 
   return (
+    <ServiceCardReveal
+      key={scopeRef.current}
+      fresh={revealFresh && list.items.some((item) => !item.fromHistory)}
+      panel={panel}
+    >
     <div
       ref={rootRef}
       data-testid="service-list-card"
       data-list-id={list.listId}
       data-compact={compact ? "true" : "false"}
-      className="my-2.5 w-full min-w-0 rounded-[12px] bg-fg/[0.03] p-1.5"
+      className="my-2.5 min-h-0 w-full min-w-0 rounded-[12px] bg-fg/[0.03] p-1.5"
     >
       {/* 卡片顶栏：标题 + 计数 + 绑定服务器 */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
@@ -914,6 +923,7 @@ export const ServiceListCard = memo(function ServiceListCard({
             {t("没有匹配当前筛选条件的服务")}
           </p>
         )}
+        <ServiceRows panel={panel} transition={transition} settle={settle}>
         {displayedItems.map((item) => {
           const isSelected = activeDetailServiceId === item.serviceId;
           const rowState = rowStates[item.serviceId] ?? { phase: "idle" as RowActionPhase };
@@ -991,8 +1001,10 @@ export const ServiceListCard = memo(function ServiceListCard({
           const inlineAiIntents = compact ? [] : aiIntents;
           const overflowAiIntents = compact ? aiIntents : [];
           const verifiedConfigs = (item.configPaths ?? []).filter((p) => p.startsWith("/"));
-          const verifiedPorts = (item.ports ?? []).filter(Boolean);
-          const verifiedEvidence = (item.evidence ?? []).filter(Boolean);
+          const verifiedPorts = (item.ports ?? []).filter((port) => port && !item.summary?.includes(port));
+          const verifiedEvidence = (item.evidence ?? []).filter((source) =>
+            source && !((item.kind === "docker" || item.kind === "compose") && (source === "docker ps -a" || source === "docker inspect")),
+          );
           const hasVerifiedMeta =
             verifiedConfigs.length > 0 || verifiedPorts.length > 0 || verifiedEvidence.length > 0;
 
@@ -1086,38 +1098,33 @@ export const ServiceListCard = memo(function ServiceListCard({
                 {hasVerifiedMeta && (
                   <div
                     data-testid={`service-meta-${item.serviceId}`}
-                    className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-3 text-10 text-fg-subtle"
+                    className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-3 text-11 leading-relaxed text-fg-subtle"
                   >
-                    {verifiedConfigs.length > 0 && (
-                      <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                        <FileCode2 size={10} className="shrink-0 opacity-75" />
+                    {verifiedConfigs.slice(0, 2).map((path, index) => (
+                      <span key={path} className="inline-flex min-w-0 max-w-full items-center gap-1">
+                        <FileCode2 size={11} className="shrink-0 opacity-75" />
                         {!stale && Boolean(itemSession(item)) && onOpenRemotePath ? (
                           <button
                             type="button"
-                            data-testid={`service-config-path-${item.serviceId}`}
-                            title={verifiedConfigs.join("\n")}
+                            data-testid={`service-config-path-${item.serviceId}${index ? "-" + index : ""}`}
+                            title={path}
                             onClick={(event) => {
                               event.stopPropagation();
-                              onOpenRemotePath(verifiedConfigs[0], targetSessionFor(item));
+                              onOpenRemotePath(path, targetSessionFor(item));
                             }}
-                            className="min-w-0 truncate font-mono text-10 text-accent hover:underline cursor-pointer"
+                            className="min-w-0 cursor-pointer truncate font-mono text-accent hover:underline"
                           >
-                            {verifiedConfigs[0]}
+                            {verifiedConfigs.length > 1 ? path.split("/").pop() : path}
                           </button>
                         ) : (
-                          <span
-                            title={verifiedConfigs.join("\n")}
-                            className="min-w-0 truncate font-mono text-10 text-fg-muted select-text"
-                          >
-                            {verifiedConfigs[0]}
-                          </span>
-                        )}
-                        {verifiedConfigs.length > 1 && (
-                          <span className="shrink-0 text-fg-subtle">
-                            +{verifiedConfigs.length - 1}
+                          <span title={path} className="min-w-0 truncate font-mono text-fg-muted select-text">
+                            {path}
                           </span>
                         )}
                       </span>
+                    ))}
+                    {verifiedConfigs.length > 2 && (
+                      <span title={verifiedConfigs.slice(2).join("\n")}>+{verifiedConfigs.length - 2}</span>
                     )}
                     {verifiedPorts.length > 0 && (
                       <span
@@ -1376,16 +1383,18 @@ export const ServiceListCard = memo(function ServiceListCard({
             </div>
           );
         })}
+        </ServiceRows>
       </div>
 
-      {!panel && visibleItems.length > 6 && (
+      {!panel && visibleItems.length > SERVICE_PREVIEW_COUNT && (
         <button
           type="button"
           data-testid="service-list-toggle"
           aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-          className="mt-1 flex w-full cursor-pointer items-center justify-center rounded-lg px-3 py-2 text-11 text-fg-muted transition-colors hover:bg-fg/[0.06] hover:text-fg"
+          onClick={toggle}
+          className="mt-1 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-11 text-fg-muted transition-colors hover:bg-fg/[0.06] hover:text-fg active:bg-fg/[0.1]"
         >
+          <ChevronDown size={13} aria-hidden="true" className={cn("transition-transform duration-200 motion-reduce:transition-none", expanded && "rotate-180")} />
           {expanded ? t("收起服务") : t("展开全部 {{count}} 个服务", { count: visibleItems.length })}
         </button>
       )}
@@ -1475,5 +1484,6 @@ export const ServiceListCard = memo(function ServiceListCard({
         );
       })()}
     </div>
+    </ServiceCardReveal>
   );
 });

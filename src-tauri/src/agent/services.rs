@@ -9,6 +9,8 @@
 //!    并按当前 `PermissionMode` 经过权限判定、确认卡与执行后只读复查。
 //! 4. 详情读取强制脱敏：环境变量值、凭据、令牌、私钥绝不进入详情、模型上下文或历史。
 
+mod containers;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -3173,139 +3175,58 @@ pub async fn discover_services_live(
 
     // 1. Docker / Compose
     if matches!(kind_filter, "all" | "docker" | "compose" | "nginx") {
-        if let Ok(snapshot) = crate::docker::collect_snapshot(mgr, session_id).await {
-            if snapshot.available {
-                // 批量 inspect 提取 Compose labels（静默忽略单次失败，退回 docker ps）。
-                let mut compose_map: HashMap<
-                    String,
-                    (String, String, Option<String>, Vec<String>),
-                > = HashMap::new();
-                if kind_filter != "nginx" {
-                    for chunk in snapshot.containers.chunks(20) {
-                        let ids: Vec<String> = chunk.iter().map(|c| c.id.clone()).collect();
-                        if let Ok(raw) = run_on_linux(
-                            mgr,
-                            session_id,
-                            &Capability::DockerInspectMany { containers: ids },
-                        )
-                        .await
-                        {
-                            for line in raw.lines() {
-                                let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                                    continue;
-                                };
-                                let Some(cid) = v.get("Id").and_then(Value::as_str) else {
-                                    continue;
-                                };
-                                let labels = v.pointer("/Config/Labels").and_then(Value::as_object);
-                                let project = labels
-                                    .and_then(|m| m.get("com.docker.compose.project"))
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string);
-                                let service = labels
-                                    .and_then(|m| m.get("com.docker.compose.service"))
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string);
-                                if let (Some(p), Some(s)) = (project, service) {
-                                    let wd = labels
-                                        .and_then(|m| {
-                                            m.get("com.docker.compose.project.working_dir")
-                                        })
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string);
-                                    let files = labels
-                                        .and_then(|m| {
-                                            m.get("com.docker.compose.project.config_files")
-                                        })
-                                        .and_then(Value::as_str)
-                                        .map(|raw| {
-                                            raw.split(':')
-                                                .map(str::trim)
-                                                .filter(|p| !p.is_empty())
-                                                .map(str::to_string)
-                                                .collect()
-                                        })
-                                        .unwrap_or_default();
-                                    compose_map.insert(cid.to_string(), (p, s, wd, files));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                for container in snapshot.containers {
-                    if is_nginx_container(&container.image, &container.name) {
-                        nginx_docker_containers.push(container.clone());
-                    }
-                    if kind_filter == "nginx" {
-                        continue;
-                    }
-                    let status = map_docker_status(&container.state);
-                    let compose = compose_map.get(&container.id);
-                    if kind_filter == "compose" && compose.is_none() {
-                        continue;
-                    }
-                    let (kind, target, summary) =
-                        if let Some((project, service, wd, files)) = compose {
-                            let ports = if container.ports.trim().is_empty() {
-                                String::new()
-                            } else {
-                                format!(" · {}", container.ports.trim())
-                            };
-                            (
-                                ServiceKind::Compose,
-                                ServiceTarget::Compose {
-                                    project: project.clone(),
-                                    service: service.clone(),
-                                    container_id: Some(container.id.clone()),
-                                    working_dir: wd.clone(),
-                                    config_files: files.clone(),
-                                },
-                                format!("{project}/{service} · {}{ports}", container.image),
-                            )
-                        } else {
-                            let ports = if container.ports.trim().is_empty() {
-                                String::new()
-                            } else {
-                                format!(" · {}", container.ports.trim())
-                            };
-                            (
-                                ServiceKind::Docker,
-                                ServiceTarget::Docker {
-                                    container_id: container.id.clone(),
-                                    container_name: container.name.clone(),
-                                    image: Some(container.image.clone()),
-                                },
-                                format!("{}{ports}", container.image),
-                            )
-                        };
-                    if !matches_filter(&format!("{} {}", container.name, summary)) {
-                        continue;
-                    }
-                    let actions =
-                        compute_service_actions(&target, status, permission_mode, true, true);
-                    out.push(ServiceListItem {
-                        service_id: registry.next_id("svc"),
-                        workspace_id: workspace_id.map(str::to_string),
-                        server_id: server_id.map(str::to_string),
-                        server_name: server_name.to_string(),
-                        session_id: session_id.to_string(),
-                        kind,
-                        name: container.name,
-                        status,
-                        status_text: container.status,
-                        summary,
-                        target,
-                        actions,
-                        verified_at: now,
-                        from_history: false,
-                        config_paths: Vec::new(),
-                        ports: Vec::new(),
-                        evidence: Vec::new(),
-                        managed_label: None,
-                    });
-                }
+        let inventory = containers::list(mgr, session_id).await;
+        let metadata = if kind_filter == "nginx" {
+            containers::Metadata::default()
+        } else {
+            containers::metadata(mgr, session_id, &inventory).await
+        };
+        for container in inventory {
+            if is_nginx_container(&container.image, &container.name) {
+                nginx_docker_containers.push(container.clone());
             }
+            if kind_filter == "nginx" {
+                continue;
+            }
+            let target = metadata.target(&container);
+            let kind = target.service_kind();
+            if kind_filter == "compose" && kind != ServiceKind::Compose {
+                continue;
+            }
+            let mut summary = match &target {
+                ServiceTarget::Compose { project, service, .. } => {
+                    format!("{project}/{service} · {}", container.image)
+                }
+                _ => container.image.clone(),
+            };
+            if !container.ports.trim().is_empty() {
+                summary.push_str(&format!(" · {}", container.ports.trim()));
+            }
+            if !matches_filter(&format!("{} {}", container.name, summary)) {
+                continue;
+            }
+            let status = map_docker_status(&container.state);
+            let actions = compute_service_actions(&target, status, permission_mode, true, true);
+            out.push(ServiceListItem {
+                service_id: registry.next_id("svc"),
+                workspace_id: workspace_id.map(str::to_string),
+                server_id: server_id.map(str::to_string),
+                server_name: server_name.to_string(),
+                session_id: session_id.to_string(),
+                kind,
+                config_paths: metadata.paths(&target),
+                ports: containers::ports(&container),
+                evidence: containers::evidence(&target),
+                name: container.name,
+                status,
+                status_text: container.status,
+                summary,
+                target,
+                actions,
+                verified_at: now,
+                from_history: false,
+                managed_label: None,
+            });
         }
     }
 
@@ -5706,6 +5627,33 @@ async fn collect_mounted_config_items(
     items
 }
 
+async fn existing_config_paths(
+    mgr: &SshSessionManager,
+    session_id: &str,
+    candidate_paths: &[String],
+) -> HashSet<String> {
+    let mut existing_paths: HashSet<String> = HashSet::new();
+    if !candidate_paths.is_empty() {
+        let quoted: Vec<String> = candidate_paths.iter().map(|p| shell_quote(p)).collect();
+        let probe_cmd = format!(
+            "for p in {}; do [ -f \"$p\" ] && printf '%s\\n' \"$p\"; done",
+            quoted.join(" ")
+        );
+        if let Ok(res) = mgr
+            .exec(session_id, &probe_cmd, Duration::from_secs(6))
+            .await
+        {
+            for line in res.stdout.lines() {
+                let p = line.trim();
+                if !p.is_empty() {
+                    existing_paths.insert(p.to_string());
+                }
+            }
+        }
+    }
+    existing_paths
+}
+
 fn compose_config_path(path: &str, working_dir: Option<&str>) -> Option<String> {
     if path.is_empty() || path.chars().any(char::is_control) {
         return None;
@@ -5896,8 +5844,8 @@ pub async fn fetch_service_detail_live(
             config_files,
         } => {
             let mut config_items = Vec::new();
-            for path in config_files {
-                let resolved = compose_config_path(path, working_dir.as_deref());
+            for path in containers::compose_files(config_files, working_dir.as_deref()) {
+                let resolved = compose_config_path(&path, None);
                 let preview = match &resolved {
                     Some(path) => run_capability(
                         mgr,
@@ -5910,7 +5858,7 @@ pub async fn fetch_service_detail_live(
                 };
                 let state = if preview.is_some() {
                     "ok"
-                } else if resolved.is_some() {
+                } else if item.config_paths.contains(&path) {
                     "unread"
                 } else {
                     "unavailable"
@@ -5924,7 +5872,7 @@ pub async fn fetch_service_detail_live(
                 };
                 config_items.push(ServiceDetailConfigItem {
                     label: "Compose 配置".to_string(),
-                    path: resolved.unwrap_or_else(|| path.clone()),
+                    path: resolved.unwrap_or(path),
                     source: Some(format!("Compose ({project})")),
                     readable: content.is_some(),
                     content,
@@ -6054,10 +6002,10 @@ pub async fn fetch_service_detail_live(
                 ServiceDetailSection {
                     kind: ServiceDetailSectionKind::ConfigFiles,
                     title: "配置".to_string(),
-                    state: Some(if config_items.is_empty() {
-                        "unread".to_string()
-                    } else {
+                    state: Some(if config_items.iter().any(|item| item.readable) {
                         "ok".to_string()
+                    } else {
+                        "unread".to_string()
                     }),
                     reason: None,
                     fields: Vec::new(),
@@ -8186,25 +8134,16 @@ pub async fn verify_reported_services_live(
             }
         }
     }
-    let mut existing_paths: HashSet<String> = HashSet::new();
-    if !candidate_paths.is_empty() {
-        let quoted: Vec<String> = candidate_paths.iter().map(|p| shell_quote(p)).collect();
-        let probe_cmd = format!(
-            "for p in {}; do [ -f \"$p\" ] && printf '%s\\n' \"$p\"; done",
-            quoted.join(" ")
-        );
-        if let Ok(res) = mgr
-            .exec(session_id, &probe_cmd, Duration::from_secs(6))
-            .await
-        {
-            for line in res.stdout.lines() {
-                let p = line.trim();
-                if !p.is_empty() {
-                    existing_paths.insert(p.to_string());
-                }
-            }
-        }
+    let existing_paths = existing_config_paths(mgr, session_id, &candidate_paths).await;
+    // Resolve explicitly reported containers in one read-only batch, even when the
+    // report only supplied a container name. Never bind an ambiguous target.
+    let reports = &inputs[..inputs.len().min(40)];
+    let mut inventory = Vec::new();
+    if reports.iter().any(containers::is_container) {
+        inventory = containers::list(mgr, session_id).await;
+        inventory.retain(|container| reports.iter().any(|r| containers::matches(r, container)));
     }
+    let metadata = containers::metadata(mgr, session_id, &inventory).await;
 
     let mut items = Vec::new();
     for input in inputs.iter().take(40) {
@@ -8223,15 +8162,15 @@ pub async fn verify_reported_services_live(
             .take(48)
             .collect::<String>();
 
-        let config_paths: Vec<String> = input
+        let mut config_paths: Vec<String> = input
             .config_paths
             .iter()
             .filter_map(|p| sanitize_candidate_config_path(p))
             .filter(|p| existing_paths.contains(p))
             .take(8)
             .collect();
-        let ports = clean_short_list(&input.ports, 8, 48);
-        let evidence = clean_short_list(&input.evidence, 6, 80);
+        let mut ports = clean_short_list(&input.ports, 8, 48);
+        let mut evidence = clean_short_list(&input.evidence, 6, 80);
 
         let (static_target, static_label) = resolve_reported_target_static(name, input);
         let (target, managed_label) = match static_target {
@@ -8278,52 +8217,30 @@ pub async fn verify_reported_services_live(
                     )
                 }
             }
-            ServiceTarget::Docker {
-                container_id,
-                container_name,
-                ..
-            } => {
-                let check_cmd = format!(
-                    "docker inspect --format '{{{{.Id}}}}\t{{{{.Name}}}}\t{{{{.State.Status}}}}\t{{{{.Config.Image}}}}' {} 2>/dev/null",
-                    shell_quote(&container_id)
-                );
-                let verified = mgr
-                    .exec(session_id, &check_cmd, Duration::from_secs(5))
-                    .await
-                    .ok()
-                    .filter(|r| r.exit_code == Some(0))
-                    .and_then(|r| {
-                        let line = r.stdout.lines().next()?.trim();
-                        let parts: Vec<&str> = line.split('\t').collect();
-                        let id = parts.first()?.trim();
-                        if id.is_empty() {
-                            return None;
-                        }
-                        let cname = parts
-                            .get(1)
-                            .map(|s| s.trim().trim_start_matches('/').to_string())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| container_name.clone());
-                        let state = parts.get(2).copied().unwrap_or("").trim().to_string();
-                        let img = parts
-                            .get(3)
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty());
-                        Some((id.to_string(), cname, state, img))
-                    });
-                if let Some((id, cname, state, image)) = verified {
-                    status = map_docker_status(&state);
-                    if !state.is_empty() {
-                        status_text = state;
+            _ if containers::is_container(input) => {
+                if let Some((container, target)) = containers::resolve(input, &inventory, &metadata) {
+                    status = map_docker_status(&container.state);
+                    status_text = container.status.clone();
+                    let observed_ports = containers::ports(container);
+                    if !observed_ports.is_empty() {
+                        ports = observed_ports;
                     }
-                    (
-                        ServiceTarget::Docker {
-                            container_id: id,
-                            container_name: cname,
-                            image,
-                        },
-                        Some("Docker".to_string()),
-                    )
+                    for path in metadata.paths(&target) {
+                        if !config_paths.contains(&path) {
+                            config_paths.push(path);
+                        }
+                    }
+                    for source in containers::evidence(&target) {
+                        if !evidence.contains(&source) {
+                            evidence.push(source);
+                        }
+                    }
+                    let label = if matches!(target, ServiceTarget::Compose { .. }) {
+                        "Compose"
+                    } else {
+                        "Docker"
+                    };
+                    (target, Some(label.to_string()))
                 } else {
                     (
                         ServiceTarget::Unknown {

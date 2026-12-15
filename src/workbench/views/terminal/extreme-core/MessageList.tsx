@@ -335,6 +335,7 @@ function turnBlocks(
   verbose = false,
 ): TurnBlock[] {
   const blocks: TurnBlock[] = [];
+  const stepsByTask = new Map<string, Map<string, TaskCardModel["steps"][number]>>();
   for (const part of parts) {
     if (part.kind === "tool-batch-end") {
       const tail = blocks[blocks.length - 1];
@@ -364,7 +365,12 @@ function turnBlocks(
       blocks.push({ kind: "service-list", part });
       continue;
     }
-    const step = taskFor(part.taskId)?.steps.find((item) => item.id === `agent-${part.stepIndex}`);
+    let taskSteps = stepsByTask.get(part.taskId);
+    if (!taskSteps) {
+      taskSteps = new Map(taskFor(part.taskId)?.steps.map((step) => [step.id, step]));
+      stepsByTask.set(part.taskId, taskSteps);
+    }
+    const step = taskSteps.get(`agent-${part.stepIndex}`);
     const approval = approvalByStep.get(`${part.taskId}:${part.stepIndex}`);
     const previous = blocks[blocks.length - 1];
     const item: AgentStepItem = { part, step, approval };
@@ -489,7 +495,7 @@ function stepIsActive(item: AgentStepItem): boolean {
  *
  * 任何时刻最多一个「当前阶段」：
  * * 有步骤在跑 / 等确认 → 步骤行自己就是提示，不再加字；
- * * 整批操作完成、模型还没开始写 → 末尾一行「思考中」，正文一出就收起。
+ * * 整批操作完成、模型还没开始写 → 在步骤摘要内提示下一阶段，正文一出就撤掉提示。
  */
 function ReplyLoader({ label }: { label: string }) {
   return <LatticeLoader label={label} cellSize={3} gap={1} fontSize={12} showTimer={false} />;
@@ -567,18 +573,9 @@ function TurnTimeline({
     (block) => block.kind === "steps" && block.items.some(stepIsActive),
   );
   const waitingQuestion = blocks.some(
-    (block) => block.kind === "question" && block.part.status === "pending",
+    (block) => block.kind === "question" && block.part.status !== "answered" && block.part.status !== "expired",
   );
-  const lastStepPlanStage =
-    last?.kind === "steps" && plan?.taskId === last.items[0]?.part.taskId
-      ? plan.value.steps.find((step) => step.id === last.items[0]?.part.planStepId)
-      : undefined;
-  const hasOpenStepBatch = Boolean(
-    last?.kind === "steps" &&
-      (!last.closed ||
-        lastStepPlanStage?.state === "running" ||
-        lastStepPlanStage?.state === "verifying"),
-  );
+  const hasOpenStepBatch = last?.kind === "steps" && !last.closed;
   const latestPart = [...parts].reverse().find((part) => {
     if (part.kind === "note" && !verbose) return false;
     if (part.kind === "text") {
@@ -713,7 +710,7 @@ function TurnTimeline({
                   count: block.items.length,
                 })}
               </summary>
-              <div className="extreme-core-attempts-content">
+              <div className="extreme-core-attempts-content" role="list">
                 {block.items.map((item) => (
                   <AgentStepRow
                     key={item.part.id}
@@ -737,14 +734,15 @@ function TurnTimeline({
             planStep={planStep}
             taskEnded={operationEnded}
             uncertain={uncertainTaskId === first.taskId}
-            batchInProgress={streaming && block === last && (!block.closed || planStep?.state === "running" || planStep?.state === "verifying")}
+            batchInProgress={streaming && block === last && !block.closed}
+            waitLabel={block === last && stageVisible && waitLabelKey ? t(waitLabelKey) : undefined}
             onDecide={onDecideApproval}
             onOpenOutput={operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
             onOpenChanges={operationTask && onOpenChanges ? () => onOpenChanges(operationTask) : undefined}
           />
         );
       })}
-      {stageVisible && waitLabelKey && (
+      {last?.kind !== "steps" && stageVisible && waitLabelKey && (
         <div
           className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
           role="status"

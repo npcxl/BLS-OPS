@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Attachment01Icon } from "@hugeicons/core-free-icons";
-import { CornerDownLeft, Lock, Settings, ShieldCheck } from "@/components/icons";
+import { CornerDownLeft, Lock, Settings, ShieldCheck, Unplug } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { altKeyLabel, modKeyLabel } from "@/lib/platform";
 import { Select } from "@/components/ui/select";
@@ -19,6 +19,7 @@ import { FileKindIcon } from "./FileKindIcon";
 import { PERMISSION_HINT, type PermissionMode } from "./permissions";
 import { EC } from "./theme";
 import { PICKED_KIND_LABEL, type ContextMode, type DraftTextCard, type PickedContext } from "./chat-context";
+import { OperationFeedback } from "./OperationFeedback";
 import { ComposerMenu } from "./ComposerMenu";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { DraftTextReference } from "./InlineMessageText";
@@ -88,6 +89,10 @@ export interface ComposerPanelProps {
   onManagePermissions?: () => void;
   /** 服务器是否已连接：未连接时发送禁用并说明原因，草稿仍可编辑。 */
   connected?: boolean;
+  /** 当前会话是否已绑定服务器（无服务器冷启动时引导去「选择服务器」而非「重新连接」）。 */
+  hasServer?: boolean;
+  /** 未连接时用户按回车尝试发送：给上层弹提示，避免静默无反应。 */
+  onSendBlocked?: () => void;
   /** 上下文范围（按会话）：当前会话 / 仅本条 / 自选。 */
   contextMode: ContextMode;
   onContextModeChange: (mode: ContextMode) => void;
@@ -304,6 +309,8 @@ export function ComposerPanel({
   onPermissionChange,
   onManagePermissions,
   connected = true,
+  hasServer = true,
+  onSendBlocked,
   contextMode,
   onContextModeChange,
   picked,
@@ -540,6 +547,8 @@ export function ComposerPanel({
 
   const emptyPickedWarning =
     contextMode === "picked" && picked.length === 0 && selectedAttachments.length === 0;
+  const hasSendableContent =
+    draft.trim().length > 0 || textCards.length > 0 || picked.length > 0 || selectedAttachments.length > 0;
 
   return (
     <div className="extreme-core-composer-wrap shrink-0">
@@ -562,6 +571,31 @@ export function ComposerPanel({
                 onRemove={() => onRemovePicked(item.id)}
               />
             ))}
+          </div>
+        )}
+
+        {!connected && !hasServer && hasSendableContent && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="composer-no-server-notice"
+            className="flex items-center justify-between gap-2 rounded-lg border border-warning/35 bg-warning/10 px-3 py-1.5 text-11 text-warning"
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <Unplug size={12} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {t("未连接服务器，请先选择或添加一台服务器后再发送")}
+              </span>
+            </span>
+            {onNewWorkspace && (
+              <button
+                type="button"
+                className="shrink-0 rounded px-2 py-0.5 font-medium text-warning transition-colors hover:bg-warning/15"
+                onClick={onNewWorkspace}
+              >
+                {t("选择服务器")}
+              </button>
+            )}
           </div>
         )}
 
@@ -617,11 +651,17 @@ export function ComposerPanel({
           busy={busy}
           sendOnModEnter={sendShortcut === "mod-enter"}
           sendDisabled={!connected}
-          sendDisabledReason={t("服务器未连接，重新连接后才能发送")}
+          sendDisabledReason={
+            hasServer
+              ? t("服务器未连接，重新连接后才能发送")
+              : t("未连接服务器，请先选择或添加一台服务器后再发送")
+          }
+          onSendBlocked={onSendBlocked}
           busySendLabel={busySendHint}
           onSend={handleSend}
           onAltSend={handleAltSend}
           onStop={onCancel}
+          feedback={suspended ? null : <OperationFeedback />}
           trailing={
             <>
               {running && (

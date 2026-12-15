@@ -108,7 +108,8 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
   // - 同一段正文流式输出或中途短暂停顿时，runtimePhase 为空，保持正文态、绝不靠静默计时重新挂提示；
   // - 只有收到新一轮明确的模型请求阶段事件（runtimePhase === "model_requesting"）才在旧正文下方展示下一阶段等待提示。
   if (input.latestPartKind === "text") {
-    return input.runtimePhase === "model_requesting" ? "思考中" : null;
+    if (input.runtimePhase !== "model_requesting") return null;
+    return input.hasSteps ? "正在整理结果" : "思考中";
   }
 
   if (input.latestPartKind === "tool-batch-end") {

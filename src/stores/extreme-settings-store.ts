@@ -12,6 +12,7 @@ import type { EffortChoice } from "@/workbench/views/terminal/extreme-core/model
 export type ReplyLanguage = "auto" | "zh" | "en";
 export type PlanCardMode = "expand" | "collapsed";
 export type ToolDetailMode = "collapsed" | "expanded";
+export type SoundMode = "all" | "important" | "off";
 export type MotionMode = "system" | "normal" | "reduced";
 export type ExtremeAppearance = "default" | "eye-comfort" | "gradient";
 export type NewTaskPane = "open" | "closed";
@@ -51,11 +52,14 @@ export interface ExtremeSettings {
   planCard: PlanCardMode;
   toolDetails: ToolDetailMode;
   notifications: NotificationSettings;
+  soundMode: SoundMode;
+  soundVolume: number;
   followLatest: boolean;
   newTaskPane: NewTaskPane;
   appearance: ExtremeAppearance;
   motion: MotionMode;
   memoryEnabled: boolean;
+  recoveryMemoryEnabled: boolean;
 }
 
 export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
@@ -73,6 +77,8 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
   planCard: "expand",
   toolDetails: "collapsed",
   notifications: { enabled: true, approval: true, success: true, failed: true },
+  soundMode: "all",
+  soundVolume: 30,
   followLatest: true,
   /*
    * 新任务默认**收起右栏**：空白对话没有可看的内容，右侧工作区一旦默认
@@ -83,6 +89,7 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
   appearance: "default",
   motion: "system",
   memoryEnabled: true,
+  recoveryMemoryEnabled: true,
 };
 
 const STORAGE_KEY = "bls-ops.extreme-settings.v1";
@@ -147,7 +154,14 @@ function normalize(raw: unknown): ExtremeSettings {
       ? value.appearance
       : DEFAULT_EXTREME_SETTINGS.appearance,
     motion: value.motion === "reduced" || value.motion === "normal" ? value.motion : "system",
+    soundMode: value.soundMode === "important" || value.soundMode === "off" || value.soundMode === "all"
+      ? value.soundMode
+      : notifications.enabled === false ? "off" : DEFAULT_EXTREME_SETTINGS.soundMode,
+    soundVolume: typeof value.soundVolume === "number" && Number.isFinite(value.soundVolume)
+      ? Math.min(100, Math.max(0, Math.round(value.soundVolume)))
+      : DEFAULT_EXTREME_SETTINGS.soundVolume,
     memoryEnabled: value.memoryEnabled !== false,
+    recoveryMemoryEnabled: value.recoveryMemoryEnabled !== false,
   };
 }
 

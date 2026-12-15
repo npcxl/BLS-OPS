@@ -109,6 +109,23 @@ async function mountMessages(props: {
 }
 
 describe("turn-wait-state 状态交接纯函数", () => {
+  it("工具后有过进度正文时，新的模型请求保留结果反馈，纯对话仍显示初始等待", () => {
+    const phase = {
+      allowWait: true,
+      streaming: true,
+      taskEnded: false,
+      hasActiveStep: false,
+      hasOpenStepBatch: false,
+      waitingQuestion: false,
+      hasVisibleContent: true,
+      latestPartKind: "text",
+      runtimePhase: "model_requesting",
+    } as const;
+    expect(resolveTurnWaitLabel({ ...phase, hasSteps: true })).toBe("正在整理结果");
+    expect(resolveTurnWaitLabel({ ...phase, hasSteps: false })).toBe("思考中");
+    expect(resolveTurnWaitLabel({ ...phase, hasSteps: true, taskEnded: true })).toBeNull();
+  });
+
   it("空白增量、私有推理与被过滤的内部计划话术都不算可见正文开始", () => {
     expect(hasVisibleProse("")).toBe(false);
     expect(hasVisibleProse("   \n\t  ")).toBe(false);

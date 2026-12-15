@@ -233,12 +233,21 @@ pub fn extreme_memory_list(state: State<'_, AppState>) -> OpsResult<Vec<ExtremeM
 
 fn read_context_memories(
     conn: &rusqlite::Connection,
-    _server_id: Option<&str>,
-    _workspace_id: &str,
+    server_id: Option<&str>,
+    recovery_id: Option<&str>,
 ) -> OpsResult<Vec<ExtremeMemory>> {
-    let mut stmt = conn.prepare("SELECT id, scope, server_id, workspace_id, content, source, updated_at, title FROM extreme_memories WHERE scope='global' ORDER BY updated_at DESC LIMIT 2000").map_err(db_error)?;
+    let server_id = server_id.filter(|id| !id.is_empty());
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, scope, server_id, workspace_id, content, source, updated_at, title
+        FROM extreme_memories WHERE (scope='global' AND source!='observed:recovery-v1')
+        OR (scope='server' AND server_id=?1 AND workspace_id IS NULL
+            AND source='observed:recovery-v1' AND id=?2)
+        ORDER BY (scope='server') DESC, updated_at DESC LIMIT 2000",
+        )
+        .map_err(db_error)?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map(params![server_id, recovery_id], |row| {
             Ok(ExtremeMemory {
                 id: row.get(0)?,
                 scope: row.get(1)?,
@@ -259,9 +268,11 @@ pub fn extreme_memory_context(
     state: State<'_, AppState>,
     server_id: Option<String>,
     workspace_id: String,
+    recovery_id: Option<String>,
 ) -> OpsResult<Vec<ExtremeMemory>> {
     let conn = state.db.open().map_err(db_error)?;
-    read_context_memories(&conn, server_id.as_deref(), &workspace_id)
+    let _ = workspace_id; // Preserve the existing IPC argument for older clients.
+    read_context_memories(&conn, server_id.as_deref(), recovery_id.as_deref())
 }
 
 #[tauri::command]
@@ -797,11 +808,20 @@ mod workspace_tests {
           ('s','server','a',NULL,'server a','user',2),
           ('w','conversation','a','one','conversation one','user',3),
           ('x','conversation','a','other','other conversation','user',4),
-          ('y','server','b',NULL,'other server','user',5);").unwrap();
-        let result = read_context_memories(&conn, Some("a"), "one").unwrap();
+          ('y','server','b',NULL,'other server','user',5),
+          ('r','server','a',NULL,'recovered','observed:recovery-v1',6);").unwrap();
+        let result = read_context_memories(&conn, Some("a"), None).unwrap();
         let ids: Vec<&str> = result.iter().map(|entry| entry.id.as_str()).collect();
         assert_eq!(ids, vec!["g"]);
-        let anonymous = read_context_memories(&conn, None, "one").unwrap();
+        let matches = read_context_memories(&conn, Some("a"), Some("r")).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].id, "r");
+        for (server, id) in [("b", "r"), ("a", "other"), ("a", "s")] {
+            let rows = read_context_memories(&conn, Some(server), Some(id)).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "g");
+        }
+        let anonymous = read_context_memories(&conn, None, Some("r")).unwrap();
         assert_eq!(anonymous.len(), 1);
         assert_eq!(anonymous[0].id, "g");
     }

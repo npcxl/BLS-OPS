@@ -1281,6 +1281,12 @@ export default {
   "正在检查服务器连接…": "Checking the server connection…",
   "服务器未连接：重新连接后才能使用手动终端。":
     "Server not connected — reconnect to use the manual terminal.",
+  "未连接服务器，请先选择或添加一台服务器后再发送":
+    "No server connected — select or add a server before sending",
+  "未连接服务器：请先选择或添加一台服务器后再发送。":
+    "No server connected: select or add a server before sending.",
+  "服务器未连接：请先重新连接服务器后再发送。":
+    "Server not connected: reconnect the server before sending.",
   "编辑": "Edit",
   "引用": "Quote",
   "引用回复": "Quoted reply",
@@ -1856,6 +1862,23 @@ export default {
   "通知": "Notifications",
   "只在主窗口最小化、隐藏或收进托盘时发桌面通知；主窗口可见时只在会话里显示状态。重进与历史恢复不补发。":
     "Desktop notifications fire only while the main window is minimized, hidden or in the tray; when it is visible, status stays in the conversation. Re-entering or restoring history does not resend them.",
+  "已发送": "Sent",
+  "已排队": "Queued",
+  "已补充": "Follow-up sent",
+  "已允许": "Approved",
+  "已回复": "Replied",
+  "等待回答": "Waiting for your answer",
+  "发送失败": "Send failed",
+  "操作提示音": "Interaction sounds",
+  "全部操作提示音": "All interaction sounds",
+  "仅重要提醒": "Important events only",
+  "提示音音量": "Sound volume",
+  "试听": "Preview sounds",
+  "试听{{sound}}提示音": "Preview sound for {{sound}}",
+  "前台操作提示音和后台桌面通知可分别设置。切换对话或恢复历史时不会重复提醒。": "In-app sounds and background notifications are independent. Switching chats or restoring history will not replay alerts.",
+  "仅在当前对话播放。重要提醒包括任务结果、等待确认和提问，连续命令不逐条响铃。": "Sounds play only in the current chat. Important events include results, approvals and questions. Individual commands stay silent.",
+  "只调整应用内提示音，不改变系统音量。": "Adjusts in-app sounds only. System volume stays unchanged.",
+  "当前无法播放提示音，文字提示仍然可用。": "Audio is unavailable. Visual feedback remains on.",
   "后台通知": "Background notifications",
   "总开关；关闭后三类通知都不发。":
     "Master switch; turning it off disables all three notification types.",
@@ -2240,6 +2263,16 @@ export default {
     "All MCP connections configured in this app, including marketplace, JSON imports, and custom servers.",
   "已保存的记忆": "Saved memories",
   "记忆设置": "Memory settings",
+  "操作经验": "Learned method",
+  "失败 → 成功": "Failed → Succeeded",
+  "仅限服务器 {{server}}": "Only on {{server}}",
+  "已过期，不再引用": "Expired and no longer used",
+  "30 天内可参考": "Used for up to 30 days",
+  "操作自动纠错": "Automatically correct operation errors",
+  "命令失败后换方法成功并通过验证时，记住命令写法。30 天内同一服务器的相同任务会优先参考，执行前仍需核实权限。": "Remember the command pattern when a different method succeeds after a failure and the result is verified. For 30 days, prefer it for the same task on this server. Permission checks still apply.",
+  "已参考这台服务器上次成功的操作方法。": "Included the method that worked last time on this server.",
+  "已记住本次成功的替代方法，仅用于这台服务器。": "Remembered the successful alternative for this server only.",
+  "任务已完成，但这次操作经验未能保存。": "The task finished, but the successful method could not be saved.",
   "编辑记忆": "Edit memory",
   "发送快捷键": "Send shortcut",
   "适合多行贴日志或命令时改成 {{mod}} + Enter 发送，普通 Enter 换行。":

@@ -24,6 +24,7 @@ vi.mock("@/components/reactbits/ElectricLogo", () => ({
   default: () => <div data-testid="mock-electric-logo" />,
 }));
 
+import { version } from "../../../package.json";
 import { i18n } from "@/i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -67,6 +68,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   act(() => root.unmount());
   holder.remove();
   setUserAgent(originalUserAgent);
@@ -88,6 +90,26 @@ afterEach(async () => {
   win.close.mockClear();
   win.minimize.mockClear();
   win.toggleMaximize.mockClear();
+});
+
+describe("AppTopBar 开发版标识", () => {
+  it.each([
+    [true, "development", true],
+    [false, "development", true],
+    [false, "production", false],
+  ] as const)("DEV=%s，构建模式 %s", async (dev, mode, visible) => {
+    vi.stubEnv("DEV", dev);
+    vi.stubEnv("MODE", mode);
+    await render("ssh", false);
+    const label = holder.querySelector('header [data-testid="dev-version"]');
+    if (!visible) {
+      expect(label).toBeNull();
+      return;
+    }
+    expect(label?.textContent).toContain(`v${version}`);
+    expect(label?.querySelector("span")?.textContent).toBe("dev");
+    expect(label?.hasAttribute("data-tauri-drag-region")).toBe(true);
+  });
 });
 
 describe("AppTopBar 侧边栏展开入口", () => {
@@ -321,17 +343,14 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
     useExtremeStore.getState().setPaneView("split");
     await render("ssh", false);
 
-    // 顶栏显示服务器信息 + 超能上下文按钮，且无返回按钮；展开左栏时左侧区标记与对话卡片对齐
-    expect(holder.textContent).toContain("prod-web");
-    expect(holder.textContent).toContain("root@10.0.0.1:22");
-    await act(async () => {
-      useExtremeStore.getState().setRailCollapsed(false);
-    });
-    expect(holder.querySelector(".extreme-topbar-leading")?.getAttribute("data-align-chat")).toBe("true");
-    await act(async () => {
-      useExtremeStore.getState().setRailCollapsed(true);
-    });
-    expect(holder.querySelector(".extreme-topbar-leading")?.getAttribute("data-align-chat")).toBeNull();
+    // 无论侧栏是否展开，顶栏都不重复显示连接信息，切换不影响当前会话。
+    for (const collapsed of [false, true]) {
+      await act(async () => useExtremeStore.getState().setRailCollapsed(collapsed));
+      expect(holder.textContent).not.toContain("prod-web");
+      expect(holder.textContent).not.toContain("root@10.0.0.1:22");
+      expect(useExtremeStore.getState().sessionId).toBe("sess-1");
+      expect(holder.querySelector('[data-testid="dev-version"]')?.textContent).toContain(`v${version}`);
+    }
     expect(holder.querySelector('[aria-label*="返回"]')).toBeNull();
     expect(holder.querySelector('[aria-label="任务历史"]')).not.toBeNull();
     expect(holder.querySelector('[aria-label="收起远程工作区"]')).not.toBeNull();

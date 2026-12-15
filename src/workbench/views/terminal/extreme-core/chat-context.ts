@@ -34,6 +34,24 @@ export function renderContextCardText(card: MessageContextCard, en = false): str
   return `${en ? `[${card.label}]` : `【${card.label}】`}\n${card.text}`;
 }
 
+/** 直接补充与队列转补充使用同一份内容，包括只有引用、没有正文的消息。 */
+export function steerText(text: string, cards: MessageContextCard[] = []): string {
+  return [...cards.map((card) => renderContextCardText(card, isEnglish())), text]
+    .filter(Boolean).join("\n\n");
+}
+
+/** 切换对话和后台派发都从本对话最近的任务恢复目录，避免复制整段历史。 */
+export function latestTaskCwd(
+  messages: readonly ExtremeMessage[],
+  tasks: Record<string, { cwd?: string | null }>,
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const id = messages[i].taskId;
+    const cwd = id && tasks[id]?.cwd;
+    if (cwd) return cwd;
+  }
+}
+
 export function messageWithInlineText(message: ExtremeMessage): string {
   return [...(message.contextCards ?? []).filter(isInlineTextContext).map((card) => card.text), message.text]
     .filter(Boolean).join("\n\n");

@@ -23,6 +23,7 @@ import type {
 } from "@/api/types/agent";
 import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { signalOperation } from "../operation-feedback";
 import { notifyTaskOutcome } from "@/desktop-notification/task";
 import { cardFromAgent, normalizeRuntimePhase, stepTitle, stepsForEvent } from "../agent-steps";
 import { settleTerminalSteps } from "../task-view";
@@ -110,17 +111,22 @@ function messageOf(state: Store, ownerId: string, messageId: string) {
  */
 function replyAfter(
   messages: ExtremeMessage[],
-  ownerIndex: number,
+  ownerIndex: number | undefined,
   taskId: string,
 ): ExtremeMessage | undefined {
-  if (ownerIndex < 0) return undefined;
-  const tail = messages
-    .slice(ownerIndex + 1)
-    .filter((message) => message.role === "assistant" && message.taskId === taskId);
-  if (tail.length > 0) return tail[tail.length - 1];
-  // Older histories may have no task ID on the immediate assistant reply.
-  const next = messages[ownerIndex + 1];
-  return next?.role === "assistant" && !next.taskId ? next : undefined;
+  if (ownerIndex === -1) return undefined;
+  // 补充还未生效时，占位气泡属于下一轮。旧回合的输出仍落到上一条正式回复。
+  for (let i = messages.length - 1; i > (ownerIndex ?? -1); i--) {
+    const message = messages[i];
+    if (message.taskId === taskId && message.role === "assistant" && message.steerPhase !== "waiting") {
+      return message;
+    }
+  }
+  // 旧记录只有用户消息带任务 ID。只认紧邻的回复，不能把结论写进后续对话。
+  const at = ownerIndex ?? messages.findIndex((m) => m.role === "user" && m.taskId === taskId);
+  if (at < 0) return undefined;
+  const next = messages[at + 1];
+  return next?.role === "assistant" && !next.taskId && next.steerPhase !== "waiting" ? next : undefined;
 }
 
 export function useAgentStream(deps: AgentStreamDeps) {
@@ -378,17 +384,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
     const assistantId = streamingReplies.current.get(taskId);
     const reply = assistantId
       ? messages.find((message) => message.id === assistantId)
-      : // 重进 / 刷新后没有映射：认**最后一个**引用这条任务的 assistant。
-        // 跳过"补充已发送、等待生效"的占位泡：它属于后面的回合，旧回合的
-        // 增量/工具输出绝不能写进去。
-        [...messages]
-        .reverse()
-        .find(
-          (message) =>
-            message.taskId === taskId &&
-            message.role === "assistant" &&
-            message.steerPhase !== "waiting",
-        );
+      : replyAfter(messages, undefined, taskId);
     return { state, existing, ownerId, owner, isCurrent, reply };
   };
 
@@ -709,8 +705,10 @@ export function useAgentStream(deps: AgentStreamDeps) {
         const state = useExtremeStore.getState();
         const message = messageOf(state, ownerId, reply.id);
         if (message) {
-          const parts = upsertQuestion(partsOf(message), payload.question);
-          if (parts !== message.parts) {
+          const previous = partsOf(message);
+          const parts = upsertQuestion(previous, payload.question);
+          if (parts !== previous) {
+            if (parts.length > previous.length) signalOperation(ownerId, "question");
             state.patchMessageIn(ownerId, reply.id, { parts });
           }
         }
@@ -793,6 +791,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
               entry.approval.callId !== next.callId,
           );
           setApprovalEntry(next);
+          signalOperation(ownerId, "approval");
         }
       }
     }
@@ -1037,12 +1036,16 @@ export function useAgentStream(deps: AgentStreamDeps) {
       existing?.status === "done" ||
       existing?.status === "failed" ||
       existing?.status === "cancelled";
-    if (
-      (payload.kind === "finished" || payload.kind === "failed") &&
-      !alreadyTerminal &&
-      !suppressTerminalNotifyRef.current
-    ) {
-      void notifyTaskOutcome(card);
+    if (done && !alreadyTerminal && !suppressTerminalNotifyRef.current) {
+      const level = card.outcome?.level;
+      signalOperation(ownerId,
+        payload.kind === "cancelled" ? "stopped" :
+        payload.kind === "failed" ? "failed" :
+        level === "partial" ? "incomplete" :
+        level === "needs_info" || (!level && steps.some((step) => step.state === "failed" || step.state === "skipped" || step.stale)) ? "unverified" :
+        steps.length ? "done" : "replied",
+      );
+      if (payload.kind !== "cancelled") void notifyTaskOutcome(card);
     }
     saveAgentTask(
       card,
@@ -1280,6 +1283,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
           const latest = useExtremeStore.getState();
           if (latest.sessionId !== sessionAtFetch || latest.workspaceId !== state.workspaceId) return;
           const existing = latest.tasks[taskId];
+          // 等快照时实时事件可能已结束任务，旧进度不能再次打开停止按钮或审批卡。
+          if (existing?.status === "done" || existing?.status === "failed" || existing?.status === "cancelled") return;
           const owner = latest.messages.find((message) => message.taskId === taskId);
           /**
            * 把还停在"执行中"的卡片收敛成「已中断」。
@@ -1317,7 +1322,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
           }
           setTaskUsage(snapshot.taskId, snapshot.context ?? null);
 
-          const steps = snapshot.steps ?? [];
+          const steps = snapshot.steps?.length ? snapshot.steps : agentStepsRef.current.get(taskId) ?? [];
           agentStepsRef.current.set(taskId, steps);
           const card = cardFromAgent({
             taskId,

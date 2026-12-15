@@ -28,13 +28,14 @@ export function QuestionCard({
   const { t } = useTranslation();
   const customRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
+  const ownerAtMount = useRef(useExtremeStore.getState().workspaceId);
   const question = part.question;
   const interactive = part.status === "pending" || part.status === "failed";
   const customTrim = part.draftCustom.trim();
   const customSelected = question.allowCustom && part.draftCustomActive;
 
   useEffect(() => {
-    if (customSelected && interactive) customRef.current?.focus();
+    if (customSelected && interactive) customRef.current?.focus({ preventScroll: true });
   }, [customSelected, interactive]);
 
   const patch = (
@@ -42,14 +43,18 @@ export function QuestionCard({
   ) => {
     const state = useExtremeStore.getState();
     // 提交期间用户可能切走：按问题归属找到原对话，不要只改当前前台消息。
-    const owner = question.workspaceId ?? state.workspaceId;
+    const owner = question.workspaceId ?? ownerAtMount.current;
     const messages =
       owner === state.workspaceId
         ? state.messages
         : (state.workspaces.find((workspace) => workspace.id === owner)?.messages ?? []);
     const message = messages.find((item) => item.id === messageId);
     if (!message) return;
-    const parts = updateQuestionPart(partsOf(message), question.questionId, update);
+    const current = partsOf(message);
+    const latest = current.find((item) => item.kind === "question" && item.question.questionId === question.questionId);
+    // 回执或任务终态可能比提交请求先到，迟到的失败不能重新开启已结束的问题。
+    if (latest?.kind !== "question" || latest.status === "answered" || latest.status === "expired") return;
+    const parts = updateQuestionPart(current, question.questionId, update);
     if (owner) state.patchMessageIn(owner, messageId, { parts });
     else state.patchMessage(messageId, { parts });
   };

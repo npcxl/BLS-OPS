@@ -13,6 +13,7 @@ import {
   Search,
   Sun,
 } from "@/components/icons";
+import { APP_VERSION } from "@/app/app-meta";
 import { Select } from "@/components/ui/select";
 import { useIsDarkTheme, useThemeMode, type ThemeMode } from "@/hooks/use-theme";
 import type { LocaleCode } from "@/i18n";
@@ -148,7 +149,7 @@ function useIsMacFullscreen(enabled: boolean): boolean {
  * 视觉以原 ExtremeHeader 为基准：
  * - 左侧：Windows 放 32×32 模式 Logo 容器 + 模式下拉（「超能模式 ⌄」/「普通模式 ⌄」）；
  *   macOS 左侧预留红绿灯位，Logo 移至左下导航栏，顶栏紧接模式下拉更清爽；
- *   + 普通模式侧栏恢复入口（仅收起时） + 当前上下文信息；
+ *   + 普通模式侧栏恢复入口（仅收起时） + 开发版标识；
  * - 右侧：全局搜索 + 主题 + 语言 + 置顶 + 超能上下文按钮（远程工作区 / 任务历史）
  *   + Windows 原生风格窗口控制（macOS 右侧不重复画）。
  */
@@ -161,8 +162,6 @@ export function AppTopBar() {
 
   const extremeActive = useExtremeStore((s) => s.active);
   const extremeColorCycle = useExtremeColorCycle(extremeActive && !prefersReducedMotion, isDark);
-  const extremeServer = useExtremeStore((s) => s.server);
-  const extremeServerHost = useExtremeStore((s) => s.serverHost);
   const extremeWorkspaceId = useExtremeStore((s) => s.workspaceId);
   const extremePaneView = useExtremeStore((s) => s.paneView);
   const extremeRailCollapsed = useExtremeStore((s) => s.railCollapsed);
@@ -219,14 +218,7 @@ export function AppTopBar() {
           : "pl-2 pr-0",
       )}
     >
-      {/* 左侧核心区：固定尺寸 Logo 容器 + 优先保留的模式下拉菜单；超能模式展开左栏时宽度与左栏对齐，使右侧上下文信息与对话卡片左缘齐平 */}
-      <div
-        className="extreme-topbar-leading flex shrink-0 items-center gap-1"
-        data-align-chat={extremeActive && !extremeRailCollapsed ? "true" : undefined}
-        data-platform={mac ? "mac" : "win"}
-        data-mac-fullscreen={mac && macFullscreen ? "true" : undefined}
-        data-tauri-drag-region
-      >
+      <div className="flex shrink-0 items-center gap-1" data-tauri-drag-region>
         {!mac && (
           <div className="grid h-8 w-8 shrink-0 place-items-center" data-tauri-drag-region>
             <BrandLogoMark
@@ -299,27 +291,20 @@ export function AppTopBar() {
         )}
       </div>
 
-      {/* 中间上下文信息：超能模式下左缘与下方对话工作区卡片对齐；普通模式下留空作为拖拽区，模块标题居中且仅悬停标题栏时显现 */}
-      <div
-        className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-12"
-        data-tauri-drag-region
-      >
-        {extremeActive && extremeServer ? (
-          <>
-            <span className="truncate text-13 font-semibold tracking-[-0.01em] text-fg" title={extremeServer}>
-              {extremeServer}
-            </span>
-            {extremeServerHost && extremeServerHost !== extremeServer && (
-              <span
-                className="hidden min-w-0 truncate font-mono text-11 text-fg-subtle sm:inline"
-                title={extremeServerHost}
-              >
-                {extremeServerHost}
-              </span>
-            )}
-          </>
-        ) : null}
-      </div>
+      {(import.meta.env.DEV || import.meta.env.MODE === "development") && (
+        <span
+          data-testid="dev-version"
+          data-tauri-drag-region
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-12 font-medium tabular-nums text-fg-muted"
+        >
+          v{APP_VERSION}
+          <span className="rounded-md bg-accent/10 px-1.5 py-0.5 text-11 font-semibold leading-4 text-accent" data-tauri-drag-region>
+            dev
+          </span>
+        </span>
+      )}
+
+      <div className="h-full min-w-0 flex-1" data-tauri-drag-region />
 
       {!extremeActive && (
         <span

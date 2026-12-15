@@ -260,7 +260,6 @@ function createAskHarness(options: {
       setStopOverdueId: vi.fn(),
       pushMessage: state.pushMessage,
       pushUserMessage: (text) => pushUserMessageTo(useExtremeStore.getState().workspaceId ?? "", text),
-      pushUserMessageTo,
       pushMessageTo: state.pushMessageTo,
       patchMessage: state.patchMessage,
       patchMessageIn: state.patchMessageIn,
@@ -343,6 +342,42 @@ afterEach(() => {
 });
 
 describe("超能模式发送模式、草稿保护与历史定位回归", () => {
+  it("查询运行状态期间继续打字，受理上一条补充时不清空新草稿", async () => {
+    resetStoreWithWorkspaces([makeWorkspace("ws-a", [], "第一条")], "ws-a", {
+      "task-a": makeTask({ id: "task-a", workspaceId: "ws-a", status: "running" }),
+    });
+    const harness = createAskHarness({ sendWhileRunning: "steer" });
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    cleanups.push(() => act(() => root.unmount()));
+    await act(async () => root.render(<harness.Harness />));
+    const steer = vi.spyOn(opsApi, "aiAgentSteer").mockResolvedValue(true);
+    vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async () => {
+      harness.typeDraft("继续输入的新草稿");
+      return { taskId: "task-a", server: "A", sessionId: "sess-1", status: "running", model: "m1", content: "", cwd: "/", updatedAt: 2, steps: [] };
+    });
+    await act(async () => { await harness.getAsk()("第一条"); });
+    expect(steer).toHaveBeenCalledWith("task-a", "第一条");
+    expect(useExtremeStore.getState().draft).toBe("继续输入的新草稿");
+  });
+
+  it("服务卡片入队不会占用输入框正在编辑的草稿与附件", async () => {
+    const file: ExtremeAttachment = { id: "att-1", name: "draft.txt", size: 3, text: "abc", state: "ready" };
+    resetStoreWithWorkspaces([makeWorkspace("ws-a", [], "未发送", [file])], "ws-a", {
+      "task-a": makeTask({ id: "task-a", workspaceId: "ws-a", status: "running" }),
+    });
+    const harness = createAskHarness({ sendWhileRunning: "queue", composerAttachments: [file] });
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    cleanups.push(() => act(() => root.unmount()));
+    await act(async () => root.render(<harness.Harness />));
+    vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue({
+      taskId: "task-a", server: "A", sessionId: "sess-1", status: "running", model: "m1", content: "", cwd: "/", updatedAt: 2, steps: [],
+    });
+    await act(async () => { await harness.getAsk()("检查服务", 0, undefined, { preserveComposer: true }); });
+    expect(useExtremeStore.getState().draft).toBe("未发送");
+    expect(useExtremeStore.getState().queuedSends[0]).toMatchObject({ text: "检查服务", attachments: [] });
+    expect(harness.clearSelectedAttachmentsFor).not.toHaveBeenCalled();
+  });
+
   it("场景 1：待审批时显式入队「允许」保留审批不执行；多审批自然语言存在歧义时拦截；带附件运行中提示并排队", async () => {
     const approval1 = makeApproval({ callId: "call-1", stepIndex: 0 });
     const approval2 = makeApproval({ callId: "call-2", stepIndex: 1, command: "rm -rf /tmp/a" });
@@ -467,7 +502,7 @@ describe("超能模式发送模式、草稿保护与历史定位回归", () => {
     expect(queued[0].workspaceId).toBe("ws-a");
     expect(queued[0].text).toBe("按附件配置排查");
     expect(queued[0].attachments.map((a) => a.id)).toEqual(["att-1"]);
-    expect(attHarness.clearSelectedAttachmentsFor).toHaveBeenCalledWith("ws-a");
+    expect(attHarness.clearSelectedAttachmentsFor).toHaveBeenCalledWith("ws-a", ["att-1"]);
   });
 
   it("场景 2：对话 A 补充提交后切到 B 写新草稿再失败，保护 B 的草稿；同对话输入新草稿后失败同样保护；支持重试与恢复到输入框", async () => {

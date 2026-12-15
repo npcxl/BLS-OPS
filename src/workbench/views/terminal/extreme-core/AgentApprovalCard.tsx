@@ -160,7 +160,7 @@ export function AgentApprovalCard({
         data-phase={phase}
         className="shrink-0 px-4 pt-1.5 min-[1180px]:px-8"
       >
-        <div className="mx-auto flex w-full min-w-0 items-center gap-2 text-11">
+        <div className="extreme-core-column mx-auto flex w-full min-w-0 items-center gap-2 text-11">
           <span className={cn("shrink-0", tone)}>
             {phase === "denied" ? t("已拒绝 · 未执行") : runningLabel}
           </span>
@@ -202,7 +202,7 @@ export function AgentApprovalCard({
     >
       <div
         className={cn(
-          "mx-auto w-full min-w-0 overflow-hidden rounded-xl border bg-surface-1/95 text-fg shadow-[0_6px_24px_-10px_rgb(0_0_0/0.18)] backdrop-blur-sm",
+          "extreme-core-column mx-auto w-full min-w-0 overflow-hidden rounded-xl border bg-surface-1/95 text-fg shadow-[0_6px_24px_-10px_rgb(0_0_0/0.18)] backdrop-blur-sm",
           danger ? "border-danger/45" : "border-line/70",
         )}
       >

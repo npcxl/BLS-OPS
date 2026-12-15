@@ -33,7 +33,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  *
- * # 本项目的四处适配（不改结构、不改交互）
+ * # 本项目的适配
  *
  * 1. 去掉 `'use client'`（Vite 不需要）；
  * 2. 内置文案走 i18n（`t(...)`），中文界面不再是英文；
@@ -42,6 +42,7 @@
  * 5. 加 `onModelChange`：换模型时外部要同步「上下文预算 / 该模型记住的强度」；
  * 6. 光子粒子不跟打字联动：原先每敲一下都加速、放大发光，看起来像输入框在抖。
  * 7. 加 `trailing` 插槽：超能模式把顶栏的「终端 / 右栏 / 任务历史」放进输入框内部右下角。
+ * 8. 模型与思考强度菜单跟随各自的触发按钮，补全列表仍贴着输入框。
  */
 
 import React, {
@@ -60,6 +61,7 @@ import React, {
 import { useTranslation } from 'react-i18next';
 import { useReducedMotion } from 'motion/react';
 import { Tooltip } from './tooltip';
+import { usePromptChoiceMenu } from './use-prompt-choice-menu';
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
 import {
   ArrowDown01Icon,
@@ -139,6 +141,8 @@ export interface PromptBarProps {
   /** A controlled composer may supply sendable context outside the text field. */
   canSendWithoutText?: boolean;
   sendDisabledReason?: string;
+  /** 用户在 sendDisabled 状态下尝试发送（如按回车）时的反馈回调，避免静默无反应。 */
+  onSendBlocked?: () => void;
   /** 运行中输入正文时，发送键的语义提示（如「加入队列」/「补充给当前任务」）。 */
   busySendLabel?: string;
   /** 为 true 时改为 Ctrl/Cmd+Enter 发送，Enter 换行。 */
@@ -168,6 +172,8 @@ export interface PromptBarProps {
    * 由这里渲染，保住发送键永远在最后一个。
    */
   trailing?: ReactNode;
+  /** 底栏空白处的短反馈，不改变按钮位置。 */
+  feedback?: ReactNode;
   /**
    * 附件胶囊左侧的图标（本项目的适配点，官方写死一个通用文件图标）。
    *
@@ -189,7 +195,7 @@ type Row = {
 type Token = { kind: 'at' | 'slash'; query: string; start: number };
 type Latest = Pick<
   PromptBarProps,
-  'onSend' | 'onAltSend' | 'onStop' | 'onAttach' | 'onDictate' | 'onEffortChange' | 'onModelChange'
+  'onSend' | 'onAltSend' | 'onSendBlocked' | 'onStop' | 'onAttach' | 'onDictate' | 'onEffortChange' | 'onModelChange'
 >;
 type Spark = {
   x: number;
@@ -269,6 +275,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   sendDisabled = false,
   canSendWithoutText = false,
   sendDisabledReason,
+  onSendBlocked,
   busySendLabel,
   sendOnModEnter = false,
   onSend,
@@ -297,6 +304,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   pressScale = 0.96,
   className = '',
   trailing,
+  feedback,
   renderAttachmentIcon
 }) => {
   const { t } = useTranslation();
@@ -311,7 +319,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const lastOpen = useRef<string | null>(null);
   const dictation = useRef(0);
   const latest = useRef<Latest>({});
-  latest.current = { onSend, onAltSend, onStop, onAttach, onDictate, onEffortChange, onModelChange };
+  latest.current = { onSend, onAltSend, onSendBlocked, onStop, onAttach, onDictate, onEffortChange, onModelChange };
 
   const [draftState, setDraftState] = useState('');
   const [attachmentState, setAttachmentState] = useState<string[]>([]);
@@ -343,8 +351,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   const resolvedModelKey = modelValue ?? modelKey;
   const model = models.find(m => m.key === resolvedModelKey) ?? models[0];
-  const token = dismissed ? null : parseToken(draft);
+  const token = dismissed || modelOpen || effortOpen ? null : parseToken(draft);
   const open = plusOpen ? 'at' : (token?.kind ?? (modelOpen ? 'model' : effortOpen ? 'effort' : null));
+  const { choiceMenuRef, modelButtonRef, effortButtonRef } = usePromptChoiceMenu(
+    rootRef,
+    open === 'model' || open === 'effort' ? open : null,
+    open === 'model' ? models.length : efforts.length,
+  );
   const query = plusOpen ? '' : (token?.query ?? '');
   const list = useMemo<Row[]>(() => {
     if (open === 'at') return sources.filter(s => s.name.toLowerCase().includes(query) || s.key.toLowerCase().includes(query));
@@ -409,6 +422,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
     if (!row) {
       glow.style.opacity = '0';
       return;
+    }
+    const menu = choiceMenuRef.current;
+    if (open === 'model' && menu && menu.clientHeight > 0) {
+      const end = row.offsetTop + row.offsetHeight;
+      if (row.offsetTop < menu.scrollTop) menu.scrollTop = row.offsetTop;
+      else if (end > menu.scrollTop + menu.clientHeight) menu.scrollTop = end - menu.clientHeight;
     }
     const fresh = lastOpen.current !== open;
     lastOpen.current = open;
@@ -633,7 +652,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
      * 本项目允许「执行中来消息」：确认条没处理完时用户可以直接补一句，
      * 由页面判断是补充条件还是被挡下（并给出说明）。所以这里不拦 busy。
      */
-    if (!canSend) return;
+    if (!canSend) {
+      if (hasSendContent && sendDisabled) {
+        latest.current.onSendBlocked?.();
+      }
+      return;
+    }
     const handler = alternate && latest.current.onAltSend ? latest.current.onAltSend : latest.current.onSend;
     handler?.(draft.trim(), { attachments, model, effort: level });
     /*
@@ -677,6 +701,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
      * 提交选词的那次 keydown 有时不带 `isComposing`，再用 keyCode 229 兜底。
      */
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    // 选择思考强度时 Enter 只关闭浮层，不要把尚未编辑完的草稿发出去。
+    if (open === 'effort' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      closeMenus();
+      return;
+    }
     if (open && list.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -736,7 +766,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
       <style>{STYLE}</style>
       {open ? (
         <div
-          className="absolute inset-x-0 bottom-[calc(100%+8px)] z-[2] origin-bottom rounded-xl p-1 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.35),0_1px_2px_rgba(0,0,0,0.08)] [animation:prompt-bar-pop_180ms_cubic-bezier(0.23,1,0.32,1)_both] [background:var(--pb-menu)] data-[kind=model]:right-auto data-[kind=model]:w-[200px] data-[kind=model]:origin-bottom-left data-[kind=effort]:right-auto data-[kind=effort]:w-[248px] data-[kind=effort]:origin-bottom-left data-[kind=effort]:px-3.5 data-[kind=effort]:pt-3 data-[kind=effort]:pb-3.5 motion-reduce:[animation:none]"
+          key={open}
+          ref={choiceMenuRef}
+          className="absolute inset-x-0 bottom-[calc(100%+8px)] max-w-full data-[kind=model]:overflow-y-auto data-[kind=effort]:overflow-y-auto z-[2] origin-bottom rounded-xl p-1 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.35),0_1px_2px_rgba(0,0,0,0.08)] [animation:prompt-bar-pop_180ms_cubic-bezier(0.23,1,0.32,1)_both] [background:var(--pb-menu)] data-[kind=model]:right-auto data-[kind=model]:w-[232px] data-[kind=model]:origin-bottom-left data-[kind=effort]:right-auto data-[kind=effort]:w-[248px] data-[kind=effort]:origin-bottom-left data-[kind=effort]:px-3.5 data-[kind=effort]:pt-3 data-[kind=effort]:pb-3.5 motion-reduce:[animation:none]"
           role={open === 'effort' ? 'dialog' : 'listbox'}
           aria-label={
             open === 'at'
@@ -843,7 +875,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                       {renderIcon(row.icon, 15)}
                     </span>
                   ) : null}
-                  <span className="flex-none text-12 font-medium">{row.name}</span>
+                  <span className={open === 'model' ? "min-w-0 truncate text-12 font-medium" : "flex-none text-12 font-medium"}>{row.name}</span>
                   {row.description ? (
                     <span className="min-w-0 flex-auto truncate text-11 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                       {row.description}
@@ -856,7 +888,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   ) : null}
                   {open === 'model' ? (
                     <>
-                      <span className="ml-auto flex-none text-10 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
+                      <span className="ml-auto max-w-[40%] truncate text-10 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                         {row.tag}
                       </span>
                       <span
@@ -982,6 +1014,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
             <button
               type="button"
               className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-11 font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
+              ref={modelButtonRef}
               aria-label={t('Choose model')}
               aria-expanded={modelOpen}
               data-on={modelOpen ? '' : undefined}
@@ -990,6 +1023,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setPlusOpen(false);
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
+                setDismissed(true);
                 setModelOpen(v => !v);
                 focusInput();
               }}
@@ -1002,6 +1036,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
             <button
               type="button"
               className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-11 font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
+              ref={effortButtonRef}
               aria-label={t('Choose effort')}
               aria-expanded={effortOpen}
               data-on={effortOpen ? '' : undefined}
@@ -1010,6 +1045,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
               onClick={() => {
                 setPlusOpen(false);
                 setModelOpen(false);
+                setDismissed(true);
                 setEffortOpen(v => !v);
                 focusInput();
               }}
@@ -1018,7 +1054,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
               <span>{level}</span>
             </button>
           ) : null}
-          <span className="flex-auto" />
+          <span className="relative h-6 min-w-0 flex-auto">{feedback}</span>
           {trailing}
           {onDictate ? (
             <Tooltip label={listening ? t('Stop dictation') : t('Dictate')}>

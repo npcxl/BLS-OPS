@@ -519,7 +519,7 @@ it("摘要收起时仍直接显示等待确认的操作", async () => {
   } finally { await view.cleanup(); }
 });
 
-it("连续无正文分隔的多批操作合并为单行水波步骤流，中间夹着正文才拆分", async () => {
+it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着正文才拆分", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
@@ -552,7 +552,7 @@ it("连续无正文分隔的多批操作合并为单行水波步骤流，中间�
     expect(head().textContent).toContain("2 项成功");
     expect(view.holder.textContent).toContain("正在整理结果");
 
-    // 下一批操作与前一批之间没有正文：继续并入同一个单行水波条，旧摘要水波滑出、新命令滑入。
+    // 下一批操作与前一批之间没有正文：复用同一行，旧标题不再占位。
     const resumed = { ...message, parts: [...closedParts, {
       kind: "step" as const, id: "s2", taskId: "task-1", stepIndex: 2, label: "检查端口",
     }] };
@@ -562,8 +562,8 @@ it("连续无正文分隔的多批操作合并为单行水波步骤流，中间�
     expect(head().getAttribute("aria-expanded")).toBe("false");
     expect(head().textContent).toContain("检查端口");
     expect(head().textContent).toContain("3/3");
-    expect(view.holder.querySelector(".extreme-core-step-wave-out")).not.toBeNull();
-    expect(view.holder.querySelector(".extreme-core-step-wave-in")).not.toBeNull();
+    expect(head().querySelectorAll(".extreme-core-step-group-title")).toHaveLength(1);
+    expect(head().textContent).not.toContain("2 项操作");
     expect(view.holder.textContent).not.toContain("正在整理结果");
 
     // 中间夹着正文说明时，前后仍按时间线自然分成两组，均保持单行默认收起。
@@ -608,6 +608,7 @@ it("计划阶段按 ID 合并实际操作，手动展开/收起能保持，右�
     expect(view.holder.querySelectorAll("[data-step-group]")).toHaveLength(1);
     const heading = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
     expect(heading.textContent).toContain("确认生效配置");
+    expect(heading.querySelector(".extreme-core-step-group-title")?.textContent).toBe("读取配置");
     expect(heading.getAttribute("aria-expanded")).toBe("false");
     await act(async () => heading.click());
     expect(heading.getAttribute("aria-expanded")).toBe("true");
@@ -633,7 +634,7 @@ it("计划阶段按 ID 合并实际操作，手动展开/收起能保持，右�
   }
 });
 
-it("多子任务按 1→2→3 追踪当前步骤，且极快切换时节流驻留不闪烁", async () => {
+it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈真实进度", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
@@ -656,18 +657,15 @@ it("多子任务按 1→2→3 追踪当前步骤，且极快切换时节流驻�
     expect(head().textContent).toContain("Docker 容器状态与重启记录");
     expect(head().textContent).toContain("1/3");
 
-    // 极快在 30ms 内切到第 2、第 3 步：驻留期间不会半途闪切，等待最小驻留后平稳过渡到第 3 步。
+    // 两个子任务很快失败，立即显示下一步和累计失败数。
     const step2Steps = [
       { ...initialSteps[0], state: "failed" as const },
       { ...initialSteps[1], state: "failed" as const },
       { ...initialSteps[2], state: "pending" as const },
     ];
     await view.rerender(<MessageList messages={[message]} asking tasks={{ "task-1": taskOf(step2Steps) }} />);
-    // 驻留保护：刚进入第 1 步不到 340ms，不会立刻生硬闪切。
-    expect(head().textContent).toContain("Docker 容器状态与重启记录");
-
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 380)); });
-    // 驻留结束后平滑切到待执行的第 3 步，不再出现“正在执行步骤 · 待执行”的矛盾文案。
+    expect(head().textContent).not.toContain("Docker 容器状态与重启记录");
+    expect(head().textContent).toContain("2 项失败");
     expect(head().textContent).toContain("5xx 错误日志排查");
     expect(head().textContent).toContain("3/3");
     expect(head().textContent).not.toContain("待执行");
@@ -685,7 +683,6 @@ it("多子任务按 1→2→3 追踪当前步骤，且极快切换时节流驻�
         tasks={{ "task-1": { ...taskOf(doneSteps), status: "done" } }}
       />,
     );
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 380)); });
     expect(head().textContent).toContain("3 个子任务");
     expect(head().textContent).toContain("2 项失败");
     expect(head().textContent).toContain("1 项成功");

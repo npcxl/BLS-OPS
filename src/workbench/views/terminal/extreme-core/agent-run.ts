@@ -36,6 +36,7 @@ export function snapshotFromEvent(event: AgentEvent): AgentSnapshot {
     sessionId: "",
     steps: [],
     context: event.context,
+    outcome: event.outcome,
     updatedAt: Date.now(),
   };
 }

@@ -121,7 +121,8 @@ import {
 } from "./run-plan";
 import "./extreme-core.css";
 import { focusComposerEnd } from "./view/helpers";
-import type { DraftTextCard } from "./chat-context";
+import { signalOperation } from "./operation-feedback";
+import { latestTaskCwd, steerText, type DraftTextCard } from "./chat-context";
 import { approvalKeyOf, type ActionResult } from "./view/types";
 import { latestPlan, planForTask } from "./message-parts";
 import { CommandOutput, type CommandOutputTarget } from "./view/CommandOutput";
@@ -324,12 +325,13 @@ export function ExtremeCoreView() {
      * 后端接受后 `steer_applied` 会另起一条回复接在下面，前面的对话原样保留。
      */
     const bubbleId = `msg-${crypto.randomUUID()}`;
-    pushMessageTo(item.workspaceId, { id: bubbleId, role: "user", text: item.text });
+    pushMessageTo(item.workspaceId, { id: bubbleId, role: "user", text: item.text, contextCards: item.contextCards });
     dropSend(item.id);
     // 立刻占位「正在处理」：后端要等当前命令跑完才会消费这条补充。
     const pendingReplyId = openPendingReply(runningTask.id, item.workspaceId);
     try {
-      const accepted = await opsApi.aiAgentSteer(runningTask.id, item.text);
+      const accepted = await opsApi.aiAgentSteer(runningTask.id, steerText(item.text, item.contextCards));
+      signalOperation(item.workspaceId, accepted ? "added" : "sendFailed");
       if (!accepted) {
         const reason = t("这条任务已经结束：请重新发送。");
         removeMessageIn(item.workspaceId, pendingReplyId);
@@ -340,6 +342,7 @@ export function ExtremeCoreView() {
       }
     } catch (cause) {
       const reason = toAppError(cause).message;
+      signalOperation(item.workspaceId, "sendFailed");
       removeMessageIn(item.workspaceId, pendingReplyId);
       patchMessageIn(item.workspaceId, bubbleId, { deliveryError: reason });
       if (useExtremeStore.getState().workspaceId === item.workspaceId) {
@@ -1155,9 +1158,12 @@ export function ExtremeCoreView() {
     setPlanStopping(false);
     setStopOverdueId(null);
     planTaskIdRef.current = null;
-    // Agent 的目录与原始步骤只属于上一台：留着会对着错服务器操作。
-    agentCwdRef.current = null;
-    agentStepsRef.current.clear();
+    // 目录由下方 layout effect 按对话恢复。后台任务仍会收到增量事件，
+    // 只回收已移除任务的原始步骤，不能在切换连接时清空所有任务。
+    const knownTasks = useExtremeStore.getState().tasks;
+    for (const id of agentStepsRef.current.keys()) {
+      if (!knownTasks[id]) agentStepsRef.current.delete(id);
+    }
     /*
      * **待确认不能跟着会话清空。**
      *
@@ -1194,11 +1200,7 @@ export function ExtremeCoreView() {
     setAsking(Boolean(runningTask));
     taskIdRef.current = runningTask?.id ?? null;
     // 下一次命令从这条对话最后那个任务的目录继续（没有就回到预检家目录）。
-    const latestCwd = state.messages
-      .map((message) => (message.taskId ? state.tasks[message.taskId]?.cwd : undefined))
-      .filter((cwd): cwd is string => Boolean(cwd))
-      .pop();
-    agentCwdRef.current = latestCwd ?? null;
+    agentCwdRef.current = latestTaskCwd(state.messages, state.tasks) ?? null;
     planTaskIdRef.current = state.planTaskId;
     // Only restore the managed staging directory of this workspace.
     const marker = workspaceId ? `/.bls-ops/staging/${workspaceId}/` : null;
@@ -1902,7 +1904,6 @@ export function ExtremeCoreView() {
     setStopOverdueId,
     pushMessage,
     pushUserMessage,
-    pushUserMessageTo,
     pushMessageTo,
     patchMessage,
     patchMessageIn,
@@ -1990,7 +1991,7 @@ export function ExtremeCoreView() {
         const state = useExtremeStore.getState();
         const existing = state.tasks[taskId];
         if (!existing || (existing.status !== "running" && existing.status !== "confirming")) return;
-        const steps = snapshot.steps ?? [];
+        const steps = snapshot.steps?.length ? snapshot.steps : agentStepsRef.current.get(taskId) ?? [];
         agentStepsRef.current.set(taskId, steps);
         const card = cardFromAgent({
           taskId,
@@ -3071,7 +3072,7 @@ export function ExtremeCoreView() {
         }
       };
       // 把 Promise 交回服务卡片：检查中 → 完成 / 失败的收敛要等这一轮真正结束。
-      return ask(text, 0, undefined, { onAccepted: release }).finally(release);
+      return ask(text, 0, undefined, { preserveComposer: true, onAccepted: release }).finally(release);
     },
     [ask, setNotice, t],
   );
@@ -3115,6 +3116,7 @@ export function ExtremeCoreView() {
       try {
         await ask(prompt, 0, undefined, {
           workspaceId: target.workspaceId,
+          preserveComposer: true,
           onAccepted: release,
         });
       } finally {
@@ -3490,7 +3492,15 @@ export function ExtremeCoreView() {
               openWorkspace(id);
             }}
             onRename={renameWorkspace}
-            onDelete={removeWorkspace}
+            onDelete={(id) => {
+              removeWorkspace(id);
+              // 删完后若当前没有可展示的任务，直接退出空窗口并进入「新建任务」页。
+              if (!useExtremeStore.getState().workspaceId) {
+                composerFocusOnReturn.current = null;
+                setSidebarPreview(false);
+                openContentPage("new-task");
+              }
+            }}
             blockedIds={blockedIds}
             runningIds={runningIds}
             attentionById={attentionById}
@@ -3870,6 +3880,14 @@ export function ExtremeCoreView() {
             onPermissionChange={setPermission}
             onManagePermissions={() => openContentPage("permissions")}
             connected={Boolean(sessionId)}
+            hasServer={Boolean(serverId || sessionId)}
+            onSendBlocked={() => {
+              if (!serverId && !sessionId) {
+                setNotice(t("未连接服务器：请先选择或添加一台服务器后再发送。"));
+              } else {
+                setNotice(t("服务器未连接：请先重新连接服务器后再发送。"));
+              }
+            }}
             contextMode={chatPrefs.context}
             onContextModeChange={setContextMode}
             picked={chatPrefs.picked}
@@ -3936,6 +3954,7 @@ export function ExtremeCoreView() {
                 setMainView(null);
                 void ask(
                   `请把备份 ${backupPath} 还原到 ${originalPath}。先确认目标文件、当前版本和权限；目标不明确或备份不存在就停下说明原因，不要猜路径。`,
+                  0, undefined, { preserveComposer: true },
                 );
               }}
             />

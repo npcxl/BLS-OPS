@@ -104,6 +104,18 @@
 .extreme-core-task-item[data-active="true"] { background: rgb(var(--fg) / .085); color: rgb(var(--fg)); }
 .extreme-core-task-item[data-active="true"]:hover { background: rgb(var(--fg) / .105); }
 
+/* 操作回执仅在输入栏的剩余空间淡入，不移动编辑区或右侧按钮。 */
+@keyframes extreme-operation-feedback {
+  0% { opacity: 0; transform: translateY(2px); }
+  7%, 86% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .extreme-core:not([data-motion="reduced"]) .extreme-operation-feedback {
+    animation: extreme-operation-feedback 2.2s ease-out both;
+  }
+}
+
 .extreme-core-header {
   border-bottom: 0;
   background: transparent;
@@ -111,46 +123,6 @@
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-}
-
-/*
- * 顶栏左侧核心区与超能左侧导航 + 任务栏（52px + 216px + 卡片左边距 8px = 276px）对齐，
- * 让模式下拉右侧的服务器名与地址紧贴下方对话卡片左缘；收起左栏或窄屏时自动回弹。
- */
-.extreme-topbar-leading {
-  transition: min-width 160ms ease;
-}
-.extreme-topbar-leading[data-align-chat="true"] {
-  min-width: 298px;
-}
-.extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
-  min-width: 228px;
-}
-.extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
-  min-width: 296px;
-}
-@media (max-width: 850px) {
-  .extreme-topbar-leading[data-align-chat="true"] {
-    min-width: 248px;
-  }
-  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"] {
-    min-width: 178px;
-  }
-  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
-    min-width: 246px;
-  }
-}
-@media (max-width: 640px) {
-  .extreme-topbar-leading[data-align-chat="true"],
-  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"],
-  .extreme-topbar-leading[data-align-chat="true"][data-platform="mac"][data-mac-fullscreen="true"] {
-    min-width: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .extreme-topbar-leading {
-    transition: none;
-  }
 }
 
 /*
@@ -473,7 +445,7 @@
   padding: 9px 15px;
   border-radius: 12px;
   font-size: 14px;
-  line-height: 1.58;
+  line-height: 1.65;
   white-space: pre-wrap;
 }
 .extreme-core-message-user-wide {
@@ -610,38 +582,11 @@
 .extreme-core-turn .extreme-core-markdown > :last-child { margin-bottom: 0; }
 .extreme-core-turn-stage { font-size: 12px; }
 
-/* ---------------- Antigravity 风格流式呈现与朦胧感分批浮现 ---------------- */
-/* 覆盖 @ant-design/x-markdown 默认纯透明度淡入：每一批新出文字由轻雾柔焦渐变为清晰锐利。 */
+/* ---------------- 流式回复分批淡入 ---------------- */
+/* 增量只做轻量淡入，避免密集输出时反复模糊整行。 */
 @keyframes x-markdown-fade-in {
-  0% {
-    opacity: 0;
-    filter: blur(5px);
-  }
-  42% {
-    opacity: 0.72;
-    filter: blur(1.8px);
-  }
-  100% {
-    opacity: 1;
-    filter: none;
-  }
-}
-
-@keyframes extreme-stream-mist {
-  0% {
-    opacity: 0;
-    filter: blur(4px);
-    transform: translateY(2px);
-  }
-  50% {
-    opacity: 0.8;
-    filter: blur(1.2px);
-  }
-  100% {
-    opacity: 1;
-    filter: none;
-    transform: translateY(0);
-  }
+  from { opacity: .65; }
+  to { opacity: 1; }
 }
 
 @keyframes extreme-stream-rise {
@@ -667,7 +612,7 @@
 
 /* 实时流式尾块里新长出的列表项、表格行与代码块同步轻雾浮现，避免硬切。 */
 .extreme-core-stream-tail :is(tbody > tr, .extreme-core-reply-code, blockquote, li) {
-  animation: extreme-stream-mist 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: x-markdown-fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* 流式对话中新增的步骤 / 卡片 / 状态条柔和浮现（历史回放不触发）。 */
@@ -676,7 +621,7 @@
   animation: extreme-stream-rise 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .extreme-core-turn-stage-enter {
-  animation: extreme-step-wave-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: extreme-step-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -884,7 +829,9 @@
 .extreme-core-step-group-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
+  letter-spacing: .02em;
+  word-spacing: .045em;
   width: 100%;
   min-width: 0;
   min-height: 28px;
@@ -1023,77 +970,34 @@
   background: rgb(var(--fg) / .038);
   color: rgb(var(--fg));
 }
-.extreme-core-step-group[data-state="running"][data-expanded="false"] .extreme-core-step-group-title {
-  background: linear-gradient(
-    90deg,
-    rgb(var(--fg-muted)) 0%,
-    rgb(var(--fg-muted)) 34%,
-    rgb(var(--fg)) 50%,
-    rgb(var(--fg-muted)) 66%,
-    rgb(var(--fg-muted)) 100%
-  );
-  background-size: 240% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: extreme-step-text-shimmer 2.1s linear infinite;
-}
-.extreme-core-step-wave-track {
-  position: relative;
+.extreme-core-step-track {
   display: flex;
   align-items: center;
+  gap: 8px;
   flex: 1;
   min-width: 0;
   height: 20px;
   overflow: hidden;
 }
-.extreme-core-step-wave-line {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  width: 100%;
-  min-width: 0;
-  will-change: transform, opacity, clip-path;
+.extreme-core-step-stage,
+.extreme-core-step-wait {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: rgb(var(--fg-muted));
+  font-size: 11.5px;
+  max-width: 32%;
 }
-.extreme-core-step-wave-out {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  animation: extreme-step-wave-out 300ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+.extreme-core-step-wait {
+  flex-shrink: 0;
 }
-.extreme-core-step-wave-in {
-  animation: extreme-step-wave-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.extreme-core-turn[data-live="true"] .extreme-core-step-group-title,
+.extreme-core-step-wait {
+  animation: extreme-step-enter 160ms ease-out;
 }
-@keyframes extreme-step-wave-out {
-  0% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-    clip-path: inset(0 0 0 0);
-  }
-  100% {
-    opacity: 0;
-    transform: translate3d(6px, -5px, 0);
-    clip-path: inset(0 0 0 100%);
-  }
-}
-@keyframes extreme-step-wave-in {
-  0% {
-    opacity: 0;
-    transform: translate3d(-4px, 5px, 0);
-    clip-path: inset(0 100% 0 0);
-  }
-  40% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-    clip-path: inset(0 0 0 0);
-  }
-}
-@keyframes extreme-step-text-shimmer {
-  0% { background-position: 120% 0; }
-  100% { background-position: -120% 0; }
+@keyframes extreme-step-enter {
+  from { opacity: .65; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .extreme-core-step-group-title {
   min-width: 0;
@@ -1119,6 +1023,7 @@
 }
 .extreme-core-step-summary-meta {
   flex: none;
+  word-spacing: .12em;
   min-width: 0;
   max-width: 55%;
   overflow: hidden;
@@ -1143,23 +1048,13 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .extreme-core-step-chevron-icon { transition: none; }
-  .extreme-core-step-group[data-state="running"][data-expanded="false"] .extreme-core-step-group-title {
-    background: none;
-    color: rgb(var(--fg));
-    animation: none;
-  }
-  .extreme-core-step-wave-out,
-  .extreme-core-step-wave-in,
+  .extreme-core-turn[data-live="true"] .extreme-core-step-group-title,
+  .extreme-core-step-wait,
   .extreme-core-step-group-rows { animation: none; }
 }
 .extreme-core[data-motion="reduced"] .extreme-core-step-chevron-icon { transition: none; }
-.extreme-core[data-motion="reduced"] .extreme-core-step-group[data-state="running"][data-expanded="false"] .extreme-core-step-group-title {
-  background: none;
-  color: rgb(var(--fg));
-  animation: none;
-}
-.extreme-core[data-motion="reduced"] .extreme-core-step-wave-out,
-.extreme-core[data-motion="reduced"] .extreme-core-step-wave-in,
+.extreme-core[data-motion="reduced"] .extreme-core-turn[data-live="true"] .extreme-core-step-group-title,
+.extreme-core[data-motion="reduced"] .extreme-core-step-wait,
 .extreme-core[data-motion="reduced"] .extreme-core-step-group-rows { animation: none; }
 
 
@@ -1172,8 +1067,19 @@
   color: rgb(var(--fg));
   font-size: 14px;
   line-height: 1.88;
-  letter-spacing: .008em;
   overflow-wrap: anywhere;
+}
+/* 混排时仅调整排版，不向流式文本、选区或复制内容插入空格。 */
+.extreme-core-message-user,
+.extreme-core-markdown {
+  letter-spacing: .035em;
+  word-spacing: .06em;
+  text-autospace: ideograph-alpha ideograph-numeric;
+}
+.extreme-core-markdown :is(pre, code, kbd, table, .extreme-core-reply-code) {
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-autospace: no-autospace;
 }
 .extreme-core-message-notice .extreme-core-markdown {
   color: rgb(var(--fg-muted));
@@ -1188,9 +1094,9 @@
   color: rgb(var(--fg));
   font-weight: 600;
   line-height: 1.38;
-  letter-spacing: -.014em;
+  letter-spacing: .018em;
 }
-.extreme-core-markdown h1 { font-size: 18px; letter-spacing: -.018em; }
+.extreme-core-markdown h1 { font-size: 18px; }
 .extreme-core-markdown h2 { font-size: 15.5px; }
 .extreme-core-markdown h3 { font-size: 14.5px; margin-block: .95em .32em; }
 .extreme-core-markdown h4 { font-size: 14px; margin-block: .85em .25em; }
@@ -1205,7 +1111,7 @@
 }
 .extreme-core-markdown li > :is(p, ul, ol) { margin-block: .28em; }
 .extreme-core-markdown :not(pre) > code {
-  margin-inline: .12em;
+  margin-inline: .14em;
   overflow-wrap: anywhere;
   padding: .12em .42em;
   border: 1px solid var(--hairline);

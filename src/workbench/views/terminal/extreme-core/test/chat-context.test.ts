@@ -3,6 +3,7 @@ import { i18n } from "@/i18n";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
 import {
   historyFor,
+  latestTaskCwd,
   missingPickedHint,
   outputInstruction,
   pickedLines,
@@ -157,4 +158,11 @@ describe("附件清单", () => {
     expect(text).toContain("/etc/nginx/nginx.conf");
     expect(text).toContain("未读到正文，按路径读取");
   });
+});
+
+it("从当前对话恢复最近的有效目录，不借用其他对话的目录", () => {
+  const tasks = { first: { cwd: "/home" }, last: { cwd: "/srv" }, other: { cwd: "/tmp" } };
+  const messages = ["first", "last", "missing"].map((taskId) => ({ ...message(taskId, "user", "查看服务"), taskId }));
+  expect(latestTaskCwd(messages, tasks)).toBe("/srv");
+  expect(latestTaskCwd([], tasks)).toBeUndefined();
 });

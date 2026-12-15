@@ -169,6 +169,8 @@ describe("MCP 页", () => {
   it("空工具列表与工具发现失败使用不同状态", async () => {
     vi.spyOn(opsApi, "mcpServerList").mockResolvedValue([
       { ...server(), id: "empty", name: "Empty MCP", status: "connected", tools: [] },
+      { ...server(), id: "aiops", name: "k8s AIops", status: "error", tools: [],
+        error: "MCP 进程提前退出\n失败阶段：初始化握手\n启动日志：\n" + "Usage: k8s-aiops [OPTIONS]\n".repeat(40) },
       {
         ...server(),
         id: "failed",
@@ -196,6 +198,13 @@ describe("MCP 页", () => {
       expect(holder.textContent).toContain("已连接但无可用工具");
       expect(holder.textContent).toContain("工具发现失败");
       expect(holder.textContent).toContain("tools/list 返回 500");
+      const log = holder.querySelector<HTMLDetailsElement>('[data-testid="mcp-error-details"]')!;
+      expect(log.open).toBe(false);
+      expect(log.querySelector("summary")?.textContent).toContain("MCP 进程提前退出");
+      expect(log.querySelector("summary")?.textContent).not.toContain("Usage:");
+      log.open = true;
+      expect(log.querySelector("pre")?.textContent?.match(/Usage:/g)).toHaveLength(40);
+      expect(holder.querySelector('[data-testid="mcp-server-failed"] details[data-testid="mcp-error-details"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
       holder.remove();

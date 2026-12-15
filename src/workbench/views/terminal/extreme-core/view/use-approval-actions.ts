@@ -1,3 +1,4 @@
+import { signalOperation } from "../operation-feedback";
 /**
  * 审批的**表态入口**与桌面通知。
  *
@@ -91,6 +92,10 @@ export function useApprovalActions(deps: ApprovalActionsDeps) {
          * 通知窗口靠它把那条推送更新成"已拒绝 · 此步骤未执行"；停在
          * `sending` 的话通知会一直显示"正在提交…"，用户不知道到底生效了没有。
          */
+        const current = useExtremeStore.getState().tasks[taskId];
+        if (current?.status === "confirming" || current?.status === "running") {
+          signalOperation(ownerId, allow ? "accepted" : "rejected");
+        }
         updateApprovalEntry(key, {
           phase: allow ? "allowed" : "denied",
           closed: true,
@@ -101,6 +106,7 @@ export function useApprovalActions(deps: ApprovalActionsDeps) {
          * **请求没送到后端**：这一步仍在等确认。保留按钮，把原因写在条上，
          * 用户可以直接再点一次。
          */
+        signalOperation(ownerId, "sendFailed");
         updateApprovalEntry(key, { phase: "failed", failure: toAppError(cause).message });
       }
     },

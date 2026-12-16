@@ -17,10 +17,11 @@ import { useExtremeStore } from "@/stores/extreme-store";
 import {
   BUILTIN_MCP_SKILLS,
   builtinAvailable,
+  MISSING_RUNTIME,
   type McpEnvProbe,
 } from "../mcp-capabilities";
 import { bumpMcpHealth, checkMcpServer, useMcpDataVersion } from "../mcp-events";
-import { enabledMcpToolNames } from "../mcp-tools";
+import { enabledMcpToolNames, toolChoice } from "../mcp-tools";
 
 import { freshProbe, pendingProbe, useBuiltinMcpProbe } from "./use-builtin-mcp-probe";
 
@@ -35,6 +36,7 @@ export interface McpCapabilityRow {
   /** 状态文案需要的原始信息。 */
   status: "ready" | "checking" | "probe-error" | "unavailable" | "disconnected" | "off" | "error" | "untested" | "bound-away" | "no-tools";
   toolCount?: number;
+  probeHint?: string;
   /** bound-away 时具体绑在哪个服务器 / 任务。 */
   bindingTarget?: string;
   canEditBinding?: boolean;
@@ -97,7 +99,7 @@ export function selectionForScope(input: {
         (server) =>
           server.enabled &&
           server.status === "connected" &&
-          server.tools.some((tool) => tool.enabled) &&
+          server.tools.some((tool) => tool.enabled && input.bySession[key]?.[toolChoice(server.id, tool.name)] !== false) &&
           bindingMatches(server, input.serverId, input.workspaceId),
       )
       .filter((server) =>
@@ -113,17 +115,20 @@ export function selectionForScope(input: {
   return {
     status: "ready",
     builtins,
-    tools: enabledMcpToolNames(input.servers, selected),
+    tools: enabledMcpToolNames(input.servers, selected, input.bySession[key]),
   };
 }
 
-/** MCP 现在只有全局作用域；保留函数签名兼容调用方与旧测试。 */
 export function bindingMatches(
-  _server: McpServerView,
-  _serverId: string | null,
-  _workspaceId: string | null,
+  server: McpServerView,
+  serverId: string | null,
+  workspaceId: string | null,
 ): boolean {
-  return true;
+  const binding = server.binding;
+  if (!binding || ["global", "server", "workspace"].includes(binding.scope)) return true;
+  if (!serverId || binding.serverId !== serverId) return false;
+  return binding.scope === "onlyServer" || (binding.scope === "onlyWorkspace" &&
+    Boolean(workspaceId) && binding.workspaceId === workspaceId);
 }
 
 export function useMcpCapabilities(input: {
@@ -343,6 +348,11 @@ export function useMcpCapabilities(input: {
         name: skill.name,
         source: "BLS-OPS 内置",
         detail: skill.detail,
+        probeHint: status === "unavailable" && probe && skill.requires
+          ? MISSING_RUNTIME[skill.requires]
+          : status === "ready" && skill.id === "docker" && probe && !probe.compose
+            ? "Docker 已检测到，Compose 版本检查未通过"
+            : undefined,
         available,
         enabled: chosen({ bySession }, sessionKey, id, available && (skill.defaultEnabled ?? true)),
         status,
@@ -351,7 +361,7 @@ export function useMcpCapabilities(input: {
 
     const connectionRows: McpCapabilityRow[] = (servers ?? []).map((server) => {
       const bound = bindingMatches(server, serverId, workspaceId);
-      const toolCount = server.tools.filter((tool) => tool.enabled).length;
+      const toolCount = server.tools.filter((tool) => tool.enabled && bySession[sessionKey]?.[toolChoice(server.id, tool.name)] !== false).length;
       const available =
         server.enabled &&
         bound &&
@@ -379,6 +389,8 @@ export function useMcpCapabilities(input: {
         enabled: chosen({ bySession }, sessionKey, id, available && server.defaultEnabled),
         status,
         toolCount,
+        canEditBinding: !bound,
+        bindingTarget: !bound ? server.binding.workspaceId || server.binding.serverId || undefined : undefined,
       };
     });
 
@@ -406,8 +418,8 @@ export function useMcpCapabilities(input: {
   );
 
   const selectedToolNames = useMemo(
-    () => enabledMcpToolNames(servers ?? [], selectedIds),
-    [servers, selectedIds],
+    () => enabledMcpToolNames(servers ?? [], selectedIds, bySession[sessionKey]),
+    [servers, selectedIds, bySession, sessionKey],
   );
 
   const toggle = useCallback(

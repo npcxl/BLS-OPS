@@ -11,6 +11,27 @@ use rusqlite::{params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+#[tauri::command]
+pub async fn extreme_export_report(app: tauri::AppHandle, content: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if content.len() > 8 * 1024 * 1024 {
+        return Err("Report exceeds 8 MiB".to_owned());
+    }
+    let Some(file) = app.dialog().file().set_file_name("BLS-OPS-report.md")
+        .add_filter("Markdown", &["md"]).blocking_save_file() else {
+        return Ok(false);
+    };
+    let mut path = file.into_path().map_err(|e| e.to_string())?;
+    if path.extension().is_none() {
+        path.set_extension("md");
+    }
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) {
+        return Err("Select a Markdown file (.md)".to_owned());
+    }
+    tokio::fs::write(path, content).await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 use crate::ops_error::{OpsError, OpsResult};
 use crate::state::AppState;
 

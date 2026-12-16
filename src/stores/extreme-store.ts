@@ -183,7 +183,7 @@ export interface ExtremeMessage {
    * 用来区分「已发送，等待当前步骤结束」和「已应用，正在处理」；
    * 任务结束时如果仍是 `waiting`，界面要明确提示重新发送。
    */
-  steerPhase?: "waiting" | "applied";
+  steerPhase?: "submitting" | "waiting" | "applied";
   /**
    * 用户消息没有送到后端（补充指令 / 重发失败）。
    *

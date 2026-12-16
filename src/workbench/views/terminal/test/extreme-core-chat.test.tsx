@@ -369,7 +369,8 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
     expect(groupHead!.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toContain("正在整理结果");
     expect(holder.querySelector(".extreme-core-turn-stage")).toBeNull();
     const group = groupHead!.parentElement!;
-    expect(group.textContent).not.toContain("atlas-worker");
+    expect(group.querySelector('[role="status"]:not([data-testid])')?.textContent).toBe("最近检查 · atlas-worker");
+    expect(group.textContent?.match(/atlas-worker/g)).toHaveLength(1);
     await act(async () => groupHead!.click());
     const rows = group.querySelectorAll("[data-step-part]");
     expect(Array.from(rows, row => row.getAttribute("data-state"))).toEqual(["success", "success", "failed"]);
@@ -528,6 +529,10 @@ it("写操作先挂起：确认前不发命令，点「允许执行」才回后�
     await emitAgent({ ...approval, kind: "tool_started" });
     await emitAgent({ ...approval });
 
+    expect(holder.querySelectorAll('[data-testid="agent-approval"]')).toHaveLength(1);
+    expect(holder.querySelector('.extreme-core-step-approval [data-testid="agent-approval"]')).not.toBeNull();
+    expect(holder.textContent).toContain("跳到待确认操作");
+
     // 首屏：操作 · 服务器 + 一行真实影响；命令要展开「查看命令与影响」才出现。
     expect(holder.textContent).toContain("重启服务 nginx");
     expect(holder.textContent).toContain("停止系统服务，访问会短暂中断");
@@ -618,13 +623,13 @@ it("执行中补一句交给正在跑的任务，不再被挡回", async () => {
     expect(holder.textContent).not.toContain("已更新当前任务：下一步开始前生效。");
     /*
      * 不等后端 `steer_applied`：点击那一刻就多出一条**占位**回复位，并明确显示
-     * 「已发送，等待当前步骤结束」——此时旧回合可能还在输出，不能显示成已生效。
+     * 「已补充给当前任务，等待当前步骤结束」——旧回合还可能在输出。
      */
     expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 260));
     });
-    expect(holder.textContent).toContain("已发送，等待当前步骤结束");
+    expect(holder.textContent).toContain("已补充给当前任务，等待当前步骤结束");
 
     /*
      * 关键顺序：补充已发出但后端还没应用，旧回合的正文必须继续写进**原来的**
@@ -838,12 +843,12 @@ it("补充已接收但任务先结束：明确告知未生效，不留下无限�
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 240));
     });
-    expect(holder.textContent).toContain("已发送，等待当前步骤结束");
+    expect(holder.textContent).toContain("已补充给当前任务，等待当前步骤结束");
 
     // 任务在补充被消费前结束：气泡不能一直挂"等待"，要说明未生效。
     await emitAgent({ taskId, kind: "cancelled", message: "已停止" });
     await flushAgent();
-    expect(holder.textContent).not.toContain("已发送，等待当前步骤结束");
+    expect(holder.textContent).not.toContain("已补充给当前任务，等待当前步骤结束");
     expect(holder.textContent).toContain("这条补充没有生效");
     expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore + 1);
   } finally {

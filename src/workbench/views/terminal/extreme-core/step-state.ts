@@ -233,6 +233,7 @@ export function outcomeStatusText(
 ): string {
   if (outcome === "unverified") return t("结果待核实");
   if (outcome === "unexecuted") {
+    if (input.step?.blocked === "withdrawn") return `${t("已撤回")} · ${t("未执行")}`;
     const userDenied = Boolean(input.part.denied || input.approval?.phase === "denied");
     if (userDenied) return `${t("已拒绝")} · ${t("未执行")}`;
     return t("未执行");

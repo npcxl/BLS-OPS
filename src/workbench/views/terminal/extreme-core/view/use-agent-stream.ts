@@ -33,6 +33,7 @@ import {
   appendText,
   expireQuestions,
   finishToolBatch,
+  isPendingSteer,
   partsOf,
   partsText,
   replaceTrailingText,
@@ -118,7 +119,7 @@ function replyAfter(
   // 补充还未生效时，占位气泡属于下一轮。旧回合的输出仍落到上一条正式回复。
   for (let i = messages.length - 1; i > (ownerIndex ?? -1); i--) {
     const message = messages[i];
-    if (message.taskId === taskId && message.role === "assistant" && message.steerPhase !== "waiting") {
+    if (message.taskId === taskId && message.role === "assistant" && !isPendingSteer(message.steerPhase)) {
       return message;
     }
   }
@@ -126,7 +127,7 @@ function replyAfter(
   const at = ownerIndex ?? messages.findIndex((m) => m.role === "user" && m.taskId === taskId);
   if (at < 0) return undefined;
   const next = messages[at + 1];
-  return next?.role === "assistant" && !next.taskId && next.steerPhase !== "waiting" ? next : undefined;
+  return next?.role === "assistant" && !next.taskId && !isPendingSteer(next.steerPhase) ? next : undefined;
 }
 
 export function useAgentStream(deps: AgentStreamDeps) {
@@ -424,12 +425,17 @@ export function useAgentStream(deps: AgentStreamDeps) {
         text: "",
         taskId,
         awaitingReply: true,
-        steerPhase: mode === "park" ? "waiting" : "applied",
+        steerPhase: mode === "park" ? "submitting" : "applied",
       });
       return assistantId;
     },
     [flushTaskNow, pushMessageTo],
   );
+  const acknowledgePendingReply = (taskId: string, ownerId: string, replyId: string) => {
+    if (parkedReplies.current.get(taskId) === replyId) {
+      patchMessageIn(ownerId, replyId, { steerPhase: "waiting" });
+    }
+  };
 
   /**
    * 正文增量：只进缓冲，按帧合并后写一次消息。
@@ -754,6 +760,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
     if (payload.kind === "approval_required") {
       const next: AgentApproval = {
         taskId: payload.taskId,
+        workspaceId: ownerId,
         callId: payload.callId ?? "",
         stepIndex: payload.stepIndex ?? 0,
         tool: payload.tool ?? "",
@@ -837,7 +844,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
             pending?.role === "assistant" &&
             Boolean(pending.awaitingReply) &&
             // `applied` 也算已打开：重复事件不能再造一条空气泡。
-            pending.steerPhase !== "waiting" &&
+            !isPendingSteer(pending.steerPhase) &&
             !pending.text.trim();
           // 重进 / 其它窗口没有占位，或占位已被删：补一条并直接作为流目标。
           if (!alreadyOpen) openPendingReply(payload.taskId, found.ownerId, "activate");
@@ -1540,5 +1547,6 @@ export function useAgentStream(deps: AgentStreamDeps) {
     saveAgentTask,
     flushTaskNow,
     openPendingReply,
+    acknowledgePendingReply,
   };
 }

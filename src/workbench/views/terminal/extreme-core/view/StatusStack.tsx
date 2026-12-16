@@ -18,6 +18,8 @@ export interface StatusStackProps {
   retrying: boolean;
   onRetry?: () => void;
   currentApprovals: ApprovalEntry[];
+  inlineApprovalKeys: ReadonlySet<string>;
+  onLocateApproval: (entry: ApprovalEntry) => void;
   tasks: Record<string, TaskCardModel>;
   decideApprovalById: (allow: boolean, callId: string, taskId: string) => Promise<void>;
   openPaneTab: (tab: WorkspacePane, terminal?: TerminalPane) => void;
@@ -41,6 +43,8 @@ export function StatusStack({
   retrying,
   onRetry,
   currentApprovals,
+  inlineApprovalKeys,
+  onLocateApproval,
   tasks,
   decideApprovalById,
   openPaneTab,
@@ -98,13 +102,37 @@ export function StatusStack({
           )}
 
           {/*
-           * 确认条：**当前对话的每一条**都排在输入框上方（按步骤顺序）。
-           * 别的对话的审批不出现在这里，只在左栏标「待确认」+ 桌面通知。
+           * 正文已有对应步骤时，只留定位入口。旧记录或还未收到步骤事件时，
+           * 在这里提供唯一可操作的审批卡，避免审批失去入口。
            */}
           <div className="max-h-[min(40vh,360px)] shrink-0 overflow-y-auto">
-          {currentApprovals.map((entry) => (
-            <div key={approvalKeyOf(entry.approval.taskId, entry.approval.callId)}>
+          {currentApprovals.map((entry) => {
+            const key = approvalKeyOf(entry.approval.taskId, entry.approval.callId);
+            if (inlineApprovalKeys.has(key)) {
+              const action = entry.approval.summary?.trim() || entry.approval.path;
+              return (
+                <div key={key} className="extreme-core-approval-navigation">
+                  <div className="extreme-core-column mx-auto flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-warning/20 bg-warning/[0.06] px-3 py-1 text-11">
+                    <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2">
+                      <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-warning" />
+                      <span className="shrink-0 font-medium text-fg">{t("等待你的确认")}</span>
+                      {action && <span className="min-w-0 truncate text-fg-muted" title={action}>{action}</span>}
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="ml-auto max-w-full shrink-0 text-accent"
+                      onClick={() => onLocateApproval(entry)}
+                    >
+                      {t("跳到待确认操作")}
+                    </Button>
+                  </div>
+                </div>
+              );
+            }
+            return (
               <AgentApprovalCard
+                key={key}
                 approval={entry.approval}
                 goal={tasks[entry.approval.taskId]?.goal}
                 phase={entry.phase}
@@ -131,8 +159,8 @@ export function StatusStack({
                   openPaneTab("terminal", "output");
                 }}
               />
-            </div>
-          ))}
+            );
+          })}
           </div>
 
           {/* 断连与重连反馈已收拢至右侧悬浮弹窗 `ServerConnectionPopover`，这里不再重复铺横幅。 */}

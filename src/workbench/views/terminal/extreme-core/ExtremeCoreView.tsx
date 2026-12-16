@@ -31,7 +31,10 @@ import {
 } from "./enter-extreme";
 import FilePreviewModal from "@/workbench/views/preview/FilePreviewModal";
 import { ComposerPanel } from "./ComposerPanel";
-import type { PendingAttachmentSend } from "./AttachmentSendStatus";
+import { useTaskTools } from "./view/use-task-tools";
+import { TaskToolsPanel } from "./view/TaskToolsPanel";
+import { ChatActions, LiveProgress } from "./view/TaskActions";
+import type { AttachmentSendState } from "./AttachmentSendStatus";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { ManualTerminal } from "./ManualTerminal";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -124,7 +127,8 @@ import "./extreme-core.css";
 import { focusComposerEnd } from "./view/helpers";
 import { signalOperation } from "./operation-feedback";
 import { latestTaskCwd, steerText, type DraftTextCard } from "./chat-context";
-import { approvalKeyOf, type ActionResult } from "./view/types";
+import { approvalKeyOf, type ActionResult, type ApprovalEntry } from "./view/types";
+import { approvalMessage, pendingQuestion, type WorkspaceAttention } from "./workspace-attention";
 import { latestPlan, planForTask } from "./message-parts";
 import { CommandOutput, type CommandOutputTarget } from "./view/CommandOutput";
 import { useTaskLocate, type HistoryLocateTarget } from "./view/use-task-locate";
@@ -333,6 +337,7 @@ export function ExtremeCoreView() {
     try {
       const accepted = await opsApi.aiAgentSteer(runningTask.id, steerText(item.text, item.contextCards));
       signalOperation(item.workspaceId, accepted ? "added" : "sendFailed");
+      if (accepted) acknowledgePendingReply(runningTask.id, item.workspaceId, pendingReplyId);
       if (!accepted) {
         const reason = t("这条任务已经结束：请重新发送。");
         removeMessageIn(item.workspaceId, pendingReplyId);
@@ -761,10 +766,22 @@ export function ExtremeCoreView() {
     dropApprovals,
     dropClosedApprovals,
   } = useApprovalEntries(tasks, workspaceId);
-  const inlineApprovals = useMemo(
-    () => Object.fromEntries(Object.entries(approvalEntries).filter(([, entry]) => entry.closed)),
-    [approvalEntries],
-  );
+  const inlineApprovalKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const entry of currentApprovals) {
+      const { taskId, callId, stepIndex } = entry.approval;
+      const step = tasks[taskId]?.steps.find((item) => item.id === `agent-${stepIndex}`);
+      if (step?.category !== "internal" && step?.category !== "denied" && !step?.stale &&
+        (step?.state == null || step.state === "waiting" || step.state === "pending") &&
+        approvalMessage(messages, entry)) {
+        keys.add(approvalKeyOf(taskId, callId));
+      }
+    }
+    return keys;
+  }, [currentApprovals, messages, tasks]);
+  const inlineApprovals = useMemo(() => Object.fromEntries(
+    Object.entries(approvalEntries).filter(([key, entry]) => entry.closed || inlineApprovalKeys.has(key)),
+  ), [approvalEntries, inlineApprovalKeys]);
   /**
    * 当前是否深色主题。
    *
@@ -1050,10 +1067,12 @@ export function ExtremeCoreView() {
   const inFlightRef = useRef<Set<string>>(new Set());
   /** 正在等待附件上传完成后发送的对话集合（用于区分「上传中」与「任务执行中」）。 */
   const stagingWorkspacesRef = useRef<Set<string>>(new Set());
-  const [pendingAttachmentSends, setPendingAttachmentSends] = useState<Record<string, PendingAttachmentSend>>({});
-  const updatePendingAttachmentSend = useCallback((owner: string, pending: PendingAttachmentSend | null) => {
-    setPendingAttachmentSends((current) => {
-      if (pending) return { ...current, [owner]: pending };
+  const [attachmentSendStates, setAttachmentSendStates] = useState<Record<string, AttachmentSendState>>({});
+  const attachmentSendState = workspaceId ? attachmentSendStates[workspaceId] : undefined;
+  const updateAttachmentSendState = useCallback((owner: string, state: AttachmentSendState | null) => {
+    setAttachmentSendStates((current) => {
+      if (state) return { ...current, [owner]: state };
+      if (!current[owner]) return current;
       const next = { ...current };
       delete next[owner];
       return next;
@@ -1086,6 +1105,7 @@ export function ExtremeCoreView() {
     applyTerminalSnapshot,
     saveAgentTask,
     openPendingReply,
+    acknowledgePendingReply,
   } = useAgentStream({
     active,
     workspaceId,
@@ -1394,7 +1414,7 @@ export function ExtremeCoreView() {
 
   /** 右栏执行输出 → 定位到对话里的对应步骤（支持任意 taskId + stepId，含虚拟化/收起步骤组）。 */
   const locateChatStep = useCallback(
-    (taskId: string, stepId: string) => {
+    (taskId: string, stepId: string, callId?: string) => {
       const root = scrollRef.current;
       if (!root) return;
       const match = /^agent-(\d+)$/.exec(stepId);
@@ -1403,9 +1423,13 @@ export function ExtremeCoreView() {
       const workspaceAt = useExtremeStore.getState().workspaceId ?? "";
       const run = (focusPlanRunRef.current += 1);
       const alive = () => run === focusPlanRunRef.current;
+      if (callId) stickToBottom.current = false;
 
-      const pick = () =>
-        Array.from(root.querySelectorAll<HTMLElement>("[data-step-index][data-task-id]")).find(
+      const pick = () => callId
+        ? Array.from(root.querySelectorAll<HTMLElement>("[data-approval-key]")).find(
+            (node) => node.dataset.approvalKey === approvalKeyOf(taskId, callId),
+          )
+        : Array.from(root.querySelectorAll<HTMLElement>("[data-step-index][data-task-id]")).find(
           (node) =>
             node.dataset.taskId === taskId && Number(node.dataset.stepIndex) === stepIndex,
         ) ?? null;
@@ -1414,6 +1438,7 @@ export function ExtremeCoreView() {
         if (!alive()) return;
         stickToBottom.current = false;
         node.scrollIntoView({ block: "center", behavior: "smooth" });
+        if (callId) node.focus({ preventScroll: true });
         node.classList.add("extreme-core-locate-flash");
         window.setTimeout(() => node.classList.remove("extreme-core-locate-flash"), 1400);
       };
@@ -1472,6 +1497,10 @@ export function ExtremeCoreView() {
     },
     [scrollRef, setNotice, stickToBottom, t],
   );
+  const locateApproval = useCallback((entry: ApprovalEntry) => {
+    const { taskId, stepIndex, callId } = entry.approval;
+    locateChatStep(taskId, `agent-${stepIndex}`, callId);
+  }, [locateChatStep]);
 
   /**
    * 计划步骤定位：按 `taskId + 步骤 id` 精确命中聊天里的那条命令。
@@ -1937,7 +1966,7 @@ export function ExtremeCoreView() {
     taskIdRef,
     inFlightRef,
     stagingWorkspacesRef,
-    onAttachmentSendPending: updatePendingAttachmentSend,
+    onAttachmentSendState: updateAttachmentSendState,
     askSeqRef,
     scopeTracker,
     planTaskIdRef,
@@ -1948,6 +1977,7 @@ export function ExtremeCoreView() {
     streamFilters,
     textBuffers,
     openPendingReply,
+    acknowledgePendingReply,
     agentStepsRef,
     agentCwdRef,
     execRef,
@@ -2612,26 +2642,6 @@ export function ExtremeCoreView() {
   }, [activeTask, messages, runState, approval, providers, t]);
 
   /**
-   * 从左侧「待确认」点进来：定位到具体审批卡。
-   *
-   * 只在每条审批第一次出现时滚一次，不跟用户抢滚动（之后手动滚动不会被拉回）。
-   * 键用 `taskId:callId`：同一任务的第二条审批也要能定位。
-   */
-  const scrolledApprovals = useRef<Set<string>>(new Set());
-  const firstApprovalKey = approval ? approvalKeyOf(approval.taskId, approval.callId) : null;
-  useEffect(() => {
-    if (!approval || !firstApprovalKey) return;
-    if (scrolledApprovals.current.has(firstApprovalKey)) return;
-    scrolledApprovals.current.add(firstApprovalKey);
-    requestAnimationFrame(() => {
-      document
-        .querySelector<HTMLElement>(`[data-approval-key="${firstApprovalKey}"]`)
-        ?.scrollIntoView({ block: "center", behavior: "smooth" });
-    });
-  }, [approval, firstApprovalKey]);
-
-
-  /**
    * 左栏：**所有服务器**的对话（默认），按最近活跃排序。
    *
    * 真正的"按服务器筛选"在 `TaskSidebar` 内部做：它需要每台的展示名与地址，
@@ -2645,39 +2655,96 @@ export function ExtremeCoreView() {
     [workspaces],
   );
 
-  /** 左栏只标"需要关注"的状态：待确认 / 失败；其余靠标题与未读点。 */
+  /** 优先展示仍有后续动作的状态，普通任务失败沿用未读生命周期。 */
   const attentionById = useMemo(() => {
-    const out: Record<string, "waiting" | "failed"> = {};
-    /*
-     * **真实仍在等确认的审批**优先：它可能来自后台对话（任务卡状态还没刷新），
-     * 左栏必须能点回去处理。点开只是切对话，不动当前输入焦点。
-     */
+    const out: Record<string, WorkspaceAttention> = {};
     for (const entry of Object.values(approvalEntries)) {
       if (entry.closed) continue;
-      // 卡片不在内存（重进）时按"哪条对话引用了这个 taskId"认归属。
       const owner =
-        tasks[entry.approval.taskId]?.workspaceId ??
+        entry.approval.workspaceId ?? tasks[entry.approval.taskId]?.workspaceId ??
         workspaces.find((item) =>
-          item.messages.some((message) => message.taskId === entry.approval.taskId),
+          item.messages.some((message) => message.taskId === entry.approval.taskId) || approvalMessage(item.messages, entry),
         )?.id;
       if (owner) out[owner] = "waiting";
     }
+    const latestTask = new Map<string, TaskCardModel>();
     for (const task of Object.values(tasks)) {
       if (!task.workspaceId) continue;
-      if (task.status === "confirming" || task.status === "waiting") {
-        out[task.workspaceId] = "waiting";
-      } else if (
-        task.status === "failed" &&
-        out[task.workspaceId] !== "waiting" &&
-        // 失败标记跟未读同生命周期：点开看过后就消失，不永久挂在左栏。
-        unread[task.workspaceId]
-      ) {
-        out[task.workspaceId] = "failed";
+      const previous = latestTask.get(task.workspaceId);
+      if (!previous || previous.updatedAt < task.updatedAt) latestTask.set(task.workspaceId, task);
+      if ((task.status === "confirming" || task.status === "waiting") && !out[task.workspaceId]) {
+        const taskMessages = task.workspaceId === workspaceId
+          ? messages : workspaces.find((entry) => entry.id === task.workspaceId)?.messages ?? [];
+        out[task.workspaceId] = pendingQuestion(taskMessages, task.id) ? "question" : "waiting";
       }
     }
+    const queueOwners = new Set(queuedSends.map((item) => item.workspaceId));
+    const queueErrors = new Set(queuedSends.filter((item) => item.error).map((item) => item.workspaceId));
+    for (const entry of workspaces) {
+      const { id } = entry;
+      if (out[id]) continue;
+      const upload = attachmentSendStates[id];
+      const recent = latestTask.get(id);
+      const disconnected = entry.serverId && !connections[entry.serverId]?.sessionId;
+      if (upload?.phase === "failed" && upload.attachmentId) out[id] = "upload_failed";
+      else if (disconnected && (queueOwners.has(id) || upload?.phase === "failed" ||
+        (recent && ["running", "inspecting", "verifying", "interrupted"].includes(recent.status)))) out[id] = "disconnected";
+      else if (queueErrors.has(id) || upload?.phase === "failed") out[id] = "send_failed";
+      else if (recent?.status === "failed" && unread[id]) out[id] = "failed";
+    }
     return out;
-  }, [approvalEntries, tasks, unread]);
+  }, [approvalEntries, attachmentSendStates, connections, messages, queuedSends, tasks, unread, workspaceId, workspaces]);
   const unreadIds = useMemo(() => new Set(Object.keys(unread)), [unread]);
+  const [attentionRequest, setAttentionRequest] = useState<{ id: string; kind: WorkspaceAttention } | null>(null);
+  useEffect(() => {
+    if (mainView || !attentionRequest || attentionRequest.id !== workspaceId) return;
+    const { id, kind } = attentionRequest;
+    const current = useExtremeStore.getState();
+    const pendingApproval = kind === "waiting" ? currentApprovals[0] : undefined;
+    if (pendingApproval && inlineApprovalKeys.has(approvalKeyOf(pendingApproval.approval.taskId, pendingApproval.approval.callId))) {
+      locateApproval(pendingApproval);
+      setAttentionRequest(null);
+      return;
+    }
+    const question = kind === "question" ? pendingQuestion(current.messages) : null;
+    const queueItem = kind === "send_failed" ? current.queuedSends.find((item) => item.workspaceId === id && item.error) : undefined;
+    const failedResult = kind === "failed" ? [...current.messages].reverse().find((message) =>
+      message.deliveryError || (message.taskId && current.tasks[message.taskId]?.status === "failed"),
+    ) : undefined;
+    const targetMessage = question?.messageId ?? failedResult?.id;
+    if (targetMessage) {
+      stickToBottom.current = false;
+      windowControllerRef.current?.ensureMessageMounted(targetMessage);
+    }
+    if (queueItem) setForegroundEnqueueNonce((value) => value + 1);
+    let attempts = 0;
+    let timer = 0;
+    const locate = () => {
+      if (useExtremeStore.getState().workspaceId !== id) return;
+      const root = chatContentRef.current;
+      const match = (selector: string, predicate: (node: HTMLElement) => boolean) =>
+        Array.from(root?.querySelectorAll<HTMLElement>(selector) ?? []).find(predicate);
+      const target = pendingApproval
+        ? match("[data-approval-key]", (node) => node.dataset.approvalKey === approvalKeyOf(pendingApproval.approval.taskId, pendingApproval.approval.callId))
+        : question ? match("[data-question-id]", (node) => node.dataset.questionId === question.questionId)
+        : queueItem ? match("[data-queue-id]", (node) => node.dataset.queueId === queueItem.id)
+        : failedResult ? match("[data-message-id]", (node) => node.dataset.messageId === failedResult.id)
+        : root?.querySelector<HTMLElement>(kind === "disconnected" ? '[data-testid="server-connection-popover"]' : "[data-attachment-send-status]");
+      if (target) {
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        target.setAttribute("tabindex", "-1");
+        target.focus({ preventScroll: true });
+        target.classList.add("extreme-core-locate-flash");
+        window.setTimeout(() => target.classList.remove("extreme-core-locate-flash"), 1400);
+      } else if (++attempts < 16) {
+        timer = window.setTimeout(locate, 30);
+        return;
+      }
+      setAttentionRequest(null);
+    };
+    timer = window.setTimeout(locate, 30);
+    return () => window.clearTimeout(timer);
+  }, [attentionRequest, currentApprovals, inlineApprovalKeys, locateApproval, mainView, stickToBottom, workspaceId]);
 
   /**
    * 切会话时恢复它自己记住的标签。
@@ -3264,7 +3331,10 @@ export function ExtremeCoreView() {
      * 部署成功后的清理询问（按任务）决定，避免"清个屏把线上备份也带走"。
      */
     setMessages([]);
-    if (workspaceId) setTextCardsByWorkspace((current) => ({ ...current, [workspaceId]: [] }));
+    if (workspaceId) {
+      setTextCardsByWorkspace((current) => ({ ...current, [workspaceId]: [] }));
+      updateAttachmentSendState(workspaceId, null);
+    }
     // 清空界面 = 不再持有本机句柄：大文件不能因为"清空了列表"还占着内存。
     for (const item of attachments) dropAttachmentFile(item.id);
     setAttachments(() => []);
@@ -3395,6 +3465,16 @@ export function ExtremeCoreView() {
     },
   };
 
+  const taskTools = useTaskTools({
+    visible: active && !mainView,
+    busy: asking || executing || workspaceRunning || currentApprovals.length > 0 ||
+      Boolean(staleTask) || stopping || attachmentSendState?.phase === "uploading",
+    draft, onDraft: setDraft, onCard: addTextCard, notify: setNotice,
+    selection: selectionFromStore, resume: resumeTask,
+    check: (text, owner, selection, onAccepted) => ask(text, 0, undefined, {
+      workspaceId: owner, preserveComposer: true, readOnlyCheck: true, selection, onAccepted,
+    }),
+  });
   if (!active) return null;
 
   return (
@@ -3500,10 +3580,16 @@ export function ExtremeCoreView() {
               setSidebarPreview(false);
               if (id !== workspaceId) composerFocusOnReturn.current = null;
               setMainView(null);
+              const reason = attentionById[id];
+              const kind = reason === "failed" && runningIds.has(id) ? undefined : reason;
+              setAttentionRequest(kind ? { id, kind } : null);
               openWorkspace(id);
             }}
             onRename={renameWorkspace}
             onDelete={(id) => {
+              const attachmentSend = attachmentSendStates[id];
+              if (attachmentSend?.phase === "uploading") attachmentSend.cancel();
+              updateAttachmentSendState(id, null);
               removeWorkspace(id);
               // 删完后若当前没有可展示的任务，直接退出空窗口并进入「新建任务」页。
               if (!useExtremeStore.getState().workspaceId) {
@@ -3683,6 +3769,7 @@ export function ExtremeCoreView() {
           )}
 
 
+          <ChatActions.Provider value={taskTools.actions}>
           <ChatColumn
             welcome={welcome}
             scrollRef={scrollRef}
@@ -3743,6 +3830,10 @@ export function ExtremeCoreView() {
             windowControllerRef={windowControllerRef}
           />
 
+          </ChatActions.Provider>
+          {activeTask && workspaceRunning && !currentApprovals.length && !executing && !stopPending && !staleTask &&
+            <LiveProgress task={activeTask} plan={planCard?.taskId===activeTask.id ? planCard.plan : undefined}
+              open={()=>taskTools.open("tools",activeTask.id)} />}
           <StatusStack
             askError={askError}
             retrying={Boolean(workspaceId && retryingWorkspace === workspaceId)}
@@ -3751,6 +3842,8 @@ export function ExtremeCoreView() {
               if (retry) void retryConversation(retry.message, retry.card);
             } : undefined}
             currentApprovals={currentApprovals}
+            inlineApprovalKeys={inlineApprovalKeys}
+            onLocateApproval={locateApproval}
             tasks={tasks}
             decideApprovalById={decideApprovalById}
             openPaneTab={openPaneTab}
@@ -3774,12 +3867,18 @@ export function ExtremeCoreView() {
             planTaskStatus={planCard ? sessionTasks[planCard.taskId]?.status : undefined}
             onFocusStep={focusPlanStep}
             queueItems={currentQueue}
-            running={asking || workspaceRunning}
+            running={asking || workspaceRunning || executing || currentApprovals.length > 0}
             waitingLabel={activeTask?.goal?.trim() || activeTask?.title?.trim() || null}
             onMoveUp={moveSendUp}
             onEdit={editQueuedSend}
             onInlineEdit={updateSendText}
-            onDrop={dropSend}
+            onDrop={(id) => {
+              if (attachmentSendState?.phase === "uploading" && attachmentSendState.queueId === id) {
+                attachmentSendState.cancel();
+              } else {
+                dropSend(id);
+              }
+            }}
             onRetry={retrySend}
             onSteerNow={(item) => void steerQueuedSend(item)}
             changedFilesCount={workspaceChangedFilesCount}
@@ -3789,8 +3888,23 @@ export function ExtremeCoreView() {
           />
 
           <ComposerPanel
+            extraCommands={taskTools.commands}
+            extraSources={taskTools.sources}
+            taskTools={<TaskToolsPanel tools={taskTools}/>}
             draft={draft}
-            pendingAttachmentSend={workspaceId ? pendingAttachmentSends[workspaceId] : undefined}
+            attachmentSendState={attachmentSendState}
+            onDismissAttachmentSend={() => {
+              if (workspaceId) updateAttachmentSendState(workspaceId, null);
+            }}
+            onRemoveFailedAttachment={
+              attachmentSendState?.phase === "failed" && attachmentSendState.attachmentId &&
+              selectedAttachmentIds.includes(attachmentSendState.attachmentId)
+                ? () => {
+                    setSelectedAttachmentIds((ids) => ids.filter((id) => id !== attachmentSendState.attachmentId));
+                    if (workspaceId) updateAttachmentSendState(workspaceId, null);
+                  }
+                : undefined
+            }
             textCards={currentTextCards}
             onRemoveTextCard={(id) => {
               if (!workspaceId) return;
@@ -3817,6 +3931,7 @@ export function ExtremeCoreView() {
               }
               const seq = (sendSeqRef.current += 1);
               sendingByWorkspaceRef.current.set(ownerKey, seq);
+              updateAttachmentSendState(ownerKey, null);
               const cardsToSend = textCardsByWorkspace[ownerKey] ?? [];
               const release = () => {
                 // 只释放自己这一代：上一次运行的收尾不能解开下一次的锁。
@@ -3825,6 +3940,7 @@ export function ExtremeCoreView() {
                 }
               };
               void ask(text, 0, undefined, {
+                fromComposer: true,
                 selection,
                 sendMode: modeOverride,
                 textCards: cardsToSend.map(({ kind, text }) => ({ kind, text, label: t(kind === "paste" ? "粘贴文本" : "引用文本") })),

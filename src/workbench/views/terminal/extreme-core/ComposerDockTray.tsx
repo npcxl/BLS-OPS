@@ -464,9 +464,9 @@ export function ComposerDockTray({
     ? t("有消息发送失败，请重试")
     : running
       ? cleanWaiting
-        ? t("等待当前任务：{{task}}", { task: cleanWaiting })
-        : t("等待当前任务完成")
-      : t("当前任务结束后按顺序发送");
+        ? t("已排队，任务「{{task}}」结束后自动发送", { task: cleanWaiting })
+        : t("已排队，当前任务结束后自动发送")
+      : t("已排队，等待按顺序发送");
 
   const handlePlanTabClick = () => {
     if (!hasPlan) return;
@@ -678,6 +678,7 @@ export function ComposerDockTray({
                   queueHasError ? "text-danger" : "text-fg-subtle",
                 )}
                 title={queueStatusText}
+                role="status"
               >
                 {queueStatusText}
               </span>

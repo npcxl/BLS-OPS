@@ -301,6 +301,7 @@ function createAskHarness(options: {
         });
         return id;
       },
+      acknowledgePendingReply: () => undefined,
       agentStepsRef,
       agentCwdRef,
       execRef,

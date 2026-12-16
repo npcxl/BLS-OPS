@@ -34,6 +34,7 @@ import { useExtremeStore, type WorkspacePane } from "@/stores/extreme-store";
 import type { OutputStyle } from "./chat-context";
 import { dayTime, previewSnippet } from "./format-time";
 import { displayTitle, type ExtremeWorkspace } from "./workspace-history";
+import type { WorkspaceAttention } from "./workspace-attention";
 
 /** 「任务」分组的折叠状态：只收列表，不影响新建任务和后台运行。 */
 const TASKS_COLLAPSED_KEY = "bls-ops.extreme-task-group-collapsed.v1";
@@ -87,6 +88,10 @@ function writePinnedTasks(pinned: Set<string>) {
 
 const ROW_STATUS = {
   waiting: { label: "待确认", className: "bg-warning" },
+  question: { label: "待补充", className: "bg-warning" },
+  upload_failed: { label: "上传失败", className: "bg-danger" },
+  send_failed: { label: "发送失败", className: "bg-danger" },
+  disconnected: { label: "连接中断", className: "bg-warning" },
   running: {
     label: "运行中",
     className: "border border-accent/35 border-t-accent animate-spin",
@@ -177,8 +182,8 @@ function TaskSidebarInner({
   blockedIds?: Set<string>;
   /** 这些对话里有任务正在推进：列表上点一个小状态点。 */
   runningIds?: Set<string>;
-  /** 需要关注的状态：待确认 / 失败。只在有值时画标记。 */
-  attentionById?: Record<string, "waiting" | "failed">;
+  /** 需要用户回到对话处理的状态。 */
+  attentionById?: Record<string, WorkspaceAttention>;
   /** 后台对话有新结果：小圆点，点开即清。 */
   unreadIds?: Set<string>;
   /** 当前会话的输出偏好（从底栏移到了会话菜单）。 */
@@ -963,12 +968,10 @@ function TaskSidebarInner({
           const active = entry.id === currentId;
           const title = titleOf(entry);
           const serverLabel = subtitle(entry);
-          const attention = attentionById?.[entry.id];
-          const status =
-            attention === "waiting" ? "waiting" :
-              runningIds?.has(entry.id) ? "running" :
-                attention === "failed" ? "failed" :
-                  unreadIds?.has(entry.id) ? "unread" : null;
+          const running = runningIds?.has(entry.id);
+          const reason = attentionById?.[entry.id];
+          const attention = running && reason === "failed" ? undefined : reason;
+          const status = attention ?? (running ? "running" : unreadIds?.has(entry.id) ? "unread" : null);
           const indicator = status ? ROW_STATUS[status] : null;
           const statusLabel = indicator ? t(indicator.label) : undefined;
           const rowLabel = [title, serverLabel, statusLabel].filter(Boolean).join(" · ");
@@ -1026,7 +1029,7 @@ function TaskSidebarInner({
                     onClick={() => {
                       // 点当前这条只是把焦点放回来：不重载，阅读位置保持原样；
                       // 如果正停在管理页，这一步负责切回聊天。
-                      if (!active) onOpen(entry.id);
+                      if (!active || attention) onOpen(entry.id);
                       else onShowChat?.();
                     }}
                     onContextMenu={menu.onContextMenu(() => items(entry))}
@@ -1060,7 +1063,7 @@ function TaskSidebarInner({
                 onClick={() => {
                   // 点当前这条不改 store：刚滚到一半的位置不该被"重新打开"顶掉；
                   // 从管理页回来时只切视图。
-                  if (!active) onOpen(entry.id);
+                  if (!active || attention) onOpen(entry.id);
                   else onShowChat?.();
                 }}
                 onDoubleClick={(event) => {
@@ -1069,7 +1072,7 @@ function TaskSidebarInner({
                 }}
                 onContextMenu={menu.onContextMenu(() => items(entry))}
                 className={cn(
-                  "extreme-core-task-item grid w-full grid-cols-[minmax(0,1fr)_12px] items-center gap-2 rounded-lg py-2 pr-7 text-left focus-visible:outline-2 focus-visible:outline-accent",
+                  "extreme-core-task-item grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg py-2 pr-7 text-left focus-visible:outline-2 focus-visible:outline-accent",
                   isPinned ? "pl-3" : "pl-8",
                 )}
                 data-active={active ? "true" : undefined}
@@ -1085,7 +1088,13 @@ function TaskSidebarInner({
                     {title}
                   </span>
                 </span>
-                <span className="grid size-3 place-items-center">{statusMark}</span>
+                {attention ? (
+                  <span className="flex items-center gap-1 whitespace-nowrap text-10 text-fg-muted" aria-hidden="true">
+                    {statusMark}{statusLabel}
+                  </span>
+                ) : (
+                  <span className="grid size-3 place-items-center">{statusMark}</span>
+                )}
               </button>
               </Tooltip>
               {/* 悬停才出现：行内一直留着右侧留白，菜单按钮浮上去不会挤动文字。 */}

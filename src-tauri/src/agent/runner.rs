@@ -4079,6 +4079,11 @@ pub(crate) async fn run_loop(
                     child.server_id = Some(server.server_id.clone()).filter(|id| !id.is_empty());
                     child.cwd = child_cwd;
                     child.workspace_id = if server.session_id == input.session_id { input.workspace_id.clone() } else { None };
+                    child.mcp_tools.retain(|binding| crate::mcp::binding_allows(
+                        &binding.config.binding,
+                        child.server_id.as_deref(),
+                        child.workspace_id.as_deref(),
+                    ));
                     child.servers.clear();
                     child.child_run = true;
                     child.permission_mode = PermissionMode::ReadOnly;
@@ -4089,7 +4094,7 @@ pub(crate) async fn run_loop(
                     child.carry_steps.clear();
                     child.carry_usage = None;
                     /*
-                     * 保留本轮启用的全部 MCP 工具，但子任务的**每次调用**都会按
+                     * 保留本轮启用且匹配目标的 MCP 工具，子任务的**每次调用**都会按
                      * `child_run` 复查：声明可写 / 影响未知的一律拦下，并回一条
                      * 可转交主 Agent 的 WRITE_REQUEST。这样模型即使误调也不会
                      * 静默失败，比"从 schema 里悄悄藏掉"更容易解释。

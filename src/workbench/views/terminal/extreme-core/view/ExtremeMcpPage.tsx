@@ -1,3 +1,4 @@
+import { McpInspector, ScopePicker, draftScopeLabel } from "./McpInspector";
 import { Toggle } from "@/components/ui/toggle";
 /**
  * 超能模式 → MCP：市场 / 我的连接。
@@ -135,8 +136,7 @@ function draftFromServer(server: McpServerView): Draft {
     headersText: pairsText(server.headers),
     enabled: server.enabled,
     defaultEnabled: server.defaultEnabled,
-    // MCP 只有全局作用域；旧记录打开编辑时也统一成 global。
-    binding: { scope: "global", workspaceId: null, serverId: null },
+    binding: server.binding ?? { scope: "global" },
     tools: server.tools,
     resources: server.resources,
     prompts: server.prompts,
@@ -670,10 +670,7 @@ function ConnectionForm({
         )}
 
         <div className="rounded-md border border-line/60 bg-surface-1/40 px-2.5 py-2">
-          <p className="text-11 font-medium text-fg">{t("作用范围：全局")}</p>
-          <p className="mt-0.5 text-10 leading-4 text-fg-subtle">
-            {t("所有服务器的任务都可以使用这个连接；实际调用仍受会话权限、连接状态和工具级权限约束，不绑定到某台服务器。")}
-          </p>
+          <ScopePicker value={draft.binding} current={scope} onChange={(binding) => onChange({ ...draft, binding })} />
         </div>
         <div className="flex flex-wrap gap-4 text-11 text-fg-muted">
           <label className="flex cursor-pointer items-center gap-2">
@@ -1518,7 +1515,7 @@ export function ExtremeMcpPage({
                             : server.url}
                         </p>
                         <p className="mt-0.5 truncate text-9 text-fg-subtle">
-                          {t("绑定：全局")}
+                          {draftScopeLabel(server.binding, t)}
                           {" · "}
                           {server.id}
                         </p>
@@ -1624,6 +1621,8 @@ export function ExtremeMcpPage({
                               : ""}
                           </span>
                         </summary>
+                        <McpInspector key={JSON.stringify([server.id, server.updatedAt, serverId, workspaceId])}
+                          server={server} serverId={serverId} workspaceId={workspaceId} />
                         <ul className="mt-1 flex flex-col gap-0.5">
                           {server.tools.map((tool) => (
                             <li

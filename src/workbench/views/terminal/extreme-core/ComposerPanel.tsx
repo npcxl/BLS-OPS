@@ -21,7 +21,7 @@ import { EC } from "./theme";
 import { PICKED_KIND_LABEL, type ContextMode, type DraftTextCard, type PickedContext } from "./chat-context";
 import { OperationFeedback } from "./OperationFeedback";
 import { ComposerMenu } from "./ComposerMenu";
-import { AttachmentSendStatus, type PendingAttachmentSend } from "./AttachmentSendStatus";
+import { AttachmentSendStatus, type AttachmentSendState } from "./AttachmentSendStatus";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { DraftTextReference } from "./InlineMessageText";
 import { ComposerMcpMenu } from "./view/ComposerMcpMenu";
@@ -40,9 +40,14 @@ import {
 } from "./model-choice";
 
 export interface ComposerPanelProps {
+  extraCommands?: PromptBarCommand[];
+  extraSources?: PromptBarSource[];
+  taskTools?: React.ReactNode;
   /** 草稿：唯一来源是页面，这里只读写。 */
   draft: string;
-  pendingAttachmentSend?: PendingAttachmentSend;
+  attachmentSendState?: AttachmentSendState;
+  onDismissAttachmentSend?: () => void;
+  onRemoveFailedAttachment?: () => void;
   onDraftChange: (value: string) => void;
   textCards?: readonly DraftTextCard[];
   onRemoveTextCard?: (id: string) => void;
@@ -287,8 +292,11 @@ function ContextSelects({
  * - 选中的模型 / 强度在**发送时**落到 store，`ask` 读最新值发请求。
  */
 export function ComposerPanel({
+  extraCommands, extraSources, taskTools,
   draft,
-  pendingAttachmentSend,
+  attachmentSendState,
+  onDismissAttachmentSend,
+  onRemoveFailedAttachment,
   onDraftChange,
   onSend,
   onCancel,
@@ -456,12 +464,14 @@ export function ComposerPanel({
         icon: Attachment01Icon,
         attach: true,
       },
+      ...(extraSources ?? []),
     ],
-    [t],
+    [t, extraSources],
   );
 
   const commands = useMemo<PromptBarCommand[]>(
     () => [
+      ...(extraCommands ?? []),
       { key: "inspect", name: t("巡检这台服务器，给出结论"), description: t("CPU、内存、磁盘与关键服务") },
       { key: "logs", name: t("排查最近的错误日志"), description: t("定位报错并说明原因") },
       { key: "deploy", name: t("生成更新部署计划"), description: t("只生成计划，不执行") },
@@ -516,7 +526,7 @@ export function ComposerPanel({
           ]
         : []),
     ],
-    [t, onOpenChangesPane, onManagePermissions, onManageMcp, onClearContext, onNewWorkspace, hasContext, busy],
+    [t, extraCommands, onOpenChangesPane, onManagePermissions, onManageMcp, onClearContext, onNewWorkspace, hasContext, busy],
   );
 
   /**
@@ -532,14 +542,16 @@ export function ComposerPanel({
     contextBudget: budget,
   });
 
-  const handleSend = (text: string, _detail: PromptBarSendDetail) => {
+  const waitingForUpload = attachmentSendState?.phase === "uploading";
+  const hasAdditionalContent = textCards.length > 0 || picked.length > 0 || selectedAttachments.length > 0;
+  const handleSend = (text: string) => {
     // 未连接时不受理（按钮已禁用，这里是回车等路径的最后防线）。
-    if (!connected) return;
+    if (!connected || waitingForUpload) return;
     onSend(text, buildSelection(), attachmentsForceQueue ? "queue" : undefined);
   };
 
   const handleAltSend = (text: string, _detail: PromptBarSendDetail) => {
-    if (!connected) return;
+    if (!connected || waitingForUpload) return;
     if (attachmentsForceQueue) {
       onSend(text, buildSelection(), "queue");
       return;
@@ -577,8 +589,16 @@ export function ComposerPanel({
           </div>
         )}
 
-        {pendingAttachmentSend && (
-          <AttachmentSendStatus pending={pendingAttachmentSend} onOpenAttachments={onOpenAttachments} />
+        {attachmentSendState && onDismissAttachmentSend && (
+          <AttachmentSendStatus
+            state={attachmentSendState}
+            onOpenAttachments={onOpenAttachments}
+            onRetry={attachmentSendState.phase === "failed" && connected && (draft.trim() || hasAdditionalContent)
+              ? () => handleSend(draft)
+              : undefined}
+            onRemove={onRemoveFailedAttachment}
+            onDismiss={onDismissAttachmentSend}
+          />
         )}
         {!connected && !hasServer && hasSendableContent && (
           <div
@@ -612,9 +632,7 @@ export function ComposerPanel({
           )}
           className="extreme-core-prompt-bar"
           value={draft}
-          canSendWithoutText={
-            textCards.length > 0 || picked.length > 0 || selectedAttachments.length > 0
-          }
+          canSendWithoutText={hasAdditionalContent}
           onChange={onDraftChange}
           attachments={selectedAttachments}
           /* 附件胶囊按扩展名给 vscode 图标：配置 / 日志 / 图片一眼分得清。 */
@@ -655,9 +673,9 @@ export function ComposerPanel({
           }}
           busy={busy}
           sendOnModEnter={sendShortcut === "mod-enter"}
-          sendDisabled={!connected || Boolean(pendingAttachmentSend)}
+          sendDisabled={!connected || waitingForUpload}
           sendDisabledReason={
-            pendingAttachmentSend
+            waitingForUpload
               ? t("等待附件上传")
               : hasServer
                 ? t("服务器未连接，重新连接后才能发送")
@@ -977,6 +995,7 @@ export function ComposerPanel({
               onManage={() => onManageMcp?.()}
             />
           )}
+          {taskTools}
           {attachmentsForceQueue && (
             <span
               role="status"

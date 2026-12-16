@@ -15,8 +15,8 @@ import { cn } from "@/lib/cn";
 import { FileKindIcon } from "./FileKindIcon";
 import { useStepTitle } from "./step-title-i18n";
 import { TaskSteps } from "./TaskSteps";
+import { TaskRunResult } from "./TaskRunResult";
 import { isTerminal, statusLabel, type TaskStatus } from "./task";
-import { verificationStep } from "./task-bridge";
 import {
   canResumeFromCheckpoint,
   stepProgress,
@@ -62,6 +62,7 @@ export function TaskCardView({
   task,
   onPreview,
   onResume,
+  onOpenOutput,
   defaultExpanded = false,
 }: {
   task: TaskCardModel;
@@ -69,6 +70,7 @@ export function TaskCardView({
   onPreview?: (artifact: TaskArtifact, sessionId: string) => void;
   /** 从检查点恢复（中断 / 失败的任务）。 */
   onResume?: (task: TaskCardModel) => void;
+  onOpenOutput?: (stepId: string) => void;
   defaultExpanded?: boolean;
 }) {
   const { t } = useTranslation();
@@ -79,7 +81,6 @@ export function TaskCardView({
   const Icon = KIND_ICON[task.kind] ?? Container;
   const progress = stepProgress(task.steps);
   const failedStep = task.steps.find((step) => step.state === "failed");
-  const verify = verificationStep(task);
   const running = task.status === "running" || task.status === "verifying";
   /** 计划里会改动服务器的步骤（写 / 危险）：执行前就让人看清"要动哪里"。 */
   const writes = task.steps.filter(
@@ -134,34 +135,7 @@ export function TaskCardView({
           </p>
         )}
         <p className={cn("whitespace-pre-wrap break-words text-12 leading-5", task.status === "failed" ? "text-danger" : "text-fg-muted")}>{task.result}</p>
-        {/* 关键结果按任务类型取不同字段，避免每种任务一个卡片组件。 */}
-        {/*
-         * Agent 任务（`tool` 步骤）没有"部署验证"这一步：显示"未执行验证"
-         * 只会让人以为漏了一步。
-         */}
-        {(task.status === "done" || verify?.state === "failed") &&
-          (verify || !task.steps.some((step) => step.kind === "tool")) && (
-          <p
-            className={cn(
-              "text-11",
-              verify?.state === "failed"
-                ? "text-danger"
-                : verify?.state === "success"
-                  ? "text-success"
-                  : "text-fg-muted",
-            )}
-          >
-            {t("验证结果")}：
-            {verify
-              ? verify.state === "success"
-                ? t("通过")
-                : verify.state === "failed"
-                  ? t("未通过")
-                  : t("等待执行")
-              : t("未执行验证")}
-            {verify?.detail ? ` · ${verify.detail}` : ""}
-          </p>
-        )}
+        <TaskRunResult task={task} onOpenOutput={onOpenOutput} />
         {task.kind === "probe" && (
           <p className="text-11 text-fg-muted">
             {/*

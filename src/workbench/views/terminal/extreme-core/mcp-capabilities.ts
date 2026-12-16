@@ -15,7 +15,15 @@ export type BuiltinMcpId =
   | "docker"
   | "nginx"
   | "systemd"
-  | "database";
+  | "database"
+  | "cluster"
+  | "git"
+  | "release"
+  | "resources"
+  | "timers"
+  | "backups"
+  | "apps"
+  | "latency";
 
 export interface McpEnvProbe {
   /** 探测会话；重连后与当前 sessionId 不一致就重探。 */
@@ -41,6 +49,7 @@ export interface BuiltinMcpSkill {
   requires?: "docker" | "nginx" | "systemd" | "database" | "dns";
   /** 默认是否勾选；缺省 = 可用即勾选。需要用户按需启用的技能这里写 false。 */
   defaultEnabled?: boolean;
+  guidanceEn?: string;
 }
 
 export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
@@ -109,7 +118,86 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "检测到 MySQL、MariaDB、PostgreSQL 或 Redis 客户端后启用。",
     requires: "database",
   },
+  {
+    id: "cluster",
+    name: "Kubernetes",
+    summary: "核对集群、工作负载与事件",
+    detail: "核实当前集群与命名空间，关联工作负载、实例状态和近期事件，指出异常开始时间。",
+    guidanceEn:
+      "Confirm cluster and namespace, correlate workloads, instance state and recent events, and identify when anomalies began.",
+    defaultEnabled: false,
+  },
+  {
+    id: "git",
+    name: "Git",
+    summary: "查看版本、工作区和提交差异",
+    detail: "先确认仓库、分支和未提交变更，比较指定版本并保留本地改动。",
+    guidanceEn:
+      "Confirm repository, branch and local changes before comparing revisions. Preserve uncommitted work.",
+    defaultEnabled: false,
+  },
+  {
+    id: "release",
+    name: "构建部署",
+    summary: "核实构建产物、发布目标和回滚条件",
+    detail: "核实构建方式、制品和目标版本，变更前说明回退条件，发布后验证实际版本和服务健康。",
+    guidanceEn:
+      "Check build method, artifact and target version. Explain rollback conditions before changes and verify deployed version and health.",
+    defaultEnabled: false,
+  },
+  {
+    id: "resources",
+    name: "资源分析",
+    summary: "对比 CPU、内存、磁盘采样",
+    detail: "对比带时间的资源样本，区分瞬时高峰与持续压力。缺少历史样本时说明观察窗口。",
+    guidanceEn:
+      "Compare timestamped samples and distinguish spikes from sustained load. Report the observation window.",
+    defaultEnabled: false,
+  },
+  {
+    id: "timers",
+    name: "定时任务",
+    summary: "查看 Cron 和系统定时器",
+    detail: "核实调度来源、执行用户、时区、最近结果与下次触发时间，标注无法确认项。",
+    guidanceEn: "Identify scheduler, user, time zone, most recent result and next run. Mark unknowns.",
+    defaultEnabled: false,
+  },
+  {
+    id: "backups",
+    name: "备份恢复",
+    summary: "核对备份、差异与恢复结果",
+    detail: "核验备份和目标身份，先展示差异及恢复影响，得到明确恢复授权后再按权限执行，最后回读验证。",
+    guidanceEn:
+      "Verify backup and target, show differences and impact, require explicit restoration intent and verify after recovery.",
+    defaultEnabled: false,
+  },
+  {
+    id: "apps",
+    name: "应用诊断",
+    summary: "关联运行时、服务状态与错误日志",
+    detail: "根据实际运行时关联服务、版本、启动方式与近期异常，区分已核实原因和待验证推断。",
+    guidanceEn:
+      "Correlate runtime, service, version, startup and errors. Separate verified causes from hypotheses.",
+    defaultEnabled: false,
+  },
+  {
+    id: "latency",
+    name: "性能分析",
+    summary: "分析延迟、慢查询和资源瓶颈",
+    detail: "对齐同一时间窗口的耗时、吞吐、已有慢查询统计和资源数据，不根据单点断定原因。",
+    guidanceEn:
+      "Align latency, throughput, available slow query statistics and resource samples. Avoid diagnosing from one sample.",
+    defaultEnabled: false,
+  },
 ];
+
+export const MISSING_RUNTIME: Record<NonNullable<BuiltinMcpSkill["requires"]>, string> = {
+  docker: "未检测到 docker 命令",
+  nginx: "未检测到 nginx 命令或 /etc/nginx 目录",
+  systemd: "未检测到 systemctl 命令",
+  database: "未检测到 mysql、mariadb、psql 或 redis-cli",
+  dns: "未检测到 dig、getent 或 curl",
+};
 
 const TAG = "@@@";
 
@@ -137,7 +225,10 @@ export function parseMcpProbe(stdout: string, sessionId: string, strict = false)
       current = "";
     }
   }
-  if (strict && ["docker", "compose", "nginx", "systemd", "database", "dns"].some((key) => !sections.has(key))) {
+  if (
+    strict &&
+    ["docker", "compose", "nginx", "systemd", "database", "dns"].some((key) => !sections.has(key))
+  ) {
     throw new Error("Incomplete MCP probe");
   }
   const yes = (key: string) => sections.get(key) === "yes";
@@ -166,5 +257,3 @@ export function builtinAvailable(
   if (!skill.requires) return true;
   return Boolean(probe?.[skill.requires]);
 }
-
-

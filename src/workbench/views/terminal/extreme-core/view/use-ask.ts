@@ -70,7 +70,7 @@ import type { DeployStep } from "../deploy-plan";
 import type { PermissionMode } from "../permissions";
 import type { PreflightResult } from "../preflight";
 import { nextSend, queuedSend as newQueuedSend, type QueuedSend } from "../send-queue";
-import type { PendingAttachmentSend } from "../AttachmentSendStatus";
+import type { AttachmentSendState } from "../AttachmentSendStatus";
 import {
   stageWorkspaceAttachment,
   verifyStagedAttachment,
@@ -205,7 +205,7 @@ export interface AskDeps {
   inFlightRef: MutableRefObject<Set<string>>;
   /** 正在等待附件上传完成后发送的对话集合（与真正执行中的任务区分开）。 */
   stagingWorkspacesRef?: MutableRefObject<Set<string>>;
-  onAttachmentSendPending?: (workspaceId: string, pending: PendingAttachmentSend | null) => void;
+  onAttachmentSendState?: (workspaceId: string, state: AttachmentSendState | null) => void;
   askSeqRef: MutableRefObject<Record<string, number>>;
   scopeTracker: MutableRefObject<ScopeTracker | null>;
   planTaskIdRef: MutableRefObject<string | null>;
@@ -226,6 +226,7 @@ export interface AskDeps {
    * 后端要等当前命令跑完才消费补充，中间可能几十秒没有反馈。
    */
   openPendingReply: (taskId: string, ownerId: string) => string;
+  acknowledgePendingReply: (taskId: string, ownerId: string, replyId: string) => void;
   agentStepsRef: MutableRefObject<Map<string, AgentStep[]>>;
   agentCwdRef: MutableRefObject<string | null>;
   execRef: MutableRefObject<AgentExecutors | null>;
@@ -315,7 +316,7 @@ export function useAsk(deps: AskDeps) {
     taskIdRef,
     inFlightRef,
     stagingWorkspacesRef,
-    onAttachmentSendPending,
+    onAttachmentSendState,
     askSeqRef,
     scopeTracker,
     planTaskIdRef,
@@ -326,6 +327,7 @@ export function useAsk(deps: AskDeps) {
     streamFilters,
     textBuffers,
     openPendingReply,
+    acknowledgePendingReply,
     agentStepsRef,
     agentCwdRef,
     execRef,
@@ -359,6 +361,9 @@ export function useAsk(deps: AskDeps) {
       queued?: QueuedSend;
       /** 服务卡片和历史入口有自己的请求，不消费输入框中待发的草稿与附件。 */
       preserveComposer?: boolean;
+      /** Dedicated checks must not be treated as approvals, steers or retries. */
+      readOnlyCheck?: boolean;
+      fromComposer?: boolean;
       /** 动作续跑：明确回到发起它的那条对话（可能已在后台）。 */
       workspaceId?: string;
       /**
@@ -395,7 +400,7 @@ export function useAsk(deps: AskDeps) {
      * 队列派发**不算**：它可能在 B 的前台替 A 发送，绝不能命中"当前审批"
      * 这类只属于前台对话的分支。
      */
-    const interactive = isNew && !queued;
+    const interactive = isNew && !queued && !options?.readOnlyCheck;
     /*
      * 欢迎态（这台服务器还没有任何对话）发出第一条消息时才落记录。
      * 先建再发，后面的气泡 / 任务卡才有 workspace 可挂。
@@ -528,6 +533,8 @@ export function useAsk(deps: AskDeps) {
     const hasPendingApproval = openApprovals.length > 0;
     const primaryApproval = openApprovals[0]?.approval ?? approval;
     const workspaceActive = busy || executing || hasPendingApproval;
+    if (options?.readOnlyCheck && (workspaceActive || asking || workspaceAtRequest !== stateBefore.workspaceId ||
+      !options.preserveComposer || stateBefore.sessionId !== sessionAtRequest)) return false;
     const isForeground = () => useExtremeStore.getState().workspaceId === askWorkspace;
     const consumeComposer = () => {
       if (!interactive || options?.preserveComposer) return;
@@ -602,9 +609,8 @@ export function useAsk(deps: AskDeps) {
      */
     const submitSteer = async (
       targetTaskId: string,
-      opts: { isApprovalWithdraw: boolean; existingBubble?: ExtremeMessage },
+      existingBubble?: ExtremeMessage,
     ): Promise<boolean> => {
-      const existingBubble = opts.existingBubble;
       const consume = !existingBubble && ownsDraft();
       const bubble: ExtremeMessage = existingBubble ?? { id: `msg-${crypto.randomUUID()}`, role: "user" as const, text };
       if (!existingBubble) {
@@ -640,13 +646,9 @@ export function useAsk(deps: AskDeps) {
           return true;
         }
         patchMessageIn(askWorkspace, bubble.id, { deliveryError: null });
+        acknowledgePendingReply(targetTaskId, askWorkspace, pendingReplyId);
         if (isCurrentSubmit()) signalOperation(askWorkspace, "added");
         options?.onAccepted?.();
-        if (opts.isApprovalWithdraw && isCurrentSubmit()) {
-          // 确认条不在这里卸载：等后台的 `approval_withdrawn` 事件到达再收，
-          // 桌面通知才有机会把"已撤回"推给用户。
-          setNoticeHere(t("已收到补充要求：撤回待确认操作，按新要求重新评估。"));
-        }
       } catch (cause) {
         const reason = toAppError(cause).message;
         removeMessageIn(askWorkspace, pendingReplyId);
@@ -686,10 +688,7 @@ export function useAsk(deps: AskDeps) {
       }
       const steerTargetId = primaryApproval?.taskId ?? runningTask?.id;
       if (steerTargetId) {
-        return submitSteer(steerTargetId, {
-          isApprovalWithdraw: hasPendingApproval,
-          existingBubble: retryUndelivered,
-        });
+        return submitSteer(steerTargetId, retryUndelivered);
       }
     }
     const hasExplicitTextCards = Boolean(options?.textCards?.length);
@@ -722,6 +721,11 @@ export function useAsk(deps: AskDeps) {
      * 时存在歧义，明确提示用户直接点击对应审批卡。
      */
     if (interactive && hasPendingApproval && primaryApproval) {
+      // 发送附件属于下一轮，不能把随附件的正文误判为对此操作的审批。
+      if (attachmentsForThisSend.length > 0) {
+        enqueueHere();
+        return true;
+      }
       const decision = hasExplicitTextCards ? undefined : approvalIntent(text);
       if (decision) {
         if (openApprovals.length > 1) {
@@ -755,18 +759,10 @@ export function useAsk(deps: AskDeps) {
         return true;
       }
       /*
-       * 带附件时与普通运行分支一致：排队等下一轮，而不是把正文当补充发给
-       * 当前任务（`aiAgentSteer` 只收文本，附件会被静默丢掉）。
-       */
-      if (attachmentsForThisSend.length > 0) {
-        enqueueHere();
-        return true;
-      }
-      /*
        * 不是表态、而是在补充条件：**就地撤回**这条待确认操作，把要求交给
        * 正在跑的任务重新评估。用户只需要说一遍，不必先拒绝再重发。
        */
-      return submitSteer(primaryApproval.taskId, { isApprovalWithdraw: true });
+      return submitSteer(primaryApproval.taskId);
     }
     /*
      * 上一条在问"要看哪个日志"：用户这句话点到哪个候选就开哪个。
@@ -884,7 +880,7 @@ export function useAsk(deps: AskDeps) {
           enqueueHere();
           return true;
         }
-        return submitSteer(runningTask.id, { isApprovalWithdraw: false });
+        return submitSteer(runningTask.id);
       }
       // 后端已经没有这条运行：收敛卡片，这句话继续往下走成一次**新任务**。
       if (alive) applyTerminalSnapshot(alive);
@@ -979,6 +975,9 @@ export function useAsk(deps: AskDeps) {
         !(item.inlineText && typeof item.text === "string") &&
         (!item.remotePath || verified.get(item.id)?.ok === false),
     );
+    const queueStillPresent = () => !queued ||
+      useExtremeStore.getState().queuedSends.some((item) => item.id === queued.id);
+    if (!queueStillPresent()) return false;
     if (needsStage.length > 0) {
       if (permission === "readonly") {
         report(t("只读模式下无法暂存附件。请调整权限或取消勾选。"));
@@ -992,15 +991,36 @@ export function useAsk(deps: AskDeps) {
       }
       inFlightRef.current.add(workspaceAtRequest);
       stagingWorkspacesRef?.current.add(workspaceAtRequest);
+      let resolveCancellation!: (value: null) => void;
+      const cancellation = new Promise<null>((resolve) => { resolveCancellation = resolve; });
+      let waiting = true;
+      let cancelled = false;
+      let statusAfter: AttachmentSendState | null = null;
+      const cancel = () => {
+        if (!waiting || cancelled) return;
+        cancelled = true;
+        if (queued) dropSend(queued.id);
+        resolveCancellation(null);
+      };
+      const failUpload = (reason: string, attachmentId?: string, detail?: string) => {
+        if (options?.fromComposer && onAttachmentSendState) {
+          statusAfter = { phase: "failed", reason, attachmentId, detail };
+        } else {
+          report(detail ? `${reason} ${detail}` : reason);
+        }
+      };
       try {
         for (const [uploadIndex, item] of needsStage.entries()) {
-          onAttachmentSendPending?.(workspaceAtRequest, {
+          onAttachmentSendState?.(workspaceAtRequest, {
+            phase: "uploading",
             id: item.id,
             name: item.name,
             position: uploadIndex + 1,
             total: needsStage.length,
+            queueId: queued?.id,
+            cancel,
           });
-          const result = await stageWorkspaceAttachment({
+          const transfer = stageWorkspaceAttachment({
             workspaceId: workspaceAtRequest,
             serverId: entryBefore?.serverId ?? serverId,
             sessionId: sessionAtRequest,
@@ -1016,34 +1036,35 @@ export function useAsk(deps: AskDeps) {
                 }
               : item,
           });
+          // 撤回的是本次发送。已开始的传输仍由附件服务管理，也可供下次发送复用。
+          const result = await Promise.race([transfer, cancellation]);
+          if (cancelled || !result || !queueStillPresent()) {
+            statusAfter = { phase: "cancelled" };
+            return false;
+          }
+          const now = useExtremeStore.getState();
+          const connection = now.workspaceId === workspaceAtRequest ? now.sessionId
+            : entryBefore?.serverId ? now.connections[entryBefore.serverId]?.sessionId : null;
+          if (connection !== sessionAtRequest ||
+            (now.workspaceId !== workspaceAtRequest && !now.workspaces.some((entry) => entry.id === workspaceAtRequest))) {
+            failUpload(t("连接已切换，消息未发送。请在原对话连接服务器后重试。"));
+            return false;
+          }
+          if (!result.remotePath) {
+            failUpload(t("附件「{{name}}」上传失败，消息未发送。", { name: item.name }), item.id, result.remoteError);
+            return false;
+          }
           // 用**传完的结果**替换本次快照里的同一份（气泡显示核验过的路径）。
           const index = readyOutgoing.findIndex((entry) => entry.id === item.id);
           if (index >= 0) readyOutgoing[index] = result;
         }
       } finally {
+        waiting = false;
         inFlightRef.current.delete(workspaceAtRequest);
         stagingWorkspacesRef?.current.delete(workspaceAtRequest);
-        onAttachmentSendPending?.(workspaceAtRequest, null);
-      }
-      const failed = needsStage
-        .map((item) => readyOutgoing.find((entry) => entry.id === item.id) ?? item)
-        .find((item) => !item.remotePath);
-      if (failed) {
-        const reason = t("附件「{{name}}」上传失败，消息未发送。{{reason}}", {
-          name: failed.name,
-          reason: failed.remoteError ?? "",
-        });
-        if (queued) failSend(queued.id, reason);
-        useExtremeStore.getState().patchWorkspaceContext(workspaceAtRequest, { notice: reason });
-        return false;
-      }
-      const now = useExtremeStore.getState();
-      const connection = now.workspaceId === workspaceAtRequest ? now.sessionId
-        : entryBefore?.serverId ? now.connections[entryBefore.serverId]?.sessionId : null;
-      if (connection !== sessionAtRequest ||
-        (now.workspaceId !== workspaceAtRequest && !now.workspaces.some((entry) => entry.id === workspaceAtRequest))) {
-        report(t("连接已切换，请在原任务中重新发送。"));
-        return false;
+        const ownerExists = useExtremeStore.getState().workspaces.some((entry) => entry.id === workspaceAtRequest);
+        onAttachmentSendState?.(workspaceAtRequest, ownerExists ? statusAfter : null);
+        if (cancelled && !queued) setRunEpoch((value) => value + 1);
       }
     }
     const consumeDraft = !queued && (needsStage.length === 0 ||
@@ -1112,11 +1133,11 @@ export function useAsk(deps: AskDeps) {
       sessionId: sessionAtRequest,
       requestId,
       home: preflight?.home ?? null,
-      permission,
+      permission: options?.readOnlyCheck ? "readonly" : permission,
       preflight,
       envChecks,
-      attachments: attachmentsAtRequest,
-      prefs: queued
+      attachments: options?.readOnlyCheck ? [] : attachmentsAtRequest,
+      prefs: options?.readOnlyCheck ? { context: "only", output: chatPrefs.output, picked: [] } : queued
         ? { context: queued.context, output: queued.output, picked: queued.picked }
         : { context: chatPrefs.context, output: chatPrefs.output, picked: pickedForSend },
       focusId: queued || options?.preserveComposer ? null : focusId,
@@ -1172,7 +1193,12 @@ export function useAsk(deps: AskDeps) {
      * 直接执行，或原地生成它缺的那版计划；多个候选 → 让用户指明，绝不新起
      * 任务；其余情况照旧走问答。只在用户**新发**消息时路由（排队派发也算）。
      */
-    if (isNew) {
+    if (options?.readOnlyCheck) {
+      const current = useExtremeStore.getState();
+      if (current.workspaceId !== workspaceAtRequest || current.sessionId !== sessionAtRequest ||
+          current.serverId !== scopeAtRequest.serverId || inFlightRef.current.has(workspaceAtRequest)) return false;
+    }
+    if (isNew && !options?.readOnlyCheck) {
       const taskIds = new Set(ownerMessages.map((message) => message.taskId));
       const visibleTasks = Object.fromEntries(
         Object.entries(stateBefore.tasks).filter(([id]) => taskIds.has(id)),
@@ -1386,7 +1412,7 @@ export function useAsk(deps: AskDeps) {
           ? await manualShellTail(workspaceAtRequest, 120)
           : "";
       let memories: Awaited<ReturnType<typeof opsApi.extremeMemoryList>> = [];
-      const requestedMemory = isNew ? explicitMemory(text) : null;
+      const requestedMemory = isNew && !options?.readOnlyCheck ? explicitMemory(text) : null;
       // 不把带附件、引用或补充动作的请求简化成同一条经验。
       const recoveryId = memoryEnabledAtRequest && recoveryMemoryEnabled && depth === 0 &&
         !options?.taskId && !requestedMemory && !contextCardsForSend.length && !outgoing.length
@@ -1507,7 +1533,7 @@ export function useAsk(deps: AskDeps) {
         // 只读模式无论如何都不提权；其余模式再看独立开关。
         allowSudo: scopeAtRequest.permission !== "readonly" && allowSudoAtRequest,
         ...backupSnapshot(),
-        enabledMcpTools: mcp?.tools ?? [],
+        enabledMcpTools: options?.readOnlyCheck ? [] : mcp?.tools ?? [],
         // 用户勾选 + 本轮按意图启用的技能（安全巡检）：后端据此过滤工具。
         ...(mcp ? { enabledBuiltins: turnBuiltins } : {}),
         // 续跑同一个 taskId：后端从已知累计继续加，不把之前几轮清零。
@@ -1603,7 +1629,7 @@ export function useAsk(deps: AskDeps) {
        * 先探测目标是否真实存在，再把这句话从气泡里剥掉（只留人话）。
        */
       const panelRequest = parsePanelAction(reply.content);
-      if (panelRequest && stillCurrent()) {
+      if (!options?.readOnlyCheck && panelRequest && stillCurrent()) {
         // 归属：这次运行的对话与连接。切走了就记在它自己名下，回来再开。
         const notice = await openPanelFromAction(panelRequest, workspaceAtRequest, sessionAtRequest);
         if (notice) {
@@ -1616,7 +1642,7 @@ export function useAsk(deps: AskDeps) {
         }
       } else if (
         stillCurrent() &&
-        isNew &&
+        isNew && !options?.readOnlyCheck &&
         depth === 0 &&
         !text.startsWith("【") &&
         isLogIntent(text)
@@ -1659,7 +1685,7 @@ export function useAsk(deps: AskDeps) {
        * 执行器只认 `scopeAtRequest`（附件 / 连接 / 计划都是发起时的）：
        * A 切到后台也继续跑，不会拿 B 的状态去替 A 上传。
        */
-      if (actions.length > 0 && depth < 2) {
+      if (!options?.readOnlyCheck && actions.length > 0 && depth < 2) {
         const receipts: string[] = [];
         for (const action of actions) {
           const runner = execRef.current;
@@ -1812,22 +1838,27 @@ export function useAsk(deps: AskDeps) {
       if (state.workspaceId === owner && asking) continue;
       dispatchingRef.current.add(item.id);
       void (async () => {
+        let accepted = false;
         try {
-          const accepted = await askRef.current?.(item.text, 0, undefined, {
+          accepted = (await askRef.current?.(item.text, 0, undefined, {
             queued: item,
             // 一受理就出队：之后的等待属于任务本身，不再是"待发送"。
             onAccepted: () => dropSend(item.id),
-          });
+          })) ?? false;
           if (accepted) return;
           /*
            * 没受理（断连 / 这条对话已经不可用）：**保留**队列项并写明原因。
            * 静默丢掉等于用户排的那句话凭空消失。
            */
-          if (!useExtremeStore.getState().queuedSends.find((entry) => entry.id === item.id)?.error) {
+          const remaining = useExtremeStore.getState().queuedSends.find((entry) => entry.id === item.id);
+          if (remaining && !remaining.error) {
             failSend(item.id, t("这条消息没有发出：检查连接后可以重试。"));
           }
         } finally {
           dispatchingRef.current.delete(item.id);
+          if (!accepted && !useExtremeStore.getState().queuedSends.some((entry) => entry.id === item.id)) {
+            setRunEpoch((value) => value + 1);
+          }
         }
       })();
     }

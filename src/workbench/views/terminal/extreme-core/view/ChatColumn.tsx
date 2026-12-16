@@ -162,7 +162,7 @@ export function ChatColumn({
               sessionId={sessionId ?? undefined}
               onOpenWorkspaceTarget={openWorkspaceTarget}
               onResumeTask={(task) => void resumeTask(task)}
-              onOpenChanges={(task) => openChanges(task.id)}
+              onOpenChanges={(task, changeId) => openChanges(task.id, changeId)}
               onOpenOutput={onOpenOutput}
               onQuote={quoteMessage}
               onEdit={editMessage}

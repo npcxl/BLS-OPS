@@ -197,6 +197,7 @@ export function AgentApprovalCard({
       data-approval-task={approval.taskId}
       /* 精确定位到**这一条**审批：同一任务的多条审批也要能各自滚到位。 */
       data-approval-key={`${approval.taskId}:${approval.callId}`}
+      tabIndex={-1}
       data-phase={phase}
       className="shrink-0 px-4 pt-2 min-[1180px]:px-8"
     >

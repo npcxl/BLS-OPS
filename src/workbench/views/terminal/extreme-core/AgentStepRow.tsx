@@ -130,7 +130,7 @@ export function AgentStepRow({
   uncertain?: boolean;
   onDecide?: (allow: boolean) => void;
   onOpenOutput?: () => void;
-  onOpenChanges?: () => void;
+  onOpenChanges?: (changeId?: string) => void;
 }) {
   const { t } = useTranslation();
   const defaultExpanded =
@@ -146,7 +146,8 @@ export function AgentStepRow({
    * * `denied`   权限 / 审批 / 安全边界拦下，或用户拒绝。
    */
   const internal = step?.category === "internal" || Boolean(part.internal);
-  const userDenied = state === "unexecuted" && (Boolean(part.denied) || approval?.phase === "denied");
+  const userDenied = state === "unexecuted" && step?.blocked !== "withdrawn" &&
+    (Boolean(part.denied) || approval?.phase === "denied");
   // 未执行（含待确认时取消）不是红色"失败"。是否被权限拦下由展开里的原因说明。
   const denied = state === "unexecuted";
   const failed = state === "failed";
@@ -288,7 +289,9 @@ export function AgentStepRow({
             failure={approval.failure}
             stepState={step?.state ?? null}
             onDecide={onDecide}
-            onOpenChanges={onOpenChanges}
+            onOpenChanges={onOpenChanges && approval.approval.changeId
+              ? () => onOpenChanges(approval.approval.changeId ?? undefined)
+              : undefined}
             onOpenOutput={onOpenOutput}
           />
         </div>
@@ -399,6 +402,7 @@ export function AgentStepRun({
   taskEnded = false,
   uncertain = false,
   batchInProgress = false,
+  showLatestFinding = false,
   waitLabel,
   planStep,
   onDecide,
@@ -412,11 +416,12 @@ export function AgentStepRun({
   taskEnded?: boolean;
   uncertain?: boolean;
   batchInProgress?: boolean;
+  showLatestFinding?: boolean;
   waitLabel?: string;
   planStep?: AgentPlanStep;
   onDecide?: (entry: ApprovalEntry, allow: boolean) => void;
   onOpenOutput?: (stepId: string) => void;
-  onOpenChanges?: () => void;
+  onOpenChanges?: (changeId?: string) => void;
 }) {
   const { t } = useTranslation();
   const defaultExpanded =
@@ -548,6 +553,12 @@ export function AgentStepRun({
           : "";
   const meta = [...new Set([currentStatus, ...summary].filter(Boolean))].join(" · ");
   const stage = planStep?.title && planStep.title !== title ? planStep.title : null;
+  const finding = showLatestFinding && !uncertain && !waiting && !expanded
+    ? [...rows].reverse().find((row) =>
+        row.outcome === "success" && row.step?.risk === "read" &&
+        row.step.sourceTool === "run_shell" && Boolean(row.step.stdout?.trim()),
+      )
+    : undefined;
 
   return (
     <div
@@ -600,6 +611,21 @@ export function AgentStepRun({
         )}
         <ChevronRight size={12} className="shrink-0 extreme-core-step-chevron-icon" />
       </button>
+      {finding?.step && (
+        <div className="flex flex-wrap items-baseline gap-x-2 px-6 pb-1 text-11 text-fg-muted">
+          <p role="status" className="min-w-0 flex-1 break-words">
+            <span className="font-medium">{t("最近检查")}</span>
+            {" · "}{clip(firstLine(finding.step.stdout), 160)}
+          </p>
+          <button
+            type="button"
+            className="shrink-0 rounded text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={() => onOpenOutput ? onOpenOutput(finding.step!.id) : setUserExpanded(true)}
+          >
+            {t("查看依据")}
+          </button>
+        </div>
+      )}
       {visibleRows.length > 0 && (
         <div className="extreme-core-step-group-rows" role="list">
           {visibleRows.map((item) => (

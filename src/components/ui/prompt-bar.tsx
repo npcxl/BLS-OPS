@@ -79,6 +79,7 @@ import {
   Tick02Icon
 } from '@hugeicons/core-free-icons';
 export interface PromptBarSource {
+  action?: () => void;
   key: string;
   name: string;
   description?: string;
@@ -875,7 +876,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                       {renderIcon(row.icon, 15)}
                     </span>
                   ) : null}
-                  <span className={open === 'model' ? "min-w-0 truncate text-12 font-medium" : "flex-none text-12 font-medium"}>{row.name}</span>
+                  <span className={open === 'model' ? "min-w-0 truncate text-12 font-medium" : "min-w-0 truncate text-12 font-medium"}>{row.name}</span>
                   {row.description ? (
                     <span className="min-w-0 flex-auto truncate text-11 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
                       {row.description}

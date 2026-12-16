@@ -1,3 +1,4 @@
+import { BUILTIN_MCP_SKILLS } from "../mcp-capabilities";
 import { recoveryHint, RECOVERY_SOURCE } from "../recovery-memory";
 /**
  * 发给模型的完整输入：平台说明 + 预检事实 + 附件清单/正文 + 历史。
@@ -283,6 +284,11 @@ export function buildMessages(
    * 勾选了技能，或用户这句话本身就是安全巡检意图，都按技能要求执行；
    * 普通问题不会被这段提示词改变。
    */
+  for (const skill of BUILTIN_MCP_SKILLS) {
+    if (skill.guidanceEn && ctx.builtins?.includes(skill.id)) {
+      lines.push((en ? "Only when relevant to the request: " : "仅在与本次需求相关时参考：") + (en ? skill.guidanceEn : skill.detail));
+    }
+  }
   if (securityAuditEnabled(ctx.builtins, message.text)) {
     lines.push(securityAuditGuidance(en));
   }

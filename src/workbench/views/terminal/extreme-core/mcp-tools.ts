@@ -6,6 +6,10 @@
  */
 import type { McpServerView } from "@/api/types/mcp";
 
+export function toolChoice(id: string, name: string) {
+  return "tool:" + JSON.stringify([id, name]);
+}
+
 function sanitize(value: string): string {
   const out = Array.from(value)
     .map((ch) => (/[A-Za-z0-9_-]/.test(ch) ? ch : "_"))
@@ -17,6 +21,7 @@ function sanitize(value: string): string {
 export function enabledMcpToolNames(
   servers: McpServerView[],
   onlyServerIds?: Set<string>,
+  choices?: Record<string, boolean>,
 ): string[] {
   const used = new Set<string>();
   const out: string[] = [];
@@ -35,7 +40,8 @@ export function enabledMcpToolNames(
       }
       used.add(exposed);
       // 冲突编号必须按**全部**启用工具算；只收集被选中连接的名字。
-      if (!onlyServerIds || onlyServerIds.has(server.id)) out.push(exposed);
+      if ((!onlyServerIds || onlyServerIds.has(server.id)) &&
+        choices?.[toolChoice(server.id, tool.name)] !== false) out.push(exposed);
     }
   }
   return out;

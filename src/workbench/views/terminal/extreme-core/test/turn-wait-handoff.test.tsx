@@ -88,6 +88,7 @@ async function mountMessages(props: {
   asking: boolean;
   workspaceId?: string;
   tasks?: Record<string, TaskCardModel>;
+  onOpenOutput?: (taskId: string, stepId?: string) => void;
 }) {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -107,6 +108,64 @@ async function mountMessages(props: {
     },
   };
 }
+
+describe("对话中的检查依据和验证结果", () => {
+  it("显示最新的真实检查摘录，可定位到该步骤；中断前的旧结果不会展示", async () => {
+    const step = makeStep({
+      risk: "read", title: "查看展位渲染服务日志", command: "journalctl -u booth-render.service",
+      stdout: "应用连接数据库超时\n下面是完整日志",
+    });
+    const onOpenOutput = vi.fn();
+    const messages: ExtremeMessage[] = [{
+      id: "live-reply", role: "assistant", taskId: "task-1", text: "",
+      parts: [{ kind: "step", id: "p0", taskId: "task-1", stepIndex: 0 }],
+    }];
+    const props = { asking: true, messages, workspaceId: "ws-1", onOpenOutput };
+    const { holder, rerender } = await mountMessages({ ...props, tasks: { "task-1": makeTask([step]) } });
+    expect(holder.textContent).toContain("最近检查 · 应用连接数据库超时");
+    expect(holder.textContent).not.toContain("下面是完整日志");
+    const evidence = [...holder.querySelectorAll("button")].find((button) => button.textContent === "查看依据");
+    expect(evidence).toBeDefined();
+    act(() => evidence!.click());
+    expect(onOpenOutput).toHaveBeenCalledWith("task-1", "agent-0");
+    await rerender({ ...props, tasks: { "task-1": makeTask([{ ...step, stale: true }]) } });
+    expect(holder.textContent).not.toContain("最近检查");
+  });
+
+  it("对话分别显示执行与验证，同名服务在另一台服务器上的记录不会显示为通过", async () => {
+    const write = makeStep({ risk: "write", title: "更新应用配置", serverId: "server-a" });
+    const check = makeStep({ id: "agent-1", risk: "read", title: "检查服务状态", serverId: "server-a" });
+    const messages: ExtremeMessage[] = [{
+      id: "final-reply", role: "assistant", taskId: "task-1", text: "更新完毕。",
+    }];
+    const task = makeTask([write, check], {
+      status: "done",
+      outcome: { level: "verified", reason: "改动后做了只读验证。", evidence: ["#1 更新应用配置", "#2 检查服务状态"] },
+    });
+    const props = { asking: false, messages, workspaceId: "ws-1" };
+    const { holder, rerender } = await mountMessages({ ...props, tasks: { "task-1": task } });
+    const result = () => holder.querySelector('[aria-label="执行与验证"]')?.textContent;
+    expect(result()).toContain("执行情况 · 1 项成功");
+    expect(result()).toContain("验证结果 · 检查服务状态 (通过)");
+    await rerender({ ...props, tasks: { "task-1": { ...task, steps: [write, { ...check, serverId: "server-b" }] } } });
+    expect(result()).toContain("缺少可确认的验证记录");
+    expect(result()).not.toContain("(通过)");
+  });
+
+  it("部署执行成功后，明确显示单独失败的检查", async () => {
+    const task = makeTask([
+      makeStep({ id: "apply", kind: "up", title: "替换前端文件" }),
+      makeStep({ id: "verify", kind: "verify", title: "检查网站响应", state: "failed" }),
+    ], { source: undefined, kind: "deploy", status: "failed" });
+    const { holder } = await mountMessages({
+      asking: false, tasks: { "task-1": task },
+      messages: [{ id: "deploy-result", role: "assistant", taskId: "task-1", text: "部署结果。" }],
+    });
+    const result = holder.querySelector('[aria-label="执行与验证"]')?.textContent;
+    expect(result).toContain("执行情况 · 1 项成功");
+    expect(result).toContain("验证结果 · 检查网站响应 (未通过)");
+  });
+});
 
 describe("turn-wait-state 状态交接纯函数", () => {
   it("工具后有过进度正文时，新的模型请求保留结果反馈，纯对话仍显示初始等待", () => {

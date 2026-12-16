@@ -31,6 +31,7 @@ import { ServiceListCard } from "./ServiceListCard";
 import { stripDuplicateServiceTables } from "./service-list-dedup";
 import {
   hasStepParts,
+  isPendingSteer,
   type MessageNotePart,
   type MessagePart,
   type MessageQuestionPart,
@@ -540,7 +541,7 @@ function TurnTimeline({
   onOpen?: OpenTarget;
   onDecideApproval?: (entry: ApprovalEntry, allow: boolean) => void;
   onOpenOutput?: (taskId: string, stepId: string) => void;
-  onOpenChanges?: (task: TaskCardModel) => void;
+  onOpenChanges?: (task: TaskCardModel, changeId?: string) => void;
   onOpenServiceDetail?: (item: ServiceListItem) => void;
   onAskServiceIntent?: (prompt: string) => unknown;
 }) {
@@ -735,10 +736,11 @@ function TurnTimeline({
             taskEnded={operationEnded}
             uncertain={uncertainTaskId === first.taskId}
             batchInProgress={streaming && block === last && !block.closed}
+            showLatestFinding={streaming && block === last && !operationEnded}
             waitLabel={block === last && stageVisible && waitLabelKey ? t(waitLabelKey) : undefined}
             onDecide={onDecideApproval}
             onOpenOutput={operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
-            onOpenChanges={operationTask && onOpenChanges ? () => onOpenChanges(operationTask) : undefined}
+            onOpenChanges={operationTask && onOpenChanges ? (changeId) => onOpenChanges(operationTask, changeId) : undefined}
           />
         );
       })}
@@ -976,7 +978,7 @@ const MessageRow = memo(function MessageRow({
   onOpenWorkspaceTarget?: OpenTarget;
   onResumeTask?: (task: TaskCardModel) => void;
   /** 「查看实际变更」：在右栏打开这次运行的文件变更。 */
-  onOpenChanges?: (task: TaskCardModel) => void;
+  onOpenChanges?: (task: TaskCardModel, changeId?: string) => void;
   /** 审批表态：按同一步骤的 taskId + callId 原地更新。 */
   onDecideApproval?: (entry: ApprovalEntry, allow: boolean) => void;
   /** 展开的命令：在右侧终端查看真实输出。 */
@@ -1067,7 +1069,10 @@ const MessageRow = memo(function MessageRow({
   if (isLast && (streaming || waiting)) liveTurnRef.current = true;
   const revealFresh = isLast && liveTurnRef.current;
   /** 首段回复的等待：200ms 后才出加载提示，正文/工具一开始就收起。 */
-  const passiveWait = awaitingReply && (!streaming || message.steerPhase === "waiting");
+  const passiveWait = awaitingReply && (!streaming || isPendingSteer(message.steerPhase));
+  const steerWaitLabel = message.steerPhase === "submitting" ? t("正在提交补充…")
+    : message.steerPhase === "waiting" ? t("已补充给当前任务，等待当前步骤结束…")
+    : t("正在处理…");
   const initialWaitLabelKey = resolveTurnWaitLabel({
     allowWait: !suppressWait,
     streaming: streaming || awaitingReply,
@@ -1240,8 +1245,8 @@ const MessageRow = memo(function MessageRow({
       )}
       {waiting ? (
         passiveWait && !suppressWait ? (
-          <p className="extreme-core-reply-wait text-12 text-fg-muted">
-            {t(message.steerPhase === "waiting" ? "已发送，等待当前步骤结束…" : "正在处理…")}
+          <p className="extreme-core-reply-wait text-12 text-fg-muted" role="status">
+            {steerWaitLabel}
           </p>
         ) : thinking ? (
           <div
@@ -1252,11 +1257,9 @@ const MessageRow = memo(function MessageRow({
             <ReplyLoader
               label={
                 awaitingReply
-                  ? message.steerPhase === "waiting"
-                    ? t("已发送，等待当前步骤结束…")
-                    : message.steerPhase === "applied"
-                      ? t("已应用，正在处理…")
-                      : t("正在处理…")
+                  ? message.steerPhase === "applied"
+                    ? t("已应用，正在处理…")
+                    : steerWaitLabel
                   : t(initialWaitLabelKey ?? "思考中")
               }
             />
@@ -1467,11 +1470,17 @@ const MessageRow = memo(function MessageRow({
               onOpenTarget={onOpenWorkspaceTarget}
               onResume={onResumeTask}
               onOpenChanges={onOpenChanges}
+              onOpenOutput={onOpenOutput ? (stepId) => onOpenOutput(task.id, stepId) : undefined}
             />
           )
           : (
             <div className="w-full max-w-[560px]">
-              <MemoTaskCardView task={task} onPreview={onPreview} onResume={onResumeTask} />
+              <MemoTaskCardView
+                task={task}
+                onPreview={onPreview}
+                onResume={onResumeTask}
+                onOpenOutput={onOpenOutput ? (stepId) => onOpenOutput(task.id, stepId) : undefined}
+              />
             </div>
           )
       )}
@@ -1556,7 +1565,7 @@ export const MessageList = memo(function MessageList({
   /** 从检查点恢复中断 / 失败的任务。 */
   onResumeTask?: (task: TaskCardModel) => void;
   /** 「查看实际变更」：在右栏打开这次运行的文件变更。 */
-  onOpenChanges?: (task: TaskCardModel) => void;
+  onOpenChanges?: (task: TaskCardModel, changeId?: string) => void;
   /** 审批表态（允许 / 拒绝）：原地更新同一步骤的状态。 */
   onDecideApproval?: (allow: boolean, callId: string, taskId: string) => void;
   /** 展开的命令：在右侧终端查看。 */
@@ -1641,7 +1650,7 @@ export const MessageList = memo(function MessageList({
     [],
   );
   const openChanges = useCallback(
-    (task: TaskCardModel) => handlers.current.onOpenChanges?.(task),
+    (task: TaskCardModel, changeId?: string) => handlers.current.onOpenChanges?.(task, changeId),
     [],
   );
   const decideApproval = useCallback(
@@ -1678,7 +1687,7 @@ export const MessageList = memo(function MessageList({
     if (!asking) return undefined;
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index];
-      if (message.role === "assistant" && !message.local && message.steerPhase !== "waiting" &&
+      if (message.role === "assistant" && !message.local && !isPendingSteer(message.steerPhase) &&
           (!activeTaskId || message.taskId === activeTaskId)) return message;
     }
     return undefined;
@@ -1872,6 +1881,7 @@ export const MessageList = memo(function MessageList({
                 onOpenTarget={openTarget}
                 onResume={resumeTask}
                 onOpenChanges={openChanges}
+                onOpenOutput={onOpenOutput ? (stepId) => openOutput(task.id, stepId) : undefined}
               />
             ) : (
               <div key={task.id} className="max-w-[560px]">
@@ -1879,6 +1889,7 @@ export const MessageList = memo(function MessageList({
                   task={task}
                   onPreview={preview}
                   onResume={resumeTask}
+                  onOpenOutput={onOpenOutput ? (stepId) => openOutput(task.id, stepId) : undefined}
                 />
               </div>
             ),

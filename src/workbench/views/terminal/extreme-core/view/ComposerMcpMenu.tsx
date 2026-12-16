@@ -1,5 +1,5 @@
 /**
- * 输入框底栏的「MCP · 已启用 N 项」：紧凑多选菜单。
+ * 输入框底栏按来源统计可用且选中的技能和连接。
  *
  * 勾选表示允许模型使用这类能力；具体操作仍然受任务权限（只读 / 按需 /
  * 完全）与审批约束。取消过的项写进会话存储，重连、重探、返回会话都保持。
@@ -65,7 +65,7 @@ function CapabilityRow({
 }) {
   const { t } = useTranslation();
   const status = statusText(row, t);
-  const disabled = row.kind === "builtin" && !row.enabled && !row.available;
+  const disabled = row.status === "bound-away" || (row.kind === "builtin" && !row.enabled && !row.available);
   const hasError = row.status === "probe-error" || row.status === "error" || row.status === "no-tools" || Boolean(checkError);
   const dotClass = hasError
     ? "bg-warning"
@@ -132,6 +132,7 @@ function CapabilityRow({
             </button>
           )}
         </div>
+        {row.probeHint && <p className="mt-0.5 text-11 leading-4 text-fg-muted">{t(row.probeHint)}</p>}
         {(checkError || (row.status === "error" && row.detail)) && (
           <p className="mt-1 break-words rounded-md bg-warning/[0.08] px-2 py-1 text-10 leading-4 text-fg-muted">
             {checkError || row.detail}
@@ -160,6 +161,25 @@ export function ComposerMcpMenu({
   const problems = connections.filter((row) => row.status !== "off" && (
     row.status === "error" || row.status === "no-tools" || state.checkErrors?.[row.id.slice(4)]
   ));
+  const otherConnections = connections.filter((row) => !problems.includes(row));
+  const connectionCount = connections.filter((row) => row.enabled && row.available).length;
+  const summary = t("内置 {{skills}} · MCP {{connections}}", {
+    skills: state.selectedBuiltins.length, connections: connectionCount,
+  });
+  const renderConnection = (row: McpCapabilityRow) => {
+    const id = row.id.slice(4);
+    return (
+      <CapabilityRow
+        key={row.id}
+        row={row}
+        onToggle={(on) => state.toggle(row.id, on)}
+        onManage={() => { setOpen(false); onManage(); }}
+        checking={checks.has(id)}
+        checkError={row.status === "off" ? undefined : state.checkErrors?.[id]}
+        onRetry={() => void state.checkMcp?.(id)}
+      />
+    );
+  };
 
   return (
     <>
@@ -168,12 +188,13 @@ export function ComposerMcpMenu({
         type="button"
         data-testid="composer-mcp"
         aria-label={t("MCP 能力")}
+        title={summary}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-10 transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-accent",
-          problems.length > 0 || state.probeFailed
+          "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-10 transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-accent",
+          problems.length > 0 || state.probeFailed || state.serversError
             ? "bg-warning/10 text-warning hover:bg-warning/15"
             : state.enabledCount > 0
             ? "bg-accent/10 text-accent hover:bg-accent/15"
@@ -181,11 +202,8 @@ export function ComposerMcpMenu({
         )}
       >
         {state.probing || state.checkingMcp || checks.size > 0 ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" /> : <Plug size={11} />}
-        <span className="shrink-0">MCP</span>
-        <span className="shrink-0 tabular-nums">
-          · {state.enabledCount > 0 ? t("已启用 {{n}} 项", { n: state.enabledCount }) : t("未启用")}
-        </span>
-        {state.probeFailed && <span role="status">· {t("检测失败")}</span>}
+        <span className="truncate tabular-nums">{summary}</span>
+        {(state.probeFailed || state.serversError) && <span className="shrink-0" role="status">· {state.serversError ? t("读取失败") : t("检测失败")}</span>}
         {problems.length > 0 && <span className="shrink-0" role="status">· {t("{{n}} 项异常", { n: problems.length })}</span>}
       </button>
 
@@ -201,9 +219,25 @@ export function ComposerMcpMenu({
           role="group"
           aria-label={t("MCP 能力")}
         >
+          {state.serversError && (
+            <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-10 text-warning">
+              <span className="min-w-0 break-words">
+                {t("MCP 连接读取失败：{{error}}", { error: state.serversError })}
+              </span>
+              <button type="button" className="text-accent hover:underline" onClick={() => state.refresh()}>
+                {t("重试")}
+              </button>
+            </div>
+          )}
+          {problems.length > 0 && (
+            <div className="mb-1 rounded-lg bg-warning/[0.05] py-1">
+              <div className="px-2 text-11 font-medium text-warning">{t("异常连接")} · {problems.length}</div>
+              {problems.map(renderConnection)}
+            </div>
+          )}
           <div className="flex items-center justify-between px-2 pb-1 pt-0.5">
             <span className="text-10 font-medium text-fg-subtle">
-              {t("内置运维技能")}
+              {t("内置运维技能")} · {state.selectedBuiltins.length}
             </span>
             <span className="flex items-center gap-1.5">
               {state.probing && <span className="text-10 text-fg-subtle">{t("检查环境…")}</span>}
@@ -217,6 +251,9 @@ export function ComposerMcpMenu({
               </button>
             </span>
           </div>
+          <p className="px-2 pb-1 text-10 leading-4 text-fg-muted">
+            {t("部分技能共用命令工具。勾选只影响工具选择，操作仍受会话权限限制。")}
+          </p>
           {state.probeFailed && <p role="status" className="px-2 py-1 text-11 text-warning">{t("环境检测失败，基础技能仍可使用。请重新检测。")}</p>}
           {builtins.map((row) => (
             <CapabilityRow
@@ -231,7 +268,7 @@ export function ComposerMcpMenu({
           ))}
 
           <div className="mt-1.5 flex items-center justify-between border-t border-line/60 px-2 pb-1 pt-2 text-10 font-medium text-fg-subtle">
-            <span>{t("已连接 MCP")}</span>
+            <span>{t("外接 MCP")} · {t("{{n}} 个工具", { n: state.selectedToolNames.length })}</span>
             <button
               type="button"
               disabled={state.checkingMcp}
@@ -246,39 +283,12 @@ export function ComposerMcpMenu({
               {t("正在加载 MCP 连接…")}
             </p>
           )}
-          {state.serversError && (
-            <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-10 text-warning">
-              <span className="min-w-0 break-words">
-                {t("MCP 连接读取失败：{{error}}", { error: state.serversError })}
-              </span>
-              <button
-                type="button"
-                className="text-accent hover:underline"
-                onClick={() => state.refresh()}
-              >
-                {t("重试")}
-              </button>
-            </div>
-          )}
           {!state.serversLoading && !state.serversError && connections.length === 0 ? (
             <p className="px-2 py-1.5 text-10 text-fg-subtle">
               {t("还没有连接。先从市场添加一个，或自定义远程 / 本地服务。")}
             </p>
           ) : (
-            connections.map((row) => (
-              <CapabilityRow
-                key={row.id}
-                row={row}
-                onToggle={(on) => state.toggle(row.id, on)}
-                onManage={() => {
-                  setOpen(false);
-                  onManage();
-                }}
-                checking={checks.has(row.id.slice(4))}
-                checkError={row.status === "off" ? undefined : state.checkErrors?.[row.id.replace(/^mcp:/, "")]}
-                onRetry={() => void state.checkMcp?.(row.id.replace(/^mcp:/, ""))}
-              />
-            ))
+            otherConnections.map(renderConnection)
           )}
         </div>
         <div className="flex items-center justify-between gap-2 border-t border-line/60 px-2 py-1.5">

@@ -11,6 +11,7 @@ import { reportStatusLabel } from "./execution-report";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { TaskSteps } from "./TaskSteps";
+import { TaskRunResult } from "./TaskRunResult";
 import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
 import { deployStepOutcome, distributionLabels, tallyOutcomes } from "./step-state";
 import { durationText } from "./format-time";
@@ -86,6 +87,7 @@ export function AgentActivity({
   onOpenTarget,
   onResume,
   onOpenChanges,
+  onOpenOutput,
   hideSteps = false,
   hideResume = false,
 }: {
@@ -97,6 +99,7 @@ export function AgentActivity({
   onResume?: (task: TaskCardModel) => void;
   /** 「查看实际变更」：在右栏打开这次运行的文件变更（回读后的 Diff）。 */
   onOpenChanges?: (task: TaskCardModel) => void;
+  onOpenOutput?: (stepId: string) => void;
   /**
    * 步骤已经按发生顺序画在正文之间：这里只保留产物 / 结果 / 变更入口，
    * 不再重复一份折叠的步骤列表。
@@ -121,6 +124,7 @@ export function AgentActivity({
    * 稳定），不能在这里写 `?? []` —— 每次渲染一个新数组会让 zustand 反复重渲。
    */
   const reports = useExtremeStore((state) => state.reports[task.id]);
+  const runResult = <TaskRunResult task={task} onOpenOutput={onOpenOutput} />;
   /*
    * 步骤已经在时间线里：这里不再画折叠卡，只保留仍然有用的入口。
    * 没有产物 / 结果 / 变更 / 续跑时整块不渲染（也不留常驻计数）。
@@ -129,9 +133,9 @@ export function AgentActivity({
     const canResume = Boolean(!hideResume && onResume && canResumeFromCheckpoint(task));
     const canChanges = Boolean(onOpenChanges && hasFileWrites(task) && settled(task));
     const hasArtifacts = Boolean(onPreview && task.artifacts.length > 0);
-    if (!reports?.length && !canResume && !canChanges && !hasArtifacts) return null;
     return (
       <>
+        {runResult}
         {hasArtifacts && onPreview && (
           <div className="flex flex-wrap gap-1 px-1">
             {task.artifacts.map((artifact) => (
@@ -255,6 +259,7 @@ export function AgentActivity({
           )}
         </div>
       </Think>
+      {runResult}
       {onResume && canResumeFromCheckpoint(task) && (
         <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-11">
           <Button variant="ghost" size="xs" className="gap-1 text-accent" onClick={() => onResume(task)}>

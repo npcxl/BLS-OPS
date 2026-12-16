@@ -42,6 +42,7 @@ function state(overrides: Partial<McpCapabilityState> = {}): McpCapabilityState 
         id: "builtin:nginx",
         kind: "builtin",
         name: "Nginx / 站点排查",
+        probeHint: "未检测到 nginx 命令或 /etc/nginx 目录",
         source: "BLS-OPS 内置",
         detail: "",
         available: false,
@@ -105,6 +106,7 @@ describe("输入区 MCP 菜单", () => {
     const checkMcp = vi.fn().mockResolvedValue(undefined);
     const data = state({
       checkMcp,
+      selectedBuiltins: [],
       rows: [{ id: "mcp:k8s", kind: "mcp", name: "Kubernetes", source: "本地进程",
         detail: "启动失败", available: false, enabled: true, status: "error" }],
       enabledCount: 0,
@@ -115,7 +117,10 @@ describe("输入区 MCP 菜单", () => {
       await act(async () => root.render(<ComposerMcpMenu state={data} onOpenMarket={() => undefined} onManage={() => undefined} />));
       const menu = holder.querySelector<HTMLButtonElement>('[data-testid="composer-mcp"]')!;
       expect(menu.textContent).toContain("1 项异常");
+      expect(menu.textContent).toContain("内置 0 · MCP 0");
       await act(async () => menu.click());
+      expect(document.querySelectorAll('[data-testid="mcp-cap-mcp:k8s"]')).toHaveLength(1);
+      expect(document.body.textContent).toMatch(/异常连接.*Kubernetes.*内置运维技能/s);
       expect(document.body.textContent).toContain("启动失败");
       const retry = Array.from(document.querySelectorAll("button")).find((button) =>
         button.textContent?.trim() === "重新检测" && button.closest("div")?.textContent?.includes("连接失败"));
@@ -142,10 +147,11 @@ describe("输入区 MCP 菜单", () => {
 
     try {
       const button = holder.querySelector<HTMLButtonElement>('[data-testid="composer-mcp"]')!;
-      expect(button.textContent).toContain("已启用 1 项");
+      expect(button.textContent).toContain("内置 1 · MCP 0");
       await act(async () => button.click());
       expect(document.body.textContent).toContain("内置运维技能");
-      expect(document.body.textContent).toContain("已连接 MCP");
+      expect(document.body.textContent).toContain("外接 MCP · 0 个工具");
+      expect(document.body.textContent).toContain("未检测到 nginx 命令或 /etc/nginx 目录");
       expect(document.body.textContent).toContain("Grafana · 生产");
       expect(document.body.textContent).toContain("6 个工具");
       expect(document.body.textContent).toContain("当前服务器不可用");

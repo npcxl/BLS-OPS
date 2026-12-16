@@ -88,7 +88,17 @@ fn default_workspace_scope() -> String {
     "workspace".to_string()
 }
 
-/// MCP 连接只有全局作用域：可用范围由任务权限决定，不由服务器绑定决定。
+mod preview;
+pub use preview::preview_capability;
+
+// Legacy server/workspace entries have historically been global. Only newly
+// selected explicit restrictions change visibility.
+fn effective_binding(scope: McpScope) -> McpScope {
+    match scope.scope.as_str() {
+        "global" | "workspace" | "server" => global_scope(),
+        _ => scope,
+    }
+}
 fn global_scope() -> McpScope {
     McpScope {
         scope: "global".to_string(),
@@ -373,6 +383,8 @@ pub struct McpResourceDef {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct McpPromptDef {
+    #[serde(default)]
+    pub arguments: Vec<Value>,
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -636,6 +648,9 @@ pub fn revalidate_binding(
     if let Some(db) = db {
         let fresh =
             load_config(db, &binding.server_id).map_err(|_| McpReject::ConfigUnavailable)?;
+        if fresh.binding != effective_binding(binding.config.binding.clone()) {
+            return Err(McpReject::ConfigUnavailable);
+        }
         if !fresh.enabled {
             return Err(McpReject::Disabled);
         }
@@ -701,8 +716,7 @@ fn load_servers(conn: &Connection) -> Result<Vec<McpServerConfig>> {
     for row in rows {
         let payload = row?;
         if let Ok(mut config) = serde_json::from_str::<McpServerConfig>(&payload) {
-            // 旧版本按服务器 / 任务绑定的记录也统一当成全局；保存时会落成 global。
-            config.binding = global_scope();
+            config.binding = effective_binding(config.binding);
             resolve_registry_entrypoint(&mut config);
             out.push(config);
         }
@@ -719,7 +733,7 @@ fn load_one(conn: &Connection, id: &str) -> Result<McpServerConfig> {
         )
         .context("找不到这个 MCP 服务")?;
     let mut config: McpServerConfig = serde_json::from_str(&payload).context("MCP 服务配置损坏")?;
-    config.binding = global_scope();
+    config.binding = effective_binding(config.binding);
     resolve_registry_entrypoint(&mut config);
     Ok(config)
 }
@@ -752,7 +766,7 @@ pub fn draft_config(input: McpServerInput) -> Result<McpServerConfig> {
         id: input.id.clone().unwrap_or_else(|| "draft".to_string()),
         name: input.name,
         catalog_id: input.catalog_id,
-        binding: global_scope(),
+        binding: effective_binding(input.binding),
         default_enabled: input.default_enabled,
         transport,
         command: input.command.trim().to_string(),
@@ -844,7 +858,7 @@ pub fn save(db: &AppDb, input: McpServerInput) -> Result<McpServerConfig> {
         id,
         name: name.to_string(),
         catalog_id: input.catalog_id,
-        binding: global_scope(),
+        binding: effective_binding(input.binding),
         default_enabled: input.default_enabled,
         transport,
         command: input.command.trim().to_string(),
@@ -1222,6 +1236,7 @@ fn parse_resource(value: &Value) -> McpResourceDef {
 
 fn parse_prompt(value: &Value) -> McpPromptDef {
     McpPromptDef {
+        arguments: value.get("arguments").and_then(Value::as_array).cloned().unwrap_or_default(),
         name: value
             .get("name")
             .and_then(Value::as_str)
@@ -1271,8 +1286,7 @@ pub fn bindings_for(
     let servers = load_servers(&conn)?;
     let mut out = Vec::new();
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // 作用域：全部已启用且验证通过的实例都可参与任何任务（权限另行校验）。
-    let _ = (server_id, workspace_id);
+    // Assign collision suffixes before filtering to preserve frontend tool names.
     for server in servers
         .into_iter()
         // 未验证 / 连接失败 / 工具发现失败的实例不注入工具。
@@ -1290,7 +1304,7 @@ pub fn bindings_for(
                 );
                 index += 1;
             }
-            if !wanted.contains(exposed.as_str()) {
+            if !wanted.contains(exposed.as_str()) || !binding_allows(&server.binding, server_id, workspace_id) {
                 continue;
             }
             out.push(McpBinding {
@@ -1312,14 +1326,17 @@ pub fn bindings_for(
     Ok(out)
 }
 
-/// 兼容旧调用：MCP 现在只有全局作用域，任何服务器 / 任务都可用。
-/// 实际可调用范围由会话权限、连接启用状态和工具级权限决定。
-pub fn binding_allows(
-    _scope: &McpScope,
-    _server_id: Option<&str>,
-    _workspace_id: Option<&str>,
-) -> bool {
-    true
+pub fn binding_allows(scope: &McpScope, server_id: Option<&str>, workspace_id: Option<&str>) -> bool {
+    let matches = |bound: Option<&str>, current: Option<&str>| {
+        bound.is_some_and(|id| !id.trim().is_empty() && Some(id) == current)
+    };
+    match scope.scope.as_str() {
+        "global" | "server" | "workspace" => true,
+        "onlyServer" => matches(scope.server_id.as_deref(), server_id),
+        "onlyWorkspace" => matches(scope.workspace_id.as_deref(), workspace_id)
+            && matches(scope.server_id.as_deref(), server_id),
+        _ => false,
+    }
 }
 
 /// 执行前重新读一遍配置（含钥匙串里的令牌），并确认服务仍在启用。
@@ -2517,7 +2534,7 @@ mod tests {
     }
 
     #[test]
-    fn new_connections_are_forced_to_global_scope() {
+    fn legacy_connection_inputs_keep_global_scope() {
         let input = McpServerInput {
             name: "demo".to_string(),
             transport: "http".to_string(),

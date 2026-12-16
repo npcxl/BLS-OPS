@@ -21,6 +21,10 @@ import type {
   ServiceListPayload,
 } from "@/api/types/agent";
 
+export function isPendingSteer(phase?: "submitting" | "waiting" | "applied"): boolean {
+  return phase === "submitting" || phase === "waiting";
+}
+
 export interface MessageTextPart {
   kind: "text";
   id: string;

@@ -199,6 +199,7 @@ pub fn builtin_tool_allowed(name: &str, builtins: Option<&[String]>) -> bool {
         // 用户关掉服务发现后，这张卡片也不该还留在工具清单里。
         "run_shell" | "shell" | "discover_services" | "show_service_list" => [
             "inspect", "security", "logs", "docker", "nginx", "systemd", "dns", "database",
+            "cluster", "git", "release", "resources", "timers", "backups", "apps", "latency",
         ]
         .iter()
         .any(|id| has(id)),

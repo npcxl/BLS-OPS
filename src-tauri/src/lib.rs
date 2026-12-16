@@ -548,6 +548,8 @@ pub fn run() {
             commands::mcp_server_list,
             commands::mcp_server_save,
             commands::mcp_server_delete,
+            commands::extreme_export_report,
+            commands::mcp_preview,
             commands::mcp_server_test,
             commands::mcp_server_test_draft,
             commands::mcp_registry_search,

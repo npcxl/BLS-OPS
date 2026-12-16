@@ -223,6 +223,12 @@
  */
 .extreme-core {
   --extreme-chat-max-w: 50rem;
+  --extreme-chat-inline-padding: 16px;
+}
+@media (min-width: 1180px) {
+  .extreme-core {
+    --extreme-chat-inline-padding: 2rem;
+  }
 }
 @media (min-width: 1440px) {
   .extreme-core {
@@ -1316,7 +1322,8 @@
   .extreme-core-messages { gap: 14px; }
 }
 
-.extreme-core-composer-wrap { width: 100%; padding: 8px 16px 14px; }
+.extreme-core-composer-wrap { width: 100%; padding: 8px var(--extreme-chat-inline-padding) 14px; }
+.extreme-core-approval-navigation { padding: 4px var(--extreme-chat-inline-padding) 0; }
 
 .extreme-attachment-send-progress {
   display: block;
@@ -1333,7 +1340,7 @@
  * 排队消息卡（参考 Antigravity）：独立圆角浮卡与输入卡同宽对齐，
  * 之间留 8px 呼吸间隙与轻投影，保持舒展简洁。
  */
-.extreme-core-send-queue { width: 100%; padding: 4px 16px 0; }
+.extreme-core-send-queue { width: 100%; padding: 4px var(--extreme-chat-inline-padding) 0; }
 .extreme-core-queue-tray {
   width: 100%;
   max-width: var(--extreme-chat-max-w);
@@ -1344,9 +1351,6 @@
   box-shadow: 0 6px 22px -8px rgb(0 0 0 / 0.45);
 }
 .extreme-core-send-queue + .extreme-core-composer-wrap { padding-top: 6px; }
-@media (min-width: 1180px) {
-  .extreme-core-send-queue { padding-inline: 2rem; }
-}
 .extreme-core[data-welcome="true"] .extreme-core-send-queue { display: none; }
 .extreme-core[data-welcome="true"] .extreme-core-composer-wrap { padding: 0; }
 .extreme-core-composer-meta {
@@ -1356,22 +1360,6 @@
 .extreme-core-composer-meta:hover,
 .extreme-core-composer-meta:focus-within {
   opacity: 1;
-}
-/*
- * 输入框与正文**同一条边**：宽屏下都留 2rem。
- *
- * 这条必须写在基础 `padding` 之后 —— 同优先级下后写的 shorthand 会把
- * 前面的 `padding-inline` 复位成 16px，结果正文 32、输入框 16，宽屏下
- * 输入框比正文宽出一截（这次的"宽度异常"就是这么来的）。
- */
-@media (min-width: 1180px) {
-  .extreme-core-composer-wrap {
-    padding-inline: 2rem;
-  }
-  /* 欢迎页不要内边距：输入区在那里是整块居中，加了反而缩一圈。 */
-  .extreme-core[data-welcome="true"] .extreme-core-composer-wrap {
-    padding: 0;
-  }
 }
 
 /*
@@ -1400,7 +1388,8 @@
  * `main` 的子元素。
  */
 .extreme-core-content:has(> aside[data-pane-view="expanded"]) .extreme-core-composer-wrap,
-.extreme-core-content:has(> aside[data-pane-view="expanded"]) .extreme-core-send-queue {
+.extreme-core-content:has(> aside[data-pane-view="expanded"]) .extreme-core-send-queue,
+.extreme-core-content:has(> aside[data-pane-view="expanded"]) .extreme-core-approval-navigation {
   display: none;
 }
 

@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { McpServerView } from "@/api/types/mcp";
-import {
-  bindingMatches,
-  selectionForScope,
-} from "../view/use-mcp-capabilities";
+import { bindingMatches, selectionForScope } from "../view/use-mcp-capabilities";
+import { toolChoice } from "../mcp-tools";
 import { mcpSessionKey } from "@/stores/extreme-mcp-selection";
 
 function server(overrides: Partial<McpServerView> = {}): McpServerView {
@@ -37,6 +35,21 @@ function server(overrides: Partial<McpServerView> = {}): McpServerView {
 }
 
 describe("MCP 新任务默认勾选", () => {
+  it("显式对话范围要求同时匹配服务器，工具选择独立于全局开关", () => {
+    const item = server({ binding: { scope: "onlyWorkspace", serverId: "A", workspaceId: "w" } });
+    expect(bindingMatches(item, "B", "w")).toBe(false);
+    expect(bindingMatches(item, "A", "other")).toBe(false);
+    expect(bindingMatches(item, "A", null)).toBe(false);
+    expect(bindingMatches(item, "A", "w")).toBe(true);
+    const input = { workspaceId: "w", serverId: "A", servers: [item], probe: null, connected: true };
+    expect(selectionForScope({ ...input, bySession: {} })).toMatchObject({ tools: ["mcp__a__read"] });
+    const key = mcpSessionKey("w", "A");
+    expect(
+      selectionForScope({ ...input, bySession: { [key]: { [toolChoice("a", "read")]: false } } }),
+    ).toMatchObject({ tools: [] });
+    expect(selectionForScope({ ...input, serverId: "B", bySession: {} })).toMatchObject({ tools: [] });
+  });
+
   it("服务器绑定的默认勾选在首条消息就生效，不依赖当前渲染的 workspace", () => {
     const result = selectionForScope({
       workspaceId: "task-2",

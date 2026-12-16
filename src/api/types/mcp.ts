@@ -12,7 +12,7 @@ export interface McpKeyValue {
 
 /** 连接实例绑定的范围。 */
 export interface McpScope {
-  scope: "server" | "workspace" | "global";
+  scope: "server" | "workspace" | "global" | "onlyServer" | "onlyWorkspace";
   serverId?: string | null;
   workspaceId?: string | null;
 }
@@ -37,6 +37,7 @@ export interface McpResourceDef {
 }
 
 export interface McpPromptDef {
+  arguments?: { name: string; required?: boolean; description?: string }[];
   name: string;
   description?: string | null;
 }

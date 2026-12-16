@@ -56,6 +56,7 @@ export function McpBuiltinSection({ state, serverName }: {
                   <span className={cn("text-11", row.status === "probe-error" ? "text-warning" : "text-fg-muted")}>{status}</span>
                 </span>
                 <span className="mt-1 block text-12 leading-5 text-fg-muted">{t(skill.summary)}</span>
+                {row.probeHint && <span className="mt-1 block text-11 text-fg-muted">{t(row.probeHint)}</span>}
               </span>
             </label>
           );

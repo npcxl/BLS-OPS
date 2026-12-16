@@ -106,7 +106,7 @@ function composerText(holder: HTMLElement): string {
 const SESSION = "extreme-att";
 const PATH = "/etc/nginx/nginx.conf";
 
-it.each([true, false])("附件上传等待状态随发送结果收敛（上传成功=%s）", async (succeeds) => {
+it.each(["success", "cancel", "retry", "remove"] as const)("附件待发送可以完成、撤回或恢复：%s", async (scenario) => {
   const attachment: ExtremeAttachment = {
     id: "pending-dist",
     name: "dist.zip",
@@ -130,7 +130,7 @@ it.each([true, false])("附件上传等待状态随发送结果收敛（上传�
   const root = createRoot(holder);
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
-  useExtremeStore.getState().enter(`srv-att-pending-${succeeds}`, "测试", `${SESSION}-${succeeds}`, "root@test:22");
+  useExtremeStore.getState().enter(`srv-att-pending-${scenario}`, "测试", `${SESSION}-${scenario}`, "root@test:22");
   useExtremeStore.getState().ensureWorkspace();
   useExtremeStore.getState().setAttachments(() => [attachment]);
   const text = "帮我分析这个压缩包";
@@ -150,15 +150,46 @@ it.each([true, false])("附件上传等待状态随发送结果收敛（上传�
     });
     expect(composerText(holder)).toContain("正在完成上传");
     expect(run).not.toHaveBeenCalled();
+    const click = async (label: string) => {
+      const buttons = holder.querySelectorAll<HTMLButtonElement>("[data-extreme-composer] button");
+      const button = [...buttons].find((item) => item.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    const uploaded: ExtremeAttachment = { ...attachment, uploadState: "uploaded", remotePath: "/tmp/dist.zip" };
+    if (scenario === "cancel") {
+      await click("取消发送");
+      expect(composerText(holder)).toContain("已取消发送");
+      expect(progress()).toBeNull();
+      expect(holder.querySelector("textarea")?.value).toBe(text);
+      await act(async () => complete(uploaded));
+      expect(run).not.toHaveBeenCalled();
+      return;
+    }
+    const succeeds = scenario === "success";
     await act(async () => complete(succeeds
-      ? { ...attachment, uploadState: "uploaded", remotePath: "/tmp/dist.zip" }
+      ? uploaded
       : { ...attachment, uploadState: "local", remoteError: "connection lost" }));
     await flush();
     expect(progress()).toBeNull();
     expect(run).toHaveBeenCalledTimes(succeeds ? 1 : 0);
     if (!succeeds) {
-      expect(holder.textContent).toContain("消息未发送");
+      expect(composerText(holder)).toContain("附件「dist.zip」上传失败，消息未发送");
       expect(holder.querySelector("textarea")?.value).toBe(text);
+      if (scenario === "retry") {
+        upload.mockResolvedValueOnce(uploaded);
+        await click("重试发送");
+        expect(upload).toHaveBeenCalledTimes(2);
+      } else {
+        await click("移除此附件");
+        expect(composerText(holder)).not.toContain("dist.zip");
+        expect(holder.querySelector("textarea")?.value).toBe(text);
+        expect(run).not.toHaveBeenCalled();
+        await submit(holder, text);
+        expect(upload).toHaveBeenCalledTimes(1);
+      }
+      await flush();
+      expect(run).toHaveBeenCalledTimes(1);
     }
   } finally {
     await act(async () => root.unmount());

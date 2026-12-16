@@ -1320,6 +1320,13 @@ export const opsApi = {
     invoke<McpServerView>("mcp_server_save", { request }),
   mcpServerDelete: (id: string) => invoke<void>("mcp_server_delete", { id }),
   /** 测试连接并刷新能力（会更新服务状态与工具列表）。 */
+  extremeExportReport: (content: string) => invoke<boolean>("extreme_export_report", { content }),
+
+  mcpPreview: (request: {
+    id: string; method: "resources/read" | "prompts/get" | "tools/call"; target: string;
+    arguments: Record<string, unknown>; serverId: string | null; workspaceId: string | null;
+  }) => invoke<Record<string, unknown>>("mcp_preview", { ...request }),
+
   mcpServerTest: (id: string) => invoke<McpTestResult>("mcp_server_test", { id }),
   /** 未保存配置的连接测试：表单里先测再存。 */
   mcpServerTestDraft: (request: McpServerInput) =>

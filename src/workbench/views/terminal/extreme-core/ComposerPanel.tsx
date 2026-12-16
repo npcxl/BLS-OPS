@@ -500,7 +500,7 @@ export function ComposerPanel({
             {
               key: "mcp",
               name: t("管理 MCP 连接"),
-              description: t("配置外部工具与内置能力"),
+              description: t("配置技能与外部工具"),
               action: onManageMcp,
             },
           ]

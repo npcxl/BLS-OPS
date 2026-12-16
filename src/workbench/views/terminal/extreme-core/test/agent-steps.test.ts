@@ -48,6 +48,14 @@ function finished(overrides: Partial<AgentEvent> = {}): AgentEvent {
 }
 
 describe("Agent 事件合并", () => {
+  it("保留本次调用的技能，支持从终态事件和快照恢复", () => {
+    const initial = mergeAgentStep([], started({ skillId: "logs" }));
+    expect(toDeploySteps(mergeAgentStep(initial, finished()), t)[0].skillId).toBe("logs");
+    const late = mergeAgentStep(mergeAgentStep([], started()), finished({ skillId: "git" }));
+    expect(toDeploySteps(late, t)[0].skillId).toBe("git");
+    expect(toDeploySteps(mergeAgentStep([], finished()), t)[0].skillId).toBeUndefined();
+  });
+
   it("开始 → 增量 → 结束都落在同一个 index 上", () => {
     let steps: AgentStep[] = [];
     steps = mergeAgentStep(steps, started());
@@ -561,4 +569,23 @@ describe("终态事件与快照的步骤来源", () => {
     const snapshot = { taskId: "task-1", status: "success", steps: restored } as unknown as AgentSnapshot;
     expect(stepsForEvent([], snapshot, { taskId: "task-1", kind: "finished" })).toBe(restored);
   });
+});
+
+it("用途在待确认、执行和历史详情一致，保留原风险，明确的操作摘要不被模型覆盖", () => {
+  const summary = "Cannot tell what this command does: certbot renew --dry-run";
+  const impact = "This step: Test certificate renewal (expected: challenge passes); Impact cannot be determined: part of the command could not be parsed; review the command below before approving; extra confirmation required: Part of the command could not be parsed; review it before approving";
+  const steps = mergeAgentStep([], started({ risk: "write", command: "certbot renew --dry-run", summary, impact }));
+  const step = steps[0];
+  const pending = { ...step, state: "waiting" as const };
+  expect(toDeploySteps([pending], t)[0].title).toBe("Test certificate renewal");
+  expect(agentSummary([pending], "waiting", null, t)).toContain("Test certificate renewal");
+  const shown = toDeploySteps(steps, t)[0];
+  expect(shown.title).toBe("Test certificate renewal");
+  expect(shown.risk).toBe("write");
+  expect(shown.detail).toContain("challenge passes");
+  expect(shown.detail).not.toMatch(/could not be parsed|cannot be determined/);
+  expect(stepTitle({ ...step, summary: "删除文件" }, t)).toBe("删除文件");
+  expect(stepTitle({ ...step, impact: null }, t)).toBe(summary);
+  expect(step.summary).toBe(summary);
+  expect(step.impact).toBe(impact);
 });

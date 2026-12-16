@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import type { ExtremeMessage } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { AgentActivity } from "../AgentActivity";
 import { MessageList } from "../MessageList";
 import type { DeployStep } from "../deploy-plan";
 import { finishToolBatch, type MessagePart } from "../message-parts";
@@ -90,6 +91,25 @@ it("将每条用户消息与后续回复组织为独立的粘性轮次", async (
     expect(turns[0].querySelectorAll("[data-message-id]")).toHaveLength(2);
     expect(turns[0].querySelector('[data-message-id="u1"]')).toBeTruthy();
     expect(turns[1].querySelector('[data-message-id="a2"]')).toBeTruthy();
+  } finally {
+    await view.cleanup();
+  }
+});
+
+it("回复的模型名与时间靠右，操作按钮保留在左侧，用户消息不受影响", async () => {
+  const createdAt = Date.now();
+  const view = await render([
+    { id: "ask", role: "user", text: "你好", createdAt },
+    { id: "reply", role: "assistant", text: "你好！", model: "deepseek-chat", createdAt },
+  ]);
+  try {
+    const meta = view.holder.querySelector('[data-message-id="reply"] .extreme-core-message-meta')!;
+    expect(meta.classList.contains("self-stretch")).toBe(true);
+    expect(meta.firstElementChild?.classList.contains("extreme-core-actions")).toBe(true);
+    expect(meta.lastElementChild?.classList.contains("ms-auto")).toBe(true);
+    expect(meta.lastElementChild?.textContent).toContain("deepseek-chat");
+    expect(meta.lastElementChild?.textContent).toMatch(/\d{1,2}:\d{2}/);
+    expect(view.holder.querySelector('[data-message-id="ask"] .extreme-core-message-meta .ms-auto')).toBeNull();
   } finally {
     await view.cleanup();
   }
@@ -519,6 +539,42 @@ it("摘要收起时仍直接显示等待确认的操作", async () => {
   } finally { await view.cleanup(); }
 });
 
+it("收起四项操作时完整显示三种技能，按首次调用去重，长输出仍然折叠", async () => {
+  const language = i18n.language;
+  const previous = useExtremeSettingsStore.getState().toolDetails;
+  await i18n.changeLanguage("zh-CN");
+  useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
+  const steps = ["files", "nginx", "database", "files"].map((skillId, index) =>
+    stepOf({ id: "agent-" + index, skillId, sourceTool: skillId === "files" ? "read_file" : "run_shell" }),
+  );
+  const parts: MessagePart[] = steps.map((_, stepIndex) => ({
+    kind: "step", taskId: "task-1", id: "step-" + stepIndex, stepIndex,
+  }));
+  const view = await render([{
+    id: "summary", role: "assistant", taskId: "task-1", text: "", parts: finishToolBatch(parts, "task-1"),
+  }], { asking: true, steps });
+  try {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 240)); });
+    const head = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(head.textContent).toContain("4 项操作");
+    expect(head.textContent).toContain("4 项成功");
+    expect(head.textContent).toContain("正在整理结果");
+    const names = head.querySelectorAll('[data-summary="true"] [data-testid="step-skill"]');
+    expect(Array.from(names, (node) => node.textContent)).toEqual(["远程文件", "Nginx / 站点排查", "数据库排查"]);
+    expect(head.textContent).not.toContain("+2");
+    expect(view.holder.querySelector("[data-step-part]")).toBeNull();
+    await act(async () => head.click());
+    expect(view.holder.querySelectorAll("[data-step-part]")).toHaveLength(4);
+    await act(async () => head.click());
+    expect(head.querySelectorAll('[data-testid="step-skill"]')).toHaveLength(3);
+  } finally {
+    await view.cleanup();
+    useExtremeSettingsStore.setState({ toolDetails: previous });
+    await i18n.changeLanguage(language);
+  }
+});
+
 it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着正文才拆分", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
@@ -543,6 +599,7 @@ it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着�
     expect(head().getAttribute("aria-expanded")).toBe("false");
     expect(view.holder.textContent).not.toContain("正在整理结果");
 
+    expect(head().querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toBe("思考中");
     const closedParts = finishToolBatch(parts, "task-1");
     expect(finishToolBatch(closedParts, "task-1")).toBe(closedParts);
     await view.rerender(<MessageList messages={[{ ...message, parts: closedParts }]} asking tasks={{ "task-1": taskOf(finishedSteps) }} />);
@@ -562,6 +619,9 @@ it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着�
     expect(head().getAttribute("aria-expanded")).toBe("false");
     expect(head().textContent).toContain("检查端口");
     expect(head().textContent).toContain("3/3");
+    expect(head().querySelector(".extreme-busy-terminal .cursor-line")).toBeTruthy();
+    expect(head().querySelector(".extreme-core-step-group-title.extreme-text-sweep")).toBeTruthy();
+    expect(head().querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
     expect(head().querySelectorAll(".extreme-core-step-group-title")).toHaveLength(1);
     expect(head().textContent).not.toContain("2 项操作");
     expect(view.holder.textContent).not.toContain("正在整理结果");
@@ -747,6 +807,71 @@ it("正在输出长正文且后续无新任务步骤时，不再显示「正在�
     expect(view.holder.textContent).not.toContain("正在处理");
   } finally {
     await view.cleanup();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("成功写入的产物标明来源，预览打开原文件，过期记录不宣称写入", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const view = await render([]);
+  const artifact = { name: "bls-ops.conf", path: "/etc/nginx/conf.d/bls-ops.conf" };
+  const onPreview = vi.fn();
+  const files = (stale: boolean) => {
+    const step = stepOf({ sourceTool: "write_file", remotePath: artifact.path, stale });
+    return <AgentActivity hideSteps task={{ ...taskOf([step]), artifacts: [artifact] }} onPreview={onPreview} />;
+  };
+  try {
+    await view.rerender(files(false));
+    expect(view.holder.textContent).toContain("本次写入");
+    const preview = view.holder.querySelector<HTMLButtonElement>("button")!;
+    expect(preview.textContent).toContain("预览");
+    expect(preview.title).toBe(artifact.path);
+    await act(async () => preview.click());
+    expect(onPreview).toHaveBeenCalledWith(artifact, "session-1");
+    await view.rerender(files(true));
+    expect(view.holder.textContent).toContain("相关文件");
+    expect(view.holder.textContent).not.toContain("本次写入");
+  } finally {
+    await view.cleanup();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("命令影响未确定时展示 AI 用途，保留原文和风险，终端动效随执行结束", async () => {
+  const language = i18n.language;
+  const previous = useExtremeSettingsStore.getState().toolDetails;
+  await i18n.changeLanguage("zh-CN");
+  useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
+  const command = "certbot renew --dry-run --cert-name example.org 2>&1 | tail -30";
+  const title = "无法判断这条命令会做什么：" + command;
+  const detail = "写入 · 执行中 · 这一步要做：演练证书续期（预期：验证通过）；影响无法判断：请核对原文";
+  const step = stepOf({ sourceTool: "run_shell", title, command, detail, risk: "write", state: "running" });
+  const message: ExtremeMessage = { id: "cert", role: "assistant", taskId: "task-1", text: "",
+    parts: [{ kind: "step", id: "s0", taskId: "task-1", stepIndex: 0, label: title }] };
+  const view = await render([message], { asking: true, steps: [step] });
+  try {
+    const head = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    expect(head.textContent).toContain("演练证书续期");
+    expect(head.textContent).not.toContain("影响待核实");
+    expect(head.textContent).not.toContain("预期");
+    await act(async () => head.click());
+    const row = view.holder.querySelector<HTMLElement>('[data-step-part="s0"]')!;
+    expect(row.textContent).toContain("演练证书续期");
+    expect(row.querySelector('[data-testid="step-skill"] .extreme-busy-terminal .terminal-chevron')).toBeTruthy();
+    const toggle = row.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+    if (toggle) await act(async () => toggle.click());
+    expect(row.textContent).toContain(command);
+    expect(row.textContent).not.toContain("无法判断");
+    expect(row.textContent).toContain("影响范围需人工核对");
+    expect(row.textContent).toContain("预期结果为验证通过");
+    const ended = { ...taskOf([{ ...step, state: "success" as const, detail: "写入" }]), status: "done" as const };
+    await view.rerender(<MessageList messages={[message]} asking={false} tasks={{ "task-1": ended }} />);
+    expect(view.holder.querySelector(".extreme-busy-terminal, .extreme-text-sweep")).toBeNull();
+    expect(view.holder.textContent).toContain(title);
+  } finally {
+    await view.cleanup();
+    useExtremeSettingsStore.setState({ toolDetails: previous });
     await i18n.changeLanguage(language);
   }
 });

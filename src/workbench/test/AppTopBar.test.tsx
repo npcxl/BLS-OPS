@@ -234,20 +234,20 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
   const modeButton = () =>
     holder.querySelector<HTMLButtonElement>('[data-testid="app-mode-select"]');
 
-  it("模式下拉只有超能模式与普通模式两项，支持中英文切换、键盘导航、Esc 焦点回收与重复点选不重置", async () => {
+  it("模式下拉只有 Work 与 OPS 两项，支持中英文切换、键盘导航、Esc 焦点回收与重复点选不重置", async () => {
     await i18n.changeLanguage("zh-CN");
     useExtremeStore.getState().openExtremeMode();
     await render("ssh", false);
 
     const trigger = modeButton()!;
     expect(trigger).not.toBeNull();
-    expect(trigger.textContent).toContain("超能模式");
+    expect(trigger.textContent).toContain("Work");
     expect(trigger.getAttribute("data-tauri-drag-region")).toBe("false");
 
     // 打开菜单：仅两项且当前项带选中态
     await act(async () => trigger.click());
     const options = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'));
-    expect(options.map((el) => el.textContent?.trim())).toEqual(["超能模式", "普通模式"]);
+    expect(options.map((el) => el.textContent?.trim())).toEqual(["Work", "OPS"]);
     expect(options[0].getAttribute("aria-selected")).toBe("true");
     expect(options[1].getAttribute("aria-selected")).toBe("false");
 
@@ -281,13 +281,16 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
       menu2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(useExtremeStore.getState().active).toBe(false);
-    expect(trigger.textContent).toContain("普通模式");
+    expect(trigger.textContent).toContain("OPS");
 
-    // 切英文后标签同步切换
+    // 中英文使用相同的模式名
     await act(async () => {
       await i18n.changeLanguage("en");
     });
-    expect(trigger.textContent).toContain("Normal Mode");
+    expect(trigger.textContent).toContain("OPS");
+    await act(async () => trigger.click());
+    const labels = Array.from(document.body.querySelectorAll('[role="option"]'), (el) => el.textContent?.trim());
+    expect(labels).toEqual(["Work", "OPS"]);
   });
 
   it("Logo 随模式切换：普通模式用 logo.png，超能模式挂载电光组件，离开时卸载，减少动态时回退静态", async () => {
@@ -367,7 +370,7 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
     const closeSpy = vi.spyOn(useExtremeStore.getState(), "close");
     await act(async () => modeButton()!.click());
     const normalOpt = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
-      (el) => el.textContent?.includes("普通模式"),
+      (el) => el.textContent?.includes("OPS"),
     )!;
     await act(async () => normalOpt.click());
 

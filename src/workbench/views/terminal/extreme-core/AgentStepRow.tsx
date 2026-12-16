@@ -9,6 +9,7 @@
  */
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { StepSkill } from "./StepSkill";
 import { useStepTitle } from "./step-title-i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
@@ -18,11 +19,8 @@ import {
   ChevronRight,
   Copy,
   FileDiff,
-  FileText,
-  Folder,
   Loader2,
   Minus,
-  Plug,
   Terminal,
   TriangleAlert,
   XCircle,
@@ -95,16 +93,6 @@ function StepOutput({ value, label, copyLabel, error = false }: {
 }
 
 /** 按工具类型给一枚轻图标，让读/列/写/命令/MCP 一眼可辨。 */
-function ToolKindGlyph({ tool }: { tool?: string }) {
-  if (!tool) return null;
-  if (tool === "read_file") return <FileText size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" />;
-  if (tool === "list_dir") return <Folder size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" />;
-  if (tool === "write_file") return <FileDiff size={11} className="shrink-0 text-accent" aria-hidden="true" />;
-  if (tool === "run_shell") return <Terminal size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" />;
-  if (tool.startsWith("mcp__")) return <Plug size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" />;
-  return null;
-}
-
 export function AgentStepRow({
   step,
   part,
@@ -224,9 +212,9 @@ export function AgentStepRow({
             <span className="extreme-core-step-dot" />
           )}
         </span>
-        <ToolKindGlyph tool={step?.sourceTool} />
+        <StepSkill steps={[step]} />
         {running && <span className="extreme-core-step-status">{t("执行中")}</span>}
-        <span className="extreme-core-step-title">{title}</span>
+        <span className={cn("extreme-core-step-title", running && "extreme-text-sweep")} title={title}>{title}</span>
         {step?.server && step.sourceTool === "child_agent" && (
           <span className="extreme-core-step-status text-fg-subtle" title={t("子任务服务器")}>
             @{step.server}
@@ -552,8 +540,11 @@ export function AgentStepRun({
           ? t("执行中")
           : "";
   const meta = [...new Set([currentStatus, ...summary].filter(Boolean))].join(" · ");
+  const quiet = showFocus && !waiting && !approved;
+  const phaseLabel = executing || taskEnded || uncertain ? undefined : waitLabel;
+  const showSummary = !expanded && !showFocus;
   const stage = planStep?.title && planStep.title !== title ? planStep.title : null;
-  const finding = showLatestFinding && !uncertain && !waiting && !expanded
+  const finding = showLatestFinding && !running && !uncertain && !waiting && !expanded
     ? [...rows].reverse().find((row) =>
         row.outcome === "success" && row.step?.risk === "read" &&
         row.step.sourceTool === "run_shell" && Boolean(row.step.stdout?.trim()),
@@ -571,6 +562,8 @@ export function AgentStepRun({
       <button
         type="button"
         className="extreme-core-step-group-head"
+        data-live-line={quiet ? "true" : undefined}
+        title={quiet ? [stage, title, meta].filter(Boolean).join(" · ") : undefined}
         aria-expanded={expanded}
         data-plan-steps={items.map((item) => item.part.planStepId).filter(Boolean).join(" ")}
         data-step-indices={items.map((item) => item.part.stepIndex).join(" ")}
@@ -579,6 +572,8 @@ export function AgentStepRun({
         <span className="extreme-core-step-icon">
           {waiting ? (
             <TriangleAlert size={13} className="shrink-0 text-warning" />
+          ) : quiet && (executing || phaseLabel) ? (
+            <Terminal size={14} className="extreme-busy-terminal shrink-0" aria-hidden="true" />
           ) : executing ? (
             <Loader2 size={13} className="shrink-0 text-accent motion-safe:animate-spin" />
           ) : failed ? (
@@ -591,20 +586,23 @@ export function AgentStepRun({
             <Terminal size={13} className="shrink-0 text-fg-subtle" />
           )}
         </span>
-        <span className="extreme-core-step-track">
-          {stage && <span className="extreme-core-step-stage" title={stage}>{stage} · </span>}
-          {showFocus && <ToolKindGlyph tool={focusRow?.step?.sourceTool} />}
-          <span className="extreme-core-step-group-title" key={title} title={title}>
-            {title}
+        <span className="extreme-core-step-track" data-summary={showSummary || undefined}>
+          {stage && (!quiet || !focusRow?.step?.skillId) && (
+            <span className="extreme-core-step-stage" title={stage}>{stage} · </span>
+          )}
+          <span className="extreme-step-caption">
+            {showFocus && <StepSkill inline={quiet} steps={[focusRow?.step]} />}
+            <span className={cn("extreme-core-step-group-title", quiet && executing && "extreme-text-sweep")} title={title}>{title}</span>
           </span>
-          {meta && <span className="extreme-core-step-summary-meta" title={meta}>{" · "}{meta}</span>}
+          {meta && <span className={cn("extreme-core-step-summary-meta", quiet && "sr-only")} title={meta}>{" · "}{meta}</span>}
+          {showSummary && <StepSkill summary busy={Boolean(phaseLabel)} steps={countedRows.map((row) => row.step)} />}
         </span>
-        {waitLabel && (
-          <span className="extreme-core-step-wait" role="status" data-testid="extreme-turn-wait">
-            {waitLabel}
+        {phaseLabel && (
+          <span className="extreme-core-step-wait extreme-text-sweep" role="status" data-testid="extreme-turn-wait">
+            {phaseLabel}
           </span>
         )}
-        {!executing && !waitLabel && elapsedMs > 0 && (
+        {!executing && !phaseLabel && elapsedMs > 0 && (
           <span className="extreme-core-step-duration extreme-core-step-group-duration">
             {durationText(elapsedMs, t)}
           </span>

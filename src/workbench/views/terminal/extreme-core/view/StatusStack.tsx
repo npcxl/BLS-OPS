@@ -4,6 +4,7 @@
  * 全部由真实任务状态派生（`statusLine` / `currentApprovals` / `currentQueue`），
  * 这里只负责呈现与把动作转发回对应入口。
  */
+import { commandPresentation } from "../command-presentation";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { NoticePill } from "@/components/ui/copy-notice-surface";
@@ -109,7 +110,8 @@ export function StatusStack({
           {currentApprovals.map((entry) => {
             const key = approvalKeyOf(entry.approval.taskId, entry.approval.callId);
             if (inlineApprovalKeys.has(key)) {
-              const action = entry.approval.summary?.trim() || entry.approval.path;
+              const { summary, impact, path } = entry.approval;
+              const action = commandPresentation(summary, impact, t).title || path;
               return (
                 <div key={key} className="extreme-core-approval-navigation">
                   <div className="extreme-core-column mx-auto flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-warning/20 bg-warning/[0.06] px-3 py-1 text-11">

@@ -189,7 +189,6 @@ export function useTaskTools(input: Input) {
     available();
   const actions = {
     blocked,
-    details: (task: TaskCardModel) => open("tools", task.id),
     verify: (task: TaskCardModel) => {
       if (!guard(task))
         return input.notify(

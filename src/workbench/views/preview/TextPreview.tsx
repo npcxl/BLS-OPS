@@ -1,3 +1,4 @@
+import type { EditorLanguage } from "@/lib/file-kind";
 import { Suspense, lazy } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -10,7 +11,13 @@ import { useTranslation } from "react-i18next";
  */
 const CodeText = lazy(() => import("./CodeText"));
 
-export function TextPreview({ text }: { text: string }) {
+export interface TextPreviewProps {
+  text: string;
+  path: string;
+  language?: EditorLanguage;
+}
+
+export function TextPreview(props: TextPreviewProps) {
   const { t } = useTranslation();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -21,7 +28,7 @@ export function TextPreview({ text }: { text: string }) {
           </div>
         }
       >
-        <CodeText text={text} />
+        <CodeText {...props} />
       </Suspense>
     </div>
   );

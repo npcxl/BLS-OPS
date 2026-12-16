@@ -15,7 +15,6 @@ import { cn } from "@/lib/cn";
 import { FileKindIcon } from "./FileKindIcon";
 import { useStepTitle } from "./step-title-i18n";
 import { TaskSteps } from "./TaskSteps";
-import { TaskRunResult } from "./TaskRunResult";
 import { isTerminal, statusLabel, type TaskStatus } from "./task";
 import {
   canResumeFromCheckpoint,
@@ -62,7 +61,6 @@ export function TaskCardView({
   task,
   onPreview,
   onResume,
-  onOpenOutput,
   defaultExpanded = false,
 }: {
   task: TaskCardModel;
@@ -70,7 +68,6 @@ export function TaskCardView({
   onPreview?: (artifact: TaskArtifact, sessionId: string) => void;
   /** 从检查点恢复（中断 / 失败的任务）。 */
   onResume?: (task: TaskCardModel) => void;
-  onOpenOutput?: (stepId: string) => void;
   defaultExpanded?: boolean;
 }) {
   const { t } = useTranslation();
@@ -135,7 +132,6 @@ export function TaskCardView({
           </p>
         )}
         <p className={cn("whitespace-pre-wrap break-words text-12 leading-5", task.status === "failed" ? "text-danger" : "text-fg-muted")}>{task.result}</p>
-        <TaskRunResult task={task} onOpenOutput={onOpenOutput} />
         {task.kind === "probe" && (
           <p className="text-11 text-fg-muted">
             {/*

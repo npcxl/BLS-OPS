@@ -438,6 +438,8 @@ pub struct AgentStep {
     pub index: u32,
     pub call_id: String,
     pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_id: Option<String>,
     /// 读/写/列目录涉及的文件路径（前端用来生成标题）。
     pub path: Option<String>,
     pub risk: String,
@@ -526,6 +528,8 @@ pub struct AgentEvent {
     pub call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -633,6 +637,7 @@ impl AgentEvent {
             step_index: None,
             call_id: None,
             tool: None,
+            skill_id: None,
             path: None,
             risk: None,
             state: None,
@@ -693,6 +698,7 @@ impl AgentEvent {
             step_index: Some(step.index),
             call_id: Some(step.call_id.clone()),
             tool: Some(step.tool.clone()),
+            skill_id: step.skill_id.clone(),
             path: step.path.clone(),
             risk: Some(step.risk.clone()),
             state: Some(step.state.clone()),

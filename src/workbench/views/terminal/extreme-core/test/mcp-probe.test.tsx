@@ -9,7 +9,7 @@ import { useMcpCapabilities, type McpCapabilityState } from "../view/use-mcp-cap
 import { useBuiltinMcpProbe } from "../view/use-builtin-mcp-probe";
 
 const valid = {
-  stdout: "welcome\r\n@@@docker\r\nyes\r\n@@@compose\nno\n@@@nginx\nno\n@@@database\nyes\n@@@systemd\nno\n@@@dns\nyes\nbye",
+  stdout: "welcome\r\n@@@docker\r\nyes\r\n@@@compose\nno\n@@@nginx\nno\n@@@database\nno\n@@@systemd\nno\n@@@dns\nyes\nbye",
   stderr: "",
   exit_code: 0,
   truncated: false,
@@ -38,9 +38,21 @@ describe("内置运维技能", () => {
     try {
       await act(async () => root.render(<Harness sessionId="first" />));
       await refresh();
-      expect(checkbox("security").checked).toBe(false);
+      expect(checkbox("security").checked).toBe(true);
+      expect(api.rows.filter((row) => row.kind === "builtin" && row.available).every((row) => row.enabled)).toBe(true);
+      expect(api.selectedBuiltins).toEqual(expect.arrayContaining(["cluster", "git", "release", "resources", "timers", "backups", "apps", "latency"]));
+      const details = el.querySelector<HTMLButtonElement>('[data-testid="mcp-market-builtin:git"] button')!;
+      await act(async () => details.click());
+      expect(details.getAttribute("aria-expanded")).toBe("true");
+      expect(checkbox("git").checked).toBe(true);
       expect(checkbox("docker").checked).toBe(true);
-      expect(checkbox("nginx").disabled).toBe(true);
+      for (const id of ["nginx", "database"]) {
+        expect(checkbox(id).disabled).toBe(false);
+        expect(checkbox(id).checked).toBe(true);
+        expect(api.selectedBuiltins).toContain(id);
+      }
+      expect(el.textContent).toContain("仍可排查容器");
+      expect(checkbox("systemd").disabled).toBe(true);
       expect(api.selectedBuiltins).toContain("docker");
       expect(await api.ensureSelection("demo", "server")).toMatchObject({ builtins: api.selectedBuiltins });
       await act(async () => checkbox("docker").click());
@@ -50,14 +62,20 @@ describe("内置运维技能", () => {
         expect(api.probeFailed).toBe(true);
         expect(el.textContent).toContain("检测失败");
         expect(api.selectedBuiltins).toContain("files");
-        expect(api.selectedBuiltins).not.toContain("database");
+        expect(api.selectedBuiltins).toContain("database");
+        expect(api.selectedBuiltins).not.toContain("dns");
       }
       await refresh();
       expect(api.probeFailed).toBe(false);
       expect(api.selectedBuiltins).toContain("database");
       expect(checkbox("docker").checked).toBe(false);
+      const all = Array.from(el.querySelectorAll("button")).find((button) => button.textContent === "全选可用技能")!;
+      await act(async () => all.click());
+      expect(checkbox("docker").checked).toBe(true);
+      expect(checkbox("systemd").checked).toBe(false);
       await act(async () => root.render(<Harness sessionId="second" />));
-      expect(api.selectedBuiltins).not.toContain("database");
+      expect(api.selectedBuiltins).toContain("database");
+      expect(api.selectedBuiltins).not.toContain("dns");
       await act(async () => root.render(<Harness sessionId={null} />));
       expect(api.probing).toBe(false);
       expect(api.selectedBuiltins).toEqual([]);

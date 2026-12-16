@@ -93,6 +93,7 @@ export interface AgentStep {
   callId: string;
   /** `run_shell` / `read_file` / `write_file` / `list_dir`。 */
   tool: string;
+  skillId?: string;
   /** 涉及的文件（读 / 写 / 列目录）。 */
   path?: string | null;
   /** 这条步骤的文件变更记录（只有 `write_file` 带）。 */
@@ -334,6 +335,7 @@ export interface AgentEvent {
   stepIndex?: number;
   callId?: string;
   tool?: string;
+  skillId?: string;
   path?: string | null;
   risk?: AgentToolRisk;
   state?: AgentStepState | string;

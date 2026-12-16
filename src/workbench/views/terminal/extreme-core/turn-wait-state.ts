@@ -6,7 +6,7 @@
  *    - 后端已确认排队 (`queued`) → 「等待执行…」
  *    - 已收到计划且后端正在请求模型决定下一步 (`model_requesting`) → 「正在准备执行…」
  *    - 仅能确认本轮仍在处理（含已收到计划但未确认模型请求 / 排队） → 「正在处理…」
- *    - 工具批次已结束且计划无待执行步骤（确实在生成结论） → 「正在整理结果」
+ *    - 无计划时，明确请求模型决定下一步 → 「思考中」；已完成计划 → 「正在整理结果」
  * 2. 同一轮任何时刻最多一个等待提示：已有运行中/待确认步骤、开放中的工具批次或待回答提问时一律撤掉。
  * 3. 计划登记属于内部过程，默认从正文省略，但保留有用的进度说明（如「我先并行检查服务状态和错误日志。」）。
  */
@@ -102,6 +102,11 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
 
   if (pendingPlan) {
     return input.runtimePhase === "model_requesting" ? "正在准备执行…" : "正在处理…";
+  }
+
+  // 已结束一批工具不代表不会再调用工具。下一次模型请求在没有明确计划时保持思考态。
+  if (input.runtimePhase === "model_requesting" && !input.plan?.steps.length) {
+    return "思考中";
   }
 
   // 无待执行计划且末尾是正文：

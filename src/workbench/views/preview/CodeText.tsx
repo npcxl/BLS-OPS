@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { CodeSearchBox } from "@/components/ui/code-search-box";
 import { editorCursorTheme, useEditorTheme } from "@/lib/cm-theme";
+import { useFileSyntax } from "../use-file-syntax";
+import type { TextPreviewProps } from "./TextPreview";
 import { opsSearch } from "@/lib/cm-search";
 
 /**
@@ -13,13 +15,14 @@ import { opsSearch } from "@/lib/cm-search";
  * 工具栏：自动换行开关 · Ctrl+F 搜索 · 行数统计。搜索用与编辑器同一套
  * VSCode 风格浮动框（只读文档不显示替换）。
  */
-export default function CodeText({ text }: { text: string }) {
+export default function CodeText({ text, path, language }: TextPreviewProps) {
   const { t } = useTranslation();
   const [wrap, setWrap] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const theme = useEditorTheme();
   const viewRef = useRef<EditorView | null>(null);
 
+  const { syntax, picker } = useFileSyntax(path, text, language);
   const extensions = useMemo(
     () => [
       EditorView.editable.of(false),
@@ -27,9 +30,10 @@ export default function CodeText({ text }: { text: string }) {
       // 只读也显示 I-beam：能选中复制，与 VSCode 的预览一致。
       editorCursorTheme,
       opsSearch(),
+      ...syntax,
       ...(wrap ? [EditorView.lineWrapping] : []),
     ],
-    [wrap],
+    [wrap, syntax],
   );
 
   const lines = text.split(/\r?\n/);
@@ -57,6 +61,7 @@ export default function CodeText({ text }: { text: string }) {
           <Search size={12} />
           {t("Search")}
         </Button>
+        {picker}
         <span className="ml-auto text-11 text-fg-subtle">
           {t("{{name}} lines", { name: lineCount.toLocaleString() })}
         </span>

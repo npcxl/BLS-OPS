@@ -282,7 +282,7 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
                 {state.result.note}
               </PageNotice>
             )}
-            <PreviewBody model={state.result.model} />
+            <PreviewBody model={state.result.model} path={remotePath || name} />
           </div>
         )}
 
@@ -297,7 +297,7 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
   );
 }
 
-function PreviewBody({ model }: { model: PreviewResult["model"] }) {
+function PreviewBody({ model, path }: { model: PreviewResult["model"]; path: string }) {
   switch (model.kind) {
     case "image":
       return <ImagePreview bytes={model.bytes} mime={model.mime} />;
@@ -310,7 +310,7 @@ function PreviewBody({ model }: { model: PreviewResult["model"] }) {
     case "slides":
       return <SlidesPreview slides={model.slides} />;
     case "text":
-      return <TextPreview text={model.text} />;
+      return <TextPreview path={path} text={model.text} language={model.language} />;
     case "media":
       return <MediaPreview bytes={model.bytes} mime={model.mime} audio={model.audio} />;
     case "archive":

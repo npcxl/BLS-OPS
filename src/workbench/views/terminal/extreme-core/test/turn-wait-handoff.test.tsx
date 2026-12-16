@@ -2,6 +2,8 @@
  * @vitest-environment happy-dom
  */
 import { act } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TaskRunResult } from "../TaskRunResult";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
@@ -109,8 +111,15 @@ async function mountMessages(props: {
   };
 }
 
+function reportText(task: TaskCardModel) {
+  const holder = document.createElement("div");
+  holder.innerHTML = renderToStaticMarkup(<TaskRunResult task={task} />);
+  return holder.textContent;
+}
+
 describe("对话中的检查依据和验证结果", () => {
   it("显示最新的真实检查摘录，可定位到该步骤；中断前的旧结果不会展示", async () => {
+    vi.useFakeTimers();
     const step = makeStep({
       risk: "read", title: "查看展位渲染服务日志", command: "journalctl -u booth-render.service",
       stdout: "应用连接数据库超时\n下面是完整日志",
@@ -122,6 +131,9 @@ describe("对话中的检查依据和验证结果", () => {
     }];
     const props = { asking: true, messages, workspaceId: "ws-1", onOpenOutput };
     const { holder, rerender } = await mountMessages({ ...props, tasks: { "task-1": makeTask([step]) } });
+    expect(holder.textContent).toContain("思考中");
+    expect(holder.textContent).not.toContain("最近检查");
+    await act(async () => { vi.advanceTimersByTime(220); });
     expect(holder.textContent).toContain("最近检查 · 应用连接数据库超时");
     expect(holder.textContent).not.toContain("下面是完整日志");
     const evidence = [...holder.querySelectorAll("button")].find((button) => button.textContent === "查看依据");
@@ -132,7 +144,7 @@ describe("对话中的检查依据和验证结果", () => {
     expect(holder.textContent).not.toContain("最近检查");
   });
 
-  it("对话分别显示执行与验证，同名服务在另一台服务器上的记录不会显示为通过", async () => {
+  it("报告只在任务工具展示，同名服务在另一台服务器上的记录不会显示为通过", async () => {
     const write = makeStep({ risk: "write", title: "更新应用配置", serverId: "server-a" });
     const check = makeStep({ id: "agent-1", risk: "read", title: "检查服务状态", serverId: "server-a" });
     const messages: ExtremeMessage[] = [{
@@ -143,13 +155,15 @@ describe("对话中的检查依据和验证结果", () => {
       outcome: { level: "verified", reason: "改动后做了只读验证。", evidence: ["#1 更新应用配置", "#2 检查服务状态"] },
     });
     const props = { asking: false, messages, workspaceId: "ws-1" };
-    const { holder, rerender } = await mountMessages({ ...props, tasks: { "task-1": task } });
-    const result = () => holder.querySelector('[aria-label="执行与验证"]')?.textContent;
+    const { holder } = await mountMessages({ ...props, tasks: { "task-1": task } });
+    expect(holder.querySelector('[aria-label="执行与验证"]')).toBeNull();
+    expect(holder.textContent).not.toContain("操作记录与报告");
+    const result = () => reportText(task);
     expect(result()).toContain("执行情况 · 1 项成功");
     expect(result()).toContain("验证结果 · 检查服务状态 (通过)");
-    await rerender({ ...props, tasks: { "task-1": { ...task, steps: [write, { ...check, serverId: "server-b" }] } } });
-    expect(result()).toContain("缺少可确认的验证记录");
-    expect(result()).not.toContain("(通过)");
+    const other = reportText({ ...task, steps: [write, { ...check, serverId: "server-b" }] });
+    expect(other).toContain("缺少可确认的验证记录");
+    expect(other).not.toContain("(通过)");
   });
 
   it("部署执行成功后，明确显示单独失败的检查", async () => {
@@ -161,14 +175,15 @@ describe("对话中的检查依据和验证结果", () => {
       asking: false, tasks: { "task-1": task },
       messages: [{ id: "deploy-result", role: "assistant", taskId: "task-1", text: "部署结果。" }],
     });
-    const result = holder.querySelector('[aria-label="执行与验证"]')?.textContent;
+    expect(holder.querySelector('[aria-label="执行与验证"]')).toBeNull();
+    const result = reportText(task);
     expect(result).toContain("执行情况 · 1 项成功");
     expect(result).toContain("验证结果 · 检查网站响应 (未通过)");
   });
 });
 
 describe("turn-wait-state 状态交接纯函数", () => {
-  it("工具后有过进度正文时，新的模型请求保留结果反馈，纯对话仍显示初始等待", () => {
+  it("没有明确计划时，新一轮模型请求保持思考态，有无工具都一致", () => {
     const phase = {
       allowWait: true,
       streaming: true,
@@ -180,7 +195,7 @@ describe("turn-wait-state 状态交接纯函数", () => {
       latestPartKind: "text",
       runtimePhase: "model_requesting",
     } as const;
-    expect(resolveTurnWaitLabel({ ...phase, hasSteps: true })).toBe("正在整理结果");
+    expect(resolveTurnWaitLabel({ ...phase, hasSteps: true })).toBe("思考中");
     expect(resolveTurnWaitLabel({ ...phase, hasSteps: false })).toBe("思考中");
     expect(resolveTurnWaitLabel({ ...phase, hasSteps: true, taskEnded: true })).toBeNull();
   });
@@ -267,12 +282,17 @@ describe("流式正文与等待提示统一交接验收", () => {
       messages: [{ id: "m1", role: "assistant", taskId: "task-1", text: "", parts: closedParts }],
     });
 
-    // 1) 工具结束，短于 200ms 不闪出，满 200ms 后显示「正在整理结果」
+    // 交接不留空白，稳定后原位更新。
+    const waiting = holder.querySelector('[data-testid="extreme-turn-wait"]');
+    expect(waiting?.textContent).toBe("思考中");
+    expect(waiting?.classList.contains("extreme-text-sweep")).toBe(true);
     expect(holder.textContent).not.toContain("正在整理结果");
     await act(async () => {
       vi.advanceTimersByTime(220);
     });
     expect(holder.textContent).toContain("正在整理结果");
+
+    expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBe(waiting);
 
     // 2) 先来空白/被过滤内部话术：不算正文开始，仍保持「正在整理结果」
     const blankTextParts: MessagePart[] = [

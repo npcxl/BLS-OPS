@@ -265,6 +265,9 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
   try {
     await act(async () => root.render(<ExtremeCoreView />));
     await submit(holder, "查看所有服务");
+    expect(run.mock.calls[0][0].messages.some((turn) =>
+      turn.role === "system" && turn.content.includes("parallel_readonly_agents"),
+    )).toBe(true);
     expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("已发送");
     const taskId = run.mock.calls[0][0].taskId;
 
@@ -345,10 +348,15 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
     // 不等动画结束就发来下一批事件，模拟快速完成的独立检查。
     await emitAgent({
       taskId, kind: "tool_started", stepIndex: 1, tool: "run_shell",
-      summary: "查看进程", command: "ps -e", risk: "read", state: "running",
+      skillId: "apps", summary: "查看进程", command: "ps -e", risk: "read", state: "running",
     });
     expect(holder.querySelector(".extreme-core-step-group-head")).toBe(groupHead);
     expect(groupHead!.textContent).toContain("查看进程");
+    expect(groupHead!.getAttribute("data-live-line")).toBe("true");
+    expect(holder.querySelector(".extreme-core-elapsed")).toBeNull();
+    expect(holder.textContent).not.toContain("已完成 0");
+    expect(holder.textContent).not.toContain("最近检查");
+    expect(groupHead!.querySelector('[data-testid="step-skill"]')?.textContent).toBe("应用诊断");
     const title = groupHead!.querySelector(".extreme-core-step-group-title");
     const output = "atlas-worker\n".repeat(800);
     await emitAgent({ taskId, kind: "tool_output", stepIndex: 1, stdout: output });
@@ -356,10 +364,11 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
     expect(groupHead!.querySelector(".extreme-core-step-group-title")).toBe(title);
     await emitAgent({
       taskId, kind: "tool_started", stepIndex: 2, tool: "run_shell",
-      summary: "核对监听端口", command: "ss -lnt", risk: "read", state: "running",
+      skillId: "inspect", summary: "核对监听端口", command: "ss -lnt", risk: "read", state: "running",
     });
     expect(groupHead!.querySelector(".extreme-core-step-group-title")?.textContent).toBe("核对监听端口");
     expect(groupHead!.textContent).not.toContain("查看进程");
+    expect(groupHead!.querySelector('[data-testid="step-skill"]')?.textContent).toBe("服务器巡检");
     await emitAgent({ taskId, kind: "tool_finished", stepIndex: 2, state: "failed", exitCode: 1, stderr: "port check unavailable" });
     await emitAgent({ taskId, kind: "tool_batch_finished" });
     expect(groupHead!.textContent).toContain("2 项成功");
@@ -374,6 +383,7 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
     await act(async () => groupHead!.click());
     const rows = group.querySelectorAll("[data-step-part]");
     expect(Array.from(rows, row => row.getAttribute("data-state"))).toEqual(["success", "success", "failed"]);
+    expect(Array.from(rows, row => row.querySelector('[data-testid="step-skill"]')?.textContent)).toEqual(["命令执行", "应用诊断", "服务器巡检"]);
     expect(group.textContent).not.toContain("atlas-worker");
     await act(async () => rows[1].querySelector<HTMLButtonElement>(".extreme-core-step-head")!.click());
     expect(rows[1].textContent).toContain("atlas-worker");
@@ -392,6 +402,8 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
     await flushAgent();
     expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
     expect(holder.textContent).toContain("端口未核实");
+    expect(holder.querySelector('[aria-label="执行与验证"]')).toBeNull();
+    expect(holder.textContent).not.toContain("操作记录与报告");
     expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("待核实");
     expect(groupHead!.textContent).toContain("1 项失败");
   } finally {
@@ -2969,7 +2981,7 @@ it("计划页展开执行器给的步骤与证据，点一步跳到终端", asyn
     expect(holder.textContent).toContain("正在执行：备份旧版本");
 
     // 点步骤：跳到「终端 → 执行输出」。
-    const step = Array.from(holder.querySelectorAll("button")).find((button) =>
+    const step = Array.from(holder.querySelectorAll<HTMLButtonElement>("[data-run-step-id] > button")).find((button) =>
       button.textContent?.includes("定位服务"),
     )!;
     await act(async () => step.click());
@@ -3077,9 +3089,10 @@ it("统一顶栏只渲染一套标题栏与窗口按钮，模式下拉切回普�
     const modeSelect = toolbar.querySelector<HTMLButtonElement>('[data-testid="app-mode-select"]')!;
     expect(modeSelect).not.toBeNull();
     await act(async () => modeSelect.click());
+    const modeList = document.getElementById(modeSelect.getAttribute("aria-controls")!)!;
     const normalOption = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'),
-    ).find((el) => el.textContent?.includes("普通模式"))!;
+      modeList.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).find((el) => el.textContent?.trim() === "OPS")!;
     expect(normalOption).toBeTruthy();
     await act(async () => normalOption.click());
 

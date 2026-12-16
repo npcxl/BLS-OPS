@@ -259,3 +259,16 @@ describe("buildMessages：本条消息的附件", () => {
     expect(historyUser?.content).toContain("upstream timed out on 127.0.0.1:8091");
   });
 });
+
+it.each([
+  ["zh-CN", "核对 Nginx 生效配置、证书有效期和定时任务，演练前等我审批", "先用 parallel_readonly_agents 一次分派", "审批、可能产生副作用的演练、写入与最终验证由主任务负责", "简单查询直接处理"],
+  ["en-US", "Check legacy-daemon configuration, logs and schedule before a rehearsal. Ask me first.", "delegate them together via parallel_readonly_agents", "Keep approvals, rehearsals with side effects, writes and final verification with the parent", "Handle simple lookups directly"],
+])("混合任务按阶段判断并行机会，审批不交给子任务，用户原话不变 (%s)", (locale, text, delegate, approval, simple) => {
+  const message: ExtremeMessage = { id: "mix", role: "user", text };
+  const turns = buildMessages(message, { ...scope([], null), permission: "ask" }, [message], { locale });
+  const system = turns.find((turn) => turn.role === "system")?.content;
+  expect(system).toContain(delegate);
+  expect(system).toContain(approval);
+  expect(system).toContain(simple);
+  expect(turns[turns.length - 1]).toEqual({ role: "user", content: text });
+});

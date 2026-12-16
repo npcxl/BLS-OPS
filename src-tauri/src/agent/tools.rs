@@ -190,24 +190,50 @@ fn shell_backup_script(targets: &[String], stamp: u64, retention_days: u32) -> S
 /// 能力与工具是粗粒度映射：远程文件控制读写/解压；其余运维技能共用
 /// `run_shell`（细分到"查日志还是看 Docker"由模型与权限决定，不能靠工具名区分）。
 pub fn builtin_tool_allowed(name: &str, builtins: Option<&[String]>) -> bool {
-    let Some(list) = builtins else {
-        return true;
-    };
-    let has = |id: &str| list.iter().any(|item| item == id);
+    let allowed = tool_skills(name);
+    allowed.is_empty()
+        || builtins.is_none_or(|ids| ids.iter().any(|id| allowed.contains(&id.as_str())))
+}
+
+// 与授权过滤共用一份映射。技能标记只用于展示，绝不据此放行工具。
+fn tool_skills(name: &str) -> &'static [&'static str] {
     match name {
-        // `show_service_list` 只是把 `discover_services` 的结果画成卡片，属于同一项能力：
-        // 用户关掉服务发现后，这张卡片也不该还留在工具清单里。
-        "run_shell" | "shell" | "discover_services" | "show_service_list" => [
-            "inspect", "security", "logs", "docker", "nginx", "systemd", "dns", "database",
-            "cluster", "git", "release", "resources", "timers", "backups", "apps", "latency",
-        ]
-        .iter()
-        .any(|id| has(id)),
-        // 安全巡检是只读检查：需要读文件与列目录，但不需要写入能力。
-        "read_file" | "list_dir" => has("files") || has("security"),
-        "write_file" | "unarchive" => has("files"),
-        _ => true,
+        "run_shell" | "shell" | "discover_services" | "show_service_list" => &[
+            "inspect",
+            "security",
+            "logs",
+            "docker",
+            "nginx",
+            "systemd",
+            "dns",
+            "database",
+            "cluster",
+            "git",
+            "release",
+            "resources",
+            "timers",
+            "backups",
+            "apps",
+            "latency",
+        ],
+        "read_file" | "list_dir" => &["files", "security"],
+        "write_file" | "unarchive" => &["files"],
+        _ => &[],
     }
+}
+
+pub(super) fn call_skill(name: &str, args: &Value, builtins: Option<&[String]>) -> Option<String> {
+    let selected = builtins?;
+    let allowed = tool_skills(name);
+    let id = match args.get("skillId") {
+        Some(value) => value.as_str()?,
+        None => match name {
+            "read_file" | "write_file" | "list_dir" | "unarchive" => "files",
+            "discover_services" | "show_service_list" => "inspect",
+            _ => return None,
+        },
+    };
+    (allowed.contains(&id) && selected.iter().any(|item| item == id)).then(|| id.to_owned())
 }
 
 /// 按本轮勾选过滤内置工具 schema（MCP 工具不动，它们有独立的启用状态）。
@@ -219,6 +245,29 @@ pub fn filter_tool_schemas(mut schemas: Value, builtins: Option<&[String]>) -> V
                 .map(|name| builtin_tool_allowed(name, builtins))
                 .unwrap_or(true)
         });
+        if let Some(selected) = builtins {
+            for item in items {
+                let name = item
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let allowed = tool_skills(name);
+                if allowed.is_empty() {
+                    continue;
+                }
+                let ids: Vec<_> = selected
+                    .iter()
+                    .filter(|id| allowed.contains(&id.as_str()))
+                    .collect();
+                if let Some(props) = item.pointer_mut("/function/parameters/properties") {
+                    props["skillId"] = json!({
+                        "type": "string",
+                        "enum": ids,
+                        "description": "Identify the one skill used for this call. Omit if none applies. This label grants no permissions."
+                    });
+                }
+            }
+        }
     }
     schemas
 }
@@ -4717,6 +4766,50 @@ mod builtin_filter_tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn skill_labels_are_scoped_to_the_call_and_enabled_set() {
+        let ids = ["logs".to_owned(), "files".to_owned()];
+        let enabled = Some(ids.as_slice());
+        let schemas = filter_tool_schemas(tool_schemas(false), enabled);
+        let shell = schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["function"]["name"] == "run_shell")
+            .unwrap();
+        assert_eq!(
+            shell["function"]["parameters"]["properties"]["skillId"]["enum"],
+            json!(["logs"])
+        );
+        let args = json!({"skillId": "logs"});
+        assert_eq!(
+            call_skill("run_shell", &args, enabled).as_deref(),
+            Some("logs")
+        );
+        assert_eq!(call_skill("run_shell", &json!({}), enabled), None);
+        assert_eq!(
+            call_skill("run_shell", &json!({"skillId": "git"}), enabled),
+            None
+        );
+        assert_eq!(call_skill("write_file", &args, enabled), None);
+        assert_eq!(
+            call_skill("read_file", &json!({}), enabled).as_deref(),
+            Some("files")
+        );
+        assert_eq!(call_skill("mcp__example", &args, enabled), None);
+        assert_eq!(call_skill("ask_user", &args, enabled), None);
+        let step = crate::agent::AgentStep {
+            tool: "run_shell".to_owned(),
+            skill_id: call_skill("run_shell", &args, enabled),
+            ..Default::default()
+        };
+        for kind in ["tool_started", "tool_finished"] {
+            let event = crate::agent::AgentEvent::from_step("test", kind, &step);
+            assert_eq!(json!(event)["skillId"], "logs");
+        }
+        assert_eq!(json!(step)["skillId"], "logs");
     }
 
     #[test]

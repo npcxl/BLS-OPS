@@ -23,6 +23,7 @@ export interface DeployStep {
   /** 关联的计划步骤 id（用于同步计划状态与对话定位）。 */
   planStepId?: string;
   sourceTool?: string;
+  skillId?: string;
   /** 子代理模型请求累计估算量，与主任务上下文分开。 */
   childUsage?: { requests: number; inputTokens: number; outputTokens: number };
   /** 子任务绑定的服务器（主 Agent 自己的步骤为空）。 */

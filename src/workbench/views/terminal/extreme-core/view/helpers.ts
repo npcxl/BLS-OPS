@@ -3,6 +3,7 @@
  *
  * 都不依赖 React 状态 —— 只是为了不再往 6k 行的视图文件里堆函数。
  */
+import { commandPresentation } from "../command-presentation";
 import { opsApi } from "@/api/ops-api";
 import type { AgentApproval } from "@/api/types/agent";
 import type { ExtremeMessage } from "@/stores/extreme-store";
@@ -101,13 +102,14 @@ export function explainApproval(
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
   const lines: string[] = [];
-  const summary = approval.summary?.trim() || approval.command.split("\n")[0]?.trim() || "";
+  const copy = commandPresentation(approval.summary, approval.impact, t);
+  const summary = copy.title || approval.command.split("\n")[0]?.trim() || "";
   if (summary) lines.push(t("这一步要做：{{summary}}", { summary }));
-  const impact = approval.impact?.trim();
+  const impact = copy.detail;
   lines.push(
     impact
       ? t("影响：{{impact}}", { impact })
-      : t("影响未知：无法判断它会改什么，展开详情可以看到完整命令。"),
+      : t("确认前请核对命令原文和影响范围。"),
   );
   if (approval.path) lines.push(t("涉及文件：{{path}}", { path: approval.path }));
   if (approval.backupPath) lines.push(t("会先备份到：{{path}}", { path: approval.backupPath }));

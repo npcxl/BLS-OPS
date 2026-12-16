@@ -9,7 +9,9 @@ import type { TaskCardModel } from "../task-view";
 import { stepProgress } from "../task-view";
 import type { TaskTools } from "./use-task-tools";
 import { useOpsLanguage } from "./ops-language";
-import { ChatActions, RecoveryButtons } from "./TaskActions";
+import { ChatActions } from "./TaskActions";
+import { TaskRunResult } from "../TaskRunResult";
+import { StepSkill } from "../StepSkill";
 import { McpOutput } from "./McpInspector";
 
 const btn = "rounded-md px-2 py-1 text-11 text-accent hover:bg-accent/10 disabled:opacity-40";
@@ -246,8 +248,8 @@ function Calls({ tools, taskId }: { tools: TaskTools; taskId?: string }) {
         <div className={card}>
           <p className="break-words">{selected.goal}</p>
           <p className="break-words text-fg-muted">{selected.result}</p>
-          <ChatActions.Provider value={{ ...tools.actions, insidePanel: true }}>
-            <RecoveryButtons task={selected} />
+          <ChatActions.Provider value={tools.actions}>
+            <TaskRunResult task={selected} />
           </ChatActions.Provider>
         </div>
       )}
@@ -255,7 +257,7 @@ function Calls({ tools, taskId }: { tools: TaskTools; taskId?: string }) {
       {calls.map(({ task, step, outcome }) => (
         <details key={task.id + ":" + step.id} className={card}>
           <summary className="cursor-pointer break-all">
-            {step.title} · {step.server || task.server} · {outcome}{" "}
+            <StepSkill steps={[step]} />{" "}{step.title} · {step.server || task.server} · {outcome}{" "}
             {step.elapsedMs != null && " · " + step.elapsedMs + " ms"}
           </summary>
           <p className="break-all text-fg-muted">

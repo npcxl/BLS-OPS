@@ -3,14 +3,7 @@ import { useTranslation } from "react-i18next";
 import { History, Loader2, Save } from "@/components/icons";
 import CodeMirror from "@uiw/react-codemirror";
 import type { EditorView } from "@uiw/react-codemirror";
-import { sql as sqlLang } from "@codemirror/lang-sql";
-import { html as htmlLang } from "@codemirror/lang-html";
-import { javascript } from "@codemirror/lang-javascript";
-import { java as javaLang } from "@codemirror/lang-java";
-import { json as jsonLang } from "@codemirror/lang-json";
-import { css as cssLang } from "@codemirror/lang-css";
-import { python as pythonLang } from "@codemirror/lang-python";
-import { markdown as markdownLang } from "@codemirror/lang-markdown";
+import { useFileSyntax } from "./use-file-syntax";
 import { Button } from "@/components/ui/button";
 import { CodeSearchBox } from "@/components/ui/code-search-box";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -65,18 +58,21 @@ export default function FileEditorModal({
   onSaved: () => void;
 }) {
   const [content, setContent] = useState<string | null>(null);
-  const [size, setSize] = useState<number | null>(null);
+  // 以服务器确认的内容为基线。保存期间仍可输入，后续修改不能被标成已保存。
+  const [baseline, setBaseline] = useState<{
+    text: string;
+    version: RemoteFileVersion;
+    saved: boolean;
+  } | null>(null);
+  const dirty = content !== null && content !== baseline?.text;
   // 原始异常：读/存失败要带阶段、详情与重试；本地提示（二进制、巡检）也走同一条通道。
   const { error, fail, clear, retry } = useActionError();
-  const [dirty, setDirty] = useState(false);
   // Unsaved remote edits: an update restart would lose them, so they are
   // registered with the restart guard (P5.1).
   useActivityTicket("editor", dirty);
   const [saving, setSaving] = useState(false);
   /** 浮动搜索框开关（Ctrl+F）。 */
   const [searchOpen, setSearchOpen] = useState(false);
-  /** 打开时拿到的版本指纹：保存前用它判断文件有没有被别人改过。 */
-  const [version, setVersion] = useState<RemoteFileVersion | null>(null);
   /** 冲突状态：`current = null` 表示文件已被删除或不再可读。 */
   const [conflict, setConflict] = useState<{ current: RemoteFileVersion | null } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -109,9 +105,7 @@ export default function FileEditorModal({
           return;
         }
         setContent(result.content ?? "");
-        setSize(result.size);
-        // 版本基线：保存时原样带回，服务器据此判断文件是否被改过。
-        setVersion(result.version);
+        setBaseline({ text: result.content ?? "", version: result.version, saved: false });
       } catch (cause) {
         if (!cancelled) fail(cause, () => void reload());
       }
@@ -121,7 +115,8 @@ export default function FileEditorModal({
     };
   }, [sessionId, path, t]);
 
-  const extensions = useMemo(() => buildExtensions(language), [language]);
+  const { syntax, picker } = useFileSyntax(path || name, content ?? "", language);
+  const extensions = useMemo(() => [opsSearch(), editorCursorTheme, ...syntax], [syntax]);
 
   /**
    * 这次保存属于哪条超能对话。
@@ -142,7 +137,7 @@ export default function FileEditorModal({
   };
 
   /**
-   * 保存。`expected` 默认是打开时的版本；冲突后用户选择「覆盖」时传**当前**
+   * 保存。`expected` 默认是最近一次读取或保存的版本；冲突后用户选择「覆盖」时传**当前**
    * 版本，这样若这期间又变了会再弹一次 —— 绝不静默盖掉别人的修改。
    */
   const save = async (expected?: RemoteFileVersion | null) => {
@@ -159,16 +154,15 @@ export default function FileEditorModal({
         sessionId,
         path,
         content,
-        expected === undefined ? version : expected,
+        expected === undefined ? baseline?.version : expected,
         // 归属：同一会话只属于一条对话；右栏按 workspaceId 筛得到这次保存。
         ownerOf(),
       );
       if (outcome.status === "saved") {
-        setVersion(outcome.version);
-        setSize(outcome.version.size);
-        setDirty(false);
+        setBaseline({ text: content, version: outcome.version, saved: true });
+        setConflict(null);
+        setHistory(null);
         onSaved();
-        onClose();
         return;
       }
       setConflict({ current: outcome.current ?? null });
@@ -190,9 +184,7 @@ export default function FileEditorModal({
         return;
       }
       setContent(result.content ?? "");
-      setSize(result.size);
-      setVersion(result.version);
-      setDirty(false);
+      setBaseline({ text: result.content ?? "", version: result.version, saved: false });
       setConflict(null);
       setNotice(t("Reloaded the current version from the server."));
     } catch (cause) {
@@ -246,7 +238,6 @@ export default function FileEditorModal({
     try {
       const text = await opsApi.editorHistoryRead(path, id);
       setContent(text);
-      setDirty(true);
       setHistoryOpen(false);
       setNotice(t("Loaded a historical version into the editor. Save to write it back."));
     } catch (cause) {
@@ -269,10 +260,15 @@ export default function FileEditorModal({
       }}
       footer={
         <>
-          <span className="mr-auto text-11 text-fg-subtle">
-            {size !== null && `${(size / 1024).toFixed(1)} KB`}
-            {dirty && ` · ${t("Unsaved")}`}
+          <span className="shrink-0 text-11 text-fg-subtle">
+            {baseline && `${(baseline.version.size / 1024).toFixed(1)} KB`}
+            <span role="status">
+              {dirty ? ` · ${t("Unsaved")}` : baseline?.saved && !saving && !error && !conflict && (
+                <span className="text-success"> · {t("Saved")}</span>
+              )}
+            </span>
           </span>
+          <div className="mr-auto min-w-0">{content !== null && picker}</div>
           <Button variant="ghost" size="sm" disabled={saving} onClick={() => void openHistory()}>
             <History size={13} />
             {t("History")}
@@ -339,10 +335,7 @@ export default function FileEditorModal({
               onCreateEditor={(view) => {
                 viewRef.current = view;
               }}
-              onChange={(value) => {
-                setContent(value);
-                setDirty(true);
-              }}
+              onChange={setContent}
             />
             {searchOpen && (
               <CodeSearchBox view={viewRef.current} onClose={() => setSearchOpen(false)} />
@@ -452,44 +445,4 @@ export default function FileEditorModal({
       />
     </Modal>
   );
-}
-
-function buildExtensions(language?: EditorLanguage) {
-  // opsSearch()：Ctrl+F 打开自定义查找/替换面板（替换默认原生样式）。
-  // editorCursorTheme：正文 I-beam（body 上的 cursor: default 会继承进来）。
-  const extensions = [opsSearch(), editorCursorTheme];
-  if (!language) return extensions;
-  switch (language) {
-    case "sql":
-      extensions.push(sqlLang());
-      break;
-    case "html":
-      extensions.push(htmlLang());
-      break;
-    case "javascript":
-      extensions.push(javascript());
-      break;
-    case "jsx":
-      extensions.push(javascript({ jsx: true, typescript: true }));
-      break;
-    case "typescript":
-      extensions.push(javascript({ typescript: true }));
-      break;
-    case "java":
-      extensions.push(javaLang());
-      break;
-    case "json":
-      extensions.push(jsonLang());
-      break;
-    case "css":
-      extensions.push(cssLang());
-      break;
-    case "python":
-      extensions.push(pythonLang());
-      break;
-    case "markdown":
-      extensions.push(markdownLang());
-      break;
-  }
-  return extensions;
 }

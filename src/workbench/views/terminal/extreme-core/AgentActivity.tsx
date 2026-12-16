@@ -11,7 +11,6 @@ import { reportStatusLabel } from "./execution-report";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { TaskSteps } from "./TaskSteps";
-import { TaskRunResult } from "./TaskRunResult";
 import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
 import { deployStepOutcome, distributionLabels, tallyOutcomes } from "./step-state";
 import { durationText } from "./format-time";
@@ -81,13 +80,44 @@ function ExecutionResults({
   );
 }
 
+function TaskFiles({ task, onPreview }: {
+  task: TaskCardModel;
+  onPreview: (artifact: TaskArtifact, sessionId: string) => void;
+}) {
+  const { t } = useTranslation();
+  if (!task.artifacts.length) return null;
+  const writes = new Set(task.steps
+    .filter((step) => step.sourceTool === "write_file" && step.state === "success" && !step.stale)
+    .map((step) => step.remotePath));
+  return (
+    <ul className="space-y-1 px-1 text-11 text-fg-muted">
+      {task.artifacts.map((artifact) => (
+        <li key={artifact.path} className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0">{t(writes.has(artifact.path) ? "本次写入" : "相关文件")}</span>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="min-w-0 gap-1.5"
+            title={artifact.path}
+            aria-label={t("预览文件 {{path}}", { path: artifact.path })}
+            onClick={() => onPreview(artifact, task.sessionId)}
+          >
+            <FileKindIcon name={artifact.name} size={13} />
+            <span className="truncate">{artifact.name}</span>
+            <span className="shrink-0 text-accent">{t("预览")}</span>
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function AgentActivity({
   task,
   onPreview,
   onOpenTarget,
   onResume,
   onOpenChanges,
-  onOpenOutput,
   hideSteps = false,
   hideResume = false,
 }: {
@@ -99,7 +129,6 @@ export function AgentActivity({
   onResume?: (task: TaskCardModel) => void;
   /** 「查看实际变更」：在右栏打开这次运行的文件变更（回读后的 Diff）。 */
   onOpenChanges?: (task: TaskCardModel) => void;
-  onOpenOutput?: (stepId: string) => void;
   /**
    * 步骤已经按发生顺序画在正文之间：这里只保留产物 / 结果 / 变更入口，
    * 不再重复一份折叠的步骤列表。
@@ -124,7 +153,6 @@ export function AgentActivity({
    * 稳定），不能在这里写 `?? []` —— 每次渲染一个新数组会让 zustand 反复重渲。
    */
   const reports = useExtremeStore((state) => state.reports[task.id]);
-  const runResult = <TaskRunResult task={task} onOpenOutput={onOpenOutput} />;
   /*
    * 步骤已经在时间线里：这里不再画折叠卡，只保留仍然有用的入口。
    * 没有产物 / 结果 / 变更 / 续跑时整块不渲染（也不留常驻计数）。
@@ -132,25 +160,9 @@ export function AgentActivity({
   if (hideSteps) {
     const canResume = Boolean(!hideResume && onResume && canResumeFromCheckpoint(task));
     const canChanges = Boolean(onOpenChanges && hasFileWrites(task) && settled(task));
-    const hasArtifacts = Boolean(onPreview && task.artifacts.length > 0);
     return (
       <>
-        {runResult}
-        {hasArtifacts && onPreview && (
-          <div className="flex flex-wrap gap-1 px-1">
-            {task.artifacts.map((artifact) => (
-              <Button
-                key={artifact.path}
-                variant="ghost"
-                size="xs"
-                title={artifact.path}
-                onClick={() => onPreview(artifact, task.sessionId)}
-              >
-                <FileKindIcon name={artifact.name} size={13} /> {artifact.name}
-              </Button>
-            ))}
-          </div>
-        )}
+        {onPreview && <TaskFiles task={task} onPreview={onPreview} />}
         {canChanges && onOpenChanges && (
           <div className="px-1">
             <Button
@@ -248,18 +260,9 @@ export function AgentActivity({
             <p className="extreme-core-agent-activity-summary">{task.result}</p>
           )}
           {task.steps.length > 0 && <TaskSteps steps={task.steps} />}
-          {onPreview && task.artifacts.length > 0 && (
-            <div className="flex flex-wrap gap-1 px-3 pb-2">
-              {task.artifacts.map((artifact) => (
-                <Button key={artifact.path} variant="ghost" size="xs" title={artifact.path} onClick={() => onPreview(artifact, task.sessionId)}>
-                  <FileKindIcon name={artifact.name} size={13} /> {artifact.name}
-                </Button>
-              ))}
-            </div>
-          )}
+          {onPreview && <TaskFiles task={task} onPreview={onPreview} />}
         </div>
       </Think>
-      {runResult}
       {onResume && canResumeFromCheckpoint(task) && (
         <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-11">
           <Button variant="ghost" size="xs" className="gap-1 text-accent" onClick={() => onResume(task)}>

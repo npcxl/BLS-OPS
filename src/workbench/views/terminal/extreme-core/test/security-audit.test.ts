@@ -48,8 +48,9 @@ describe("安全巡检意图", () => {
     expect(isSecurityAuditRequest("检查一下磁盘空间")).toBe(false);
   });
 
-  it("按意图临时启用技能，不写回用户勾选", () => {
-    expect(builtinsForTurn([], "检查一下这台服务器的安全")).toEqual([SECURITY_SKILL_ID]);
+  it("按需使用技能，尊重手动关闭", () => {
+    expect(builtinsForTurn([], "检查一下这台服务器的安全")).toEqual([]);
+    expect(builtinsForTurn(undefined, "检查一下这台服务器的安全")).toEqual([SECURITY_SKILL_ID]);
     expect(builtinsForTurn(["inspect"], "检查一下磁盘")).toEqual(["inspect"]);
     // 用户已经勾选时不会重复。
     expect(builtinsForTurn([SECURITY_SKILL_ID], "检查一下这台服务器的安全")).toEqual([
@@ -58,11 +59,10 @@ describe("安全巡检意图", () => {
     expect(securityAuditEnabled(undefined, "检查一下这台服务器的安全")).toBe(true);
   });
 
-  it("技能出现在内置能力列表里，SSH 连通即可用但不默认开启", () => {
+  it("技能出现在列表里，SSH 连通即可用", () => {
     const skill = BUILTIN_MCP_SKILLS.find((item) => item.id === SECURITY_SKILL_ID);
     expect(skill?.name).toBe("服务器安全巡检");
     expect(skill?.requires).toBeUndefined();
-    expect(skill?.defaultEnabled).toBe(false);
   });
 });
 
@@ -90,8 +90,9 @@ describe("巡检提示词", () => {
     expect(text).toContain("listening on 0.0.0.0 does not prove public reachability");
   });
 
-  it("勾选技能时即使这条消息只是追问也保留巡检要求", () => {
-    const text = promptText("那 SSH 呢？", "zh-CN", [SECURITY_SKILL_ID]);
-    expect(text).toContain("内置技能：服务器安全巡检");
+  it("全选状态下普通请求不触发专项流程", () => {
+    const selected = BUILTIN_MCP_SKILLS.map((skill) => skill.id);
+    expect(promptText("查看所有服务", "zh-CN", selected)).not.toContain("内置技能：服务器安全巡检");
+    expect(promptText("检查一下这台服务器的安全", "zh-CN", [])).not.toContain("内置技能：服务器安全巡检");
   });
 });

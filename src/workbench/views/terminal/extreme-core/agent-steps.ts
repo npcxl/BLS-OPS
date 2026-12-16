@@ -12,6 +12,7 @@ import type {
   AgentSnapshot,
   AgentStep,
 } from "@/api/types/agent";
+import { commandPresentation } from "./command-presentation";
 import type { DeployStep, StepState } from "./deploy-plan";
 import { kindOfGoal, settleTerminalSteps, titleOf, type TaskCardModel } from "./task-view";
 import { isTerminal, type TaskKind, type TaskStatus } from "./task";
@@ -58,6 +59,7 @@ function blankStep(index: number, event: AgentEvent): AgentStep {
     index,
     callId: event.callId ?? "",
     tool: event.tool ?? "",
+    skillId: event.skillId,
     path: event.path ?? null,
     risk: event.risk ?? "read",
     state: event.state ?? "running",
@@ -151,6 +153,8 @@ export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep
         : (event.state ?? "success");
     next = {
       ...current,
+      tool: event.tool || current.tool,
+      skillId: event.skillId ?? current.skillId,
       // 终态事件不能把步骤改回 running/pending（乱序 / 重复事件防护）。
       state:
         event.state === "running" || event.state === "pending"
@@ -185,6 +189,7 @@ export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep
     next = {
       ...current,
       ...(event.tool ? { tool: event.tool } : {}),
+      ...(event.skillId ? { skillId: event.skillId } : {}),
       ...(event.path !== undefined ? { path: event.path } : {}),
       ...(event.risk ? { risk: event.risk } : {}),
       ...(event.state ? { state: event.state } : {}),
@@ -258,7 +263,7 @@ export function stepsFromSnapshot(steps: AgentStep[] | undefined): AgentStep[] {
 /** 步骤标题：一句话摘要 > 命令本身 > 工具名，都不要"执行命令"这种空话。 */
 export function stepTitle(step: AgentStep, t: Translate): string {
   const path = step.path ?? "";
-  if (step.summary?.trim()) return step.summary.trim();
+  if (step.summary?.trim()) return commandPresentation(step.summary, step.impact, t).title;
   switch (step.tool) {
     case "read_file":
       return t("读取 {{path}}", { path });
@@ -384,7 +389,7 @@ export function toDeploySteps(steps: AgentStep[], t: Translate): DeployStep[] {
     const command = waiting || step.tool === "write_file" ? undefined : step.command || undefined;
     const detail = waiting
       ? [riskLabel(step.risk, t), t("在下方确认后才会执行")].filter(Boolean).join(" · ")
-      : [riskLabel(step.risk, t), step.path ?? "", note, step.impact ?? ""]
+      : [riskLabel(step.risk, t), step.path ?? "", note, commandPresentation(step.summary, step.impact, t).detail]
           .filter(Boolean)
           .join(" · ");
     return {
@@ -393,6 +398,7 @@ export function toDeploySteps(steps: AgentStep[], t: Translate): DeployStep[] {
       groupId: step.groupId ?? undefined,
       planStepId: step.planStepId ?? undefined,
       sourceTool: step.tool,
+      skillId: step.skillId,
       childUsage: step.childUsage ?? undefined,
       server: step.server ?? undefined,
       cwd: step.cwd || undefined,
@@ -475,7 +481,7 @@ export function agentSummary(
   switch (status) {
     case "waiting":
       return t("等待你确认：{{command}}", {
-        command: truncate(waiting?.summary ?? waiting?.command ?? "", 80),
+        command: truncate(waiting ? stepTitle(waiting, t) : "", 80),
       });
     case "success": {
       const completed = executed.filter((step) => step.state === "success" && !step.stale);
@@ -503,12 +509,12 @@ export function agentSummary(
     }
     case "cancelled":
       return t("已停止（停在「{{step}}」）", {
-        step: truncate(last?.summary || last?.command || last?.tool || "", 80),
+        step: truncate(last ? stepTitle(last, t) : "", 80),
       });
     default:
       return running
         ? t("正在执行：{{command}}", {
-            command: truncate(running.summary || running.command, 80),
+            command: truncate(stepTitle(running, t), 80),
           })
         : t("执行中…");
   }

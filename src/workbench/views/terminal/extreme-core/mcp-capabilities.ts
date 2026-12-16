@@ -46,9 +46,7 @@ export interface BuiltinMcpSkill {
   summary: string;
   detail: string;
   /** 需要哪项探测结论；没有 = 只要 SSH 连接就可用。 */
-  requires?: "docker" | "nginx" | "systemd" | "database" | "dns";
-  /** 默认是否勾选；缺省 = 可用即勾选。需要用户按需启用的技能这里写 false。 */
-  defaultEnabled?: boolean;
+  requires?: "docker" | "systemd" | "dns";
   guidanceEn?: string;
 }
 
@@ -65,11 +63,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     summary: "检查暴露面、账号权限、补丁、异常登录与持久化",
     detail:
       "只读巡检：先确定范围，再按证据覆盖资产、SSH、补丁、Web/TLS、数据库、凭证、日志与备份；遇到 Docker / K8s / 云资源按实际权限扩展。",
-    /*
-     * 不默认勾选：巡检提示词只应在用户要安全巡检（或手动勾选）时出现，
-     * 否则每条普通对话都会被加上一整段安全要求。
-     */
-    defaultEnabled: false,
   },
   {
     id: "logs",
@@ -101,8 +94,7 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     id: "nginx",
     name: "Nginx / 站点排查",
     summary: "检查站点配置、语法与容器内 Nginx",
-    detail: "检测到 nginx 或 /etc/nginx 后默认启用。",
-    requires: "nginx",
+    detail: "支持宿主机和容器中的 Nginx。根据实际部署方式核对站点与配置，操作受当前权限限制。",
   },
   {
     id: "systemd",
@@ -115,8 +107,7 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     id: "database",
     name: "数据库排查",
     summary: "连接 MySQL / PostgreSQL / Redis 排查",
-    detail: "检测到 MySQL、MariaDB、PostgreSQL 或 Redis 客户端后启用。",
-    requires: "database",
+    detail: "支持宿主机和容器中的 MySQL、MariaDB、PostgreSQL 与 Redis。查询数据库仍需要相应的连接权限。",
   },
   {
     id: "cluster",
@@ -125,7 +116,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "核实当前集群与命名空间，关联工作负载、实例状态和近期事件，指出异常开始时间。",
     guidanceEn:
       "Confirm cluster and namespace, correlate workloads, instance state and recent events, and identify when anomalies began.",
-    defaultEnabled: false,
   },
   {
     id: "git",
@@ -134,7 +124,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "先确认仓库、分支和未提交变更，比较指定版本并保留本地改动。",
     guidanceEn:
       "Confirm repository, branch and local changes before comparing revisions. Preserve uncommitted work.",
-    defaultEnabled: false,
   },
   {
     id: "release",
@@ -143,7 +132,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "核实构建方式、制品和目标版本，变更前说明回退条件，发布后验证实际版本和服务健康。",
     guidanceEn:
       "Check build method, artifact and target version. Explain rollback conditions before changes and verify deployed version and health.",
-    defaultEnabled: false,
   },
   {
     id: "resources",
@@ -152,7 +140,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "对比带时间的资源样本，区分瞬时高峰与持续压力。缺少历史样本时说明观察窗口。",
     guidanceEn:
       "Compare timestamped samples and distinguish spikes from sustained load. Report the observation window.",
-    defaultEnabled: false,
   },
   {
     id: "timers",
@@ -160,7 +147,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     summary: "查看 Cron 和系统定时器",
     detail: "核实调度来源、执行用户、时区、最近结果与下次触发时间，标注无法确认项。",
     guidanceEn: "Identify scheduler, user, time zone, most recent result and next run. Mark unknowns.",
-    defaultEnabled: false,
   },
   {
     id: "backups",
@@ -169,7 +155,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "核验备份和目标身份，先展示差异及恢复影响，得到明确恢复授权后再按权限执行，最后回读验证。",
     guidanceEn:
       "Verify backup and target, show differences and impact, require explicit restoration intent and verify after recovery.",
-    defaultEnabled: false,
   },
   {
     id: "apps",
@@ -178,7 +163,6 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "根据实际运行时关联服务、版本、启动方式与近期异常，区分已核实原因和待验证推断。",
     guidanceEn:
       "Correlate runtime, service, version, startup and errors. Separate verified causes from hypotheses.",
-    defaultEnabled: false,
   },
   {
     id: "latency",
@@ -187,15 +171,12 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     detail: "对齐同一时间窗口的耗时、吞吐、已有慢查询统计和资源数据，不根据单点断定原因。",
     guidanceEn:
       "Align latency, throughput, available slow query statistics and resource samples. Avoid diagnosing from one sample.",
-    defaultEnabled: false,
   },
 ];
 
 export const MISSING_RUNTIME: Record<NonNullable<BuiltinMcpSkill["requires"]>, string> = {
   docker: "未检测到 docker 命令",
-  nginx: "未检测到 nginx 命令或 /etc/nginx 目录",
   systemd: "未检测到 systemctl 命令",
-  database: "未检测到 mysql、mariadb、psql 或 redis-cli",
   dns: "未检测到 dig、getent 或 curl",
 };
 

@@ -3819,6 +3819,12 @@ pub(crate) async fn run_loop(
                 }
             };
 
+            if let Some(skill) =
+                super::tools::call_skill(raw.name.trim(), &args, input.enabled_builtins.as_deref())
+            {
+                handle.patch_step(index, |step| step.skill_id = Some(skill));
+            }
+
             /*
              * 计划模式下，每次工具调用都必须说清它属于哪一步。
              * id 必须是**当前计划**里存在的步骤；否则命令不下发。

@@ -75,7 +75,9 @@ describe("Markdown 表格末列渲染与流式定稿", () => {
     });
     try {
       const root = view.holder.querySelector(".extreme-core-markdown")!;
-      expect(root.classList.contains("x-md-disable-table")).toBe(true);
+      for (const tag of ["p", "ul", "ol", "li", "table"]) {
+        expect(root.classList.contains(`x-md-disable-${tag}`)).toBe(true);
+      }
       expect(root.classList.contains("x-md-disable-th")).toBe(true);
       expect(root.classList.contains("x-md-disable-td")).toBe(true);
 

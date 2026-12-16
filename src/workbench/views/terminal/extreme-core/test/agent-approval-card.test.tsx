@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import type { AgentApproval } from "@/api/types/agent";
+import { explainApproval } from "../view/helpers";
 import { AgentApprovalCard } from "../AgentApprovalCard";
 
 /**
@@ -153,6 +154,44 @@ it("keeps the impact and decisions visible while folding the command and backup"
     await act(async () => button("查看变更")?.click());
     expect(onOpenChanges).toHaveBeenCalledOnce();
     await act(async () => button("允许本次")?.click());
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith(true);
+  } finally {
+    await cleanup();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("审批、展开详情与追问均按 AI 的操作目的说明，保留写入审批和备份提醒", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const command = "certbot renew --dry-run --cert-name example.org 2>&1 | tail -30";
+  const purpose = "演练证书续期，验证 ACME 验证链路";
+  const item = approval({
+    command,
+    summary: "无法判断这条命令会做什么：" + command,
+    impact: "这一步要做：" + purpose + "；影响无法判断：命令里有解析不了的部分，执行前请核对下面的原文；未能确定目标文件，本次未创建备份；需要二次确认：命令里有无法解析的部分，执行前请核对原文",
+  });
+  const onDecide = vi.fn();
+  const { holder, cleanup } = await renderCard(
+    <AgentApprovalCard approval={item} phase="pending" onDecide={onDecide} />,
+  );
+  const button = (name: string) => [...holder.querySelectorAll("button")].find((node) => node.textContent === name)!;
+  try {
+    expect(holder.querySelector("[title]")?.getAttribute("title")).toBe(purpose);
+    expect(holder.querySelector("pre")?.textContent).toBe(command);
+    const explanation = explainApproval(item, (key, options) => i18n.t(key, options));
+    for (const text of [holder.textContent, explanation]) {
+      expect(text).toContain(purpose);
+      expect(text).toContain("按写入操作审批");
+      expect(text).toContain("本次未创建备份");
+      expect(text).not.toMatch(/无法判断|解析不了|无法解析/);
+    }
+    await act(async () => button("查看命令与影响").click());
+    expect(holder.querySelector("pre")?.textContent).toBe(command);
+    expect(holder.textContent).not.toContain("无法判断");
+    expect(button("拒绝执行")).toBeDefined();
+    expect(onDecide).not.toHaveBeenCalled();
+    await act(async () => button("允许本次").click());
     expect(onDecide).toHaveBeenCalledExactlyOnceWith(true);
   } finally {
     await cleanup();

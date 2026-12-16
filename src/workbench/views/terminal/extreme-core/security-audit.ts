@@ -23,22 +23,14 @@ export function isSecurityAuditRequest(text: string): boolean {
   return SECURITY_INTENT.test(value);
 }
 
-/**
- * 本轮实际启用的内置技能。
- *
- * 用户勾选了安全巡检就带上；只是说了一句"检查一下这台服务器的安全"时也按
- * 意图临时启用（不写回勾选，下一条消息仍然按用户自己的选择）。
- */
-export function builtinsForTurn(selected: string[], text: string): string[] {
-  const list = [...selected];
-  if (isSecurityAuditRequest(text) && !list.includes(SECURITY_SKILL_ID)) {
-    list.push(SECURITY_SKILL_ID);
-  }
-  return list;
+/** 默认全选只代表可用。普通对话不附加专项要求，显式关闭后也不自动重新开启。 */
+export function securityAuditEnabled(builtins: string[] | undefined, text: string): boolean {
+  return isSecurityAuditRequest(text) && (builtins === undefined || builtins.includes(SECURITY_SKILL_ID));
 }
 
-export function securityAuditEnabled(builtins: string[] | undefined, text: string): boolean {
-  return Boolean(builtins?.includes(SECURITY_SKILL_ID)) || isSecurityAuditRequest(text);
+export function builtinsForTurn(selected: string[] | undefined, text: string): string[] {
+  if (selected === undefined) return isSecurityAuditRequest(text) ? [SECURITY_SKILL_ID] : [];
+  return isSecurityAuditRequest(text) ? [...selected] : selected.filter((id) => id !== SECURITY_SKILL_ID);
 }
 
 /**

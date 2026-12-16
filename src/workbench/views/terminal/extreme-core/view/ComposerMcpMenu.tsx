@@ -10,6 +10,7 @@ import { Loader2, Plug } from "@/components/icons";
 import { Checkbox } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
 import { useMcpChecks } from "../mcp-events";
+import { SelectAvailableSkills, SkillChoice } from "./SkillChoice";
 import { ComposerMenu } from "../ComposerMenu";
 import type { McpCapabilityRow, McpCapabilityState } from "./use-mcp-capabilities";
 
@@ -22,9 +23,6 @@ function statusText(row: McpCapabilityRow, t: (key: string, options?: Record<str
   }
   if (row.status === "checking") return t("检测中…");
   if (row.status === "probe-error") return t("检测失败");
-  if (row.kind === "builtin" && row.enabled && row.status === "unavailable") {
-    return t("已启用但暂不可用");
-  }
   switch (row.status) {
     case "ready":
       return row.kind === "mcp"
@@ -65,7 +63,7 @@ function CapabilityRow({
 }) {
   const { t } = useTranslation();
   const status = statusText(row, t);
-  const disabled = row.status === "bound-away" || (row.kind === "builtin" && !row.enabled && !row.available);
+  const disabled = row.status === "bound-away";
   const hasError = row.status === "probe-error" || row.status === "error" || row.status === "no-tools" || Boolean(checkError);
   const dotClass = hasError
     ? "bg-warning"
@@ -74,7 +72,6 @@ function CapabilityRow({
       : "bg-fg-subtle/40";
   return (
     <div
-      /* 内置能力的说明是中文常量：走 t() 才能跟着语言切换。 */
       title={t(row.detail)}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest("button,a,input,label")) return;
@@ -163,7 +160,7 @@ export function ComposerMcpMenu({
   ));
   const otherConnections = connections.filter((row) => !problems.includes(row));
   const connectionCount = connections.filter((row) => row.enabled && row.available).length;
-  const summary = t("内置 {{skills}} · MCP {{connections}}", {
+  const summary = t("技能 {{skills}} · MCP {{connections}}", {
     skills: state.selectedBuiltins.length, connections: connectionCount,
   });
   const renderConnection = (row: McpCapabilityRow) => {
@@ -187,7 +184,7 @@ export function ComposerMcpMenu({
         ref={anchorRef}
         type="button"
         data-testid="composer-mcp"
-        aria-label={t("MCP 能力")}
+        aria-label={t("技能与 MCP")}
         title={summary}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -211,13 +208,13 @@ export function ComposerMcpMenu({
         open={open}
         onClose={() => setOpen(false)}
         anchor={anchorRef.current}
-        label={t("MCP 能力")}
+        label={t("技能与 MCP")}
         opaque
       >
         <div
-          className="select-menu max-h-[320px] overflow-y-auto px-1 pb-1 pt-1"
+          className="select-menu max-h-[min(440px,60vh)] overflow-y-auto px-1 pb-1 pt-1"
           role="group"
-          aria-label={t("MCP 能力")}
+          aria-label={t("技能与 MCP")}
         >
           {state.serversError && (
             <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-10 text-warning">
@@ -237,9 +234,10 @@ export function ComposerMcpMenu({
           )}
           <div className="flex items-center justify-between px-2 pb-1 pt-0.5">
             <span className="text-10 font-medium text-fg-subtle">
-              {t("内置运维技能")} · {state.selectedBuiltins.length}
+              {t("技能")} · {state.selectedBuiltins.length}
             </span>
             <span className="flex items-center gap-1.5">
+              <SelectAvailableSkills rows={builtins} toggle={state.toggle} />
               {state.probing && <span className="text-10 text-fg-subtle">{t("检查环境…")}</span>}
               <button
                 type="button"
@@ -255,17 +253,7 @@ export function ComposerMcpMenu({
             {t("部分技能共用命令工具。勾选只影响工具选择，操作仍受会话权限限制。")}
           </p>
           {state.probeFailed && <p role="status" className="px-2 py-1 text-11 text-warning">{t("环境检测失败，基础技能仍可使用。请重新检测。")}</p>}
-          {builtins.map((row) => (
-            <CapabilityRow
-              key={row.id}
-              row={row}
-              onToggle={(on) => state.toggle(row.id, on)}
-              onManage={() => {
-                setOpen(false);
-                onManage();
-              }}
-            />
-          ))}
+          {builtins.map((row) => <SkillChoice key={row.id} row={row} toggle={state.toggle} compact />)}
 
           <div className="mt-1.5 flex items-center justify-between border-t border-line/60 px-2 pb-1 pt-2 text-10 font-medium text-fg-subtle">
             <span>{t("外接 MCP")} · {t("{{n}} 个工具", { n: state.selectedToolNames.length })}</span>

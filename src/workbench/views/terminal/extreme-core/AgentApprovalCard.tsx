@@ -1,3 +1,4 @@
+import { commandPresentation } from "./command-presentation";
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Copy, FileDiff, ShieldAlert } from "@/components/icons";
@@ -20,23 +21,11 @@ function summaryOf(
   approval: AgentApproval,
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
-  const summary = approval.summary?.trim();
-  if (summary) return summary;
   const first = approval.command.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
   if (first) return first.length > 80 ? `${first.slice(0, 80)}…` : first;
   return approval.path
     ? t("修改 {{path}}", { path: approval.path })
     : t("需要你确认的写入操作");
-}
-
-/** 首屏影响：说清会发生什么；后端标了未知就照实说未知。 */
-function impactOf(
-  approval: AgentApproval,
-  t: (key: string, options?: Record<string, unknown>) => string,
-): string {
-  const impact = approval.impact?.trim();
-  if (impact) return impact;
-  return t("影响未知：这一步会改动服务器上的内容，具体范围见详情。");
 }
 
 /**
@@ -124,8 +113,9 @@ export function AgentApprovalCard({
   const noTimeout = approval.deadline === 0;
   const remaining = useRemainingSeconds(approval.deadline, approval.callId, pending && !noTimeout);
 
-  const summary = summaryOf(approval, t);
-  const impact = impactOf(approval, t);
+  const copy = commandPresentation(approval.summary, approval.impact, t);
+  const summary = copy.title || summaryOf(approval, t);
+  const impact = copy.detail || t("确认前请核对命令原文和影响范围。");
 
   /** 允许之后的状态：执行器说什么就是什么。 */
   const runningLabel =
@@ -257,6 +247,11 @@ export function AgentApprovalCard({
           <p className="mt-2.5 whitespace-pre-wrap break-words pl-8 text-12 leading-5 text-fg-muted">
             {impact}
           </p>
+          {copy.hasPurpose && !expanded && (
+            <pre className="ml-8 mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">
+              {approval.command}
+            </pre>
+          )}
           {/* 写文件在首屏仅展示目标路径与 Diff 入口；原始 shell 命令保持收在详情里。 */}
           {approval.tool === "write_file" && approval.path && (
             <div className="ml-8 mt-2 flex items-center gap-2 rounded-lg border border-line/55 bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">

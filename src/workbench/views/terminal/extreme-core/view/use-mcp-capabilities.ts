@@ -83,15 +83,7 @@ export function selectionForScope(input: {
   const key = mcpSessionKey(input.workspaceId, input.serverId);
   const builtins = BUILTIN_MCP_SKILLS.filter((skill) => {
     const available = builtinAvailable(skill, input.probe, input.connected);
-    return (
-      available &&
-      chosen(
-        { bySession: input.bySession },
-        key,
-        `builtin:${skill.id}`,
-        available && (skill.defaultEnabled ?? true),
-      )
-    );
+    return available && chosen({ bySession: input.bySession }, key, `builtin:${skill.id}`, true);
   }).map((skill) => skill.id);
   const selected = new Set(
     input.servers
@@ -346,15 +338,17 @@ export function useMcpCapabilities(input: {
         id,
         kind: "builtin",
         name: skill.name,
-        source: "BLS-OPS 内置",
+        source: "技能",
         detail: skill.detail,
-        probeHint: status === "unavailable" && probe && skill.requires
-          ? MISSING_RUNTIME[skill.requires]
-          : status === "ready" && skill.id === "docker" && probe && !probe.compose
-            ? "Docker 已检测到，Compose 版本检查未通过"
-            : undefined,
+        // 宿主机缺少客户端不代表服务不存在，容器和自定义安装仍可通过会话排查。
+        probeHint: !probe ? undefined
+          : status === "unavailable" && skill.requires ? MISSING_RUNTIME[skill.requires]
+          : skill.id === "nginx" && !probe.nginx ? "宿主机未检测到 Nginx，仍可排查容器和自定义安装"
+          : skill.id === "database" && !probe.database ? "宿主机未检测到数据库客户端，仍可排查容器和服务状态"
+          : skill.id === "docker" && probe.docker && !probe.compose ? "Docker 已检测到，Compose 版本检查未通过"
+          : undefined,
         available,
-        enabled: chosen({ bySession }, sessionKey, id, available && (skill.defaultEnabled ?? true)),
+        enabled: chosen({ bySession }, sessionKey, id, available),
         status,
       };
     });

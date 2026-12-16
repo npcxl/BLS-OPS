@@ -1,3 +1,4 @@
+import { commandPresentation } from "../command-presentation";
 import { signalOperation } from "../operation-feedback";
 /**
  * 审批的**表态入口**与桌面通知。
@@ -135,35 +136,38 @@ export function useApprovalActions(deps: ApprovalActionsDeps) {
    */
   useEffect(() => {
     syncApprovalNotifications(
-      Object.values(approvalEntries).map((entry) => ({
-        taskId: entry.approval.taskId,
-        callId: entry.approval.callId,
-        /*
-         * 通知标题只放一句话操作：没有 summary 时退回命令首行，但要截断 ——
-         * 一整条带参数的命令会把通知标题撑成一行看不懂的长串。
-         */
-        operation: clip(
-          entry.approval.summary?.trim() ||
-            entry.approval.command.split("\n")[0]?.trim() ||
-            entry.approval.path ||
-            "",
-          80,
-        ),
-        server: entry.approval.server,
-        // 通知的点击归属：不带这两项，用户点开会被送到"当前对话"而不是这条审批。
-        serverId: entry.approval.serverId,
-        workspaceId:
-          entry.approval.workspaceId ??
-          useExtremeStore.getState().tasks[entry.approval.taskId]?.workspaceId ??
-          null,
-        impact:
-          entry.approval.impact?.trim() || t("影响未知：这一步会改动服务器上的内容。"),
-        risk: entry.approval.risk === "danger" ? "danger" : "write",
-        phase: entry.phase,
-        failure: entry.failure,
-        closed: entry.closed,
-        deadline: entry.approval.deadline,
-      })),
+      Object.values(approvalEntries).map((entry) => {
+        const copy = commandPresentation(entry.approval.summary, entry.approval.impact, t);
+        return {
+          taskId: entry.approval.taskId,
+          callId: entry.approval.callId,
+          /*
+           * 通知标题只放一句话操作：没有 summary 时退回命令首行，但要截断 ——
+           * 一整条带参数的命令会把通知标题撑成一行看不懂的长串。
+           */
+          operation: clip(
+            copy.title ||
+              entry.approval.command.split("\n")[0]?.trim() ||
+              entry.approval.path ||
+              "",
+            80,
+          ),
+          server: entry.approval.server,
+          // 通知的点击归属：不带这两项，用户点开会被送到"当前对话"而不是这条审批。
+          serverId: entry.approval.serverId,
+          workspaceId:
+            entry.approval.workspaceId ??
+            useExtremeStore.getState().tasks[entry.approval.taskId]?.workspaceId ??
+            null,
+          impact:
+            copy.detail || t("确认前请核对命令原文和影响范围。"),
+          risk: entry.approval.risk === "danger" ? "danger" : "write",
+          phase: entry.phase,
+          failure: entry.failure,
+          closed: entry.closed,
+          deadline: entry.approval.deadline,
+        };
+      }),
       translate,
     );
   }, [approvalEntries, t, translate]);

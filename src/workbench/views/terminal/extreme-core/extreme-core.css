@@ -597,8 +597,8 @@
 
 @keyframes extreme-stream-rise {
   from {
-    opacity: 0;
-    transform: translateY(3px);
+    opacity: .82;
+    transform: translateY(2px);
   }
   to {
     opacity: 1;
@@ -607,9 +607,14 @@
 }
 
 /* 已定稿块与实时流式尾块之间保持与完整 Markdown 一致的段间距，切换时零跳动。 */
-.extreme-core-markdown-blocks > .extreme-core-markdown + .extreme-core-markdown,
-.extreme-core-markdown-live > .extreme-core-stream-tail {
-  margin-block-start: .95em;
+.extreme-core-markdown-blocks > .extreme-core-markdown + .extreme-core-markdown {
+  margin-block-start: var(--reply-paragraph-gap);
+}
+.extreme-core-markdown-blocks > .extreme-core-markdown + .extreme-core-markdown:has(> :is(h1, h2, h3, h4, h5, h6):first-child) {
+  margin-block-start: 1.45em;
+}
+.extreme-core-markdown-blocks > .extreme-core-markdown:has(> :is(h1, h2, h3, h4, h5, h6):last-child) + .extreme-core-markdown {
+  margin-block-start: .7em;
 }
 .extreme-core-markdown-blocks > .extreme-core-markdown:first-child,
 .extreme-core-markdown-live > .extreme-core-stream-tail:first-child {
@@ -735,32 +740,54 @@
   box-shadow: none;
 }
 
-/* 运行中的步骤标题：官方 ThoughtLine，占满剩余宽度、单行截断。 */
-/* 本轮已用时间：Codex 式细线居中分隔，安静收尾，不抢正文焦点。 */
-.extreme-core-elapsed {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  margin-top: 4px;
-  font-size: 11px;
-  line-height: 1.4;
-  color: rgb(var(--fg-subtle));
-  font-variant-numeric: tabular-nums;
-}
-.extreme-core-elapsed-line {
-  flex: 1;
-  height: 1px;
-  background: var(--hairline);
-}
-.extreme-core-elapsed-label {
+.extreme-live-line {
   display: inline-flex;
-  flex: none;
   align-items: center;
-  gap: 5px;
+  gap: 9px;
+  min-height: 30px;
+  padding-inline: 8px;
+  color: rgb(var(--fg-muted));
+  font-size: 13px;
 }
-.extreme-core-elapsed-sep {
-  color: rgb(var(--fg-subtle) / 0.85);
+.extreme-live-text { animation: extreme-step-enter 180ms ease-out; }
+.extreme-core[data-motion="reduced"] .extreme-live-text { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .extreme-live-text { animation: none; }
+}
+
+/* 活动文字保持可读的底色，亮带只在字形内部移动，不改变布局。 */
+@keyframes extreme-text-sweep {
+  from { background-position: 110% 50%; }
+  to { background-position: -10% 50%; }
+}
+@keyframes extreme-terminal-prompt {
+  0%, 58%, 100% { transform: translateX(0); }
+  26% { transform: translateX(2px); }
+}
+@keyframes extreme-terminal-cursor {
+  0%, 44%, 100% { opacity: 1; }
+  60%, 80% { opacity: .16; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .extreme-core:not([data-motion="reduced"]) .extreme-busy-terminal .cursor-line {
+    animation: extreme-terminal-cursor 1s ease-in-out infinite;
+  }
+  .extreme-core:not([data-motion="reduced"]) .extreme-busy-terminal .terminal-chevron {
+    animation: extreme-terminal-prompt 1s ease-in-out infinite;
+  }
+  @supports (background-clip: text) or (-webkit-background-clip: text) {
+    .extreme-core:not([data-motion="reduced"]) .extreme-text-sweep {
+      background-image: linear-gradient(105deg,
+        rgb(var(--fg-muted)) 39%, rgb(var(--fg)) 50%, rgb(var(--fg-muted)) 61%);
+      background-size: 240% 100%;
+      background-repeat: no-repeat;
+      background-color: rgb(var(--fg-muted));
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: extreme-text-sweep 1.8s linear infinite;
+    }
+  }
 }
 
 /* 计划卡定位：目标命令短暂高亮一下，视线能跟过去。 */
@@ -985,6 +1012,27 @@
   height: 20px;
   overflow: hidden;
 }
+/* 运行时保持一行；完成后让每个技能按实际宽度排布，窄分栏自然换行。 */
+.extreme-core-step-track[data-summary="true"] {
+  height: auto;
+  min-height: 20px;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+}
+.extreme-core-step-track[data-summary="true"] :is(.extreme-core-step-group-title, .extreme-core-step-summary-meta) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.extreme-core-step-group-head[data-live-line="true"] .extreme-step-caption {
+  flex: 1;
+}
+.extreme-step-skill-name {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .extreme-core-step-stage,
 .extreme-core-step-wait {
   overflow: hidden;
@@ -997,13 +1045,34 @@
 .extreme-core-step-wait {
   flex-shrink: 0;
 }
-.extreme-core-turn[data-live="true"] .extreme-core-step-group-title,
+.extreme-core-turn[data-live="true"] .extreme-step-caption,
 .extreme-core-step-wait {
   animation: extreme-step-enter 160ms ease-out;
 }
 @keyframes extreme-step-enter {
-  from { opacity: .65; transform: translateY(3px); }
+  from { opacity: .85; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }
+}
+.extreme-step-caption {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.extreme-core-step-group-head[data-live-line="true"] {
+  color: rgb(var(--fg-muted));
+  font-size: 13px;
+}
+.extreme-core-step-group-head[data-live-line="true"] .extreme-core-step-group-title {
+  color: inherit;
+  font-weight: 400;
+}
+.extreme-step-skill-name + .extreme-core-step-group-title::before {
+  content: "·";
+  margin-inline-end: 7px;
+}
+.extreme-core-step-group-head[data-live-line="true"]:not(:hover, :focus-visible) .extreme-core-step-chevron-icon {
+  opacity: 0;
 }
 .extreme-core-step-group-title {
   min-width: 0;
@@ -1054,12 +1123,12 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .extreme-core-step-chevron-icon { transition: none; }
-  .extreme-core-turn[data-live="true"] .extreme-core-step-group-title,
+  .extreme-core-turn[data-live="true"] .extreme-step-caption,
   .extreme-core-step-wait,
   .extreme-core-step-group-rows { animation: none; }
 }
 .extreme-core[data-motion="reduced"] .extreme-core-step-chevron-icon { transition: none; }
-.extreme-core[data-motion="reduced"] .extreme-core-turn[data-live="true"] .extreme-core-step-group-title,
+.extreme-core[data-motion="reduced"] .extreme-core-turn[data-live="true"] .extreme-step-caption,
 .extreme-core[data-motion="reduced"] .extreme-core-step-wait,
 .extreme-core[data-motion="reduced"] .extreme-core-step-group-rows { animation: none; }
 
@@ -1067,12 +1136,14 @@
 .extreme-core-markdown-blocks {
   padding: 5px clamp(4px, 1.6%, 14px);
 }
-.extreme-core-markdown {
+.extreme-core-markdown,
+.extreme-core-markdown-blocks > .extreme-core-markdown {
+  --reply-paragraph-gap: 1.15em;
   min-width: 0;
   cursor: text;
   color: rgb(var(--fg));
   font-size: 14px;
-  line-height: 1.88;
+  line-height: 2;
   overflow-wrap: anywhere;
 }
 /* 混排时仅调整排版，不向流式文本、选区或复制内容插入空格。 */
@@ -1088,34 +1159,39 @@
   text-autospace: no-autospace;
 }
 .extreme-core-message-notice .extreme-core-markdown {
+  --reply-paragraph-gap: .75em;
   color: rgb(var(--fg-muted));
   font-size: 13px;
   line-height: 1.6;
 }
 .extreme-core-markdown > :first-child { margin-block-start: 0; }
 .extreme-core-markdown > :last-child { margin-block-end: 0; }
-.extreme-core-markdown p { margin-block: .95em; }
+.extreme-core-markdown p { margin-block: var(--reply-paragraph-gap); }
 .extreme-core-markdown :is(h1, h2, h3, h4, h5, h6) {
-  margin-block: 1.15em .4em;
+  margin-block: 1.4em .65em;
   color: rgb(var(--fg));
   font-weight: 600;
-  line-height: 1.38;
+  line-height: 1.6;
   letter-spacing: .018em;
 }
 .extreme-core-markdown h1 { font-size: 18px; }
 .extreme-core-markdown h2 { font-size: 15.5px; }
-.extreme-core-markdown h3 { font-size: 14.5px; margin-block: .95em .32em; }
-.extreme-core-markdown h4 { font-size: 14px; margin-block: .85em .25em; }
+.extreme-core-markdown h3 { font-size: 14.5px; }
+.extreme-core-markdown h4 { font-size: 14px; }
 .extreme-core-markdown strong { font-weight: 600; color: rgb(var(--fg)); }
-.extreme-core-markdown :is(ul, ol) { margin-block: .55em; padding-inline-start: 1.4em; }
+.extreme-core-markdown :is(ul, ol) { margin-block: 1em; padding-inline-start: 1.6em; }
 .extreme-core-markdown ul { list-style: disc; }
 .extreme-core-markdown ol { list-style: decimal; }
-.extreme-core-markdown li { margin-block: .45em; padding-inline-start: .24em; }
+.extreme-core-markdown li { padding-inline-start: .24em; }
 .extreme-core-markdown li::marker {
   color: rgb(var(--fg-subtle) / .85);
   font-variant-numeric: tabular-nums;
 }
-.extreme-core-markdown li > :is(p, ul, ol) { margin-block: .28em; }
+.extreme-core-markdown li + li { margin-block-start: .65em; }
+.extreme-core-markdown li > :is(p, ul, ol) { margin-block: .5em 0; }
+.extreme-core-markdown :is(li, blockquote) > :first-child { margin-block-start: 0; }
+.extreme-core-markdown blockquote > :last-child { margin-block-end: 0; }
+.extreme-core-markdown :is(h1, h2, h3, h4, h5, h6) + :is(p, ul, ol) { margin-block-start: .7em; }
 .extreme-core-markdown :not(pre) > code {
   margin-inline: .14em;
   overflow-wrap: anywhere;
@@ -1232,7 +1308,7 @@
   font-weight: 400;
 }
 .extreme-core-markdown blockquote {
-  margin-block: .75em;
+  margin-block: 1em;
   padding: 2px 0 2px 13px;
   border-inline-start: 2.5px solid rgb(var(--line-strong) / .85);
   color: rgb(var(--fg-muted));
@@ -1253,7 +1329,7 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  margin-block: .85em;
+  margin-block: 1em;
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
@@ -1271,10 +1347,10 @@
   margin: 0;
   border-collapse: collapse;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.7;
 }
 .extreme-core-markdown .extreme-core-reply-table :is(th, td) {
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--hairline);
   text-align: start;
   vertical-align: top;

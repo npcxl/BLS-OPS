@@ -326,6 +326,7 @@ fn checkpoint_steps(plan_json: &str) -> Vec<AgentStep> {
                 } else {
                     "run_shell".to_string()
                 },
+                skill_id: item["skillId"].as_str().map(str::to_string),
                 path: item["remotePath"].as_str().map(str::to_string),
                 risk: item["risk"].as_str().unwrap_or("read").to_string(),
                 state: if interrupted {

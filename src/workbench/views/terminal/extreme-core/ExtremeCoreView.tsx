@@ -33,7 +33,6 @@ import FilePreviewModal from "@/workbench/views/preview/FilePreviewModal";
 import { ComposerPanel } from "./ComposerPanel";
 import { useTaskTools } from "./view/use-task-tools";
 import { TaskToolsPanel } from "./view/TaskToolsPanel";
-import { ChatActions, LiveProgress } from "./view/TaskActions";
 import type { AttachmentSendState } from "./AttachmentSendStatus";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { ManualTerminal } from "./ManualTerminal";
@@ -3769,7 +3768,6 @@ export function ExtremeCoreView() {
           )}
 
 
-          <ChatActions.Provider value={taskTools.actions}>
           <ChatColumn
             welcome={welcome}
             scrollRef={scrollRef}
@@ -3830,10 +3828,6 @@ export function ExtremeCoreView() {
             windowControllerRef={windowControllerRef}
           />
 
-          </ChatActions.Provider>
-          {activeTask && workspaceRunning && !currentApprovals.length && !executing && !stopPending && !staleTask &&
-            <LiveProgress task={activeTask} plan={planCard?.taskId===activeTask.id ? planCard.plan : undefined}
-              open={()=>taskTools.open("tools",activeTask.id)} />}
           <StatusStack
             askError={askError}
             retrying={Boolean(workspaceId && retryingWorkspace === workspaceId)}

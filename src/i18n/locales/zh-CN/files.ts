@@ -99,6 +99,9 @@ export default {
   "Listing only — nothing extracted": "仅列出内容，未解压",
 
   // -- 代码/文本（CodeText） --
+  "Syntax highlighting": "语法高亮",
+  "Auto detect": "自动识别",
+  "Plain text": "纯文本",
   "Wrap lines": "自动换行",
   "Find (Ctrl+F)": "查找（Ctrl+F）",
   "{{name}} lines": "{{name}} 行",

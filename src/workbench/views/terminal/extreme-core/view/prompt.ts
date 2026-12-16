@@ -100,7 +100,7 @@ export function buildMessages(
     recovery?: ExtremeMemory;
     memoryStatus?: string;
     historyWarning?: string;
-    /** 本轮实际启用的内置技能 id（含按意图临时启用的安全巡检）。 */
+    /** 本轮实际启用的内置技能 id。 */
     builtins?: string[];
   },
 ): PromptTurn[] {
@@ -137,9 +137,17 @@ export function buildMessages(
      * 这里只说明行为边界。
      */
     "**你可以实际执行服务器命令**（工具清单与调用格式由平台补充在系统消息末尾）。",
-    permission === "full"
-      ? "先判断用户是**只查询**还是要改动：只查询就只用只读工具与只读命令（ps / systemctl status / docker ps…），拿到结果就汇报，不要顺手改（执行器也会拦下写操作）。要改动时只做用户明确要求的那一步；写入、修改与删除直接执行（写文件自动备份）。"
-      : "先判断用户是**只查询**还是要改动：只查询直接执行；写 / 改 / 删会在执行前请用户确认一次，被拒绝就换方案。",
+    // 分阶段选择工具，末尾有审批不妨碍上游只读调查并行。任务是否独立由模型判断。
+    ...(en ? [
+      "Before the first command, separate independent read-only investigations from dependent actions. A later approval or change does not make the earlier checks sequential. Respect explicit ordering.",
+      "For 2–6 independent questions requiring separate evidence, even on the same server, delegate them together via parallel_readonly_agents before issuing individual commands. For example, check live configuration, validity and scheduling independently, then reconcile results before a rehearsal.",
+      "Handle simple lookups directly. Resolve shared prerequisites first and reassess what can run in parallel. Keep approvals, rehearsals with side effects, writes and final verification with the parent. Only report child work after actual dispatch.",
+    ] : [
+      "首次执行前，按阶段区分独立的只读调查与依赖结果的后续动作。后面有审批或变更，不影响前面的独立调查并行。尊重用户明确要求的先后顺序。",
+      "有 2 至 6 项可独立取证的调查时，即使在同一台服务器，也先用 parallel_readonly_agents 一次分派，不要逐项发命令。例如分别核对生效配置、有效期、定时调度，汇总证据后再做演练。",
+      "简单查询直接处理。若有共同前置条件，先确认再重新判断哪些调查可并行。审批、可能产生副作用的演练、写入与最终验证由主任务负责。实际分派后才能报告已启动子任务。",
+    ]),
+    "只查询的请求只使用只读工具，不能顺手改动。涉及变更时仅执行用户明确授权的操作，遵守当前权限、备份策略与用户要求的确认步骤。",
     "结论必须来自工具输出；没有工具结果就不要说「已检查」或「已完成」。",
     "",
     "**每条结论必须落到五种之一**：已验证（有实测输出作证据）、条件未满足（要用户先改，",
@@ -279,13 +287,16 @@ export function buildMessages(
             .join("\n")}`,
     );
   }
-  /*
-   * 内置技能「服务器安全巡检」：范围 / 证据 / 报告格式只在这里注入一次。
-   * 勾选了技能，或用户这句话本身就是安全巡检意图，都按技能要求执行；
-   * 普通问题不会被这段提示词改变。
-   */
-  for (const skill of BUILTIN_MCP_SKILLS) {
-    if (skill.guidanceEn && ctx.builtins?.includes(skill.id)) {
+  // 可用技能按需参考，专项提示仅在本次请求涉及该任务时加载。
+  const enabledSkills = BUILTIN_MCP_SKILLS.filter((skill) => ctx.builtins?.includes(skill.id));
+  if (enabledSkills.length) {
+    const ids = enabledSkills.map(({ id, name }) => en ? id : id + "=" + name).join(", ");
+    lines.push(en
+      ? "For built-in tool calls supporting skillId, identify the single skill actually used. Omit when unrelated. Available IDs: " + ids
+      : "调用支持 skillId 的内置工具时，标注本次实际使用的一项技能 ID，无关时省略。可选项：" + ids);
+  }
+  for (const skill of enabledSkills) {
+    if (skill.guidanceEn) {
       lines.push((en ? "Only when relevant to the request: " : "仅在与本次需求相关时参考：") + (en ? skill.guidanceEn : skill.detail));
     }
   }

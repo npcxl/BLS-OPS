@@ -147,7 +147,7 @@ function useIsMacFullscreen(enabled: boolean): boolean {
  * 统一应用标题栏（主窗口唯一一套标题栏与窗口控制）。
  *
  * 视觉以原 ExtremeHeader 为基准：
- * - 左侧：Windows 放 32×32 模式 Logo 容器 + 模式下拉（「超能模式 ⌄」/「普通模式 ⌄」）；
+ * - 左侧：Windows 放 32×32 模式 Logo 容器 + 模式下拉（「Work ⌄」/「OPS ⌄」）；
  *   macOS 左侧预留红绿灯位，Logo 移至左下导航栏，顶栏紧接模式下拉更清爽；
  *   + 普通模式侧栏恢复入口（仅收起时） + 开发版标识；
  * - 右侧：全局搜索 + 主题 + 语言 + 置顶 + 超能上下文按钮（远程工作区 / 任务历史）
@@ -192,8 +192,8 @@ export function AppTopBar() {
   };
 
   const modeOptions = [
-    { value: "extreme", label: t("超能模式") },
-    { value: "normal", label: t("普通模式") },
+    { value: "extreme", label: "Work" },
+    { value: "normal", label: "OPS" },
   ];
 
   const themeOptions = [

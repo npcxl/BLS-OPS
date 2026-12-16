@@ -1172,12 +1172,8 @@ export function useAsk(deps: AskDeps) {
       setNoticeHere(message);
       return false;
     }
-    /*
-     * 本轮实际启用的内置技能：用户勾选 + 按意图临时启用（安全巡检）。
-     * 只影响这一条请求；不写回勾选，下一条仍按用户自己的选择。
-     */
     const turnBuiltins = builtinsForTurn(
-      mcpAtRequest?.status === "ready" ? mcpAtRequest.builtins : [],
+      mcpAtRequest?.status === "ready" ? mcpAtRequest.builtins : undefined,
       text,
     );
     /** 这条对话正显示在眼前：只有此时才允许动草稿 / 滚动 / 输入状态。 */
@@ -1534,7 +1530,7 @@ export function useAsk(deps: AskDeps) {
         allowSudo: scopeAtRequest.permission !== "readonly" && allowSudoAtRequest,
         ...backupSnapshot(),
         enabledMcpTools: options?.readOnlyCheck ? [] : mcp?.tools ?? [],
-        // 用户勾选 + 本轮按意图启用的技能（安全巡检）：后端据此过滤工具。
+        // 后端根据本轮技能过滤工具。
         ...(mcp ? { enabledBuiltins: turnBuiltins } : {}),
         // 续跑同一个 taskId：后端从已知累计继续加，不把之前几轮清零。
         carryUsage: useExtremeStore.getState().taskUsage[taskId]?.cumulative ?? null,

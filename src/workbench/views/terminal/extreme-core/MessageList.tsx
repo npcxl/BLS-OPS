@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, Pencil, Quote } from "@/components/icons";
+import { Copy, Pencil, Quote, Terminal } from "@/components/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { CollapsedMessageText } from "./InlineMessageText";
@@ -21,10 +21,11 @@ import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { formatSize } from "@/lib/format";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
-import LatticeLoader from "@/components/reactbits/LatticeLoader";
 import { AgentActivity, isAgentActivity } from "./AgentActivity";
+import { commandPresentation, genericCommandTitle } from "./command-presentation";
+import type { Translate } from "./agent-steps";
 import { AgentStepRow, AgentStepRun, type AgentStepItem } from "./AgentStepRow";
-import { chatTime, durationText } from "./format-time";
+import { chatTime } from "./format-time";
 import { QuestionCard } from "./QuestionCard";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { ServiceListCard } from "./ServiceListCard";
@@ -74,12 +75,16 @@ import {
  * 字就整篇重排一遍。
  */
 /**
- * 关闭 XMarkdown 对 table / th / td 的内置默认样式：
+ * 正文、列表与表格由对话样式统一排版，避免默认的高优先级间距覆盖流式块间距。
  * `@ant-design/x-markdown` 默认以 (0,3,2) 高优先级给 `table` 注入
  * `display: block; width: max-content; max-width: 100%; overflow: auto`，
  * 会把外层 `.extreme-core-reply-table` 的横向滚动拆成双层滚动并截断/挤窄末列。
  */
 const MARKDOWN_DISABLED_STYLES: ComponentProps<typeof XMarkdown>["disableDefaultStyles"] = [
+  "p",
+  "ul",
+  "ol",
+  "li",
   "table",
   "th",
   "td",
@@ -333,6 +338,7 @@ function turnBlocks(
   parts: MessagePart[],
   taskFor: (id: string) => TaskCardModel | undefined,
   approvalByStep: Map<string, ApprovalEntry>,
+  t: Translate,
   verbose = false,
 ): TurnBlock[] {
   const blocks: TurnBlock[] = [];
@@ -375,6 +381,15 @@ function turnBlocks(
     const approval = approvalByStep.get(`${part.taskId}:${part.stepIndex}`);
     const previous = blocks[blocks.length - 1];
     const item: AgentStepItem = { part, step, approval };
+    // 历史消息的 label 可能早于步骤的用途说明，不能让旧标题盖过后到的说明。
+    if (genericCommandTitle(part.label) || genericCommandTitle(step?.title)) {
+      const copy = commandPresentation(step?.title || part.label, step?.detail, t);
+      const pending = approval?.approval;
+      const action = pending && commandPresentation(pending.summary, pending.impact, t);
+      const title = action?.hasPurpose ? action.title : copy.title;
+      if (title && genericCommandTitle(part.label)) item.part = { ...part, label: title };
+      if (step && copy.hasPurpose) item.step = { ...step, title: copy.title, detail: copy.detail };
+    }
     /*
      * 内部纠错（声明冲突 / 看不懂 / 参数不合法）不是用户要读的操作：
      * 非详细模式跳过以免打断真实操作合并；详细模式下相邻合并成默认收起的诊断组（审计不丢）。
@@ -412,75 +427,19 @@ function turnBlocks(
  */
 function useDelayedFlag(
   active: boolean,
-  delay = 200,
-  ownerKey?: string,
+  delay: number,
+  ownerKey: string,
 ): boolean {
-  const [visible, setVisible] = useState(false);
-  const prevOwnerRef = useRef(ownerKey);
+  const [readyOwner, setReadyOwner] = useState<string | null>(null);
   useEffect(() => {
-    if (prevOwnerRef.current !== ownerKey) {
-      prevOwnerRef.current = ownerKey;
-      setVisible(false);
-    }
     if (!active) {
-      setVisible(false);
-      return undefined;
+      setReadyOwner(null);
+      return;
     }
-    const timer = window.setTimeout(() => setVisible(true), delay);
+    const timer = window.setTimeout(() => setReadyOwner(ownerKey), delay);
     return () => window.clearTimeout(timer);
   }, [active, delay, ownerKey]);
-  return active && visible;
-}
-
-/**
- * 本轮**已用时间**：跟在回复最后，运行中每秒走一次，结束后定格。
- *
- * 只在"这一轮在本会话里真的跑过"时出现（`seenRunning`）：重新打开的历史
- * 对话没有结束时刻，拿 `createdAt` 减现在只会显示几十小时，宁可不显示。
- */
-function ElapsedTime({
-  startedAt,
-  running,
-  executedSteps = 0,
-}: {
-  startedAt: number;
-  running: boolean;
-  executedSteps?: number;
-}) {
-  const { t } = useTranslation();
-  const [now, setNow] = useState(() => Date.now());
-  const [frozen, setFrozen] = useState<number | null>(null);
-  const [seenRunning, setSeenRunning] = useState(running);
-  useEffect(() => {
-    if (!running) {
-      setSeenRunning((seen) => {
-        if (seen) setFrozen((value) => value ?? Date.now());
-        return seen;
-      });
-      return undefined;
-    }
-    setSeenRunning(true);
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
-  if (!seenRunning) return null;
-  const duration = durationText((frozen ?? now) - startedAt, t);
-  if (!duration) return null;
-  return (
-    <div className="extreme-core-elapsed" role="note">
-      <span className="extreme-core-elapsed-line" aria-hidden="true" />
-      <span className="extreme-core-elapsed-label">
-        <span>{t("已用时间 {{duration}}", { duration })}</span>
-        {executedSteps > 0 && (
-          <span className="extreme-core-elapsed-sep">
-            · {t("{{n}} 个操作", { n: executedSteps })}
-          </span>
-        )}
-      </span>
-      <span className="extreme-core-elapsed-line" aria-hidden="true" />
-    </div>
-  );
+  return active && readyOwner === ownerKey;
 }
 
 const ACTIVE_STEP = new Set(["running", "waiting"]);
@@ -499,7 +458,12 @@ function stepIsActive(item: AgentStepItem): boolean {
  * * 整批操作完成、模型还没开始写 → 在步骤摘要内提示下一阶段，正文一出就撤掉提示。
  */
 function ReplyLoader({ label }: { label: string }) {
-  return <LatticeLoader label={label} cellSize={3} gap={1} fontSize={12} showTimer={false} />;
+  return (
+    <span className="extreme-live-line">
+      <Terminal size={14} className="extreme-busy-terminal shrink-0" aria-hidden="true" />
+      <span className="extreme-live-text extreme-text-sweep">{label}</span>
+    </span>
+  );
 }
 
 function TurnTimeline({
@@ -552,7 +516,7 @@ function TurnTimeline({
    */
   const verbose = useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
   const taskFor = (id: string) => stepTask?.id === id ? stepTask : additionalTasks?.[id];
-  const blocks = turnBlocks(parts, taskFor, approvalByStep, verbose);
+  const blocks = turnBlocks(parts, taskFor, approvalByStep, t, verbose);
   const turnServiceLists = blocks
     .filter((block): block is Extract<typeof block, { kind: "service-list" }> => block.kind === "service-list")
     .map((block) => block.part.list);
@@ -611,7 +575,16 @@ function TurnTimeline({
   // 用会话 + 运行 ID + 当前文本段 ID 隔离等待计时器：
   // 切换对话 / 开始新文本段立即隔离重置，同一运行内阶段交接（如准备执行 → 整理结果）保持连续不闪断。
   const stageOwnerKey = `${workspaceId ?? "none"}:${stepTask?.id ?? messageId}:${lastTextPartId ?? "none"}`;
-  const stageVisible = useDelayedFlag(Boolean(waitLabelKey), 200, stageOwnerKey);
+  // 只防抖首轮加载和普通短停顿。步骤交接时在当前行直接接住等待态，避免先消失再出现。
+  // 批次内短暂停顿只更新同一行，防止“最近检查”在相邻命令之间撑高对话后又消失。
+  const betweenSteps = hasOpenStepBatch && allowWait && streaming && !active && !stepTaskEnded && !waitingQuestion;
+  const stageVisible = useDelayedFlag(Boolean(waitLabelKey) || betweenSteps, 200, stageOwnerKey);
+  const modelThinking = waitLabelKey === "思考中" && runtimePhase === "model_requesting";
+  const thinking = betweenSteps || modelThinking ||
+    (!stageVisible && hasVisibleSteps && waitLabelKey === "正在整理结果");
+  const stageLabel = thinking
+    ? t("思考中")
+    : waitLabelKey && (stageVisible || hasVisibleSteps) ? t(waitLabelKey) : undefined;
 
   return (
     <div className="extreme-core-turn" data-live={streaming ? "true" : undefined}>
@@ -736,21 +709,21 @@ function TurnTimeline({
             taskEnded={operationEnded}
             uncertain={uncertainTaskId === first.taskId}
             batchInProgress={streaming && block === last && !block.closed}
-            showLatestFinding={streaming && block === last && !operationEnded}
-            waitLabel={block === last && stageVisible && waitLabelKey ? t(waitLabelKey) : undefined}
+            showLatestFinding={stageVisible && block === last && !operationEnded}
+            waitLabel={block === last ? stageLabel : undefined}
             onDecide={onDecideApproval}
             onOpenOutput={operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
             onOpenChanges={operationTask && onOpenChanges ? (changeId) => onOpenChanges(operationTask, changeId) : undefined}
           />
         );
       })}
-      {last?.kind !== "steps" && stageVisible && waitLabelKey && (
+      {last?.kind !== "steps" && stageLabel && (
         <div
           className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
           role="status"
           data-testid="extreme-turn-wait"
         >
-          <ReplyLoader label={t(waitLabelKey)} />
+          <ReplyLoader label={stageLabel} />
         </div>
       )}
     </div>
@@ -960,7 +933,7 @@ const MessageRow = memo(function MessageRow({
   message: ExtremeMessage;
   attachmentById: Map<string, ExtremeAttachment>;
   streaming: boolean;
-  /** 最后一条消息：已用时间只挂在它后面。 */
+  /** 最后一条消息用于实时内容过渡和操作按钮显隐。 */
   isLast?: boolean;
   suppressWait?: boolean;
   uncertainTaskId?: string;
@@ -1322,9 +1295,9 @@ const MessageRow = memo(function MessageRow({
         <div
           data-testid="extreme-message-interrupted"
           data-interrupted={message.interrupted}
-          className="flex max-w-[78%] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-11 text-warning"
+          className="flex max-w-[min(100%,36rem)] flex-wrap items-center justify-center gap-x-2 gap-y-1 self-center rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-center text-11 text-warning"
         >
-          <span className="min-w-0">
+          <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
             {message.interrupted === "cancelled" ? t("已停止") : t("回复中断")}
             {message.interruptReason ? `：${message.interruptReason}` : ""}
           </span>
@@ -1342,9 +1315,9 @@ const MessageRow = memo(function MessageRow({
       {!mine && unfinishedPlan && (
         <div
           data-testid="extreme-plan-incomplete"
-          className="flex max-w-[78%] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-11 text-warning"
+          className="flex max-w-[min(100%,36rem)] flex-wrap items-center justify-center gap-x-2 gap-y-1 self-center rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-center text-11 text-warning"
         >
-          <span className="min-w-0">
+          <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
             {t("本轮已结束，尚有 {{count}} 步未执行", { count: unfinishedPlan.count })}
             {unfinishedPlan.reason &&
             unfinishedPlan.reason !== message.interruptReason?.trim()
@@ -1406,7 +1379,8 @@ const MessageRow = memo(function MessageRow({
       {!waiting && (author || time || canAct) && (
         <div
           className={cn(
-            "extreme-core-message-meta flex items-center gap-1.5 transition-opacity duration-200",
+            "extreme-core-message-meta flex min-w-0 items-center gap-1.5 transition-opacity duration-200",
+            !mine && !message.local && "self-stretch",
             streaming
               ? "opacity-0"
               : mine
@@ -1417,7 +1391,7 @@ const MessageRow = memo(function MessageRow({
           {canAct && (
             <div
               className={cn(
-                "extreme-core-actions flex items-center gap-0.5 transition-opacity duration-150",
+                "extreme-core-actions flex shrink-0 items-center gap-0.5 transition-opacity duration-150",
                 !mine && !isLast && "opacity-0 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
               )}
             >
@@ -1442,10 +1416,16 @@ const MessageRow = memo(function MessageRow({
             </div>
           )}
           {(author || time) && (
-            <span className="inline-flex items-center gap-1.5 px-0.5 text-10 tabular-nums" style={{ color: EC.fgSubtle }}>
-              {author && <span>{author}</span>}
-              {author && time && <span aria-hidden="true" className="opacity-50">·</span>}
-              {time && <span>{time}</span>}
+            <span
+              className={cn(
+                "inline-flex min-w-0 items-center gap-1.5 px-0.5 text-10 tabular-nums",
+                !mine && !message.local && "ms-auto text-end",
+              )}
+              style={{ color: EC.fgSubtle }}
+            >
+              {author && <span className="min-w-0 [overflow-wrap:anywhere]">{author}</span>}
+              {author && time && <span aria-hidden="true" className="shrink-0 opacity-50">·</span>}
+              {time && <span className="shrink-0 whitespace-nowrap">{time}</span>}
             </span>
           )}
         </div>
@@ -1470,7 +1450,6 @@ const MessageRow = memo(function MessageRow({
               onOpenTarget={onOpenWorkspaceTarget}
               onResume={onResumeTask}
               onOpenChanges={onOpenChanges}
-              onOpenOutput={onOpenOutput ? (stepId) => onOpenOutput(task.id, stepId) : undefined}
             />
           )
           : (
@@ -1479,22 +1458,10 @@ const MessageRow = memo(function MessageRow({
                 task={task}
                 onPreview={onPreview}
                 onResume={onResumeTask}
-                onOpenOutput={onOpenOutput ? (stepId) => onOpenOutput(task.id, stepId) : undefined}
               />
             </div>
           )
       )}
-      {isLast && !mine && !message.local && message.createdAt ? (
-        <ElapsedTime
-          startedAt={message.createdAt}
-          running={streaming}
-          executedSteps={
-            (stepTask ?? task)?.steps.filter(
-              (step) => step.category !== "internal" && step.category !== "denied",
-            ).length ?? 0
-          }
-        />
-      ) : null}
     </div>
   );
 });
@@ -1881,7 +1848,6 @@ export const MessageList = memo(function MessageList({
                 onOpenTarget={openTarget}
                 onResume={resumeTask}
                 onOpenChanges={openChanges}
-                onOpenOutput={onOpenOutput ? (stepId) => openOutput(task.id, stepId) : undefined}
               />
             ) : (
               <div key={task.id} className="max-w-[560px]">
@@ -1889,7 +1855,6 @@ export const MessageList = memo(function MessageList({
                   task={task}
                   onPreview={preview}
                   onResume={resumeTask}
-                  onOpenOutput={onOpenOutput ? (stepId) => openOutput(task.id, stepId) : undefined}
                 />
               </div>
             ),

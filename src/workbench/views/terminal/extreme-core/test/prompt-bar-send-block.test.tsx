@@ -20,6 +20,7 @@ async function renderBar(props: Record<string, unknown>) {
       /send|发送|stop|停止/i.test(button.getAttribute("aria-label") ?? ""),
     );
   return {
+    holder,
     sendButton,
     cleanup: async () => {
       await act(async () => root.unmount());
@@ -81,8 +82,10 @@ it("disables send with a reason when the server is not connected", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   const onSend = vi.fn();
+  const onSendBlocked = vi.fn();
   const { sendButton, cleanup } = await renderBar({
     onSend,
+    onSendBlocked,
     sendDisabled: true,
     sendDisabledReason: "服务器未连接，重新连接后才能发送",
   });
@@ -101,6 +104,14 @@ it("disables send with a reason when the server is not connected", async () => {
     );
     await act(async () => button?.click());
     expect(onSend).not.toHaveBeenCalled();
+
+    // 回车尝试发送时必须通知上层给出明确提示，而不是静默无反应。
+    const textarea = document.querySelector("textarea");
+    await act(async () => {
+      textarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onSendBlocked).toHaveBeenCalledTimes(1);
   } finally {
     await cleanup();
     await i18n.changeLanguage(language);
@@ -294,5 +305,68 @@ it("shows both stop and send buttons when busy with typed text and supports Alt+
     holder.remove();
     vi.unstubAllGlobals();
     await i18n.changeLanguage(language);
+  }
+});
+
+it("模型和思考强度菜单分别贴着按钮，窄列向内收，顶部空间不足则向下", async () => {
+  const { holder, cleanup } = await renderBar({
+    models: [{ key: "a", name: "deepseek-chat" }],
+    efforts: ["Low", "MAX"],
+  });
+  const root = holder.firstElementChild as HTMLElement;
+  const model = holder.querySelector<HTMLButtonElement>('button[aria-label="选择模型"], button[aria-label="Choose model"]')!;
+  const effort = holder.querySelector<HTMLButtonElement>('button[aria-label="选择思考强度"], button[aria-label="Choose effort"]')!;
+  let width = 600;
+  let top = 400;
+  vi.spyOn(root, "getBoundingClientRect").mockImplementation(() => new DOMRect(100, top - 80, width, 120));
+  vi.spyOn(model, "getBoundingClientRect").mockImplementation(() => new DOMRect(145, top, 125, 28));
+  vi.spyOn(effort, "getBoundingClientRect").mockImplementation(() => new DOMRect(274, top, 58, 28));
+  try {
+    await act(async () => model.click());
+    const list = holder.querySelector<HTMLElement>('[data-kind="model"]')!;
+    expect(list.style.left).toBe("45px");
+    expect(list.style.bottom).toBe("46px");
+    await act(async () => effort.click());
+    expect(holder.contains(list)).toBe(false);
+    const menu = holder.querySelector<HTMLElement>('[data-kind="effort"]')!;
+    expect(menu.style.left).toBe("174px");
+    expect(menu.style.bottom).toBe("46px");
+    vi.spyOn(menu, "offsetWidth", "get").mockReturnValue(248);
+    vi.spyOn(menu, "scrollHeight", "get").mockReturnValue(130);
+    width = 320;
+    top = 90;
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(menu.style.left).toBe("72px");
+    expect(menu.style.top).toBe("114px");
+    expect(menu.style.bottom).toBe("auto");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("手动选择模型或思考强度时收起斜杠菜单，回车不会误发送", async () => {
+  const onSend = vi.fn();
+  const { holder, cleanup } = await renderBar({
+    value: "/",
+    commands: [{ key: "inspect", name: "巡检", description: "查看状态" }],
+    models: [{ key: "a", name: "deepseek-chat" }],
+    efforts: ["Low", "MAX"],
+    onSend,
+  });
+  try {
+    expect(holder.querySelector('[role="option"]')?.textContent).toContain("/inspect");
+    const model = holder.querySelector<HTMLButtonElement>('button[aria-label="选择模型"], button[aria-label="Choose model"]')!;
+    const effort = holder.querySelector<HTMLButtonElement>('button[aria-label="选择思考强度"], button[aria-label="Choose effort"]')!;
+    await act(async () => model.click());
+    expect(holder.querySelector('[data-kind="model"]')).toBeTruthy();
+    await act(async () => effort.click());
+    expect(holder.querySelector('[data-kind="effort"]')).toBeTruthy();
+    await act(async () => {
+      holder.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(holder.querySelector('[role="dialog"], [role="listbox"]')).toBeNull();
+  } finally {
+    await cleanup();
   }
 });

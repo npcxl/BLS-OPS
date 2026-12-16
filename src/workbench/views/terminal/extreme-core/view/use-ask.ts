@@ -59,7 +59,9 @@ import {
 import { planForTask } from "../message-parts";
 import { parsePanelAction, stripPanelAction, type PanelRequest } from "../panel-target";
 import { attachmentReadState } from "../attachments";
-import { PICKED_KIND_LABEL, renderContextCardText, shouldAttachTerminalTail, terminalTailBlock } from "../chat-context";
+import { PICKED_KIND_LABEL, latestTaskCwd, steerText, shouldAttachTerminalTail, terminalTailBlock } from "../chat-context";
+import { learnRecovery, recallRecovery, recoveryKey } from "../recovery-memory";
+import { signalOperation } from "../operation-feedback";
 import { explicitMemory } from "../memory-intent";
 import { approvalIntent, isRetryIntent, isStopIntent, routeIntent } from "../intent";
 import type { LogSource } from "@/api/types/panel";
@@ -164,7 +166,7 @@ export interface AskDeps {
   setAsking: Dispatch<SetStateAction<boolean>>;
   setFocusId: Dispatch<SetStateAction<string | null>>;
   setSelectedAttachmentIds: Dispatch<SetStateAction<string[]>>;
-  clearSelectedAttachmentsFor?: (workspaceId: string) => void;
+  clearSelectedAttachmentsFor?: (workspaceId: string, sentIds?: string[]) => void;
   clearPicked?: () => void;
   setModel: Store["setModel"];
   setTaskUsage: Store["setTaskUsage"];
@@ -175,7 +177,6 @@ export interface AskDeps {
   setStopOverdueId: Dispatch<SetStateAction<string | null>>;
   pushMessage: Store["pushMessage"];
   pushUserMessage: (text: string) => ExtremeMessage;
-  pushUserMessageTo?: (workspaceId: string, text: string) => ExtremeMessage;
   pushMessageTo: Store["pushMessageTo"];
   patchMessage: Store["patchMessage"];
   patchMessageIn: Store["patchMessageIn"];
@@ -292,7 +293,6 @@ export function useAsk(deps: AskDeps) {
     setStopOverdueId,
     pushMessage,
     pushUserMessage,
-    pushUserMessageTo,
     pushMessageTo,
     patchMessageIn,
     removeMessageIn,
@@ -357,6 +357,8 @@ export function useAsk(deps: AskDeps) {
       textCards?: MessageContextCard[];
       /** 队列派发：目标对话 / 附件 / 模型都来自入队那一刻的快照。 */
       queued?: QueuedSend;
+      /** 服务卡片和历史入口有自己的请求，不消费输入框中待发的草稿与附件。 */
+      preserveComposer?: boolean;
       /** 动作续跑：明确回到发起它的那条对话（可能已在后台）。 */
       workspaceId?: string;
       /**
@@ -403,6 +405,7 @@ export function useAsk(deps: AskDeps) {
       if (!id) return false;
     }
     const text = (typeof input === "string" ? input : input?.text ?? draft).trim();
+    const pickedForSend = options?.preserveComposer ? [] : chatPrefs.picked;
     const contextCardsForSend: MessageContextCard[] = queued
       ? (queued.contextCards ?? [])
       : options?.retryUndelivered
@@ -411,7 +414,7 @@ export function useAsk(deps: AskDeps) {
           ? input.contextCards
           : [
               ...(options?.textCards ?? []),
-              ...chatPrefs.picked.map((item) => ({
+              ...pickedForSend.map((item) => ({
                 kind: item.kind,
                 label: `${t(PICKED_KIND_LABEL[item.kind])} · ${item.label}`,
                 text: item.detail,
@@ -421,7 +424,7 @@ export function useAsk(deps: AskDeps) {
       contextCardsForSend.length > 0 ||
       Boolean(queued?.attachments.length) ||
       Boolean(options?.retryUndelivered?.attachmentIds?.length) ||
-      (!queued && !options?.retryUndelivered && composerAttachments.length > 0);
+      (!queued && !options?.retryUndelivered && !options?.preserveComposer && composerAttachments.length > 0);
     // 无正文且无卡片/附件时静默忽略；仅有引用卡片、终端输出或 .txt 附件时允许直接发送。
     if (!text && !hasAttachedPayload) return false;
     /*
@@ -490,6 +493,13 @@ export function useAsk(deps: AskDeps) {
      */
     const askWorkspace = workspaceAtRequest;
     const retryUndelivered = options?.retryUndelivered;
+    const requestDraftVersion = getDraftVersion?.(askWorkspace);
+    const ownsDraft = () => interactive && !options?.preserveComposer &&
+      getDraftVersion?.(askWorkspace) === requestDraftVersion;
+    // 在第一次 await 前记录目录，后台队列不能继承当前前台对话的目录。
+    const cwdAtRequest = stateBefore.workspaceId === askWorkspace
+      ? agentCwdRef.current ?? preflight?.home
+      : latestTaskCwd(entryBefore?.messages ?? [], stateBefore.tasks);
     const ownedAttachmentsForAsk =
       stateBefore.workspaceId === askWorkspace
         ? stateBefore.attachments
@@ -498,7 +508,7 @@ export function useAsk(deps: AskDeps) {
       ? retryUndelivered.attachmentIds
           .map((id) => ownedAttachmentsForAsk.find((item) => item.id === id))
           .filter((item): item is ExtremeAttachment => Boolean(item))
-      : retryUndelivered
+      : retryUndelivered || options?.preserveComposer
         ? []
         : composerAttachments;
     const runningTask = Object.values(stateBefore.tasks).find(
@@ -519,6 +529,22 @@ export function useAsk(deps: AskDeps) {
     const primaryApproval = openApprovals[0]?.approval ?? approval;
     const workspaceActive = busy || executing || hasPendingApproval;
     const isForeground = () => useExtremeStore.getState().workspaceId === askWorkspace;
+    const consumeComposer = () => {
+      if (!interactive || options?.preserveComposer) return;
+      if (ownsDraft()) {
+        if (isForeground()) setDraft("");
+        else useExtremeStore.getState().setDraftTextFor(askWorkspace, "");
+      }
+      const sentIds = attachmentsForThisSend.map((item) => item.id);
+      if (sentIds.length) {
+        if (clearSelectedAttachmentsFor) clearSelectedAttachmentsFor(askWorkspace, sentIds);
+        else if (isForeground()) setSelectedAttachmentIds((ids) => ids.filter((id) => !sentIds.includes(id)));
+      }
+      if (isForeground()) {
+        setFocusId((current) => current === focusId ? null : current);
+        if (useExtremeStore.getState().chatPrefs.picked === pickedForSend) clearPicked?.();
+      }
+    };
     const setNoticeHere = (message: string | null) => {
       if (isForeground()) setNotice(message);
     };
@@ -554,19 +580,14 @@ export function useAsk(deps: AskDeps) {
         selection: selectionAtRequest,
         context: chatPrefs.context,
         output: chatPrefs.output,
-        picked: chatPrefs.picked,
+        picked: pickedForSend,
       });
       queueSend(queuedItem);
+      signalOperation(askWorkspace, "queued");
       if (retryUndelivered) {
         patchMessageIn(askWorkspace, retryUndelivered.id, { deliveryError: null });
-      } else if (isForeground()) {
-        setDraft("");
       } else {
-        useExtremeStore.getState().setDraftTextFor(askWorkspace, "");
-      }
-      if (!retryUndelivered) {
-        clearSelectedAttachmentsFor?.(askWorkspace);
-        if (isForeground()) clearPicked?.();
+        consumeComposer();
       }
       if (isForeground()) {
         onForegroundEnqueue?.(askWorkspace);
@@ -584,25 +605,15 @@ export function useAsk(deps: AskDeps) {
       opts: { isApprovalWithdraw: boolean; existingBubble?: ExtremeMessage },
     ): Promise<boolean> => {
       const existingBubble = opts.existingBubble;
-      const bubble = existingBubble
-        ? existingBubble
-        : pushUserMessageTo
-          ? pushUserMessageTo(askWorkspace, text)
-          : pushUserMessage(text);
-      if (!existingBubble && contextCardsForSend.length > 0) {
-        patchMessageIn(askWorkspace, bubble.id, { contextCards: contextCardsForSend });
-        if (isForeground()) clearPicked?.();
+      const consume = !existingBubble && ownsDraft();
+      const bubble: ExtremeMessage = existingBubble ?? { id: `msg-${crypto.randomUUID()}`, role: "user" as const, text };
+      if (!existingBubble) {
+        pushMessageTo(askWorkspace, { ...bubble, contextCards: contextCardsForSend });
+        if (isForeground()) stickToBottom.current = true;
+        consumeComposer();
       }
-      const steerPayload =
-        contextCardsForSend.length > 0
-          ? `${contextCardsForSend
-              .map((card) => renderContextCardText(card))
-              .join("\n\n")}${text ? `\n\n${text}` : ""}`
-          : text;
-      // 刚清完草稿后的版本号：只有草稿自此次提交后从未被编辑且仍为空，失败时才自动恢复。
-      const expectedDraftVersion = existingBubble
-        ? null
-        : (getDraftVersion?.(askWorkspace) ?? null);
+      const steerPayload = steerText(text, contextCardsForSend);
+      const expectedDraftVersion = consume ? getDraftVersion?.(askWorkspace) ?? null : null;
       const submitSeq = (askSeqRef.current[askWorkspace] ?? 0) + 1;
       askSeqRef.current[askWorkspace] = submitSeq;
       const isCurrentSubmit = () => askSeqRef.current[askWorkspace] === submitSeq;
@@ -622,10 +633,14 @@ export function useAsk(deps: AskDeps) {
               bubble.attachmentIds,
             );
           }
-          if (isCurrentSubmit()) setNoticeHere(reason);
+          if (isCurrentSubmit()) {
+            signalOperation(askWorkspace, "sendFailed");
+            setNoticeHere(reason);
+          }
           return true;
         }
         patchMessageIn(askWorkspace, bubble.id, { deliveryError: null });
+        if (isCurrentSubmit()) signalOperation(askWorkspace, "added");
         options?.onAccepted?.();
         if (opts.isApprovalWithdraw && isCurrentSubmit()) {
           // 确认条不在这里卸载：等后台的 `approval_withdrawn` 事件到达再收，
@@ -649,7 +664,10 @@ export function useAsk(deps: AskDeps) {
             setDraft(text);
           }
         }
-        if (isCurrentSubmit()) setAskErrorHere(reason);
+        if (isCurrentSubmit()) {
+          signalOperation(askWorkspace, "sendFailed");
+          setAskErrorHere(reason);
+        }
       }
       return true;
     };
@@ -1086,7 +1104,7 @@ export function useAsk(deps: AskDeps) {
      */
     const allowSudoAtRequest = useExtremePermissionsStore.getState().allowSudo;
     const replyLanguageAtRequest = useExtremeSettingsStore.getState().replyLanguage;
-    const memoryEnabledAtRequest = useExtremeSettingsStore.getState().memoryEnabled;
+    const { memoryEnabled: memoryEnabledAtRequest, recoveryMemoryEnabled } = useExtremeSettingsStore.getState();
     const scopeAtRequest: ActionScope = {
       workspaceId: workspaceAtRequest,
       serverId: entryBefore?.serverId ?? serverId,
@@ -1100,11 +1118,11 @@ export function useAsk(deps: AskDeps) {
       attachments: attachmentsAtRequest,
       prefs: queued
         ? { context: queued.context, output: queued.output, picked: queued.picked }
-        : { context: chatPrefs.context, output: chatPrefs.output, picked: chatPrefs.picked },
-      focusId: queued ? null : focusId,
+        : { context: chatPrefs.context, output: chatPrefs.output, picked: pickedForSend },
+      focusId: queued || options?.preserveComposer ? null : focusId,
       selectedAttachmentIds: queued
         ? queued.attachments.map((item) => item.id)
-        : selectedAttachmentIds,
+        : options?.preserveComposer ? [] : selectedAttachmentIds,
       plan: queued ? null : plan,
       planSession: queued ? null : planSession,
       planTaskId: queued
@@ -1130,7 +1148,7 @@ export function useAsk(deps: AskDeps) {
           ? t("MCP 连接列表还在加载，请稍后再发送。")
           : t("MCP 连接读取失败：{{error}}", { error: mcpAtRequest.message });
       if (queued) failSend(queued.id, message);
-      setNotice(message);
+      setNoticeHere(message);
       return false;
     }
     /*
@@ -1167,21 +1185,10 @@ export function useAsk(deps: AskDeps) {
           text,
         });
         pushMessageTo(workspaceAtRequest, message);
+        if (interactive && depth === 0) signalOperation(workspaceAtRequest, "sent");
         options?.onAccepted?.();
-        if (consumeDraft) {
-          // 即使在等待附件上传期间切去了别的对话，受理后也清掉原对话草稿与勾选，防止切回重复发送。
-          useExtremeStore.getState().setDraftTextFor(workspaceAtRequest, "");
-          clearSelectedAttachmentsFor?.(workspaceAtRequest);
-        }
+        if (consumeDraft) consumeComposer();
         if (foregroundHere()) {
-          if (consumeDraft) {
-            setDraft("");
-            // 焦点文件只对**这一条消息**有效，发完就清。
-            setFocusId(null);
-            // 消息已受理：这次勾选与已附带的上下文材料一并消费掉。
-            setSelectedAttachmentIds([]);
-            clearPicked?.();
-          }
           setAskError(null);
           setRetryMessage(null);
         }
@@ -1220,24 +1227,11 @@ export function useAsk(deps: AskDeps) {
        * （模型上下文、部署计划与右栏树还要用）。
        */
       pushMessageTo(workspaceAtRequest, userMessage);
+      if (interactive && depth === 0) signalOperation(workspaceAtRequest, "sent");
       // 受理点：队列项从这里起就该消失（失败由 return false 走另一条路）。
       options?.onAccepted?.();
-      if (consumeDraft) {
-        // 即使在等待附件上传期间切去了别的对话，受理后也清掉原对话草稿与勾选，防止切回重复发送。
-        useExtremeStore.getState().setDraftTextFor(workspaceAtRequest, "");
-        clearSelectedAttachmentsFor?.(workspaceAtRequest);
-      }
-      if (foregroundHere()) {
-        stickToBottom.current = true;
-        if (consumeDraft) {
-          setDraft("");
-          // 焦点文件只对**这一条消息**有效，发完就清；右栏的勾选与已附带材料同样消费掉。
-          setFocusId(null);
-          // 消息已受理：这次勾选消费掉（附件已经在气泡快照里）。
-          setSelectedAttachmentIds([]);
-          clearPicked?.();
-        }
-      }
+      if (consumeDraft) consumeComposer();
+      if (foregroundHere()) stickToBottom.current = true;
     }
     if (foregroundHere()) {
       setAskError(null);
@@ -1324,9 +1318,9 @@ export function useAsk(deps: AskDeps) {
        * 卡片先落一条空的（同一张 taskId），后面每个 `agent-event` 都往这张卡
        * 上增步骤 —— 不会"每执行一条命令就多一张卡"。
        */
-      const cwd = agentCwdRef.current ?? preflight?.home ?? "/";
+      const cwd = cwdAtRequest || "/";
       // 右栏从这里开始：第一次任务不该先落到 "/" 再跳。
-      agentCwdRef.current = cwd;
+      if (foregroundHere()) agentCwdRef.current = cwd;
       const startedCard = cardFromAgent({
         taskId,
         server: scopeAtRequest.server,
@@ -1393,13 +1387,19 @@ export function useAsk(deps: AskDeps) {
           : "";
       let memories: Awaited<ReturnType<typeof opsApi.extremeMemoryList>> = [];
       const requestedMemory = isNew ? explicitMemory(text) : null;
+      // 不把带附件、引用或补充动作的请求简化成同一条经验。
+      const recoveryId = memoryEnabledAtRequest && recoveryMemoryEnabled && depth === 0 &&
+        !options?.taskId && !requestedMemory && !contextCardsForSend.length && !outgoing.length
+        ? recoveryKey(scopeAtRequest.serverId, retry?.of?.goal || text)
+        : undefined;
       let memoryStatus = "";
       if (!memoryEnabledAtRequest && requestedMemory) {
         memoryStatus = t("长期记忆已关闭，这条内容未保存。");
       }
       if (memoryEnabledAtRequest) {
         try {
-          memories = await opsApi.extremeMemoryContext(scopeAtRequest.serverId, scopeAtRequest.workspaceId);
+          const saved = await opsApi.extremeMemoryContext(scopeAtRequest.serverId, scopeAtRequest.workspaceId, recoveryId);
+          memories = Array.isArray(saved) ? saved : [];
         } catch {
           memoryStatus = t("长期记忆读取失败，无法确认或保存本次记忆。");
           if (foregroundHere()) setNotice(t("长期记忆暂不可用，本次将使用会话历史。"));
@@ -1443,7 +1443,14 @@ export function useAsk(deps: AskDeps) {
           if (historyWarning && foregroundHere()) setNotice(historyWarning);
         }
       }
+      const recoveryEnabled = () => {
+        const settings = useExtremeSettingsStore.getState();
+        return settings.memoryEnabled && settings.recoveryMemoryEnabled;
+      };
+      const recovery = recoveryEnabled() ? recallRecovery(memories, recoveryId, scopeAtRequest.serverId) : undefined;
+      if (recovery && !historyWarning) setNoticeHere(t("已参考这台服务器上次成功的操作方法。"));
       const messages = buildMessages(promptMessage, scopeAtRequest, ownerMessages, {
+        recovery,
         locale: i18n.resolvedLanguage ?? i18n.language,
         historicalTasks,
         memories,
@@ -1566,6 +1573,17 @@ export function useAsk(deps: AskDeps) {
        * 标记从正文里删掉，用户只看到人话。
        */
       const { clean, actions } = parseActions(reply.content);
+      if (recoveryId && scopeAtRequest.serverId && recoveryEnabled() && !actions.length && !memoryStatus) {
+        const learned = learnRecovery(recoveryId, scopeAtRequest.serverId, snapshot, agentStepsRef.current.get(taskId) ?? []);
+        if (learned) {
+          try {
+            await opsApi.extremeMemorySave(learned);
+            if (foregroundHere()) setNotice(t("已记住本次成功的替代方法，仅用于这台服务器。"));
+          } catch {
+            if (foregroundHere()) setNotice(t("任务已完成，但这次操作经验未能保存。"));
+          }
+        }
+      }
       if (actions.length === 0 && snapshot.outcome?.level === "verified" &&
         snapshot.steps.some((step) => step.state === "success" && (step.risk === "write" || step.risk === "danger"))) {
         /*
@@ -1683,6 +1701,7 @@ export function useAsk(deps: AskDeps) {
           updatedAt: Date.now(),
         };
         upsertTask(failed);
+        signalOperation(workspaceAtRequest, "failed");
         saveAgentTask(failed, true);
       }
       /*

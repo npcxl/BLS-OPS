@@ -168,3 +168,8 @@ export function updateSendText(queue: QueuedSend[], id: string, text: string): Q
 export function forgetSends(queue: QueuedSend[], workspaceId: string): QueuedSend[] {
   return queue.filter((item) => item.workspaceId !== workspaceId);
 }
+
+/** 卡片或附件可以单独排队。预览仅用于显示，编辑和发送仍用原始正文。 */
+export function queuePreview(item: QueuedSend): string {
+  return item.text.trim() || item.contextCards?.[0]?.text.trim() || item.attachments[0]?.name || "";
+}

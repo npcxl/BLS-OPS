@@ -44,6 +44,28 @@ describe("记忆页", () => {
     }
   });
 
+  it("自动经验标注服务器和过期状态，只允许删除，不能误转为全局", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.spyOn(opsApi, "extremeMemoryList").mockResolvedValue([{
+      id: "recovery:sample", scope: "server", serverId: "srv-1", workspaceId: null,
+      content: "docker-compose ps → docker compose ps", source: "observed:recovery-v1", updatedAt: 1,
+    }]);
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    try {
+      await act(async () => root.render(<MemorySettings />));
+      const details = holder.querySelector("details")!;
+      expect(details.textContent).toContain("操作经验");
+      expect(details.textContent).toContain("仅限服务器 srv-1");
+      expect(details.textContent).toContain("已过期，不再引用");
+      expect(details.textContent).not.toContain("编辑");
+      expect(details.textContent).toContain("删除");
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
   it("支持添加、编辑、删除记忆，且关闭记忆开关后仍可管理已有条目", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let stored: ExtremeMemory[] = [
@@ -82,9 +104,15 @@ describe("记忆页", () => {
         (item) => item.textContent?.includes("记忆设置"),
       )!;
       await act(async () => settingsNav.click());
+      const learning = holder.querySelector<HTMLInputElement>('[aria-label="操作自动纠错"]')!;
+      expect(learning.getAttribute("aria-checked")).toBe("true");
+      await act(async () => learning.click());
+      expect(useExtremeSettingsStore.getState().recoveryMemoryEnabled).toBe(false);
+      await act(async () => learning.click());
       const toggle = holder.querySelector<HTMLButtonElement>('[role="switch"]')!;
       await act(async () => toggle.click());
       expect(useExtremeSettingsStore.getState().memoryEnabled).toBe(false);
+      expect(learning.getAttribute("aria-checked")).toBe("false");
 
       const savedNav = Array.from(holder.querySelectorAll<HTMLButtonElement>(".settings-nav-item")).find(
         (item) => item.textContent?.includes("已保存的记忆"),

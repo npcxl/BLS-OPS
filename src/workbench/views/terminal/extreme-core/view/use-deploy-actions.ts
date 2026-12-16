@@ -14,6 +14,7 @@ import {
   type TerminalPane,
   type WorkspacePane,
 } from "@/stores/extreme-store";
+import { signalOperation } from "../operation-feedback";
 import { notifyTaskOutcome } from "@/desktop-notification/task";
 import { planValidFor, type ActionScope } from "../action-scope";
 import { buildDeployPlan, pickStagedZip, verifyPassed, type DeployStep } from "../deploy-plan";
@@ -743,7 +744,12 @@ export function useDeployActions(deps: DeployDeps) {
       });
       upsertTask(card);
       // 部署循环的终态也是实时结果；窗口收起时才提醒一次。
-      if (status === "success" || status === "failed") void notifyTaskOutcome(card);
+      if (status === "success" || status === "failed") {
+        signalOperation(workspaceAtStart, status === "success" ? "done" : "failed");
+        void notifyTaskOutcome(card);
+      } else if (status === "cancelled") {
+        signalOperation(workspaceAtStart, "stopped");
+      }
       void opsApi
         .extremeTaskSave({
           id: taskId,

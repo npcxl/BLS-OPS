@@ -6,6 +6,8 @@ import { BrandAiStudioIcon, ChevronRight, Plus, Settings } from "@/components/ic
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Field, Modal, fieldClass } from "@/components/ui/modal";
+import { isRecovery, RECOVERY_LIFETIME } from "../recovery-memory";
+import { useDomainStore } from "@/stores/domain-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { SettingsLayout, type SettingsNavItem } from "@/workbench/SettingsLayout";
 import { ListGroup, Switch } from "@/workbench/settings-parts";
@@ -21,6 +23,8 @@ export function MemorySettings() {
   const { t } = useTranslation();
   const [category, setCategory] = useState<MemoryCategory>("saved");
   const memoryEnabled = useExtremeSettingsStore((state) => state.memoryEnabled);
+  const recoveryEnabled = useExtremeSettingsStore((state) => state.recoveryMemoryEnabled);
+  const servers = useDomainStore((state) => state.servers);
   const updateSettings = useExtremeSettingsStore((state) => state.update);
   const [items, setItems] = useState<ExtremeMemory[]>([]);
   const [formOpen, setFormOpen] = useState(false);
@@ -157,37 +161,45 @@ export function MemorySettings() {
                       item.content.trim().split(/\n|[。！？]/)[0].slice(0, 80) ||
                       t("记忆")}
                   </span>
-                  {item.scope !== "global" && (
+                  {isRecovery(item) ? (
+                    <span className="shrink-0 text-11 text-accent">{t("操作经验")}</span>
+                  ) : item.scope !== "global" && (
                     <span className="shrink-0 text-11 text-fg-subtle">{t("旧记录")}</span>
                   )}
                 </summary>
                 <div className="space-y-3 px-4 pb-3 pt-1">
                   <p className="whitespace-pre-wrap break-words text-13 leading-6 text-fg-muted">
-                    {item.content}
+                    {isRecovery(item) ? t("失败 → 成功") + " · " : ""}{item.content}
                   </p>
                   <div className="flex flex-wrap items-center gap-2 text-11 text-fg-subtle">
                     <span>
-                      {item.scope === "global"
-                        ? t("全局记忆")
-                        : t("旧记录：未自动使用，编辑保存后转为全局")}
+                      {isRecovery(item)
+                        ? t("仅限服务器 {{server}}", { server: servers.find((server) => server.id === item.serverId)?.name ?? item.serverId })
+                        : item.scope === "global"
+                          ? t("全局记忆")
+                          : t("旧记录：未自动使用，编辑保存后转为全局")}
                     </span>
                     <span>
-                      {item.source === "user-choice"
+                      {isRecovery(item)
+                        ? Date.now() - item.updatedAt < RECOVERY_LIFETIME ? t("30 天内可参考") : t("已过期，不再引用")
+                        : item.source === "user-choice"
                         ? t("来自用户选择")
                         : item.source.startsWith("observed:")
                           ? t("服务器实测，7 天后不自动引用")
                           : t("用户保存")}{" "}
                       · {new Date(item.updatedAt).toLocaleString()}
                     </span>
-                    {item.source.startsWith("observed:") && (
+                    {!isRecovery(item) && item.source.startsWith("observed:") && (
                       <span title={item.source}>
                         {t("来源记录")} · {item.source.slice(9)}
                       </span>
                     )}
                     <span className="ml-auto" />
-                    <Button size="xs" variant="ghost" onClick={() => openEdit(item)}>
-                      {t("编辑")}
-                    </Button>
+                    {!isRecovery(item) && (
+                      <Button size="xs" variant="ghost" onClick={() => openEdit(item)}>
+                        {t("编辑")}
+                      </Button>
+                    )}
                     <Button
                       size="xs"
                       variant="ghost"
@@ -221,6 +233,20 @@ export function MemorySettings() {
                 label={t("在对话中使用长期记忆")}
                 checked={memoryEnabled}
                 onChange={(next) => updateSettings({ memoryEnabled: next })}
+              />
+            </div>
+            <div className="page-form-row">
+              <div className="min-w-0 flex-1">
+                <p className="page-form-label">{t("操作自动纠错")}</p>
+                <p className="page-form-help">
+                  {t("命令失败后换方法成功并通过验证时，记住命令写法。30 天内同一服务器的相同任务会优先参考，执行前仍需核实权限。")}
+                </p>
+              </div>
+              <Switch
+                label={t("操作自动纠错")}
+                checked={memoryEnabled && recoveryEnabled}
+                disabled={!memoryEnabled}
+                onChange={(next) => updateSettings({ recoveryMemoryEnabled: next })}
               />
             </div>
           </ListGroup>

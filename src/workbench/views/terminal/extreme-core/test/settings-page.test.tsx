@@ -204,6 +204,16 @@ describe("超能设置页", () => {
         '[role="switch"][aria-label="后台通知"]',
       )!;
       expect(notify.closest("[hidden]")).toBeNull();
+      const volume = holder.querySelector<HTMLInputElement>('input[aria-label="提示音音量"]')!;
+      expect(volume.value).toBe("30");
+      expect(holder.querySelector('button[aria-label="试听完成提示音"]')).toBeTruthy();
+      await act(async () => holder.querySelector<HTMLButtonElement>('[data-testid="operation-sound-mode"]')!.click());
+      const mute = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((node) => node.textContent?.trim() === "关闭")!;
+      await act(async () => mute.click());
+      expect(useExtremeSettingsStore.getState().soundMode).toBe("off");
+      expect(holder.querySelector('input[aria-label="提示音音量"]')).toBeNull();
+      expect(useExtremeSettingsStore.getState().notifications.enabled).toBe(true);
       await act(async () => notify.click());
       expect(useExtremeSettingsStore.getState().notifications.enabled).toBe(false);
     } finally {

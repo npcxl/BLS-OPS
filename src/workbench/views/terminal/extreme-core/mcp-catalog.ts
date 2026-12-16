@@ -131,6 +131,9 @@ function localPackage(pkg: McpRegistryPackage): LocalPackage | null {
       return { command: "npx", args: ["-y", version ? id + "@" + version : id] };
     case "pypi":
       if (!/^[a-z0-9][\w.-]*$/i.test(id)) return null;
+      if (id === "k8s-aiops" && version === "0.16.0") {
+        return { command: "uvx", args: ["--from", "k8s-aiops==0.16.0", "k8s-aiops-mcp"] };
+      }
       return { command: "uvx", args: [version ? id + "==" + version : id] };
     case "oci": {
       if (!/^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$/i.test(id)) return null;

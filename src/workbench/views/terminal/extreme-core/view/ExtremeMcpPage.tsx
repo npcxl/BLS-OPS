@@ -359,6 +359,25 @@ function failureLabel(error: string | null | undefined, t: (key: string) => stri
   return t("连接失败");
 }
 
+function McpErrorDetails({ error }: { error: string }) {
+  const { t } = useTranslation();
+  const text = backendChangeText(error, t).trim();
+  const [first, ...rest] = text.split(/\r?\n/);
+  if (!rest.length && first.length <= 80) {
+    return <p className="min-w-0 flex-1 break-words text-10 text-danger">{first}</p>;
+  }
+  return (
+    <details className="group/error min-w-0 flex-1 text-10" data-testid="mcp-error-details">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-sm text-danger focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        <span className="truncate">{first.slice(0, 80)}{first.length > 80 ? "…" : ""}</span>
+        <span className="shrink-0 text-fg-muted">{t("错误详情")}</span>
+        <ChevronDown size={12} className="shrink-0 text-fg-muted group-open/error:rotate-180" />
+      </summary>
+      <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-fg/5 p-2 font-mono text-10 leading-4 text-fg-muted [overflow-wrap:anywhere]">{text}</pre>
+    </details>
+  );
+}
+
 function connectionLabel(
   state: ConnectionState,
   t: (key: string) => string,
@@ -1505,9 +1524,7 @@ export function ExtremeMcpPage({
                         </p>
                         {server.error && (
                           <div className="mt-1 flex flex-wrap items-baseline gap-2">
-                            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-10 text-danger">
-                              {backendChangeText(server.error, t)}
-                            </p>
+                            <McpErrorDetails key={server.error} error={server.error} />
                             {server.enabled && needsAuth(server) && (
                               <Button size="xs" variant="secondary" disabled={checks.has(server.id)}
                                 onClick={() => setAuthId(server.id)}>{t("配置授权")}</Button>
@@ -1918,9 +1935,7 @@ export function ExtremeMcpPage({
               </p>
               <CommandProbeSummary probe={probe} checking={repairChecking} error={repairError} />
               {repairServer.error && (
-                <p className="rounded-md border border-warning/35 bg-warning/10 px-2.5 py-2 break-words text-10 text-warning">
-                  {backendChangeText(repairServer.error, t)}
-                </p>
+                <McpErrorDetails key={repairServer.error} error={repairServer.error} />
               )}
               {runtime.installUrl && (
                 <div>

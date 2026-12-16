@@ -17,7 +17,7 @@ import {
 import { Tooltip } from "@/components/ui/tooltip";
 import type { AgentPlan, AgentPlanStep } from "@/api/types/agent";
 import { cn } from "@/lib/cn";
-import type { QueuedSend } from "./send-queue";
+import { queuePreview, type QueuedSend } from "./send-queue";
 import { isTerminal, type TaskStatus } from "./task";
 import { planStageLabel } from "./run-state";
 import { ExtremeIconButton } from "./ExtremeIconButton";
@@ -746,9 +746,9 @@ export function ComposerDockTray({
                           <span className="flex min-w-0 items-center gap-2">
                             <span
                               className="min-w-0 truncate text-[13px] leading-5 text-fg"
-                              title={item.text}
+                              title={queuePreview(item)}
                             >
-                              {item.text}
+                              {queuePreview(item)}
                             </span>
                             {item.attachments.length > 0 && (
                               <span className="shrink-0 rounded-full border border-line/60 bg-surface-2 px-2 py-0.5 text-10 leading-none text-fg-muted">

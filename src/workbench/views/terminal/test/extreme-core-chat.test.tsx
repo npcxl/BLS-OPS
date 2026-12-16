@@ -195,7 +195,57 @@ it("shows structured chat errors and retries the original message once", async (
   }
 });
 
-it("把 agent 事件增量写进同一张任务卡，不串到别的任务", async () => {
+it("同一服务器上命令失败后改法成功，下一次请求在执行前带上经验，关闭后不再携带", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot({ status: "running" }));
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async taskId => snapshot({ taskId, status: "running" }));
+  const save = vi.spyOn(opsApi, "extremeMemorySave").mockResolvedValue(undefined);
+  const read = vi.spyOn(opsApi, "extremeMemoryContext").mockImplementation(async () =>
+    save.mock.calls.map(([item]) => item));
+  const mcp = vi.spyOn(opsApi, "mcpServerList").mockResolvedValue([]);
+  const initial = useExtremeSettingsStore.getState();
+  useExtremeSettingsStore.setState({ memoryEnabled: true, recoveryMemoryEnabled: true });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  channels.clear();
+  useExtremeStore.getState().enter("recovery-host", "server", "recovery-session", "203.0.113.69");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "查看 atlas-worker 状态");
+    await flushAgent();
+    const taskId = run.mock.calls[0][0].taskId;
+    for (const [stepIndex, command] of ["systemctl status atlas-worker", "service atlas-worker status"].entries()) {
+      const data = { taskId, stepIndex, command, tool: "run_shell", risk: "read" as const, cwd: "/", category: "executed" as const };
+      await emitAgent({ ...data, kind: "tool_started", state: "running" });
+      await emitAgent({ ...data, kind: "tool_finished", state: stepIndex ? "success" : "failed",
+        exitCode: stepIndex ? 0 : 1, stdout: stepIndex ? "active" : "" });
+    }
+    await emitAgent({ taskId, kind: "finished", content: "服务正常。",
+      outcome: { level: "verified", reason: "已核对", evidence: [] } });
+    await flushAgent();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][0]).toMatchObject({ serverId: "recovery-host", scope: "server", workspaceId: null });
+    for (const enabled of [true, false]) {
+      await act(async () => useExtremeSettingsStore.setState({ recoveryMemoryEnabled: enabled }));
+      await submit(holder, "帮我查一下 atlas-worker 状态");
+      await flushAgent();
+      const next = run.mock.calls[enabled ? 1 : 2][0];
+      expect(next.messages.some((m) => m.content.includes("service <…> status"))).toBe(enabled);
+      await emitAgent({ taskId: next.taskId, kind: "finished", content: "已检查" });
+      await flushAgent();
+    }
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    useExtremeSettingsStore.setState(initial);
+    for (const spy of [run, snap, read, save, mcp]) spy.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+  }
+});
+
+it("查看所有服务：连续命令在同一行交接，反馈与分步输出不串到别的任务", async () => {
   let finish!: (value: AgentSnapshot) => void;
   const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
     () => new Promise<AgentSnapshot>((resolve) => {
@@ -214,7 +264,8 @@ it("把 agent 事件增量写进同一张任务卡，不串到别的任务", asy
   useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "203.0.113.99");
   try {
     await act(async () => root.render(<ExtremeCoreView />));
-    await submit(holder, "看看这台机器");
+    await submit(holder, "查看所有服务");
+    expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("已发送");
     const taskId = run.mock.calls[0][0].taskId;
 
     // 只读命令：开始 → 增量输出 → 结束。
@@ -291,16 +342,57 @@ it("把 agent 事件增量写进同一张任务卡，不串到别的任务", asy
     expect(useExtremeStore.getState().tasks[taskId].steps).toHaveLength(1);
     expect(useExtremeStore.getState().tasks["task-other"]).toBeUndefined();
 
+    // 不等动画结束就发来下一批事件，模拟快速完成的独立检查。
+    await emitAgent({
+      taskId, kind: "tool_started", stepIndex: 1, tool: "run_shell",
+      summary: "查看进程", command: "ps -e", risk: "read", state: "running",
+    });
+    expect(holder.querySelector(".extreme-core-step-group-head")).toBe(groupHead);
+    expect(groupHead!.textContent).toContain("查看进程");
+    const title = groupHead!.querySelector(".extreme-core-step-group-title");
+    const output = "atlas-worker\n".repeat(800);
+    await emitAgent({ taskId, kind: "tool_output", stepIndex: 1, stdout: output });
+    await emitAgent({ taskId, kind: "tool_finished", stepIndex: 1, state: "success", exitCode: 0, stdout: output });
+    expect(groupHead!.querySelector(".extreme-core-step-group-title")).toBe(title);
+    await emitAgent({
+      taskId, kind: "tool_started", stepIndex: 2, tool: "run_shell",
+      summary: "核对监听端口", command: "ss -lnt", risk: "read", state: "running",
+    });
+    expect(groupHead!.querySelector(".extreme-core-step-group-title")?.textContent).toBe("核对监听端口");
+    expect(groupHead!.textContent).not.toContain("查看进程");
+    await emitAgent({ taskId, kind: "tool_finished", stepIndex: 2, state: "failed", exitCode: 1, stderr: "port check unavailable" });
+    await emitAgent({ taskId, kind: "tool_batch_finished" });
+    expect(groupHead!.textContent).toContain("2 项成功");
+    expect(groupHead!.textContent).toContain("1 项失败");
+    expect(groupHead!.textContent).not.toContain("执行中");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
+    expect(groupHead!.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toContain("正在整理结果");
+    expect(holder.querySelector(".extreme-core-turn-stage")).toBeNull();
+    const group = groupHead!.parentElement!;
+    expect(group.textContent).not.toContain("atlas-worker");
+    await act(async () => groupHead!.click());
+    const rows = group.querySelectorAll("[data-step-part]");
+    expect(Array.from(rows, row => row.getAttribute("data-state"))).toEqual(["success", "success", "failed"]);
+    expect(group.textContent).not.toContain("atlas-worker");
+    await act(async () => rows[1].querySelector<HTMLButtonElement>(".extreme-core-step-head")!.click());
+    expect(rows[1].textContent).toContain("atlas-worker");
+    expect(rows[2].textContent).not.toContain("atlas-worker");
+    expect(useExtremeStore.getState().tasks[taskId].steps[1].stdout).toBe(output);
+
     // 收尾：让等待中的请求结束，避免留下轮询定时器。
     await emitAgent({
       taskId,
       kind: "finished",
-      content: "机器正常。",
+      content: "发现 atlas-worker，端口未核实。",
       model: "test-model",
       cwd: "/srv/app",
     });
-    await act(async () => finish(snapshot({ taskId, content: "机器正常。", cwd: "/srv/app" })));
+    await act(async () => finish(snapshot({ taskId, content: "发现 atlas-worker，端口未核实。", cwd: "/srv/app" })));
     await flushAgent();
+    expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
+    expect(holder.textContent).toContain("端口未核实");
+    expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("待核实");
+    expect(groupHead!.textContent).toContain("1 项失败");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -313,12 +405,15 @@ it("把 agent 事件增量写进同一张任务卡，不串到别的任务", asy
   }
 });
 
-it.skip("AI 提问：卡片内联显示，提交后原地变成已回答", async () => {
+it("AI 提问：卡片内联显示，提交后原地变成已回答", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
     () => new Promise<AgentSnapshot>(() => undefined),
   );
   const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ status: "running" }));
-  const answer = vi.spyOn(opsApi, "aiAgentAnswer").mockResolvedValue(true);
+  let resolveAnswer!: (accepted: boolean) => void;
+  const answer = vi.spyOn(opsApi, "aiAgentAnswer").mockReturnValue(
+    new Promise<boolean>((resolve) => { resolveAnswer = resolve; }),
+  );
   const mcp = vi.spyOn(opsApi, "mcpServerList").mockResolvedValue([]);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
@@ -338,10 +433,6 @@ it.skip("AI 提问：卡片内联显示，提交后原地变成已回答", async
       await flushAgent();
     }
     expect(useExtremeStore.getState().tasks[taskId]).toBeTruthy();
-    // 等任务卡真正上屏：问题事件要挂在已渲染的回复下面。
-    for (let i = 0; i < 20 && !holder.textContent?.includes("已用时间"); i += 1) {
-      await flushAgent();
-    }
     const question = {
       questionId: "q-1",
       taskId,
@@ -359,6 +450,7 @@ it.skip("AI 提问：卡片内联显示，提交后原地变成已回答", async
     await emitAgent({ taskId, kind: "question_required", question });
     await flushAgent();
     expect(holder.textContent).toContain("查哪个环境？");
+    expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("等待回答");
     expect(holder.textContent).toContain("生产");
 
     await act(async () =>
@@ -378,6 +470,9 @@ it.skip("AI 提问：卡片内联显示，提交后原地变成已回答", async
       question,
       answer: { selected: ["prod"] },
     });
+    // 服务端回执已到，稍后提交接口返回 false 不应使卡片退回失败状态。
+    await act(async () => resolveAnswer(false));
+    expect(holder.querySelector('[data-testid="question-submit"]')).toBeNull();
     expect(holder.textContent).toContain("已回答");
     expect(holder.textContent).toContain("生产");
 
@@ -497,6 +592,12 @@ it("执行中补一句交给正在跑的任务，不再被挡回", async () => {
     await submit(holder, "查一下 nginx");
     const taskId = run.mock.calls[0][0].taskId;
 
+    // 排队后改为立即补充也要保留引用，不能只发输入框的正文。
+    const reference = "待核对的服务配置".repeat(40);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => reference } });
+    await act(async () => { holder.querySelector("textarea")!.dispatchEvent(paste); });
+    expect(holder.querySelector(".extreme-draft-text-reference")).toBeTruthy();
     // 运行中再发一条：先进队列（不打断当前任务）。
     await submit(holder, "只看容器里的");
     await flushAgent();
@@ -510,7 +611,8 @@ it("执行中补一句交给正在跑的任务，不再被挡回", async () => {
     const assistantsBefore = holder.querySelectorAll('[data-role="assistant"]').length;
     await act(async () => steerItem!.click());
     await flushAgent();
-    expect(steer).toHaveBeenCalledWith(taskId, "只看容器里的");
+    expect(steer).toHaveBeenCalledWith(taskId, reference + "\n\n只看容器里的");
+    expect(useExtremeStore.getState().messages.find(m => m.text === "只看容器里的")?.contextCards?.[0].text).toBe(reference);
     // 气泡立刻上屏；不再有"已更新当前任务"这类盖在对话末尾的系统提示条。
     expect(holder.textContent).toContain("只看容器里的");
     expect(holder.textContent).not.toContain("已更新当前任务：下一步开始前生效。");
@@ -1278,6 +1380,42 @@ it("重进时接回运行中的任务：进度、待确认都能恢复", async (
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);
+  }
+});
+
+it("重进时实时完成早于旧快照返回，卡片不会重新变成执行中", async () => {
+  const taskId = "task-reattach-race";
+  const sessionId = "extreme-reattach-race";
+  let resolveSnapshot!: (value: AgentSnapshot) => void;
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockReturnValue(
+    new Promise<AgentSnapshot>((resolve) => { resolveSnapshot = resolve; }),
+  );
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  channels.clear();
+  useExtremeStore.getState().enter("server-race", "server", sessionId, "203.0.113.63");
+  useExtremeStore.getState().ensureWorkspace();
+  const store = useExtremeStore.getState();
+  store.pushMessage({ id: "race-user", role: "user", text: "查看所有服务", taskId });
+  store.pushMessage({ id: "race-reply", role: "assistant", text: "" });
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await flushAgent();
+    expect(snap).toHaveBeenCalledWith(taskId);
+    await emitAgent({ taskId, kind: "finished", content: "服务正常。", model: "test-model" });
+    expect(useExtremeStore.getState().tasks[taskId]?.status).toBe("done");
+    await act(async () => resolveSnapshot(snapshot({ taskId, sessionId, status: "running", steps: [] })));
+    await flushAgent();
+    expect(useExtremeStore.getState().tasks[taskId]?.status).toBe("done");
+    expect(useExtremeStore.getState().messages.find((m) => m.id === "race-reply")?.text).toContain("服务正常");
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    snap.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
   }
 });
 

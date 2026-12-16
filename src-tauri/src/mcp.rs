@@ -675,6 +675,24 @@ pub fn list_servers(db: &AppDb) -> Result<Vec<McpServerConfig>> {
     Ok(servers)
 }
 
+// 0.16.0 的同名入口是交互式 CLI。只修复市场生成的默认启动参数，保留用户自定义项。
+fn resolve_registry_entrypoint(config: &mut McpServerConfig) {
+    if config.transport == "stdio"
+        && config.command == "uvx"
+        && config.args == ["k8s-aiops==0.16.0"]
+        && config
+            .catalog_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("registry:"))
+    {
+        config.args = vec![
+            "--from".into(),
+            "k8s-aiops==0.16.0".into(),
+            "k8s-aiops-mcp".into(),
+        ];
+    }
+}
+
 fn load_servers(conn: &Connection) -> Result<Vec<McpServerConfig>> {
     let mut stmt =
         conn.prepare("SELECT payload_json FROM mcp_servers ORDER BY updated_at DESC, id ASC")?;
@@ -685,6 +703,7 @@ fn load_servers(conn: &Connection) -> Result<Vec<McpServerConfig>> {
         if let Ok(mut config) = serde_json::from_str::<McpServerConfig>(&payload) {
             // 旧版本按服务器 / 任务绑定的记录也统一当成全局；保存时会落成 global。
             config.binding = global_scope();
+            resolve_registry_entrypoint(&mut config);
             out.push(config);
         }
     }
@@ -701,6 +720,7 @@ fn load_one(conn: &Connection, id: &str) -> Result<McpServerConfig> {
         .context("找不到这个 MCP 服务")?;
     let mut config: McpServerConfig = serde_json::from_str(&payload).context("MCP 服务配置损坏")?;
     config.binding = global_scope();
+    resolve_registry_entrypoint(&mut config);
     Ok(config)
 }
 
@@ -966,6 +986,7 @@ pub async fn test(db: &AppDb, id: &str) -> Result<McpTestResult> {
         |row| row.get(0),
     )?;
     let mut config: McpServerConfig = serde_json::from_str(&original)?;
+    resolve_registry_entrypoint(&mut config);
     drop(conn);
     let began = Instant::now();
     let result = list_capabilities(&config).await;
@@ -2335,6 +2356,29 @@ mod tests {
         let db = AppDb::new(path);
         db.init().unwrap();
         db
+    }
+
+    #[test]
+    fn registry_entrypoint_preserves_custom_commands() {
+        let mut server = McpServerConfig {
+            transport: "stdio".into(),
+            command: "uvx".into(),
+            args: vec!["k8s-aiops==0.16.0".into()],
+            ..Default::default()
+        };
+        resolve_registry_entrypoint(&mut server);
+        assert_eq!(server.args, ["k8s-aiops==0.16.0"]);
+        server.catalog_id = Some("registry:demo".into());
+        server.args.push("custom".into());
+        resolve_registry_entrypoint(&mut server);
+        assert_eq!(server.args, ["k8s-aiops==0.16.0", "custom"]);
+        server.args.pop();
+        resolve_registry_entrypoint(&mut server);
+        resolve_registry_entrypoint(&mut server);
+        assert_eq!(
+            server.args,
+            ["--from", "k8s-aiops==0.16.0", "k8s-aiops-mcp"]
+        );
     }
 
     fn persisted_config() -> McpServerConfig {

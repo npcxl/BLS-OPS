@@ -44,7 +44,7 @@ describe("stream-reveal 纯函数", () => {
       credit: 0,
     });
     expect(burst.advance).toBeGreaterThan(4);
-    // 统一批节拍（68ms）每批仅放出自然词组量，不一下子倾倒半屏
+    // 统一批节拍每批仅放出自然词组量，不一下子倾倒半屏
     expect(burst.advance).toBeLessThanOrEqual(20);
 
     // 排空期按统一舒适速度分批播完（240 字约 1.2~2.2 秒）
@@ -65,7 +65,7 @@ describe("stream-reveal 纯函数", () => {
     }
     expect(left).toBe(0);
     expect(batches).toBeGreaterThanOrEqual(12);
-    expect(batches).toBeLessThanOrEqual(45);
+    expect(batches * REVEAL_BATCH_INTERVAL_MS).toBeLessThanOrEqual(2300);
   });
 
   it("尾巴自愈：自动闭合半截加粗/行内代码，不隐藏表格，不误伤围栏代码", () => {
@@ -108,7 +108,7 @@ describe("MessageList 流式呈现与平滑排空", () => {
     }
   });
 
-  it("流式突发大块正文按统一节奏一批一批朦胧浮现，播完后无痕落定", async () => {
+  it("流式突发大块正文分批淡入，结束后在限定时间内显示全文", async () => {
     vi.useFakeTimers();
     const holder = document.body.appendChild(document.createElement("div"));
     const root = createRoot(holder);
@@ -117,7 +117,7 @@ describe("MessageList 流式呈现与平滑排空", () => {
 
     try {
       const initial = "**状态摘要**：`nginx` 正常运行，";
-      const burst = initial + "以下是详细核对记录，包含端口监听、配置校验与日志抽检，所有核心服务均已通过健康检查并保持稳定运行状态。".repeat(3);
+      const burst = initial + "以下是详细核对记录，包含端口监听、配置校验与日志抽检，所有核心服务均已通过健康检查并保持稳定运行状态。".repeat(90);
 
       await act(async () =>
         root.render(
@@ -131,7 +131,7 @@ describe("MessageList 流式呈现与平滑排空", () => {
       expect(holder.querySelector('[data-streaming="true"]')).toBeTruthy();
       expect(holder.querySelector("strong")?.textContent).toBe("状态摘要");
 
-      // 突发大块正文紧接着流式结束（asking: false）：不会一帧拍全，而是分批朦胧放出
+      // 突发大块正文紧接着流式结束（asking: false）：不会一帧拍全，而是分批放出
       await act(async () =>
         root.render(
           <MessageList
@@ -150,12 +150,12 @@ describe("MessageList 流式呈现与平滑排空", () => {
       });
       expect((holder.textContent ?? "").length).toBeGreaterThan(lenBefore);
 
-      // 排空 + 尾批朦胧落稳后切回静态 Markdown
+      // 排空 + 尾批淡入完成后切回静态 Markdown
       await act(async () => {
-        vi.advanceTimersByTime(3000 + REVEAL_SETTLE_MS);
+        vi.advanceTimersByTime(1400 + REVEAL_SETTLE_MS);
       });
       expect(holder.querySelector(".extreme-core-markdown-live")).toBeNull();
-      expect(holder.textContent).toContain("所有核心服务均已通过健康检查");
+      expect(holder.textContent?.match(/所有核心服务均已通过健康检查/g)).toHaveLength(90);
     } finally {
       await act(async () => root.unmount());
       holder.remove();
@@ -230,7 +230,7 @@ describe("MessageList 流式呈现与平滑排空", () => {
         root.render(<MessageList messages={[organizingMsg]} asking />),
       );
 
-      // 2) 后端终态一次性吐出总结并置 asking = false：不整段硬拍，分批朦胧浮现
+      // 2) 后端终态一次性吐出总结并置 asking = false：不整段硬拍，分批浮现
       const summary =
         "已完成全部检查：Nginx、PostgreSQL 与 Redis 均处于正常运行状态，端口监听、磁盘占用及最近 200 行日志未发现异常报错。建议后续按需开启日志轮转并关注晚高峰内存波动。".repeat(2);
       const finishedMsg: ExtremeMessage = {

@@ -137,8 +137,9 @@ export function useAttachments({
   );
 
   const clearSelectedAttachmentsFor = useCallback(
-    (targetWorkspaceId: string) => {
-      setSelectedAttachmentIdsFor(targetWorkspaceId, []);
+    (targetWorkspaceId: string, sentIds?: string[]) => {
+      const sent = sentIds && new Set(sentIds);
+      setSelectedAttachmentIdsFor(targetWorkspaceId, (ids) => sent ? ids.filter((id) => !sent.has(id)) : []);
     },
     [setSelectedAttachmentIdsFor],
   );

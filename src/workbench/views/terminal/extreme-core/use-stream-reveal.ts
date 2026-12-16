@@ -11,6 +11,8 @@ import {
 
 const INITIAL_FRESH_BURST_THRESHOLD = 28;
 const INITIAL_FRESH_BATCH_CHARS = 12;
+// 终态有时会一次带回数千字。按剩余时间均摊，避免任务已结束还要等几十秒。
+const MAX_DRAIN_MS = 1200;
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined") return false;
@@ -25,18 +27,15 @@ function nowMs(): number {
 export interface StreamRevealState {
   /** 当前应渲染的文本（流式期间按统一节奏一批一批推进）。 */
   text: string;
-  /** 是否仍处于流式 / 排空 / 尾批朦胧落稳阶段。 */
+  /** 是否仍处于流式 / 排空 / 尾批淡入完成阶段。 */
   active: boolean;
   /** 前端分批缓冲是否仍有未吐完的字符（用于保持正文态、避免提前切回等待提示）。 */
   revealing: boolean;
 }
 
 /**
- * 统一节奏的分批朦胧出字 Hook：
- * - 历史消息（`!streaming && !revealFresh`）：零延迟直接全量呈现；
- * - 流式或新鲜到达的回复：按固定节拍（`REVEAL_BATCH_INTERVAL_MS`）成批吐出自然词组，
- *   配合 `x-markdown-fade-in` 的朦胧柔焦动效，无论模型多快都保持从容优雅的阅读流速；
- * - 文本播完后等待最后一批朦胧落稳（`REVEAL_SETTLE_MS`）再无痕切换为静态 Markdown。
+ * 历史消息直接展示全文，流式回复按自然词组分批淡入。
+ * 后端完成后根据截止时间加快剩余文本的显示，尾批淡入结束后切换为静态 Markdown。
  */
 export function useBatchedStreamReveal(
   content: string,
@@ -60,6 +59,7 @@ export function useBatchedStreamReveal(
   const streamingRef = useRef(streaming);
   const creditRef = useRef(0);
   const chunkIntervalRef = useRef(INITIAL_CHUNK_INTERVAL_MS);
+  const drainDeadline = useRef<number | null>(null);
   const lastChunkAtRef = useRef<number | null>(null);
   const lastTickAtRef = useRef<number>(nowMs());
   const batchTimerRef = useRef<number | null>(null);
@@ -72,6 +72,7 @@ export function useBatchedStreamReveal(
     const prevTarget = targetRef.current;
     targetRef.current = content;
 
+    if (!shouldPace || streaming) drainDeadline.current = null;
     if (!shouldPace) {
       if (batchTimerRef.current !== null) {
         window.clearInterval(batchTimerRef.current);
@@ -111,6 +112,7 @@ export function useBatchedStreamReveal(
     }
 
     if (currentShown.length < content.length) {
+      if (!streaming) drainDeadline.current ??= now + MAX_DRAIN_MS;
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
@@ -127,6 +129,7 @@ export function useBatchedStreamReveal(
             if (batchTimerRef.current !== null) {
               window.clearInterval(batchTimerRef.current);
               batchTimerRef.current = null;
+              drainDeadline.current = null;
             }
             creditRef.current = 0;
             if (!streamingRef.current && settleTimerRef.current === null) {
@@ -151,9 +154,12 @@ export function useBatchedStreamReveal(
             credit: creditRef.current,
           });
           creditRef.current = step.credit;
-          if (step.advance <= 0) return;
-
-          const nextLength = alignToBatchBoundary(target, current.length + step.advance);
+          const deadline = drainDeadline.current;
+          const framesLeft = deadline === null ? Infinity
+            : Math.max(1, Math.ceil((deadline - tickNow) / REVEAL_BATCH_INTERVAL_MS));
+          const advance = Math.max(step.advance, Math.ceil(remaining / framesLeft));
+          if (advance <= 0) return;
+          const nextLength = alignToBatchBoundary(target, current.length + advance);
           const nextText = target.slice(0, nextLength);
           shownRef.current = nextText;
           setShown(nextText);
@@ -162,6 +168,7 @@ export function useBatchedStreamReveal(
             if (batchTimerRef.current !== null) {
               window.clearInterval(batchTimerRef.current);
               batchTimerRef.current = null;
+              drainDeadline.current = null;
             }
             creditRef.current = 0;
             if (!streamingRef.current && settleTimerRef.current === null) {
@@ -177,7 +184,7 @@ export function useBatchedStreamReveal(
       return;
     }
 
-    // 已经追上全文：若流式已结束且还在收尾态，等最后一批朦胧落稳再切换静态节点。
+    // 已经追上全文：若流式已结束且还在收尾态，等最后一批淡入完成再切换静态节点。
     if (!streaming && batchTimerRef.current === null && settleTimerRef.current === null && settling) {
       settleTimerRef.current = window.setTimeout(() => {
         settleTimerRef.current = null;
@@ -190,6 +197,8 @@ export function useBatchedStreamReveal(
     () => () => {
       if (batchTimerRef.current !== null) window.clearInterval(batchTimerRef.current);
       if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
+      batchTimerRef.current = null;
+      settleTimerRef.current = null;
     },
     [],
   );

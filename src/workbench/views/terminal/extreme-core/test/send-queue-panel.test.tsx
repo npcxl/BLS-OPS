@@ -34,7 +34,7 @@ describe("SendQueuePanel（Codex / Antigravity 队列托盘）", () => {
     const withAttachment = queuedSend({
       id: "q2",
       workspaceId: "ws-1",
-      text: "帮我看看这份配置",
+      text: "",
       attachments: [{ id: "a1", name: "nginx.conf", size: 120 }],
       selection: { providerId: "p1", model: "m", effort: "auto", contextBudget: null },
       context: "session",
@@ -66,6 +66,7 @@ describe("SendQueuePanel（Codex / Antigravity 队列托盘）", () => {
       );
       expect(steerButtons).toHaveLength(1);
       expect(holder.textContent).toContain("1 个附件");
+      expect(holder.textContent).toContain("nginx.conf");
 
       await act(async () => steerButtons[0].click());
       expect(onSteerNow).toHaveBeenCalledTimes(1);

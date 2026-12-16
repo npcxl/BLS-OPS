@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowRight, ArrowUp, ChevronDown, Pencil, Trash2 } from "@/components/icons";
 import { cn } from "@/lib/cn";
-import type { QueuedSend } from "./send-queue";
+import { queuePreview, type QueuedSend } from "./send-queue";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 
 /**
@@ -98,9 +98,9 @@ export function SendQueuePanel({
                   <span className="flex min-w-0 items-center gap-2">
                     <span
                       className="min-w-0 truncate text-12 leading-6 text-fg"
-                      title={item.text}
+                      title={queuePreview(item)}
                     >
-                      {item.text}
+                      {queuePreview(item)}
                     </span>
                     {item.attachments.length > 0 && (
                       <span className="shrink-0 rounded-full border border-line/60 bg-surface-2 px-2 py-0.5 text-10 leading-none text-fg-muted">

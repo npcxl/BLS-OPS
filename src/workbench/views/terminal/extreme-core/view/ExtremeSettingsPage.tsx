@@ -41,6 +41,7 @@ import {
   type NewTaskPane,
   type PlanCardMode,
   type ReplyLanguage,
+  type SoundMode,
   type SendShortcut,
   type SendWhileRunningMode,
   type ToolDetailMode,
@@ -54,6 +55,7 @@ import {
   modelKey,
   type ProviderChoice,
 } from "../model-choice";
+import { playCue, prepareOperationAudio } from "../operation-sound";
 import { AiProviderSettings } from "@/workbench/settings-ai";
 import { SettingsLayout, type SettingsNavItem } from "@/workbench/SettingsLayout";
 import { useSettingsNavigation, type ExtremeSettingsCategory } from "@/workbench/settings-navigation";
@@ -184,6 +186,7 @@ export function ExtremeSettingsPage({
   const category = useSettingsNavigation((state) => state.extremeCategory);
   const setCategory = useSettingsNavigation((state) => state.setExtremeCategory);
   const settings = useExtremeSettingsStore();
+  const [previewFailed, setPreviewFailed] = useState(false);
   const workspaceId = useExtremeStore((state) => state.workspaceId);
   const workspaceCount = useExtremeStore((state) => state.workspaces.length);
   const workspaces = useExtremeStore((state) => state.workspaces);
@@ -793,8 +796,50 @@ export function ExtremeSettingsPage({
 
         <Section
           hidden={category !== "notifications"}
-          description={t("只在主窗口最小化、隐藏或收进托盘时发桌面通知；主窗口可见时只在会话里显示状态。重进与历史恢复不补发。")}
+          description={t("前台操作提示音和后台桌面通知可分别设置。切换对话或恢复历史时不会重复提醒。")}
         >
+          <Row label={t("操作提示音")} hint={t("仅在当前对话播放。重要提醒包括任务结果、等待确认和提问，连续命令不逐条响铃。")}>
+            <SelectBox
+              testId="operation-sound-mode"
+              value={settings.soundMode}
+              options={[
+                { value: "all", label: t("全部操作提示音") },
+                { value: "important", label: t("仅重要提醒") },
+                { value: "off", label: t("关闭") },
+              ]}
+              onChange={(value: SoundMode) => {
+                setPreviewFailed(false);
+                settings.update({ soundMode: value });
+              }}
+            />
+          </Row>
+          {settings.soundMode !== "off" && (
+            <>
+              <Row label={t("提示音音量")} hint={t("只调整应用内提示音，不改变系统音量。")}>
+                <div className="flex items-center gap-2">
+                  <input type="range" className="min-w-0 flex-1 cursor-pointer accent-accent"
+                    min={0} max={100} step={1} aria-label={t("提示音音量")}
+                    value={settings.soundVolume} aria-valuetext={settings.soundVolume + "%"}
+                    onChange={(event) => settings.update({ soundVolume: event.currentTarget.valueAsNumber })}
+                  />
+                  <span className="w-9 text-right text-12 tabular-nums text-fg-muted">{settings.soundVolume}%</span>
+                </div>
+              </Row>
+              <Row label={t("试听")} hint={previewFailed ? t("当前无法播放提示音，文字提示仍然可用。") : undefined}>
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {([["attention", "等待确认"], ["success", "完成"], ["failed", "失败"]] as const).map(([cue, label]) => (
+                    <Button key={cue} size="xs" variant="secondary" disabled={!settings.soundVolume}
+                      aria-label={t("试听{{sound}}提示音", { sound: t(label) })}
+                      onPointerDown={prepareOperationAudio} onKeyDown={prepareOperationAudio}
+                      onClick={() => setPreviewFailed(!playCue(cue, settings.soundVolume))}
+                    >
+                      {t(label)}
+                    </Button>
+                  ))}
+                </div>
+              </Row>
+            </>
+          )}
           <Toggle
             label={t("后台通知")}
             description={t("总开关；关闭后三类通知都不发。")}

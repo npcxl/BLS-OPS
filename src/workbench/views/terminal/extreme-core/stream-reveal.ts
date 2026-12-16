@@ -20,9 +20,9 @@ const EWMA_ALPHA = 0.25;
 const SEGMENT_WINDOW = 32;
 
 /** 统一批出字节拍（ms）：一批一批节奏感浮现，避免逐字抖动或整段倾倒。 */
-export const REVEAL_BATCH_INTERVAL_MS = 68;
-/** 最后一批朦胧动效落稳时间（ms），与 x-markdown-fade-in 时长对齐避免尾帧硬切。 */
-export const REVEAL_SETTLE_MS = 520;
+export const REVEAL_BATCH_INTERVAL_MS = 48;
+/** 最后一批淡入时长（ms），与 x-markdown-fade-in 时长对齐避免尾帧硬切。 */
+export const REVEAL_SETTLE_MS = 200;
 
 const clamp = (value: number, min: number, max: number): number =>
   value < min ? min : value > max ? max : value;

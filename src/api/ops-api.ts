@@ -1562,7 +1562,7 @@ export const opsApi = {
    */
   extremeTaskSave: (task: ExtremeTaskRecord) => invoke<void>("extreme_task_save", { task }),
   extremeMemoryList: () => invoke<ExtremeMemory[]>("extreme_memory_list"),
-  extremeMemoryContext: (serverId: string | null, workspaceId: string) => invoke<ExtremeMemory[]>("extreme_memory_context", { serverId, workspaceId }),
+  extremeMemoryContext: (serverId: string | null, workspaceId: string, recoveryId?: string) => invoke<ExtremeMemory[]>("extreme_memory_context", { serverId, workspaceId, recoveryId }),
   extremeMemorySave: (memory: ExtremeMemory) => invoke<void>("extreme_memory_save", { memory }),
   extremeMemoryDelete: (id: string) => invoke<void>("extreme_memory_delete", { id }),
   extremeMemoryClear: () => invoke<void>("extreme_memory_clear"),

@@ -594,3 +594,42 @@ it("流式输出一半后失败：切到 B 再回来，正文、原因与重试�
     await i18n.changeLanguage(language);
   }
 });
+
+it("A 的后台步骤跨服务器切换仍保留命令、完整输出和最终反馈", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot());
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  channels.clear();
+  useExtremeStore.getState().enter("srv-step-a", "A", "session-a", "10.0.0.31");
+  const wsA = useExtremeStore.getState().ensureWorkspace()!;
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "检查服务进程");
+    await waitForRuns(run, 1);
+    const taskId = run.mock.calls[0][0].taskId;
+    await emitAgent({ taskId, kind: "tool_started", stepIndex: 0, state: "running", tool: "run_shell", command: "ps -e", risk: "read" });
+    await emitAgent({ taskId, kind: "tool_finished", stepIndex: 0, state: "success", stdout: "atlas-worker", exitCode: 0 });
+    await act(async () => {
+      useExtremeStore.getState().enter("srv-step-b", "B", "session-b", "10.0.0.32");
+      useExtremeStore.getState().ensureWorkspace();
+    });
+    await emitAgent({ taskId, kind: "tool_started", stepIndex: 1, state: "running", tool: "run_shell", command: "pwd", risk: "read" });
+    await emitAgent({ taskId, kind: "tool_finished", stepIndex: 1, state: "success", stdout: "/srv/a", exitCode: 0 });
+    await emitAgent({ taskId, kind: "finished", content: "A 服务检查完毕" });
+    await flush(2);
+    expect(holder.textContent).not.toContain("A 服务检查完毕");
+    expect(useExtremeStore.getState().tasks[taskId]).toMatchObject({
+      workspaceId: wsA, status: "done",
+      steps: [{ command: "ps -e", stdout: "atlas-worker" }, { command: "pwd", stdout: "/srv/a" }],
+    });
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    channels.clear();
+  }
+});

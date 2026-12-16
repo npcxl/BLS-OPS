@@ -61,6 +61,10 @@ describe("MCP 市场目录", () => {
   it("只映射可接入的传输，并保留发行包版本", () => {
     const base = { id: "registry:pkg", name: "pkg", publisher: "acme", description: "", version: "", repositoryUrl: "", websiteUrl: "", remotes: [] };
     const supported = registryToCatalog({ ...base, packages: [{ registryType: "npm", identifier: "@acme/server", version: "1.2.3", transport: "stdio" }] });
+    const aiops = registryToCatalog({ ...base, packages: [
+      { registryType: "pypi", identifier: "k8s-aiops", version: "0.16.0", transport: "stdio" },
+    ] });
+    expect(aiops.args).toEqual(["--from", "k8s-aiops==0.16.0", "k8s-aiops-mcp"]);
     expect(supported.availability).toBe("local-runtime");
     expect(supported.args).toEqual(["-y", "@acme/server@1.2.3"]);
     expect(registryToCatalog({ ...base, packages: [{ registryType: "npm", identifier: "server", version: "", transport: "stdio", requiresConfiguration: true }] }).availability).toBe("unsupported");

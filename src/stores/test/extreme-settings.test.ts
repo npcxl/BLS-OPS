@@ -30,6 +30,17 @@ describe("超能设置 store", () => {
     expect(normalized.defaultBudget).toBeNull();
   });
 
+  it("操作音量限制在 0–100，提示音偏好独立于后台通知持久化", () => {
+    const store = useExtremeSettingsStore.getState();
+    store.update({ soundMode: "important", soundVolume: 171 });
+    expect(useExtremeSettingsStore.getState().soundVolume).toBe(100);
+    store.update({ soundVolume: -2 });
+    store.setNotification({ enabled: false });
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toMatchObject({ soundMode: "important", soundVolume: 0 });
+    store.update({ soundVolume: Number.NaN });
+    expect(useExtremeSettingsStore.getState().soundVolume).toBe(DEFAULT_EXTREME_SETTINGS.soundVolume);
+  });
+
   it("通知总开关优先于分类开关", () => {
     useExtremeSettingsStore.getState().setNotification({ approval: false });
     expect(notificationAllowed("approval")).toBe(false);

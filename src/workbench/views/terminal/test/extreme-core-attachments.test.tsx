@@ -5,7 +5,9 @@ import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import type { AgentSnapshot } from "@/api/types/agent";
 import { useExtremeStore } from "@/stores/extreme-store";
+import type { ExtremeAttachment } from "@/stores/extreme-store";
 import { remoteAttachment } from "../extreme-core/attachments";
+import * as staging from "../extreme-core/attachments/staging";
 import { ExtremeCoreView } from "../extreme-core/ExtremeCoreView";
 
 const win = vi.hoisted(() => ({
@@ -103,6 +105,73 @@ function composerText(holder: HTMLElement): string {
 
 const SESSION = "extreme-att";
 const PATH = "/etc/nginx/nginx.conf";
+
+it.each([true, false])("附件上传等待状态随发送结果收敛（上传成功=%s）", async (succeeds) => {
+  const attachment: ExtremeAttachment = {
+    id: "pending-dist",
+    name: "dist.zip",
+    size: 3,
+    state: "ready",
+    data: "YWJj",
+    binary: true,
+    uploadState: "uploading",
+    remoteProgress: 67,
+  };
+  let complete!: (result: ExtremeAttachment) => void;
+  const upload = vi.spyOn(staging, "stageWorkspaceAttachment").mockReturnValue(
+    new Promise((resolve) => { complete = resolve; }),
+  );
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async (taskId) =>
+    snapshot({ taskId, updatedAt: Date.now() + 1000 }),
+  );
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  useExtremeStore.getState().enter(`srv-att-pending-${succeeds}`, "测试", `${SESSION}-${succeeds}`, "root@test:22");
+  useExtremeStore.getState().ensureWorkspace();
+  useExtremeStore.getState().setAttachments(() => [attachment]);
+  const text = "帮我分析这个压缩包";
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await act(async () => useExtremeStore.getState().openPane("attachments"));
+    await act(async () => holder.querySelector<HTMLInputElement>('input[aria-label="选择 dist.zip"]')!.click());
+    await submit(holder, text);
+    const progress = () => holder.querySelector<HTMLProgressElement>("[data-extreme-composer] progress");
+    expect(progress()?.value).toBe(67);
+    expect(composerText(holder)).toContain("上传完成后将自动发送消息并开始任务");
+    await submit(holder, text);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    await act(async () => {
+      useExtremeStore.getState().setAttachments(() => [{ ...attachment, remoteProgress: 100 }]);
+    });
+    expect(composerText(holder)).toContain("正在完成上传");
+    expect(run).not.toHaveBeenCalled();
+    await act(async () => complete(succeeds
+      ? { ...attachment, uploadState: "uploaded", remotePath: "/tmp/dist.zip" }
+      : { ...attachment, uploadState: "local", remoteError: "connection lost" }));
+    await flush();
+    expect(progress()).toBeNull();
+    expect(run).toHaveBeenCalledTimes(succeeds ? 1 : 0);
+    if (!succeeds) {
+      expect(holder.textContent).toContain("消息未发送");
+      expect(holder.querySelector("textarea")?.value).toBe(text);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    upload.mockRestore();
+    run.mockRestore();
+    snap.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
 
 it("远程附件：选中 → 发送后气泡留文件、请求带路径；同一个文件可以再次选中再发", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());

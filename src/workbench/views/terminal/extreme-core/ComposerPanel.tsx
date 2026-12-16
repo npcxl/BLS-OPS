@@ -20,6 +20,7 @@ import { PERMISSION_HINT, type PermissionMode } from "./permissions";
 import { EC } from "./theme";
 import { PICKED_KIND_LABEL, type ContextMode, type DraftTextCard, type PickedContext } from "./chat-context";
 import { ComposerMenu } from "./ComposerMenu";
+import { AttachmentSendStatus, type PendingAttachmentSend } from "./AttachmentSendStatus";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { DraftTextReference } from "./InlineMessageText";
 import { ComposerMcpMenu } from "./view/ComposerMcpMenu";
@@ -40,6 +41,7 @@ import {
 export interface ComposerPanelProps {
   /** 草稿：唯一来源是页面，这里只读写。 */
   draft: string;
+  pendingAttachmentSend?: PendingAttachmentSend;
   onDraftChange: (value: string) => void;
   textCards?: readonly DraftTextCard[];
   onRemoveTextCard?: (id: string) => void;
@@ -281,6 +283,7 @@ function ContextSelects({
  */
 export function ComposerPanel({
   draft,
+  pendingAttachmentSend,
   onDraftChange,
   onSend,
   onCancel,
@@ -565,6 +568,9 @@ export function ComposerPanel({
           </div>
         )}
 
+        {pendingAttachmentSend && (
+          <AttachmentSendStatus pending={pendingAttachmentSend} onOpenAttachments={onOpenAttachments} />
+        )}
         <PromptBar
           editorPrefix={textCards.length > 0 && (
             <div className="min-w-0 space-y-1">
@@ -616,8 +622,8 @@ export function ComposerPanel({
           }}
           busy={busy}
           sendOnModEnter={sendShortcut === "mod-enter"}
-          sendDisabled={!connected}
-          sendDisabledReason={t("服务器未连接，重新连接后才能发送")}
+          sendDisabled={!connected || Boolean(pendingAttachmentSend)}
+          sendDisabledReason={pendingAttachmentSend ? t("等待附件上传") : t("服务器未连接，重新连接后才能发送")}
           busySendLabel={busySendHint}
           onSend={handleSend}
           onAltSend={handleAltSend}

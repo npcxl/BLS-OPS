@@ -68,6 +68,7 @@ import type { DeployStep } from "../deploy-plan";
 import type { PermissionMode } from "../permissions";
 import type { PreflightResult } from "../preflight";
 import { nextSend, queuedSend as newQueuedSend, type QueuedSend } from "../send-queue";
+import type { PendingAttachmentSend } from "../AttachmentSendStatus";
 import {
   stageWorkspaceAttachment,
   verifyStagedAttachment,
@@ -203,6 +204,7 @@ export interface AskDeps {
   inFlightRef: MutableRefObject<Set<string>>;
   /** 正在等待附件上传完成后发送的对话集合（与真正执行中的任务区分开）。 */
   stagingWorkspacesRef?: MutableRefObject<Set<string>>;
+  onAttachmentSendPending?: (workspaceId: string, pending: PendingAttachmentSend | null) => void;
   askSeqRef: MutableRefObject<Record<string, number>>;
   scopeTracker: MutableRefObject<ScopeTracker | null>;
   planTaskIdRef: MutableRefObject<string | null>;
@@ -313,6 +315,7 @@ export function useAsk(deps: AskDeps) {
     taskIdRef,
     inFlightRef,
     stagingWorkspacesRef,
+    onAttachmentSendPending,
     askSeqRef,
     scopeTracker,
     planTaskIdRef,
@@ -430,6 +433,7 @@ export function useAsk(deps: AskDeps) {
     const stateBefore = useExtremeStore.getState();
     const explicitOwner = queued?.workspaceId ?? options?.workspaceId;
     const workspaceAtRequest = explicitOwner ?? stateBefore.workspaceId ?? "";
+    const draftVersionAtRequest = getDraftVersion?.(workspaceAtRequest);
     const entryBefore = stateBefore.workspaces.find((entry) => entry.id === workspaceAtRequest);
     const sessionAtRequest = explicitOwner
       ? (entryBefore?.serverId
@@ -970,12 +974,14 @@ export function useAsk(deps: AskDeps) {
       }
       inFlightRef.current.add(workspaceAtRequest);
       stagingWorkspacesRef?.current.add(workspaceAtRequest);
-      const uploadingNames = needsStage.map((item) => item.name).join("、");
-      useExtremeStore.getState().patchWorkspaceContext(workspaceAtRequest, {
-        notice: t("正在上传附件（{{names}}），上传完成后将自动发送…", { names: uploadingNames }),
-      });
       try {
-        for (const item of needsStage) {
+        for (const [uploadIndex, item] of needsStage.entries()) {
+          onAttachmentSendPending?.(workspaceAtRequest, {
+            id: item.id,
+            name: item.name,
+            position: uploadIndex + 1,
+            total: needsStage.length,
+          });
           const result = await stageWorkspaceAttachment({
             workspaceId: workspaceAtRequest,
             serverId: entryBefore?.serverId ?? serverId,
@@ -999,12 +1005,18 @@ export function useAsk(deps: AskDeps) {
       } finally {
         inFlightRef.current.delete(workspaceAtRequest);
         stagingWorkspacesRef?.current.delete(workspaceAtRequest);
+        onAttachmentSendPending?.(workspaceAtRequest, null);
       }
       const failed = needsStage
         .map((item) => readyOutgoing.find((entry) => entry.id === item.id) ?? item)
         .find((item) => !item.remotePath);
       if (failed) {
-        report(`${failed.name} · ${failed.remoteError ?? t("上传失败")}`);
+        const reason = t("附件「{{name}}」上传失败，消息未发送。{{reason}}", {
+          name: failed.name,
+          reason: failed.remoteError ?? "",
+        });
+        if (queued) failSend(queued.id, reason);
+        useExtremeStore.getState().patchWorkspaceContext(workspaceAtRequest, { notice: reason });
         return false;
       }
       const now = useExtremeStore.getState();
@@ -1015,8 +1027,9 @@ export function useAsk(deps: AskDeps) {
         report(t("连接已切换，请在原任务中重新发送。"));
         return false;
       }
-      useExtremeStore.getState().patchWorkspaceContext(workspaceAtRequest, { notice: null });
     }
+    const consumeDraft = !queued && (needsStage.length === 0 ||
+      getDraftVersion?.(workspaceAtRequest) === draftVersionAtRequest);
     // 快照统一用**核验过 / 刚传完**的那一份（含自动暂存先完成的情形）。
     const refreshedById = new Map(readyOutgoing.map((item) => [item.id, item]));
     outgoing = outgoing.map((item) => refreshedById.get(item.id) ?? item);
@@ -1155,13 +1168,13 @@ export function useAsk(deps: AskDeps) {
         });
         pushMessageTo(workspaceAtRequest, message);
         options?.onAccepted?.();
-        if (!queued) {
+        if (consumeDraft) {
           // 即使在等待附件上传期间切去了别的对话，受理后也清掉原对话草稿与勾选，防止切回重复发送。
           useExtremeStore.getState().setDraftTextFor(workspaceAtRequest, "");
           clearSelectedAttachmentsFor?.(workspaceAtRequest);
         }
         if (foregroundHere()) {
-          if (!queued) {
+          if (consumeDraft) {
             setDraft("");
             // 焦点文件只对**这一条消息**有效，发完就清。
             setFocusId(null);
@@ -1209,14 +1222,14 @@ export function useAsk(deps: AskDeps) {
       pushMessageTo(workspaceAtRequest, userMessage);
       // 受理点：队列项从这里起就该消失（失败由 return false 走另一条路）。
       options?.onAccepted?.();
-      if (!queued) {
+      if (consumeDraft) {
         // 即使在等待附件上传期间切去了别的对话，受理后也清掉原对话草稿与勾选，防止切回重复发送。
         useExtremeStore.getState().setDraftTextFor(workspaceAtRequest, "");
         clearSelectedAttachmentsFor?.(workspaceAtRequest);
       }
       if (foregroundHere()) {
         stickToBottom.current = true;
-        if (!queued) {
+        if (consumeDraft) {
           setDraft("");
           // 焦点文件只对**这一条消息**有效，发完就清；右栏的勾选与已附带材料同样消费掉。
           setFocusId(null);

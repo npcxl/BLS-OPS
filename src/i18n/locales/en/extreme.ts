@@ -705,6 +705,12 @@ export default {
   "本机内容已不可用：请重新选择文件后再执行":
     "The local content is no longer available — pick the file again before executing.",
   "等待附件上传…": "Waiting for attachments to upload…",
+  "等待附件上传": "Waiting for attachments",
+  "上传完成后将自动发送消息并开始任务。": "The message will be sent and the task will start when the upload finishes.",
+  "查看附件": "View attachments",
+  "正在完成上传…": "Finalizing upload…",
+  "准备上传…": "Preparing upload…",
+  "附件「{{name}}」上传失败，消息未发送。{{reason}}": "Upload failed for “{{name}}”. The message was not sent. {{reason}}",
   "上一条消息正在发送：请稍候。": "The previous message is still being sent — please wait.",
   "「{{name}}」正在上传：等上传结束后再删除。":
     "\"{{name}}\" is uploading — remove it after the upload finishes.",

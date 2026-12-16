@@ -31,6 +31,7 @@ import {
 } from "./enter-extreme";
 import FilePreviewModal from "@/workbench/views/preview/FilePreviewModal";
 import { ComposerPanel } from "./ComposerPanel";
+import type { PendingAttachmentSend } from "./AttachmentSendStatus";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { ManualTerminal } from "./ManualTerminal";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -1046,6 +1047,15 @@ export function ExtremeCoreView() {
   const inFlightRef = useRef<Set<string>>(new Set());
   /** 正在等待附件上传完成后发送的对话集合（用于区分「上传中」与「任务执行中」）。 */
   const stagingWorkspacesRef = useRef<Set<string>>(new Set());
+  const [pendingAttachmentSends, setPendingAttachmentSends] = useState<Record<string, PendingAttachmentSend>>({});
+  const updatePendingAttachmentSend = useCallback((owner: string, pending: PendingAttachmentSend | null) => {
+    setPendingAttachmentSends((current) => {
+      if (pending) return { ...current, [owner]: pending };
+      const next = { ...current };
+      delete next[owner];
+      return next;
+    });
+  }, []);
   /**
    * 发送入口的**按对话同步锁**：连点 / 回车重复触发时只受理一次，且**绝不跨对话互锁**。
    *
@@ -1926,6 +1936,7 @@ export function ExtremeCoreView() {
     taskIdRef,
     inFlightRef,
     stagingWorkspacesRef,
+    onAttachmentSendPending: updatePendingAttachmentSend,
     askSeqRef,
     scopeTracker,
     planTaskIdRef,
@@ -3769,6 +3780,7 @@ export function ExtremeCoreView() {
 
           <ComposerPanel
             draft={draft}
+            pendingAttachmentSend={workspaceId ? pendingAttachmentSends[workspaceId] : undefined}
             textCards={currentTextCards}
             onRemoveTextCard={(id) => {
               if (!workspaceId) return;
@@ -3788,11 +3800,9 @@ export function ExtremeCoreView() {
             onSend={(text, selection, modeOverride) => {
               const ownerKey = useExtremeStore.getState().workspaceId ?? "__welcome__";
               if (sendingByWorkspaceRef.current.has(ownerKey)) {
-                setNotice(
-                  stagingWorkspacesRef.current.has(ownerKey)
-                    ? t("正在上传附件，上传完成后将自动发送；你也可以先切换到其他对话操作。")
-                    : t("上一条消息正在发送：请稍候。"),
-                );
+                if (!stagingWorkspacesRef.current.has(ownerKey)) {
+                  setNotice(t("上一条消息正在发送：请稍候。"));
+                }
                 return;
               }
               const seq = (sendSeqRef.current += 1);

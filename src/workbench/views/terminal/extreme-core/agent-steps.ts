@@ -81,8 +81,9 @@ function blankStep(index: number, event: AgentEvent): AgentStep {
     serverId: event.serverId ?? null,
     sessionId: event.sessionId ?? null,
     childId: event.childId ?? null,
-    childGoal: null,
-    childDependsOn: [],
+    childRun: event.childRun,
+    childGoal: event.childRun?.goal ?? null,
+    childDependsOn: event.childRun?.dependsOn ?? [],
     stale: event.stale ?? false,
     planStepId: event.planStepId ?? null,
     groupId: event.groupId ?? null,
@@ -125,6 +126,10 @@ export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep
       (terminal || (current.state === "running" && event.state === "pending"))) return steps;
   if (position >= 0 && event.kind === "tool_output" && terminal) return steps;
 
+  if (event.kind === "child_progress" && (terminal || !event.childRun)) return steps;
+  if (event.childRun && current.childRun && position >= 0 &&
+      (event.childRun.id !== current.childRun.id ||
+        (event.kind !== "tool_finished" && event.childRun.revision < current.childRun.revision))) return steps;
   let next: AgentStep;
   if (event.kind === "tool_output") {
     next = {
@@ -216,6 +221,11 @@ export function mergeAgentStep(steps: AgentStep[], event: AgentEvent): AgentStep
     };
   }
 
+  if (event.childRun) {
+    next.childRun = event.childRun;
+    next.childGoal = event.childRun.goal;
+    next.childDependsOn = event.childRun.dependsOn;
+  }
   if (position < 0) return [...steps, next];
   const copy = [...steps];
   copy[position] = next;
@@ -370,7 +380,7 @@ export function toDeploySteps(steps: AgentStep[], t: Translate): DeployStep[] {
      */
     const note =
       category === "internal"
-        ? blockedNote(step, t) || t("平台在执行前退回了这一步，命令没有发到服务器")
+        ? blockedNote(step, t) || t("Work 模式在执行前退回了这一步，命令没有发到服务器")
         : category === "denied"
           ? blockedNote(step, t) || t("未执行（权限或确认拦住）")
           : unknownBlocked(step)
@@ -405,6 +415,7 @@ export function toDeploySteps(steps: AgentStep[], t: Translate): DeployStep[] {
       serverId: step.serverId ?? undefined,
       sessionId: step.sessionId ?? undefined,
       childId: step.childId ?? undefined,
+      childRun: step.childRun ?? undefined,
       childGoal: step.childGoal ?? undefined,
       childDependsOn: step.childDependsOn ?? undefined,
       stale: step.stale ?? undefined,

@@ -88,6 +88,23 @@ export interface AgentPlan {
   updatedAt: number;
 }
 
+export interface ChildRun {
+  id: string;
+  model: string;
+  goal: string;
+  dependsOn: string[];
+  revision: number;
+  unapplied: boolean;
+  activity: Array<{
+    index: number | null;
+    tool: string;
+    state: string;
+    title: string;
+    excerpt: string;
+    elapsedMs: number;
+  }>;
+}
+
 export interface AgentStep {
   index: number;
   callId: string;
@@ -117,6 +134,7 @@ export interface AgentStep {
   elapsedMs: number;
   /** Estimated child-agent usage; separate from the parent context window. */
   childUsage?: TokenUsage | null;
+  childRun?: ChildRun | null;
   /** 子任务绑定的服务器；主 Agent 自己的步骤为空。 */
   server?: string | null;
   serverId?: string | null;
@@ -307,6 +325,7 @@ export type AgentEventKind =
   /** 模型正文增量：边生成边追加到**同一条**回复气泡。 */
   | "text_delta"
   | "context_usage"
+  | "child_progress"
   | "tool_started"
   | "tool_output"
   | "tool_finished"
@@ -362,6 +381,7 @@ export interface AgentEvent {
   message?: string;
   elapsedMs?: number;
   childUsage?: TokenUsage | null;
+  childRun?: ChildRun | null;
   /** 子任务所属服务器（主 Agent 步骤为空）。 */
   server?: string | null;
   serverId?: string | null;
@@ -398,6 +418,7 @@ export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 /** 启动一次 Agent 运行（工具集中定义在 Rust，前端不传命令）。 */
 export interface AgentStartRequest {
+  retryChild?: { server: string; title: string; goal: string; recheck: true };
   taskId: string;
   sessionId: string;
   server: string;
@@ -409,6 +430,7 @@ export interface AgentStartRequest {
   /** 只有打开「完全权限」才允许 sudo。 */
   /** 这条会话选中的模型（provider id）；不传 = 默认提供方。 */
   providerId?: string | null;
+  childProviderId?: string | null;
   /** 思考强度；不传 = 供应商默认。 */
   reasoningEffort?: ReasoningEffort | null;
   /**
@@ -467,6 +489,7 @@ export interface AgentResumeRequest {
   serverId?: string | null;
   workspaceId?: string | null;
   providerId?: string | null;
+  childProviderId?: string | null;
   reasoningEffort?: ReasoningEffort | null;
   /** 恢复同样的 MAX 强制计划门控。 */
   planRequired?: boolean;

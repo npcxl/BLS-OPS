@@ -1466,6 +1466,8 @@ export const opsApi = {
   aiAgentResume: (request: AgentResumeRequest) =>
     invoke<AgentSnapshot>("agent_resume", { request }),
   /** 停止：当前命令跑完再停（与 `aiChatCancel` 同一套取消令牌）。 */
+  aiAgentChildControl: (taskId: string, runId: string, action: "stop" | "steer", text?: string) =>
+    invoke<boolean>("agent_child_control", { taskId, runId, action, text }),
   aiAgentCancel: (taskId: string) => invoke<boolean>("agent_cancel", { taskId }),
   /**
    * 文件变更列表：只返回标识与摘要，Diff 正文另取。

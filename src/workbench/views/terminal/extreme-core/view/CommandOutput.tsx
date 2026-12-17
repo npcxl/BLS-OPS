@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ChildRunDetail, type RetryChild } from "./ChildRunDetail";
 import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
@@ -103,6 +104,7 @@ interface OutputRecordRowProps {
   indented?: boolean;
   reserveCopyCorner?: boolean;
   onToggle: (stepId: string) => void;
+  onRetryChild?: RetryChild;
   onLocateInChat?: (taskId: string, stepId: string) => void;
 }
 
@@ -116,6 +118,7 @@ function OutputRecordRow({
   indented = false,
   reserveCopyCorner = false,
   onToggle,
+  onRetryChild,
   onLocateInChat,
 }: OutputRecordRowProps) {
   const { t } = useTranslation();
@@ -342,6 +345,9 @@ function OutputRecordRow({
             </div>
           </div>
 
+          {step.childRun && taskId && (
+            <ChildRunDetail key={step.childRun.id} step={step} taskId={taskId} onRetry={onRetryChild} />
+          )}
           {/* 失败分层提示：明确区分「子任务失败 / 模型响应异常」与「服务器命令失败」 */}
           {failureLayer && (
             <div
@@ -368,7 +374,7 @@ function OutputRecordRow({
             </pre>
           )}
 
-          {!isShell && step.childGoal && (
+          {!isShell && (!step.childRun || !taskId) && step.childGoal && (
             <p className="m-0 break-words text-11 text-fg-muted select-text cursor-text">
               {step.childGoal}
             </p>
@@ -415,7 +421,7 @@ function OutputRecordRow({
           )}
 
           {/* 无输出时的诚实状态提示（并行分组已有子任务列表时不额外重复“无输出”） */}
-          {!isGroup && !showStdout && !technicalError && !failureLayer && (
+          {!isGroup && !step.childRun?.activity.length && !showStdout && !technicalError && !failureLayer && (
             <p
               data-empty-output-state={step.state}
               className="m-0 flex items-center gap-1.5 rounded-md bg-surface-2/50 px-2.5 py-1.5 text-11 text-fg-subtle select-text cursor-text"
@@ -447,6 +453,7 @@ function OutputRecordRow({
                   flashedStepId={flashedStepId}
                   indented
                   onToggle={onToggle}
+                  onRetryChild={onRetryChild}
                   onLocateInChat={onLocateInChat}
                 />
               ))}
@@ -461,10 +468,12 @@ function OutputRecordRow({
 export function CommandOutput({
   task,
   target,
+  onRetryChild,
   onLocateInChat,
 }: {
   task?: TaskCardModel;
   target?: CommandOutputTarget;
+  onRetryChild?: RetryChild;
   onLocateInChat?: (taskId: string, stepId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -641,6 +650,7 @@ export function CommandOutput({
                 flashedStepId={flashedStepId}
                 reserveCopyCorner={index === 0 && Boolean(allOutputText)}
                 onToggle={handleToggle}
+                onRetryChild={onRetryChild}
                 onLocateInChat={onLocateInChat}
               />
             ))}

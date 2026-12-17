@@ -540,6 +540,7 @@ pub fn run() {
             commands::agent_operation_list,
             commands::agent_approve,
             commands::agent_answer_question,
+            commands::agent_child_control,
             commands::agent_steer,
             commands::agent_resume,
             commands::agent_cancel,

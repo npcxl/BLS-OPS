@@ -83,13 +83,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
   if (!fallbackSessionRef.current) fallbackSessionRef.current = crypto.randomUUID();
   const sessionId = tab.sessionId ?? fallbackSessionRef.current;
 
-  const [detail, setDetail] = useState<DetailTab>("disk");
   const connectingRef = useRef(false);
-
-  const entry = useMonitorStore((s) => s.entries[tab.id]) as MonitorEntry | undefined;
-  const refresh = useMonitorStore((s) => s.refresh);
-  const setPaused = useMonitorStore((s) => s.setPaused);
-  const setIntervalMs = useMonitorStore((s) => s.setInterval);
 
   const register = useSessionStore((s) => s.register);
   const setStatus = useSessionStore((s) => s.setStatus);
@@ -98,7 +92,6 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const servers = useDomainStore((s) => s.servers);
 
-  const pageVisible = usePageVisible();
   const isActiveTab = useWorkbenchStore((s) => isTabVisibleInPanes(tab.id, s.rootPane));
 
   const hasTarget = Boolean(tab.serverId || tab.quickTarget);
@@ -224,23 +217,60 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTarget, sessionId, tab.id, tab.serverId]);
 
-  // Polling: only while connected, unpaused, visible and the active tab.
-  //
-  // The session status is checked too: a session waiting on a host-key
-  // decision is not connected, and polling it would replace the challenge
-  // message with a misleading "connection lost" one.
   const sessionStatus = useSessionStore((s) => s.sessions[sessionId]?.status);
+  if (!hasTarget) return <MonitorPicker tabId={tab.id} servers={servers} />;
+
+  return (
+    <MonitorDashboard
+      tabId={tab.id}
+      active={isActiveTab}
+      connected={sessionStatus === "connected"}
+      viaJump={Boolean(server?.proxy_jump_id)}
+      onRetry={() => void connect()}
+      onDisconnect={() => {
+        void opsApi.sshDisconnect(sessionId).catch(() => undefined);
+        setStatus(sessionId, "closed");
+        useMonitorStore.getState().setPhase(tab.id, "closed", { error: t("Connection closed") });
+      }}
+    />
+  );
+}
+
+/** Only the standalone tab owns the SSH connection. Work lends us its live session. */
+export function MonitorDashboard({
+  tabId,
+  active,
+  connected,
+  showDetails = true,
+  viaJump,
+  onRetry,
+  onDisconnect,
+}: {
+  tabId: string;
+  active: boolean;
+  connected: boolean;
+  showDetails?: boolean;
+  viaJump: boolean;
+  onRetry: () => void;
+  onDisconnect?: () => void;
+}) {
+  const { t } = useTranslation();
+  const pageVisible = usePageVisible();
+  const [detail, setDetail] = useState<DetailTab>("disk");
+
+  const entry = useMonitorStore((s) => s.entries[tabId]) as MonitorEntry | undefined;
+  const refresh = useMonitorStore((s) => s.refresh);
+  const setPaused = useMonitorStore((s) => s.setPaused);
+  const setIntervalMs = useMonitorStore((s) => s.setInterval);
+
   const phase = entry?.phase ?? "idle";
   const canCollect =
-    sessionStatus === "connected" && (phase === "connected" || phase === "error");
-  const pollingEnabled = canCollect && !entry?.paused && isActiveTab && pageVisible;
+    connected && (phase === "connected" || phase === "error");
+  const pollingEnabled = canCollect && !entry?.paused && active && pageVisible;
   const intervalMs = entry?.intervalMs ?? 5_000;
   const snapshot = entry?.snapshot ?? null;
 
   // The disk card shows the fullest filesystem: that is the one that matters.
-  // **放在 hasTarget 提前 return 之前**：否则从"未选服务器"切到"已选"时
-  // 多出一个 hook，React 会抛 #310（Rendered more hooks than during the
-  // previous render）。
   const fullestDisk = useMemo(() => {
     if (!snapshot) return null;
     return snapshot.disks.reduce<DiskMetrics | null>(
@@ -251,23 +281,20 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
 
   /** 明细表底部：挂载设备数与容量聚合利用率（跨分区求和，仅作总览参考）。 */
   const diskAggregate = useMemo(() => {
+    if (!showDetails) return null;
     const list = snapshot?.disks ?? [];
     const total = list.reduce((sum, disk) => sum + disk.total, 0);
     const used = list.reduce((sum, disk) => sum + disk.used, 0);
     return { count: list.length, percent: total > 0 ? (used / total) * 100 : 0 };
-  }, [snapshot]);
+  }, [snapshot, showDetails]);
 
   useEffect(() => {
     if (!pollingEnabled) return;
 
-    void refresh(tab.id);
-    const timer = window.setInterval(() => void refresh(tab.id), intervalMs);
+    void refresh(tabId);
+    const timer = window.setInterval(() => void refresh(tabId), intervalMs);
     return () => window.clearInterval(timer);
-  }, [intervalMs, pollingEnabled, refresh, tab.id]);
-
-  if (!hasTarget) {
-    return <MonitorPicker tabId={tab.id} servers={servers} />;
-  }
+  }, [intervalMs, pollingEnabled, refresh, tabId]);
 
   const throughput = totalThroughput(snapshot);
   const memory = snapshot?.memory;
@@ -275,7 +302,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
 
   const statusLabel =
     phase === "connected"
-      ? t("Collecting")
+      ? entry?.paused ? t("Paused") : t("Collecting")
       : phase === "connecting"
         ? t("Connecting")
         : phase === "closed"
@@ -288,7 +315,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
 
   const statusTone =
     phase === "connected"
-      ? "bg-success"
+      ? entry?.paused ? "bg-fg-subtle" : "bg-success"
       : phase === "error" || phase === "closed"
         ? "bg-danger"
         : phase === "unsupported"
@@ -296,7 +323,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
           : "bg-fg-subtle";
 
   return (
-    <PageSurface>
+    <PageSurface className={onDisconnect ? undefined : "workspace-monitor"}>
       {/* One control row. The server name lives on the work tab; host identity
           lives in the status bar, so nothing is repeated here. */}
       <PageToolbar>
@@ -304,7 +331,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
           variant="ghost"
           size="xs"
           disabled={!canCollect}
-          onClick={() => setPaused(tab.id, !entry?.paused)}
+          onClick={() => setPaused(tabId, !entry?.paused)}
           title={entry?.paused ? t("Resume collection") : t("Pause collection")}
         >
           {entry?.paused ? <Play size={12} /> : <Pause size={12} />}
@@ -314,7 +341,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
           variant="ghost"
           size="xs"
           disabled={!canCollect}
-          onClick={() => void refresh(tab.id)}
+          onClick={() => void refresh(tabId)}
         >
           <RefreshCw size={12} />
           {t("Refresh")}
@@ -327,32 +354,28 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
             className="w-[74px]"
             ariaLabel={t("Interval")}
             value={String(intervalMs)}
-            onChange={(value) => setIntervalMs(tab.id, Number(value))}
+            onChange={(value) => setIntervalMs(tabId, Number(value))}
             options={MONITOR_INTERVALS.map((option) => ({
               value: String(option.value),
               label: t("{{count}}s", { count: option.value / 1000 }),
             }))}
           />
         </span>
-        <PageToolbarDivider />
-        {phase === "connected" || phase === "connecting" ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => {
-              void opsApi.sshDisconnect(sessionId).catch(() => undefined);
-              setStatus(sessionId, "closed");
-              useMonitorStore.getState().setPhase(tab.id, "closed", { error: t("Connection closed") });
-            }}
-          >
-            <Unplug size={12} />
-            {t("Disconnect")}
-          </Button>
-        ) : (
-          <Button variant="ghost" size="xs" onClick={() => void connect()}>
-            <PlugZap size={12} />
-            {t("Reconnect")}
-          </Button>
+        {onDisconnect && (
+          <>
+            <PageToolbarDivider />
+            {phase === "connected" || phase === "connecting" ? (
+              <Button variant="ghost" size="xs" onClick={onDisconnect}>
+                <Unplug size={12} />
+                {t("Disconnect")}
+              </Button>
+            ) : (
+              <Button variant="ghost" size="xs" onClick={onRetry}>
+                <PlugZap size={12} />
+                {t("Reconnect")}
+              </Button>
+            )}
+          </>
         )}
       </PageToolbar>
 
@@ -370,7 +393,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
           tone="danger"
           icon={<WifiOff size={13} />}
           action={
-            <Button variant="ghost" size="xs" onClick={() => void connect()}>
+            <Button variant="ghost" size="xs" onClick={onRetry}>
               {t("Retry")}
             </Button>
           }
@@ -382,7 +405,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
         <PageNotice
           icon={<WifiOff size={13} />}
           action={
-            <Button variant="ghost" size="xs" onClick={() => void connect()}>
+            <Button variant="ghost" size="xs" onClick={onRetry}>
               {t("Reconnect")}
             </Button>
           }
@@ -397,15 +420,15 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
       )}
 
       <PageScroll>
-        {!snapshot && phase === "connecting" ? (
+        {!snapshot && (phase === "connecting" || entry?.collecting) ? (
           <LoadingState className="h-full" label={t("Collecting the first sample…")} />
-        ) : !snapshot && phase !== "unsupported" ? (
+        ) : phase === "unsupported" || (!snapshot && (phase === "closed" || phase === "error")) ? null : !snapshot ? (
           <EmptyState
             icon={<Activity size={18} strokeWidth={1.5} />}
             title={t("No data collected yet")}
             description={t("The first collection starts right after connecting.")}
             action={
-              <Button variant="ghost" size="sm" disabled={!canCollect} onClick={() => void refresh(tab.id)}>
+              <Button variant="ghost" size="sm" disabled={!canCollect} onClick={() => void refresh(tabId)}>
                 <RefreshCw size={12} />
                 {t("Collect now")}
               </Button>
@@ -419,7 +442,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
            */
           <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4">
             {/* Metric cards：小屏 1 列、中屏 2 列、宽屏 4 列 */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="monitor-grid grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <MetricCard
                 icon={Cpu}
                 label={t("CPU usage")}
@@ -567,7 +590,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
               不显示"无 GPU"的空卡片。
             */}
             {(snapshot?.gpus ?? []).length > 0 && (
-              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+              <div className="monitor-grid grid grid-cols-2 gap-3 xl:grid-cols-4">
                 {(snapshot?.gpus ?? []).map((gpu) => (
                   <MetricCard
                     key={gpu.index}
@@ -589,7 +612,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
             )}
 
             {/* Trends — 30 minutes */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="monitor-grid grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <TrendChart
                 title={t("CPU usage")}
                 value={(cpu?.usage_percent ?? 0).toFixed(1)}
@@ -598,7 +621,9 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
                   text: t("{{count}} samples", { count: entry?.history.length ?? 0 }),
                   tone: "accent",
                 }}
-                detail={t("Peak {{value}}%", { value: (cpu?.usage_percent ?? 0).toFixed(1) })}
+                detail={t("Peak {{value}}%", {
+                  value: (entry?.history.reduce((peak, point) => Math.max(peak, point.cpu), 0) ?? 0).toFixed(1),
+                })}
                 points={entry?.history ?? []}
                 pick={(point) => point.cpu}
                 max={100}
@@ -609,7 +634,6 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
                 title={t("Memory usage")}
                 value={(memory?.usage_percent ?? 0).toFixed(1)}
                 unit="%"
-                badge={{ text: t("Steady"), tone: "success" }}
                 detail={memory ? t("{{size}} available", { size: formatBytes(memory.available) }) : ""}
                 points={entry?.history ?? []}
                 pick={(point) => point.memory}
@@ -641,62 +665,63 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
               />
             </div>
 
-            {/* Detail categories: object tabs, not work tabs. */}
-            <div className="overflow-hidden rounded-[12px] bg-fg/[0.03]">
-              <PageTabs
-                value={detail}
-                onChange={setDetail}
-                label={t("Detail categories")}
-                panelId={`monitor-${tab.id}-detail`}
-                items={DETAIL_TABS.map((item) => {
-                  const Icon = item.icon;
-                  return {
-                    id: item.id,
-                    icon: <Icon size={12} strokeWidth={1.75} />,
-                    label: t(item.labelKey),
-                    count:
-                      item.id === "disk"
-                        ? (snapshot?.disks.length ?? 0)
-                        : item.id === "network"
-                          ? (snapshot?.network.length ?? 0)
-                          : (snapshot?.processes.length ?? 0),
-                  };
-                })}
-              />
-              <div
-                role="tabpanel"
-                id={`monitor-${tab.id}-detail`}
-                className="max-h-[46vh] overflow-auto"
-              >
-                {detail === "disk" && <DiskTable disks={snapshot?.disks ?? []} />}
-                {detail === "network" && <NetworkTable network={snapshot?.network ?? []} />}
-                {detail === "process" && <ProcessTable processes={snapshot?.processes ?? []} />}
-              </div>
-              {/* 底部汇总：图例 + 聚合利用率 + 最后采集时间 */}
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-fg/[0.025] px-3 py-1.5 text-10 text-fg-subtle">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-                    {t("Healthy")}
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-warning" />
-                    {t("Warning at ≥85%")}
-                  </span>
+            {showDetails && (
+              <div className="overflow-hidden rounded-[12px] bg-fg/[0.03]">
+                <PageTabs
+                  value={detail}
+                  onChange={setDetail}
+                  label={t("Detail categories")}
+                  panelId={`monitor-${tabId}-detail`}
+                  items={DETAIL_TABS.map((item) => {
+                    const Icon = item.icon;
+                    return {
+                      id: item.id,
+                      icon: <Icon size={12} strokeWidth={1.75} />,
+                      label: t(item.labelKey),
+                      count:
+                        item.id === "disk"
+                          ? (snapshot?.disks.length ?? 0)
+                          : item.id === "network"
+                            ? (snapshot?.network.length ?? 0)
+                            : (snapshot?.processes.length ?? 0),
+                    };
+                  })}
+                />
+                <div
+                  role="tabpanel"
+                  id={`monitor-${tabId}-detail`}
+                  className="max-h-[46vh] overflow-auto"
+                >
+                  {detail === "disk" && <DiskTable disks={snapshot?.disks ?? []} />}
+                  {detail === "network" && <NetworkTable network={snapshot?.network ?? []} />}
+                  {detail === "process" && <ProcessTable processes={snapshot?.processes ?? []} />}
+                </div>
+                {/* 底部汇总：图例 + 聚合利用率 + 最后采集时间 */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-fg/[0.025] px-3 py-1.5 text-10 text-fg-subtle">
+                  {detail === "disk" && diskAggregate && <div className="flex flex-wrap items-center gap-3">
+                    <span className="flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                      {t("Healthy")}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                      {t("Warning at ≥85%")}
+                    </span>
+                    <span>
+                      {t("{{count}} devices · {{percent}}% aggregate", {
+                        count: diskAggregate.count,
+                        percent: diskAggregate.percent.toFixed(1),
+                      })}
+                    </span>
+                  </div>}
                   <span>
-                    {t("{{count}} devices · {{percent}}% aggregate", {
-                      count: diskAggregate.count,
-                      percent: diskAggregate.percent.toFixed(1),
+                    {t("Last checked {{time}}", {
+                      time: formatClock(entry?.lastUpdatedAt ?? null),
                     })}
                   </span>
                 </div>
-                <span>
-                  {t("Last checked {{time}}", {
-                    time: formatClock(entry?.lastUpdatedAt ?? null),
-                  })}
-                </span>
               </div>
-            </div>
+            )}
           </div>
         )}
       </PageScroll>
@@ -709,13 +734,13 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
         {snapshot?.system.hostname && (
           <>
             <span className="text-line-strong">|</span>
-            <span className="font-mono">{snapshot.system.hostname}</span>
+            <span className="truncate font-mono" title={snapshot.system.hostname}>{snapshot.system.hostname}</span>
           </>
         )}
         {snapshot && (
           <>
-            <span className="text-line-strong">|</span>
-            <span title={`${snapshot.system.kernel} ${snapshot.system.architecture}`}>
+            <span className="monitor-os text-line-strong">|</span>
+            <span className="monitor-os truncate" title={`${snapshot.system.kernel} ${snapshot.system.architecture}`}>
               {snapshot.system.os_name}
               {snapshot.system.os_version ? ` ${snapshot.system.os_version}` : ""}
             </span>
@@ -727,7 +752,7 @@ export function ServerMonitorView({ tab }: { tab: WorkspaceTab }) {
             <span>{t("Up {{time}}", { time: formatUptime(snapshot.system.uptime_seconds) })}</span>
           </>
         )}
-        {server?.proxy_jump_id && <span>{t("via jump host")}</span>}
+        {viaJump && <span>{t("via jump host")}</span>}
         <span className="page-statusbar__spacer" />
         {entry?.collecting && <span className="h-[5px] w-[5px] animate-pulse rounded-full bg-accent" />}
         <span>{formatClock(entry?.lastUpdatedAt ?? null)}</span>

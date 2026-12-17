@@ -376,8 +376,15 @@
   display: none;
 }
 
+/* The centered welcome column must not take its width from a pasted line. */
+.extreme-core[data-welcome="true"] .extreme-core-chat-content {
+  max-width: min(840px, var(--extreme-chat-max-w));
+  flex: 1 0 auto;
+}
+
 .extreme-core-intro {
   width: 100%;
+  flex-shrink: 0;
   max-width: 840px;
   text-align: center;
   margin-bottom: clamp(20px, 5vh, 62px);
@@ -586,7 +593,12 @@
 }
 .extreme-core-turn .extreme-core-markdown > :first-child { margin-top: 0; }
 .extreme-core-turn .extreme-core-markdown > :last-child { margin-bottom: 0; }
-.extreme-core-turn-stage { font-size: 12px; }
+.extreme-core-turn-stage {
+  align-self: flex-start;
+  justify-content: flex-start;
+  text-align: left;
+  padding-inline: clamp(4px, 1.6%, 14px);
+}
 
 /* ---------------- 流式回复分批淡入 ---------------- */
 /* 增量只做轻量淡入，避免密集输出时反复模糊整行。 */
@@ -744,8 +756,7 @@
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  min-height: 30px;
-  padding-inline: 8px;
+  min-height: 22px;
   color: rgb(var(--fg-muted));
   font-size: 13px;
 }
@@ -1033,8 +1044,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.extreme-core-step-stage,
-.extreme-core-step-wait {
+.extreme-core-step-stage {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1042,11 +1052,7 @@
   font-size: 11.5px;
   max-width: 32%;
 }
-.extreme-core-step-wait {
-  flex-shrink: 0;
-}
-.extreme-core-turn[data-live="true"] .extreme-step-caption,
-.extreme-core-step-wait {
+.extreme-core-turn[data-live="true"] .extreme-step-caption {
   animation: extreme-step-enter 160ms ease-out;
 }
 @keyframes extreme-step-enter {
@@ -1124,12 +1130,10 @@
 @media (prefers-reduced-motion: reduce) {
   .extreme-core-step-chevron-icon { transition: none; }
   .extreme-core-turn[data-live="true"] .extreme-step-caption,
-  .extreme-core-step-wait,
   .extreme-core-step-group-rows { animation: none; }
 }
 .extreme-core[data-motion="reduced"] .extreme-core-step-chevron-icon { transition: none; }
 .extreme-core[data-motion="reduced"] .extreme-core-turn[data-live="true"] .extreme-step-caption,
-.extreme-core[data-motion="reduced"] .extreme-core-step-wait,
 .extreme-core[data-motion="reduced"] .extreme-core-step-group-rows { animation: none; }
 
 
@@ -1398,7 +1402,7 @@
   .extreme-core-messages { gap: 14px; }
 }
 
-.extreme-core-composer-wrap { width: 100%; padding: 8px var(--extreme-chat-inline-padding) 14px; }
+.extreme-core-composer-wrap { width: 100%; min-width: 0; padding: 8px var(--extreme-chat-inline-padding) 14px; }
 .extreme-core-approval-navigation { padding: 4px var(--extreme-chat-inline-padding) 0; }
 
 .extreme-attachment-send-progress {

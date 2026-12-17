@@ -320,8 +320,8 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                             "enum": ["read", "change"],
                             "description": tr(
                                 lang,
-                                "你认为这条命令会做什么：read = 只读查询，change = 会写入 / 重启 / 删除。与你实际给的命令不一致时，平台会把冲突回给你，不静默执行。",
-                                "What you think this command does: read = query only, change = writes / restarts / deletes. If it conflicts with the actual command, the platform sends the conflict back instead of running it silently.",
+                                "你认为这条命令会做什么：read = 只读查询，change = 会写入 / 重启 / 删除。与你实际给的命令不一致时，Work 模式会把冲突回给你，不静默执行。",
+                                "What you think this command does: read = query only, change = writes / restarts / deletes. If it conflicts with the actual command, Work mode sends the conflict back instead of running it silently.",
                             )
                         },
                         "expect": {
@@ -4035,8 +4035,8 @@ pub fn severe_operation_reason_lang(planned: &PlannedTool, lang: Lang) -> Option
             crate::mcp::McpEffect::Write => {
                 return Some(tr(
                     lang,
-                    "第三方 MCP 工具声明可能写入；平台无法独立验证，执行前请核对",
-                    "The third-party MCP tool declares a possible write; the platform cannot verify it independently, so review it before running",
+                    "第三方 MCP 工具声明可能写入；Work 模式无法独立验证，执行前请核对",
+                    "The third-party MCP tool declares a possible write; Work mode cannot verify it independently, so review it before running",
                 ));
             }
             crate::mcp::McpEffect::Unknown => {

@@ -151,6 +151,7 @@ function TaskSidebarInner({
   blockedIds,
   runningIds,
   attentionById,
+  reconnectServerId,
   unreadIds,
   outputStyle,
   onOutputStyleChange,
@@ -184,6 +185,7 @@ function TaskSidebarInner({
   runningIds?: Set<string>;
   /** 需要用户回到对话处理的状态。 */
   attentionById?: Record<string, WorkspaceAttention>;
+  reconnectServerId?: string | null;
   /** 后台对话有新结果：小圆点，点开即清。 */
   unreadIds?: Set<string>;
   /** 当前会话的输出偏好（从底栏移到了会话菜单）。 */
@@ -943,6 +945,18 @@ function TaskSidebarInner({
                   />
                   <FolderOpen size={14} className="shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{subtitle(row.entry)}</span>
+                  {groupServerId && groupServerId === reconnectServerId && (
+                    <span
+                      data-server-status="reconnecting"
+                      className="flex shrink-0 items-center gap-1 whitespace-nowrap text-10 text-accent"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="size-2.5 animate-spin rounded-full border border-accent/35 border-t-accent motion-reduce:animate-none"
+                      />
+                      {t("重连中")}
+                    </span>
+                  )}
                 </button>
                 {groupServerId && onNewOnServer && (
                   <Tooltip label={t("在此服务器新建任务")}>

@@ -34,6 +34,7 @@ export interface DeployStep {
   sessionId?: string;
   /** 子任务在父任务里的稳定 id。 */
   childId?: string;
+  childRun?: import("@/api/types/agent").ChildRun;
   childGoal?: string;
   childDependsOn?: string[];
   /** 结果来自中断前，服务器状态可能已变化。 */

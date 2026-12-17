@@ -561,7 +561,7 @@ export async function removeStagedAttachment(input: {
   const remotePath = item.stagedPath;
   if (!item.staged || !remotePath) {
     // 不是平台副本：绝不删。
-    throw new Error(i18n.t("这份附件不是平台暂存副本，未删除"));
+    throw new Error(i18n.t("这份附件不是 Work 模式的暂存副本，未删除"));
   }
   let relative: string;
   try {

@@ -233,7 +233,7 @@ export async function runCleanup(request: CleanupRequest): Promise<CleanupOutcom
     if (!isPlatformStagedPath(request.workspaceId, entry)) {
       failures.push({
         name: entry.name,
-        reason: i18n.t("不是平台暂存路径，未删除"),
+        reason: i18n.t("不是 Work 模式的暂存路径，未删除"),
       });
       continue;
     }

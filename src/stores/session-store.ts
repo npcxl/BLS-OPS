@@ -44,6 +44,7 @@ export interface HostKeyChallenge {
   retry: () => void;
   /** Gives up and marks the session as refused. */
   cancel: () => void;
+  onError?: (message: string) => void;
 }
 
 interface SessionState {
@@ -99,7 +100,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         trust,
       );
     } catch (cause) {
-      get().setStatus(challenge.sessionId, "error", { error: toErrorMessage(cause) });
+      const message = toErrorMessage(cause);
+      get().setStatus(challenge.sessionId, "error", { error: message });
+      challenge.onError?.(message);
       return;
     }
     if (trust) {

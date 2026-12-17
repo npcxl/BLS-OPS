@@ -222,8 +222,10 @@ export function AgentActivity({
    * 计数只说真实结果：成功 / 失败 / 未执行 / 待核实。
    * 内部纠错与权限拦截不再被算成"执行过的操作"。
    */
+  const childGroups = new Set(task.steps.filter((s) => s.sourceTool === "child_agent").map((s) => s.groupId));
   const tally = tallyOutcomes(
-    task.steps.map((step) => deployStepOutcome(step, { ended: settled(task) })),
+    task.steps.filter((s) => s.sourceTool !== "parallel_readonly_agents" || !childGroups.has(s.groupId))
+      .map((step) => deployStepOutcome(step, { ended: settled(task) })),
   );
   const distribution = distributionLabels(tally, t).join(" · ");
   return (

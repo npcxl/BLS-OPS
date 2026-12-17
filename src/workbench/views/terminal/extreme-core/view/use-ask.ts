@@ -363,6 +363,7 @@ export function useAsk(deps: AskDeps) {
       preserveComposer?: boolean;
       /** Dedicated checks must not be treated as approvals, steers or retries. */
       readOnlyCheck?: boolean;
+      retryChild?: import("@/api/types/agent").AgentStartRequest["retryChild"];
       fromComposer?: boolean;
       /** 动作续跑：明确回到发起它的那条对话（可能已在后台）。 */
       workspaceId?: string;
@@ -1124,7 +1125,7 @@ export function useAsk(deps: AskDeps) {
      * 刻的镜像。之后所有动作都从这里取值，**不再读渲染闭包**。
      */
     const allowSudoAtRequest = useExtremePermissionsStore.getState().allowSudo;
-    const replyLanguageAtRequest = useExtremeSettingsStore.getState().replyLanguage;
+    const { replyLanguage: replyLanguageAtRequest, childProviderId } = useExtremeSettingsStore.getState();
     const { memoryEnabled: memoryEnabledAtRequest, recoveryMemoryEnabled } = useExtremeSettingsStore.getState();
     const scopeAtRequest: ActionScope = {
       workspaceId: workspaceAtRequest,
@@ -1515,12 +1516,14 @@ export function useAsk(deps: AskDeps) {
           replyLanguageAtRequest === "auto" ? null : replyLanguageAtRequest,
         // 锁定界面显示的提供方，确保档位和上下文预算发给该模型。
         providerId: activeProvider?.id ?? selectionAtRequest.providerId,
+        childProviderId: childProviderId || null,
+        retryChild: options?.retryChild,
         // 模型不支持的档位发 null（不猜、不硬塞）。
         reasoningEffort: effortParam(
           selectionAtRequest.effort,
           activeProvider?.efforts ?? [],
         ),
-        // 用户选了 MAX 就必须先计划：与供应商实际解析成 high 与否无关。
+        // 仅沿用已建立的计划。
         planRequired,
         plan: knownPlan,
         contextBudget: requestBudget,

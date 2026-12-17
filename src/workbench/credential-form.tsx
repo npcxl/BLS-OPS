@@ -15,11 +15,15 @@ export function CredentialForm({
   credential,
   onClose,
   onSaved,
+  saveLabel,
+  sharedCount = 0,
   variant = "modal",
 }: {
   credential: CredentialRecord;
   onClose: () => void;
   onSaved?: (credential: CredentialRecord) => void;
+  saveLabel?: string;
+  sharedCount?: number;
   variant?: "modal" | "inline";
 }) {
   const { t } = useTranslation();
@@ -120,12 +124,15 @@ export function CredentialForm({
             {t("Cancel")}
           </Button>
           <Button variant="secondary" size="sm" disabled={submit.pending} onClick={() => void save()}>
-            {submit.pending ? t("Saving") : t(variant === "inline" ? "Save credential" : "Save")}
+            {submit.pending ? t("Saving") : saveLabel ?? t(variant === "inline" ? "Save credential" : "Save")}
           </Button>
         </>
   );
   const body = (
       <div className="flex flex-col gap-3">
+        {sharedCount > 1 && <p role="alert" className="rounded-md bg-warning/10 px-3 py-2 text-12 text-warning">
+          {t("此凭据由 {{n}} 台服务器共用，保存后会同时更新。只想更改当前服务器，请在编辑服务器中另选凭据。", { n: sharedCount })}
+        </p>}
         <Field label={t("Name")} required>
           <input
             className={fieldClass}

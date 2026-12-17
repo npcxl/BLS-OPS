@@ -145,6 +145,7 @@ impl AgentSnapshot {
 
 /// 单个任务的运行句柄。
 pub struct AgentHandle {
+    children: Mutex<HashMap<String, std::sync::Weak<AgentHandle>>>,
     snapshot: Mutex<AgentSnapshot>,
     cancel: AiCancel,
     /// callId → 等待审批的回复通道。
@@ -172,6 +173,7 @@ pub struct AgentHandle {
 impl AgentHandle {
     pub(crate) fn new(snapshot: AgentSnapshot, cancel: AiCancel) -> Self {
         Self {
+            children: Mutex::new(HashMap::new()),
             snapshot: Mutex::new(snapshot),
             cancel,
             approvals: Mutex::new(HashMap::new()),
@@ -179,6 +181,36 @@ impl AgentHandle {
             steers: Mutex::new(Vec::new()),
             withdrawn: Mutex::new(HashSet::new()),
             finished_at: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn register_child(&self, id: &str, child: &Arc<Self>) {
+        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        children.retain(|_, h| h.strong_count() > 0);
+        children.insert(id.to_owned(), Arc::downgrade(child));
+    }
+
+    pub fn control_child(&self, id: &str, action: &str, text: &str) -> bool {
+        if self.is_cancelled() || self.snapshot().terminal() {
+            return false;
+        }
+        let Ok(children) = self.children.lock() else {
+            return false;
+        };
+        let Some(child) = children.get(id).and_then(std::sync::Weak::upgrade) else {
+            return false;
+        };
+        if child.is_cancelled() {
+            return false;
+        }
+        let text = text.trim();
+        match action {
+            "stop" => {
+                child.cancel().cancel();
+                true
+            }
+            "steer" if !text.is_empty() && text.chars().count() <= 4000 => child.push_steer(text),
+            _ => false,
         }
     }
 

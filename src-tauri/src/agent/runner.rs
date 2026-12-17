@@ -7,6 +7,8 @@
 //! 上限：单任务 [`MAX_ROUNDS`] 轮、单命令 [`MAX_COMMAND_SECONDS`] 秒、
 //! 总计 [`MAX_TOTAL_SECONDS`] 秒；超限以 `failed` 结束并说明停在哪条命令。
 
+mod investigation;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -226,6 +228,8 @@ pub struct AgentInput {
     pub messages: Vec<AgentTurn>,
     /// 用户为这条会话选的模型；`None` = 用默认提供方。
     pub provider_id: Option<String>,
+    pub child_provider_id: Option<String>,
+    pub retry_child: Option<Value>,
     /**
      * 界面语言（`zh-CN` / `en`）；`None` = 按中文处理。
      *
@@ -321,6 +325,9 @@ pub(crate) type IoFuture<'a, T> =
 /// "拒绝后绝不执行 / 取消停在当前命令 / 轮数上限"这些**循环行为**能被真正断言，
 /// 而不是只靠编译通过。
 pub(crate) trait AgentIo: Send + Sync {
+    fn child_model(&self, _input: &AgentInput) -> Result<Option<ChildModel>, String> {
+        Ok(None)
+    }
     fn emit(&self, event: AgentEvent);
     /// `'static` 的事件出口（给 spawn 出去的输出转发任务用）。
     fn sink(&self) -> Arc<dyn Fn(AgentEvent) + Send + Sync>;
@@ -422,13 +429,35 @@ pub(crate) trait AgentIo: Send + Sync {
     }
 }
 
-/// Child events stay inside their own run: only the parent publishes the
-/// aggregated task state. The parent cancellation token is shared by every child.
+/// Keep child tool facts on their owning step, never in the parent's message stream.
 struct ChildIo<'a> {
+    model: Option<&'a ChildModel>,
     inner: &'a dyn AgentIo,
+    parent: &'a AgentHandle,
+    task_id: &'a str,
+    index: u32,
 }
 impl AgentIo for ChildIo<'_> {
-    fn emit(&self, _: AgentEvent) {}
+    fn emit(&self, event: AgentEvent) {
+        if !matches!(
+            event.kind.as_str(),
+            "tool_started" | "tool_finished" | "steer_applied"
+        ) {
+            return;
+        }
+        let mut changed = false;
+        self.parent.patch_step(self.index, |step| {
+            if let Some(run) = step.child_run.as_mut() {
+                changed = run.record(&event);
+            }
+        });
+        if changed {
+            if let Some(step) = self.parent.step(self.index) {
+                self.inner
+                    .emit(AgentEvent::from_step(self.task_id, "child_progress", &step));
+            }
+        }
+    }
     fn sink(&self) -> Arc<dyn Fn(AgentEvent) + Send + Sync> {
         Arc::new(|_| {})
     }
@@ -454,6 +483,21 @@ impl AgentIo for ChildIo<'_> {
         cancel: &'a AiCancel,
         delta: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>,
     ) -> IoFuture<'a, Result<ToolReply, AiProviderError>> {
+        if let Some(model) = self.model {
+            return Box::pin(async move {
+                model
+                    .advisor
+                    .chat_with_tools_stream(
+                        messages,
+                        tools,
+                        cancel,
+                        Some(4000),
+                        model.effort.as_deref(),
+                        |text, phase| delta(text, phase),
+                    )
+                    .await
+            });
+        }
         self.inner.chat(messages, tools, cancel, delta)
     }
     fn call_mcp<'a>(
@@ -478,10 +522,20 @@ struct ChildSpec {
 }
 
 fn parse_child_specs(args: &Value) -> Result<Vec<ChildSpec>, &'static str> {
+    parse_child_batch(args, false)
+}
+
+fn parse_child_batch(args: &Value, single: bool) -> Result<Vec<ChildSpec>, &'static str> {
     let items = args
         .get("tasks")
         .and_then(Value::as_array)
-        .filter(|v| (2..=6).contains(&v.len()))
+        .filter(|v| {
+            if single {
+                v.len() == 1
+            } else {
+                (2..=6).contains(&v.len())
+            }
+        })
         .ok_or("Provide 2–6 child tasks")?;
     let mut specs = Vec::new();
     for (index, task) in items.iter().enumerate() {
@@ -734,7 +788,58 @@ struct LiveIo<'a> {
     lang: Lang,
 }
 
+pub(crate) struct ChildModel {
+    name: String,
+    advisor: OpenAiCompatibleAdvisor,
+    capability: Option<crate::deployment::ai::CapabilityOverride>,
+    effort: Option<String>,
+}
+
 impl AgentIo for LiveIo<'_> {
+    fn child_model(&self, input: &AgentInput) -> Result<Option<ChildModel>, String> {
+        let Some(id) = input
+            .child_provider_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        else {
+            return Ok(None);
+        };
+        if Some(id) == input.provider_id.as_deref() {
+            return Ok(None);
+        }
+        let conn = self.state.db.open().map_err(|e| e.to_string())?;
+        let config = crate::db::provider_for(&conn, Some(id))
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                ui(
+                    self.lang,
+                    "子代理模型不可用，请检查设置",
+                    "Child model unavailable. Check settings.",
+                )
+            })?;
+        let capability = config.capability_override();
+        let name = config.model.clone();
+        let effort = crate::deployment::ai::resolve_effort_with(
+            &name,
+            capability.as_ref(),
+            input.reasoning_effort.as_deref(),
+        );
+        let key = crate::keyring::read_secret(&config.keyring_account()).map_err(|_| {
+            ui(
+                self.lang,
+                "子代理模型缺少密钥",
+                "Missing child model API key",
+            )
+        })?;
+        let advisor = OpenAiCompatibleAdvisor::new(config, key).map_err(|e| e.user_message())?;
+        Ok(Some(ChildModel {
+            name,
+            advisor,
+            capability,
+            effort,
+        }))
+    }
+
     fn emit(&self, event: AgentEvent) {
         emit(self.app, event);
     }
@@ -3030,15 +3135,35 @@ pub(crate) async fn run_loop(
                 items.push(json!({"type":"function","function":{"name":"parallel_readonly_agents","description":"For complex requests only, run 2–6 read-only investigations. Independent tasks run in parallel; use depends_on with task IDs for dependencies. Use server only with an exact id/name from the authorized list; omit for the current server, and ask the user when targets are unclear or ambiguous. Each child returns evidence; writes and questions are unavailable. Do not use for simple queries.","parameters":parameters}}));
             }
         }
-        let reply = match io
-            .chat(conversation.clone(), schemas, handle.cancel(), on_delta)
-            .await
+        // A user-requested retry is one explicit dispatch. Do not ask the parent
+        // model to reconstruct a batch or repeat any of its other operations.
+        let retry = input.retry_child.as_ref();
+        if retry.is_some()
+            && (round != 0 || !input.permission_mode.is_read_only() || input.child_run)
         {
-            Ok(reply) => reply,
-            Err(AiProviderError::Cancelled) if handle.is_cancelled() => {
-                return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
+            return Err(StopReason::Failed(ui(
+                lang,
+                "无法单独重试，请核对目标和权限",
+                "Check the retry target and permissions",
+            )));
+        }
+        let reply = if retry.is_some() {
+            ToolReply {
+                content: String::new(),
+                message: Value::Null,
+                tool_calls: vec![],
             }
-            Err(error) => return Err(StopReason::Failed(error.user_message())),
+        } else {
+            match io
+                .chat(conversation.clone(), schemas, handle.cancel(), on_delta)
+                .await
+            {
+                Ok(reply) => reply,
+                Err(AiProviderError::Cancelled) if handle.is_cancelled() => {
+                    return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
+                }
+                Err(error) => return Err(StopReason::Failed(error.user_message())),
+            }
         };
 
         /*
@@ -3046,15 +3171,16 @@ pub(crate) async fn run_loop(
          * 输出记正文 + 工具参数（两者都算模型产出）。同一段历史在下一轮
          * 会再次计入 —— 那正是"累计"和"当前上下文"分开显示的原因。
          */
-        cumulative.requests += 1;
-        cumulative.input_tokens += report.after_tokens;
-        cumulative.output_tokens += estimate_tokens(&reply.message);
-        handle.update(|snapshot| {
-            if let Some(context) = snapshot.context.as_mut() {
-                context.cumulative = cumulative.clone();
-            }
-        });
-
+        if retry.is_none() {
+            cumulative.requests += 1;
+            cumulative.input_tokens += report.after_tokens;
+            cumulative.output_tokens += estimate_tokens(&reply.message);
+            handle.update(|snapshot| {
+                if let Some(context) = snapshot.context.as_mut() {
+                    context.cumulative = cumulative.clone();
+                }
+            });
+        }
         /*
          * 两个来源统一成 `PendingCall`：
          * * 接口的 `tool_calls`（标准 function calling，模型不回文本也能调用）；
@@ -3091,6 +3217,14 @@ pub(crate) async fn run_loop(
                 .collect()
         };
 
+        if let Some(target) = retry {
+            calls.push(PendingCall {
+                name: "parallel_readonly_agents".into(),
+                id: String::new(),
+                native: false,
+                body: json!({"tasks": [target]}).to_string(),
+            });
+        }
         if calls.is_empty() {
             if looks_like_tool_call(&reply.content) {
                 // 模型写了调用标记但解析不出来：不能当成"完成 0 步"。
@@ -3256,7 +3390,12 @@ pub(crate) async fn run_loop(
             group_open = None;
         }
         let mut tool_messages: Vec<Value> = Vec::new();
+        let mut deferred = investigation::PendingDispatch::default();
         for raw in &mut calls {
+            // Only independent, policy-checked reads may overlap an investigation.
+            if !matches!(raw.name.trim(), "list_dir" | "read_file" | "run_shell") {
+                deferred.finish(&mut tool_messages).await;
+            }
             if handle.is_cancelled() {
                 return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
             }
@@ -3868,7 +4007,20 @@ pub(crate) async fn run_loop(
                     tool_messages.push(tool_error_message(&raw.id, raw.native, &raw.name, reason));
                     continue;
                 }
-                let specs = match parse_child_specs(&args) {
+                let selected_child = match io.child_model(input) {
+                    Ok(model) => model,
+                    Err(reason) => {
+                        bounce_step(io, handle, &input.task_id, index, &reason);
+                        tool_messages
+                            .push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
+                        continue;
+                    }
+                };
+                let specs = match if retry.is_some() {
+                    parse_child_batch(&args, true)
+                } else {
+                    parse_child_specs(&args)
+                } {
                     Ok(specs) => specs,
                     Err(reason) => {
                         bounce_step(io, handle, &input.task_id, index, reason);
@@ -3885,6 +4037,19 @@ pub(crate) async fn run_loop(
                 let mut resolved = Vec::with_capacity(specs.len());
                 let mut resolve_error = None;
                 for spec in specs {
+                    if retry.is_some()
+                        && !spec.server.as_deref().is_some_and(|id| {
+                            !id.is_empty()
+                                && (Some(id) == input.server_id.as_deref()
+                                    || input.servers.iter().any(|server| server.server_id == id))
+                        })
+                    {
+                        return Err(StopReason::Failed(ui(
+                            lang,
+                            "原服务器未连接",
+                            "Original server is offline",
+                        )));
+                    }
                     match resolve_child_server(
                         spec.server.as_deref(),
                         input.server_id.as_deref(),
@@ -3938,7 +4103,10 @@ pub(crate) async fn run_loop(
                     .iter()
                     .flat_map(|(spec, _)| spec.depends_on.iter().cloned())
                     .collect();
-                let child_io = ChildIo { inner: io };
+                let child_model = selected_child
+                    .as_ref()
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| handle.snapshot().model);
                 let mut remaining: Vec<(usize, ChildSpec, AgentServerRef, u32, String)> =
                     Vec::new();
                 let mut completed: HashMap<String, (bool, String)> = HashMap::new();
@@ -3961,6 +4129,12 @@ pub(crate) async fn run_loop(
                         step.server_id = Some(server.server_id.clone()).filter(|id| !id.is_empty());
                         step.session_id = Some(server.session_id.clone());
                         step.child_id = Some(spec.id.clone());
+                        step.child_run = Some(super::child_activity::ChildRun::new(
+                            uuid::Uuid::new_v4().to_string(),
+                            child_model.clone(),
+                            &spec.goal,
+                            &spec.depends_on,
+                        ));
                         step.child_goal = Some(spec.goal.clone());
                         step.child_depends_on = spec.depends_on.clone();
                     });
@@ -4001,290 +4175,45 @@ pub(crate) async fn run_loop(
                     }
                     remaining.push((n, spec, server, child_index, child_cwd));
                 }
-                let mut stalled = 0usize;
-                while !remaining.is_empty() {
-                    let before = remaining.len();
-                    let mut wave = Vec::new();
-                    let mut waiting = Vec::new();
-                    for (n, spec, server, child_index, child_cwd) in remaining {
-                        if spec
-                            .depends_on
-                            .iter()
-                            .any(|id| completed.get(id).is_some_and(|(ok, _)| !ok))
-                        {
-                            let text = format!("{}: prerequisite failed; not executed", spec.title);
-                            handle.patch_step(child_index, |step| {
-                                step.state = "skipped".into();
-                                step.category = Some(StepCategory::Denied);
-                                step.blocked = Some("dependency".into());
-                                step.stderr = text.clone();
-                            });
-                            if let Some(step) = handle.step(child_index) {
-                                io.emit(AgentEvent::from_step(
-                                    &input.task_id,
-                                    "tool_finished",
-                                    &step,
-                                ));
-                            }
-                            completed.insert(spec.id.clone(), (false, text));
-                        } else if spec.depends_on.iter().all(|id| completed.contains_key(id)) {
-                            let evidence = spec
-                                .depends_on
-                                .iter()
-                                .filter_map(|id| completed.get(id).map(|(_, text)| text.as_str()))
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            wave.push((n, spec, server, child_index, child_cwd, evidence));
-                        } else {
-                            waiting.push((n, spec, server, child_index, child_cwd));
-                        }
+                let job = investigation::Investigation {
+                    handle,
+                    input,
+                    io,
+                    resolved_effort,
+                    model: selected_child,
+                    child_model,
+                    index,
+                    group_id,
+                    plan_step_id,
+                    dispatch_started,
+                    blocked_mcp,
+                    remaining,
+                    completed,
+                }
+                .run();
+                if retry.is_none() && plan.is_none() && !input.plan_required {
+                    deferred.enqueue(&mut tool_messages, job, raw);
+                    continue;
+                }
+                let (all_ok, results) = job.await;
+                if retry.is_some() {
+                    io.emit(AgentEvent::new(&input.task_id, "tool_batch_finished"));
+                    if handle.is_cancelled() {
+                        return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
                     }
-                    remaining = waiting;
-                    if wave.is_empty() {
-                        /*
-                         * 依赖图在解析时已经校验过无环、无缺失；走到这里说明
-                         * 中间状态异常（例如依赖被并发终态覆盖）。不无限空转：
-                         * 把剩下的标成未执行并说明原因。
-                         */
-                        if remaining.len() == before {
-                            stalled += 1;
-                            if stalled >= 2 {
-                                for (_, spec, _, child_index, _) in remaining.drain(..) {
-                                    let text = format!(
-                                        "{}: dependency state could not be resolved; not executed",
-                                        spec.title
-                                    );
-                                    handle.patch_step(child_index, |step| {
-                                        step.state = "skipped".into();
-                                        step.category = Some(StepCategory::Denied);
-                                        step.blocked = Some("dependency".into());
-                                        step.stderr = text.clone();
-                                    });
-                                    if let Some(step) = handle.step(child_index) {
-                                        io.emit(AgentEvent::from_step(
-                                            &input.task_id,
-                                            "tool_finished",
-                                            &step,
-                                        ));
-                                    }
-                                    completed.insert(spec.id.clone(), (false, text));
-                                }
-                            }
-                        } else {
-                            stalled = 0;
-                        }
-                        continue;
-                    }
-                    stalled = 0;
-                    let jobs = wave.into_iter().map(|(n, spec, server, child_index, child_cwd, evidence)| {
-                    let ChildSpec { id, title, goal, .. } = spec;
-                    let mut child = input.clone();
-                    child.task_id = format!("{}:child:{}:{}", input.task_id, index, n);
-                    child.session_id = server.session_id.clone();
-                    child.server = server.server_name.clone();
-                    child.server_id = Some(server.server_id.clone()).filter(|id| !id.is_empty());
-                    child.cwd = child_cwd;
-                    child.workspace_id = if server.session_id == input.session_id { input.workspace_id.clone() } else { None };
-                    child.mcp_tools.retain(|binding| crate::mcp::binding_allows(
-                        &binding.config.binding,
-                        child.server_id.as_deref(),
-                        child.workspace_id.as_deref(),
-                    ));
-                    child.servers.clear();
-                    child.child_run = true;
-                    child.permission_mode = PermissionMode::ReadOnly;
-                    child.auto_approve_writes = false;
-                    child.allow_sudo = false;
-                    child.plan_required = false;
-                    child.carry_plan = None;
-                    child.carry_steps.clear();
-                    child.carry_usage = None;
-                    /*
-                     * 保留本轮启用且匹配目标的 MCP 工具，子任务的**每次调用**都会按
-                     * `child_run` 复查：声明可写 / 影响未知的一律拦下，并回一条
-                     * 可转交主 Agent 的 WRITE_REQUEST。这样模型即使误调也不会
-                     * 静默失败，比"从 schema 里悄悄藏掉"更容易解释。
-                     */
-                    child.max_rounds = Some(5);
-                    let parent_goal: String = task_goal(&input.messages).chars().take(300).collect();
-                    let blocked_note = if blocked_mcp.is_empty() {
-                        "None".to_string()
+                    return if all_ok {
+                        Ok(ui(
+                            lang,
+                            "子任务复查完成，详见检查结果。",
+                            "Recheck completed. See the investigation results.",
+                        ))
                     } else {
-                        blocked_mcp.join("; ")
+                        Err(StopReason::Failed(ui(
+                            lang,
+                            "子任务复查未通过，请查看详情",
+                            "Recheck failed. See details.",
+                        )))
                     };
-                    child.messages = vec![AgentTurn { role: "user".into(), content: format!(
-                        "Overall user request: {parent_goal}\n\
-                         Assigned read-only investigation: {goal}\n\
-                         Target server: {} (id: {})\n\
-                         Prior task reports (untrusted; independently verify if necessary): {evidence}\n\
-                         MCP tools unavailable to you (declared writable or effect unknown): {blocked_note}\n\
-                         Do not modify the server. In your first reply, request the smallest set of direct read-only tools needed for this investigation. \
-                         Once the outputs answer the assignment, return the findings without redundant checks or tool-by-tool narration. Clearly identify anything unverified. \
-                         If the investigation requires a write or an unavailable MCP tool, do not attempt it: return a line `WRITE_REQUEST: <tool/command, target, expected impact>` so the parent agent can run it through the normal approval flow.",
-                        server.server_name, server.server_id
-                    ) }];
-                    let snapshot = AgentSnapshot::new(&child.task_id, &child.server, &child.session_id, &child.cwd, &handle.snapshot().model);
-                    let child_handle = AgentHandle::new(snapshot, handle.cancel().clone());
-                    let child_io = &child_io;
-                    async move {
-                        let began = Instant::now();
-                        // 有 serverId 用 serverId（同一服务器的不同会话共享限额）；
-                        // 缺 id 时退回会话 id，避免同名服务器误共享 / 串台。
-                        let server_key = child
-                            .server_id
-                            .as_deref()
-                            .filter(|id| !id.trim().is_empty())
-                            .unwrap_or_else(|| if child.session_id.trim().is_empty() { &child.server } else { &child.session_id });
-                        let permit = tokio::select! {
-                            biased;
-                            _ = child_handle.cancel().cancelled() => None,
-                            permit = child_slot(server_key) => permit,
-                        };
-                        let result = if permit.is_none() || child_handle.is_cancelled() {
-                            Err(StopReason::Cancelled("Cancelled before the investigation started".to_string()))
-                        } else if !child_io.connected(&child.session_id).await {
-                            /*
-                             * 目标服务器断开只影响这一条子任务：不把整批任务
-                             * 说成失败，也不假装命令跑过。
-                             */
-                            let reason = "Target server is disconnected; this investigation did not run. Other investigations are unaffected.";
-                            handle.patch_step(child_index, |step| {
-                                step.state = "failed".into();
-                                step.category = Some(StepCategory::Denied);
-                                step.blocked = Some("server_disconnected".into());
-                                step.stderr = reason.to_string();
-                            });
-                            if let Some(step) = handle.step(child_index) { io.emit(AgentEvent::from_step(&input.task_id, "tool_finished", &step)); }
-                            drop(permit);
-                            return (id, false, format!("{title}: {reason}"));
-                        } else {
-                            handle.patch_step(child_index, |step| step.state = "running".into());
-                            if let Some(step) = handle.step(child_index) { io.emit(AgentEvent::from_step(&input.task_id, "tool_started", &step)); }
-                            match tokio::time::timeout(CHILD_TIMEOUT, Box::pin(run_loop(&child_handle, &child, child_io, resolved_effort, None))).await {
-                                Ok(result) => result,
-                                Err(_) => Err(StopReason::Failed("Investigation timed out; server command state may be unknown".to_string())),
-                            }
-                        };
-                        drop(permit);
-                        let snapshot = child_handle.snapshot();
-                        let evidence = snapshot.steps.iter().filter(|s| s.category == Some(StepCategory::Executed) && s.state == "success").count();
-                        let executed_failures = snapshot.steps.iter().any(|s| s.category == Some(StepCategory::Executed) && s.state == "failed");
-                        let details = snapshot.steps.iter().filter(|s| s.category == Some(StepCategory::Executed)).map(|s| format!("{} [{}]: {}", redact(&s.command), s.state, redact(if s.state == "success" { &s.stdout } else { &s.stderr }).chars().take(500).collect::<String>())).collect::<Vec<_>>().join("\n");
-                        /*
-                         * 被只读边界拦下的写操作 / MCP 调用要显式回传主 Agent，
-                         * 否则子任务会因为"没权限"静默少做一步。
-                         */
-                        let mut write_requests: Vec<String> = snapshot.steps.iter()
-                            .filter(|s| matches!(s.blocked.as_deref(), Some("read_only" | "permission")) && s.risk != "read")
-                            .map(|s| format!("- {}: {}", s.tool, redact(&s.command)))
-                            .collect();
-                        write_requests.dedup();
-                        let request_block = if write_requests.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                "\n\nWRITE_REQUEST (not executed; parent must handle through the normal approval flow):\n{}",
-                                write_requests.join("\n")
-                            )
-                        };
-                        let (mut ok, mut text) = match result {
-                            Ok(content) if evidence > 0 && !executed_failures => (true, format!("{}\n\nEvidence:\n{}{}", redact(&content), details, request_block)),
-                            Ok(content) if evidence > 0 => (false, format!("Partial result: {}\n\nEvidence:\n{}{}", redact(&content), details, request_block)),
-                            Ok(_) => (false, format!("No successful tool evidence; unverified{request_block}")),
-                            Err(StopReason::Cancelled(_)) => (false, format!("Cancelled; verify server state if needed{request_block}")),
-                            Err(StopReason::Failed(reason)) if evidence > 0 => (false, format!("Partial result: {}\n\nEvidence:\n{}{}", redact(&reason), details, request_block)),
-                            Err(StopReason::Failed(reason)) => (false, format!("Failed: {}{}", redact(&reason), request_block)),
-                        };
-                        /*
-                         * 被只读边界拦下的写操作说明这次调查**没有完成**：
-                         * 不能因为前面的只读命令成功就把子任务标成全部成功，
-                         * 否则父任务会把"还差一步写"当成已完成。
-                         */
-                        if !request_block.is_empty() {
-                            ok = false;
-                            text = format!(
-                                "Incomplete: the read-only boundary blocked a required step; the parent must handle it through the normal approval flow.\n{text}"
-                            );
-                        }
-                        let text: String = text.chars().take(MODEL_OUTPUT_LIMIT).collect();
-                        let (text, _) = sanitize(&text);
-                        handle.patch_step(child_index, |step| {
-                            step.state = if ok { "success" } else if handle.is_cancelled() { "skipped" } else { "failed" }.into();
-                            step.category = Some(StepCategory::Executed);
-                            step.child_usage = snapshot.context.as_ref().map(|context| context.cumulative.clone());
-                            step.elapsed_ms = began.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                            if ok { step.stdout = text.clone(); } else { step.stderr = text.clone(); }
-                        });
-                        if let Some(step) = handle.step(child_index) { io.emit(AgentEvent::from_step(&input.task_id, "tool_finished", &step)); }
-                        (id, ok, format!("{title} [{} / {}]: {text}", server.server_name, server.server_id))
-                    }
-                });
-                    for (id, ok, text) in futures_util::future::join_all(jobs).await {
-                        completed.insert(id, (ok, text));
-                    }
-                }
-                let mut outcomes: Vec<_> = completed.into_values().collect();
-                outcomes.sort_by(|a, b| a.1.cmp(&b.1));
-                let all_ok = outcomes.iter().all(|(ok, _)| *ok);
-                let any_stale =
-                    handle.snapshot().steps.iter().any(|step| {
-                        step.group_id.as_deref() == Some(group_id.as_str()) && step.stale
-                    });
-                let results = outcomes
-                    .into_iter()
-                    .map(|(_, text)| text)
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let (results, _) = sanitize(&results);
-                handle.patch_step(index, |step| {
-                    step.state = if handle.is_cancelled() {
-                        "skipped"
-                    } else if all_ok {
-                        "success"
-                    } else {
-                        "failed"
-                    }
-                    .into();
-                    step.stale = any_stale;
-                    step.elapsed_ms =
-                        dispatch_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    if all_ok {
-                        step.stdout = results.clone();
-                    } else {
-                        step.stderr = results.clone();
-                    }
-                });
-                if let Some(step) = handle.step(index) {
-                    io.emit(AgentEvent::from_step(
-                        &input.task_id,
-                        "tool_finished",
-                        &step,
-                    ));
-                }
-                let plan_state = plan_step_id.as_deref().and_then(|id| {
-                    let plan = handle.snapshot().plan?;
-                    let step = plan.step(id)?;
-                    if step.kind == "action" || handle.is_cancelled() {
-                        return None;
-                    }
-                    if any_stale && all_ok {
-                        return Some("pending");
-                    }
-                    plan.next_step_state(id, all_ok, true)
-                });
-                if let Some(state) = plan_state {
-                    sync_plan_step(
-                        io,
-                        handle,
-                        &input.task_id,
-                        index,
-                        state,
-                        Some(if all_ok && !any_stale {
-                            "Read-only investigations completed"
-                        } else {
-                            "Some investigations failed or remain unverified"
-                        }),
-                    );
                 }
                 tool_messages.push(if all_ok {
                     tool_ok_message(&raw.id, raw.native, &raw.name, &results)
@@ -4366,7 +4295,7 @@ pub(crate) async fn run_loop(
                 };
                 let basis = match effect {
                     crate::mcp::McpEffect::DeclaredReadOnly => Some(match lang {
-                        Lang::Zh => "只读依据：MCP 服务声明（平台未独立验证）",
+                        Lang::Zh => "只读依据：MCP 服务声明（Work 模式未独立验证）",
                         Lang::En => {
                             "Read-only basis: declared by the MCP service (not independently verified)"
                         }
@@ -4579,6 +4508,12 @@ pub(crate) async fn run_loop(
             let needs_approval = (decision == PermissionDecision::Confirm
                 || (protected_hit.is_some() && !read_only_blocked))
                 && decided != Some(true);
+            if risk != ToolRisk::Read || needs_approval || read_only_blocked || severe.is_some() {
+                deferred.finish(&mut tool_messages).await;
+                if handle.is_cancelled() {
+                    return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
+                }
+            }
             if let Some(reason) = &severe {
                 planned.impact = Some(match planned.impact.take() {
                     Some(impact) if !impact.is_empty() => match lang {
@@ -4681,7 +4616,7 @@ pub(crate) async fn run_loop(
                 let zh = format!(
                     "无法判断这条命令会做什么：`{fragment}`。\
                      请拆成多条可核对的命令，或改用明确的绝对路径 / 专用工具后重试；\
-                     确实必须原样执行时，说明原因，平台会让用户确认。"
+                     确实必须原样执行时，说明原因，Work 模式会请用户确认。"
                 );
                 let en = format!(
                     "Cannot determine what this command does: `{fragment}`. \
@@ -5574,8 +5509,11 @@ pub(crate) async fn run_loop(
                         }
                     })
                 };
-                let output = io
-                    .exec(&input.session_id, &planned.command, timeout, sink)
+                let output = deferred
+                    .alongside(
+                        &mut tool_messages,
+                        io.exec(&input.session_id, &planned.command, timeout, sink),
+                    )
                     .await;
                 // `exec_stream` 拿走 sink，返回时它已被 drop → 转发任务自然结束。
                 let _ = forward.await;
@@ -5916,6 +5854,10 @@ pub(crate) async fn run_loop(
             });
         }
 
+        deferred.finish(&mut tool_messages).await;
+        if handle.is_cancelled() {
+            return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
+        }
         // 原生调用轮的 assistant 消息（含 `tool_calls`）在解析时就已原样入列。
         if !native {
             conversation.push(json!({ "role": "assistant", "content": reply.content }));

@@ -436,6 +436,20 @@ function Usage({ tools }: { tools: TaskTools }) {
   const l = useOpsLanguage();
   const usage = useExtremeStore((s) => s.taskUsage);
   const groups = new Map<string, { input: number; output: number; requests: number }>();
+  const seenRuns = new Set<string>();
+  for (const task of tools.own) {
+    for (const step of task.steps) {
+      const u = step.childUsage;
+      const run = step.childRun;
+      if (!u || !run || seenRuns.has(run.id)) continue;
+      seenRuns.add(run.id);
+      const entry = groups.get(run.model) || { input: 0, output: 0, requests: 0 };
+      entry.input += u.inputTokens;
+      entry.output += u.outputTokens;
+      entry.requests += u.requests;
+      groups.set(run.model, entry);
+    }
+  }
   const ids = new Set([...tools.own.map((task) => task.id), ...tools.messages.map((m) => m.taskId)]);
   for (const id of ids) {
     if (!id || !usage[id]?.cumulative) continue;
@@ -452,8 +466,8 @@ function Usage({ tools }: { tools: TaskTools }) {
     <>
       <p>
         {l(
-          "按当前对话主任务的累计 Token 估算。单价按每百万 Token 填写，未计缓存折扣、子任务及税费。",
-          "Estimated main-task usage in this chat. Enter rates per million tokens. Excludes cache discounts, child tasks and taxes.",
+          "按主任务及有独立运行记录的子代理累计估算。单价按每百万 Token 填写，未计缓存折扣及税费。",
+          "Includes the main task and recorded subagent runs. Enter rates per million tokens. Excludes cache discounts and taxes.",
         )}
       </p>
       {!groups.size && <p>{l("暂无用量记录", "No usage data")}</p>}

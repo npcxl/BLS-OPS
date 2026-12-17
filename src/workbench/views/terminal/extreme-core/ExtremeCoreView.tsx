@@ -30,11 +30,15 @@ import {
   raiseHostKeyChallenge,
 } from "./enter-extreme";
 import FilePreviewModal from "@/workbench/views/preview/FilePreviewModal";
+import { ReconnectFocus } from "./view/ReconnectFocus";
+import { useWorkReconnect } from "./view/use-work-reconnect";
+import { ChatSelection } from "./view/ChatSelection";
 import { ComposerPanel } from "./ComposerPanel";
 import { useTaskTools } from "./view/use-task-tools";
 import { TaskToolsPanel } from "./view/TaskToolsPanel";
 import type { AttachmentSendState } from "./AttachmentSendStatus";
 import { WorkspacePanel } from "./WorkspacePanel";
+import { WorkspaceMonitor } from "./WorkspaceMonitor";
 import { ManualTerminal } from "./ManualTerminal";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ChevronLeft } from "@/components/icons";
@@ -239,7 +243,7 @@ export function ExtremeCoreView() {
   const [foregroundEnqueueNonce, setForegroundEnqueueNonce] = useState(0);
   /**
    * 任务执行中发送一句话时走哪条路：
-   * * `steer` —— **补充给当前任务**，下一步开始前生效（默认）；
+   * * `steer` —— **补充给当前任务**，下一步开始前生效；
    * * `queue` —— **完成后发送**，进入这条对话的队列，等它空闲后按顺序发。
    */
   // 执行中再发一条默认进队列：用户明确要"一条一条来"，不再悄悄并进当前任务。
@@ -2271,6 +2275,7 @@ export function ExtremeCoreView() {
               ? null
               : (useExtremeSettingsStore.getState().replyLanguage as "zh" | "en"),
           providerId: activeProvider?.id ?? selection.providerId,
+          childProviderId: useExtremeSettingsStore.getState().childProviderId || null,
           reasoningEffort: effortParam(selection.effort, activeProvider?.efforts ?? []),
           planRequired,
           plan: knownPlan,
@@ -2566,6 +2571,10 @@ export function ExtremeCoreView() {
     const detail = (() => {
       if (!activeTask) return "";
       if (runState === "running" || runState === "waiting" || runState === "analyzing") {
+        const children = activeTask.steps.filter((s) => s.sourceTool === "child_agent" && s.state === "running");
+        if (children.length > 1 && runState === "running") {
+          return t("{{n}} 个子任务执行中", { n: children.length });
+        }
         const current = [...activeTask.steps]
           .reverse()
           .find((step) => step.state === "running" || step.state === "waiting");
@@ -2902,98 +2911,14 @@ export function ExtremeCoreView() {
   );
 
   const retryingWorkspaces = useRef(new Set<string>());
-  /** 当前正在发起重连的服务器 id、最近一次失败摘要与短暂成功回执：统一由右侧悬浮弹窗呈现。 */
-  const [reconnectingServerId, setReconnectingServerId] = useState<string | null>(null);
-  const [reconnectError, setReconnectError] = useState<{
-    serverId: string;
-    message: string;
-  } | null>(null);
-  const [reconnectedNotice, setReconnectedNotice] = useState<{
-    serverId: string;
-    name: string;
-  } | null>(null);
-  const reconnectedTimerRef = useRef<number | null>(null);
-  const hasConnectingSession = useSessionStore((state) => {
-    if (!serverId || sessionId) return false;
-    return Object.values(state.sessions).some(
-      (session) => session.serverId === serverId && session.status === "connecting",
-    );
-  });
-  const reconnecting = Boolean(
-    !sessionId && serverId && (reconnectingServerId === serverId || hasConnectingSession),
-  );
-  const currentReconnectError =
-    !sessionId && !reconnecting && serverId && reconnectError?.serverId === serverId
-      ? reconnectError.message
-      : null;
-  const currentReconnectedName =
-    Boolean(sessionId) && serverId && reconnectedNotice?.serverId === serverId
-      ? reconnectedNotice.name
-      : null;
-
-  useEffect(() => {
-    if (sessionId) {
-      setReconnectError(null);
-      if (reconnectingServerId === serverId) setReconnectingServerId(null);
-    }
-  }, [sessionId, serverId, reconnectingServerId]);
-
-  useEffect(
-    () => () => {
-      if (reconnectedTimerRef.current !== null) {
-        window.clearTimeout(reconnectedTimerRef.current);
-      }
-    },
-    [],
-  );
-
-  /**
-   * 重新连接：超能自己的会话断了（或从首页进入后连接失效）时用。
-   *
-   * 走与首页 / 右键菜单同一条入口：复用已连接的会话，否则重新握手。
-   * 对话本身不动，只换绑新连接；全程在右侧悬浮弹窗展示连接中、失败重试或短暂成功回执。
-   */
-  const reconnect = () => {
-    if (reconnecting) return;
-    const state = useExtremeStore.getState();
-    if (state.workspaceId && retryingWorkspaces.current.has(state.workspaceId)) return;
-    const target = state.serverId
-      ? useDomainStore.getState().servers.find((item) => item.id === state.serverId)
-      : undefined;
-    if (!target) {
-      setNotice(t("这台服务器已经不在服务器列表里：无法自动重连，请从服务器列表重新进入。"));
-      return;
-    }
-    setReconnectingServerId(target.id);
-    setReconnectError(null);
-    setReconnectedNotice(null);
-    void enterExtremeForServer(target, {
-      workspaceId: state.workspaceId ?? undefined,
-      reconnect: true,
-      onChallenge: () => {
-        setNotice(t("请先确认 {{name}} 的主机指纹以完成连接。", { name: target.name }));
-      },
-      onError: (message) => {
-        setReconnectError({ serverId: target.id, message });
-      },
-    })
-      .then((ok) => {
-        if (!ok) return;
-        setReconnectError(null);
-        setNotice(null);
-        setReconnectedNotice({ serverId: target.id, name: target.name });
-        if (reconnectedTimerRef.current !== null) {
-          window.clearTimeout(reconnectedTimerRef.current);
-        }
-        reconnectedTimerRef.current = window.setTimeout(() => {
-          reconnectedTimerRef.current = null;
-          setReconnectedNotice(null);
-        }, 2000);
-      })
-      .finally(() => {
-        setReconnectingServerId((current) => (current === target.id ? null : current));
-      });
-  };
+  const chatVisible = active && !mainView && !historyOpen;
+  const workConnection = useWorkReconnect(chatVisible, retryingWorkspaces);
+  const { reconnect, reconnecting } = workConnection;
+  const attempt = workConnection.running;
+  const reconnectStatus = attempt?.waitingKey ? t("等待确认主机指纹")
+    : attempt?.remaining ? t("重连中 · {{seconds}} 秒后尝试第 {{n}} 次连接", { seconds: attempt.remaining, n: attempt.attempt })
+    : attempt ? t("正在重连 {{name}} · 第 {{n}} 次", { name: server, n: attempt.attempt })
+    : reconnecting ? t("正在重新连接服务器…") : undefined;
 
 
   /** 删掉服务器上的临时目录。退出Work、清空上下文都会调用。 */
@@ -3497,6 +3422,7 @@ export function ExtremeCoreView() {
          */
         if (event.dataTransfer.items.length === 0 && event.dataTransfer.types.length === 0) return;
         event.preventDefault();
+        if (reconnecting) { event.dataTransfer.dropEffect = "none"; return; }
         event.dataTransfer.dropEffect = "copy";
         setDragOver(true);
       }}
@@ -3508,6 +3434,7 @@ export function ExtremeCoreView() {
       onDrop={(event) => {
         event.preventDefault();
         setDragOver(false);
+        if (reconnecting) return;
         // 文件夹会被递归展开成相对路径；没有 Entry API 时退回普通文件列表。
         void collectDropped(event.dataTransfer).then((entries) => {
           if (entries.length > 0) addFiles(entries);
@@ -3515,6 +3442,8 @@ export function ExtremeCoreView() {
       }}
     >
 
+      {workConnection.editor}
+      {chatVisible && <ReconnectFocus chatRoot={chatContentRef} />}
       {cleanupOffer && (
         <ConfirmDialog
           open
@@ -3600,6 +3529,7 @@ export function ExtremeCoreView() {
             blockedIds={blockedIds}
             runningIds={runningIds}
             attentionById={attentionById}
+            reconnectServerId={reconnecting ? serverId : null}
             unreadIds={unreadIds}
             outputStyle={chatPrefs.output}
             onOutputStyleChange={setOutputStyle}
@@ -3700,18 +3630,21 @@ export function ExtremeCoreView() {
            * 聊天区始终挂载，只用 hidden 隐藏：切到设置 / 权限 / MCP 再回来，
            * 滚动位置、草稿和输入区状态都保持原样，后台任务继续输出。
            */}
-          <div ref={chatContentRef} className={cn("relative flex min-h-0 flex-1 flex-col", mainView && "hidden")}>
+          <div ref={chatContentRef} className={cn("extreme-core-chat-content relative flex min-h-0 min-w-0 w-full flex-1 flex-col", mainView && "hidden")}>
           {/*
            * 断连与重连反馈：新任务居中展示，已有对话置于右上角。
            */}
           <ServerConnectionPopover
             centered={welcome}
-            disconnected={!sessionId && Boolean(workspaceId || serverId)}
-            reconnectedName={currentReconnectedName}
+            disconnected={!sessionId && !reconnecting && Boolean(workspaceId || serverId)}
+            reconnectedName={workConnection.success}
             serverExists={boundServerExists}
-            serverName={server}
+            serverName={servers.find(item => item.id === serverId)?.name ?? server}
             reconnecting={reconnecting}
-            reconnectError={currentReconnectError}
+            reconnectError={workConnection.error}
+            cancelled={workConnection.cancelled}
+            onEdit={workConnection.onEdit}
+            onCredential={workConnection.onCredential}
             onReconnect={reconnect}
             onSelectServer={() => openContentPage("new-task")}
           />
@@ -3768,6 +3701,17 @@ export function ExtremeCoreView() {
           )}
 
 
+          {!welcome && workspaceId && !mainView && !historyOpen && (
+            <ChatSelection key={workspaceId} scrollRef={scrollRef} locked={reconnecting}
+              onQuote={(text) => {
+                if (workspaceId !== useExtremeStore.getState().workspaceId) return;
+                if (addTextCard({ id: crypto.randomUUID(), kind: "quote", text })) focusComposerEnd();
+              }}
+              onOpen={(url) => {
+                if (workspaceId === useExtremeStore.getState().workspaceId) void openWorkspaceTarget({ kind: "website", url });
+              }}
+            />
+          )}
           <ChatColumn
             welcome={welcome}
             scrollRef={scrollRef}
@@ -3831,7 +3775,7 @@ export function ExtremeCoreView() {
           <StatusStack
             askError={askError}
             retrying={Boolean(workspaceId && retryingWorkspace === workspaceId)}
-            onRetry={retryMessage ? () => {
+            onRetry={retryMessage && !reconnecting ? () => {
               const retry = resolveRetrySource();
               if (retry) void retryConversation(retry.message, retry.card);
             } : undefined}
@@ -4000,6 +3944,8 @@ export function ExtremeCoreView() {
             onPermissionChange={setPermission}
             onManagePermissions={() => openContentPage("permissions")}
             connected={Boolean(sessionId)}
+            reconnectStatus={reconnectStatus}
+            onCancelReconnect={attempt ? workConnection.cancel : undefined}
             hasServer={Boolean(serverId || sessionId)}
             onSendBlocked={() => {
               if (!serverId && !sessionId) {
@@ -4020,7 +3966,7 @@ export function ExtremeCoreView() {
             running={asking || executing || workspaceRunning}
             sendWhileRunning={sendWhileRunning}
             onSendWhileRunningChange={setSendWhileRunning}
-            maxRows={composerMaxRows}
+            maxRows={welcome ? Math.min(6, composerMaxRows) : composerMaxRows}
             minRows={welcome ? 1 : 2}
             suspended={Boolean(mainView)}
             mcp={mcpCapabilities}
@@ -4037,7 +3983,7 @@ export function ExtremeCoreView() {
            * 拖拽反馈只盖聊天区：右栏（尤其是文件变更面板）不能被这层半透明
            * 框罩住 —— 它同样接收 drop，但视觉上应该保持清晰可读。
            */}
-          {dragOver && !mainView && (
+          {dragOver && !mainView && !reconnecting && (
             <div className="pointer-events-none absolute inset-0 z-20 border-2 border-dashed border-accent/50 bg-accent/5" />
           )}
           </div>
@@ -4106,6 +4052,16 @@ export function ExtremeCoreView() {
             onOpenPaneTab={openPaneTab}
             onCloseTab={closePane}
             onTerminalTabChange={setTerminalPane}
+            monitor={workspaceId && (
+              <WorkspaceMonitor
+                key={workspaceId}
+                sessionId={sessionId}
+                serverId={serverId}
+                active={chatVisible && paneTab === "monitor"}
+                reconnecting={reconnecting}
+                onReconnect={reconnect}
+              />
+            )}
             logLive={logStream?.status === "connecting" || logStream?.status === "live"}
             logs={
               workspaceId ? (
@@ -4242,6 +4198,19 @@ export function ExtremeCoreView() {
               <CommandOutput
                 key={`${workspaceId ?? "none"}:${outputTask?.id ?? "none"}`}
                 task={outputTask}
+                onRetryChild={workspaceId && sessionId && !asking && !executing && !workspaceRunning &&
+                  outputTask?.workspaceId === workspaceId && ["done", "failed", "cancelled", "interrupted"].includes(outputTask.status)
+                  ? async (step) => {
+                    const goal = step.childGoal || step.childRun?.goal;
+                    if (!step.serverId || !goal || !outputTask.steps.includes(step)) return false;
+                    return ask(t("仅重试只读检查「{{title}}」 · {{server}}", {
+                      title: step.title, server: step.server || step.serverId,
+                    }), 0, undefined, {
+                      workspaceId, preserveComposer: true, readOnlyCheck: true,
+                      selection: selectionFromStore(),
+                      retryChild: { server: step.serverId, title: step.title, goal, recheck: true },
+                    });
+                  } : undefined}
                 target={
                   outputSelection?.workspaceId === workspaceId &&
                   outputSelection.taskId === outputTask?.id

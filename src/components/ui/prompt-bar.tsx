@@ -139,6 +139,7 @@ export interface PromptBarProps {
   busy?: boolean;
   /** 外部原因禁止发送（如服务器未连接）：按钮禁用并给出原因，草稿仍可编辑。 */
   sendDisabled?: boolean;
+  inputDisabled?: boolean;
   /** A controlled composer may supply sendable context outside the text field. */
   canSendWithoutText?: boolean;
   sendDisabledReason?: string;
@@ -274,6 +275,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onEffortChange,
   busy = false,
   sendDisabled = false,
+  inputDisabled = false,
   canSendWithoutText = false,
   sendDisabledReason,
   onSendBlocked,
@@ -970,6 +972,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         {editorPrefix}
         <textarea
           ref={inputRef}
+          disabled={inputDisabled}
           className="block w-full resize-none border-0 bg-transparent p-0 text-13 leading-[22px] text-inherit outline-none [font:inherit] [overflow-wrap:anywhere] placeholder:[color:color-mix(in_srgb,var(--pb-ink)_45%,transparent)] [@media(pointer:coarse)]:text-[16px]"
           rows={minRows}
           style={{ minHeight: LINE * minRows }}

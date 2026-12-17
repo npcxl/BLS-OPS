@@ -468,6 +468,8 @@ pub struct AgentStep {
     /// Estimated child-agent usage, separate from the parent's context window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_usage: Option<super::state::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_run: Option<super::child_activity::ChildRun>,
     /// 子任务绑定的服务器（展示名 / 配置 id / 当时的 SSH 会话）；主 Agent 自己的步骤为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
@@ -580,6 +582,8 @@ pub struct AgentEvent {
     pub elapsed_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_usage: Option<super::state::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_run: Option<super::child_activity::ChildRun>,
     /// 子任务所属服务器（主 Agent 步骤为空）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
@@ -661,6 +665,7 @@ impl AgentEvent {
             message: None,
             elapsed_ms: None,
             child_usage: None,
+            child_run: None,
             server: None,
             server_id: None,
             session_id: None,
@@ -727,6 +732,7 @@ impl AgentEvent {
             change_id: step.change_id.clone(),
             elapsed_ms: Some(step.elapsed_ms),
             child_usage: step.child_usage.clone(),
+            child_run: step.child_run.clone(),
             server: step.server.clone(),
             server_id: step.server_id.clone(),
             session_id: step.session_id.clone(),
@@ -1490,6 +1496,7 @@ pub fn preamble_guidance(lang: Lang) -> &'static str {
 7. 服务名、容器名、域名、路径、HTTP 状态码、命令、配置项与原始报错可能是用户判断结果所必需的技术事实，保留原文；需要翻译的只是解释部分。
 8. 不要每次回复都固定附加"下一步建议"；同一个风险只说明一次；同一个问题不要反复追问用户。
 9. 纯聊天直接回答，不要为了凑格式加一句说明；说明要具体到这次在看什么，不要写「我将开始处理」这类空话。
+10. 正文、计划、步骤摘要、审批用途和预期影响中，提及本应用一律称「Work 模式」，不要称「平台」。例如「在 Work 模式下，自动备份用 cmp 比较目录时失败了」。不改写命令、路径、日志、原始报错或第三方产品名称。
 "#
         }
         Lang::En => {
@@ -1504,6 +1511,7 @@ pub fn preamble_guidance(lang: Lang) -> &'static str {
 7. Service names, container names, domains, paths, HTTP status codes, commands, config keys and raw errors are often the facts the user needs to judge the result — keep them as-is; only the explanation needs translating.
 8. Do not end every reply with a "next step" suggestion; state a given risk once; never ask the same question twice.
 9. Pure chat answers directly — no filler to match a format; be specific about what you are checking instead of "I will start processing".
+10. In replies, plans, step summaries and approval descriptions, refer to this app as "Work mode", never "the platform". Preserve literal commands, paths, logs, errors and third-party names.
 "#
         }
     }

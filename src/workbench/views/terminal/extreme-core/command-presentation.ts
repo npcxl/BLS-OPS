@@ -11,13 +11,26 @@ export function genericCommandTitle(title: string | null | undefined) {
   return genericTitle.test(title?.trim() ?? "");
 }
 
+// 兼容旧回复和旧审批。只处理描述本应用行为的措辞，保留代码和技术原文。
+export function workModeCopy(text: string): string {
+  if (!text.includes("平台")) return text;
+  const literal = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`?|https?:\/\/\S+|\/[^\s，。；]*)/g;
+  return text.split(literal).map((part, index) => {
+    if (index % 2) return part;
+    return part.replace(/^平台自动备份/, "在 Work 模式下，自动备份").replace(
+      /(^|[\s，。；：、（“「·*]|使用|通过|由|在|该|规避|因为|由于|触发|绕过)(?:本|当前)?平台(?=的?(?:自动备份|备份|暂存|会|已|将|未|无法|在执行|内部调整|执行器|识别|审批|拒绝|拦截|检测|工具调用|返回|提示|限制|机制|下))/gu,
+      "$1Work 模式",
+    );
+  }).join("");
+}
+
 export function commandPresentation(
   summary: string | null | undefined,
   impact: string | null | undefined,
   t: Translate,
 ) {
-  const title = summary?.trim() ?? "";
-  const detail = impact?.trim() ?? "";
+  const title = workModeCopy(summary?.trim() ?? "");
+  const detail = workModeCopy(impact?.trim() ?? "");
   if (!genericCommandTitle(title)) return { title, detail, hasPurpose: false };
 
   const line = purposeLine.exec(detail);

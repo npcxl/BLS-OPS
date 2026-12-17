@@ -1,0 +1,66 @@
+/* Layout follows the resizable pane, independent of the main window width. */
+.workspace-monitor {
+  container: work-monitor / inline-size;
+  --page-space: 12px;
+}
+
+.workspace-monitor .monitor-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container work-monitor (min-width: 380px) {
+  .workspace-monitor .monitor-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container work-monitor (min-width: 880px) {
+  .workspace-monitor .monitor-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container work-monitor (max-width: 540px) {
+  .workspace-monitor .page-content {
+    padding: 8px 10px 12px;
+  }
+  .workspace-monitor .page-content > div,
+  .workspace-monitor .monitor-grid {
+    gap: 8px;
+  }
+  .workspace-monitor .monitor-grid > div {
+    padding: 10px;
+    gap: 7px;
+  }
+  .workspace-monitor .monitor-grid > div > :first-child,
+  .workspace-monitor .monitor-grid > div > :last-child {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .workspace-monitor .page-toolbar,
+  .workspace-monitor .page-tabs {
+    padding: 4px 6px;
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+  .workspace-monitor .page-tabs > [role="tab"] {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .workspace-monitor .page-statusbar {
+    gap: 5px;
+    padding-inline: 10px;
+  }
+  .workspace-monitor .page-statusbar__group {
+    flex-shrink: 0;
+  }
+}
+
+@container work-monitor (max-width: 379px) {
+  .workspace-monitor .monitor-os {
+    display: none;
+  }
+  .workspace-monitor .page-tabs > [role="tab"] svg {
+    display: none;
+  }
+}

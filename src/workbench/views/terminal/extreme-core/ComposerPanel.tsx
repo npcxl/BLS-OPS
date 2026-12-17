@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Attachment01Icon } from "@hugeicons/core-free-icons";
-import { CornerDownLeft, Lock, Settings, ShieldCheck, Unplug } from "@/components/icons";
+import { Loader2, CornerDownLeft, Lock, Settings, ShieldCheck, Unplug } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { altKeyLabel, modKeyLabel } from "@/lib/platform";
 import { Select } from "@/components/ui/select";
@@ -96,6 +96,8 @@ export interface ComposerPanelProps {
   onManagePermissions?: () => void;
   /** 服务器是否已连接：未连接时发送禁用并说明原因，草稿仍可编辑。 */
   connected?: boolean;
+  reconnectStatus?: string;
+  onCancelReconnect?: () => void;
   /** 当前会话是否已绑定服务器（无服务器冷启动时引导去「选择服务器」而非「重新连接」）。 */
   hasServer?: boolean;
   /** 未连接时用户按回车尝试发送：给上层弹提示，避免静默无反应。 */
@@ -320,6 +322,8 @@ export function ComposerPanel({
   onPermissionChange,
   onManagePermissions,
   connected = true,
+  reconnectStatus,
+  onCancelReconnect,
   hasServer = true,
   onSendBlocked,
   contextMode,
@@ -624,16 +628,28 @@ export function ComposerPanel({
             )}
           </div>
         )}
+        {reconnectStatus && (
+          <div className="mb-1 flex items-center gap-2 rounded-xl border border-accent/15 bg-accent/[0.06] px-3 py-2 text-12 text-accent">
+            <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true"/>
+            <span role="status" className="min-w-0 flex-1 break-words">{reconnectStatus}</span>
+            {busy && <button type="button" className="shrink-0 rounded-md px-2 py-1 text-11 text-fg-muted hover:bg-fg/5" onClick={onCancel}>{t("停止任务")}</button>}
+            {onCancelReconnect && <button type="button" className="shrink-0 rounded-md border border-accent/20 px-2 py-1 text-11 hover:bg-accent/10" onClick={onCancelReconnect}>
+              {t("取消重连")}
+            </button>}
+          </div>
+        )}
+        <fieldset disabled={Boolean(reconnectStatus)} inert={Boolean(reconnectStatus)}
+          className="m-0 min-w-0 border-0 p-0 disabled:opacity-60">
         <PromptBar
           editorPrefix={textCards.length > 0 && (
-            <div className="min-w-0 space-y-1">
+            <div className="extreme-draft-text-list min-w-0 space-y-1">
               {textCards.map((card) => <DraftTextReference key={card.id} card={card} onRemove={() => onRemoveTextCard?.(card.id)} />)}
             </div>
           )}
           className="extreme-core-prompt-bar"
           value={draft}
           canSendWithoutText={hasAdditionalContent}
-          onChange={onDraftChange}
+          onChange={reconnectStatus ? () => undefined : onDraftChange}
           attachments={selectedAttachments}
           /* 附件胶囊按扩展名给 vscode 图标：配置 / 日志 / 图片一眼分得清。 */
           renderAttachmentIcon={(file) => <FileKindIcon name={file} size={13} />}
@@ -650,7 +666,7 @@ export function ComposerPanel({
             const removed = selectedAttachments.filter((name) => !files.includes(name));
             for (const name of removed) onRemoveAttachment(name);
           }}
-          placeholder={t("描述要做什么，或把文件拖到这里")}
+          placeholder={reconnectStatus ? t("连接恢复后即可输入，草稿已保留") : t("描述要做什么，或把文件拖到这里")}
           sources={sources}
           commands={commands}
           onAttach={() => {
@@ -673,7 +689,8 @@ export function ComposerPanel({
           }}
           busy={busy}
           sendOnModEnter={sendShortcut === "mod-enter"}
-          sendDisabled={!connected || waitingForUpload}
+          inputDisabled={Boolean(reconnectStatus)}
+          sendDisabled={!connected || waitingForUpload || Boolean(reconnectStatus)}
           sendDisabledReason={
             waitingForUpload
               ? t("等待附件上传")
@@ -751,8 +768,9 @@ export function ComposerPanel({
           radius={16}
           minRows={minRows}
           maxRows={maxRows}
-          suspended={suspended}
+          suspended={suspended || Boolean(reconnectStatus)}
         />
+        </fieldset>
 
         <div className="extreme-core-composer-meta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pt-1">
           {/*

@@ -1,3 +1,10 @@
+.extreme-draft-text-list {
+  max-width: 100%;
+  max-height: min(180px, 22vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
 .extreme-draft-text-reference {
   display: flex;
   min-width: 0;
@@ -7,7 +14,7 @@
   font-size: 12px;
   line-height: 20px;
 }
-.extreme-draft-text-reference details { min-width: 0; }
+.extreme-draft-text-reference details { min-width: 0; flex: 0 1 auto; max-width: 100%; }
 .extreme-draft-text-reference summary {
   display: flex;
   align-items: center;
@@ -26,17 +33,23 @@
 .extreme-draft-text-reference button { padding: 3px; border-radius: 4px; }
 .extreme-draft-text-reference :is(summary, button):hover { color: rgb(var(--fg)); }
 .extreme-draft-text-original {
-  max-height: min(180px, 25vh);
-  overflow: auto;
+  min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.extreme-inline-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.extreme-inline-message-text {
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.extreme-inline-message-text a { white-space: inherit; overflow-wrap: anywhere; }
 .extreme-inline-message-text[data-collapsed="true"] {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 5;
+  max-height: 8.25em; /* Five lines at the message line-height of 1.65. */
   overflow: hidden;
 }
-.extreme-inline-message-toggle { margin-top: 4px; font-size: 11px; color: rgb(var(--fg-muted)); }
+.extreme-inline-message-toggle { align-self: flex-start; margin-top: 4px; font-size: 11px; color: rgb(var(--fg-muted)); }
 .extreme-inline-message-toggle:hover { text-decoration: underline; }

@@ -287,6 +287,7 @@ export type ExtremeRightTab = "preflight" | "steps" | "logs" | "panel";
  */
 export type WorkspacePane =
   | "files"
+  | "monitor"
   | "terminal"
   | "logs"
   | "attachments"
@@ -534,6 +535,7 @@ export function mergedModelSettings(
 
 const PANE_KINDS: WorkspacePane[] = [
   "files",
+  "monitor",
   "terminal",
   "logs",
   "attachments",
@@ -1054,7 +1056,8 @@ export interface ExtremeState {
   /** 关闭：收起并**清空当前对话**的对话与附件（任务执行中只收起）。 */
   close: () => void;
   /** 连接断开：这台服务器进入"未连接"，正在看的对话随之只读。 */
-  markDisconnected: (serverId: string) => void;
+  manualDisconnects: Record<string, boolean>;
+  markDisconnected: (serverId: string, manual?: boolean) => void;
 
   pushMessage: (message: ExtremeMessage) => void;
   /** 往**指定对话**追加消息（后台任务回写用；不影响当前界面）。 */
@@ -1608,6 +1611,9 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
    * 空对话、应用重启后更是一条都找不回来（内存里的 last 映射丢了）。
    */
   enter: (serverId, server, sessionId, serverHost) => {
+    if (get().manualDisconnects?.[serverId]) {
+      set((state) => ({ manualDisconnects: { ...state.manualDisconnects, [serverId]: false } }));
+    }
     const state = get();
     // 左栏是全局偏好；服务器和任务切换均不修改它。
     const workspaces = captureWorkspace(state);
@@ -1956,12 +1962,14 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     persistWorkspaces();
   },
 
-  markDisconnected: (serverId) => {
+  manualDisconnects: {},
+  markDisconnected: (serverId, manual = false) => {
     const state = get();
     const connections = { ...state.connections };
     delete connections[serverId];
     set({
       connections,
+      manualDisconnects: manual ? { ...state.manualDisconnects, [serverId]: true } : state.manualDisconnects,
       // 正在看的这条对话属于断开的服务器：进入只读（历史仍可查看）。
       sessionId:
         state.serverId === serverId && state.sessionId

@@ -178,6 +178,12 @@ describe("超能设置页", () => {
       expect(useExtremeSettingsStore.getState().sendShortcut).toBe("mod-enter");
 
       await pick("执行与计划");
+      const autoReconnect = holder.querySelector<HTMLButtonElement>('[role="switch"][aria-label="自动重连"]')!;
+      expect(autoReconnect.getAttribute("aria-checked")).toBe("true");
+      await act(async () => autoReconnect.click());
+      expect(useExtremeSettingsStore.getState().autoReconnect).toBe(false);
+      await act(async () => autoReconnect.click());
+      expect(useExtremeSettingsStore.getState().autoReconnect).toBe(true);
       const maxRoundsTrigger = holder.querySelector<HTMLButtonElement>(
         '[data-testid="max-rounds"]',
       )!;

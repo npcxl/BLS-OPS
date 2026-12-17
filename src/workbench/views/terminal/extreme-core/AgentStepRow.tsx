@@ -9,6 +9,7 @@
  */
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { LiveChildren, WaitDuration } from "./view/LiveRunProgress";
 import { StepSkill } from "./StepSkill";
 import { useStepTitle } from "./step-title-i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
@@ -192,8 +193,11 @@ export function AgentStepRow({
         hidden={Boolean(approvalPending)}
         type="button"
         className="extreme-core-step-head"
-        aria-expanded={canExpand ? expanded : undefined}
-        onClick={() => canExpand && setExpanded((value) => !value)}
+        aria-expanded={canExpand && !(step?.childRun && onOpenOutput) ? expanded : undefined}
+        onClick={() => {
+          if (step?.childRun && onOpenOutput) onOpenOutput();
+          else if (canExpand) setExpanded((value) => !value);
+        }}
       >
         <span className="extreme-core-step-icon">
           {running ? (
@@ -391,7 +395,6 @@ export function AgentStepRun({
   uncertain = false,
   batchInProgress = false,
   showLatestFinding = false,
-  waitLabel,
   planStep,
   onDecide,
   onOpenOutput,
@@ -405,7 +408,6 @@ export function AgentStepRun({
   uncertain?: boolean;
   batchInProgress?: boolean;
   showLatestFinding?: boolean;
-  waitLabel?: string;
   planStep?: AgentPlanStep;
   onDecide?: (entry: ApprovalEntry, allow: boolean) => void;
   onOpenOutput?: (stepId: string) => void;
@@ -483,20 +485,24 @@ export function AgentStepRun({
   const focusRow = pickFocusRow(countedRows);
   const focusIndex = focusRow ? Math.max(0, countedRows.indexOf(focusRow)) : 0;
   const childGroup = children.length > 0 && countedRows.length === children.length;
+  const liveChildren = children.flatMap(({ step }) => step?.childRun ? [step] : []);
+  const hasLiveChildren = childGroup && liveChildren.length > 0 && executing && !uncertain;
   const allSucceeded = !executing && totalCount > 0 && succeeded === totalCount;
   // 事件决定当前步骤。批次尚未关闭时保留最后一项标题，回执直接更新状态。
   const showFocus = !expanded && (executing || (batchInProgress && !taskEnded && !uncertain));
   const focusTitle = showFocus && focusRow
     ? localizedTitle(focusRow.part.label || focusRow.step?.title || t("工具调用"))
     : "";
-  const title = focusTitle || planStep?.title || (childGroup
+  const title = hasLiveChildren ? t("{{n}} 个子任务", { n: children.length })
+    : focusTitle || planStep?.title || (childGroup
     ? t("{{n}} 个子任务", { n: children.length })
     : totalCount === 1
       ? localizedTitle(first.part.label || first.step?.title || t("工具调用"))
       : executing
         ? waiting ? t("等待确认") : t("正在执行步骤")
         : t("{{n}} 项操作", { n: totalCount }));
-  const progressMeta = executing && totalCount > 1
+  const progressMeta = hasLiveChildren ? t("已结束 {{done}}/{{total}}", { done: completedCount, total: totalCount })
+    : executing && totalCount > 1
     ? `${showFocus ? focusIndex + 1 : completedCount}/${totalCount}`
     : "";
   /*
@@ -518,7 +524,7 @@ export function AgentStepRun({
     : distributionLabels(tally, t);
   const summary = [
     progressMeta,
-    ...distribution,
+    ...(hasLiveChildren ? (failed ? [t("{{n}} 项失败", { n: failed })] : []) : distribution),
     planStep?.superseded
       ? t("已撤回")
       : planStep && !executing
@@ -534,14 +540,13 @@ export function AgentStepRun({
     ? t("等待你的确认")
     : !expanded && approved
       ? t("已批准")
-      : runningChildren > 1
+      : runningChildren > 1 || (hasLiveChildren && runningChildren > 0)
         ? t("{{n}} 个子任务执行中", { n: runningChildren })
         : !expanded && running && (totalCount === 1 || Boolean(planStep))
           ? t("执行中")
           : "";
   const meta = [...new Set([currentStatus, ...summary].filter(Boolean))].join(" · ");
   const quiet = showFocus && !waiting && !approved;
-  const phaseLabel = executing || taskEnded || uncertain ? undefined : waitLabel;
   const showSummary = !expanded && !showFocus;
   const stage = planStep?.title && planStep.title !== title ? planStep.title : null;
   const finding = showLatestFinding && !running && !uncertain && !waiting && !expanded
@@ -572,7 +577,7 @@ export function AgentStepRun({
         <span className="extreme-core-step-icon">
           {waiting ? (
             <TriangleAlert size={13} className="shrink-0 text-warning" />
-          ) : quiet && (executing || phaseLabel) ? (
+          ) : quiet && executing ? (
             <Terminal size={14} className="extreme-busy-terminal shrink-0" aria-hidden="true" />
           ) : executing ? (
             <Loader2 size={13} className="shrink-0 text-accent motion-safe:animate-spin" />
@@ -586,7 +591,7 @@ export function AgentStepRun({
             <Terminal size={13} className="shrink-0 text-fg-subtle" />
           )}
         </span>
-        <span className="extreme-core-step-track" data-summary={showSummary || undefined}>
+        <span className="extreme-core-step-track" data-summary={showSummary || hasLiveChildren || undefined}>
           {stage && (!quiet || !focusRow?.step?.skillId) && (
             <span className="extreme-core-step-stage" title={stage}>{stage} · </span>
           )}
@@ -594,21 +599,23 @@ export function AgentStepRun({
             {showFocus && <StepSkill inline={quiet} steps={[focusRow?.step]} />}
             <span className={cn("extreme-core-step-group-title", quiet && executing && "extreme-text-sweep")} title={title}>{title}</span>
           </span>
-          {meta && <span className={cn("extreme-core-step-summary-meta", quiet && "sr-only")} title={meta}>{" · "}{meta}</span>}
-          {showSummary && <StepSkill summary busy={Boolean(phaseLabel)} steps={countedRows.map((row) => row.step)} />}
+          {meta && <span className="extreme-core-step-summary-meta" title={meta}>{" · "}{meta}</span>}
+          {showSummary && <StepSkill summary steps={countedRows.map((row) => row.step)} />}
         </span>
-        {phaseLabel && (
-          <span className="extreme-core-step-wait extreme-text-sweep" role="status" data-testid="extreme-turn-wait">
-            {phaseLabel}
-          </span>
+        {executing && !waiting && !uncertain && (
+          <WaitDuration key={taskId + (hasLiveChildren ? "children" : focusRow?.part.id ?? "")}
+            reason={hasLiveChildren ? t("等待子代理") : t("等待工具返回")} />
         )}
-        {!executing && !phaseLabel && elapsedMs > 0 && (
+        {!executing && elapsedMs > 0 && (
           <span className="extreme-core-step-duration extreme-core-step-group-duration">
             {durationText(elapsedMs, t)}
           </span>
         )}
         <ChevronRight size={12} className="shrink-0 extreme-core-step-chevron-icon" />
       </button>
+      {hasLiveChildren && !expanded && userExpanded === undefined && onOpenOutput && (
+        <LiveChildren steps={liveChildren} onOpen={onOpenOutput} />
+      )}
       {finding?.step && (
         <div className="flex flex-wrap items-baseline gap-x-2 px-6 pb-1 text-11 text-fg-muted">
           <p role="status" className="min-w-0 flex-1 break-words">

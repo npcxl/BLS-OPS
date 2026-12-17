@@ -11,19 +11,21 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, Pencil, Quote, Terminal } from "@/components/icons";
+import { Copy, Pencil, Quote } from "@/components/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { CollapsedMessageText } from "./InlineMessageText";
 import { isInlineTextContext, messageWithInlineText } from "./chat-context";
 import { FileKindIcon } from "./FileKindIcon";
 import { cn } from "@/lib/cn";
+import { selectedWebsite } from "./browser-address";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { formatSize } from "@/lib/format";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
 import { AgentActivity, isAgentActivity } from "./AgentActivity";
-import { commandPresentation, genericCommandTitle } from "./command-presentation";
+import { commandPresentation, genericCommandTitle, workModeCopy } from "./command-presentation";
 import type { Translate } from "./agent-steps";
+import { CompletedWork, WaitDuration } from "./view/LiveRunProgress";
 import { AgentStepRow, AgentStepRun, type AgentStepItem } from "./AgentStepRow";
 import { chatTime } from "./format-time";
 import { QuestionCard } from "./QuestionCard";
@@ -265,7 +267,7 @@ const MarkdownBody = memo(function MarkdownBody({
 
   const reveal = useBatchedStreamReveal(content, streaming, revealFresh);
   const live = reveal.active;
-  const activeSource = reveal.text;
+  const activeSource = useMemo(() => workModeCopy(reveal.text), [reveal.text]);
   useEffect(() => {
     onRevealingChange?.(reveal.revealing);
   }, [onRevealingChange, reveal.revealing]);
@@ -285,7 +287,7 @@ const MarkdownBody = memo(function MarkdownBody({
     // 纯文本预览：保留换行，不解析语法（成本几乎为零）。
     return (
       <div ref={ref} className="extreme-core-markdown min-w-0 w-full max-w-full whitespace-pre-wrap">
-        {content}
+        {workModeCopy(content)}
       </div>
     );
   }
@@ -455,12 +457,11 @@ function stepIsActive(item: AgentStepItem): boolean {
  *
  * 任何时刻最多一个「当前阶段」：
  * * 有步骤在跑 / 等确认 → 步骤行自己就是提示，不再加字；
- * * 整批操作完成、模型还没开始写 → 在步骤摘要内提示下一阶段，正文一出就撤掉提示。
+ * * 整批操作完成、模型还没开始写 → 在时间线末尾单独提示下一阶段，正文一出就撤掉提示。
  */
 function ReplyLoader({ label }: { label: string }) {
   return (
     <span className="extreme-live-line">
-      <Terminal size={14} className="extreme-busy-terminal shrink-0" aria-hidden="true" />
       <span className="extreme-live-text extreme-text-sweep">{label}</span>
     </span>
   );
@@ -575,155 +576,170 @@ function TurnTimeline({
   // 用会话 + 运行 ID + 当前文本段 ID 隔离等待计时器：
   // 切换对话 / 开始新文本段立即隔离重置，同一运行内阶段交接（如准备执行 → 整理结果）保持连续不闪断。
   const stageOwnerKey = `${workspaceId ?? "none"}:${stepTask?.id ?? messageId}:${lastTextPartId ?? "none"}`;
-  // 只防抖首轮加载和普通短停顿。步骤交接时在当前行直接接住等待态，避免先消失再出现。
-  // 批次内短暂停顿只更新同一行，防止“最近检查”在相邻命令之间撑高对话后又消失。
-  const betweenSteps = hasOpenStepBatch && allowWait && streaming && !active && !stepTaskEnded && !waitingQuestion;
-  const stageVisible = useDelayedFlag(Boolean(waitLabelKey) || betweenSteps, 200, stageOwnerKey);
-  const modelThinking = waitLabelKey === "思考中" && runtimePhase === "model_requesting";
-  const thinking = betweenSteps || modelThinking ||
-    (!stageVisible && hasVisibleSteps && waitLabelKey === "正在整理结果");
-  const stageLabel = thinking
-    ? t("思考中")
-    : waitLabelKey && (stageVisible || hasVisibleSteps) ? t(waitLabelKey) : undefined;
+  // 相邻命令之间的短暂停顿不代表模型已发起新请求。
+  const betweenSteps = hasOpenStepBatch && allowWait && streaming && !active && !stepTaskEnded &&
+    !waitingQuestion && !isRevealingText && !last.items.some(item => item.step?.state === "pending");
+  const phase = betweenSteps
+    ? runtimePhase === "model_requesting" ? "思考中" : runtimePhase === "queued" ? "等待执行…" : "正在处理…"
+    : waitLabelKey;
+  const stageVisible = useDelayedFlag(Boolean(phase), 200, stageOwnerKey);
+  const stageLabel = stageVisible && phase && !(uncertainTaskId && uncertainTaskId === stepTask?.id)
+    ? t(phase) : undefined;
 
+  const nodes = blocks.map((block) => {
+    if (block.kind === "text") {
+      const isLast = block === last;
+      const content =
+        turnServiceLists.length > 0
+          ? stripDuplicateServiceTables(block.part.text, turnServiceLists, {
+              allowTrailingUnclosed: !(streaming && isLast),
+            })
+          : block.part.text;
+      if (!content.trim()) return null;
+      return (
+        <MarkdownBody
+          key={block.part.id}
+          content={content}
+          phase={block.part.phase}
+          streaming={streaming && isLast}
+          revealFresh={revealFresh && isLast}
+          onRevealingChange={isLast ? handleTrailingRevealing : undefined}
+          sessionId={sessionId}
+          onOpen={onOpen}
+        />
+      );
+    }
+    if (block.kind === "note") {
+      /*
+       * 执行前说明：模型只发了工具时由后端补的一句。它描述的是"打算怎么做"，
+       * 不是服务器上的事实，默认不展示（下面的步骤行已经有真实命令与结果）。
+       * 需要看模型原话时由详细模式打开。
+       */
+      if (!verbose) return null;
+      return (
+        <p key={block.part.id} className="extreme-core-turn-note">
+          {block.part.text}
+        </p>
+      );
+    }
+    if (block.kind === "question") {
+      return (
+        <QuestionCard
+          key={block.part.id}
+          part={block.part}
+          messageId={messageId}
+        />
+      );
+    }
+    if (block.kind === "service-list") {
+      return (
+        <ServiceListCard
+          key={block.part.id}
+          list={block.part.list}
+          revealFresh={revealFresh && !initialServiceLists?.has(block.part.list.listId)}
+          sessionId={sessionId}
+          onOpenDetail={onOpenServiceDetail}
+          onAskServiceIntent={onAskServiceIntent}
+          onOpenRemotePath={
+            onOpen
+              ? (path, targetSessionId) => {
+                  const boundSession = targetSessionId || sessionId;
+                  if (!boundSession) return;
+                  const dir = path.includes("/")
+                    ? path.slice(0, path.lastIndexOf("/")) || "/"
+                    : "/";
+                  void onOpen({
+                    kind: "directory",
+                    path: dir,
+                    sessionId: boundSession,
+                  });
+                }
+              : undefined
+          }
+        />
+      );
+    }
+    const first = block.items[0].part;
+    const operationTask = taskFor(first.taskId);
+    const operationEnded = Boolean(operationTask && isTerminal(operationTask.status));
+    const planStep = plan?.taskId === first.taskId
+      ? plan.value.steps.find((step) => step.id === first.planStepId)
+      : undefined;
+    if (block.kind === "internal") {
+      /*
+       * 平台内部纠错（声明冲突 / 参数不合法）：命令根本没执行，属于平台自己的
+       * 运算痕迹，默认连摘要行都不出现；详细模式下保留可展开的完整诊断。
+       */
+      if (!verbose) return null;
+      return (
+        <details
+          key={block.items[0].part.id}
+          className="extreme-core-attempts extreme-core-internal-bounces"
+          data-internal-bounces={block.items.length}
+        >
+          <summary>
+            {t("查看诊断（{{count}} 项调整）", {
+              count: block.items.length,
+            })}
+          </summary>
+          <div className="extreme-core-attempts-content" role="list">
+            {block.items.map((item) => (
+              <AgentStepRow
+                key={item.part.id}
+                part={item.part}
+                step={item.step}
+                goal={operationTask?.goal}
+                taskEnded={operationEnded}
+              />
+            ))}
+          </div>
+        </details>
+      );
+    }
+    return (
+      <AgentStepRun
+        key={block.items[0].part.id}
+        items={block.items}
+        taskId={first.taskId}
+        goal={operationTask?.goal}
+        server={operationTask?.server}
+        planStep={planStep}
+        taskEnded={operationEnded}
+        uncertain={uncertainTaskId === first.taskId}
+        batchInProgress={streaming && block === last && !block.closed}
+        showLatestFinding={stageVisible && block === last && !operationEnded}
+        onDecide={onDecideApproval}
+        onOpenOutput={operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
+        onOpenChanges={operationTask && onOpenChanges ? (changeId) => onOpenChanges(operationTask, changeId) : undefined}
+      />
+    );
+  });
+  const visibleSteps = stepTask?.steps.filter((s) => s.category !== "internal" && s.sourceTool !== "parallel_readonly_agents") ?? [];
+  const collapse = !streaming && !verbose && stepTask?.status === "done" &&
+    visibleSteps.length >= 4 && visibleSteps.every((s) => s.state === "success" && !s.stale) &&
+    last?.kind === "text" && hasVisibleProse(last.part.text, { verbose, phase: last.part.phase }) &&
+    blocks.some((b) => b.kind === "steps") &&
+    blocks.every((b) => b.kind === "text" || b.kind === "note" || b.kind === "internal" ||
+      (b.kind === "steps" && b.items.every((i) => i.part.taskId === stepTask.id && !i.approval)));
   return (
     <div className="extreme-core-turn" data-live={streaming ? "true" : undefined}>
-      {blocks.map((block) => {
-        if (block.kind === "text") {
-          const isLast = block === last;
-          const content =
-            turnServiceLists.length > 0
-              ? stripDuplicateServiceTables(block.part.text, turnServiceLists, {
-                  allowTrailingUnclosed: !(streaming && isLast),
-                })
-              : block.part.text;
-          if (!content.trim()) return null;
-          return (
-            <MarkdownBody
-              key={block.part.id}
-              content={content}
-              phase={block.part.phase}
-              streaming={streaming && isLast}
-              revealFresh={revealFresh && isLast}
-              onRevealingChange={isLast ? handleTrailingRevealing : undefined}
-              sessionId={sessionId}
-              onOpen={onOpen}
-            />
-          );
-        }
-        if (block.kind === "note") {
-          /*
-           * 执行前说明：模型只发了工具时由后端补的一句。它描述的是"打算怎么做"，
-           * 不是服务器上的事实，默认不展示（下面的步骤行已经有真实命令与结果）。
-           * 需要看模型原话时由详细模式打开。
-           */
-          if (!verbose) return null;
-          return (
-            <p key={block.part.id} className="extreme-core-turn-note">
-              {block.part.text}
-            </p>
-          );
-        }
-        if (block.kind === "question") {
-          return (
-            <QuestionCard
-              key={block.part.id}
-              part={block.part}
-              messageId={messageId}
-            />
-          );
-        }
-        if (block.kind === "service-list") {
-          return (
-            <ServiceListCard
-              key={block.part.id}
-              list={block.part.list}
-              revealFresh={revealFresh && !initialServiceLists?.has(block.part.list.listId)}
-              sessionId={sessionId}
-              onOpenDetail={onOpenServiceDetail}
-              onAskServiceIntent={onAskServiceIntent}
-              onOpenRemotePath={
-                onOpen
-                  ? (path, targetSessionId) => {
-                      const boundSession = targetSessionId || sessionId;
-                      if (!boundSession) return;
-                      const dir = path.includes("/")
-                        ? path.slice(0, path.lastIndexOf("/")) || "/"
-                        : "/";
-                      void onOpen({
-                        kind: "directory",
-                        path: dir,
-                        sessionId: boundSession,
-                      });
-                    }
-                  : undefined
-              }
-            />
-          );
-        }
-        const first = block.items[0].part;
-        const operationTask = taskFor(first.taskId);
-        const operationEnded = Boolean(operationTask && isTerminal(operationTask.status));
-        const planStep = plan?.taskId === first.taskId
-          ? plan.value.steps.find((step) => step.id === first.planStepId)
-          : undefined;
-        if (block.kind === "internal") {
-          /*
-           * 平台内部纠错（声明冲突 / 参数不合法）：命令根本没执行，属于平台自己的
-           * 运算痕迹，默认连摘要行都不出现；详细模式下保留可展开的完整诊断。
-           */
-          if (!verbose) return null;
-          return (
-            <details
-              key={block.items[0].part.id}
-              className="extreme-core-attempts extreme-core-internal-bounces"
-              data-internal-bounces={block.items.length}
-            >
-              <summary>
-                {t("查看诊断（{{count}} 项调整）", {
-                  count: block.items.length,
-                })}
-              </summary>
-              <div className="extreme-core-attempts-content" role="list">
-                {block.items.map((item) => (
-                  <AgentStepRow
-                    key={item.part.id}
-                    part={item.part}
-                    step={item.step}
-                    goal={operationTask?.goal}
-                    taskEnded={operationEnded}
-                  />
-                ))}
-              </div>
-            </details>
-          );
-        }
-        return (
-          <AgentStepRun
-            key={block.items[0].part.id}
-            items={block.items}
-            taskId={first.taskId}
-            goal={operationTask?.goal}
-            server={operationTask?.server}
-            planStep={planStep}
-            taskEnded={operationEnded}
-            uncertain={uncertainTaskId === first.taskId}
-            batchInProgress={streaming && block === last && !block.closed}
-            showLatestFinding={stageVisible && block === last && !operationEnded}
-            waitLabel={block === last ? stageLabel : undefined}
-            onDecide={onDecideApproval}
-            onOpenOutput={operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
-            onOpenChanges={operationTask && onOpenChanges ? (changeId) => onOpenChanges(operationTask, changeId) : undefined}
-          />
-        );
-      })}
-      {last?.kind !== "steps" && stageLabel && (
+      {collapse && stepTask ? (
+        <>
+          <CompletedWork taskId={stepTask.id} elapsed={stepTask.updatedAt - stepTask.createdAt}
+            count={visibleSteps.length} agents={visibleSteps.filter((s) => s.sourceTool === "child_agent").length}>
+            {nodes.slice(0, -1)}
+          </CompletedWork>
+          {nodes[nodes.length - 1]}
+        </>
+      ) : nodes}
+      {stageLabel && (
         <div
           className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
           role="status"
           data-testid="extreme-turn-wait"
         >
           <ReplyLoader label={stageLabel} />
+          <WaitDuration key={stageOwnerKey} reason={phase === "思考中" ? t("等待模型返回") : t("等待进度更新")} />
         </div>
       )}
     </div>
@@ -806,12 +822,34 @@ function WorkspaceLink({ href, children, sessionId, onOpen }: LinkProps) {
     return <RemotePathLink path={href} sessionId={sessionId} onOpen={onOpen}>{children}</RemotePathLink>;
   }
   return target && onOpen
-    ? <a href={href} onClick={(event) => { event.preventDefault(); onOpen(target); }}>{children}</a>
+    ? <a href={href} draggable={false} className="text-accent underline-offset-2 hover:underline"
+        onClick={(event) => {
+          event.preventDefault();
+          const selection = window.getSelection();
+          if (event.detail && selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return;
+          onOpen(target);
+        }}>{children}</a>
     : <span>{children}</span>;
+}
+
+function UserMessageLinks({ text, onOpen }: { text: string; onOpen?: OpenTarget }) {
+  if (!onOpen || !/https?:\/\/|www\./i.test(text)) return text;
+  const result: ReactNode[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(/\b(?:https?:\/\/|www\.)[^\s<>"`，。！？；、]+/gi)) {
+    const token = match[0].replace(/[.,;!?)\]）】]+$/, "");
+    const url = selectedWebsite(token);
+    if (!url) continue;
+    result.push(text.slice(cursor, match.index), <WorkspaceLink key={match.index} href={url} onOpen={onOpen}>{token}</WorkspaceLink>);
+    cursor = match.index! + token.length;
+  }
+  return <>{result}{text.slice(cursor)}</>;
 }
 
 function LinkedCode({ children, block, className, sessionId, onOpen }: LinkProps) {
   const path = !block && typeof children === "string" ? children.trim() : "";
+  const url = /^(?:https?:\/\/|www\.)/i.test(path) ? selectedWebsite(path) : null;
+  if (url && onOpen) return <code className={className}><WorkspaceLink href={url} onOpen={onOpen}>{children}</WorkspaceLink></code>;
   return (
     <code className={className}>
       {path && sessionId && isRemotePath(path) ? (
@@ -1251,7 +1289,15 @@ const MessageRow = memo(function MessageRow({
           )}
         >
           {mine ? (
-            inlineUserText ? <CollapsedMessageText text={messageBody} /> : messageBody
+            inlineUserText || wideUserMessage ? (
+              <CollapsedMessageText text={messageBody}>
+                <UserMessageLinks text={messageBody} onOpen={onOpenWorkspaceTarget} />
+              </CollapsedMessageText>
+            ) : (
+              <span className="min-w-0 max-w-full">
+                <UserMessageLinks text={messageBody} onOpen={onOpenWorkspaceTarget} />
+              </span>
+            )
           ) : assistantParts ? (
             <TurnTimeline
               workspaceId={workspaceId}

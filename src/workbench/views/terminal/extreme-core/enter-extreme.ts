@@ -93,7 +93,7 @@ export type ConnectAttempt =
  */
 export function raiseHostKeyChallenge(
   result: HostKeyChallengeResult,
-  handlers: { retry: () => void; cancel?: () => void },
+  handlers: { retry: () => void; cancel?: () => void; onError?: (message: string) => void },
 ): void {
   const isJumpHop =
     `${result.challenge_host}:${result.challenge_port}` !== `${result.host}:${result.port}`;
@@ -110,6 +110,7 @@ export function raiseHostKeyChallenge(
     knownFingerprint:
       result.status === "host_key_changed" ? result.known_fingerprint : undefined,
     retry: handlers.retry,
+    onError: handlers.onError,
     cancel: () => handlers.cancel?.(),
   });
 }
@@ -142,6 +143,7 @@ export async function connectExtremeSession(
     reuse?: boolean;
     reconnect?: boolean;
     transient?: TransientAuth;
+    signal?: AbortSignal;
   } = {},
 ): Promise<ConnectAttempt> {
   if (options.reconnect) {
@@ -155,6 +157,7 @@ export async function connectExtremeSession(
     if (ready) return { kind: "connected", sessionId: ready, reused: true };
   }
 
+  if (options.signal?.aborted) return { kind: "error", message: i18n.t("已取消重连") };
   const sessionId = crypto.randomUUID();
   const auth = options.transient ?? {};
   useSessionStore.getState().register({
@@ -165,6 +168,11 @@ export async function connectExtremeSession(
     serverId: server.id,
   });
 
+  const cancel = () => {
+    useSessionStore.getState().remove(sessionId);
+    void opsApi.sshDisconnect(sessionId).catch(() => undefined);
+  };
+  options.signal?.addEventListener("abort", cancel, { once: true });
   try {
     const result = await opsApi.sshConnectMonitor({
       sessionId,
@@ -175,6 +183,11 @@ export async function connectExtremeSession(
       passphrase: auth.passphrase,
     });
 
+    if (options.signal?.aborted) {
+      // The IPC result can already be queued when cancellation arrives.
+      if (result.status === "connected") cancel();
+      return { kind: "error", message: i18n.t("已取消重连") };
+    }
     if (result.status === "connected") {
       /*
        * 确认实际连到的就是这台服务器：配置被改过 / 会话串线时，宁可断开报错，
@@ -204,7 +217,10 @@ export async function connectExtremeSession(
   } catch (cause) {
     const message = toErrorMessage(cause);
     useSessionStore.getState().setStatus(sessionId, "error", { error: message });
+    if (options.signal) useSessionStore.getState().remove(sessionId);
     return { kind: "error", message };
+  } finally {
+    options.signal?.removeEventListener("abort", cancel);
   }
 }
 
@@ -225,7 +241,7 @@ const closedWatchers = new Map<string, () => void>();
 
 function watchClose(sessionId: string, serverId: string) {
   let closed = false;
-  void listen<string>(sshClosedEvent(sessionId), () => {
+  void listen<string>(sshClosedEvent(sessionId), (event) => {
     closed = true;
     closedWatchers.get(sessionId)?.();
     closedWatchers.delete(sessionId);
@@ -233,7 +249,7 @@ function watchClose(sessionId: string, serverId: string) {
     const store = useExtremeStore.getState();
     // 晚到的旧连接关闭事件不能清掉同一台服务器的新连接。
     if (store.connections[serverId]?.sessionId === sessionId) {
-      store.markDisconnected(serverId);
+      store.markDisconnected(serverId, event?.payload === "user");
     }
   }).then((unlisten) => {
     // 极快断开：listen 还没落定时事件已经来过，直接注销。
@@ -334,6 +350,13 @@ export function openExtremeWorkspace(workspaceId: string): boolean {
   const server = entry.serverId
     ? useDomainStore.getState().servers.find((item) => item.id === entry.serverId)
     : undefined;
+  if (server && !connectedSessionFor(server.id)) {
+    // Show history immediately. The Work setting governs whether to start SSH.
+    const state = useExtremeStore.getState();
+    state.openWorkspace(workspaceId);
+    state.openExtremeMode();
+    return true;
+  }
   if (server) {
     void enterExtremeForServer(server, { workspaceId });
     return true;

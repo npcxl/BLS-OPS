@@ -1318,7 +1318,10 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
     setError(null);
     setStatus(sessionId, "closed");
     // 极核里这台服务器进入"未连接"：正在看的对话只读，旧对话仍可查看。
-    if (tab.serverId) useExtremeStore.getState().markDisconnected(tab.serverId);
+    const work = useExtremeStore.getState();
+    if (tab.serverId && work.connections[tab.serverId]?.sessionId === sessionId) {
+      work.markDisconnected(tab.serverId, true);
+    }
   }, [sessionId, setStatus, tab.serverId]);
 
   // 只在真的连着的时候探测：服务端可能早就关了，UI 不能继续显示"活着"。

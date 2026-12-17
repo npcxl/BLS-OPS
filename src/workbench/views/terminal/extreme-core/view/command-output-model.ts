@@ -130,7 +130,7 @@ export function describeFailureLayer(
 
   if (step.category === "internal") {
     return {
-      headline: t("平台内部调整 · 未执行"),
+      headline: t("Work 模式内部调整 · 未执行"),
       detailLabel: t("诊断详情"),
       technicalDetail: rawError || step.detail || "",
       tone: "muted",

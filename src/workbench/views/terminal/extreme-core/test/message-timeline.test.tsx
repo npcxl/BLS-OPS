@@ -130,6 +130,32 @@ it("长消息使用完整对话宽度，短消息保留原有宽度", async () =
   }
 });
 
+it("新任务首条长消息默认折叠，展开保留原文和网页链接，收起后仍可再次展开", async () => {
+  const url = "https://example.com/logs";
+  const text = ["第一行", "a".repeat(3000), ...Array(12).fill("检查服务器"), url].join("\n");
+  const message: ExtremeMessage = { id: "first", role: "user", text };
+  const open = vi.fn();
+  const view = await render([message]);
+  try {
+    await view.rerender(<MessageList messages={[message]} asking={false} onOpenWorkspaceTarget={open} />);
+    const bubble = view.holder.querySelector("#extreme-message-first")!;
+    const body = bubble.querySelector(".extreme-inline-message-text")!;
+    const toggle = bubble.querySelector<HTMLButtonElement>(".extreme-inline-message-toggle")!;
+    expect(body.getAttribute("data-collapsed")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe(body.id);
+    await act(async () => toggle.click());
+    expect(body.getAttribute("data-collapsed")).toBe("false");
+    expect(body.textContent).toBe(text);
+    body.querySelector("a")!.click();
+    expect(open).toHaveBeenCalledTimes(1);
+    await act(async () => toggle.click());
+    expect(body.getAttribute("data-collapsed")).toBe("true");
+    expect(body.textContent).toBe(text);
+  } finally {
+    await view.cleanup();
+  }
+});
+
 it("首段等待只挂在当前回复，快速正文直接显示，补充排队没有第二个加载器", async () => {
   const messages: ExtremeMessage[] = [
     { id: "user", role: "user", text: "服务正常吗" },
@@ -559,7 +585,8 @@ it("收起四项操作时完整显示三种技能，按首次调用去重，长�
     expect(head.getAttribute("aria-expanded")).toBe("false");
     expect(head.textContent).toContain("4 项操作");
     expect(head.textContent).toContain("4 项成功");
-    expect(head.textContent).toContain("正在整理结果");
+    expect(head.textContent).not.toContain("正在整理结果");
+    expect(head.parentElement?.nextElementSibling?.textContent).toBe("正在整理结果");
     const names = head.querySelectorAll('[data-summary="true"] [data-testid="step-skill"]');
     expect(Array.from(names, (node) => node.textContent)).toEqual(["远程文件", "Nginx / 站点排查", "数据库排查"]);
     expect(head.textContent).not.toContain("+2");
@@ -599,7 +626,8 @@ it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着�
     expect(head().getAttribute("aria-expanded")).toBe("false");
     expect(view.holder.textContent).not.toContain("正在整理结果");
 
-    expect(head().querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toBe("思考中");
+    expect(head().querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
+    expect(view.holder.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toBe("正在处理…");
     const closedParts = finishToolBatch(parts, "task-1");
     expect(finishToolBatch(closedParts, "task-1")).toBe(closedParts);
     await view.rerender(<MessageList messages={[{ ...message, parts: closedParts }]} asking tasks={{ "task-1": taskOf(finishedSteps) }} />);
@@ -694,6 +722,52 @@ it("计划阶段按 ID 合并实际操作，手动展开/收起能保持，右�
   }
 });
 
+it("成功长任务只收起执行过程，最终回复仍可见；有失败则保留展开入口", async () => {
+  const steps = Array.from({ length: 4 }, (_, n) => stepOf({ id: "agent-" + n }));
+  const parts: MessagePart[] = steps.map((s, stepIndex) => ({
+    kind: "step", id: "s-" + stepIndex, taskId: "task-1", stepIndex, label: s.title,
+  }));
+  parts.push({ kind: "text", id: "answer", text: "检查完成" });
+  const message: ExtremeMessage = { id: "long", role: "assistant", taskId: "task-1", text: "检查完成", parts };
+  const view = await render([message], { steps });
+  try {
+    const task = { ...taskOf(steps), status: "done" as const, updatedAt: 12000 };
+    await view.rerender(<MessageList messages={[message]} asking={false} tasks={{ "task-1": task }} />);
+    const details = view.holder.querySelector("details");
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).not.toContain("检查完成");
+    expect(view.holder.textContent).toContain("检查完成");
+    await view.rerender(<MessageList messages={[message]} asking={false} tasks={{
+      "task-1": { ...task, steps: [{ ...steps[0], state: "failed" }, ...steps.slice(1)] },
+    }} />);
+    expect(view.holder.querySelector("details")).toBeNull();
+  } finally {
+    await view.cleanup();
+  }
+});
+
+it("折叠状态下展示子代理真实进度，点击直接定位右栏", async () => {
+  const open = vi.fn();
+  const steps = ["磁盘", "内存"].map((title, i) => stepOf({
+    title, id: "agent-" + i, state: "running", sourceTool: "child_agent", groupId: "children",
+    childRun: { id: "run-" + i, goal: title, dependsOn: [], model: "m", revision: 0, unapplied: false, activity: [] },
+  }));
+  const parts: MessagePart[] = steps.map((s, stepIndex) => ({
+    kind: "step", id: "s-" + stepIndex, taskId: "task-1", stepIndex, label: s.title, groupId: "children",
+  }));
+  const view = await render([{ id: "children", role: "assistant", taskId: "task-1", text: "", parts }],
+    { asking: true, steps, onOpenOutput: open });
+  try {
+    const buttons = view.holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group ul button");
+    expect(buttons).toHaveLength(2);
+    expect(view.holder.querySelector(".extreme-core-step-summary-meta")?.textContent).toContain("0/2");
+    buttons[1].click();
+    expect(open).toHaveBeenCalledWith("task-1", "agent-1");
+  } finally {
+    await view.cleanup();
+  }
+});
+
 it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈真实进度", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
@@ -726,6 +800,7 @@ it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈�
     await view.rerender(<MessageList messages={[message]} asking tasks={{ "task-1": taskOf(step2Steps) }} />);
     expect(head().textContent).not.toContain("Docker 容器状态与重启记录");
     expect(head().textContent).toContain("2 项失败");
+    expect(head().querySelector(".extreme-core-step-summary-meta")?.classList.contains("sr-only")).toBe(false);
     expect(head().textContent).toContain("5xx 错误日志排查");
     expect(head().textContent).toContain("3/3");
     expect(head().textContent).not.toContain("待执行");

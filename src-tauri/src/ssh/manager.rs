@@ -21,6 +21,7 @@ use super::session::{ExecChunk, SshSession};
 #[derive(Clone, Default)]
 pub struct SshSessionManager {
     sessions: Arc<Mutex<HashMap<String, Arc<SshSession>>>>,
+    pending_monitors: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
 }
 
 impl SshSessionManager {
@@ -54,7 +55,30 @@ impl SshSessionManager {
         cols: u32,
         rows: u32,
     ) -> Result<(ConnectOutcome, Option<ChannelReadHalf>)> {
-        self.connect_with(session_id, target, cols, rows).await
+        if cols != 0 || rows != 0 {
+            return self.connect_with(session_id, target, cols, rows).await;
+        }
+        // A Work reconnect has its own session id. Disconnect must also stop
+        // an in-flight handshake, before it reaches the live registry.
+        let (cancel, mut cancelled) = watch::channel(false);
+        {
+            let mut pending = self.pending_monitors.lock().await;
+            if pending.contains_key(&session_id) {
+                return Err(anyhow!("SSH session is already connecting"));
+            }
+            pending.insert(session_id.clone(), cancel);
+        }
+        let result = tokio::select! {
+            biased;
+            _ = cancelled.changed() => Err(anyhow!("SSH connection cancelled")),
+            result = self.connect_with(session_id.clone(), target, cols, rows) => result,
+        };
+        self.pending_monitors.lock().await.remove(&session_id);
+        if *cancelled.borrow() {
+            self.disconnect(&session_id).await;
+            return Err(anyhow!("SSH connection cancelled"));
+        }
+        result
     }
 
     /// Opens a session for non-interactive use (monitoring). No PTY and no
@@ -221,6 +245,9 @@ impl SshSessionManager {
     /// The session is unregistered *first*, so no new operation can start on a
     /// connection that is being torn down.
     pub async fn disconnect(&self, session_id: &str) {
+        if let Some(cancel) = self.pending_monitors.lock().await.get(session_id) {
+            let _ = cancel.send(true);
+        }
         let session = {
             let mut sessions = self.sessions.lock().await;
             sessions.remove(session_id)

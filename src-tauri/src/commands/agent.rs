@@ -90,6 +90,10 @@ pub struct AgentStartRequest {
     /// 这条会话选中的模型（provider id）；`None` = 默认提供方。
     #[serde(default)]
     pub provider_id: Option<String>,
+    #[serde(default)]
+    pub child_provider_id: Option<String>,
+    #[serde(default)]
+    pub retry_child: Option<serde_json::Value>,
     /// 思考强度：`low` / `medium` / `high` / `max`；`None` / `auto` = 供应商默认。
     /// 界面传用户**实际选的**档位（选 MAX 就传 max），由后端按模型能力解析。
     #[serde(default)]
@@ -166,6 +170,12 @@ pub async fn agent_start(
     state: State<'_, AppState>,
     request: AgentStartRequest,
 ) -> OpsResult<AgentSnapshot> {
+    if request.retry_child.is_some() && request.permission_mode.as_deref() != Some("readonly") {
+        return Err(OpsError::new(
+            "config",
+            "Child retries require read-only access",
+        ));
+    }
     let permission_mode = PermissionMode::from_wire(
         request.permission_mode.as_deref(),
         request.auto_approve_writes,
@@ -223,6 +233,8 @@ pub async fn agent_start(
         approval_timeout_seconds: request.approval_timeout_seconds,
         protected_paths: request.protected_paths,
         provider_id: request.provider_id,
+        child_provider_id: request.child_provider_id,
+        retry_child: request.retry_child,
         locale: request.locale,
         reply_language: request.reply_language,
         carry_steps: Vec::new(),
@@ -247,6 +259,8 @@ pub struct AgentResumeRequest {
     pub workspace_id: Option<String>,
     #[serde(default)]
     pub provider_id: Option<String>,
+    #[serde(default)]
+    pub child_provider_id: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     /// 恢复同样沿用 MAX 的强制计划门控（前端按当时的任务记录带过来）。
@@ -350,6 +364,7 @@ fn checkpoint_steps(plan_json: &str) -> Vec<AgentStep> {
                 server: item["server"].as_str().map(str::to_string),
                 server_id: item["serverId"].as_str().map(str::to_string),
                 session_id: item["sessionId"].as_str().map(str::to_string),
+                child_run: serde_json::from_value(item["childRun"].clone()).ok(),
                 child_id: item["childId"].as_str().map(str::to_string),
                 child_goal: item["childGoal"].as_str().map(str::to_string),
                 child_depends_on: item["childDependsOn"]
@@ -630,6 +645,8 @@ pub async fn agent_resume(
             },
         ],
         provider_id: request.provider_id,
+        child_provider_id: request.child_provider_id,
+        retry_child: None,
         locale: request.locale,
         reply_language: request.reply_language,
         reasoning_effort: request.reasoning_effort,
@@ -721,6 +738,20 @@ pub fn agent_answer_question(
         return Err(OpsError::new("agent", "这个问题已经回答或已过期"));
     }
     Ok(true)
+}
+
+/// Control only a live child registered by this parent.
+#[tauri::command]
+pub fn agent_child_control(
+    state: State<'_, AppState>,
+    task_id: String,
+    run_id: String,
+    action: String,
+    text: Option<String>,
+) -> bool {
+    state.agents.get(&task_id).is_some_and(|parent| {
+        parent.control_child(&run_id, &action, text.as_deref().unwrap_or_default())
+    })
 }
 
 /// 运行中补一句要求（「更新当前任务」）。

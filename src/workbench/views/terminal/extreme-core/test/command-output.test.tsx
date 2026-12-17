@@ -201,6 +201,26 @@ describe("command-output-model 纯函数", () => {
 });
 
 describe("CommandOutput 可操作执行记录交互", () => {
+  it("子代理收到工具进度后撤销暂无输出提示，右侧只展示一次目标", async () => {
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    const child = makeStep({
+      id: "agent-1", sourceTool: "child_agent", groupId: "children-0", state: "running",
+      command: undefined, childGoal: "check disk", childRun: {
+        id: "run1", model: "model", goal: "check disk", revision: 1, dependsOn: [], unapplied: false,
+        activity: [{ index: 0, tool: "run_shell", state: "running", title: "df -h", excerpt: "", elapsedMs: 0 }],
+      },
+    });
+    const { holder } = await mountOutput({
+      task: makeTask([makeStep({ sourceTool: "parallel_readonly_agents", groupId: "children-0" }), child]),
+      target: { workspaceId: "ws-1", taskId: "task-1", stepId: child.id, nonce: 1 },
+    });
+    const detail = holder.querySelector('[data-output-detail="agent-1"]')!;
+    expect(detail.textContent?.match(/check disk/g)).toHaveLength(1);
+    expect(detail.textContent).toContain("df -h");
+    expect(detail.querySelector("form")).not.toBeNull();
+    expect(detail.querySelector("[data-empty-output-state]")).toBeNull();
+  });
+
   it("从对话定位到运行中无输出的子任务：自动展开父组与目标项，显示等待态；点击失败子任务可展开看模型层原因", async () => {
     const scrollIntoViewMock = vi.fn();
     vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(scrollIntoViewMock);

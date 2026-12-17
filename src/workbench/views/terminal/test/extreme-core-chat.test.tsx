@@ -375,8 +375,8 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
     expect(groupHead!.textContent).toContain("1 项失败");
     expect(groupHead!.textContent).not.toContain("执行中");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
-    expect(groupHead!.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toContain("正在整理结果");
-    expect(holder.querySelector(".extreme-core-turn-stage")).toBeNull();
+    expect(groupHead!.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
+    expect(groupHead!.parentElement?.nextElementSibling?.textContent).toContain("正在整理结果");
     const group = groupHead!.parentElement!;
     expect(group.querySelector('[role="status"]:not([data-testid])')?.textContent).toBe("最近检查 · atlas-worker");
     expect(group.textContent?.match(/atlas-worker/g)).toHaveLength(1);
@@ -1597,6 +1597,15 @@ it("点击错误条的重试会先恢复断开的 SSH，再用新会话提交原
     await submit(holder, "看看这台机器");
     await flushAgent();
     const owner = useExtremeStore.getState().workspaceId;
+    const input = holder.querySelector<HTMLTextAreaElement>("[data-extreme-composer] textarea")!;
+    expect(input.disabled).toBe(true);
+    expect(holder.querySelector('[data-server-status="reconnecting"]')).toBeTruthy();
+    expect(holder.querySelector('[role="switch"][aria-label="自动重连"]')).toBeNull();
+    const cancel = Array.from(holder.querySelectorAll("button")).find(button => button.textContent === "取消重连")!;
+    await act(async () => cancel.click());
+    expect(holder.querySelector('[data-server-status="reconnecting"]')).toBeNull();
+    expect(input.disabled).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
     expect(retryButton()).toBeTruthy();
     const disconnected = holder.querySelector('[data-testid="server-connection-popover"]');
     expect(disconnected?.getAttribute("data-state")).toBe("disconnected");
@@ -2361,6 +2370,14 @@ it("右栏按标签页工作：固定入口开标签，收起再开复原，换�
     await act(async () => link!.click());
     expect(tab("浏览器")!.getAttribute("aria-selected")).toBe("true");
     expect(useExtremeStore.getState().browserByWorkspace[firstWorkspace]).toBe("http://example.org/ops");
+    await act(async () => {
+      useExtremeStore.getState().pushMessage({
+        id: "user-website", role: "user", text: "请查看 https://example.org/docs?a=1。"
+      });
+    });
+    const userLink = holder.querySelector<HTMLAnchorElement>('#extreme-message-user-website a')!;
+    await act(async () => userLink.click());
+    expect(useExtremeStore.getState().browserByWorkspace[firstWorkspace]).toBe("https://example.org/docs?a=1");
 
     /*
      * 显式外拖：窗口目标宽度变大，新增宽度全部给右栏；聊天容器本身的宽度

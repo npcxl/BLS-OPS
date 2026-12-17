@@ -131,7 +131,7 @@ describe("对话中的检查依据和验证结果", () => {
     }];
     const props = { asking: true, messages, workspaceId: "ws-1", onOpenOutput };
     const { holder, rerender } = await mountMessages({ ...props, tasks: { "task-1": makeTask([step]) } });
-    expect(holder.textContent).toContain("思考中");
+    expect(holder.textContent).not.toContain("思考中");
     expect(holder.textContent).not.toContain("最近检查");
     await act(async () => { vi.advanceTimersByTime(220); });
     expect(holder.textContent).toContain("最近检查 · 应用连接数据库超时");
@@ -269,6 +269,25 @@ describe("turn-wait-state 状态交接纯函数", () => {
 });
 
 describe("流式正文与等待提示统一交接验收", () => {
+  it("命令成功后再次请求模型，思考提示独占一行，展开命令时仍在最后", async () => {
+    vi.useFakeTimers();
+    const parts = finishToolBatch([{ kind: "step", id: "s0", taskId: "task-1", stepIndex: 0 }], "task-1");
+    const { holder } = await mountMessages({
+      workspaceId: "ws-1", asking: true,
+      tasks: { "task-1": makeTask([makeStep()], { runtimePhase: "model_requesting" }) },
+      messages: [{ id: "m1", role: "assistant", taskId: "task-1", text: "", parts }],
+    });
+    await act(async () => { vi.advanceTimersByTime(220); });
+    const head = holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    const stage = holder.querySelector('[data-testid="extreme-turn-wait"]');
+    expect(stage?.textContent).toBe("思考中");
+    expect(head.textContent).not.toContain("思考中");
+    expect(head.parentElement?.nextElementSibling).toBe(stage);
+    await act(async () => head.click());
+    expect(head.parentElement?.nextElementSibling).toBe(stage);
+    expect(holder.querySelectorAll('[data-testid="extreme-turn-wait"]')).toHaveLength(1);
+  });
+
   it("验收 1：工具结束 → 等待 → 正文首字同帧撤掉提示 → 停顿一秒不回弹 → 继续出字 → 完成", async () => {
     vi.useFakeTimers();
     const stepPart: MessagePart = { kind: "step", id: "s0", taskId: "task-1", stepIndex: 0, label: "检查容器状态" };
@@ -282,17 +301,18 @@ describe("流式正文与等待提示统一交接验收", () => {
       messages: [{ id: "m1", role: "assistant", taskId: "task-1", text: "", parts: closedParts }],
     });
 
-    // 交接不留空白，稳定后原位更新。
-    const waiting = holder.querySelector('[data-testid="extreme-turn-wait"]');
-    expect(waiting?.textContent).toBe("思考中");
-    expect(waiting?.classList.contains("extreme-text-sweep")).toBe(true);
+    // 批次结束的瞬间不闪现“思考中”，稳定后在步骤下方独立显示。
+    expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
     expect(holder.textContent).not.toContain("正在整理结果");
     await act(async () => {
       vi.advanceTimersByTime(220);
     });
     expect(holder.textContent).toContain("正在整理结果");
 
-    expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBe(waiting);
+    const waiting = holder.querySelector('[data-testid="extreme-turn-wait"]');
+    expect(waiting?.previousElementSibling?.classList.contains("extreme-core-step-group")).toBe(true);
+    expect(waiting?.querySelector(".extreme-text-sweep")).toBeTruthy();
+    expect(waiting?.closest("button")).toBeNull();
 
     // 2) 先来空白/被过滤内部话术：不算正文开始，仍保持「正在整理结果」
     const blankTextParts: MessagePart[] = [

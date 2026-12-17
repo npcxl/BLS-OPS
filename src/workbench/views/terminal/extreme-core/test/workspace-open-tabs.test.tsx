@@ -28,12 +28,14 @@ async function renderPanel({
   tab = "logs",
   tabs = ["logs", "files", "attachments", "terminal", "changes"],
   onTabChange = vi.fn(),
+  onOpenPaneTab = vi.fn(),
   onCloseTab = vi.fn(),
 }: {
   view?: "split" | "expanded";
   tab?: WorkspacePane;
   tabs?: WorkspacePane[];
   onTabChange?: (next: WorkspacePane) => void;
+  onOpenPaneTab?: (next: WorkspacePane) => void;
   onCloseTab?: (id: WorkspacePane) => void;
 } = {}) {
   const holder = document.createElement("div");
@@ -55,7 +57,7 @@ async function renderPanel({
         tabs={tabs}
         terminalTab="output"
         onTabChange={onTabChange}
-        onOpenPaneTab={vi.fn()}
+        onOpenPaneTab={onOpenPaneTab}
         onCloseTab={onCloseTab}
         onTerminalTabChange={vi.fn()}
         onWidthChange={vi.fn()}
@@ -89,6 +91,29 @@ async function renderPanel({
 }
 
 describe("WorkspacePanel 顶栏样式与已打开标签浮窗", () => {
+  it.each(["split", "expanded"] as const)("在已打开标签右侧提供唯一的服务监控入口 (%s)", async (view) => {
+    const open = vi.fn();
+    const { holder } = await renderPanel({ view, onOpenPaneTab: open });
+    const buttons = Array.from(holder.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button'));
+    expect(buttons.slice(0, 3).map((node) => node.getAttribute("aria-label"))).toEqual([
+      "已打开的标签", "服务监控", "远程文件",
+    ]);
+    expect(buttons.filter((node) => node.getAttribute("aria-label") === "服务监控")).toHaveLength(1);
+    await act(async () => buttons[1].click());
+    expect(open).toHaveBeenCalledWith("monitor");
+  });
+
+  it("监控已打开时直接切换，不重复添加或改变顺序", async () => {
+    const open = vi.fn();
+    const { holder, onTabChange } = await renderPanel({
+      tab: "files", tabs: ["monitor", "files"], onOpenPaneTab: open,
+    });
+    const monitor = holder.querySelector<HTMLButtonElement>('[role="toolbar"] [aria-label="服务监控"]');
+    await act(async () => monitor!.click());
+    expect(onTabChange).toHaveBeenCalledWith("monitor");
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("去掉顶栏图标组左侧竖线，点击「已打开的标签」图标展示全部标签并可点击切换", async () => {
     const onTabChange = vi.fn();
     const onCloseTab = vi.fn();

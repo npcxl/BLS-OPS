@@ -278,7 +278,7 @@ export function unexecutedReason(
     return t("等待确认时任务结束，命令没有发出");
   }
   if (input.step?.category === "internal" || input.part.internal) {
-    return t("平台在执行前退回了这一步，命令没有发到服务器");
+    return t("Work 模式在执行前退回了这一步，命令没有发到服务器");
   }
   if (input.step?.state === "pending" || input.step?.state === "waiting") {
     return t("任务结束前没有开始执行，命令没有发出");

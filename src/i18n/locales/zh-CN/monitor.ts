@@ -6,6 +6,7 @@
  */
 export default {
   // -- 顶部与连接 --
+  "Service monitor": "服务监控",
   "Pick a server to start monitoring": "选择一台服务器开始监控",
   "No servers yet — add one under Servers in the sidebar first.":
     "还没有服务器 —— 请先在左侧「服务器」里添加一台。",

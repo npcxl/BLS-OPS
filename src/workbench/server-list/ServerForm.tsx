@@ -84,6 +84,7 @@ export function ServerForm({
   server,
   onClose,
   onSaved,
+  saveLabel,
   variant = "modal",
   requireVerifiedConnection = false,
   allowTemporaryAuth = false,
@@ -92,6 +93,7 @@ export function ServerForm({
   server: ServerRecord;
   onClose: () => void;
   onSaved?: (server: ServerRecord) => void;
+  saveLabel?: string;
   variant?: "modal" | "inline";
   /**
    * 超能「添加服务器并创建任务」：必须先测试当前草稿，成功才允许保存。
@@ -455,7 +457,7 @@ export function ServerForm({
         onClick={variant === "modal" ? () => void save() : undefined}
       >
         {/* 快捷键标签跟随平台：macOS 显示 ⌘S，Windows/Linux 显示 Ctrl+S。 */}
-        {submit.pending ? t("Saving") : `${t("Save")} ${modKeyLabel()}S`}
+        {submit.pending ? t("Saving") : `${saveLabel ?? t("Save")} ${modKeyLabel()}S`}
       </Button>
     </>
   );

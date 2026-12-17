@@ -24,7 +24,7 @@ function entry(id: string, title: string, serverId: string): ExtremeWorkspace {
 
 const entries = [entry("w1", "任务一", "s1"), entry("w2", "任务二", "s2")];
 
-function renderRail(onOpenWorkspacePane = vi.fn()) {
+function renderRail(onOpenWorkspacePane = vi.fn(), options: Partial<React.ComponentProps<typeof TaskSidebar>> = {}) {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
   act(() => {
@@ -42,6 +42,7 @@ function renderRail(onOpenWorkspacePane = vi.fn()) {
         onOutputStyleChange={() => undefined}
         hasContext={false}
         onOpenWorkspacePane={onOpenWorkspacePane}
+        {...options}
       />,
     );
   });
@@ -81,6 +82,31 @@ describe("超能左栏", () => {
 
       act(() => toggle.click());
       expect(holder.textContent).toContain("任务二");
+    } finally {
+      act(() => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("同一服务器的重连状态只在分组右侧显示一次，保留对话自己的状态", () => {
+    const { holder, root } = renderRail(vi.fn(), {
+      entries: [...entries, entry("w3", "任务三", "s1")],
+      reconnectServerId: "s1",
+      runningIds: new Set(["w1"]),
+      attentionById: { w3: "waiting" },
+      onNewOnServer: vi.fn(),
+    });
+    try {
+      const status = holder.querySelector('[data-server-status="reconnecting"]');
+      const group = status?.closest("button");
+      expect(group?.textContent).toBe("s1重连中");
+      expect(holder.textContent?.match(/重连中/g)).toHaveLength(1);
+      expect(holder.querySelector('[data-task-status="reconnecting"]')).toBeNull();
+      expect(holder.querySelector('[data-task-status="running"]')).toBeTruthy();
+      expect(holder.querySelector('[data-task-status="waiting"]')).toBeTruthy();
+      act(() => group!.click());
+      expect(group?.getAttribute("aria-expanded")).toBe("false");
+      expect(group?.textContent).toBe("s1重连中");
     } finally {
       act(() => root.unmount());
       holder.remove();

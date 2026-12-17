@@ -106,6 +106,11 @@ export function AgentApprovalCard({
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const decide = (allow: boolean) => {
+    setChoice(allow);
+    onDecide(allow);
+  };
   const detailsId = useId();
   const danger = approval.risk === "danger";
   const pending = phase === "pending" || phase === "failed" || phase === "sending";
@@ -357,9 +362,10 @@ export function AgentApprovalCard({
                 variant="ghost"
                 size="sm"
                 disabled={busy}
-                onClick={() => onDecide(false)}
+                className="hover:bg-danger/10 hover:text-danger motion-safe:active:scale-95"
+                onClick={() => decide(false)}
               >
-                {t("拒绝执行")}
+                {busy && choice === false ? t("提交中…") : t("拒绝执行")}
               </Button>
               <Button
                 variant="ghost"
@@ -367,12 +373,12 @@ export function AgentApprovalCard({
                 disabled={busy}
                 className={
                   danger
-                    ? "text-danger hover:bg-danger/12 hover:text-danger"
-                    : "text-accent hover:bg-accent/12 hover:text-accent"
+                    ? "text-danger hover:bg-danger/12 hover:text-danger motion-safe:active:scale-95"
+                    : "text-accent hover:bg-accent/12 hover:text-accent motion-safe:active:scale-95"
                 }
-                onClick={() => onDecide(true)}
+                onClick={() => decide(true)}
               >
-                {busy ? t("提交中…") : t("允许本次")}
+                {busy && choice !== false ? t("提交中…") : t("允许本次")}
               </Button>
             </div>
           )}

@@ -17,6 +17,7 @@
 //! 所有校验、风险判定、备份与 cwd 包装都在这一个目录里，不允许散落到别处。
 
 mod changes;
+mod child_activity;
 mod locks;
 mod operation_trace;
 mod operations;

@@ -720,6 +720,19 @@ export function ExtremeSettingsPage({
               onChange={(value: ToolDetailMode) => settings.update({ toolDetails: value })}
             />
           </Row>
+          <Row label={t("子代理模型")} hint={t("仅用于只读子任务。目标和调查证据会发送给所选模型。")}>
+            <SelectBox
+              testId="child-provider"
+              value={settings.childProviderId}
+              options={[
+                { value: "", label: t("跟随主模型") },
+                ...providers.map((p) => ({ value: p.id, label: p.name + " · " + p.model })),
+                ...(settings.childProviderId && !providers.some((p) => p.id === settings.childProviderId)
+                  ? [{ value: settings.childProviderId, label: t("模型不可用，请重新选择") }] : []),
+              ]}
+              onChange={(childProviderId: string) => settings.update({ childProviderId })}
+            />
+          </Row>
           <Row
             label={t("执行中发消息")}
             hint={t("运行中直接发消息时的默认处理方式；输入框底栏仍可按次切换。")}
@@ -736,6 +749,12 @@ export function ExtremeSettingsPage({
               }
             />
           </Row>
+          <Toggle
+            label={t("自动重连")}
+            description={t("打开已有对话或连接意外中断时自动重连。网络异常最多尝试 3 次，认证失败或主动断开后停止。")}
+            checked={settings.autoReconnect}
+            onChange={(autoReconnect) => settings.update({ autoReconnect })}
+          />
           <Row
             label={t("最大执行轮数")}
             hint={t("单次任务最多自动执行多少轮工具调用；简单巡检可调小，复杂部署可调大。")}

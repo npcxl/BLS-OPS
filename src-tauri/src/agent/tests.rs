@@ -1443,6 +1443,8 @@ mod loop_tests {
                 content: "处理这台机器".to_string(),
             }],
             provider_id: None,
+            child_provider_id: None,
+            retry_child: None,
             locale: None,
             reply_language: None,
             reasoning_effort: None,
@@ -1802,6 +1804,62 @@ mod loop_tests {
         }
     }
 
+    #[test]
+    fn child_controls_are_scoped_and_drop_with_the_run() {
+        let parent = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        let child = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
+        let other = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
+        parent.register_child("one", &child);
+        parent.register_child("two", &other);
+        assert!(!parent.control_child("missing", "stop", ""));
+        assert!(!parent.control_child("one", "steer", " "));
+        assert!(parent.control_child("one", "steer", " check logs "));
+        assert_eq!(child.take_steers(), ["check logs"]);
+        assert!(!other.has_steers());
+        assert!(parent.control_child("one", "stop", ""));
+        assert!(child.is_cancelled());
+        assert!(!other.is_cancelled() && !parent.is_cancelled());
+        drop(other);
+        assert!(!parent.control_child("two", "stop", ""));
+    }
+
+    #[tokio::test]
+    async fn child_retry_only_runs_the_requested_read_on_the_bound_target() {
+        let io = ParallelIo {
+            base: FakeIo::new(&[]),
+            barrier: tokio::sync::Barrier::new(1),
+            dependent: false,
+            use_mcp: false,
+            scripted_parent: false,
+            mcp_calls: Mutex::new(Vec::new()),
+        };
+        let mut input = parallel_input();
+        input.permission_mode = crate::agent::PermissionMode::ReadOnly;
+        input.retry_child = Some(
+            json!({"title":"disk","goal":"check disk","server":input.server_id,"recheck":true}),
+        );
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        let result = run_loop(&handle, &input, &io, None, None).await;
+        assert!(result.is_ok(), "{result:?}");
+        let commands = io.base.executed();
+        assert_eq!(commands.len(), 1);
+        assert!(commands[0].contains("df -h"));
+        let step = handle
+            .snapshot()
+            .steps
+            .into_iter()
+            .find(|s| s.tool == "child_agent")
+            .unwrap();
+        let run = step.child_run.unwrap();
+        assert!(!run.id.is_empty());
+        assert!(run.activity.iter().any(|a| a.state == "success"));
+        input.retry_child =
+            Some(json!({"title":"disk","goal":"check disk","server":"unavailable"}));
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        assert!(run_loop(&handle, &input, &io, None, None).await.is_err());
+        assert_eq!(io.base.executed().len(), 1);
+    }
+
     #[tokio::test]
     async fn parallel_children_are_separate_read_only_runs() {
         let io = ParallelIo {
@@ -1839,6 +1897,27 @@ mod loop_tests {
                 .is_some_and(|usage| usage.requests >= 2)),
             "child usage should be retained: {children:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn child_batch_overlaps_independent_parent_read() {
+        let io = ParallelIo {
+            base: FakeIo::new(&[
+                r#"<tool name="parallel_readonly_agents">{"tasks":[{"title":"disk","goal":"check disk"},{"title":"memory","goal":"check memory"}]}</tool>
+<tool name="run_shell">{"command":"uname -a"}</tool>"#,
+                "Inspection complete",
+            ]),
+            barrier: tokio::sync::Barrier::new(3),
+            dependent: false,
+            use_mcp: false,
+            scripted_parent: true,
+            mcp_calls: Mutex::new(Vec::new()),
+        };
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        let result = run_loop(&handle, &parallel_input(), &io, None, None).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(io.base.executed().len(), 3);
+        assert!(handle.snapshot().steps.iter().all(|s| s.state == "success"));
     }
 
     #[tokio::test]

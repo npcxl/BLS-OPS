@@ -45,6 +45,8 @@ export interface ExtremeSettings {
   defaultEffort: EffortChoice;
   /** 单任务最大执行轮数。 */
   maxRounds: number;
+  childProviderId: string;
+  autoReconnect: boolean;
   /** 单条命令超时（秒）。 */
   commandTimeoutSeconds: number;
   /** 审批等待超时（秒）；0 = 不超时。 */
@@ -72,6 +74,8 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
   defaultBudget: null,
   defaultEffort: "auto",
   maxRounds: 40,
+  childProviderId: "",
+  autoReconnect: true,
   commandTimeoutSeconds: 600,
   approvalTimeoutSeconds: 300,
   planCard: "expand",
@@ -160,6 +164,8 @@ function normalize(raw: unknown): ExtremeSettings {
     soundVolume: typeof value.soundVolume === "number" && Number.isFinite(value.soundVolume)
       ? Math.min(100, Math.max(0, Math.round(value.soundVolume)))
       : DEFAULT_EXTREME_SETTINGS.soundVolume,
+    childProviderId: typeof value.childProviderId === "string" ? value.childProviderId : "",
+    autoReconnect: value.autoReconnect !== false,
     memoryEnabled: value.memoryEnabled !== false,
     recoveryMemoryEnabled: value.recoveryMemoryEnabled !== false,
   };

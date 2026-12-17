@@ -6,6 +6,7 @@
  * - 点击「重新连接」后就地呈现旋转加载、失败原因重试或连接成功短暂回执；
  * - 断开期间始终保留重新连接或选择服务器的入口。
  */
+import { authenticationProblem } from "./use-work-reconnect";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -32,6 +33,9 @@ export interface ServerConnectionPopoverProps {
   reconnecting: boolean;
   reconnectError?: string | null;
   onReconnect: () => void;
+  onEdit?: () => void;
+  onCredential?: () => void;
+  cancelled?: boolean;
   onSelectServer?: () => void;
 }
 
@@ -44,6 +48,7 @@ export function ServerConnectionPopover({
   reconnecting,
   reconnectError = null,
   onReconnect,
+  onEdit, onCredential, cancelled,
   onSelectServer,
 }: ServerConnectionPopoverProps) {
   const { t } = useTranslation();
@@ -120,8 +125,9 @@ export function ServerConnectionPopover({
               ? serverName
                 ? t("正在重新连接 {{name}}…", { name: serverName })
                 : t("正在重新连接服务器…")
+              : cancelled ? t("已取消重连")
               : reconnectError
-                ? t("重新连接失败")
+                ? authenticationProblem(reconnectError) ? t("身份验证失败") : t("重新连接失败")
                 : !serverExists
                   ? t("原服务器不可用")
                   : serverName
@@ -138,7 +144,9 @@ export function ServerConnectionPopover({
             {reconnecting
               ? t("正在建立 SSH 会话，请稍候…")
               : reconnectError
-                ? reconnectError
+                ? authenticationProblem(reconnectError)
+                  ? t("请检查账号、密码或私钥，更新凭据后再重连。")
+                  : reconnectError
                 : !serverExists
                   ? t("原服务器已删除，请选择其他服务器")
                   : t("可查看历史，重连后继续执行")}
@@ -147,7 +155,13 @@ export function ServerConnectionPopover({
 
       </div>
 
-      <div className="mt-2.5 flex items-center justify-end gap-1.5">
+      <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
+        {serverExists && !reconnecting && onEdit && (
+          <Button size="xs" variant="ghost" onClick={onEdit}>{t("编辑服务器")}</Button>
+        )}
+        {serverExists && !reconnecting && onCredential && (
+          <Button size="xs" variant="ghost" onClick={onCredential}>{t("编辑凭据")}</Button>
+        )}
         {serverExists ? (
           <Button
             size="xs"

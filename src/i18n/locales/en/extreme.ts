@@ -6,6 +6,30 @@
  * (including punctuation and `{{placeholders}}`).
  */
 export default {
+  "子代理模型": "Subagent model",
+  "仅用于只读子任务。目标和调查证据会发送给所选模型。": "Only used for read-only subtasks. Goals and evidence are sent to this model.",
+  "跟随主模型": "Use main model",
+  "模型不可用，请重新选择": "Model unavailable. Select another model.",
+  "请求未受理，请检查任务状态和服务器连接。": "Request not accepted. Check the task state and server connection.",
+  "已接收，等待子代理应用": "Received. Waiting for the subagent to apply it.",
+  "已发起只读重试": "Read-only retry started",
+  "子代理详情": "Subagent details",
+  "依赖任务": "Prerequisites",
+  "已应用补充": "Follow-up applied",
+  "仅补充给这个子代理": "Send guidance to this subagent only",
+  "停止子代理": "Stop subagent",
+  "发送补充": "Send guidance",
+  "仅重试此子任务": "Retry only this subtask",
+  "子任务已结束，有补充未生效。": "Subtask ended with unapplied guidance.",
+  "仅重试只读检查「{{title}}」 · {{server}}": "Retry read-only check “{{title}}” · {{server}}",
+  "子代理进度": "Subagent progress",
+  "等待前置检查": "Waiting for prerequisites",
+  "已结束 {{done}}/{{total}}": "{{done}}/{{total}} finished",
+  "等待子代理": "Waiting for subagents",
+  "等待工具返回": "Waiting for tool result",
+  "等待模型返回": "Waiting for model",
+  "等待进度更新": "Waiting for an update",
+  "{{n}} 项失败": "{{n}} failed",
   "定时任务": "Cron",
   "定时器": "Timer",
   "无头服务": "Headless service",
@@ -316,6 +340,8 @@ export default {
 
   "附件": "Attachments",
   "添加到对话": "Add to chat",
+  "选中文本操作": "Selected text actions",
+  "在右侧打开": "Open in right pane",
   "上传到服务器": "Upload to server",
   "上传中…": "Uploading…",
   "上传失败": "Upload failed",
@@ -740,8 +766,8 @@ export default {
     "Staged file verification failed: the server file size does not match",
   "暂存文件校验失败：服务器内容与本地不一致":
     "Staged file verification failed: the server content differs from the local file",
-  "这份附件不是平台暂存副本，未删除":
-    "This attachment is not a platform-staged copy, so it was not deleted",
+  "这份附件不是 Work 模式的暂存副本，未删除":
+    "This attachment is not a copy staged by Work mode, so it was not deleted",
   "暂存路径不合法，未删除": "Invalid staging path; nothing was deleted",
   "暂存路径与附件身份不匹配，未删除":
     "The staging path does not match the attachment identity; nothing was deleted",
@@ -749,8 +775,8 @@ export default {
   "服务器未连接：重连后可以重试。":
     "Server not connected — reconnect and retry.",
   "服务器未连接": "Server not connected",
-  "不是平台暂存路径，未删除":
-    "Not a platform staging path; nothing was deleted",
+  "不是 Work 模式的暂存路径，未删除":
+    "Not a Work mode staging path; nothing was deleted",
   "暂存已清理 · 需重新上传": "Staged copy removed — upload again",
   "已部署 · 暂存已清理": "Deployed · staged copy removed",
   "重新上传": "Upload again",
@@ -789,10 +815,10 @@ export default {
   "执行中": "Running",
   "执行中…": "Running…",
   "执行失败": "Failed",
-  "平台内部调整": "Internal adjustment",
-  "平台内部调整，命令未执行": "Internal adjustment; the command did not run",
+  "Work 模式内部调整": "Internal adjustment",
+  "Work 模式内部调整，命令未执行": "Internal adjustment; the command did not run",
   "未执行（权限或确认拦住）": "Not executed (blocked by permissions or approval)",
-  "{{count}} 次平台内部调整（命令未执行）":
+  "{{count}} 次Work 模式内部调整（命令未执行）":
     "{{count}} internal adjustment(s); no command was run",
   "失败": "Failed",
   "通过": "Passed",
@@ -967,6 +993,23 @@ export default {
   "重新连接失败：{{reason}}": "Reconnect failed: {{reason}}",
   "{{name}} 未连接": "{{name}} disconnected",
   "原服务器不可用": "Original server unavailable",
+  "停止任务": "Stop task",
+  "自动重连": "Auto-reconnect",
+  "打开已有对话或连接意外中断时自动重连。网络异常最多尝试 3 次，认证失败或主动断开后停止。": "Reconnect when opening an existing chat or after a dropped connection. Try up to 3 times for network errors. Stop after authentication fails or a manual disconnect.",
+  "重连中": "Reconnecting",
+  "已取消重连": "Reconnect cancelled",
+  "重连中 · {{seconds}} 秒后尝试第 {{n}} 次连接": "Reconnecting · Attempt {{n}} in {{seconds}}s",
+  "正在重连 {{name}} · 第 {{n}} 次": "Reconnecting to {{name}} · Attempt {{n}}",
+  "取消重连": "Cancel reconnect",
+  "连接恢复后即可输入，草稿已保留": "Your draft is safe. Resume typing once connected.",
+  "请先完成其他连接的指纹确认": "Resolve the other host key prompt first",
+  "连接配置已变化，请重新连接": "Connection settings changed. Please reconnect.",
+  "编辑服务器": "Edit server",
+  "编辑凭据": "Edit credential",
+  "保存并重连": "Save and reconnect",
+  "身份验证失败": "Authentication failed",
+  "请检查账号、密码或私钥，更新凭据后再重连。": "Check the username, password or private key. Update credentials and reconnect.",
+  "此凭据由 {{n}} 台服务器共用，保存后会同时更新。只想更改当前服务器，请在编辑服务器中另选凭据。": "This credential is shared by {{n}} servers. Changes apply to all of them. To update just this server, select a different credential in Edit server.",
   "可查看历史，重连后继续执行": "History is readable; reconnect to continue",
   "原服务器已删除，请选择其他服务器": "The original server was removed; choose another server",
   "收起提示": "Collapse notice",
@@ -2010,8 +2053,8 @@ export default {
   "诊断详情": "Diagnostic details",
   "{{count}} 次操作失败（展开查看原因）":
     "{{count}} operation(s) failed (expand for the reason)",
-  "平台在执行前退回了这一步，命令没有发到服务器":
-    "The platform sent this step back for adjustment before running it; the command never reached the server",
+  "Work 模式在执行前退回了这一步，命令没有发到服务器":
+    "Work mode sent this step back for adjustment before running it; the command never reached the server",
   "当前是只读模式，写操作没有执行":
     "Read-only mode is on, so the write did not run",
   "这次只做查询，写操作没有执行":
@@ -2509,7 +2552,7 @@ export default {
   "正在执行步骤": "Running steps",
   "已完成 {{n}} 个步骤": "Completed {{n}} steps",
   "已执行 {{n}} 个步骤": "Ran {{n}} steps",
-  "平台内部调整 · 未执行": "Internal adjustment · not run",
+  "Work 模式内部调整 · 未执行": "Internal adjustment · not run",
   "权限或确认拦截 · 未执行": "Blocked by policy or approval · not run",
   "拦截说明": "Block details",
   "子任务失败": "Subtask failed",

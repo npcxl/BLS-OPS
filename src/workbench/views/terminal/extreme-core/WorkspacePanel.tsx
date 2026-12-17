@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  Activity,
   BrandChromeIcon,
   ChevronsLeft,
   FileDiff,
@@ -90,6 +91,7 @@ export function WorkspacePanel({
   onRestore,
   onAddTerminalOutput,
   files,
+  monitor,
   output,
   manual,
   logs,
@@ -156,6 +158,7 @@ export function WorkspacePanel({
    */
   onAddTerminalOutput?: () => void;
   files: ReactNode;
+  monitor?: ReactNode;
   output: ReactNode;
   manual: ReactNode;
   logs: ReactNode;
@@ -224,6 +227,7 @@ export function WorkspacePanel({
     { label: string; icon: IconComponent; badge?: ReactNode }
   > = {
     files: { label: t("远程文件"), icon: FolderOpen },
+    monitor: { label: t("Service monitor"), icon: Activity },
     terminal: {
       label: t("终端"),
       icon: SquareTerminal,
@@ -302,7 +306,7 @@ export function WorkspacePanel({
     : visibleTabs[0] ?? (FILE_CHANGES_VISIBLE ? tab : "files");
 
   /**
-   * 标签栏右侧的固定入口（远程文件 / 终端 / 日志 / 文件变更）。
+   * 标签栏右侧的固定入口。
    *
    * 分栏与完整视图两处都用同一份，免得两边入口数量悄悄走歪。
    */
@@ -312,6 +316,12 @@ export function WorkspacePanel({
         tabs={items}
         activeTab={activeTab}
         onSelect={(id) => onTabChange(id as WorkspacePane)}
+      />
+      <ToolbarIcon
+        label={t("Service monitor")}
+        icon={Activity}
+        active={activeTab === "monitor"}
+        onClick={() => visibleTabs.includes("monitor") ? onTabChange("monitor") : onOpenPaneTab("monitor")}
       />
       <ToolbarIcon label={t("远程文件")} icon={FolderOpen} onClick={() => onOpenPaneTab("files")} />
       <ToolbarIcon
@@ -509,7 +519,7 @@ export function WorkspacePanel({
           {/*
            * 顶部一行：服务器名 · 固定入口图标 · 展开 / 收起。
            *
-           * 四个入口（远程文件 / 终端 / 日志 / 变更）原来挂在标签行右侧，
+           * 固定入口原来挂在标签行右侧，
            * 把标签挤得只剩一小截；移到「展开」左边后，标签行整行留给标签，
            * 展开也只留图标（文字放 tooltip）。
            */}
@@ -540,6 +550,12 @@ export function WorkspacePanel({
       {/* `min-w-0 overflow-hidden`：长路径 / 长文件名只能在自己的区域截断，不能撑宽右栏。 */}
       {activeTab === "changes" && (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{changes}</div>
+      )}
+
+      {visibleTabs.includes("monitor") && (
+        <div className={activeTab === "monitor" ? "min-h-0 min-w-0 flex-1 overflow-hidden" : "hidden"}>
+          {monitor}
+        </div>
       )}
 
       {activeTab === "files" && (

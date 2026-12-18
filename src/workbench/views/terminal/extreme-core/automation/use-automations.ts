@@ -69,6 +69,7 @@ export function useAutomations() {
     const token = ++request.current;
     try {
       const rows = await automationApi.list();
+      if (!Array.isArray(rows)) throw new Error(i18n.t("无法读取自动化任务列表"));
       if (token === request.current) {
         setJobs(rows);
         setError("");

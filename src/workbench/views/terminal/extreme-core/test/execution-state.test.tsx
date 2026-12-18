@@ -76,7 +76,8 @@ it("全被拦截时：折叠标题、展开明细与任务列表都说「未执�
     );
     const head = holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
     // 不再出现「已执行 6 个步骤 · 6 个未执行」这种自相矛盾。
-    expect(head.textContent).toContain("6 项操作");
+    expect(head.textContent).toContain("本批操作");
+    expect(head.textContent).not.toContain("项成功");
     expect(head.textContent).toContain("6 项未执行");
     expect(head.textContent).not.toContain("已执行");
     expect(holder.textContent).not.toContain("已跳过");

@@ -17,8 +17,9 @@ export function automationRequest(text: string, attachments: ExtremeAttachment[]
   if (!prose || /^(?:请)?(?:取消|删除|暂停|停止|不要|不用|别再|如何|怎么|为什么|是否|查询|查看自动化|cancel|delete|how\b)/i.test(prose)
     || /(?:昨天|前天|刚才|已于|[?？]$|了吗$|了没$|yesterday)/i.test(prose)) return null;
   const parsed = parseSchedule(prose.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|(?<!\d)\/[\w./+-]+/g, " "), now);
-  const scheduled = /定时|自动化任务|预约|计划于|每天|每周|明天|后天|今晚|明晚|明早|schedule|tomorrow/i.test(prose)
-    || parsed.matched;
+  const explicit = /定时|自动化任务|预约|计划于|每天|每周|明天|后天|今晚|明晚|明早|schedule|tomorrow/i.test(prose);
+  // A log timestamp or historical range alone is not a request to schedule work.
+  const scheduled = explicit || (parsed.matched && (parsed.dueAt > 0 || parsed.schedule.frequency !== "once"));
   const deploy = /部署|更新|替换|发布|上线|deploy|publish|update|release/i.test(prose)
     && !/(?:检查|查看|获取|确认|监控|分析).{0,8}(?:更新|发布|部署)(?:状态|日志|记录|历史|情况|结果|是否|失败)/.test(prose);
   if (!scheduled || (!deploy && !/巡检|检查|检测|监控|统计|报告|查看|汇总|分析|审计|备份|执行|自动化任务|check|inspect|audit/i.test(prose))) return null;

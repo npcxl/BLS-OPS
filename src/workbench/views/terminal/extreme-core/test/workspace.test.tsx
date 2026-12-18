@@ -233,9 +233,8 @@ it("keeps chat pinned when task panel expands or collapses without falsely relea
 it("shows one status per task in both layouts, prioritizing pending approval", async () => {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
-  const railKey = "bls-ops.extreme-task-rail-collapsed.v1";
-  const previousRail = localStorage.getItem(railKey);
-  localStorage.removeItem(railKey);
+  const previousRail = useExtremeStore.getState().railCollapsed;
+  useExtremeStore.setState({ railCollapsed: false });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const renderSidebar = (attentionById: Record<string, "waiting" | "failed">) => root.render(
     <TaskSidebar
@@ -273,8 +272,9 @@ it("shows one status per task in both layouts, prioritizing pending approval", a
     expect(statuses()).toEqual(["waiting"]);
     expect(holder.querySelector('[role="option"]')?.getAttribute("aria-label")).toContain("Pending confirmation");
 
-    const collapse = holder.querySelector<HTMLButtonElement>('[aria-label="Collapse sidebar"]')!;
-    await act(async () => collapse.click());
+    // Sidebar visibility is controlled by the navigation rail outside TaskSidebar.
+    await act(async () => useExtremeStore.setState({ railCollapsed: true }));
+    expect(holder.querySelector('[data-collapsed="true"]')).toBeTruthy();
     expect(statuses()).toEqual(["waiting"]);
 
     await act(async () => renderSidebar({ first: "failed" }));
@@ -282,8 +282,7 @@ it("shows one status per task in both layouts, prioritizing pending approval", a
   } finally {
     await act(async () => root.unmount());
     holder.remove();
-    if (previousRail === null) localStorage.removeItem(railKey);
-    else localStorage.setItem(railKey, previousRail);
+    useExtremeStore.setState({ railCollapsed: previousRail });
     vi.unstubAllGlobals();
   }
 });

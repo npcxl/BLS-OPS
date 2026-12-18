@@ -55,12 +55,19 @@ export function parseSchedule(text: string, now: Date) {
     /每天|每日|daily|every day/i.test(text) ? "daily" : "once";
   const minutes = every ? num(every[1] ?? "1") * (/小时|hour/i.test(every[2]) ? 60 : 1) : 60;
   const schedule: Schedule = { frequency, minutes: Number.isSafeInteger(minutes) ? minutes : 0, until: 0 };
-  const clocks = Array.from(text.matchAll(clock));
+  // In “周一九点” the first numeral belongs to the weekday, not the hour.
+  const clockText = text.replace(new RegExp(weekday.source, "gi"), " ")
+    .replace(/(?:多|少|有|这|那|每|差|(?<!明)早|(?<!明|今)晚)一点(?!半|一刻|三刻|\d)/g, " ");
+  const clocks = Array.from(clockText.matchAll(clock));
   const later = Array.from(text.matchAll(offset));
   const dates = Array.from(text.matchAll(date));
   const matched = !!(clocks.length || later.length || week || frequency !== "once" || dates.length);
   const outcome = (dueAt = 0) => ({ schedule, matched, dueAt: Number.isFinite(dueAt) && dueAt > +now && dueAt < 8640000000000000 ? dueAt : 0 });
   if (clocks.length + later.length > 1 || dates.length > 1 || /北京时间|UTC|GMT|纽约时间|东京时间|每年|每季度/i.test(text)) return outcome();
+  if (week && (weekday.test(text.replace(weekday, " ")) && frequency !== "weekdays"
+      || /明天|后天|明晚|明早|tomorrow/i.test(text))) return outcome();
+  if (frequency !== "weekdays" && /(?:周|星期)[一二三四五六日天1-7]\s*[、和到至]\s*[一二三四五六日天1-7]/.test(text)) return outcome();
+  if (every && later.length) return outcome();
   if (later.length) {
     if (dates.length || week || /明天|后天|今晚/.test(text)) return outcome();
     const m = later[0];
@@ -80,7 +87,7 @@ export function parseSchedule(text: string, now: Date) {
   const monthDay = text.match(/每月(\d{1,2}|[一二三四五六七八九十]+)[日号]/);
   if (dates.length) {
     const [, year, month, day] = dates[0];
-    if (week || /明天|后天|今晚/.test(text)) return outcome();
+    if (week || /明天|后天|今晚|明早|明晚|tomorrow/i.test(text)) return outcome();
     when.setFullYear(year ? +year : now.getFullYear(), +month - 1, +day);
     if (when.getMonth() !== +month-1 || when.getDate() !== +day) return outcome();
   } else if (monthDay) {
@@ -105,7 +112,7 @@ export function parseSchedule(text: string, now: Date) {
   when.setHours(hour,minute,0,0);
   if (+when<=+now && !dates.length && !/今天|今晚|本周|这周/.test(text)) {
     if (frequency==="daily" || frequency==="weekdays") when.setDate(when.getDate()+1);
-    if (frequency==="weekly" || week) when.setDate(when.getDate()+7);
+    else if (frequency==="weekly" || week) when.setDate(when.getDate()+7);
   }
   if (frequency==="weekdays") while ([0,6].includes(when.getDay())) when.setDate(when.getDate()+1);
   if (when.getHours()!==hour || when.getMinutes()!==minute) return outcome();

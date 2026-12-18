@@ -5,6 +5,14 @@ import { parseSchedule, upcoming } from "./schedule";
 describe("自动化时间与任务识别",()=>{
   const at=(day:number,hour:number,minute=0)=>new Date(2026,11,day,hour,minute);
   const now=at(18,14,30);
+  it("识别周几和小时的边界，不把并列日期合成一次排期",()=>{
+    expect(parseSchedule("每周一九点巡检",now).dueAt).toBe(+at(21,9));
+    expect(parseSchedule("周一至周五上午九点检查",now).dueAt).toBe(+at(21,9));
+    expect(parseSchedule("每周一、三下午五点巡检",now).dueAt).toBe(0);
+    expect(parseSchedule("明天和周一下午五点巡检",now).dueAt).toBe(0);
+    expect(automationRequest("检查一下今天 13:00 的日志",[],now)).toBeNull();
+    expect(automationRequest("检查多一点服务",[],now)).toBeNull();
+  });
   it.each([
     ["明天下午五点半更新",19,17,30],["下午五点一刻部署",18,17,15],["下周一早上九点巡检",21,9,0],
     ["每个工作日上午九点检查",21,9,0],["每周五下午三点检查",18,15,0],

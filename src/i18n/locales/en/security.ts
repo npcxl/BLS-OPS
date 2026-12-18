@@ -1,4 +1,7 @@
 export default {
+  "无法读取安全中心数据": "Could not load Security Center data",
+  "最近投递": "Latest delivery",
+  "通知预览": "Notification preview",
   "批量选择日志": "Select multiple logs",
   "单独配置日志": "Configure one log",
   "例如，生产值班组": "Example: Production on-call",

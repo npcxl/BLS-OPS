@@ -15,7 +15,7 @@ const labels: Record<string, string> = {
   ssh_failure: "SSH 认证失败", collection_gap: "日志存在缺口", collection_disconnected: "采集连接中断",
   collection_pressure: "采集内存紧张", collection_sampled: "采集超出预算", collection_error: "采集器异常",
   open: "待处理", ack: "已认领", false_positive: "误报", closed: "已关闭", recovered: "采集已恢复",
-  queued: "排队中", accepted: "邮件服务已接受", failed: "投递失败", merged: "已合并提醒",
+  queued: "排队中", accepted: "已受理", failed: "投递失败", merged: "已合并提醒",
   sending: "发送中", unknown: "投递状态未知", cancelled: "已取消", running: "正在研判",
   direct: "直连", unverified: "来源未经核实", trusted_proxy: "可信代理配置",
   lua: "Lua 安全事件", access: "网关访问日志", auth: "SSH 认证日志", service: "服务错误日志",
@@ -56,6 +56,9 @@ export function useSecurityCenter(visible: boolean) {
     const token = ++seq.current;
     try {
       const rows = await securityApi.snapshot();
+      if (!Array.isArray(rows?.watches) || !Array.isArray(rows.incidents) || !Array.isArray(rows.history)) {
+        throw new Error(i18n.t("无法读取安全中心数据"));
+      }
       if (token === seq.current) { setData(rows); setReady(true); setError(""); }
     } catch (cause) {
       if (token === seq.current) setError(String(cause));

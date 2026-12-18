@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
 import { useDomainStore } from "@/stores/domain-store";
 import { useExtremeStore } from "@/stores/extreme-store";
+import { useSessionStore } from "@/stores/session-store";
 import { enterExtremeForServer } from "../enter-extreme";
 import { label, type SecurityCenterState } from "./use-security";
 import { ChannelPicker, NotificationPanel } from "./NotificationPanel";
@@ -29,6 +30,7 @@ export function QuickWatch({ center, target, busy, setBusy }: {
   const connections = useExtremeStore((s) => s.connections);
   const current = useExtremeStore((s) => s.serverId);
   const session = useExtremeStore((s) => s.sessionId);
+  const sessions = useSessionStore((s) => s.sessions);
   const [extra, setExtra] = useState<string[]>([]);
   const [found, setFound] = useState<Record<string,Choice[]>>({});
   const [errors, setErrors] = useState<Record<string,string>>({});
@@ -43,15 +45,17 @@ export function QuickWatch({ center, target, busy, setBusy }: {
   const [retry,setRetry] = useState(0);
   const lock = useRef(false);
   const ids = useMemo(() => [target, ...extra], [target,extra]);
-  const sessionKey = JSON.stringify(ids.map((id) => [id,connections[id]?.sessionId || (id===current && session) || ""]));
-  const connected = (id:string) => !!(connections[id]?.sessionId || (id===current && session));
+  const sessionFor = (id: string) => connections[id]?.sessionId || (id === current && session)
+    || Object.values(sessions).find((s) => s.serverId === id && s.status === "connected")?.sessionId || "";
+  const sessionKey = JSON.stringify(ids.map((id) => [id, sessionFor(id)]));
+  const connected = (id: string) => !!sessionFor(id);
   const name = (id:string) => servers.find((s) => s.id===id)?.name || id;
   const known = center.data.watches;
   const [probing, setProbing] = useState(false);
   useEffect(() => {
     let stale = false;
     const targets = (JSON.parse(sessionKey) as [string,string][]).filter(([,sid])=>sid);
-    setProbing(true); setErrors({}); setFound({});
+    setProbing(true); setErrors({}); setFound({}); setConfirm(false);
     void Promise.all(targets.map(async ([id]) => {
       try {
         const preview=await securityApi.probe(id);
@@ -68,7 +72,7 @@ export function QuickWatch({ center, target, busy, setBusy }: {
   const pending = included.filter((row)=>!existing(row) && !results[row.id]?.saved);
   const routes = center.data.channels?.filter((ch)=>!!ch.enabled && channels.includes(ch.id)) ?? [];
   const execute = async (once:boolean) => {
-    if(lock.current)return;
+    if(lock.current || probing || (!once && routes.length !== channels.length)) return;
     lock.current=true;setBusy(true);setConfirm(false);
     const list=once?included:pending;
     const saved:string[]=[];

@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { securityApi, type SecuritySnapshot, type Watch, type Incident } from "@/api/security-center";
+import { notifications, securityApi, type SecuritySnapshot, type Watch, type Incident } from "@/api/security-center";
 import { useDomainStore } from "@/stores/domain-store";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { i18n } from "@/i18n";
@@ -108,6 +108,21 @@ describe("安全中心值守任务", () => {
     expect(document.body.textContent).toContain("值守详情");
     expect(securityApi.watch).not.toHaveBeenCalled();
     expect(securityApi.apply).not.toHaveBeenCalled();
+  });
+
+  it("发送真实通知前先确认，取消不调用渠道，确认后只调用一次", async () => {
+    data.channels = [{ id: "team", name: "值班组", enabled: 1, kind: "wecom" }];
+    const action = vi.spyOn(notifications, "action").mockResolvedValue(undefined);
+    await open();
+    await click("通知渠道");
+    await click("发送测试通知");
+    expect(action).not.toHaveBeenCalled();
+    await click("取消");
+    expect(action).not.toHaveBeenCalled();
+    await click("发送测试通知");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(action).toHaveBeenCalledWith("team", "test");
   });
 
   it("关联事件同时匹配服务器和来源，处理后可以回到当前值守", async () => {

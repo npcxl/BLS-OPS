@@ -78,8 +78,8 @@ export function EventDetail({ item, center, onChat, serverName }: {
         <p className="break-all text-11 text-fg-muted">{dateText(e.slot * 1000)} {e.reference}</p>
       </div>)}
     </div>
-    <p className="mt-3 break-all text-12 text-fg-muted">{t("邮件通知")} · {item.delivery ? [label(delivery[0]), ...delivery.slice(1)].join(" ") : t("未触发")}</p>
-    <Button size="sm" className="mt-1" aria-expanded={preview} onClick={() => setPreview(!preview)}>{t("邮件预览")}</Button>
+    <p className="mt-3 break-all text-12 text-fg-muted">{t("最近投递")} · {item.delivery ? [label(delivery[0]), ...delivery.slice(1)].join(" ") : t("未触发")}</p>
+    <Button size="sm" className="mt-1" aria-expanded={preview} onClick={() => setPreview(!preview)}>{t("通知预览")}</Button>
     {preview && <div className="my-2 break-all rounded-lg bg-fg/[0.04] p-2 text-12">
       <b>[BLS-OPS] {item.status === "recovered" ? "recovered" : "P" + item.severity} {item.signal}</b>
       <p>{t("服务器编号")} {item.serverId}</p>

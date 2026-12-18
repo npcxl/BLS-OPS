@@ -346,6 +346,8 @@ export interface ChatPrefs {
   picked: PickedContext[];
   /** 选中的模型（provider id）；`null` = 用默认提供方。 */
   providerId: string | null;
+  /** 当前会话选中的具体型号，未选时使用该连接的默认型号。 */
+  providerModel?: string;
   /** false = 跟随超能模式默认值（设置页改默认时同步跟着变）。 */
   contextCustom?: boolean;
   outputCustom?: boolean;
@@ -379,6 +381,7 @@ function normalizePrefs(value: unknown): ChatPrefs {
     output?: unknown;
     picked?: unknown;
     providerId?: unknown;
+    providerModel?: unknown;
     contextCustom?: unknown;
     outputCustom?: unknown;
   };
@@ -405,7 +408,8 @@ function normalizePrefs(value: unknown): ChatPrefs {
   // 旧记录没有标志：当时的值就是用户显式选的，按“自定义”保留。
   const contextCustom = raw.contextCustom === false ? false : true;
   const outputCustom = raw.outputCustom === false ? false : true;
-  return { context, output, picked, providerId, contextCustom, outputCustom };
+  const providerModel = providerId && typeof raw.providerModel === "string" ? raw.providerModel.trim() : "";
+  return { context, output, picked, providerId, ...(providerModel && { providerModel }), contextCustom, outputCustom };
 }
 
 function readChatPrefs(): Record<string, ChatPrefs> {
@@ -969,7 +973,7 @@ export interface ExtremeState {
   removePicked: (id: string) => void;
   clearPicked: () => void;
   /** 选模型：`null` = 默认提供方。下一条消息生效。 */
-  setProviderId: (id: string | null) => void;
+  setProviderId: (id: string | null, model?: string) => void;
   /** 按模型记住的思考强度与上下文预算（跨会话默认值，key 见 `modelKey`）。 */
   modelSettings: Record<string, ModelSetting>;
   /** 当前会话对某个模型的覆盖（「自定义」）；没有条目 = 跟随模型默认。 */
@@ -1021,6 +1025,8 @@ export interface ExtremeState {
   /** 任务历史浮层开关（由统一应用标题栏与超能侧栏共用）。 */
   historyOpen: boolean;
   setHistoryOpen: (open: boolean) => void;
+  chatSearchOpen: boolean;
+  setChatSearchOpen: (open: boolean) => void;
   /** 统一标题栏触发右栏收起/展开的请求序号（交由 usePane 同步处理外拖窗口宽度回收）。 */
   paneToggleRequest: number;
   requestPaneToggle: () => void;
@@ -1403,6 +1409,8 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   reports: {},
   historyOpen: false,
   setHistoryOpen: (historyOpen) => set({ historyOpen }),
+  chatSearchOpen: false,
+  setChatSearchOpen: (chatSearchOpen) => set({ chatSearchOpen }),
   paneToggleRequest: 0,
   requestPaneToggle: () => set((state) => ({ paneToggleRequest: state.paneToggleRequest + 1 })),
   openExtremeMode: (resolveSession) => {
@@ -1923,7 +1931,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
 
   exit: () => {
     const state = get();
-    set({ active: false, workspaces: captureWorkspace(state) });
+    set({ active: false, chatSearchOpen: false, workspaces: captureWorkspace(state) });
   },
 
   close: () => {
@@ -1946,6 +1954,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     }
     set({
       active: false,
+      chatSearchOpen: false,
       workspaceId: null,
       workspaces: rest,
       lastWorkspaceByServer,
@@ -2590,9 +2599,9 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       writeChatPrefs(map);
       return { chatPrefs: next, chatPrefsByWorkspace: map };
     }),
-  setProviderId: (providerId) =>
+  setProviderId: (providerId, model) =>
     set((state) => {
-      const next: ChatPrefs = { ...state.chatPrefs, providerId };
+      const next: ChatPrefs = { ...state.chatPrefs, providerId, providerModel: providerId ? model : undefined };
       const map = state.workspaceId
         ? { ...state.chatPrefsByWorkspace, [state.workspaceId]: next }
         : state.chatPrefsByWorkspace;

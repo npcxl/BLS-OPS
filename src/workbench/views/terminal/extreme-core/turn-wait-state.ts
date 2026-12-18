@@ -201,6 +201,7 @@ export function stripInternalPlanChatter(text: string): string {
 }
 
 export interface UnfinishedPlanSummary {
+  attempted?: boolean;
   count: number;
   reason: string | null;
 }
@@ -258,5 +259,8 @@ export function summarizeUnfinishedPlan(input: {
 
   const reason =
     explicitInterrupt || outcomeReason || blockedStepReason || terminalResultReason || null;
-  return { count: unexecuted.length, reason };
+  const attempted = unexecuted.some((item) => input.task?.steps.some((step) =>
+    step.planStepId === item.id && step.category !== "internal" && step.category !== "denied" &&
+    (step.state === "success" || step.state === "failed" || step.stale)));
+  return { count: unexecuted.length, reason, ...(attempted ? { attempted: true } : {}) };
 }

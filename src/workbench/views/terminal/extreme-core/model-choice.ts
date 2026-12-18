@@ -14,6 +14,8 @@ export interface ProviderChoice {
   id: string;
   /** 配置名：菜单里的分组标题。 */
   name: string;
+  baseUrl?: string;
+  configuredModel?: string;
   model: string;
   isDefault: boolean;
   updatedAt: number;
@@ -22,12 +24,9 @@ export interface ProviderChoice {
   /** 后端声明的输入预算档位（升序）；空 = 只有「自动」。 */
   budgets: number[];
   efforts: ReasoningEffort[];
-  /**
-   * 能力是否有依据（内置表命中或用户声明）。
-   *
-   * false = 这个模型名后端没登记过：思考强度与上下文菜单只剩「默认 / 自动」，
-   * 界面要说明原因并指到设置页，不能让它看起来像功能坏了。
-   */
+  /** 支持思考不一定开放强度设置。 */
+  supportsReasoning?: boolean;
+  canDiscover?: boolean;
   capabilityKnown: boolean;
 }
 
@@ -56,7 +55,7 @@ export type EffortChoice = ReasoningEffort | "auto";
  */
 export interface ModelSelection {
   providerId: string | null;
-  /** 供应商配置里的模型名（只用于按模型记忆的设置键）。 */
+  /** 本次请求锁定的模型 ID。 */
   model: string;
   effort: EffortChoice;
   contextBudget: number | null;
@@ -181,6 +180,7 @@ export function matchBudget(value: number, budgets: readonly number[]): number |
 
 export function formatTokens(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0";
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
   if (value >= 1024 * 1024) return `${Math.round(value / (1024 * 1024))}M`;
   if (value < 1024) return `${Math.round(value)}`;
   return `${Math.round(value / 1024)}K`;
@@ -192,7 +192,10 @@ export function contextLabel(budget: number | null): string {
 }
 
 /** 设置按**模型**记住（换会话不换模型就沿用上次选择）。 */
-export function modelKey(providerId: string | null, model: string): string {
+export function modelKey(providerId: string | null, model: string, configuredModel?: string): string {
+  if (providerId && configuredModel && model !== configuredModel) {
+    return "variant:" + JSON.stringify([providerId, model]);
+  }
   return providerId ? `p:${providerId}` : `m:${model}`;
 }
 

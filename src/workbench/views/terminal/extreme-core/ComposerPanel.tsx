@@ -17,7 +17,6 @@ import PromptBar, {
 } from "@/components/ui/prompt-bar";
 import { FileKindIcon } from "./FileKindIcon";
 import { PERMISSION_HINT, type PermissionMode } from "./permissions";
-import { EC } from "./theme";
 import { PICKED_KIND_LABEL, type ContextMode, type DraftTextCard, type PickedContext } from "./chat-context";
 import { OperationFeedback } from "./OperationFeedback";
 import { ComposerMenu } from "./ComposerMenu";
@@ -38,6 +37,12 @@ import {
   type ModelSelection,
   type ProviderChoice,
 } from "./model-choice";
+import { AiBrand } from "@/workbench/ai-brand";
+import { ChatModelMenu } from "@/workbench/ai-models";
+import { FreeBadge } from "@/workbench/free-model-catalog";
+import { ConnectPreset } from "@/workbench/settings-ai";
+import type { ProviderSetup } from "@/workbench/ai-provider-presets";
+import { useFreeIds } from "@/stores/free-models";
 
 export interface ComposerPanelProps {
   extraCommands?: PromptBarCommand[];
@@ -112,7 +117,8 @@ export interface ComposerPanelProps {
   providers: ProviderChoice[];
   /** 这条会话选中的模型；`null` = 默认提供方。 */
   providerId: string | null;
-  onProviderChange: (id: string | null) => void;
+  providerModel?: string;
+  onProviderChange: (id: string | null, model?: string) => void;
   /** 按模型记住的上下文预算与思考强度。 */
   modelSettings: Record<string, ModelSetting>;
   onModelSettingChange: (key: string, patch: Partial<ModelSetting>) => void;
@@ -212,6 +218,7 @@ function PermissionSelect({
 function ContextSelects({
   contextMode,
   onContextModeChange,
+  contextWindow,
   budget,
   budgets,
   onBudgetChange,
@@ -219,6 +226,7 @@ function ContextSelects({
 }: {
   contextMode: ContextMode;
   onContextModeChange: (mode: ContextMode) => void;
+  contextWindow: number;
   budget: number | null;
   budgets: number[];
   onBudgetChange: (budget: number | null) => void;
@@ -228,6 +236,10 @@ function ContextSelects({
   const runningHint = running
     ? t("下一条消息生效；正在跑的任务沿用启动时的模型与设置。")
     : undefined;
+  const windowHint = contextWindow > 0
+    ? t("上下文窗口 {{tokens}} Token，输入预算为回复和工具调用预留空间。", { tokens: contextWindow.toLocaleString() })
+    : t("服务商未返回上下文上限，使用保守的输入预算。可在高级设置中手动指定。");
+  const autoLabel = contextWindow > 0 ? t("自动") + " · " + formatTokens(contextWindow) : t("自动");
 
   return (
     <>
@@ -262,20 +274,21 @@ function ContextSelects({
           variant="menu"
           className="shrink-0"
           ariaLabel={t("上下文长度")}
-          title={runningHint ?? t("上下文长度")}
+          menuMinWidth={254}
+          title={runningHint ?? windowHint}
           value={budget === null ? "auto" : String(budget)}
           onChange={(value) => onBudgetChange(value === "auto" ? null : Number(value))}
           options={[
-            { value: "auto", label: t("自动") },
+            { value: "auto", label: autoLabel, description: windowHint },
             ...budgets.map((value) => ({ value: String(value), label: formatTokens(value) })),
           ]}
         />
       ) : (
         <span
           className="shrink-0 px-1 text-10 text-fg-subtle"
-          title={t("该模型未登记上下文档位：请到左栏「设置」里填上下文窗口")}
+          title={windowHint}
         >
-          {t("自动（由模型决定）")}
+          {autoLabel}
         </span>
       )}
     </>
@@ -334,6 +347,7 @@ export function ComposerPanel({
   onRemoveTextCard,
   providers,
   providerId,
+  providerModel,
   onProviderChange,
   modelSettings,
   onModelSettingChange,
@@ -353,6 +367,8 @@ export function ComposerPanel({
   const sendModeAnchorRef = useRef<HTMLButtonElement | null>(null);
   const [sendModeOpen, setSendModeOpen] = useState(false);
   const provider = effectiveProvider(providers, providerId);
+  const freeIds = useFreeIds(provider?.baseUrl);
+  const [setup, setSetup] = useState<ProviderSetup | null>(null);
   const defaultEffortChoice = useExtremeSettingsStore((state) => state.defaultEffort);
   const defaultBudgetChoice = useExtremeSettingsStore((state) => state.defaultBudget);
   const sendShortcut = useExtremeSettingsStore((state) => state.sendShortcut);
@@ -377,7 +393,7 @@ export function ComposerPanel({
           alt: altSendKey,
         });
   const setting = provider
-    ? modelSettings[modelKey(provider.id, provider.model)] ?? {
+    ? modelSettings[modelKey(provider.id, provider.model, provider.configuredModel)] ?? {
         effort: defaultEffortChoice,
         budget: defaultBudgetChoice,
       }
@@ -541,7 +557,7 @@ export function ComposerPanel({
    */
   const buildSelection = (): ModelSelection => ({
     providerId: provider?.id ?? providerId,
-    model: provider?.model ?? "",
+    model: provider?.model ?? providerModel ?? "",
     effort: activeEffort,
     contextBudget: budget,
   });
@@ -571,6 +587,7 @@ export function ComposerPanel({
 
   return (
     <div className="extreme-core-composer-wrap shrink-0">
+      {setup && <ConnectPreset item={setup} onConnected={onProviderChange} onClose={() => setSetup(null)} />}
       {/* `data-extreme-composer`：编辑 / 引用后页面靠它把光标送回输入框末尾。 */}
       {/* 与正文同一把尺子：不封顶，随容器铺满（两侧留白由 `extreme-core-composer` 的内边距控制）。 */}
       <div data-extreme-composer className="extreme-core-composer mx-auto w-full">
@@ -677,15 +694,27 @@ export function ComposerPanel({
           models={models}
           defaultModel={providerId ?? provider?.id ?? ""}
           modelValue={providerId ?? provider?.id ?? ""}
-          onModelChange={(model) => {
-            if (model.key !== providerId) onProviderChange(model.key);
-          }}
+          modelIcon={provider ? <AiBrand baseUrl={provider.baseUrl} model={provider.model} size={20} /> : undefined}
+          modelBadge={provider && freeIds.includes(provider.model) ? <FreeBadge /> : null}
+          renderModelMenu={(close) => (
+            <ChatModelMenu providers={providers} active={provider} onSetup={(item) => {
+              close();
+              setSetup(item);
+            }} onPick={(id, model) => {
+              const chosen = providers.find((p) => p.id === id);
+              onProviderChange(id, model === chosen?.configuredModel ? undefined : model);
+              close();
+            }} />
+          )}
           efforts={effortChoices.map((choice) => choice.label)}
+          effortHint={provider?.supportsReasoning
+            ? t("该模型支持思考。服务商未提供可选强度，使用默认值。")
+            : undefined}
           defaultEffort={defaultEffort}
           effortValue={defaultEffort}
           onEffortChange={(label) => {
             const effort = effortChoices.find((choice) => choice.label === label)?.value;
-            if (effort && provider) onModelSettingChange(modelKey(provider.id, provider.model), { effort });
+            if (effort && provider) onModelSettingChange(modelKey(provider.id, provider.model, provider.configuredModel), { effort });
           }}
           busy={busy}
           sendOnModEnter={sendShortcut === "mod-enter"}
@@ -773,26 +802,14 @@ export function ComposerPanel({
         </fieldset>
 
         <div className="extreme-core-composer-meta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pt-1">
-          {/*
-           * 能力未登记就明说：后端不认识这个模型名时，思考强度只剩「默认」、
-           * 上下文只剩「自动」，不说清楚会被当成功能坏了。修的地方在设置页。
-           */}
-          {provider && !provider.capabilityKnown ? (
-            <span
-              className="rounded-full px-2 py-0.5 text-10"
-              style={{ background: EC.surfaceRaised, color: "rgb(var(--warning))" }}
-              title={t("该模型未登记能力：请到左栏「设置」里填上下文窗口与思考强度档位")}
-            >
-              {t("能力未登记")}
-            </span>
-          ) : null}
           <ContextSelects
+            contextWindow={provider?.contextWindow ?? 0}
             contextMode={contextMode}
             onContextModeChange={onContextModeChange}
             budget={budget}
             budgets={budgets}
             onBudgetChange={(next) => {
-              if (provider) onModelSettingChange(modelKey(provider.id, provider.model), { budget: next });
+              if (provider) onModelSettingChange(modelKey(provider.id, provider.model, provider.configuredModel), { budget: next });
             }}
             running={running}
           />

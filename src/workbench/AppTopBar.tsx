@@ -318,9 +318,9 @@ export function AppTopBar() {
       {/* 右侧统一工具按钮 + 超能上下文按钮 + 原生窗口控制 */}
       <div className="ml-auto flex shrink-0 items-center gap-1" data-tauri-drag-region="false">
         <ToolbarIcon
-          label={t("Search actions, servers, tasks…")}
+          label={extremeActive ? t("搜索对话") : t("Search actions, servers, tasks…")}
           icon={Search}
-          onClick={() => setCommandPaletteOpen(true)}
+          onClick={() => extremeActive ? useExtremeStore.getState().setChatSearchOpen(true) : setCommandPaletteOpen(true)}
         />
         <Select
           variant="menu"

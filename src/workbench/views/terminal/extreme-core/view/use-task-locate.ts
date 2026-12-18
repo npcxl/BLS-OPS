@@ -10,12 +10,10 @@ import type { MessageWindowController } from "../use-message-window";
 import type { CommandOutputTarget } from "./CommandOutput";
 import type { TFn } from "./helpers";
 
-export interface HistoryLocateTarget {
+export type HistoryLocateTarget = {
   workspaceId: string;
-  taskId: string;
-  messageId?: string;
   nonce: number;
-}
+} & ({ taskId: string; messageId?: string } | { taskId?: never; messageId: string });
 
 export interface UseTaskLocateDeps {
   active: boolean;
@@ -74,7 +72,7 @@ export function useTaskLocate(deps: UseTaskLocateDeps): void {
           workspaceId: historyFocus.workspaceId,
           taskId: historyFocus.taskId,
           messageId: historyFocus.messageId ?? null,
-          openOutput: true,
+          openOutput: Boolean(historyFocus.taskId),
           nonce: historyFocus.nonce,
         }
       : focusTaskRequest
@@ -139,13 +137,15 @@ export function useTaskLocate(deps: UseTaskLocateDeps): void {
       (req.messageId
         ? messages.find((item) => item.id === req.messageId)
         : undefined) ??
-      messages.find((item) => item.taskId === req.taskId) ??
-      messages.find((item) =>
-        item.parts?.some((part) => "taskId" in part && part.taskId === req.taskId),
-      );
+      (req.taskId ? messages.find((item) => item.taskId === req.taskId) ??
+        messages.find((item) =>
+          item.parts?.some((part) => "taskId" in part && part.taskId === req.taskId),
+        ) : undefined);
+
+    const missingText = req.taskId ? t("未找到该次执行对应的对话消息。") : t("未找到这条对话消息。");
 
     // 同步右侧执行输出到本次历史/通知指向的执行（绝不回退最新执行或沿用其他对话选择）。
-    if (workspaceId && outputSyncedRef.current !== req.key) {
+    if (req.taskId && workspaceId && outputSyncedRef.current !== req.key) {
       const taskBelongsHere =
         Boolean(targetMessage) ||
         state.tasks[req.taskId]?.workspaceId === workspaceId;
@@ -172,7 +172,7 @@ export function useTaskLocate(deps: UseTaskLocateDeps): void {
           return;
         }
         consume();
-        setNotice(t("未找到该次执行对应的对话消息。"));
+        setNotice(missingText);
       }, 180);
       return () => {
         if (missingTimerRef.current !== null) {
@@ -187,7 +187,6 @@ export function useTaskLocate(deps: UseTaskLocateDeps): void {
     let cancelled = false;
     let tries = 0;
     let pollTimer: number | null = null;
-    let flashTimer: number | null = null;
 
     const findMessageNode = (): HTMLElement | null => {
       const id = `extreme-message-${targetMessage.id}`;
@@ -209,7 +208,8 @@ export function useTaskLocate(deps: UseTaskLocateDeps): void {
         stickToBottom.current = false;
         node.scrollIntoView({ block: "center", behavior: "smooth" });
         node.classList.add("extreme-core-locate-flash");
-        flashTimer = window.setTimeout(() => {
+        // consume 会立即清理本轮定位 effect，高亮仍需独立结束。
+        window.setTimeout(() => {
           node.classList.remove("extreme-core-locate-flash");
         }, 1400);
         consume();
@@ -218,7 +218,7 @@ export function useTaskLocate(deps: UseTaskLocateDeps): void {
       tries += 1;
       if (tries > 20) {
         consume();
-        setNotice(t("未找到该次执行对应的对话消息。"));
+        setNotice(missingText);
         return;
       }
       pollTimer = window.setTimeout(tick, 30);
@@ -228,7 +228,6 @@ export function useTaskLocate(deps: UseTaskLocateDeps): void {
     return () => {
       cancelled = true;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
-      if (flashTimer !== null) window.clearTimeout(flashTimer);
     };
   }, [
     active,

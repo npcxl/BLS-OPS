@@ -237,6 +237,6 @@ export default {
   "Listening…": "正在听…",
   "No matches for “{{query}}”": "没有匹配“{{query}}”的条目",
   "Remove {{file}}": "移除 {{file}}",
-  "This model has no adjustable reasoning effort; requests use the provider default.":
-    "这个模型没有可调的思考强度，请求按供应商默认值执行。",
+  "No reasoning levels are configured. Using the provider default.":
+    "当前没有可调的思考强度，使用服务商默认值。",
 } as const;

@@ -89,6 +89,7 @@ export interface AgentPlan {
 }
 
 export interface ChildRun {
+  partial?: boolean;
   id: string;
   model: string;
   goal: string;
@@ -430,7 +431,9 @@ export interface AgentStartRequest {
   /** 只有打开「完全权限」才允许 sudo。 */
   /** 这条会话选中的模型（provider id）；不传 = 默认提供方。 */
   providerId?: string | null;
+  model?: string | null;
   childProviderId?: string | null;
+  childModel?: string | null;
   /** 思考强度；不传 = 供应商默认。 */
   reasoningEffort?: ReasoningEffort | null;
   /**
@@ -489,7 +492,9 @@ export interface AgentResumeRequest {
   serverId?: string | null;
   workspaceId?: string | null;
   providerId?: string | null;
+  model?: string | null;
   childProviderId?: string | null;
+  childModel?: string | null;
   reasoningEffort?: ReasoningEffort | null;
   /** 恢复同样的 MAX 强制计划门控。 */
   planRequired?: boolean;

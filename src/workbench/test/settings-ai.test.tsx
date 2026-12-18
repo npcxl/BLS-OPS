@@ -18,11 +18,13 @@ const deleteMock = vi.fn();
 const setDefaultMock = vi.fn();
 const testMock = vi.fn();
 const testDraftMock = vi.fn();
+const modelsMock = vi.fn();
 
 vi.mock("@/api/ops-api", () => ({
   toErrorMessage: (cause: unknown) => String(cause),
   opsApi: {
     aiProviderList: () => listMock(),
+    aiProviderModels: (...args: unknown[]) => modelsMock(...args),
     aiProviderGet: async () => null,
     aiProviderSave: (...args: unknown[]) => saveMock(...args),
     aiProviderDelete: (...args: unknown[]) => deleteMock(...args),
@@ -54,6 +56,14 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function q<T extends Element = HTMLElement>(selector: string): T {
   return document.body.querySelector(selector) as T;
+}
+
+async function pickPreset(name: string) {
+  await act(async () => q<HTMLButtonElement>('[data-testid="provider-preset"]').click());
+  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    .find((node) => node.textContent?.toLowerCase().startsWith(name));
+  expect(item).toBeTruthy();
+  await act(async () => item!.click());
 }
 
 function text(): string {
@@ -114,6 +124,8 @@ describe("设置页 AI 模型", () => {
   it("没有模型时明确说明", async () => {
     listMock.mockResolvedValue([]);
     await render(<AiProviderSettings />);
+    expect(q('[role="radio"][aria-label="预设"]').getAttribute("aria-checked")).toBe("true");
+    await act(async () => q<HTMLButtonElement>('[role="radio"][aria-label="已接入"]').click());
     expect(text()).toContain(i18n.t("还没有模型"));
   });
 
@@ -154,7 +166,7 @@ describe("设置页 AI 模型", () => {
     );
   });
 
-  it("预设：填一个 Key 就能保存，地址 / 模型 / 上下文 / 思考强度自动带入", async () => {
+  it("预设：填一个 Key 就能保存，地址与型号带入，能力交给后端识别", async () => {
     listMock.mockResolvedValue([]);
     saveMock.mockResolvedValue(provider());
     await render(<AiProviderSettings />);
@@ -163,16 +175,13 @@ describe("设置页 AI 模型", () => {
       q<HTMLButtonElement>(`[aria-label="${i18n.t("添加模型")}"]`).click();
       await tick();
     });
-    await act(async () => {
-      q<HTMLButtonElement>('[data-testid="preset-deepseek"]').click();
-      await tick();
-    });
+    await pickPreset("deepseek");
 
     expect(q<HTMLInputElement>('[data-testid="provider-name"]').value).toBe("DeepSeek");
     expect(q<HTMLInputElement>('[data-testid="provider-base-url"]').value).toBe(
       "https://api.deepseek.com/v1",
     );
-    expect(q<HTMLInputElement>('[data-testid="provider-model"]').value).toBe("deepseek-chat");
+    expect(q<HTMLInputElement>('[data-testid="provider-model"]').value).toBe("deepseek-flash");
 
     await setInput("provider-api-key", "sk-deepseek");
     await act(async () => {
@@ -184,13 +193,128 @@ describe("设置页 AI 模型", () => {
       expect.objectContaining({
         name: "DeepSeek",
         base_url: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
+        model: "deepseek-flash",
         api_key: "sk-deepseek",
-        context_window: 1024 * 1024,
-        context_budgets: [300 * 1024, 600 * 1024, 1024 * 1024],
-        reasoning_efforts: ["low", "high", "max"],
+        context_window: null,
+        context_budgets: null,
+        reasoning_efforts: null,
       }),
     );
+  });
+
+  it("草稿选择服务商后可以切换预设型号、获取列表和手填，获取不保存配置", async () => {
+    listMock.mockResolvedValue([]);
+    modelsMock.mockResolvedValueOnce(["deepseek-flash","new-model"]);
+    saveMock.mockClear();
+    await render(<AiProviderSettings />);
+    await act(async () => q<HTMLButtonElement>('[aria-label="添加模型"]').click());
+    await pickPreset("deepseek");
+    const choose = async (model: string) => {
+      await act(async () => q<HTMLInputElement>('[data-testid="provider-model"]').click());
+      await act(async () => q<HTMLButtonElement>('[role="option"][title="' + model + '"]').click());
+    };
+    await choose("deepseek-v4-pro");
+    expect(q<HTMLInputElement>('[data-testid="provider-model"]').value).toBe("deepseek-v4-pro");
+    await setInput("provider-api-key", "test-draft");
+    await act(async () => q<HTMLButtonElement>('[aria-label="获取模型列表"]').click());
+    expect(modelsMock).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "https://api.deepseek.com/v1", apiKey: "test-draft" }));
+    expect(q<HTMLInputElement>('[data-testid="provider-model"]').value).toBe("deepseek-v4-pro");
+    await choose("new-model");
+    expect(q<HTMLInputElement>('[data-testid="provider-model"]').value).toBe("new-model");
+    await setInput("provider-model", "custom");
+    expect(q<HTMLInputElement>('[data-testid="provider-model"]').value).toBe("custom");
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("切换提供方后忽略旧的目录回包，接口失败仍能选择预设", async () => {
+    listMock.mockResolvedValue([]);
+    let resolve!: (ids: string[]) => void;
+    modelsMock.mockImplementationOnce(() => new Promise<string[]>((done) => { resolve = done; }));
+    await render(<AiProviderSettings />);
+    await act(async () => q<HTMLButtonElement>('[aria-label="添加模型"]').click());
+    await pickPreset("deepseek");
+    await setInput("provider-api-key", "old-key");
+    const fetch = () => q<HTMLButtonElement>('[aria-label="获取模型列表"]').click();
+    await act(async () => fetch());
+    await pickPreset("阿里云百炼");
+    expect(q<HTMLInputElement>('[data-testid="provider-api-key"]').value).toBe("");
+    await act(async () => resolve(["obsolete"]));
+    expect(text()).not.toContain("obsolete");
+    await setInput("provider-api-key", "new-key");
+    modelsMock.mockRejectedValueOnce(new Error("404"));
+    await act(async () => fetch());
+    expect(text()).toContain("未获取到列表");
+    await act(async () => q<HTMLInputElement>('[data-testid="provider-model"]').click());
+    expect(text()).toContain("qwen-plus");
+    expect(text()).toContain("qwen-flash");
+  });
+
+  it("弹窗支持按需展开高级设置、临时查看新密钥和键盘选择型号", async () => {
+    listMock.mockResolvedValue([]);
+    await render(<AiProviderSettings />);
+    await act(async () => q<HTMLButtonElement>('[aria-label="添加模型"]').click());
+    await pickPreset("deepseek");
+    const advanced = q<HTMLButtonElement>('[data-testid="provider-advanced"]');
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    expect(q('[data-testid="provider-timeout"]')).toBeNull();
+    const key = q<HTMLInputElement>('[data-testid="provider-api-key"]');
+    await setInput("provider-api-key", "test-key");
+    expect(key.type).toBe("password");
+    await act(async () => q<HTMLButtonElement>('[aria-label="显示密钥"]').click());
+    expect(key.type).toBe("text");
+    await act(async () => q<HTMLButtonElement>('[aria-label="隐藏密钥"]').click());
+    expect(key.type).toBe("password");
+    const combo = q<HTMLInputElement>('[role="combobox"]');
+    await setInput("provider-model", "v4-pro");
+    expect(q('[role="listbox"]')).toBeTruthy();
+    await act(async () => combo.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true})));
+    expect(combo.value).toBe("deepseek-v4-pro");
+    await act(async () => advanced.click());
+    expect(q('[data-testid="provider-timeout"]')).toBeTruthy();
+    await act(async () => findButton("手动覆盖")!.click());
+    expect(q('[data-testid="provider-efforts"]')).toBeTruthy();
+    await act(async () => advanced.click());
+    expect(q('[data-testid="provider-efforts"]')).toBeNull();
+    expect(q('[data-testid="provider-save"]').closest("fieldset")).toBeNull();
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("快速接入百炼时只填密钥即可保存，预设不会写入空连接", async () => {
+    listMock.mockResolvedValue([]);
+    saveMock.mockResolvedValue(provider({ id: "new" }));
+    await render(<AiProviderSettings />);
+    expect(saveMock).not.toHaveBeenCalled();
+    await act(async () => q<HTMLButtonElement>('[data-testid="quick-provider-qwen"]').click());
+    const modal = q('[role="dialog"]');
+    expect(modal.querySelectorAll("input")).toHaveLength(1);
+    expect(modal.textContent).toContain("qwen-plus");
+    expect(modal.textContent).toContain("北京");
+    expect(q<HTMLButtonElement>('[data-testid="provider-save"]').disabled).toBe(true);
+    await setInput("provider-api-key", "test-bailian");
+    await act(async () => q<HTMLButtonElement>('[data-testid="provider-save"]').click());
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(saveMock).toHaveBeenCalledWith(expect.objectContaining({
+      name: "阿里云百炼", model: "qwen-plus", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      api_key: "test-bailian", enabled: true, is_default: false, context_window: null, reasoning_efforts: null,
+    }));
+  });
+
+  it("已有配置不重复推荐，其他国内服务商可以搜索接入并展开完整设置", async () => {
+    listMock.mockResolvedValue([provider({ base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1/" })]);
+    await render(<AiProviderSettings />);
+    await act(async () => q<HTMLButtonElement>('[role="radio"][aria-label="预设"]').click());
+    expect(q('[data-testid="quick-provider-qwen"]')).toBeNull();
+    const search = q<HTMLInputElement>('input[aria-label="搜索服务商或型号"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "文心");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => q<HTMLButtonElement>('[data-testid="quick-provider-qianfan"]').click());
+    await setInput("provider-api-key", "test-baidu");
+    await act(async () => findButton("更改设置")!.click());
+    expect(q<HTMLInputElement>('[data-testid="provider-base-url"]').value).toBe("https://qianfan.baidubce.com/v2");
+    expect(q<HTMLInputElement>('[data-testid="provider-api-key"]').value).toBe("test-baidu");
+    expect(saveMock).not.toHaveBeenCalled();
   });
 
   it("保存前先测连通性：用草稿参数请求，不触发保存", async () => {
@@ -207,10 +331,7 @@ describe("设置页 AI 模型", () => {
       q<HTMLButtonElement>(`[aria-label="${i18n.t("添加模型")}"]`).click();
       await tick();
     });
-    await act(async () => {
-      q<HTMLButtonElement>('[data-testid="preset-deepseek"]').click();
-      await tick();
-    });
+    await pickPreset("deepseek");
     await setInput("provider-api-key", "sk-draft");
 
     await act(async () => {
@@ -221,7 +342,7 @@ describe("设置页 AI 模型", () => {
     expect(testDraftMock).toHaveBeenCalledWith(
       expect.objectContaining({
         base_url: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
+        model: "deepseek-flash",
         api_key: "sk-draft",
       }),
     );

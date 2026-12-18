@@ -117,6 +117,22 @@ impl AiProviderConfig {
         }
     }
 
+    /// 同一连接临时切换模型。另一个模型不能继承原模型手填的能力。
+    pub fn for_model(mut self, selected: Option<&str>) -> Result<Self, String> {
+        if let Some(model) = selected.map(str::trim).filter(|id| !id.is_empty()) {
+            if model != self.model {
+                if model.len() > 512 || model.chars().any(char::is_control) {
+                    return Err("无效的模型 ID".to_string());
+                }
+                self.model = model.to_owned();
+                self.context_window = None;
+                self.context_budgets = None;
+                self.reasoning_efforts = None;
+            }
+        }
+        Ok(self)
+    }
+
     /// 用户在设置里声明的能力（交给 [`super::capability::resolve_capability`]）。
     pub fn capability_override(&self) -> Option<super::capability::CapabilityOverride> {
         let overrides = super::capability::CapabilityOverride {
@@ -125,6 +141,10 @@ impl AiProviderConfig {
             efforts: self.reasoning_efforts.clone(),
         };
         (!overrides.is_empty()).then_some(overrides)
+    }
+
+    pub fn model_limits(&self) -> Option<super::capability::CapabilityOverride> {
+        super::catalog::limits(self, super::catalog::discovered(self).unwrap_or_default())
     }
 
     /// 钥匙串账户名。**所有读写钥匙串的地方都必须用它**。
@@ -215,23 +235,30 @@ pub struct AiProviderView {
     /// 支持的思考强度档位（升序）；空 = 不支持该参数。
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
-    /// 能力是否**有依据**（内置表命中或用户已声明）。false = 界面提示"未登记"。
+    /// 是否有内置、目录或手动声明的能力信息。
     #[serde(default)]
     pub capability_known: bool,
     /// 是否包含用户声明（界面标注"自定义"）。
     #[serde(default)]
     pub capability_overridden: bool,
+    /// 只回显手动声明，防止保存时将自动识别的能力固化为覆盖值。
+    #[serde(default)]
+    pub capability_override: Option<super::capability::CapabilityOverride>,
+    #[serde(default)]
+    pub supports_reasoning: Option<bool>,
+    #[serde(default)]
+    pub catalog_output_limit: Option<u32>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 impl AiProviderView {
     pub fn from_config(config: &AiProviderConfig, has_api_key: bool) -> Self {
+        let catalog = super::catalog::discovered(config).unwrap_or_default();
+        let manual = config.capability_override();
         // 能力跟着**模型名 + 用户声明**走：换模型、改声明后，界面与请求一起变。
-        let capability = super::capability::resolve_capability(
-            &config.model,
-            config.capability_override().as_ref(),
-        );
+        let limits = super::catalog::limits(config, catalog.clone());
+        let capability = super::capability::resolve_capability(&config.model, limits.as_ref());
         Self {
             id: config.id.clone(),
             name: config.name.clone(),
@@ -244,11 +271,14 @@ impl AiProviderView {
             allow_insecure_http: config.allow_insecure_http,
             timeout_seconds: config.timeout_seconds,
             max_output_tokens: config.max_output_tokens,
-            context_window: capability.context_window,
+            context_window: config.context_window.or(catalog.window).unwrap_or(capability.context_window),
             context_budgets: capability.budgets.clone(),
             reasoning_efforts: capability.efforts.clone(),
-            capability_known: capability.known,
-            capability_overridden: capability.overridden,
+            capability_known: capability.known || catalog.reasoning.is_some(),
+            capability_overridden: manual.is_some(),
+            capability_override: manual,
+            supports_reasoning: catalog.reasoning,
+            catalog_output_limit: catalog.max_output,
             created_at: config.created_at,
             updated_at: config.updated_at,
         }

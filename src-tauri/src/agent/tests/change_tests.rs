@@ -304,6 +304,8 @@ fn input() -> AgentInput {
             content: "改一下 nginx 配置".to_string(),
         }],
         provider_id: None,
+        model: None,
+        child_model: None,
         child_provider_id: None,
         retry_child: None,
         locale: None,

@@ -6,6 +6,7 @@
 
 mod agent;
 mod ai_agent;
+mod ai_free_models;
 mod ai_provider;
 mod app;
 mod backup;
@@ -45,6 +46,7 @@ mod window_panel;
 
 pub use agent::*;
 pub use ai_agent::*;
+pub use ai_free_models::*;
 pub use ai_provider::*;
 pub use app::*;
 pub use backup::*;

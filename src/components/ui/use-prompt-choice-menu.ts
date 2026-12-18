@@ -4,6 +4,7 @@ export function usePromptChoiceMenu(
   rootRef: RefObject<HTMLDivElement | null>,
   open: 'model' | 'effort' | null,
   itemCount: number,
+  heightLimit = 320,
 ) {
   const choiceMenuRef = useRef<HTMLDivElement>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
@@ -24,25 +25,27 @@ export function usePromptChoiceMenu(
       const gap = 6;
       const above = anchor.top - gap - 8;
       const below = window.innerHeight - anchor.bottom - gap - 8;
-      const down = above < Math.min(menu.scrollHeight, 320) && below > above;
+      const down = above < Math.min(menu.scrollHeight, heightLimit) && below > above;
       const maxLeft = Math.max(0, bar.width - menu.offsetWidth);
       menu.style.left = Math.min(maxLeft, Math.max(0, anchor.left - bar.left)) + 'px';
       menu.style.bottom = down ? 'auto' : bar.bottom - anchor.top + gap + 'px';
       menu.style.top = down ? anchor.bottom - bar.top + gap + 'px' : 'auto';
-      menu.style.maxHeight = Math.max(0, Math.min(320, down ? below : above)) + 'px';
+      menu.style.maxHeight = Math.max(0, Math.min(heightLimit, down ? below : above)) + 'px';
+      menu.style.setProperty('--menu-align', down ? 'flex-start' : 'flex-end');
       menu.style.transformOrigin = down ? 'top left' : 'bottom left';
     };
     place();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
     observer?.observe(root);
     observer?.observe(button);
+    observer?.observe(menu);
     if (modelButtonRef.current && open === 'effort') observer?.observe(modelButtonRef.current);
     window.addEventListener('resize', place);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', place);
     };
-  }, [rootRef, open, itemCount]);
+  }, [rootRef, open, itemCount, heightLimit]);
 
   return { choiceMenuRef, modelButtonRef, effortButtonRef };
 }

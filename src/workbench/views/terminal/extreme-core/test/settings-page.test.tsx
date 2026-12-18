@@ -178,6 +178,16 @@ describe("超能设置页", () => {
       expect(useExtremeSettingsStore.getState().sendShortcut).toBe("mod-enter");
 
       await pick("执行与计划");
+      const childProvider = holder.querySelector<HTMLButtonElement>('[data-testid="child-provider"]')!;
+      await act(async () => childProvider.click());
+      const deepSeek = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+        .find((item) => item.textContent?.includes("deepseek-chat"))!;
+      await act(async () => deepSeek.click());
+      const childModel = holder.querySelector<HTMLInputElement>('[role="combobox"][aria-label="选择具体模型"]')!;
+      await act(async () => childModel.click());
+      await act(async () => document.querySelector<HTMLButtonElement>('[role="option"][title="deepseek-v4-pro"]')!.click());
+      expect(useExtremeSettingsStore.getState()).toMatchObject({ childProviderId: "p1", childModel: "deepseek-v4-pro" });
+      await act(async () => useExtremeSettingsStore.getState().update({ childProviderId: "", childModel: "" }));
       const autoReconnect = holder.querySelector<HTMLButtonElement>('[role="switch"][aria-label="自动重连"]')!;
       expect(autoReconnect.getAttribute("aria-checked")).toBe("true");
       await act(async () => autoReconnect.click());

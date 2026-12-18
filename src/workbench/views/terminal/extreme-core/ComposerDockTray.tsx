@@ -152,6 +152,7 @@ export interface ComposerDockTrayProps {
   /** 当前对话的最近一版执行计划（任务列表）。 */
   planCard: { taskId: string; plan: AgentPlan } | null;
   planTaskStatus?: TaskStatus;
+  planOperations?: readonly import("./deploy-plan").DeployStep[];
   onFocusStep?: (taskId: string, planStepId: string) => void;
   /** 当前对话的排队消息。 */
   queueItems: QueuedSend[];
@@ -184,6 +185,7 @@ export function ComposerDockTray({
   foregroundEnqueueNonce,
   planCard,
   planTaskStatus,
+  planOperations = [],
   onFocusStep,
   queueItems,
   running = false,
@@ -441,6 +443,17 @@ export function ComposerDockTray({
 
   const showBody = expanded && effectiveTab !== null;
 
+  // A plan stage may need multiple tool batches. Only count actual parent
+  // operations here. Child investigations are separate, not extra commands.
+  const operationCounts = new Map<string, number>();
+  let childCount = 0;
+  for (const step of planOperations) {
+    if (step.category === "internal" || step.category === "denied" || step.sourceTool === "parallel_readonly_agents") continue;
+    if (step.sourceTool === "child_agent") { childCount++; continue; }
+    if (!step.planStepId || !["running", "success", "failed"].includes(step.state)) continue;
+    operationCounts.set(step.planStepId, (operationCounts.get(step.planStepId) ?? 0) + 1);
+  }
+  const operationCount = [...operationCounts.values()].reduce((sum, n) => sum + n, 0);
   const doneCount = activeSteps.filter((step) => step.state === "done").length;
   const totalCount = activeSteps.length;
   const skippedCount = activeSteps.filter((step) => step.state === "skipped").length;
@@ -635,6 +648,9 @@ export function ComposerDockTray({
                       >
                         {label}
                       </span>
+                      {operationCounts.has(step.id) && (
+                        <span className="shrink-0 text-11 text-fg-subtle">{t("{{n}} 次调用", { n: operationCounts.get(step.id) })}</span>
+                      )}
                       <span className="shrink-0 text-11 text-fg-subtle">{planStageLabel(status, t)}</span>
                     </button>
                   </li>
@@ -903,6 +919,7 @@ export function ComposerDockTray({
             <button
               type="button"
               data-testid="dock-tab-plan"
+              title={t("计划进度按阶段统计，实际工具调用次数按需增加。")}
               aria-expanded={showBody && effectiveTab === "plan"}
               onClick={handlePlanTabClick}
               className={cn(
@@ -919,10 +936,16 @@ export function ComposerDockTray({
                   !(showBody && effectiveTab === "plan") && "rotate-180",
                 )}
               />
-              <span>{t("任务列表")}</span>
+              <span>{t("计划步骤")}</span>
               <span className="tabular-nums text-fg-subtle">
                 {doneCount}/{totalCount}
               </span>
+              {(operationCount > 0 || childCount > 0) && (
+                <span className="max-w-[34cqi] truncate text-11 tabular-nums text-fg-subtle">
+                  {[operationCount ? t("{{n}} 次调用", { n: operationCount }) : "",
+                    childCount ? t("{{n}} 个子任务", { n: childCount }) : ""].filter(Boolean).join(" · ")}
+                </span>
+              )}
             </button>
           )}
 
@@ -1025,7 +1048,7 @@ export function ComposerDockTray({
                     )}
                   >
                     <Info size={12} className="shrink-0" />
-                    <span>{t("说明")}</span>
+                    <span>{t("计划说明")}</span>
                     {planNoteCount > 1 && (
                       <span className="tabular-nums opacity-75">{planNoteCount}</span>
                     )}

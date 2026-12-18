@@ -410,7 +410,7 @@ function turnBlocks(
     const first = previous?.kind === "steps" ? previous.items[0].part : undefined;
     const sameStage = Boolean(part.planStepId && first?.planStepId === part.planStepId);
     const canMergeContinuous = !first?.planStepId && !part.planStepId && childGroup === previousChildGroup;
-    if (previous?.kind === "steps" && first?.taskId === part.taskId && (sameStage || canMergeContinuous)) {
+    if (previous?.kind === "steps" && !previous.closed && first?.taskId === part.taskId && (sameStage || canMergeContinuous)) {
       previous.items.push(item);
       previous.closed = false;
     } else {
@@ -463,6 +463,7 @@ function ReplyLoader({ label }: { label: string }) {
   return (
     <span className="extreme-live-line">
       <span className="extreme-live-text extreme-text-sweep">{label}</span>
+      <span className="extreme-wait-dots" aria-hidden="true"><i /><i /><i /></span>
     </span>
   );
 }
@@ -1274,6 +1275,7 @@ const MessageRow = memo(function MessageRow({
                   : t(initialWaitLabelKey ?? "思考中")
               }
             />
+            {!awaitingReply && <WaitDuration key={message.id} reason={t("等待模型返回")} />}
           </div>
         ) : null
       ) : mine &&
@@ -1364,7 +1366,7 @@ const MessageRow = memo(function MessageRow({
           className="flex max-w-[min(100%,36rem)] flex-wrap items-center justify-center gap-x-2 gap-y-1 self-center rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-center text-11 text-warning"
         >
           <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
-            {t("本轮已结束，尚有 {{count}} 步未执行", { count: unfinishedPlan.count })}
+            {t(unfinishedPlan.attempted ? "本轮结束，{{count}} 个计划步骤尚未完成" : "本轮已结束，尚有 {{count}} 步未执行", { count: unfinishedPlan.count })}
             {unfinishedPlan.reason &&
             unfinishedPlan.reason !== message.interruptReason?.trim()
               ? `：${unfinishedPlan.reason}`

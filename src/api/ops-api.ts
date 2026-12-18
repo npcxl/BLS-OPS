@@ -1302,7 +1302,10 @@ export const opsApi = {
   // 密钥只进系统凭据管理器：这里没有任何"读取 API Key"的方法，
   // 前端拿到的永远是 `has_api_key` 这一个布尔值。
   aiProviderList: () => invoke<AiProviderView[]>("ai_provider_list"),
-  aiProviderGet: (id: string) => invoke<AiProviderView | null>("ai_provider_get", { id }),
+  aiProviderGet: (id: string, model?: string) => invoke<AiProviderView | null>("ai_provider_get", { id, model }),
+  aiFreeModels: (source: "openrouter" | "opencode") => invoke<string[]>("ai_free_models", { source }),
+  aiProviderModels: (options: { id?: string | null; baseUrl?: string; apiKey?: string; allowInsecureHttp?: boolean }) =>
+    invoke<string[]>("ai_provider_models", options),
   aiProviderSave: (request: AiProviderSaveRequest) =>
     invoke<AiProviderView>("ai_provider_save", { request }),
   aiProviderDelete: (id: string, deleteSecret: boolean) =>

@@ -33,6 +33,10 @@ pub(crate) enum ExecChunk {
     Stderr(Vec<u8>),
 }
 
+/// Shared by every monitoring view on a transport. PTYs, SFTP and agent
+/// commands never have to queue behind the monitoring sampler.
+pub(crate) const MONITOR_CHANNELS: usize = 2;
+
 /// One live session.
 ///
 /// The writer sits behind its own lock: slow or stuck I/O on one session must
@@ -40,6 +44,8 @@ pub(crate) enum ExecChunk {
 /// only ever held long enough to look a session up.
 pub(crate) struct SshSession {
     pub(crate) handle: client::Handle<ClientHandler>,
+    pub(crate) monitor_slots: tokio::sync::Semaphore,
+    pub(crate) serial_monitor: AtomicBool,
     /// `None` for non-interactive sessions (monitoring): those never open a
     /// shell channel and run each command on its own exec channel instead.
     pub(crate) writer: Mutex<Option<SessionWriter>>,
@@ -117,7 +123,15 @@ impl SshSession {
     /// returning. The whole call is bounded by `timeout` and is cancelled the
     /// moment the session is disconnected.
     pub(crate) async fn exec(&self, command: &str, timeout: Duration) -> Result<ExecOutput> {
-        self.exec_inner(command, timeout, None).await
+        self.exec_inner(command, timeout, None, false).await
+    }
+
+    pub(crate) async fn exec_monitor(
+        &self,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<ExecOutput> {
+        self.exec_inner(command, timeout, None, true).await
     }
 
     /// 与 [`Self::exec`] 相同，但把读到的每一段**实时**送给 `sink`。
@@ -130,7 +144,7 @@ impl SshSession {
         timeout: Duration,
         sink: tokio::sync::mpsc::UnboundedSender<ExecChunk>,
     ) -> Result<ExecOutput> {
-        self.exec_inner(command, timeout, Some(sink)).await
+        self.exec_inner(command, timeout, Some(sink), false).await
     }
 
     async fn exec_inner(
@@ -138,37 +152,77 @@ impl SshSession {
         command: &str,
         timeout: Duration,
         sink: Option<tokio::sync::mpsc::UnboundedSender<ExecChunk>>,
+        monitor: bool,
     ) -> Result<ExecOutput> {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut closed = self.closed.subscribe();
 
-        let opened = timed(
-            self.handle.channel_open_session(),
-            deadline,
-            &mut closed,
-            timeout,
-        )
-        .await;
-        let mut channel = match opened {
-            Ok(Ok(channel)) => channel,
-            // A failure to open a channel rides on the transport: a send
-            // error, a hang-up or a dropped reply mean the connection itself
-            // is gone. A server-side `ChannelOpenFailure` only refuses *this
-            // one* channel while the session stays healthy — the two must
-            // never be confused, and a plain command failure (a parse error
-            // downstream) never even reaches this branch.
-            Ok(Err(error)) => {
-                let transport_gone = matches!(
-                    error,
-                    russh::Error::SendError | russh::Error::Disconnect | russh::Error::HUP
-                ) || self.handle.is_closed();
-                if transport_gone {
-                    self.mark_dead();
+        let mut retried = false;
+        let (mut channel, _slot) = loop {
+            let slot = if monitor {
+                let count = if self.serial_monitor.load(AtomicOrdering::Relaxed) {
+                    MONITOR_CHANNELS as u32
+                } else {
+                    1
+                };
+                Some(
+                    timed(
+                        self.monitor_slots.acquire_many(count),
+                        deadline,
+                        &mut closed,
+                        timeout,
+                    )
+                    .await??,
+                )
+            } else {
+                None
+            };
+            let opened = timed(
+                self.handle.channel_open_session(),
+                deadline,
+                &mut closed,
+                timeout,
+            )
+            .await;
+            match opened {
+                Ok(Ok(channel)) => break (channel, slot),
+                // Only retry a refused OPEN, never an exec request. The command has
+                // not been sent. Keep the same deadline, and drain other samples
+                // before retrying on a single channel for the rest of this session.
+                Ok(Err(russh::Error::ChannelOpenFailure(
+                    russh::ChannelOpenFailure::ConnectFailed
+                    | russh::ChannelOpenFailure::ResourceShortage,
+                ))) if monitor && !retried && self.is_alive() => {
+                    retried = true;
+                    self.serial_monitor.store(true, AtomicOrdering::Relaxed);
+                    drop(slot);
+                    timed(
+                        tokio::time::sleep(Duration::from_millis(150)),
+                        deadline,
+                        &mut closed,
+                        timeout,
+                    )
+                    .await?;
                 }
-                return Err(anyhow!("SSH 通道创建失败：{error}"));
+                // A failure to open a channel rides on the transport: a send
+                // error, a hang-up or a dropped reply mean the connection itself
+                // is gone. A server-side `ChannelOpenFailure` only refuses *this
+                // one* channel while the session stays healthy — the two must
+                // never be confused, and a plain command failure (a parse error
+                // downstream) never even reaches this branch.
+                Ok(Err(error)) => {
+                    let transport_gone = matches!(
+                        error,
+                        russh::Error::SendError | russh::Error::Disconnect | russh::Error::HUP
+                    ) || self.handle.is_closed();
+                    if transport_gone {
+                        self.mark_dead();
+                    }
+                    return Err(anyhow!("SSH 通道创建失败：{error}"));
+                }
+                // Budget expiry alone is not evidence of a dead transport.
+                Err(deadline_error) => return Err(deadline_error),
             }
-            // Budget expiry alone is not evidence of a dead transport.
-            Err(deadline_error) => return Err(deadline_error),
         };
 
         let outcome: Result<ExecOutput> = async {

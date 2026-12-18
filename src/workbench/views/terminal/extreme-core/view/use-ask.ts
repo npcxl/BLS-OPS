@@ -51,7 +51,6 @@ import { parseActions, type StreamFilter } from "../chat-actions";
 import { isLogIntent, matchChoice } from "../log-discovery";
 import { manualShellTail } from "../manual-shell";
 import {
-  effectiveProvider,
   effortParam,
   type ModelSelection,
   type ProviderChoice,
@@ -1125,7 +1124,7 @@ export function useAsk(deps: AskDeps) {
      * 刻的镜像。之后所有动作都从这里取值，**不再读渲染闭包**。
      */
     const allowSudoAtRequest = useExtremePermissionsStore.getState().allowSudo;
-    const { replyLanguage: replyLanguageAtRequest, childProviderId } = useExtremeSettingsStore.getState();
+    const { replyLanguage: replyLanguageAtRequest, childProviderId, childModel } = useExtremeSettingsStore.getState();
     const { memoryEnabled: memoryEnabledAtRequest, recoveryMemoryEnabled } = useExtremeSettingsStore.getState();
     const scopeAtRequest: ActionScope = {
       workspaceId: workspaceAtRequest,
@@ -1488,7 +1487,7 @@ export function useAsk(deps: AskDeps) {
        * 终端输出等 await，绝不能再读 store（那时可能已经切到 B 或改了模型）。
        * 后端整轮沿用这份选择；MAX 已由菜单收敛成模型支持的最高档。
        */
-      const activeProvider = effectiveProvider(providers, selectionAtRequest.providerId);
+      const activeProvider = providers.find((p) => p.id === selectionAtRequest.providerId && p.model === selectionAtRequest.model);
       const requestBudget =
         selectionAtRequest.contextBudget &&
         (activeProvider?.budgets ?? []).includes(selectionAtRequest.contextBudget)
@@ -1515,8 +1514,10 @@ export function useAsk(deps: AskDeps) {
         replyLanguage:
           replyLanguageAtRequest === "auto" ? null : replyLanguageAtRequest,
         // 锁定界面显示的提供方，确保档位和上下文预算发给该模型。
-        providerId: activeProvider?.id ?? selectionAtRequest.providerId,
+        providerId: selectionAtRequest.providerId,
+        model: selectionAtRequest.providerId && selectionAtRequest.model || null,
         childProviderId: childProviderId || null,
+        childModel: childModel || null,
         retryChild: options?.retryChild,
         // 模型不支持的档位发 null（不猜、不硬塞）。
         reasoningEffort: effortParam(

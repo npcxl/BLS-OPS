@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronRight, Circle, CircleAlert, Loader2 } from "lucide-react";
+import { partialChild } from "../step-state";
 import type { DeployStep } from "../deploy-plan";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { durationText } from "../format-time";
@@ -35,14 +36,14 @@ export function LiveChildren({ steps, onOpen }: { steps: DeployStep[]; onOpen: (
         const activity = step.childRun?.activity;
         const current = activity?.find((item) => item.state === "running");
         const label = step.stale ? t("结果待核实") : running ? current?.title || current?.tool || t("执行中")
-          : failed ? t("失败") : success ? t("已完成") : step.state === "skipped" ? t("未执行")
+          : partialChild(step) ? t("部分结果") : failed ? t("失败") : success ? t("已完成") : step.state === "skipped" ? t("未执行")
           : step.childDependsOn?.some((id) => steps.some((s) => s.childId === id && s.state !== "success"))
             ? t("等待前置检查") : t("等待执行…");
         return (
           <li key={step.id}>
             <button type="button" onClick={() => onOpen(step.id)}
               className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-12 hover:bg-fg/5 focus-visible:outline-accent">
-              <Icon size={12} className={running ? "shrink-0 text-accent motion-safe:animate-spin" : failed ? "shrink-0 text-danger" : success ? "shrink-0 text-success" : "shrink-0 text-fg-subtle"} />
+              <Icon size={12} className={running ? "shrink-0 text-accent motion-safe:animate-spin" : partialChild(step) ? "shrink-0 text-warning" : failed ? "shrink-0 text-danger" : success ? "shrink-0 text-success" : "shrink-0 text-fg-subtle"} />
               <span className="min-w-0 flex-1 truncate" title={step.title}>{step.title}</span>
               {step.server && <span className="max-w-[20%] truncate text-11 text-fg-subtle">{step.server}</span>}
               <span className="max-w-[40%] truncate text-11 text-fg-muted" title={label}>{label}</span>

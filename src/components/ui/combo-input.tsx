@@ -14,17 +14,18 @@
  * - ↑↓ 移动、Enter 选中高亮项（无匹配时只关闭，保留手写值）；
  * - Esc / 点击外部 / 滚动 / 窗口 resize 关闭。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "@/components/icons";
-import { OVERLAY_Z } from "@/components/ui/overlay";
+import { OVERLAY_Z, OverlayDepthContext } from "@/components/ui/overlay";
 import { cn } from "@/lib/cn";
 
 export interface ComboOption {
   value: string;
   label: string;
   /** 右侧浅色补充信息（例如默认长度 `255`）。 */
-  hint?: string;
+  hint?: ReactNode;
+  icon?: ReactNode;
 }
 
 interface MenuPosition {
@@ -45,7 +46,10 @@ export function ComboInput({
   disabled = false,
   className,
   inputClassName,
+  leading,
   ariaLabel,
+  testId,
+  emptyText,
 }: {
   value: string;
   options: ComboOption[];
@@ -57,8 +61,13 @@ export function ComboInput({
   disabled?: boolean;
   className?: string;
   inputClassName?: string;
+  leading?: ReactNode;
   ariaLabel?: string;
+  testId?: string;
+  emptyText?: string;
 }) {
+  const listId = useId();
+  const depth = useContext(OverlayDepthContext);
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -165,6 +174,7 @@ export function ComboInput({
   const menu = open && position && (
     <div
       ref={listRef}
+      id={listId}
       role="listbox"
       aria-label={ariaLabel}
       className="select-menu fixed min-w-[168px] overflow-y-auto rounded-[12px] border-0 p-1 text-fg outline-none ring-1 ring-hairline-strong ring-inset backdrop-blur-md animate-[ops-pop_160ms_cubic-bezier(0.23,1,0.32,1)_both]"
@@ -174,7 +184,7 @@ export function ComboInput({
         maxHeight: position.maxHeight,
         top: position.top,
         bottom: position.bottom,
-        zIndex: OVERLAY_Z.popover,
+        zIndex: depth ? OVERLAY_Z.select : OVERLAY_Z.popover,
         background: "rgb(var(--overlay) / 0.96)",
         boxShadow:
           "0 14px 36px -10px rgb(0 0 0 / 0.28), 0 2px 8px -1px rgb(0 0 0 / 0.1)",
@@ -183,13 +193,15 @@ export function ComboInput({
       onMouseDown={(event) => event.preventDefault()}
     >
       {visible.length === 0 && (
-        <p className="px-2.5 py-2 text-11 text-fg-subtle">—</p>
+        <p className="px-2.5 py-2 text-11 text-fg-subtle">{emptyText ?? "—"}</p>
       )}
       {visible.map((option, index) => (
         <button
           key={option.value}
           type="button"
           role="option"
+          id={listId + "-" + index}
+          title={option.label}
           data-index={index}
           aria-selected={option.value === value}
           className={cn(
@@ -200,6 +212,7 @@ export function ComboInput({
           onMouseEnter={() => setActiveIndex(index)}
           onClick={() => choose(index)}
         >
+          {option.icon}
           <span className="min-w-0 flex-1 truncate">{option.label}</span>
           {option.hint && (
             <span className="shrink-0 text-10 text-fg-subtle">{option.hint}</span>
@@ -219,13 +232,18 @@ export function ComboInput({
 
   return (
     <div ref={rootRef} className={cn("relative min-w-0", className)}>
+      {leading && <span className="pointer-events-none absolute inset-y-0 left-2 flex items-center">{leading}</span>}
       <input
         ref={inputRef}
         className={cn(
           "w-full rounded-[8px] border-0 bg-fg/[0.045] py-1 pl-2 pr-6 font-mono text-12 text-fg outline-none transition-colors duration-150 hover:bg-fg/[0.07] focus:bg-fg/[0.06] focus:ring-2 focus:ring-accent/25",
           inputClassName,
+          leading && "pl-9",
         )}
         role="combobox"
+        data-testid={testId}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && visible.length ? listId + "-" + activeOptionsIndex : undefined}
         aria-expanded={open}
         aria-autocomplete="list"
         aria-label={ariaLabel}
@@ -243,6 +261,7 @@ export function ComboInput({
           if (!open) openMenu("");
         }}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "ArrowDown") {
             event.preventDefault();
             if (open) move(1);

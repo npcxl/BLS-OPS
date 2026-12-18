@@ -312,6 +312,7 @@ describe("流式正文与等待提示统一交接验收", () => {
     const waiting = holder.querySelector('[data-testid="extreme-turn-wait"]');
     expect(waiting?.previousElementSibling?.classList.contains("extreme-core-step-group")).toBe(true);
     expect(waiting?.querySelector(".extreme-text-sweep")).toBeTruthy();
+    expect(waiting?.querySelectorAll(".extreme-wait-dots i")).toHaveLength(3);
     expect(waiting?.closest("button")).toBeNull();
 
     // 2) 先来空白/被过滤内部话术：不算正文开始，仍保持「正在整理结果」

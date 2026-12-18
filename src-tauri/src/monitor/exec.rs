@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Result};
+use futures_util::{stream, StreamExt};
 
 use crate::ssh::{ExecOutput, SshSessionManager};
 
@@ -35,7 +36,8 @@ pub(crate) async fn run(
     session_id: &str,
     command: &str,
 ) -> Result<String> {
-    let output = manager.exec(session_id, command, COMMAND_TIMEOUT).await?;
+    let session = manager.get(session_id).await?;
+    let output = session.exec_monitor(command, COMMAND_TIMEOUT).await?;
     require_ok(command, output)
 }
 
@@ -54,37 +56,21 @@ pub(crate) async fn run_first(
     None
 }
 
-/// Runs commands concurrently, each on its own exec channel.
-///
-/// A snapshot reads eight files; paying every round trip in series would make
-/// a 5-second poll impossible over a high-latency link. The registry lock is
-/// never held while these run.
+/// Keep the local work queue bounded too. Do not spawn detached tasks for
+/// every metric: the caller owns all of the outstanding read-only checks.
 pub(crate) async fn run_all(
     manager: &SshSessionManager,
     session_id: &str,
     commands: &[&'static str],
 ) -> HashMap<&'static str, Result<String>> {
-    let mut tasks = Vec::with_capacity(commands.len());
-    for &command in commands {
-        let manager = manager.clone();
-        let session_id = session_id.to_string();
-        tasks.push(tokio::spawn(async move {
-            let result = manager.exec(&session_id, command, COMMAND_TIMEOUT).await;
-            (command, result)
-        }));
-    }
-
-    let mut results = HashMap::with_capacity(commands.len());
-    for (index, task) in tasks.into_iter().enumerate() {
-        let command = commands[index];
-        let value = match task.await {
-            Ok((_, Ok(output))) => require_ok(command, output),
-            Ok((_, Err(error))) => Err(error),
-            Err(error) => Err(anyhow!("监控任务被中止：{error}")),
-        };
-        results.insert(command, value);
-    }
-    results
+    let reads: Vec<_> = commands
+        .iter()
+        .map(|&command| async move { (command, run(manager, session_id, command).await) })
+        .collect();
+    stream::iter(reads)
+        .buffer_unordered(crate::ssh::MONITOR_CHANNELS)
+        .collect()
+        .await
 }
 
 pub(crate) fn result_for(

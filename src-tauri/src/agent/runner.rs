@@ -7,6 +7,7 @@
 //! 上限：单任务 [`MAX_ROUNDS`] 轮、单命令 [`MAX_COMMAND_SECONDS`] 秒、
 //! 总计 [`MAX_TOTAL_SECONDS`] 秒；超限以 `failed` 结束并说明停在哪条命令。
 
+pub(super) mod inventory;
 mod investigation;
 
 use std::collections::{HashMap, HashSet};
@@ -228,6 +229,8 @@ pub struct AgentInput {
     pub messages: Vec<AgentTurn>,
     /// 用户为这条会话选的模型；`None` = 用默认提供方。
     pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub child_model: Option<String>,
     pub child_provider_id: Option<String>,
     pub retry_child: Option<Value>,
     /**
@@ -804,7 +807,7 @@ impl AgentIo for LiveIo<'_> {
         else {
             return Ok(None);
         };
-        if Some(id) == input.provider_id.as_deref() {
+        if Some(id) == input.provider_id.as_deref() && input.model == input.child_model {
             return Ok(None);
         }
         let conn = self.state.db.open().map_err(|e| e.to_string())?;
@@ -817,7 +820,8 @@ impl AgentIo for LiveIo<'_> {
                     "Child model unavailable. Check settings.",
                 )
             })?;
-        let capability = config.capability_override();
+        let config = config.for_model(input.child_model.as_deref())?;
+        let capability = config.model_limits();
         let name = config.model.clone();
         let effort = crate::deployment::ai::resolve_effort_with(
             &name,
@@ -1091,10 +1095,11 @@ pub async fn spawn_agent(
                 ),
             })?
     };
+    let config = config.for_model(input.model.as_deref())?;
     let model = config.model.clone();
-    // 能力以**这条配置**为准：内置表 + 用户声明的窗口 / 档位。
+    // 与界面共用同一份手动声明、目录信息和内置型号配置。
     // 命令层不传这份值，避免前端与库里的配置各说一套。
-    input.capability = config.capability_override();
+    input.capability = config.model_limits();
     // 档位在**启动时**定下来：同一次运行里的工具续请求不会再变。
     let reasoning_effort = crate::deployment::ai::resolve_effort_with(
         &model,
@@ -1963,39 +1968,6 @@ fn task_goal(messages: &[AgentTurn]) -> String {
     line.chars().take(120).collect()
 }
 
-/// Recognise explicit inventory requests for a safe, read-only card fallback.
-pub(super) fn requested_service_inventory(text: &str) -> Option<&'static str> {
-    let text = text.to_lowercase();
-    let explicit_list = [
-        "所有", "全部", "哪些", "清单", "列表", "list ", "all ", "which ",
-    ]
-    .iter()
-    .any(|word| text.contains(word));
-    let inspection = ["查看", "查询", "看看", "列出", "inspect ", "show "]
-        .iter()
-        .any(|word| text.contains(word));
-    let specific_detail = ["日志", "配置", "log", "config", "错误", "error"]
-        .iter()
-        .any(|word| text.contains(word));
-    let list = (explicit_list || inspection) && !specific_detail;
-    if !list {
-        return None;
-    }
-    if text.contains("nginx") || text.contains("openresty") {
-        Some("nginx")
-    } else if text.contains("docker") || text.contains("容器") {
-        Some("docker")
-    } else if text.contains("kubernetes") || text.contains("k8s") || text.contains("pod") {
-        Some("k8s")
-    } else if text.contains("systemd") {
-        Some("systemd")
-    } else if text.contains("服务") || text.contains("services") {
-        Some("all")
-    } else {
-        None
-    }
-}
-
 /// 本次请求的构成：系统 / 历史 / 工具各占多少 token。
 fn context_breakdown(messages: &[Value]) -> ContextBreakdown {
     let mut out = ContextBreakdown::default();
@@ -2391,9 +2363,9 @@ pub(crate) fn evaluate_outcome(
         if dispatch.state == "failed" {
             return Some(AgentOutcome::partial(
                 if en {
-                    "Some child investigations failed or remain unverified; the task is not fully successful."
+                    "Some investigations are incomplete. Expand them to review evidence and remaining gaps."
                 } else {
-                    "有子任务失败或未取得可验证结果，任务不能算全部成功。"
+                    "部分子任务未完成，请展开查看已取得的证据和未核实项。"
                 },
                 child_evidence,
             ));
@@ -2990,6 +2962,7 @@ pub(crate) async fn run_loop(
     let mut delegated_children: usize = 0;
     /// 改写后是否已经催过一次"先验证再收尾"（只催一次，避免来回拉扯）。
     let mut verification_nudged = false;
+    let mut inventory = inventory::Inventory::default();
     let mut latest_request = last_human_text(&input.messages).unwrap_or("").to_string();
     // 预算来自**这次启动的模型**：切模型只影响下一条消息。
     let context_budget = crate::deployment::ai::context_budget_tokens_with(
@@ -2998,7 +2971,10 @@ pub(crate) async fn run_loop(
         input.context_budget,
     );
 
-    for round in 0..rounds {
+    // The final child turn may only report already collected evidence.
+    // It cannot start another tool batch or extend the wall-clock deadline.
+    for round in 0..rounds + u32::from(input.child_run) {
+        let summary_only = round == rounds;
         if handle.is_cancelled() {
             return Err(StopReason::Cancelled(
                 "已停止（收到停止标记，当前命令已结束）".to_string(),
@@ -3027,6 +3003,7 @@ pub(crate) async fn run_loop(
          */
         for text in handle.take_steers() {
             latest_request = text.clone();
+            inventory = inventory::Inventory::default();
             /*
              * 「补充并发送」的落点：追加型的补充分给**子任务**做，主任务只同步结果。
              *
@@ -3049,6 +3026,11 @@ pub(crate) async fn run_loop(
             io.emit(event);
         }
 
+        if summary_only {
+            conversation.push(json!({"role":"user", "content":ui(lang,
+                "调查轮次已用完。只汇总已取得的证据和未核实项，不要调用工具。",
+                "Investigation budget reached. Summarize existing evidence and gaps only. Do not call tools.")}));
+        }
         // 每轮发出前记一次裁剪结果：界面显示"已用 / 预算"，也方便回看丢了什么。
         let report = prune_conversation(&mut conversation, context_budget);
         let context = ContextUsage {
@@ -3137,6 +3119,9 @@ pub(crate) async fn run_loop(
         }
         // A user-requested retry is one explicit dispatch. Do not ask the parent
         // model to reconstruct a batch or repeat any of its other operations.
+        if summary_only {
+            schemas = json!([]);
+        }
         let retry = input.retry_child.as_ref();
         if retry.is_some()
             && (round != 0 || !input.permission_mode.is_read_only() || input.child_run)
@@ -3225,6 +3210,13 @@ pub(crate) async fn run_loop(
                 body: json!({"tasks": [target]}).to_string(),
             });
         }
+        if summary_only && !calls.is_empty() {
+            return Err(StopReason::Failed(ui(
+                lang,
+                "已达只读调查轮次上限，保留已有证据",
+                "Read-only investigation limit reached. Evidence retained.",
+            )));
+        }
         if calls.is_empty() {
             if looks_like_tool_call(&reply.content) {
                 // 模型写了调用标记但解析不出来：不能当成"完成 0 步"。
@@ -3245,71 +3237,9 @@ pub(crate) async fn run_loop(
                 }));
                 continue;
             }
-            // Explicit inventory questions still get a verified card if the
-            // model answered with shell output instead of publishing one.
-            if !input.child_run
-                && !handle.is_cancelled()
-                && handle.snapshot().service_lists.is_empty()
-                && builtin_tool_allowed("discover_services", input.enabled_builtins.as_deref())
-            {
-                if let Some(kind) = requested_service_inventory(&latest_request) {
-                    let request = latest_request.as_str();
-                    let lower_request = request.to_lowercase();
-                    let multi_server = [
-                        "所有服务器",
-                        "全部服务器",
-                        "每台服务器",
-                        "多台服务器",
-                        "all servers",
-                        "each server",
-                    ]
-                    .iter()
-                    .any(|phrase| lower_request.contains(phrase));
-                    let mentions_other_server = multi_server
-                        || input.servers.iter().any(|server| {
-                            input.server_id.as_deref() != Some(server.server_id.as_str())
-                                && ((!server.server_name.trim().is_empty()
-                                    && request.contains(&server.server_name))
-                                    || (!server.server_id.trim().is_empty()
-                                        && request.contains(&server.server_id)))
-                        });
-                    if !mentions_other_server && io.connected(&input.session_id).await {
-                        let req = super::services::DiscoverServicesRequest {
-                            kind: Some(kind.to_string()),
-                            filter: None,
-                        };
-                        let items = io
-                            .discover_services(
-                                &input.task_id,
-                                input.workspace_id.as_deref(),
-                                input.server_id.as_deref(),
-                                &input.server,
-                                &input.session_id,
-                                input.permission_mode,
-                                &req,
-                            )
-                            .await;
-                        if !items.is_empty() && !handle.is_cancelled() && !handle.has_steers() {
-                            let payload = super::services::ServiceListPayload {
-                                schema_type: super::services::SERVICE_LIST_SCHEMA.to_string(),
-                                list_id: io.service_registry().next_id("svclist"),
-                                task_id: input.task_id.clone(),
-                                title: ui(lang, "当前服务器的服务", "Services on this server"),
-                                workspace_id: input.workspace_id.clone(),
-                                server_id: input.server_id.clone(),
-                                server_name: input.server.clone(),
-                                session_id: input.session_id.clone(),
-                                items,
-                                verified_at: crate::db::AppDb::now(),
-                            };
-                            handle.update(|snapshot| snapshot.service_lists.push(payload.clone()));
-                            let mut event = AgentEvent::new(&input.task_id, "service_list");
-                            event.service_list = Some(payload);
-                            io.emit(event);
-                        }
-                    }
-                }
-            }
+            inventory
+                .publish_missing(handle, input, io, &latest_request, lang)
+                .await;
             if handle.is_cancelled() {
                 return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
             }
@@ -3537,6 +3467,7 @@ pub(crate) async fn run_loop(
                         &req,
                     )
                     .await;
+                inventory.remember(&req, &discovered);
                 if input.plan_required || plan.is_some() {
                     let args =
                         serde_json::from_str::<Value>(raw.body.trim()).unwrap_or(Value::Null);

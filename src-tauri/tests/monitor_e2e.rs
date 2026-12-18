@@ -52,6 +52,10 @@ const CMD_OS_RELEASE: &str = "cat /etc/os-release";
 enum Profile {
     /// Answers every monitoring command with a fixture.
     Linux { hostname: String },
+    Limited {
+        limit: usize,
+        refusals: Arc<AtomicU64>,
+    },
     /// Answers `uname` with a non-Linux system, nothing else.
     Darwin,
     /// Accepts exec channels and then never replies — for timeout tests.
@@ -95,6 +99,7 @@ impl server::Server for MonitorServer {
             profile: self.profile.clone(),
             allow_tunnels: self.allow_tunnels,
             tunnels: HashSet::new(),
+            open: HashSet::new(),
             stat_step: self.stat_step.clone(),
             net_step: self.net_step.clone(),
             kill_switch: self.kill_switch.clone(),
@@ -112,6 +117,7 @@ struct MonitorHandler {
     /// Channels relayed as tunnels; their bytes belong to the inner SSH
     /// session and must never be interpreted here.
     tunnels: HashSet<ChannelId>,
+    open: HashSet<ChannelId>,
     stat_step: Arc<AtomicU64>,
     net_step: Arc<AtomicU64>,
     kill_switch: Arc<AtomicBool>,
@@ -271,12 +277,29 @@ impl Handler for MonitorHandler {
         })
     }
 
+    async fn channel_close(
+        &mut self,
+        id: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.open.remove(&id);
+        Ok(())
+    }
+
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if let Profile::Limited { limit, refusals } = &self.profile {
+            if self.open.len() >= *limit {
+                refusals.fetch_add(1, Ordering::Relaxed);
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                return Ok(());
+            }
+            self.open.insert(channel.id());
+        }
         reply.accept().await;
         Ok(())
     }
@@ -615,7 +638,58 @@ async fn wait_until_disconnected(manager: &SshSessionManager, session_id: &str) 
 // Tests
 // ---------------------------------------------------------------------------
 
-/// The headline path: one snapshot over a real connection, fully parsed.
+/// A refusal must not cause an unbounded retry loop or terminate the parent SSH session.
+#[tokio::test]
+async fn a_refused_monitor_channel_is_retried_once_without_disconnect() {
+    let refusals = Arc::new(AtomicU64::new(0));
+    let profile = Profile::Limited {
+        limit: 0,
+        refusals: refusals.clone(),
+    };
+    let (addr, handle, _, _) = spawn_monitor_server(profile, false).await;
+    let manager = SshSessionManager::default();
+    connect_for_monitoring(&manager, "busy", None, addr.port()).await;
+    let error = monitor::collect_snapshot(&manager, &MonitorRegistry::default(), "busy")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("ConnectFailed"));
+    assert_eq!(refusals.load(Ordering::Relaxed), 2);
+    assert!(manager.is_connected("busy").await);
+    manager.disconnect("busy").await;
+    handle.shutdown("done".to_string());
+}
+
+#[tokio::test]
+async fn monitor_recovers_when_only_one_exec_channel_is_available() {
+    for limit in [2, 1] {
+        let refusals = Arc::new(AtomicU64::new(0));
+        let profile = Profile::Limited {
+            limit,
+            refusals: refusals.clone(),
+        };
+        let (addr, handle, _, _) = spawn_monitor_server(profile, false).await;
+        let manager = SshSessionManager::default();
+        let registry = MonitorRegistry::default();
+        connect_for_monitoring(&manager, "busy", None, addr.port()).await;
+        for round in 0..4 {
+            let result = monitor::collect_snapshot(&manager, &registry, "busy").await;
+            assert!(
+                result.is_ok(),
+                "limit={limit}, round={round}, refusals={}, error={:?}",
+                refusals.load(Ordering::Relaxed),
+                result.err()
+            );
+            assert!(result.unwrap().supported);
+            assert!(manager.is_connected("busy").await);
+        }
+        if limit == 2 {
+            assert_eq!(refusals.load(Ordering::Relaxed), 0);
+        }
+        manager.disconnect("busy").await;
+        handle.shutdown("done".to_string());
+    }
+}
+
 #[tokio::test]
 async fn snapshot_reads_every_metric_over_a_real_connection() {
     let (addr, handle, _kill, _du) = spawn_monitor_server(linux("web-01"), false).await;

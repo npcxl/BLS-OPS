@@ -123,6 +123,10 @@ impl SshSessionManager {
                     session_id,
                     Arc::new(SshSession {
                         handle: connection.handle,
+                        monitor_slots: tokio::sync::Semaphore::new(
+                            super::session::MONITOR_CHANNELS,
+                        ),
+                        serial_monitor: Default::default(),
                         writer: Mutex::new(writer),
                         closed: watch::channel(false).0,
                         dead: connection.dead,

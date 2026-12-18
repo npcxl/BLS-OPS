@@ -52,12 +52,73 @@ pub async fn ai_provider_list(state: State<'_, AppState>) -> OpsResult<Vec<AiPro
 pub async fn ai_provider_get(
     state: State<'_, AppState>,
     id: String,
+    model: Option<String>,
 ) -> OpsResult<Option<AiProviderView>> {
     let conn = state.db.open().map_err(store_error)?;
-    Ok(db::get_provider(&conn, &id)
+    db::get_provider(&conn, &id)
         .map_err(store_error)?
-        .as_ref()
-        .map(view))
+        .map(|config| {
+            config
+                .for_model(model.as_deref())
+                .map(|c| view(&c))
+                .map_err(invalid)
+        })
+        .transpose()
+}
+
+/// 会话只传 id。编辑草稿只有在地址未变时才可复用已保存的密钥。
+#[tauri::command]
+pub async fn ai_provider_models(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    allow_insecure_http: Option<bool>,
+) -> OpsResult<Vec<String>> {
+    let existing = if let Some(id) = id {
+        let conn = state.db.open().map_err(store_error)?;
+        Some(
+            db::get_provider(&conn, &id)
+                .map_err(store_error)?
+                .ok_or_else(|| invalid("提供方不存在"))?,
+        )
+    } else {
+        None
+    };
+    let mut config =
+        existing.unwrap_or_else(|| AiProviderConfig::new("draft", "draft", AppDb::now()));
+    let key = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+    if let Some(base) = base_url.as_deref() {
+        let policy = url::BaseUrlPolicy {
+            allow_insecure_http: allow_insecure_http.unwrap_or(false),
+        };
+        let base = url::validate_base_url(base, policy).map_err(|e| invalid(e.user_message()))?;
+        if key.is_none() && base != config.base_url.trim_end_matches('/') {
+            return Err(invalid("请为当前地址填写 API Key"));
+        }
+        config.base_url = base;
+        config.allow_insecure_http = allow_insecure_http.unwrap_or(false);
+    }
+    let key = match key {
+        Some(key) => key.to_string(),
+        None if config.api_key_ref.is_some() => {
+            crate::keyring::read_secret(&config.keyring_account())
+                .map_err(|_| invalid("请先填写 API Key"))?
+        }
+        None => return Err(invalid("请先填写 API Key")),
+    };
+    // 编辑草稿不能覆盖已保存连接的目录，即使地址相同也可能正在试用另一把密钥。
+    let saved = base_url.is_none() && api_key.is_none();
+    // 目录请求不依赖模型名。占位值仅用于通过通用客户端的构造校验。
+    config.model = "catalog".into();
+    let client =
+        OpenAiCompatibleAdvisor::new(config, key).map_err(|e| invalid(e.user_message()))?;
+    let result = if saved {
+        client.list_saved_models().await
+    } else {
+        client.list_models().await
+    };
+    result.map_err(|e| OpsError::new("io", e.code()))
 }
 
 /// 保存（新建或更新）。

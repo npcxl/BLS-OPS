@@ -130,6 +130,29 @@ it("长消息使用完整对话宽度，短消息保留原有宽度", async () =
   }
 });
 
+it("子代理中途失败但存在证据时，与完全失败分开计数", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const parts: MessagePart[] = [0, 1, 2].map((stepIndex) => ({
+    kind: "step", id: "step-" + stepIndex, taskId: "task-1", stepIndex, groupId: "children-0",
+  }));
+  const view = await render([{ id: "reply", role: "assistant", text: "", taskId: "task-1", parts }], {
+    steps: [0, 1, 2].map((i) => stepOf({
+      id: "agent-" + i, sourceTool: "child_agent", state: "failed",
+      stderr: i === 1 ? "Failed: model" : "Partial result: data",
+    })),
+  });
+  try {
+    const group = view.holder.querySelector(".extreme-core-step-group-head")!;
+    expect(group.textContent).toContain("2 项有部分结果");
+    expect(group.textContent).toContain("1 项失败");
+    expect(group.textContent).not.toContain("3 项失败");
+  } finally {
+    await view.cleanup();
+    await i18n.changeLanguage(language);
+  }
+});
+
 it("新任务首条长消息默认折叠，展开保留原文和网页链接，收起后仍可再次展开", async () => {
   const url = "https://example.com/logs";
   const text = ["第一行", "a".repeat(3000), ...Array(12).fill("检查服务器"), url].join("\n");
@@ -583,7 +606,7 @@ it("收起四项操作时完整显示三种技能，按首次调用去重，长�
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 240)); });
     const head = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
     expect(head.getAttribute("aria-expanded")).toBe("false");
-    expect(head.textContent).toContain("4 项操作");
+    expect(head.textContent).toContain("本批操作");
     expect(head.textContent).toContain("4 项成功");
     expect(head.textContent).not.toContain("正在整理结果");
     expect(head.parentElement?.nextElementSibling?.textContent).toBe("正在整理结果");
@@ -602,7 +625,7 @@ it("收起四项操作时完整显示三种技能，按首次调用去重，长�
   }
 });
 
-it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着正文才拆分", async () => {
+it("每次工具批次结束后固定计数，后续批次单独显示，不预估总次数", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
@@ -618,7 +641,8 @@ it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着�
     // 执行中默认保持单行不跳动展开，标题直接展示当前运行步骤与进度。
     expect(head().getAttribute("aria-expanded")).toBe("false");
     expect(head().textContent).toContain("检查服务");
-    expect(head().textContent).toContain("2/2");
+    expect(head().textContent).not.toMatch(/\d+\/\d+/);
+    expect(head().textContent).toContain("1 项成功");
     expect(view.holder.querySelector('[data-step-part="s0"]')).toBeNull();
     const finishedSteps = [steps[0], { ...steps[1], state: "success" as const }];
     await view.rerender(<MessageList messages={[message]} asking tasks={{ "task-1": taskOf(finishedSteps) }} />);
@@ -633,25 +657,24 @@ it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着�
     await view.rerender(<MessageList messages={[{ ...message, parts: closedParts }]} asking tasks={{ "task-1": taskOf(finishedSteps) }} />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
     expect(head().getAttribute("aria-expanded")).toBe("false");
-    expect(head().textContent).toContain("2 项操作");
+    expect(head().textContent).toContain("本批操作");
     expect(head().textContent).toContain("2 项成功");
     expect(view.holder.textContent).toContain("正在整理结果");
 
-    // 下一批操作与前一批之间没有正文：复用同一行，旧标题不再占位。
+    // 批次之间没有正文也保留上一批的最终统计。
     const resumed = { ...message, parts: [...closedParts, {
       kind: "step" as const, id: "s2", taskId: "task-1", stepIndex: 2, label: "检查端口",
     }] };
     const runningNext = [...finishedSteps, stepOf({ id: "agent-2", state: "running", title: "检查端口" })];
     await view.rerender(<MessageList messages={[resumed]} asking tasks={{ "task-1": taskOf(runningNext) }} />);
-    expect(view.holder.querySelectorAll(".extreme-core-step-group-head")).toHaveLength(1);
-    expect(head().getAttribute("aria-expanded")).toBe("false");
-    expect(head().textContent).toContain("检查端口");
-    expect(head().textContent).toContain("3/3");
-    expect(head().querySelector(".extreme-busy-terminal .cursor-line")).toBeTruthy();
-    expect(head().querySelector(".extreme-core-step-group-title.extreme-text-sweep")).toBeTruthy();
-    expect(head().querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
-    expect(head().querySelectorAll(".extreme-core-step-group-title")).toHaveLength(1);
-    expect(head().textContent).not.toContain("2 项操作");
+    const batches = view.holder.querySelectorAll(".extreme-core-step-group-head");
+    expect(batches).toHaveLength(2);
+    expect(batches[0].textContent).toContain("2 项成功");
+    expect(batches[1].textContent).toContain("检查端口");
+    expect(batches[1].textContent).not.toMatch(/\d+\/\d+/);
+    expect(batches[1].querySelector(".extreme-busy-terminal .cursor-line")).toBeTruthy();
+    expect(batches[1].querySelector(".extreme-core-step-group-title.extreme-text-sweep")).toBeTruthy();
+    expect(batches[1].textContent).not.toContain("2 项操作");
     expect(view.holder.textContent).not.toContain("正在整理结果");
 
     // 中间夹着正文说明时，前后仍按时间线自然分成两组，均保持单行默认收起。
@@ -679,7 +702,7 @@ it("连续无正文分隔的多批操作合并为单行步骤流，中间夹着�
   }
 });
 
-it("计划阶段按 ID 合并实际操作，手动展开/收起能保持，右栏定位到原步骤", async () => {
+it("同一计划步骤的不同批次可独立展开并定位到右栏", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   const openOutput = vi.fn();
@@ -693,8 +716,8 @@ it("计划阶段按 ID 合并实际操作，手动展开/收起能保持，右�
   const message: ExtremeMessage = { id: "stage", role: "assistant", taskId: "task-1", text: "", parts: [plan, ...finishToolBatch([first], "task-1"), second] };
   const view = await render([message], { asking: true, steps, onOpenOutput: openOutput });
   try {
-    expect(view.holder.querySelectorAll("[data-step-group]")).toHaveLength(1);
-    const heading = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    expect(view.holder.querySelectorAll("[data-step-group]")).toHaveLength(2);
+    const heading = view.holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head")[1];
     expect(heading.textContent).toContain("确认生效配置");
     expect(heading.querySelector(".extreme-core-step-group-title")?.textContent).toBe("读取配置");
     expect(heading.getAttribute("aria-expanded")).toBe("false");
@@ -786,10 +809,10 @@ it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈�
   const view = await render([message], { asking: true, steps: initialSteps });
   try {
     const head = () => view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
-    // 三个子任务并发/顺序启动时，收起单行先按序展示第 1 个（1/3）。
+    // 子任务总数已知，进度只计算已结束的子任务。
     expect(head().getAttribute("aria-expanded")).toBe("false");
-    expect(head().textContent).toContain("Docker 容器状态与重启记录");
-    expect(head().textContent).toContain("1/3");
+    expect(head().textContent).toContain("2 个子任务执行中");
+    expect(head().textContent).toContain("0/3");
 
     // 两个子任务很快失败，立即显示下一步和累计失败数。
     const step2Steps = [
@@ -801,8 +824,7 @@ it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈�
     expect(head().textContent).not.toContain("Docker 容器状态与重启记录");
     expect(head().textContent).toContain("2 项失败");
     expect(head().querySelector(".extreme-core-step-summary-meta")?.classList.contains("sr-only")).toBe(false);
-    expect(head().textContent).toContain("5xx 错误日志排查");
-    expect(head().textContent).toContain("3/3");
+    expect(head().textContent).toContain("2/3");
     expect(head().textContent).not.toContain("待执行");
 
     // 全部结束后平稳落到子任务总览摘要。

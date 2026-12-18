@@ -1,16 +1,7 @@
 //! 模型能力：思考强度档位与上下文窗口。
 //!
-//! # 只写确定知道的
-//!
-//! 这张表是模型能力的**唯一**来源：前端经 [`super::model::AiProviderView`] 读它，
-//! 后端发请求与裁剪上下文也读它。于是不会出现"界面给了 300K、请求里发不出去"。
-//!
-//! 表里没有的模型一律返回「不支持思考强度、窗口未知」：界面只显示「默认」与
-//! 「自动」，请求里不带 `reasoning_effort`，上下文按保守预算裁剪 —— 绝不为了
-//! 填满菜单编造档位。
-//!
-//! 内置表认不出用户的模型时，由设置页的**能力声明**（[`CapabilityOverride`]）
-//! 补齐，逐字段覆盖内置值；界面据 [`Capability::known`] 提示"该模型能力未登记"。
+//! 设置与任务通过 AiProviderConfig::model_limits 读取手动覆盖和官方目录。
+//! 本模块保留已有的兼容规则，缺少信息时不发送未经确认的思考档位。
 
 use serde::{Deserialize, Serialize};
 
@@ -132,7 +123,7 @@ pub struct Capability {
     pub budgets: Vec<u32>,
     /// 思考强度档位（升序）；空 = 不支持该参数。
     pub efforts: Vec<String>,
-    /// 是否**有任何依据**（内置表或用户声明）。false = 界面必须提示「未登记」。
+    /// 是否有可用的窗口、预算或强度信息。
     pub known: bool,
     /// 是否部分/全部来自用户声明。
     pub overridden: bool,
@@ -172,6 +163,9 @@ impl Capability {
         let window = self.context_window as usize;
         if window == 0 {
             return FALLBACK_INPUT_TOKENS;
+        }
+        if window <= MIN_INPUT_TOKENS as usize {
+            return window * 4 / 5;
         }
         let reserve = (window / 5).max(4 * 1024);
         window

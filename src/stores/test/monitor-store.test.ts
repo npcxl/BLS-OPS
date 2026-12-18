@@ -267,6 +267,45 @@ describe("monitor store", () => {
     expect(monitorSnapshot).not.toHaveBeenCalled();
   });
 
+  it("recovers from a refused channel without discarding samples or closing SSH", async () => {
+    store().attach("tab-a", "s1");
+    store().setPhase("tab-a", "connected");
+    monitorSnapshot.mockResolvedValue(snapshot());
+    await store().refresh("tab-a");
+    monitorSnapshot.mockRejectedValueOnce(new Error("SSH 通道创建失败：Failed to open channel (ConnectFailed)"));
+    await store().refresh("tab-a");
+    expect(store().entries["tab-a"].phase).toBe("error");
+    expect(store().entries["tab-a"].error).toContain("ConnectFailed");
+    expect(store().entries["tab-a"].history).toHaveLength(1);
+    await store().refresh("tab-a");
+    expect(store().entries["tab-a"].phase).toBe("connected");
+    expect(store().entries["tab-a"].error).toBeNull();
+    expect(store().entries["tab-a"].history).toHaveLength(2);
+  });
+
+  it("keeps polling after a temporary status lookup failure", async () => {
+    store().attach("tab-a", "s1");
+    store().setPhase("tab-a", "connected");
+    monitorSnapshot.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue(snapshot());
+    sshStatus.mockRejectedValueOnce(new Error("IPC timeout"));
+    await store().refresh("tab-a");
+    expect(store().entries["tab-a"].phase).toBe("error");
+    await store().refresh("tab-a");
+    expect(store().entries["tab-a"].phase).toBe("connected");
+  });
+
+  it("ignores a late failure on the previous connection", async () => {
+    store().attach("tab-a", "s1");
+    store().setPhase("tab-a", "connected");
+    monitorSnapshot.mockRejectedValueOnce(new Error("disconnected"));
+    sshStatus.mockResolvedValueOnce(false);
+    const old = store().refresh("tab-a");
+    store().attach("tab-a", "s2");
+    store().setPhase("tab-a", "connected");
+    await old;
+    expect(store().entries["tab-a"]).toMatchObject({ sessionId: "s2", phase: "connected", error: null });
+  });
+
   it("does not overlap two collections", async () => {
     let release: (value: MonitorSnapshot) => void = () => undefined;
     monitorSnapshot.mockReturnValue(new Promise<MonitorSnapshot>((resolve) => {

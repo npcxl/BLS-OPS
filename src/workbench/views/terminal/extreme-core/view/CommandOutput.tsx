@@ -32,7 +32,7 @@ import { ExtremeIconButton } from "../ExtremeIconButton";
 import type { DeployStep } from "../deploy-plan";
 import { durationText } from "../format-time";
 import { useStepTitle } from "../step-title-i18n";
-import { deployStepOutcome } from "../step-state";
+import { deployStepOutcome, partialChild } from "../step-state";
 import type { TaskCardModel } from "../task-view";
 import { useChatScroll } from "../use-chat-scroll";
 import {
@@ -146,17 +146,21 @@ function OutputRecordRow({
   const groupDoneCount = isGroup
     ? childrenSteps.filter((child) => child.state === "success" && !child.stale).length
     : 0;
+  const partialCount = childrenSteps.filter(partialChild).length;
   const groupFailedCount = isGroup
     ? childrenSteps.filter(
         (child) =>
-          child.state === "failed" &&
+          child.state === "failed" && !partialChild(child) &&
           child.category !== "denied" &&
           child.category !== "internal",
       ).length
     : 0;
 
-  const statusBadge = isGroup
-    ? groupFailedCount > 0
+  const statusBadge = partialChild(step) ? t("部分结果") : isGroup
+    ? partialCount > 0
+      ? [t("{{count}} 项成功", { count: groupDoneCount }), t("{{count}} 项有部分结果", { count: partialCount }),
+        groupFailedCount ? t("{{n}} 项失败", { n: groupFailedCount }) : ""].filter(Boolean).join(" · ")
+      : groupFailedCount > 0
       ? t("{{done}}/{{total}} · {{failed}} 失败", {
           done: groupDoneCount,
           total: childrenSteps.length,

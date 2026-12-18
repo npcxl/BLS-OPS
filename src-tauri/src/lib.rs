@@ -525,6 +525,8 @@ pub fn run() {
             // ---- P5.5 AI 提供方（密钥只进钥匙串，SQLite 只有引用）----
             commands::ai_provider_list,
             commands::ai_provider_get,
+            commands::ai_provider_models,
+            commands::ai_free_models,
             commands::ai_provider_save,
             commands::ai_provider_delete,
             commands::ai_provider_set_default,

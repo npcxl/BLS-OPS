@@ -8,7 +8,7 @@
  *
  * 只放**已经接到执行链路**的选项；模型/连接类仍走原有保存与测试流程。
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Cpu, History, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,9 @@ import {
 } from "@/api/ops-api";
 import { isMacOS, modKeyLabel } from "@/lib/platform";
 import { useDomainStore } from "@/stores/domain-store";
-import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
+import { useProviderChoices } from "../use-provider-choices";
+import { ModelField } from "@/workbench/ai-models";
+import { AiBrand } from "@/workbench/ai-brand";
 import {
   appendImportedWorkspaces,
   effectiveModelSetting,
@@ -53,7 +55,6 @@ import {
   effortTiers,
   formatTokens,
   modelKey,
-  type ProviderChoice,
 } from "../model-choice";
 import { playCue, prepareOperationAudio } from "../operation-sound";
 import { AiProviderSettings } from "@/workbench/settings-ai";
@@ -145,7 +146,7 @@ function SelectBox<T extends string | number>({
   testId,
 }: {
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; icon?: ReactNode }[];
   onChange: (next: T) => void;
   disabled?: boolean;
   testId?: string;
@@ -159,6 +160,7 @@ function SelectBox<T extends string | number>({
       options={options.map((item) => ({
         value: String(item.value),
         label: item.label,
+        icon: item.icon,
       }))}
       onChange={(raw) => {
         const found = options.find((item) => String(item.value) === raw);
@@ -196,8 +198,8 @@ export function ExtremeSettingsPage({
   const setProviderId = useExtremeStore((state) => state.setProviderId);
   const resetChatPreference = useExtremeStore((state) => state.resetChatPreference);
   const resetModelSetting = useExtremeStore((state) => state.resetModelSetting);
-  const providersVersion = useAiProvidersVersion();
-  const [providers, setProviders] = useState<ProviderChoice[]>([]);
+  const providers = useProviderChoices();
+  const child = providers.find((p) => p.id === settings.childProviderId);
   const [archiveBusy, setArchiveBusy] = useState<"export" | "import" | null>(null);
   const [archiveNotice, setArchiveNotice] = useState<{
     tone: "success" | "danger";
@@ -218,41 +220,7 @@ export function ExtremeSettingsPage({
   const servers = useDomainStore((state) => state.servers);
   const refreshServers = useDomainStore((state) => state.refreshServers);
 
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      try {
-        const list = await opsApi.aiProviderList();
-        if (!live || !Array.isArray(list)) return;
-        setProviders(
-          list
-            .filter((item) => item.enabled)
-            .map((item) => ({
-              id: item.id,
-              name: item.name,
-              model: item.model,
-              isDefault: item.is_default,
-              updatedAt: item.updated_at,
-              contextWindow: item.context_window ?? 0,
-              budgets: item.context_budgets ?? [],
-              efforts: (item.reasoning_efforts ?? []).filter(
-                (effort): effort is ProviderChoice["efforts"][number] =>
-                  effort === "low" ||
-                  effort === "medium" ||
-                  effort === "high" ||
-                  effort === "max",
-              ),
-              capabilityKnown: item.capability_known ?? true,
-            })),
-        );
-      } catch {
-        // 没有模型：下面的默认项只剩「自动」。
-      }
-    })();
-    return () => {
-      live = false;
-    };
-  }, [providersVersion]);
+
 
   const defaultProvider = useMemo(
     () => effectiveProvider(providers, null),
@@ -262,8 +230,10 @@ export function ExtremeSettingsPage({
     () => effectiveProvider(providers, chatPrefs.providerId),
     [providers, chatPrefs.providerId],
   );
+  const currentModel = activeProvider && activeProvider.id === chatPrefs.providerId
+    ? chatPrefs.providerModel || activeProvider.model : activeProvider?.model;
   const activeKey = activeProvider
-    ? modelKey(activeProvider.id, activeProvider.model)
+    ? modelKey(activeProvider.id, currentModel || activeProvider.model, activeProvider.model)
     : null;
   const activeSetting: ModelSetting | null = activeKey
     ? effectiveModelSetting(
@@ -553,7 +523,7 @@ export function ExtremeSettingsPage({
                   key: "model",
                   label: t("模型"),
                   value: activeProvider
-                    ? `${activeProvider.name} · ${activeProvider.model}`
+                    ? `${activeProvider.name} · ${currentModel}`
                     : t("跟随默认"),
                   custom: Boolean(chatPrefs.providerId),
                   reset: () => setProviderId(null),
@@ -726,13 +696,20 @@ export function ExtremeSettingsPage({
               value={settings.childProviderId}
               options={[
                 { value: "", label: t("跟随主模型") },
-                ...providers.map((p) => ({ value: p.id, label: p.name + " · " + p.model })),
+                ...providers.map((p) => ({ value: p.id, label: p.name + " · " + p.model, icon: <AiBrand baseUrl={p.baseUrl} size={22} /> })),
                 ...(settings.childProviderId && !providers.some((p) => p.id === settings.childProviderId)
                   ? [{ value: settings.childProviderId, label: t("模型不可用，请重新选择") }] : []),
               ]}
-              onChange={(childProviderId: string) => settings.update({ childProviderId })}
+              onChange={(childProviderId: string) => settings.update({ childProviderId, childModel: "" })}
             />
           </Row>
+          {child && (
+            <Row label={t("子代理型号")}>
+              <ModelField key={child.id} id={child.id} baseUrl={child.baseUrl ?? ""}
+                saved={child.model} value={settings.childModel || child.model}
+                onChange={(childModel) => settings.update({ childModel: childModel === child.model ? "" : childModel })} />
+            </Row>
+          )}
           <Row
             label={t("执行中发消息")}
             hint={t("运行中直接发消息时的默认处理方式；输入框底栏仍可按次切换。")}

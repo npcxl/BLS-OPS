@@ -131,7 +131,11 @@ export interface PromptBarProps {
   modelValue?: string;
   /** 组件里换了模型（用于同步外部的模型设置 / 上下文预算）。 */
   onModelChange?: (model: PromptBarModel) => void;
+  renderModelMenu?: (close: () => void) => ReactNode;
+  modelBadge?: ReactNode;
+  modelIcon?: ReactNode;
   efforts?: string[];
+  effortHint?: string;
   defaultEffort?: string;
   /** 受控思考强度标签；不传时组件内部维护。 */
   effortValue?: string;
@@ -269,7 +273,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
   defaultModel = '',
   modelValue,
   onModelChange,
+  renderModelMenu,
+  modelBadge,
+  modelIcon,
   efforts = DEFAULT_EFFORTS,
+  effortHint,
   defaultEffort = '',
   effortValue,
   onEffortChange,
@@ -360,6 +368,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     rootRef,
     open === 'model' || open === 'effort' ? open : null,
     open === 'model' ? models.length : efforts.length,
+    open === 'model' && renderModelMenu ? 480 : 320,
   );
   const query = plusOpen ? '' : (token?.query ?? '');
   const list = useMemo<Row[]>(() => {
@@ -710,6 +719,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
       closeMenus();
       return;
     }
+    if (open === 'model' && renderModelMenu) {
+      if (e.key === 'Escape') closeMenus();
+      if (e.key === 'Enter' || e.key === 'Escape') e.preventDefault();
+      return;
+    }
     if (open && list.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -772,7 +786,18 @@ const PromptBar: React.FC<PromptBarProps> = ({
           key={open}
           ref={choiceMenuRef}
           className="absolute inset-x-0 bottom-[calc(100%+8px)] max-w-full data-[kind=model]:overflow-y-auto data-[kind=effort]:overflow-y-auto z-[2] origin-bottom rounded-xl p-1 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.35),0_1px_2px_rgba(0,0,0,0.08)] [animation:prompt-bar-pop_180ms_cubic-bezier(0.23,1,0.32,1)_both] [background:var(--pb-menu)] data-[kind=model]:right-auto data-[kind=model]:w-[232px] data-[kind=model]:origin-bottom-left data-[kind=effort]:right-auto data-[kind=effort]:w-[248px] data-[kind=effort]:origin-bottom-left data-[kind=effort]:px-3.5 data-[kind=effort]:pt-3 data-[kind=effort]:pb-3.5 motion-reduce:[animation:none]"
-          role={open === 'effort' ? 'dialog' : 'listbox'}
+          role={open === 'effort' || (open === 'model' && renderModelMenu) ? 'dialog' : 'listbox'}
+          style={open === 'model' && renderModelMenu ? {
+            width: 688, background: 'transparent', boxShadow: 'none', padding: 0,
+            overflow: 'visible',
+          } : undefined}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing && open === 'model' && renderModelMenu) {
+              event.stopPropagation();
+              closeMenus();
+              focusInput();
+            }
+          }}
           aria-label={
             open === 'at'
               ? t('Sources')
@@ -784,7 +809,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
           }
           data-kind={open}
         >
-          {open === 'effort' ? (
+          {open === 'model' && renderModelMenu ? renderModelMenu(() => {
+            closeMenus();
+            focusInput();
+          }) : open === 'effort' ? (
             <>
               <div className="flex items-center gap-2 text-12 leading-[18px]">
                 <span className="[color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">{t('Effort')}</span>
@@ -848,7 +876,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                  * 会让人以为坏了，这里直接说明原因（请求按供应商默认值执行）。
                  */
                 <p className="mt-3 text-11 leading-[18px] [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
-                  {t('This model has no adjustable reasoning effort; requests use the provider default.')}
+                  {effortHint ?? t('No reasoning levels are configured. Using the provider default.')}
                 </p>
               )}
             </>
@@ -1014,10 +1042,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
               <HugeiconsIcon icon={PlusSignIcon} size={16} strokeWidth={2} />
             </button>
           </Tooltip>
-          {models.length > 0 ? (
+          {models.length > 0 || renderModelMenu ? (
             <button
               type="button"
               className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-11 font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
+              style={{ minWidth: 0, flexShrink: 1, maxWidth: '45%' }}
+              title={model?.name ?? t("Choose model")}
               ref={modelButtonRef}
               aria-label={t('Choose model')}
               aria-expanded={modelOpen}
@@ -1032,7 +1062,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 focusInput();
               }}
             >
-              <span>{model.name}</span>
+              {modelIcon}
+              <span className="truncate">{model?.name ?? t("Choose model")}</span>
+              {modelBadge}
               <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={2.4} />
             </button>
           ) : null}

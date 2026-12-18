@@ -213,7 +213,7 @@ pub async fn collect_processes(
     Ok(parse_processes(&output, PROCESS_LIMIT))
 }
 
-/// Everything the monitoring page shows, in one round trip.
+/// Everything the monitoring page shows, in one bounded collection.
 ///
 /// A non-Linux host is reported through `supported: false` rather than as an
 /// error, so the page can still show which machine it is talking to.
@@ -247,12 +247,21 @@ pub async fn collect_snapshot(
     let gpu_available = match registry.gpu_probe(session_id).await {
         Some(value) => value,
         None => {
-            let available = run(manager, session_id, CMD_PROBE_GPU)
-                .await
-                .map(|text| !text.trim().is_empty())
-                .unwrap_or(false);
-            registry.store_gpu_probe(session_id, available).await;
-            available
+            // A refused channel says nothing about GPU support. Cache only
+            // a completed probe, including the ordinary "command not found".
+            let probe = manager
+                .get(session_id)
+                .await?
+                .exec_monitor(CMD_PROBE_GPU, super::model::COMMAND_TIMEOUT)
+                .await;
+            match probe {
+                Ok(result) if result.exit_code.is_some() => {
+                    let available = result.exit_code == Some(0) && !result.stdout.trim().is_empty();
+                    registry.store_gpu_probe(session_id, available).await;
+                    available
+                }
+                _ => false,
+            }
         }
     };
 

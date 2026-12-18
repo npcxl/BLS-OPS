@@ -8,6 +8,7 @@
  * - 计划步骤在已有真实关联的子任务开始执行时同步为「执行中」。
  */
 import type { AgentPlan } from "@/api/types/agent";
+import { partialChild } from "../step-state";
 import type { DeployStep } from "../deploy-plan";
 import type { Translate } from "../agent-steps";
 
@@ -147,6 +148,15 @@ export function describeFailureLayer(
   }
 
   if (step.state !== "failed") return null;
+
+  if (partialChild(step)) {
+    return {
+      headline: t("已取得部分证据，仍有项目未核实"),
+      detailLabel: t("证据与未核实项"),
+      technicalDetail: rawError,
+      tone: "muted",
+    };
+  }
 
   if (kind === "child-agent") {
     const modelLayer = MODEL_DECODE_PATTERN.test(rawError);

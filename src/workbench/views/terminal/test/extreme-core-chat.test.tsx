@@ -9,6 +9,8 @@ import { emptyServer, useDomainStore } from "@/stores/domain-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { useSessionStore } from "@/stores/session-store";
 import { AppTopBar } from "@/workbench/AppTopBar";
+import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
+import { useWorkbenchStore } from "@/stores/workbench-store";
 import { ExtremeCoreView } from "../extreme-core/ExtremeCoreView";
 import { remoteAttachment } from "../extreme-core/attachments";
 
@@ -148,6 +150,75 @@ async function flushAgent() {
   });
 }
 
+it("Work 顶栏搜索对话和消息，键盘打开原消息时保留草稿及右栏", async () => {
+  const previous = useExtremeStore.getState();
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  function Shell() {
+    useGlobalShortcuts();
+    return <><AppTopBar /><ExtremeCoreView /></>;
+  }
+  const store = useExtremeStore.getState;
+  const key = async (key: string, options: KeyboardEventInit = {}) => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...options }));
+  });
+  try {
+    useExtremeStore.setState({ workspaces: [], workspaceId: null, historyOpen: false, chatSearchOpen: false });
+    store().enter("search-test", "prod-web", "search-session", "10.0.0.8");
+    const older = store().ensureWorkspace();
+    store().pushMessage({ id: "search-old", role: "user", text: "检查服务" });
+    store().pushMessage({ id: "search-hit", role: "assistant", text: "查看 Docker 容器" });
+    store().setPaneView("hidden");
+    store().addWorkspace([]);
+    const current = store().workspaceId;
+    store().pushMessage({ id: "search-new", role: "user", text: "Docker 日志" });
+    store().setDraftText("还未发送的草稿");
+    await act(async () => root.render(<Shell />));
+    const open = holder.querySelector<HTMLButtonElement>('header [aria-label="搜索对话"]')!;
+    await act(async () => open.click());
+    const dialog = () => document.querySelector('[role="dialog"][aria-label="搜索对话"]');
+    expect(dialog()?.textContent).toContain("最近的对话");
+    expect(useWorkbenchStore.getState().commandPaletteOpen).toBe(false);
+    const input = dialog()!.querySelector("input")!;
+    const search = async (value: string) => act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await search("还未发送");
+    expect(dialog()?.textContent).toContain("没有找到匹配的对话");
+    await search("prod-web");
+    expect(dialog()?.querySelectorAll('[role="option"]')).toHaveLength(2);
+    await search("docker");
+    expect(dialog()?.querySelectorAll("mark")).toHaveLength(2);
+    expect(dialog()?.querySelector('[aria-selected="true"]')?.textContent).toContain("Docker 日志");
+    await key("ArrowDown");
+    await key("Enter", { isComposing: true });
+    expect(store().workspaceId).toBe(current);
+    await key("Enter");
+    await flushAgent();
+    expect(dialog()).toBeNull();
+    expect(store().active).toBe(true);
+    expect(store().workspaceId).toBe(older);
+    expect(store().paneView).toBe("hidden");
+    expect(holder.querySelector("#extreme-message-search-hit")?.classList.contains("extreme-core-locate-flash")).toBe(true);
+    expect(store().workspaces.find((entry) => entry.id === current)?.draft).toBe("还未发送的草稿");
+    await key("k", { ctrlKey: true });
+    expect(dialog()).toBeTruthy();
+    await key("Escape");
+    expect(dialog()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(previous, true);
+    await i18n.changeLanguage(language);
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows structured chat errors and retries the original message once", async () => {
   const run = vi
     .spyOn(opsApi, "aiAgentRun")
@@ -245,7 +316,7 @@ it("同一服务器上命令失败后改法成功，下一次请求在执行前�
   }
 });
 
-it("查看所有服务：连续命令在同一行交接，反馈与分步输出不串到别的任务", async () => {
+it("查看所有服务：批次分开，批内连续命令同一行交接，反馈和输出不串任务", async () => {
   let finish!: (value: AgentSnapshot) => void;
   const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
     () => new Promise<AgentSnapshot>((resolve) => {
@@ -351,43 +422,47 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
       skillId: "apps", summary: "查看进程", command: "ps -e", risk: "read", state: "running",
     });
     expect(holder.querySelector(".extreme-core-step-group-head")).toBe(groupHead);
-    expect(groupHead!.textContent).toContain("查看进程");
-    expect(groupHead!.getAttribute("data-live-line")).toBe("true");
+    const groups = holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head");
+    expect(groups).toHaveLength(2);
+    expect(groupHead!.textContent).toContain("uname -a");
+    const currentBatch = groups[1];
+    expect(currentBatch.textContent).toContain("查看进程");
+    expect(currentBatch.getAttribute("data-live-line")).toBe("true");
     expect(holder.querySelector(".extreme-core-elapsed")).toBeNull();
     expect(holder.textContent).not.toContain("已完成 0");
     expect(holder.textContent).not.toContain("最近检查");
-    expect(groupHead!.querySelector('[data-testid="step-skill"]')?.textContent).toBe("应用诊断");
-    const title = groupHead!.querySelector(".extreme-core-step-group-title");
+    expect(currentBatch.querySelector('[data-testid="step-skill"]')?.textContent).toBe("应用诊断");
+    const title = currentBatch.querySelector(".extreme-core-step-group-title");
     const output = "atlas-worker\n".repeat(800);
     await emitAgent({ taskId, kind: "tool_output", stepIndex: 1, stdout: output });
     await emitAgent({ taskId, kind: "tool_finished", stepIndex: 1, state: "success", exitCode: 0, stdout: output });
-    expect(groupHead!.querySelector(".extreme-core-step-group-title")).toBe(title);
+    expect(currentBatch.querySelector(".extreme-core-step-group-title")).toBe(title);
     await emitAgent({
       taskId, kind: "tool_started", stepIndex: 2, tool: "run_shell",
       skillId: "inspect", summary: "核对监听端口", command: "ss -lnt", risk: "read", state: "running",
     });
-    expect(groupHead!.querySelector(".extreme-core-step-group-title")?.textContent).toBe("核对监听端口");
-    expect(groupHead!.textContent).not.toContain("查看进程");
-    expect(groupHead!.querySelector('[data-testid="step-skill"]')?.textContent).toBe("服务器巡检");
+    expect(currentBatch.querySelector(".extreme-core-step-group-title")?.textContent).toBe("核对监听端口");
+    expect(currentBatch.textContent).not.toContain("查看进程");
+    expect(currentBatch.querySelector('[data-testid="step-skill"]')?.textContent).toBe("服务器巡检");
     await emitAgent({ taskId, kind: "tool_finished", stepIndex: 2, state: "failed", exitCode: 1, stderr: "port check unavailable" });
     await emitAgent({ taskId, kind: "tool_batch_finished" });
-    expect(groupHead!.textContent).toContain("2 项成功");
-    expect(groupHead!.textContent).toContain("1 项失败");
-    expect(groupHead!.textContent).not.toContain("执行中");
+    expect(currentBatch.textContent).toContain("1 项成功");
+    expect(currentBatch.textContent).toContain("1 项失败");
+    expect(currentBatch.textContent).not.toContain("执行中");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
-    expect(groupHead!.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
-    expect(groupHead!.parentElement?.nextElementSibling?.textContent).toContain("正在整理结果");
-    const group = groupHead!.parentElement!;
+    expect(currentBatch.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
+    expect(currentBatch.parentElement?.nextElementSibling?.textContent).toContain("正在整理结果");
+    const group = currentBatch.parentElement!;
     expect(group.querySelector('[role="status"]:not([data-testid])')?.textContent).toBe("最近检查 · atlas-worker");
     expect(group.textContent?.match(/atlas-worker/g)).toHaveLength(1);
-    await act(async () => groupHead!.click());
+    await act(async () => currentBatch.click());
     const rows = group.querySelectorAll("[data-step-part]");
-    expect(Array.from(rows, row => row.getAttribute("data-state"))).toEqual(["success", "success", "failed"]);
-    expect(Array.from(rows, row => row.querySelector('[data-testid="step-skill"]')?.textContent)).toEqual(["命令执行", "应用诊断", "服务器巡检"]);
+    expect(Array.from(rows, row => row.getAttribute("data-state"))).toEqual(["success", "failed"]);
+    expect(Array.from(rows, row => row.querySelector('[data-testid="step-skill"]')?.textContent)).toEqual(["应用诊断", "服务器巡检"]);
     expect(group.textContent).not.toContain("atlas-worker");
-    await act(async () => rows[1].querySelector<HTMLButtonElement>(".extreme-core-step-head")!.click());
-    expect(rows[1].textContent).toContain("atlas-worker");
-    expect(rows[2].textContent).not.toContain("atlas-worker");
+    await act(async () => rows[0].querySelector<HTMLButtonElement>(".extreme-core-step-head")!.click());
+    expect(rows[0].textContent).toContain("atlas-worker");
+    expect(rows[1].textContent).not.toContain("atlas-worker");
     expect(useExtremeStore.getState().tasks[taskId].steps[1].stdout).toBe(output);
 
     // 收尾：让等待中的请求结束，避免留下轮询定时器。
@@ -405,7 +480,8 @@ it("查看所有服务：连续命令在同一行交接，反馈与分步输出�
     expect(holder.querySelector('[aria-label="执行与验证"]')).toBeNull();
     expect(holder.textContent).not.toContain("操作记录与报告");
     expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("待核实");
-    expect(groupHead!.textContent).toContain("1 项失败");
+    expect(currentBatch.textContent).toContain("1 项失败");
+    expect(groupHead!.textContent).not.toContain("失败");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -2647,6 +2723,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     {
       id: "p1",
       name: "DeepSeek",
+      base_url: "https://api.deepseek.com/v1",
       model: "deepseek-chat",
       enabled: true,
       is_default: true,
@@ -2710,8 +2787,20 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     const modelButton = () => composer.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')!;
     expect(modelButton().textContent).toContain("deepseek-chat");
     await act(async () => modelButton().click());
+    // DOM click() 会绕过鼠标命中测试，需另查弹层是否把点击穿透到下方输入框。
+    const menu = composer.querySelector<HTMLElement>('[data-kind="model"]')!;
+    expect(getComputedStyle(menu).pointerEvents).not.toBe("none");
     const options = () => Array.from(composer.querySelectorAll<HTMLElement>('[role="option"]'));
+    const chooseProvider = async (id: string) => act(async () => {
+      composer.querySelector<HTMLButtonElement>(`button[data-provider="${id}"]`)!.click();
+    });
+    expect(composer.querySelector('[role="radio"][aria-label="已接入"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(options().some((option) => option.getAttribute("title") === "deepseek-chat")).toBe(true);
+    await chooseProvider("p1");
     expect(options().some((option) => option.textContent?.includes("deepseek-chat"))).toBe(true);
+    expect(options().some((option) => option.textContent?.includes("deepseek-v4-pro"))).toBe(true);
+    await chooseProvider("p2");
+    expect(modelButton().textContent).toContain("deepseek-chat");
     expect(options().some((option) => option.textContent?.includes("qwen-max"))).toBe(true);
     expect(composer.textContent).not.toContain("old");
 
@@ -2749,6 +2838,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
 
     // 切回 DeepSeek：自己带 300K / 600K / 1M 档位。
     await act(async () => modelButton().click());
+    await chooseProvider("p1");
     await act(async () =>
       options().find((option) => option.textContent?.includes("deepseek-chat"))!.click(),
     );
@@ -2789,6 +2879,29 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     expect(second.providerId).toBe("p1");
     expect(second.reasoningEffort).toBe("max");
     expect(second.contextBudget).toBe(600 * 1024);
+    await act(async () => finish(snapshot({ taskId: second.taskId, status: "success", content: "好了" })));
+    await emitAgent({ taskId: second.taskId, kind: "finished", content: "好了", model: "deepseek-chat" });
+    await flushAgent();
+    const variant = vi.spyOn(opsApi, "aiProviderGet").mockResolvedValue({
+      id: "p1", model: "deepseek-v4-pro", enabled: true, updated_at: 1,
+      context_budgets: [300 * 1024], reasoning_efforts: ["high","max"],
+    } as never);
+    try {
+      await act(async () => modelButton().click());
+      await chooseProvider("p1");
+      await act(async () => options().find((option) => option.textContent?.includes("deepseek-v4-pro"))!.click());
+      expect(modelButton().textContent).toContain("deepseek-v4-pro");
+      expect(variant).toHaveBeenCalledWith("p1", "deepseek-v4-pro");
+      await act(async () => {
+        setValue.call(textarea, "换型号");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => sendButton().click());
+      expect(run.mock.calls[2][0]).toMatchObject({ providerId: "p1", model: "deepseek-v4-pro" });
+      expect(run.mock.calls[2][0].contextBudget).not.toBe(600 * 1024);
+    } finally {
+      variant.mockRestore();
+    }
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -3481,7 +3594,7 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
     await flushAgent();
 
     const text = holder.textContent ?? "";
-    expect(text).toContain("任务列表");
+    expect(text).toContain("计划步骤");
     expect(text).toContain("检查 Nginx 配置");
     /*
      * 执行前说明是模型的中间叙述，默认不上屏：正文只留真实命令与结果。

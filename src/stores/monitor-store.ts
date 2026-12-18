@@ -194,8 +194,10 @@ export const useMonitorStore = create<MonitorState>()((set, get) => ({
     const finish = (patch: Partial<MonitorEntry>) =>
       set((state) => {
         const current = state.entries[tabId];
-        if (!current) return state;
-        return { entries: { ...state.entries, [tabId]: { ...current, ...patch, collecting: false } } };
+        // The same tab may now point to a new transport or a fresh baseline.
+        if (!current || current.sessionId !== entry.sessionId || current.history !== entry.history) return state;
+        const canFinish = current.phase === "connected" || current.phase === "error";
+        return { entries: { ...state.entries, [tabId]: { ...current, ...(canFinish ? patch : {}), collecting: false } } };
       });
 
     try {
@@ -231,19 +233,21 @@ export const useMonitorStore = create<MonitorState>()((set, get) => ({
     } catch (cause) {
       const message = toErrorMessage(cause);
       // Distinguish "the connection is gone" from "this collection failed".
-      let alive = false;
-      try {
-        alive = await opsApi.sshStatus(entry.sessionId);
-      } catch {
-        alive = false;
-      }
-      if (!alive) {
+      // A failed status query is not confirmation that the transport closed.
+      const alive = await opsApi.sshStatus(entry.sessionId).catch(() => undefined);
+      if (alive === false) {
         finish({
           phase: "closed",
           error: i18n.t("SSH connection lost, monitoring stopped: {{message}}", { message }),
         });
       } else {
-        finish({ phase: "error", error: message });
+        const refused = alive && /Failed to open channel \((ConnectFailed|ResourceShortage)\)/.exec(message);
+        finish({
+          phase: "error",
+          error: refused
+            ? i18n.t("SSH is connected but the server refused a monitoring channel ({{reason}}). Close unused terminals or retry later.", { reason: refused[1] })
+            : message,
+        });
       }
     }
   },

@@ -16,7 +16,7 @@ import {
   type ExtremeMessage,
 } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
-import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
+import { useProviderChoices } from "./use-provider-choices";
 import { useDomainStore } from "@/stores/domain-store";
 import { useSessionStore } from "@/stores/session-store";
 import {
@@ -71,6 +71,7 @@ const DEFAULT_CHAT_PREFS = {
   providerId: null,
 };
 import { TaskHistoryPanel } from "./TaskHistoryPanel";
+import { ChatSearch } from "./ChatSearch";
 import { BrowserPane } from "./BrowserPane";
 import { LogsPane } from "./LogsPane";
 import { activeLogFor, useLogStreamStore } from "./log-stream-store";
@@ -111,9 +112,7 @@ import {
   effectiveProvider,
   effortParam,
   modelKey,
-  normalizeEfforts,
   type ModelSelection,
-  type ProviderChoice,
 } from "./model-choice";
 import { antdThemeFor } from "./theme";
 import { runPreflight, type PreflightResult } from "./preflight";
@@ -232,7 +231,6 @@ export function ExtremeCoreView() {
   const renameWorkspace = useExtremeStore((state) => state.renameWorkspace);
   const removeWorkspace = useExtremeStore((state) => state.removeWorkspace);
   const addFolders = useExtremeStore((state) => state.addFolders);
-  const model = useExtremeStore((state) => state.model);
   const [workspaceTarget, setWorkspaceTarget] = useState<WorkspaceTarget | null>(null);
   /** 任务历史「打开原对话」的落点：携带对话、任务与递增 nonce，定位完成后再消费。 */
   const historyLocateNonceRef = useRef(0);
@@ -456,42 +454,7 @@ export function ExtremeCoreView() {
   );
   const setModelSetting = useExtremeStore((state) => state.setModelSetting);
   /** 已配置且启用的模型（底栏「模型」菜单用）。 */
-  const providersVersion = useAiProvidersVersion();
-  const [providers, setProviders] = useState<ProviderChoice[]>([]);
-  useEffect(() => {
-    if (!active) return undefined;
-    let cancelled = false;
-    // 读不到就保持空列表（菜单里只剩「默认模型」），不影响对话。
-    void (async () => {
-      try {
-        const list = await opsApi.aiProviderList();
-        if (cancelled || !Array.isArray(list)) return;
-        setProviders(
-          list
-            .filter((item) => item.enabled)
-            .map((item) => ({
-              id: item.id,
-              name: item.name,
-              model: item.model,
-              isDefault: item.is_default,
-              updatedAt: item.updated_at,
-              // 能力由后端给：预算档位与窗口都照抄，未知时界面只显示「自动」。
-              contextWindow: item.context_window ?? 0,
-              budgets: item.context_budgets ?? [],
-              efforts: normalizeEfforts(item.reasoning_efforts),
-              // 内置表与用户声明都没覆盖到这个模型：界面必须说明，
-              // 否则「只有默认 / 只有自动」会被当成 bug。
-              capabilityKnown: item.capability_known ?? true,
-            })),
-        );
-      } catch {
-        // 忽略：没有配置模型时后端本身会给出明确错误。
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [active, providersVersion]);
+  const providers = useProviderChoices(active, chatPrefs.providerId ?? null, chatPrefs.providerModel);
   const executing = useExtremeStore((state) => state.executing);
   const setExecutingFor = useExtremeStore((state) => state.setExecutingFor);
 
@@ -706,6 +669,8 @@ export function ExtremeCoreView() {
   const staleTask = staleTaskId && tasks[staleTaskId]?.workspaceId === workspaceId ? staleTaskId : null;
   const [retryMessage, setRetryMessage] = useState<ExtremeMessage | null>(null);
   const historyOpen = useExtremeStore((state) => state.historyOpen);
+  const chatSearchOpen = useExtremeStore((state) => state.chatSearchOpen);
+  const setChatSearchOpen = useExtremeStore((state) => state.setChatSearchOpen);
   const setHistoryOpen = useExtremeStore((state) => state.setHistoryOpen);
   /**
    * 主内容区当前打开的页面；null = 首页对话。
@@ -1748,10 +1713,10 @@ export function ExtremeCoreView() {
   const selectionFromStore = useCallback((): ModelSelection => {
     const state = useExtremeStore.getState();
     const provider = effectiveProvider(providers, state.chatPrefs.providerId);
-    const modelName = provider?.model ?? model ?? "";
+    const modelName = provider?.model ?? state.chatPrefs.providerModel ?? "";
     const setting = effectiveModelSetting(
       state,
-      modelKey(provider?.id ?? state.chatPrefs.providerId, modelName),
+      modelKey(provider?.id ?? state.chatPrefs.providerId, modelName, provider?.configuredModel),
     );
     return {
       providerId: provider?.id ?? state.chatPrefs.providerId,
@@ -1759,7 +1724,7 @@ export function ExtremeCoreView() {
       effort: setting.effort,
       contextBudget: setting.budget,
     };
-  }, [model, providers]);
+  }, [providers]);
 
 
 
@@ -2231,7 +2196,7 @@ export function ExtremeCoreView() {
         // 这条任务启动时锁过设置就沿用；没有则用当前 workspace 的设置。
         const selection = taskSelectionsRef.current.get(task.id) ?? selectionFromStore();
         taskSelectionsRef.current.set(task.id, selection);
-        const activeProvider = effectiveProvider(providers, selection.providerId);
+        const activeProvider = providers.find((p) => p.id === selection.providerId && p.model === selection.model);
         const resumeBudget =
           selection.contextBudget &&
           (activeProvider?.budgets ?? []).includes(selection.contextBudget)
@@ -2274,8 +2239,10 @@ export function ExtremeCoreView() {
             useExtremeSettingsStore.getState().replyLanguage === "auto"
               ? null
               : (useExtremeSettingsStore.getState().replyLanguage as "zh" | "en"),
-          providerId: activeProvider?.id ?? selection.providerId,
+          providerId: selection.providerId,
+          model: selection.providerId && selection.model || null,
           childProviderId: useExtremeSettingsStore.getState().childProviderId || null,
+          childModel: useExtremeSettingsStore.getState().childModel || null,
           reasoningEffort: effortParam(selection.effort, activeProvider?.efforts ?? []),
           planRequired,
           plan: knownPlan,
@@ -3443,7 +3410,7 @@ export function ExtremeCoreView() {
     >
 
       {workConnection.editor}
-      {chatVisible && <ReconnectFocus chatRoot={chatContentRef} />}
+      {chatVisible && !chatSearchOpen && <ReconnectFocus chatRoot={chatContentRef} />}
       {cleanupOffer && (
         <ConfirmDialog
           open
@@ -3701,7 +3668,7 @@ export function ExtremeCoreView() {
           )}
 
 
-          {!welcome && workspaceId && !mainView && !historyOpen && (
+          {!welcome && workspaceId && !mainView && !historyOpen && !chatSearchOpen && (
             <ChatSelection key={workspaceId} scrollRef={scrollRef} locked={reconnecting}
               onQuote={(text) => {
                 if (workspaceId !== useExtremeStore.getState().workspaceId) return;
@@ -3803,6 +3770,7 @@ export function ExtremeCoreView() {
             foregroundEnqueueNonce={foregroundEnqueueNonce}
             planCard={planCard}
             planTaskStatus={planCard ? sessionTasks[planCard.taskId]?.status : undefined}
+            planOperations={planCard ? sessionTasks[planCard.taskId]?.steps : undefined}
             onFocusStep={focusPlanStep}
             queueItems={currentQueue}
             running={asking || workspaceRunning || executing || currentApprovals.length > 0}
@@ -3960,6 +3928,7 @@ export function ExtremeCoreView() {
             onRemovePicked={removePicked}
             providers={providers}
             providerId={chatPrefs.providerId}
+            providerModel={chatPrefs.providerModel}
             onProviderChange={setProviderId}
             modelSettings={modelSettings}
             onModelSettingChange={setModelSetting}
@@ -4279,6 +4248,26 @@ export function ExtremeCoreView() {
         </div>
       </div>
 
+      {chatSearchOpen && (
+        <ChatSearch
+          entries={workspaceEntries}
+          currentId={workspaceId}
+          onClose={() => setChatSearchOpen(false)}
+          onOpen={(id, messageId) => {
+            setChatSearchOpen(false);
+            setHistoryOpen(false);
+            setSidebarPreview(false);
+            composerFocusOnReturn.current = null;
+            setMainView(null);
+            setAttentionRequest(null);
+            openWorkspace(id);
+            if (useExtremeStore.getState().paneView === "expanded") setPaneView("split");
+            setHistoryFocus(messageId ? {
+              workspaceId: id, messageId, nonce: ++historyLocateNonceRef.current,
+            } : null);
+          }}
+        />
+      )}
       {/* 任务历史与统一文件预览：都是浮层，挂在最外层，切面板不会把它们带走。 */}
       <TaskHistoryPanel
         open={historyOpen}

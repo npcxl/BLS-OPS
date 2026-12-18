@@ -22,6 +22,7 @@
 //! 通用 AI 模块的开关（`AI_MODULE_ENABLED`）保持关闭 —— 部署复核不属于它。
 
 pub mod capability;
+mod catalog;
 pub mod model;
 pub mod provider;
 pub mod url;

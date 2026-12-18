@@ -206,6 +206,54 @@ fn review_outcome(advisor: &OpenAiCompatibleAdvisor, cancel: &AiCancel) -> AiRev
     block_on(advisor.review(&prompt(), cancel))
 }
 
+#[test]
+fn model_catalog_only_reads_valid_unique_ids_and_never_generates() {
+    let body = serde_json::json!({"data":[
+        {"id":"deepseek-flash"}, {"id":" deepseek-flash "}, {"id":"deepseek-v4-pro"},
+        {"id":"sk-test-private"}, {"id":""}, {"id":null}, {"name":"not-an-id"}
+    ]})
+    .to_string();
+    let server = MockServer::spawn(vec![Reply::Json(200, body)]);
+    let client = advisor(&server, "sk-test-private");
+    let ids = block_on(client.list_models()).unwrap();
+    assert_eq!(ids, ["deepseek-flash", "deepseek-v4-pro"]);
+    assert!(server.requests()[0].starts_with("GET /v1/models"));
+    for (code, data) in [(404, "{}"), (200, "bad"), (200, r#"{"data":[]}"#)] {
+        let server = MockServer::spawn(vec![Reply::Json(code, data.to_string())]);
+        assert!(block_on(advisor(&server, "sk-test-private").list_models()).is_err());
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[test]
+fn model_variant_changes_wire_id_without_changing_saved_model_or_copying_limits() {
+    let server = MockServer::spawn(vec![Reply::Json(200, chat_body("ok"))]);
+    let mut saved = config(&server.base_url());
+    saved.context_window = Some(100_000);
+    saved.reasoning_efforts = Some(vec!["low".into()]);
+    let selected = saved.clone().for_model(Some("deepseek-v4-pro")).unwrap();
+    assert_eq!(saved.model, "mock-model");
+    assert_eq!(saved.keyring_account(), selected.keyring_account());
+    assert!(selected.capability_override().is_none());
+    assert!(saved
+        .clone()
+        .for_model(Some("mock-model"))
+        .unwrap()
+        .capability_override()
+        .is_some());
+    assert!(saved.for_model(Some("broken\nid")).is_err());
+    let client = OpenAiCompatibleAdvisor::new(selected, "sk-test".to_string()).unwrap();
+    block_on(client.chat(
+        vec![serde_json::json!({"role":"user","content":"test"})],
+        &AiCancel::new(),
+    ))
+    .unwrap();
+    let requests = server.requests();
+    let body: serde_json::Value =
+        serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["model"], "deepseek-v4-pro");
+}
+
 // -- 连接测试 ----------------------------------------------------------------
 
 #[test]

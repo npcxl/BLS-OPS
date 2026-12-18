@@ -15,7 +15,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronRight, PlugZap, Plus, Trash2 } from "@/components/icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Link04Icon, StarsIcon } from "@hugeicons/core-free-icons";
+import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Info, Lock, PlugZap, Plus, RefreshCw, SlidersHorizontalIcon, Trash2 } from "@/components/icons";
 
 import {
   opsApi,
@@ -26,18 +28,31 @@ import {
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ErrorState } from "@/components/ui/error-state";
-import { Field, Modal, fieldClass } from "@/components/ui/modal";
+import { Field, Modal } from "@/components/ui/modal";
+import { Checkbox, Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { StatusNotice } from "@/components/ui/status";
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
 import { useActionError } from "@/hooks/use-action-error";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { notifyAiProvidersChanged } from "@/stores/ai-providers-sync";
+import { useCatalogRevision } from "@/stores/ai-model-catalog";
+import { formatTokens } from "./views/terminal/extreme-core/model-choice";
 
 import { EmptyRow, Group, ListGroup } from "./settings-parts";
+import { ModelField } from "./ai-models";
+import { MODEL_PRESETS, presetFor, type ProviderSetup } from "./ai-provider-presets";
+import { AiBrand } from "./ai-brand";
+import { ModelCategories, remainingPresets, type ModelCategory } from "./ai-model-categories";
+import { ProviderShortcuts } from "./ai-provider-shortcuts";
+import { FreeBadge, FreeCatalog } from "./free-model-catalog";
+import { freeSourceFor, useFreeIds } from "@/stores/free-models";
 
 /**
  * 能力从哪来。
  *
- * * `auto` —— **自动识别**：不写显式能力，菜单与请求都按内置能力表；
+ * * `auto` —— **自动识别**：不写显式能力，菜单与请求优先使用服务商目录；
  * * `manual` —— **手动覆盖**：只把用户勾选的档位写进配置；
  * * `provider` —— **由供应商决定**：显式声明"没有可调档位"，请求不带
  *   `reasoning_effort` / `context_budget`，句子照常发。
@@ -102,99 +117,6 @@ const BUDGET_PRESETS: { tokens: number; label: string }[] = [
   { tokens: 1024 * 1024, label: "1M" },
 ];
 
-/**
- * 常用模型预设。
- *
- * **名字里不写版本号**：版本一个月一变，写死就会立刻过时；模型 ID 用各家
- * 的 latest 别名或当前版本，用户也能直接改。列表只是"少填几个字段"，
- * 不是能力承诺。
- */
-type ModelPreset = {
-  id: string;
-  name: string;
-  hint: string;
-  base_url: string;
-  model: string;
-  efforts: string[];
-  budgets: number[];
-};
-
-const MODEL_PRESETS: ModelPreset[] = [
-  {
-    id: "deepseek",
-    name: "DeepSeek",
-    hint: "api.deepseek.com · latest chat alias",
-    base_url: "https://api.deepseek.com/v1",
-    // `deepseek-chat` 是官方跟随最新版的别名，不把 4.1 / 4.2 写进预设。
-    model: "deepseek-chat",
-    efforts: ["low", "high", "max"],
-    budgets: [300 * 1024, 600 * 1024, 1024 * 1024],
-  },
-  {
-    id: "deepseek-reasoner",
-    name: "DeepSeek Reasoner",
-    hint: "api.deepseek.com · latest reasoner alias",
-    base_url: "https://api.deepseek.com/v1",
-    model: "deepseek-reasoner",
-    efforts: ["low", "high", "max"],
-    budgets: [300 * 1024, 600 * 1024, 1024 * 1024],
-  },
-  {
-    id: "openai-gpt",
-    name: "OpenAI GPT",
-    hint: "api.openai.com · gpt-6",
-    base_url: "https://api.openai.com/v1",
-    model: "gpt-6",
-    efforts: ["low", "medium", "high"],
-    budgets: [128 * 1024, 256 * 1024, 400 * 1024],
-  },
-  {
-    id: "qwen",
-    name: "Qwen",
-    hint: "DashScope compatible · qwen-max (latest alias)",
-    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    model: "qwen-max",
-    efforts: ["low", "medium", "high"],
-    budgets: [128 * 1024, 256 * 1024],
-  },
-  {
-    id: "glm",
-    name: "GLM",
-    hint: "open.bigmodel.cn · glm-5.3",
-    base_url: "https://open.bigmodel.cn/api/paas/v4",
-    model: "glm-5.3",
-    efforts: ["low", "medium", "high", "max"],
-    budgets: [300 * 1024, 600 * 1024, 1024 * 1024],
-  },
-  {
-    id: "glm-flash",
-    name: "GLM Flash",
-    hint: "open.bigmodel.cn · glm-5.3-flash",
-    base_url: "https://open.bigmodel.cn/api/paas/v4",
-    model: "glm-5.3-flash",
-    efforts: ["low", "medium", "high", "max"],
-    budgets: [300 * 1024, 600 * 1024, 1024 * 1024],
-  },
-  {
-    id: "kimi",
-    name: "Kimi",
-    hint: "api.moonshot.cn · kimi-k3.1-pro",
-    base_url: "https://api.moonshot.cn/v1",
-    model: "kimi-k3.1-pro",
-    efforts: ["low", "medium", "high", "max"],
-    budgets: [300 * 1024, 600 * 1024, 1024 * 1024],
-  },
-  {
-    id: "openrouter",
-    name: "OpenRouter",
-    hint: "openrouter.ai · latest DeepSeek alias",
-    base_url: "https://openrouter.ai/api/v1",
-    model: "deepseek/deepseek-chat",
-    efforts: ["low", "medium", "high"],
-    budgets: [64 * 1024, 128 * 1024],
-  },
-];
-
 function emptyDraft(): Draft {
   return {
     id: null,
@@ -221,9 +143,10 @@ function emptyDraft(): Draft {
 }
 
 function draftFrom(provider: AiProviderView): Draft {
-  const declaredEfforts = provider.reasoning_efforts ?? [];
+  const manual = provider.capability_override;
+  const declaredEfforts = (manual ? manual.efforts : provider.reasoning_efforts) ?? [];
   // 旧配置可能带重复档位：回显时先去重，保存时也不会再写回去。
-  const declaredBudgets = [...new Set(provider.context_budgets ?? [])].sort((a, b) => a - b);
+  const declaredBudgets = [...new Set((manual ? manual.budgets : provider.context_budgets) ?? [])].sort((a, b) => a - b);
   /*
    * **保留原来的模式**。
    *
@@ -235,7 +158,7 @@ function draftFrom(provider: AiProviderView): Draft {
   const overridden = provider.capability_overridden === true;
   const capabilityMode: CapabilityMode = !overridden
     ? "auto"
-    : declaredEfforts.length === 0 && declaredBudgets.length === 0
+    : !manual?.context_window && declaredEfforts.length === 0 && declaredBudgets.length === 0
       ? "provider"
       : "manual";
   return {
@@ -254,7 +177,7 @@ function draftFrom(provider: AiProviderView): Draft {
     // 非手动覆盖时不回填任何档位：菜单来自内置表 / 供应商默认。
     contextWindow:
       capabilityMode === "manual"
-        ? provider.context_window ||
+        ? (manual ? manual.context_window : provider.context_window) ||
           (declaredBudgets.length > 0 ? Math.max(...declaredBudgets) : null)
         : null,
     efforts: capabilityMode === "manual" ? declaredEfforts : [],
@@ -285,10 +208,36 @@ function writeTestResults(results: Record<string, AiProviderTestResult>) {
   }
 }
 
+function presetDraft({ source, model }: ProviderSetup): Draft {
+  return { ...emptyDraft(), name: source.name, base_url: source.baseUrl, model, enabled: true };
+}
+
+function FreeModelLabel({ baseUrl, model }: { baseUrl: string; model: string }) {
+  const ids = useFreeIds(baseUrl);
+  return ids.includes(model) ? <FreeBadge /> : null;
+}
+
+export function ConnectPreset({ item, onConnected, onClose }: {
+  item: ProviderSetup;
+  onConnected: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(() => presetDraft(item));
+  return <AiProviderForm quick draft={draft} onChange={setDraft} onClose={onClose} onSaved={(saved) => {
+    notifyAiProvidersChanged();
+    if (saved.enabled) onConnected(saved.id);
+    onClose();
+  }} />;
+}
+
 export function AiProviderSettings() {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<AiProviderView[] | null>(null);
+  const revision = useCatalogRevision();
+  const [selectedCategory, setCategory] = useState<ModelCategory | null>(null);
+  const category = selectedCategory ?? (providers?.length ? "saved" : "preset");
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [setup, setSetup] = useState<ProviderSetup | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AiProviderView | null>(null);
   const [deleteSecret, setDeleteSecret] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -305,7 +254,7 @@ export function AiProviderSettings() {
 
   useEffect(() => {
     void load().catch((cause) => fail(cause, () => void load()));
-  }, [load, fail]);
+  }, [load, fail, revision]);
 
   const test = async (provider: AiProviderView) => {
     setBusy(true);
@@ -348,6 +297,7 @@ export function AiProviderSettings() {
     setBusy(true);
     clear();
     const overridden = provider.capability_overridden === true;
+    const manual = provider.capability_override;
     try {
       await opsApi.aiProviderSave({
         id: provider.id,
@@ -361,9 +311,9 @@ export function AiProviderSettings() {
         allow_insecure_http: provider.allow_insecure_http,
         timeout_seconds: provider.timeout_seconds,
         max_output_tokens: provider.max_output_tokens,
-        context_window: overridden ? provider.context_window || null : null,
-        context_budgets: overridden ? provider.context_budgets : null,
-        reasoning_efforts: overridden ? provider.reasoning_efforts : null,
+        context_window: manual ? manual.context_window : overridden ? provider.context_window || null : null,
+        context_budgets: manual ? manual.budgets : overridden ? provider.context_budgets : null,
+        reasoning_efforts: manual ? manual.efforts : overridden ? provider.reasoning_efforts : null,
       });
       await load();
       notifyAiProvidersChanged();
@@ -409,7 +359,26 @@ export function AiProviderSettings() {
       }
     >
       {error ? <ErrorState error={error} compact onRetry={retry} className="px-3 pb-1" /> : null}
-      <ListGroup>
+      {providers && (
+        <div className="mb-4">
+          <ModelCategories value={category} onChange={setCategory} saved={providers.length}
+            presets={remainingPresets(providers.map((p) => p.base_url)).length} />
+        </div>
+      )}
+      {providers && category === "preset" && <ProviderShortcuts saved={providers} onSetup={setSetup} />}
+      {setup && <ConnectPreset item={setup} onConnected={() => {
+        setCategory("saved");
+        void load().catch((cause) => fail(cause, () => void load()));
+      }} onClose={() => setSetup(null)} />}
+      {category === "free" && <FreeCatalog onPick={(item) => {
+        const matches = providers?.filter((p) => freeSourceFor(p.base_url) === item.source) ?? [];
+        const existing = matches.find((p) => p.model === item.model) ?? matches.find((p) => p.enabled);
+        if (!existing) setDraft(presetDraft(item));
+        else if (existing.model === item.model) setDraft(draftFrom(existing));
+        else setDraft({ ...draftFrom(existing), model: item.model, capabilityMode: "auto",
+          efforts: [], budgets: [], contextWindow: null });
+      }} />}
+      {(category === "saved" || providers === null) && <ListGroup>
         {providers === null ? (
           <EmptyRow>{t("加载中")}</EmptyRow>
         ) : providers.length === 0 ? (
@@ -418,7 +387,7 @@ export function AiProviderSettings() {
           providers.map((provider) => (
             <div
               key={provider.id}
-              className="group flex flex-col gap-1 rounded-lg px-3 py-2.5 transition-colors hover:bg-fg/[0.045]"
+              className="group flex flex-col gap-1 rounded-xl px-3 py-3.5 transition-colors hover:bg-fg/[0.045]"
             >
               <div className="flex items-center gap-2">
                 <button
@@ -427,9 +396,11 @@ export function AiProviderSettings() {
                   className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                   onClick={() => setDraft(draftFrom(provider))}
                 >
+                  <AiBrand baseUrl={provider.base_url} size={40} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate text-12 text-fg">{provider.name}</span>
+                      <FreeModelLabel baseUrl={provider.base_url} model={provider.model} />
                       {provider.is_default ? (
                         <span className="shrink-0 rounded bg-fg/[0.065] px-1.5 text-9 text-fg-muted">
                           {t("默认")}
@@ -446,9 +417,9 @@ export function AiProviderSettings() {
                     <span className="block truncate text-10 text-fg-subtle">
                       {t("上下文 {{window}} · 输出上限 {{output}}", {
                         window: provider.context_window
-                          ? `${Math.round(provider.context_window / 1024)}K`
-                          : t("未配置"),
-                        output: provider.max_output_tokens,
+                          ? formatTokens(provider.context_window)
+                          : t("自动"),
+                        output: Math.min(provider.max_output_tokens, provider.catalog_output_limit ?? Infinity),
                       })}
                     </span>
                   </span>
@@ -536,7 +507,7 @@ export function AiProviderSettings() {
             </div>
           ))
         )}
-      </ListGroup>
+      </ListGroup>}
 
       {draft ? (
         <AiProviderForm
@@ -545,6 +516,7 @@ export function AiProviderSettings() {
           onClose={() => setDraft(null)}
           onSaved={async () => {
             setDraft(null);
+            setCategory("saved");
             await load();
             notifyAiProvidersChanged();
           }}
@@ -582,42 +554,18 @@ export function AiProviderSettings() {
   );
 }
 
-function ChoicePill({
-  selected,
-  label,
-  onClick,
-}: {
-  selected: boolean;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={selected}
-      onClick={onClick}
-      className={cn(
-        "rounded-full border px-2.5 py-1 text-11 transition-colors",
-        selected
-          ? "border-accent/60 bg-accent/10 text-accent"
-          : "border-line/60 bg-surface-1 text-fg-muted hover:text-fg",
-      )}
-    >
-      {label}
-    </button>
-  );
-}
-
 function AiProviderForm({
+  quick = false,
   draft,
   onChange,
   onClose,
   onSaved,
 }: {
+  quick?: boolean;
   draft: Draft;
   onChange: (draft: Draft) => void;
   onClose: () => void;
-  onSaved: () => Promise<void> | void;
+  onSaved: (saved: AiProviderView) => Promise<void> | void;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -626,37 +574,39 @@ function AiProviderForm({
   // 保存失败留在弹窗里（表单数据不丢），错误带阶段与恢复建议。
   const { error, fail, clear } = useActionError();
   const editing = draft.id !== null;
+  const [compact, setCompact] = useState(quick);
+  const [advanced, setAdvanced] = useState(draft.allow_insecure_http || draft.capabilityMode === "manual");
+  const [revealed, setRevealed] = useState(false);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   // 地址 / 模型 / Key 一变，上次测试结论就不再代表当前配置。
   useEffect(() => {
     setTestResult(null);
   }, [draft.base_url, draft.model, draft.api_key, draft.allow_insecure_http]);
-  /** 当前字段正好等于哪个预设；手动改过地址/模型就自动回到 custom。 */
-  const activePreset =
-    MODEL_PRESETS.find(
-      (preset) => preset.base_url === draft.base_url && preset.model === draft.model,
-    )?.id ?? "custom";
-
-  const applyPreset = (preset: ModelPreset) => {
+  const original = useRef(draft).current;
+  const activePreset = presetFor(draft.base_url)?.id ?? "custom";
+  const applyPreset = (preset: typeof MODEL_PRESETS[number]) => {
+    if (activePreset === preset.id) return;
+    setRevealed(false);
     onChange({
-      ...draft,
-      name: preset.name,
-      base_url: preset.base_url,
-      model: preset.model,
-      // 预设把上下文与思考强度也填好；用户仍可在下面点选调整。
-      capabilityMode: "manual",
-      efforts: [...preset.efforts],
-      budgets: [...preset.budgets],
+      ...draft, name: t(preset.name), base_url: preset.base_url, model: preset.models[0] ?? "",
+      api_key: draft.base_url && draft.base_url !== preset.base_url ? "" : draft.api_key,
+      capabilityMode: "auto", efforts: [], budgets: [], contextWindow: null,
     });
-    // 预设已把地址/模型填好，焦点直接落到唯一还要填的 Key 上。
-    requestAnimationFrame(() => apiKeyRef.current?.focus());
+    requestAnimationFrame(() => apiKeyRef.current?.focus({ preventScroll: true }));
+  };
+
+  const changeModel = (model: string) => {
+    if (model === draft.model) return;
+    const restore = original.model === model && original.base_url === draft.base_url ? original : emptyDraft();
+    onChange({ ...draft, model, capabilityMode: restore.capabilityMode, efforts: restore.efforts,
+      budgets: restore.budgets, contextWindow: restore.contextWindow });
   };
 
   const useCustom = () => {
-    // 自定义只清空地址/模型/能力，不丢已经输入的 Key 与开关。
+    setRevealed(false);
+    // 切换到自定义地址时不携带其他服务商的密钥。
     onChange({
       ...emptyDraft(),
-      api_key: draft.api_key,
       enabled: draft.enabled,
       is_default: draft.is_default,
     });
@@ -678,7 +628,7 @@ function AiProviderForm({
     max_output_tokens: draft.max_output_tokens,
     /*
      * 能力声明**只按当前模式**写：
-     * * 自动识别 —— 一律 `null`，交给内置表（未知模型保持未知）；
+     * * 自动识别 —— 一律 `null`，交给服务商目录和已有兼容规则；
      * * 手动覆盖 —— 只写用户勾选的档位；窗口取所选预算的最大档；
      * * 由供应商决定 —— 显式空数组（等于"没有可调档位"），请求不带参数。
      *
@@ -714,8 +664,8 @@ function AiProviderForm({
     setBusy(true);
     clear();
     try {
-      await opsApi.aiProviderSave(buildRequest());
-      await onSaved();
+      const saved = await opsApi.aiProviderSave(buildRequest());
+      await onSaved(saved);
     } catch (cause) {
       fail(cause, () => void submit());
     } finally {
@@ -747,381 +697,239 @@ function AiProviderForm({
     Boolean(draft.base_url.trim() && draft.model.trim()) &&
     (editing || Boolean(draft.api_key.trim()));
 
+  const modes: { value: CapabilityMode; label: string }[] = [
+    { value: "auto", label: t("自动识别") },
+    { value: "manual", label: t("手动覆盖") },
+    { value: "provider", label: t("由供应商决定") },
+  ];
+  const saving = busy || testing;
+  const endpoint = draft.base_url.trim().replace(/\/+$/, "");
+  const modelIsFree = useFreeIds(draft.base_url).includes(draft.model);
+  const modelHint = editing ? t("留空表示沿用已保存的密钥") : t("粘贴服务商提供的 API Key");
+  const showKey = revealed && Boolean(draft.api_key);
+
   return (
     <Modal
       open
-      width={520}
+      width={compact ? 520 : 610}
+      busy={busy}
       className="settings-ai-modal"
-      title={editing ? t("编辑模型") : t("添加模型")}
+      headerPrefix={activePreset !== "custom" ? <AiBrand providerId={activePreset} size={36} /> : (
+        <span className="flex size-9 items-center justify-center rounded-[9px] bg-ai/10 text-ai">
+          <HugeiconsIcon icon={StarsIcon} size={20} strokeWidth={1.8} aria-hidden="true" />
+        </span>
+      )}
+      title={<span className="flex min-h-9 items-center">{compact ? t("接入 {{provider}}", { provider: draft.name }) : editing ? t("编辑模型") : t("添加模型")}</span>}
       onClose={onClose}
-    >
-      {/* 滚动交给 Modal 自己的内容区（`max-h-[60vh] overflow-y-auto`）——
-          这里再套一层 overflow 会同时出现内外两个滚动条。 */}
-      <div className="settings-ai-form flex flex-col gap-3">
-        {error ? <ErrorState error={error} compact /> : null}
-
-        {!editing && (
-          <div>
-            <p className="text-12 font-medium text-fg">{t("快速添加")}</p>
-            <p className="mt-0.5 text-11 leading-relaxed text-fg-subtle">
-              {t("选一个预设，只需要填 API Key；预设用的是各家的最新别名而不是固定版本，模型 ID 仍然可以改。")}
-            </p>
-            <div className="mt-2 grid grid-cols-2 gap-1.5">
-              {MODEL_PRESETS.map((preset) => {
-                const selected = activePreset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-testid={`preset-${preset.id}`}
-                    aria-pressed={selected}
-                    onClick={() => applyPreset(preset)}
-                    className={cn(
-                      "min-w-0 rounded-lg border px-2.5 py-1.5 text-left transition-colors",
-                      selected
-                        ? "border-accent/60 bg-accent/10 text-accent"
-                        : "border-line/60 bg-surface-1 text-fg-muted hover:bg-surface-hover hover:text-fg",
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="min-w-0">
-                        <span className="block truncate text-12">{preset.name}</span>
-                        <span className="block truncate text-10 text-fg-subtle">
-                          {preset.hint}
-                        </span>
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                data-testid="preset-custom"
-                aria-pressed={activePreset === "custom"}
-                onClick={useCustom}
-                className={cn(
-                  "min-w-0 rounded-lg border px-2.5 py-1.5 text-left transition-colors",
-                  activePreset === "custom"
-                    ? "border-accent/60 bg-accent/10 text-accent"
-                    : "border-line/60 bg-surface-1 text-fg-muted hover:bg-surface-hover hover:text-fg",
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0">
-                    <span className="block text-12">{t("自定义")}</span>
-                    <span className="block truncate text-10 text-fg-subtle">
-                      {t("自己填写 Base URL 和模型")}
-                    </span>
-                  </span>
-                </span>
-              </button>
-            </div>
-            {activePreset !== "custom" && (
-              <p className="mt-1.5 text-10 text-fg-subtle">
-                {t("预设已填好，只差 API Key；保存后仍可在列表里修改。")}
-              </p>
-            )}
-          </div>
-        )}
-
-        <p className="text-11 font-medium text-fg">{t("连接")}</p>
-        <Field label={t("名称")}>
-          <input
-            className={fieldClass}
-            data-testid="provider-name"
-            value={draft.name}
-            onChange={(event) => onChange({ ...draft, name: event.target.value })}
-          />
-        </Field>
-
-        <Field label={t("提供方类型")}>
-          <input className={fieldClass} value={t("OpenAI 兼容")} readOnly disabled />
-        </Field>
-
-        <Field
-          label={t("Base URL")}
-          hint={t("Format: https://<host>/v1. Keep the provider’s API prefix. The app adds /chat/completions or /models automatically.")}
-        >
-          <input
-            className={fieldClass}
-            data-testid="provider-base-url"
-            value={draft.base_url}
-            onChange={(event) => onChange({ ...draft, base_url: event.target.value })}
-          />
-          {draft.base_url.trim() && (
-            <p className="mt-1 break-all text-10 text-fg-subtle">
-              {t("实际请求：{{endpoint}}", {
-                endpoint: `${draft.base_url.trim().replace(/\/+$/, "")}/chat/completions`,
-              })}
-            </p>
+      footer={
+        <div className="flex min-w-0 flex-1 flex-col gap-2 border-t border-line/60 pt-3">
+          {error ? <div className="max-h-[18vh] overflow-auto"><ErrorState error={error} compact /></div> : null}
+          {testResult && (
+            <StatusNotice tone={testResult.ok ? "success" : "danger"} className="max-h-[15vh] overflow-auto break-words">
+              {testResult.ok
+                ? t("连接成功（{{ms}} 毫秒，{{attempts}} 次尝试）", { ms: testResult.latency_ms, attempts: testResult.attempts })
+                : testResult.message}
+            </StatusNotice>
           )}
-        </Field>
-
-        <Field label={t("模型")}>
-          <input
-            className={fieldClass}
-            data-testid="provider-model"
-            value={draft.model}
-            onChange={(event) => onChange({ ...draft, model: event.target.value })}
-          />
-        </Field>
-
-        <Field
-          label={t("API Key")}
-          hint={
-            editing
-              ? t("留空表示沿用已保存的密钥；密钥只写进系统凭据管理器。")
-              : t("密钥只写进系统凭据管理器，数据库里只保存引用。")
-          }
-        >
-          <input
-            ref={apiKeyRef}
-            className={fieldClass}
-            type="password"
-            autoComplete="off"
-            data-testid="provider-api-key"
-            placeholder={editing ? t("留空表示沿用已保存的密钥") : ""}
-            value={draft.api_key}
-            onChange={(event) => onChange({ ...draft, api_key: event.target.value })}
-          />
-        </Field>
-
-        <p className="text-11 font-medium text-fg">{t("上下文与输出")}</p>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label={t("超时（秒）")}>
-            <input
-              className={fieldClass}
-              type="number"
-              min={5}
-              max={180}
-              data-testid="provider-timeout"
-              value={draft.timeout_seconds}
-              onChange={(event) =>
-                onChange({ ...draft, timeout_seconds: Number(event.target.value) })
-              }
-            />
-          </Field>
-          <Field label={t("最大输出 Token")}>
-            <input
-              className={fieldClass}
-              type="number"
-              min={128}
-              max={8000}
-              data-testid="provider-max-tokens"
-              value={draft.max_output_tokens}
-              onChange={(event) =>
-                onChange({ ...draft, max_output_tokens: Number(event.target.value) })
-              }
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <Tooltip label={canTest ? t("测试连接") : t("先填好 Base URL、模型和 API Key")}>
+              <span className="mr-auto inline-flex">
+                <Button variant="secondary" size="lg" className="px-3" disabled={saving || !canTest}
+                  aria-busy={testing} onClick={() => void testDraft()} data-testid="provider-test-draft">
+                  {testing ? <RefreshCw size={14} className="motion-safe:animate-spin" /> : <PlugZap size={14} />}
+                  {testing ? t("测试中…") : t("测试连接")}
+                </Button>
+              </span>
+            </Tooltip>
+            <Button size="lg" className="px-3" disabled={saving} onClick={onClose}>{t("取消")}</Button>
+            <Button variant="primary" size="lg" className="min-w-16" disabled={saving || !canTest || !draft.name.trim()}
+              onClick={() => void submit()} data-testid="provider-save">
+              {busy ? t("保存中") : t("保存")}
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <fieldset className="settings-ai-form m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0" disabled={saving}>
+        {compact ? (
+          <div className="space-y-1.5 rounded-[10px] bg-fg/[0.035] p-3">
+            <div className="flex items-center gap-2">
+              <AiBrand model={draft.model} baseUrl={draft.base_url} size={26} />
+              <span className="min-w-0 flex-1 truncate text-14 font-medium text-fg" title={draft.model}>
+                {draft.model}
+              </span>
+              {modelIsFree && <FreeBadge />}
+              <Button size="xs" className="text-fg-muted" onClick={() => setCompact(false)}>
+                {t("更改设置")} <ChevronRight size={12} />
+              </Button>
+            </div>
+            <p className="break-all text-11 text-fg-subtle">{draft.base_url}</p>
+          </div>
+        ) : (
+        <>
+        <div className={cn("grid min-w-0 gap-3", !editing && "min-[480px]:grid-cols-2")}>
+          {!editing && (
+            <Field label={t("选择服务商")}>
+              <Select size="lg" ariaLabel={t("选择服务商")} testId="provider-preset"
+                value={activePreset} menuMinWidth={320}
+                options={[
+                  ...MODEL_PRESETS.map((p) => ({ value: p.id, label: t(p.name), icon: <AiBrand providerId={p.id} size={23} />, hint: new URL(p.base_url).hostname })),
+                  { value: "custom", label: t("自定义"), icon: <AiBrand size={23} />, separatorBefore: true },
+                ]}
+                onChange={(id) => {
+                  const preset = MODEL_PRESETS.find((p) => p.id === id);
+                  if (preset) applyPreset(preset);
+                  else useCustom();
+                }} />
+            </Field>
+          )}
+          <Field label={t("连接名称")}>
+            <Input size="lg" data-testid="provider-name" placeholder={t("为这条连接命名")} value={draft.name}
+              onChange={(event) => onChange({ ...draft, name: event.target.value })} />
           </Field>
         </div>
-
-        <p className="text-11 font-medium text-fg">{t("思考能力")}</p>
-        {/*
-         * 能力声明：先选**来源**，再决定要不要勾档位。
-         *
-         * 一律**点选**，不给手输：token 数填错一位就会在窗口边缘被服务端拒绝，
-         * 而档位本来就只有协议里的四个枚举值。
-         */}
-        <div className="rounded-lg border border-line/60 p-2.5">
-          <p className="text-11 text-fg-muted">{t("能力来源")}</p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="provider-capability-mode">
-            {(
-              [
-                ["auto", t("自动识别")],
-                ["manual", t("手动覆盖")],
-                ["provider", t("由供应商决定")],
-              ] as [CapabilityMode, string][]
-            ).map(([mode, label]) => (
-              <ChoicePill
-                key={mode}
-                selected={draft.capabilityMode === mode}
-                label={label}
-                onClick={() => onChange({ ...draft, capabilityMode: mode })}
-              />
-            ))}
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-1.5 text-11 font-medium text-fg-muted">
+            <label htmlFor="ai-provider-url">{t("Base URL")}</label>
+            <Tooltip label={
+              <span className="block max-w-80 break-all">
+                {t("Format: https://<host>/v1. Keep the provider’s API prefix. The app adds /chat/completions or /models automatically.")}
+                {endpoint && <span className="mt-1 block">{t("实际请求：{{endpoint}}", { endpoint: endpoint + "/chat/completions" })}</span>}
+              </span>
+            }>
+              <Button size="xs" className="size-4 p-0 text-fg-subtle" aria-label={t("查看请求地址")}><Info size={13} /></Button>
+            </Tooltip>
           </div>
-          <p className="mt-1.5 text-10 text-fg-subtle">
-            {draft.capabilityMode === "auto"
-              ? t("按内置能力表识别；认不出的模型沿用供应商默认设置，不写任何覆盖值。")
-              : draft.capabilityMode === "provider"
-                ? t("不写可调档位：请求不传思考强度与上下文预算，由供应商决定。")
-                : t("只把下面勾选的档位写进配置，请求按这份声明发送。")}
-          </p>
-
-          {/* 手动覆盖才显示档位：其余两种模式下勾选没有意义。 */}
-          {draft.capabilityMode === "manual" && (
-            <>
-              <div className="mt-3">
-                <Field
-                  label={t("上下文窗口上限（Token）")}
-                  hint={t("模型真实支持的窗口上限；下面的预算档位不应超过它。")}
-                >
-                  <input
-                    className={fieldClass}
-                    type="number"
-                    min={4096}
-                    step={1024}
-                    data-testid="provider-context-window"
-                    value={draft.contextWindow ?? ""}
-                    onChange={(event) =>
-                      onChange({
-                        ...draft,
-                        contextWindow: event.target.value
-                          ? Number(event.target.value)
-                          : null,
-                      })
-                    }
-                  />
+          <Input size="lg" id="ai-provider-url" data-testid="provider-base-url" value={draft.base_url}
+            leading={<HugeiconsIcon icon={Link04Icon} size={16} strokeWidth={1.8} aria-hidden="true" />}
+            className="pl-8" placeholder="https://api.example.com/v1"
+            autoComplete="off" spellCheck={false}
+            onChange={(event) => onChange({ ...draft, base_url: event.target.value })} />
+        </div>
+        </>
+        )}
+        <div className="min-w-0 space-y-1">
+          <label className="block text-11 font-medium text-fg-muted" htmlFor="ai-provider-key">{t("API Key")}</label>
+          <Input ref={apiKeyRef} id="ai-provider-key" size="lg" data-testid="provider-api-key"
+            data-autofocus={!editing && original.model && original.base_url ? true : undefined}
+            className="pl-8 pr-9"
+            type={showKey ? "text" : "password"} autoComplete="off" spellCheck={false}
+            leading={<Lock size={14} />} placeholder={modelHint}
+            trailing={
+              <Button size="xs" className="w-6 p-0" aria-label={showKey ? t("隐藏密钥") : t("显示密钥")}
+                disabled={!draft.api_key} aria-pressed={showKey} onClick={() => setRevealed(!showKey)}>
+                {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+              </Button>
+            }
+            value={draft.api_key}
+            onChange={(event) => {
+              if (!event.target.value) setRevealed(false);
+              onChange({ ...draft, api_key: event.target.value });
+            }} />
+          {activePreset === "qwen" && (
+            <p className="text-10 leading-4 text-fg-muted">{t("使用百炼北京地域的普通 API Key，按量计费。套餐密钥需使用专属地址。")}</p>
+          )}
+          <p className="text-10 leading-4 text-fg-subtle">{t("密钥仅保存在本机的系统凭据管理器中。")}</p>
+        </div>
+        {!compact && (<>
+        <div className="min-w-0 space-y-1">
+          <div className="flex min-h-5 items-center gap-2 text-11 font-medium text-fg-muted">
+            {t("默认模型")} {modelIsFree && <FreeBadge />}
+          </div>
+          <ModelField key={activePreset} id={draft.id} baseUrl={draft.base_url} apiKey={draft.api_key}
+            allowInsecureHttp={draft.allow_insecure_http}
+            saved={original.base_url === draft.base_url ? original.model : undefined}
+            value={draft.model} onChange={changeModel} />
+        </div>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <Checkbox data-testid="provider-enabled" label={t("启用")} checked={draft.enabled}
+            onChange={(event) => onChange({ ...draft, enabled: event.target.checked })} />
+          <Checkbox data-testid="provider-default" label={t("设为默认模型")} checked={draft.is_default}
+            onChange={(event) => onChange({ ...draft, is_default: event.target.checked })} />
+        </div>
+        <div className="min-w-0 rounded-[10px] bg-fg/[0.03]">
+          <Button className="h-10 w-full justify-start px-3 text-12" data-testid="provider-advanced"
+            aria-expanded={advanced} onClick={(event) => {
+              const section = event.currentTarget.parentElement;
+              setAdvanced(!advanced);
+              if (!advanced) requestAnimationFrame(() => section?.scrollIntoView({ block: "nearest" }));
+            }}>
+            <SlidersHorizontalIcon size={14} />
+            <span className="shrink-0">{t("高级设置")}</span>
+            <span className="ml-auto min-w-0 truncate text-11 font-normal text-fg-subtle">
+              {!advanced && [t("{{n}} 秒", { n: draft.timeout_seconds }), draft.max_output_tokens + " Token",
+                modes.find((mode) => mode.value === draft.capabilityMode)?.label].join(" · ")}
+            </span>
+            <ChevronDown size={14} className={cn("shrink-0 motion-safe:transition-transform", advanced && "rotate-180")} />
+          </Button>
+          {advanced && (
+            <div className="space-y-3 px-3 pb-3 pt-1">
+              <div className="grid grid-cols-2 gap-3">
+                <Field label={t("超时（秒）")}>
+                  <Input type="number" min={5} max={180} data-testid="provider-timeout"
+                    value={draft.timeout_seconds}
+                    onChange={(event) => onChange({ ...draft, timeout_seconds: Number(event.target.value) })} />
+                </Field>
+                <Field label={t("最大输出 Token")}>
+                  <Input type="number" min={128} max={8000} data-testid="provider-max-tokens"
+                    value={draft.max_output_tokens}
+                    onChange={(event) => onChange({ ...draft, max_output_tokens: Number(event.target.value) })} />
                 </Field>
               </div>
-
-              <p className="mt-3 text-11 text-fg-muted">{t("思考强度")}</p>
-              <p className="mt-0.5 text-10 text-fg-subtle">
-                {t("勾选该模型支持的档位，输入区的菜单只列出这些")}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5" data-testid="provider-efforts">
-                {EFFORT_PRESETS.map((preset) => {
-                  const selected = draft.efforts.includes(preset.value);
-                  return (
-                    <ChoicePill
-                      key={preset.value}
-                      selected={selected}
-                      label={t(preset.label)}
-                      onClick={() =>
-                        onChange({
-                          ...draft,
-                          efforts: selected
-                            ? draft.efforts.filter((item) => item !== preset.value)
-                            : [...draft.efforts, preset.value],
-                        })
-                      }
-                    />
-                  );
-                })}
+              <div className="space-y-1.5">
+                <p className="text-11 font-medium text-fg-muted">{t("能力来源")}</p>
+                <MacSegmentedControl data-testid="provider-capability-mode" aria-label={t("能力来源")}
+                  className="w-full flex-wrap [&>button]:min-h-7 [&>button]:flex-auto"
+                  options={modes} value={draft.capabilityMode}
+                  onChange={(mode) => onChange({ ...draft, capabilityMode: mode as CapabilityMode })} />
+                <p className="text-10 leading-4 text-fg-subtle">
+                  {draft.capabilityMode === "auto" ? t("从服务商目录读取上下文和思考档位。未提供档位时使用服务商默认值。")
+                    : draft.capabilityMode === "provider" ? t("请求中省略思考强度和上下文预算。")
+                    : t("只勾选模型支持的档位，预算不能超过上下文窗口。")}
+                </p>
               </div>
-
-              <p className="mt-3 text-11 text-fg-muted">{t("可选上下文预算")}</p>
-              <p className="mt-0.5 text-10 text-fg-subtle">
-                {t("输入区「上下文」菜单里可选的预算；应不超过上面的窗口上限")}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5" data-testid="provider-context-budgets">
-                {BUDGET_PRESETS.map((preset) => {
-                  const selected = draft.budgets.includes(preset.tokens);
-                  return (
-                    <ChoicePill
-                      key={preset.tokens}
-                      selected={selected}
-                      label={preset.label}
-                      onClick={() =>
-                        onChange({
-                          ...draft,
-                          budgets: selected
-                            ? draft.budgets.filter((item) => item !== preset.tokens)
-                            : [...draft.budgets, preset.tokens],
-                        })
-                      }
-                    />
-                  );
-                })}
+              {draft.capabilityMode === "manual" && (
+                <>
+                  <Field label={t("上下文窗口上限（Token）")}>
+                    <Input type="number" min={4096} step={1} data-testid="provider-context-window"
+                      value={draft.contextWindow ?? ""}
+                      onChange={(event) => onChange({ ...draft, contextWindow: event.target.value ? Number(event.target.value) : null })} />
+                  </Field>
+                  <div className="space-y-1.5">
+                    <p className="text-11 font-medium text-fg-muted">{t("思考强度")}</p>
+                    <div className="grid grid-cols-2 gap-2 min-[460px]:grid-cols-4" data-testid="provider-efforts">
+                      {EFFORT_PRESETS.map(({ value, label }) => (
+                        <Checkbox key={value} label={t(label)} checked={draft.efforts.includes(value)}
+                          onChange={(event) => onChange({ ...draft, efforts: event.target.checked
+                            ? [...draft.efforts, value] : draft.efforts.filter((entry) => entry !== value) })} />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="text-11 font-medium text-fg-muted">{t("可选上下文预算")}</p>
+                    <div className="grid grid-cols-2 gap-2 min-[460px]:grid-cols-4" data-testid="provider-context-budgets">
+                      {BUDGET_PRESETS.map(({ tokens, label }) => (
+                        <Checkbox key={tokens} label={label} checked={draft.budgets.includes(tokens)}
+                          onChange={(event) => onChange({ ...draft, budgets: event.target.checked
+                            ? [...draft.budgets, tokens] : draft.budgets.filter((entry) => entry !== tokens) })} />
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+              <div className="space-y-1 border-t border-line/60 pt-3">
+                <Checkbox data-testid="provider-insecure" label={t("允许非本机地址使用明文 HTTP")}
+                  checked={draft.allow_insecure_http}
+                  onChange={(event) => onChange({ ...draft, allow_insecure_http: event.target.checked })} />
+                <p className={cn("pl-5 text-10", draft.allow_insecure_http ? "text-warning" : "text-fg-subtle")}>
+                  {t("仅在完全信任的自建网关上开启。")}
+                </p>
               </div>
-              {/* 勾了就按勾的送：模型真窗口更小时服务端会直接 400，这里先说清楚。 */}
-              <p className="mt-2 text-10 text-fg-subtle">
-                {t("只勾这个模型真实支持的档位；勾了超出窗口的档位，请求会被服务端拒绝。")}
-              </p>
-            </>
+            </div>
           )}
-          {/*
-           * 开关型接口（"开启 / 关闭思考"这类）没有做请求适配，就不在这里显示：
-           * 打开了却发不出去，比没有这个开关更糟。
-           */}
         </div>
-
-        <label className="flex items-center gap-2 text-11 text-fg-muted">
-          <input
-            type="checkbox"
-            data-testid="provider-enabled"
-            checked={draft.enabled}
-            onChange={(event) => onChange({ ...draft, enabled: event.target.checked })}
-          />
-          {t("启用")}
-        </label>
-
-        <label className="flex items-center gap-2 text-11 text-fg-muted">
-          <input
-            type="checkbox"
-            data-testid="provider-default"
-            checked={draft.is_default}
-            onChange={(event) => onChange({ ...draft, is_default: event.target.checked })}
-          />
-          {t("设为默认模型")}
-        </label>
-
-        <label className="flex items-start gap-2 text-11 text-fg-muted">
-          <input
-            type="checkbox"
-            data-testid="provider-insecure"
-            checked={draft.allow_insecure_http}
-            onChange={(event) =>
-              onChange({ ...draft, allow_insecure_http: event.target.checked })
-            }
-          />
-          <span>
-            {t("允许非本机地址使用明文 HTTP")}
-            <span className="mt-0.5 block text-10 text-fg-subtle">
-              {t("仅在完全信任的自建网关上开启。")}
-            </span>
-          </span>
-        </label>
-
-        {testResult && (
-          <p
-            role="status"
-            className={cn(
-              "text-11 leading-relaxed",
-              testResult.ok ? "text-success" : "text-danger",
-            )}
-          >
-            {testResult.ok
-              ? t("连接成功（{{ms}} 毫秒，{{attempts}} 次尝试）", {
-                  ms: testResult.latency_ms,
-                  attempts: testResult.attempts,
-                })
-              : testResult.message}
-          </p>
-        )}
-
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="gap-1"
-            disabled={busy || testing || !canTest}
-            title={
-              canTest
-                ? t("测试连接")
-                : t("先填好 Base URL、模型和 API Key")
-            }
-            onClick={() => void testDraft()}
-            data-testid="provider-test-draft"
-          >
-            <PlugZap size={12} /> {testing ? t("测试中…") : t("测试连接")}
-          </Button>
-          <span className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={busy || testing} onClick={onClose}>
-            {t("取消")}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy || testing}
-            onClick={() => void submit()}
-            data-testid="provider-save"
-          >
-            {busy ? t("保存中") : t("保存")}
-          </Button>
-        </div>
-      </div>
+        </>)}
+      </fieldset>
     </Modal>
   );
 }

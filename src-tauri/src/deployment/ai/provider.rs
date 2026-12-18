@@ -29,6 +29,8 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+mod models;
+
 use async_trait::async_trait;
 use serde::Deserialize;
 
@@ -103,6 +105,7 @@ pub struct OpenAiCompatibleAdvisor {
     api_key: String,
     client: reqwest::Client,
     budget: AiRequestBudget,
+    output_limit: u32,
 }
 
 impl fmt::Debug for OpenAiCompatibleAdvisor {
@@ -144,7 +147,11 @@ impl OpenAiCompatibleAdvisor {
                 "还没有保存 API Key：请在设置里填一次（只写进系统凭据管理器）".to_string(),
             ));
         }
-        let budget = config.budget();
+        let output_limit = super::catalog::discovered(&config)
+            .and_then(|entry| entry.max_output)
+            .unwrap_or(u32::MAX);
+        let mut budget = config.budget();
+        budget.max_output_tokens = budget.max_output_tokens.min(output_limit);
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(budget.connect_seconds))
             .timeout(Duration::from_secs(u64::from(budget.timeout_seconds)))
@@ -159,6 +166,7 @@ impl OpenAiCompatibleAdvisor {
             api_key,
             client,
             budget,
+            output_limit,
         })
     }
 
@@ -356,7 +364,8 @@ impl OpenAiCompatibleAdvisor {
                     super::model::MAX_MAX_OUTPUT_TOKENS,
                 )
             })
-            .unwrap_or(self.config.max_output_tokens.max(256));
+            .unwrap_or(self.config.max_output_tokens.max(256))
+            .min(self.output_limit);
         let (status, bytes, _) = self
             .post_chat(&body, max_tokens, false, None, cancel, &attempts)
             .await?;
@@ -407,7 +416,8 @@ impl OpenAiCompatibleAdvisor {
                     super::model::MAX_MAX_OUTPUT_TOKENS,
                 )
             })
-            .unwrap_or(self.config.max_output_tokens.max(256));
+            .unwrap_or(self.config.max_output_tokens.max(256))
+            .min(self.output_limit);
         let (status, bytes, _) = match self
             .post_chat(&body, max_tokens, false, Some(&extra), cancel, &attempts)
             .await
@@ -508,7 +518,8 @@ impl OpenAiCompatibleAdvisor {
                     super::model::MAX_MAX_OUTPUT_TOKENS,
                 )
             })
-            .unwrap_or(self.config.max_output_tokens.max(256));
+            .unwrap_or(self.config.max_output_tokens.max(256))
+            .min(self.output_limit);
         let body = serde_json::json!({
             "model": self.config.model,
             "messages": messages,
@@ -788,7 +799,7 @@ impl OpenAiCompatibleAdvisor {
         let attempts = std::sync::atomic::AtomicU32::new(0);
         let mut used = 0u32;
         match self.probe_models(&cancel, &attempts).await {
-            Ok(()) => {
+            Ok(_) => {
                 used = attempts.load(std::sync::atomic::Ordering::Relaxed).max(1);
                 AiProviderTestResult {
                     ok: true,
@@ -844,11 +855,12 @@ impl OpenAiCompatibleAdvisor {
         }
     }
 
+
     async fn probe_models(
         &self,
         cancel: &AiCancel,
         attempts: &std::sync::atomic::AtomicU32,
-    ) -> Result<(), AiProviderError> {
+    ) -> Result<Vec<u8>, AiProviderError> {
         let target = url::models_url(&self.config.base_url);
         let mut attempt = 0u32;
         loop {
@@ -868,10 +880,11 @@ impl OpenAiCompatibleAdvisor {
             };
             let status = response.status().as_u16();
             let retry_after = retry_after_seconds(&response);
-            let body = self.read_limited(response).await?;
+            // 多模型网关附带定价和架构信息，目录可能远大于普通对话响应。
             if (200..300).contains(&status) {
-                return Ok(());
+                return Self::read_capped(response, 8 * 1024 * 1024).await;
             }
+            let body = self.read_limited(response).await?;
             let error = self.status_error(status, &body, retry_after);
             if !error.is_retryable() || attempt >= self.budget.max_attempts {
                 return Err(error);
@@ -1032,11 +1045,14 @@ impl OpenAiCompatibleAdvisor {
     }
 
     /// 读响应体，**带硬上限**（超了立刻放弃，不试图读完）。
-    async fn read_limited(
-        &self,
+    async fn read_limited(&self, response: reqwest::Response) -> Result<Vec<u8>, AiProviderError> {
+        Self::read_capped(response, self.budget.max_response_bytes).await
+    }
+
+    async fn read_capped(
         mut response: reqwest::Response,
+        limit: usize,
     ) -> Result<Vec<u8>, AiProviderError> {
-        let limit = self.budget.max_response_bytes;
         if let Some(length) = response.content_length() {
             if length as usize > limit {
                 return Err(AiProviderError::ResponseTooLarge);

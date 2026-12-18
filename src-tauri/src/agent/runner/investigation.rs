@@ -171,6 +171,7 @@ impl<'a> Investigation<'a> {
                         child.capability = model.capability.clone();
                         child.context_budget = None;
                         child.provider_id = input.child_provider_id.clone();
+                        child.model = Some(child_model.clone());
                     }
                     let child_io = ChildIo { model: selected_child, inner: io, parent: handle, task_id: &input.task_id, index: child_index };
                     if !run_id.is_empty() { handle.register_child(&run_id, &child_handle); }
@@ -274,6 +275,7 @@ impl<'a> Investigation<'a> {
                             step.state = if ok { "success" } else if stopped { "skipped" } else { "failed" }.into();
                             if stopped { step.blocked = Some("cancelled".into()); }
                             if let Some(run) = &mut step.child_run {
+                                run.partial = !ok && evidence > 0;
                                 run.unapplied = child_handle.has_steers();
                             }
                             step.category = Some(StepCategory::Executed);

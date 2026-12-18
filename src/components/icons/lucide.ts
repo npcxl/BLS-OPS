@@ -44,6 +44,7 @@ export {
   Loader2,
   LoaderCircle,
   MemoryStick,
+  MessageSquare,
   Minus,
   Monitor,
   Moon,

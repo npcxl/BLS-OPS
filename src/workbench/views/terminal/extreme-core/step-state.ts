@@ -173,6 +173,13 @@ export interface StepTally {
   active: number;
 }
 
+/** A failed investigation may still have verified evidence. It remains
+ * unsuccessful for execution and recovery decisions. */
+export function partialChild(step?: DeployStep): boolean {
+  return step?.sourceTool === "child_agent" && step.state === "failed" &&
+    (step.childRun?.partial ?? Boolean(step.stderr?.startsWith("Partial result:")));
+}
+
 export function tallyOutcomes(outcomes: StepOutcome[]): StepTally {
   const tally: StepTally = {
     total: outcomes.length,

@@ -91,6 +91,10 @@ pub struct AgentStartRequest {
     #[serde(default)]
     pub provider_id: Option<String>,
     #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub child_model: Option<String>,
+    #[serde(default)]
     pub child_provider_id: Option<String>,
     #[serde(default)]
     pub retry_child: Option<serde_json::Value>,
@@ -233,6 +237,8 @@ pub async fn agent_start(
         approval_timeout_seconds: request.approval_timeout_seconds,
         protected_paths: request.protected_paths,
         provider_id: request.provider_id,
+        model: request.model,
+        child_model: request.child_model,
         child_provider_id: request.child_provider_id,
         retry_child: request.retry_child,
         locale: request.locale,
@@ -259,6 +265,10 @@ pub struct AgentResumeRequest {
     pub workspace_id: Option<String>,
     #[serde(default)]
     pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub child_model: Option<String>,
     #[serde(default)]
     pub child_provider_id: Option<String>,
     #[serde(default)]
@@ -645,6 +655,8 @@ pub async fn agent_resume(
             },
         ],
         provider_id: request.provider_id,
+        model: request.model,
+        child_model: request.child_model,
         child_provider_id: request.child_provider_id,
         retry_child: None,
         locale: request.locale,

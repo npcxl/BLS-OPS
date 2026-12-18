@@ -13,6 +13,8 @@ export default {
   "Establishing monitoring connection (no interactive terminal allocated)…":
     "正在建立监控连接（不分配交互式终端）…",
   "SSH connection closed; monitoring stopped": "SSH 连接已关闭，监控已停止",
+  "SSH is connected but the server refused a monitoring channel ({{reason}}). Close unused terminals or retry later.":
+    "SSH 仍已连接，服务器拒绝了监控通道（{{reason}}）。可关闭闲置终端或稍后重试。",
   "Connection closed": "连接已关闭",
   "First connection to {{host}} — confirm the host fingerprint":
     "首次连接 {{host}} —— 请确认主机指纹",

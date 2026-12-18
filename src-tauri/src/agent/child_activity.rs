@@ -12,6 +12,8 @@ pub struct ChildRun {
     pub depends_on: Vec<String>,
     pub activity: Vec<Activity>,
     pub revision: u32,
+    #[serde(default)]
+    pub partial: bool,
     pub unapplied: bool,
 }
 
@@ -39,6 +41,7 @@ impl ChildRun {
             depends_on: deps.to_vec(),
             activity: Vec::new(),
             revision: 0,
+            partial: false,
             unapplied: false,
         }
     }

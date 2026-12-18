@@ -36,9 +36,9 @@ import { durationText } from "./format-time";
 import type { MessageStepPart } from "./message-parts";
 import type { ApprovalEntry } from "./view/types";
 import type { AgentPlanStep } from "@/api/types/agent";
-import { planStageLabel } from "./run-state";
 import {
   distributionLabels,
+  partialChild,
   outcomeStatusText,
   settledCount,
   stepOutcome,
@@ -172,7 +172,7 @@ export function AgentStepRow({
    * 任务卡还没接回来（`step` 缺失）时不写「待执行」——
    * 那会让一条已经跑完的历史命令看起来像还没开始。
    */
-  const statusText = outcomeStatusText(state, { step, part, approval }, t);
+  const statusText = partialChild(step) ? t("部分结果") : outcomeStatusText(state, { step, part, approval }, t);
 
   return (
     <div
@@ -204,6 +204,8 @@ export function AgentStepRow({
             <Loader2 size={12} className="motion-safe:animate-spin" />
           ) : state === "unverified" ? (
             <TriangleAlert size={12} className="text-warning" />
+          ) : partialChild(step) ? (
+            <TriangleAlert size={12} className="text-warning" />
           ) : failed ? (
             <XCircle size={12} className="text-danger" />
           ) : denied ? (
@@ -228,7 +230,7 @@ export function AgentStepRow({
           <span
             className={cn(
               "extreme-core-step-status",
-              failed && "text-danger",
+              failed && (partialChild(step) ? "text-warning" : "text-danger"),
               waiting && !denied && "text-warning",
               (denied || internal) && "text-fg-subtle",
             )}
@@ -468,7 +470,8 @@ export function AgentStepRun({
   const tally = tallyOutcomes(countedRows.map((row) => row.outcome));
   const totalCount = tally.total;
   const succeeded = tally.success;
-  const failed = tally.failed;
+  const partial = countedRows.filter((row) => row.outcome === "failed" && partialChild(row.step)).length;
+  const failed = tally.failed - partial;
   const unexecuted = tally.unexecuted;
   const unverified = tally.unverified;
   const completedCount = settledCount(tally);
@@ -483,10 +486,9 @@ export function AgentStepRun({
   const localizedTitle = useStepTitle();
   const first = countedRows[0] ?? rows[0];
   const focusRow = pickFocusRow(countedRows);
-  const focusIndex = focusRow ? Math.max(0, countedRows.indexOf(focusRow)) : 0;
   const childGroup = children.length > 0 && countedRows.length === children.length;
   const liveChildren = children.flatMap(({ step }) => step?.childRun ? [step] : []);
-  const hasLiveChildren = childGroup && liveChildren.length > 0 && executing && !uncertain;
+  const hasLiveChildren = childGroup && executing && !uncertain;
   const allSucceeded = !executing && totalCount > 0 && succeeded === totalCount;
   // 事件决定当前步骤。批次尚未关闭时保留最后一项标题，回执直接更新状态。
   const showFocus = !expanded && (executing || (batchInProgress && !taskEnded && !uncertain));
@@ -494,17 +496,14 @@ export function AgentStepRun({
     ? localizedTitle(focusRow.part.label || focusRow.step?.title || t("工具调用"))
     : "";
   const title = hasLiveChildren ? t("{{n}} 个子任务", { n: children.length })
-    : focusTitle || planStep?.title || (childGroup
+    : focusTitle || (childGroup
     ? t("{{n}} 个子任务", { n: children.length })
     : totalCount === 1
       ? localizedTitle(first.part.label || first.step?.title || t("工具调用"))
       : executing
         ? waiting ? t("等待确认") : t("正在执行步骤")
-        : t("{{n}} 项操作", { n: totalCount }));
-  const progressMeta = hasLiveChildren ? t("已结束 {{done}}/{{total}}", { done: completedCount, total: totalCount })
-    : executing && totalCount > 1
-    ? `${showFocus ? focusIndex + 1 : completedCount}/${totalCount}`
-    : "";
+        : t("本批操作"));
+  const progressMeta = hasLiveChildren ? t("已结束 {{done}}/{{total}}", { done: completedCount, total: totalCount }) : "";
   /*
    * 单个步骤直接说结果；多个步骤给完整分布。全被拦下时只剩「N 项未执行」，
    * 不会再出现标题说"已执行"、后面又说"未执行"的自相矛盾。
@@ -521,19 +520,12 @@ export function AgentStepRun({
                 ? t("结果待核实")
                 : "",
       ]
-    : distributionLabels(tally, t);
+    : distributionLabels({ ...tally, failed }, t);
   const summary = [
     progressMeta,
     ...(hasLiveChildren ? (failed ? [t("{{n}} 项失败", { n: failed })] : []) : distribution),
-    planStep?.superseded
-      ? t("已撤回")
-      : planStep && !executing
-        ? // 计划阶段说「已完成」但组里还有没执行 / 待核实的步骤时会自相矛盾：
-          // 这种情况只保留真实分布，由计划卡自己表达阶段状态。
-          planStep.state === "done" && (unexecuted > 0 || unverified > 0)
-          ? ""
-          : planStageLabel(planStep.state, t)
-        : "",
+    partial ? t("{{count}} 项有部分结果", { count: partial }) : "",
+    planStep?.superseded ? t("已撤回") : "",
   ].filter(Boolean);
   const runningChildren = children.filter((row) => row.outcome === "running").length;
   const currentStatus = !expanded && waiting
@@ -542,7 +534,7 @@ export function AgentStepRun({
       ? t("已批准")
       : runningChildren > 1 || (hasLiveChildren && runningChildren > 0)
         ? t("{{n}} 个子任务执行中", { n: runningChildren })
-        : !expanded && running && (totalCount === 1 || Boolean(planStep))
+        : !expanded && running
           ? t("执行中")
           : "";
   const meta = [...new Set([currentStatus, ...summary].filter(Boolean))].join(" · ");
@@ -583,7 +575,7 @@ export function AgentStepRun({
             <Loader2 size={13} className="shrink-0 text-accent motion-safe:animate-spin" />
           ) : failed ? (
             <XCircle size={13} className="shrink-0 text-danger" />
-          ) : unverified || planStep?.state === "verifying" ? (
+          ) : partial || unverified || planStep?.state === "verifying" ? (
             <TriangleAlert size={13} className="shrink-0 text-warning" />
           ) : allSucceeded ? (
             <Check size={13} className="shrink-0 text-success" />
@@ -613,7 +605,7 @@ export function AgentStepRun({
         )}
         <ChevronRight size={12} className="shrink-0 extreme-core-step-chevron-icon" />
       </button>
-      {hasLiveChildren && !expanded && userExpanded === undefined && onOpenOutput && (
+      {hasLiveChildren && liveChildren.length > 0 && !expanded && userExpanded === undefined && onOpenOutput && (
         <LiveChildren steps={liveChildren} onOpen={onOpenOutput} />
       )}
       {finding?.step && (

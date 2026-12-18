@@ -598,26 +598,25 @@ fn english_tool_schemas_are_fully_english() {
 
 #[test]
 fn explicit_service_inventory_routes_to_the_matching_discovery() {
-    use super::runner::requested_service_inventory;
+    use super::runner::inventory::requested;
+    assert_eq!(requested("查看所有Nginx服务"), ["nginx"]);
+    assert_eq!(requested("看看 Docker 服务"), ["docker"]);
+    assert_eq!(requested("列出所有 Docker 容器"), ["docker"]);
+    assert_eq!(requested("List all Kubernetes pods"), ["k8s"]);
+    assert_eq!(requested("先检查服务器上所有 Docker 服务和 systemd 服务的运行情况，然后重点排查有没有 5xx 错误日志或重启过的容器，把排查发现的问题和对应配置文件路径整理出来。"), ["docker","systemd"]);
     assert_eq!(
-        requested_service_inventory("查看所有Nginx服务"),
-        Some("nginx")
+        requested("List Docker and systemd services, then check logs"),
+        ["docker", "systemd"]
     );
-    assert_eq!(
-        requested_service_inventory("看看 Docker 服务"),
-        Some("docker")
-    );
-    assert_eq!(requested_service_inventory("查看 Nginx 配置"), None);
-    assert_eq!(requested_service_inventory("查看所有 Nginx 日志"), None);
-    assert_eq!(
-        requested_service_inventory("列出所有 Docker 容器"),
-        Some("docker")
-    );
-    assert_eq!(
-        requested_service_inventory("List all Kubernetes pods"),
-        Some("k8s")
-    );
-    assert_eq!(requested_service_inventory("Nginx 配置怎么写？"), None);
+    for detail in [
+        "查看 Nginx 配置",
+        "查看所有 Nginx 日志",
+        "Nginx 配置怎么写？",
+        "检查服务器磁盘",
+        "不要列出服务",
+    ] {
+        assert!(requested(detail).is_empty(), "{detail}");
+    }
 }
 
 #[test]
@@ -1443,6 +1442,8 @@ mod loop_tests {
                 content: "处理这台机器".to_string(),
             }],
             provider_id: None,
+            model: None,
+            child_model: None,
             child_provider_id: None,
             retry_child: None,
             locale: None,
@@ -1557,6 +1558,36 @@ mod loop_tests {
     }
 
     impl AgentIo for FakeIo {
+        fn discover_services<'a>(
+            &'a self,
+            _: &'a str,
+            workspace: Option<&'a str>,
+            server: Option<&'a str>,
+            name: &'a str,
+            session: &'a str,
+            _: crate::agent::PermissionMode,
+            req: &'a crate::agent::DiscoverServicesRequest,
+        ) -> IoFuture<'a, Vec<crate::agent::ServiceListItem>> {
+            Box::pin(async move {
+                if name != "inventory-fixture" {
+                    return vec![];
+                }
+                let kind = req.kind.as_deref().unwrap();
+                let target = if kind == "docker" {
+                    json!({"kind":"docker","containerId":"abc","containerName":"example"})
+                } else {
+                    json!({"kind":"systemd","unit":"example.service"})
+                };
+                vec![serde_json::from_value(json!({
+                    "serviceId":kind,"workspaceId":workspace,"serverId":server,
+                    "serverName":name,"sessionId":session,"kind":kind,"name":kind,
+                    "status":"running","statusText":"running","summary":"checked","target":target,
+                    "actions":[],"verifiedAt":100
+                }))
+                .unwrap()]
+            })
+        }
+
         fn emit(&self, event: AgentEvent) {
             if let Ok(mut list) = self.events.lock() {
                 list.push(event);
@@ -1897,6 +1928,57 @@ mod loop_tests {
                 .is_some_and(|usage| usage.requests >= 2)),
             "child usage should be retained: {children:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn service_inventory_does_not_require_model_card_calls() {
+        for enabled in [true, false] {
+            let mut input = loop_input(None);
+            input.server = "inventory-fixture".into();
+            input.enabled_builtins = Some(if enabled {
+                vec!["inspect".into()]
+            } else {
+                vec![]
+            });
+            input.messages = vec![AgentTurn {
+                role: "user".into(),
+                content: "检查所有 Docker 服务和 systemd 服务的运行情况，然后检查日志和配置文件"
+                    .into(),
+            }];
+            let io = FakeIo::new(&["检查完成"]);
+            let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+            run_loop(&handle, &input, &io, None, None).await.unwrap();
+            let lists = handle.snapshot().service_lists;
+            assert_eq!(lists.len(), usize::from(enabled));
+            if enabled {
+                assert_eq!(lists[0].items.len(), 2);
+                assert_eq!(
+                    io.kinds().iter().filter(|k| *k == "service_list").count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn child_last_round_only_summarizes_evidence() {
+        for extra_tool in [true, false] {
+            let mut input = loop_input(Some(1));
+            input.child_run = true;
+            input.permission_mode = crate::agent::PermissionMode::ReadOnly;
+            let io = FakeIo::new(&[
+                r#"<tool name="run_shell">{"command":"df -h"}</tool>"#,
+                if extra_tool {
+                    r#"<tool name="run_shell">{"command":"uptime"}</tool>"#
+                } else {
+                    "disk checked"
+                },
+            ]);
+            let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+            let result = run_loop(&handle, &input, &io, None, None).await;
+            assert_eq!(io.executed().len(), 1);
+            assert_eq!(result.is_err(), extra_tool);
+        }
     }
 
     #[tokio::test]

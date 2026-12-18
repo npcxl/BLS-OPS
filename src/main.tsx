@@ -5,6 +5,8 @@ import { ShortcutsWindow } from "@/workbench/ShortcutsWindow";
 const DesktopMenuRoot = lazy(() => import("@/desktop-menu/menu-window").then(m => ({ default: m.DesktopMenuRoot })));
 const DesktopNotificationWindow = lazy(() => import("@/desktop-notification/window").then(m => ({ default: m.DesktopNotificationWindow })));
 const Chat10kDemo = lazy(() => import("@/workbench/views/terminal/extreme-core/demo/Chat10kDemo"));
+import { isTauri } from "@tauri-apps/api/core";
+import { useFreeModels } from "@/stores/free-models";
 import { initTheme } from "@/hooks/use-theme";
 import { initDensity } from "@/hooks/use-density";
 import { initTerminalFont } from "@/workbench/views/terminal/terminal-font";
@@ -90,6 +92,8 @@ const content =
   );
 
 if (view === undefined && !isDetachedSqlWindow()) {
+  // Only the main desktop window refreshes public prices. Never block startup.
+  if (isTauri()) void useFreeModels.getState().refresh();
   // 主窗口先在数据库恢复对话，再默认进入超能模式并挂载：避免先闪普通工作台或旧缓存。
   let mounted = false;
   const mount = () => {

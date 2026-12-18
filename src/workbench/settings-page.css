@@ -32,14 +32,10 @@
 .settings-page .text-12 { font-size:14px; }
 .settings-page .text-13 { font-size:15px; }
 
-/* 弹窗挂在 body 上，不在 `.settings-page` 内：单独给 AI 表单放大一档。 */
-.settings-ai-form .text-9 { font-size:11px; }
-.settings-ai-form .text-10 { font-size:12px; }
-.settings-ai-form .text-11 { font-size:13px; }
-.settings-ai-form .text-12 { font-size:14px; }
-.settings-ai-form .text-13 { font-size:15px; }
-.settings-ai-modal .text-13 { font-size:15px; }
-.settings-ai-modal .text-11 { font-size:13px; }
+/* 模型弹窗的控件直接使用组件尺寸，标签、帮助和标题单独定级。 */
+.settings-ai-form .text-10 { font-size:11px; }
+.settings-ai-form .text-11 { font-size:12px; }
+.settings-ai-modal h2 { font-size:15px; }
 
 @media(max-width:850px) { .settings-page .settings-navigation { width:190px; padding:20px 9px; } .settings-page .settings-nav-item { gap:8px; padding-inline:10px; } }
 @media(max-width:560px) { .settings-page .settings-navigation { width:145px; padding-inline:7px; } .settings-page .settings-nav-item { font-size:12px; gap:7px; } }

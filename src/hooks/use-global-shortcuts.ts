@@ -46,8 +46,14 @@ export function useGlobalShortcuts() {
         target instanceof HTMLTextAreaElement ||
         (target instanceof HTMLElement && target.isContentEditable);
       if (inEditable && id !== "command_palette" && id !== "action_palette") return;
-      // 超能模式下保留全局搜索（命令面板），不让普通工作台的标签/侧栏快捷键在背后生效。
-      if (useExtremeStore.getState().active && id !== "command_palette" && id !== "action_palette") {
+      // Work 的主搜索键与顶栏一致，动作面板仍使用独立的快捷键。
+      const work = useExtremeStore.getState();
+      if (work.active) {
+        if (id !== "command_palette" && id !== "action_palette") return;
+        event.preventDefault();
+        if (work.chatSearchOpen || hasOpenOverlay() || useWorkbenchStore.getState().commandPaletteOpen) return;
+        if (id === "command_palette") work.setChatSearchOpen(true);
+        else runShortcut(id);
         return;
       }
       // 弹窗 / 浮层打开时，快捷键只属于它：Ctrl+W 不该关掉背后那个标签页的

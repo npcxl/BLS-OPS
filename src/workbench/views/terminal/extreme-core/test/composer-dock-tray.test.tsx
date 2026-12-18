@@ -81,6 +81,12 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
     const root = createRoot(holder);
     const props = {
       planCard: samplePlan(true),
+      planOperations: [
+        { id: "a", kind: "tool", state: "success", sourceTool: "run_shell", title: "inspect", detail: "", planStepId: "s1" },
+        { id: "b", kind: "tool", state: "running", sourceTool: "run_shell", title: "inspect", detail: "", planStepId: "s2" },
+        { id: "g", kind: "tool", state: "running", sourceTool: "parallel_readonly_agents", title: "parallel", detail: "", planStepId: "s2" },
+        { id: "c", kind: "tool", state: "running", sourceTool: "child_agent", title: "child", detail: "" },
+      ] as const,
       planTaskStatus: "running" as const,
       onFocusStep,
       queueItems: [] as QueuedSend[],
@@ -99,8 +105,10 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       });
 
       const planTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
-      expect(planTab.textContent).toContain("任务列表");
+      expect(planTab.textContent).toContain("计划步骤");
       expect(planTab.textContent).toContain("1/3");
+      expect(planTab.textContent).toContain("2 次调用");
+      expect(planTab.textContent).toContain("1 个子任务");
       expect(planTab.getAttribute("aria-expanded")).toBe("true");
       expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
 

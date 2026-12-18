@@ -63,14 +63,16 @@ function RailButton({
   onPointerEnter,
   onPointerLeave,
   hideTooltip,
+  expanded,
 }: {
-  item: NavigationRailItem<string>;
+  item: Pick<NavigationRailItem<string>, "icon" | "label">;
   active: boolean;
   onClick: () => void;
   onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   onPointerEnter?: PointerEventHandler<HTMLButtonElement>;
   onPointerLeave?: PointerEventHandler<HTMLButtonElement>;
   hideTooltip?: boolean;
+  expanded?: boolean;
 }) {
   const { t } = useTranslation();
   const Icon = item.icon;
@@ -84,6 +86,7 @@ function RailButton({
       onPointerLeave={onPointerLeave}
       aria-label={label}
       aria-current={active ? "page" : undefined}
+      aria-expanded={expanded}
       className={cn(
         "group relative flex h-10 w-10 items-center justify-center rounded-[10px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-accent",
         // 悬停轻填充、激活再深一档：层次靠底色，不靠描边或高光。
@@ -110,6 +113,7 @@ export function PrimaryNavigationRail<T extends string>({
   onItemPointerLeave,
   hideTooltipFor,
   footer,
+  bottomAction,
 }: {
   items: readonly NavigationRailItem<T>[];
   activeId: T | null;
@@ -120,6 +124,12 @@ export function PrimaryNavigationRail<T extends string>({
   onItemPointerLeave?: (id: T) => void;
   hideTooltipFor?: T | null;
   footer?: ReactNode;
+  bottomAction?: {
+    label: string;
+    icon: IconComponent;
+    expanded: boolean;
+    onClick: () => void;
+  };
 }) {
   return (
     <nav
@@ -149,6 +159,17 @@ export function PrimaryNavigationRail<T extends string>({
           title="Ops Workbench"
         >
           {footer}
+        </div>
+      )}
+      {bottomAction && (
+        <div className={cn("shrink-0", !footer && "mt-auto")}>
+          <RailButton
+            item={bottomAction}
+            active={false}
+            expanded={bottomAction.expanded}
+            onClick={bottomAction.onClick}
+            onMouseDown={onItemMouseDown}
+          />
         </div>
       )}
     </nav>

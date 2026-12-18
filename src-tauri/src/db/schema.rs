@@ -66,9 +66,11 @@ impl AppDb {
 /// v29 补 `extreme_tasks.changes_json`（文件变更随任务持久化），
 /// v30 建 `mcp_servers`（MCP 服务配置与能力缓存），v31/v32 建并补充
 /// `extreme_memories`，v33 建 `agent_operations`（写操作的意图、审批、结果与证据）。
+/// v34 建 `work_automations`，保存一次性任务、服务器绑定、执行时间与结果。
+/// v35 安全值守、事件时间线、邮件发件箱和采集器变更记录。
 /// 这个常量还决定 `init()` 要不要在迁移前自动备份旧库 —— 落后于真实迁移步数
 /// 时，v18 的库会**跳过**那次备份直接升上来。
-pub const SCHEMA_VERSION: u32 = 33;
+pub const SCHEMA_VERSION: u32 = 36;
 
 /// Project and deployment tables (P3-2.2, P3-2.3).
 ///
@@ -1468,6 +1470,33 @@ pub fn migrate(conn: &Connection) -> Result<()> {
          */
         conn.execute_batch(AGENT_OPERATIONS_SCHEMA_SQL)?;
         conn.pragma_update(None, "user_version", 33u32)?;
+    }
+    if version < 34 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS work_automations (
+                id TEXT PRIMARY KEY, server_id TEXT NOT NULL, spec TEXT NOT NULL,
+                binding TEXT NOT NULL, status TEXT NOT NULL, due_at INTEGER NOT NULL,
+                revision INTEGER NOT NULL, result TEXT NOT NULL, updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_work_automation_due ON work_automations(status, due_at);
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_work_automation_running
+                 ON work_automations(server_id) WHERE status = 'running';",
+        )?;
+        conn.pragma_update(None, "user_version", 34u32)?;
+    }
+    if version < 35 {
+        conn.execute_batch(include_str!("security.sql"))?;
+        conn.pragma_update(None, "user_version", 35u32)?;
+    }
+    if version < 36 {
+        add_column(
+            conn,
+            "security_watch",
+            "channels",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )?;
+        conn.execute_batch(include_str!("notification_channels.sql"))?;
+        conn.pragma_update(None, "user_version", 36u32)?;
     }
     Ok(())
 }

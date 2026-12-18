@@ -430,13 +430,8 @@ export function ComposerPanel({
   const budgets = provider ? contextOptions(provider.budgets) : [];
   const budget = setting?.budget ? matchBudget(setting.budget, budgets) : null;
   const usage = contextUsage && contextUsage.budget > 0 ? contextUsage : null;
-  /*
-   * 指标口径：**这段任务对话有多长**，不是"这一轮发了多少"。
-   *
-   * `beforeTokens` 是裁剪前的大小（系统提示 + 整段历史 + 本轮工具结果），
-   * 用户问"我的上下文用了多少"指的就是它；`afterTokens` 是超出预算后真正
-   * 发出去的部分，只在被裁时作为补充说明。
-   */
+  // 支持滚动压缩的任务按当前请求占用显示。旧快照保留其原始口径。
+  const compaction = usage?.compaction;
   const taskTokens = usage ? usage.report.beforeTokens : 0;
   const sentTokens = usage ? usage.report.afterTokens : 0;
   const trimmed = Boolean(
@@ -446,12 +441,12 @@ export function ComposerPanel({
         usage.report.folded > 0 ||
         usage.report.droppedUnits > 0),
   );
-  const usagePercent = usage ? (taskTokens / usage.budget) * 100 : 0;
+  const usagePercent = usage ? ((compaction ? sentTokens : taskTokens) / usage.budget) * 100 : 0;
   const usageTone = !usage
     ? undefined
     : usagePercent >= 92
       ? "rgb(var(--danger))"
-      : usagePercent >= 75 || trimmed
+      : usagePercent >= 75 || (trimmed && !compaction)
         ? "rgb(var(--warning))"
         : undefined;
   const breakdownTotal = usage
@@ -461,7 +456,11 @@ export function ComposerPanel({
   const historyShare = usage ? Math.round((usage.breakdown.history / breakdownTotal) * 100) : 0;
   const toolsShare = usage ? Math.max(0, 100 - systemShare - historyShare) : 0;
   const usageSummary = usage
-    ? trimmed
+    ? compaction
+      ? t("当前上下文约 {{used}} / {{budget}} Token（{{percent}}%）", {
+          used: sentTokens.toLocaleString(), budget: usage.budget.toLocaleString(), percent: usagePercent.toFixed(1),
+        })
+      : trimmed
       ? t("任务对话 {{used}} / {{budget}} token（已占 {{percent}}%）；本轮实际发送 {{sent}}", {
           used: taskTokens.toLocaleString(),
           budget: usage.budget.toLocaleString(),
@@ -823,8 +822,8 @@ export function ComposerPanel({
             <div className="px-2 pb-1 pt-1.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-11 text-fg-muted">{usageSummary}</p>
-                {trimmed && (
-                  <span className="shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5 text-10 font-medium text-warning">
+                {(trimmed || !!compaction?.count) && (
+                  <span className="shrink-0 rounded-full bg-fg/[.06] px-1.5 py-0.5 text-10 font-medium text-fg-muted">
                     {t("已压缩")}
                   </span>
                 )}
@@ -901,9 +900,26 @@ export function ComposerPanel({
 
                 <div className="border-t border-line/60 pt-1.5">
                   <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
-                    {t("上下文裁剪")}
+                    {compaction ? t("自动压缩") : t("上下文裁剪")}
                   </p>
-                  <p className="mt-1 text-fg-muted">
+                  {compaction ? (
+                    <div className="mt-1 space-y-1 text-fg-muted">
+                      {compaction.count > 0 && (
+                        <p>{t("已压缩 {{n}} 次，最近一次约 {{before}} → {{after}} Token", {
+                          n: compaction.count,
+                          before: compaction.lastBefore.toLocaleString(),
+                          after: compaction.lastAfter.toLocaleString(),
+                        })}</p>
+                      )}
+                      <p>{t("下次达到约 {{tokens}} Token 时检查是否需要压缩。", {
+                        tokens: compaction.trigger.toLocaleString(),
+                      })}</p>
+                      <p className="text-10 text-fg-subtle">{t("仅整理发给模型的历史和工具结果，原始对话保留。")}</p>
+                      {contextUsage.report.droppedUnits > 0 && <p className="text-warning">
+                        {t("本轮受输入预算限制，另有 {{n}} 组历史未发送。", { n: contextUsage.report.droppedUnits })}
+                      </p>}
+                    </div>
+                  ) : <><p className="mt-1 text-fg-muted">
                     {t("L1 瘦身 {{slimmed}} 条 · L2 折叠 {{folded}} 单元 · L3 丢弃 {{dropped}} 单元", {
                       slimmed: contextUsage.report.slimmed,
                       folded: contextUsage.report.folded,
@@ -915,7 +931,7 @@ export function ComposerPanel({
                       before: formatTokens(contextUsage.report.beforeTokens),
                       after: formatTokens(contextUsage.report.afterTokens),
                     })}
-                  </p>
+                  </p></>}
                 </div>
 
                 <div className="border-t border-line/60 pt-1.5">

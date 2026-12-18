@@ -271,7 +271,10 @@ impl AiProviderView {
             allow_insecure_http: config.allow_insecure_http,
             timeout_seconds: config.timeout_seconds,
             max_output_tokens: config.max_output_tokens,
-            context_window: config.context_window.or(catalog.window).unwrap_or(capability.context_window),
+            context_window: config
+                .context_window
+                .or(catalog.window)
+                .unwrap_or(capability.context_window),
             context_budgets: capability.budgets.clone(),
             reasoning_efforts: capability.efforts.clone(),
             capability_known: capability.known || catalog.reasoning.is_some(),

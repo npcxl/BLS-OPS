@@ -1236,7 +1236,11 @@ fn parse_resource(value: &Value) -> McpResourceDef {
 
 fn parse_prompt(value: &Value) -> McpPromptDef {
     McpPromptDef {
-        arguments: value.get("arguments").and_then(Value::as_array).cloned().unwrap_or_default(),
+        arguments: value
+            .get("arguments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
         name: value
             .get("name")
             .and_then(Value::as_str)
@@ -1304,7 +1308,9 @@ pub fn bindings_for(
                 );
                 index += 1;
             }
-            if !wanted.contains(exposed.as_str()) || !binding_allows(&server.binding, server_id, workspace_id) {
+            if !wanted.contains(exposed.as_str())
+                || !binding_allows(&server.binding, server_id, workspace_id)
+            {
                 continue;
             }
             out.push(McpBinding {
@@ -1326,15 +1332,21 @@ pub fn bindings_for(
     Ok(out)
 }
 
-pub fn binding_allows(scope: &McpScope, server_id: Option<&str>, workspace_id: Option<&str>) -> bool {
+pub fn binding_allows(
+    scope: &McpScope,
+    server_id: Option<&str>,
+    workspace_id: Option<&str>,
+) -> bool {
     let matches = |bound: Option<&str>, current: Option<&str>| {
         bound.is_some_and(|id| !id.trim().is_empty() && Some(id) == current)
     };
     match scope.scope.as_str() {
         "global" | "server" | "workspace" => true,
         "onlyServer" => matches(scope.server_id.as_deref(), server_id),
-        "onlyWorkspace" => matches(scope.workspace_id.as_deref(), workspace_id)
-            && matches(scope.server_id.as_deref(), server_id),
+        "onlyWorkspace" => {
+            matches(scope.workspace_id.as_deref(), workspace_id)
+                && matches(scope.server_id.as_deref(), server_id)
+        }
         _ => false,
     }
 }

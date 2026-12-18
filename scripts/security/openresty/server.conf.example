@@ -1,0 +1,12 @@
+# Merge into the selected server {} only. Keep the existing access_log destinations.
+# Read README.md before use, especially when access_log is inherited.
+set $bls_ip_basis "unverified";
+set $bls_source_ip "";
+set $bls_log_event "0";
+set $bls_signal "";
+set $bls_count "0";
+set $bls_slot "0";
+set $bls_route_label "other";
+
+log_by_lua_file /etc/bls-ops/security/ip-watch.lua;
+access_log /var/log/bls-ops/ip-events.jsonl bls_ip_event buffer=32k flush=2s if=$bls_log_event;

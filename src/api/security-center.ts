@@ -1,0 +1,96 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type LogKind = "lua" | "access" | "auth" | "service" | "waf";
+export interface WatchRequest {
+  serverId: string;
+  source: LogKind;
+  path: string;
+  threshold: number;
+  ai: boolean;
+  mail: number;
+  channels?: string[];
+  createOnly?: boolean;
+}
+
+export interface Watch extends Omit<WatchRequest, "ai"> {
+  id: string;
+  enabled: number;
+  ai: number;
+  lastRead: number;
+  lastEvent: number;
+  issue: string;
+}
+
+export interface Incident {
+  id: string;
+  serverId: string;
+  watchId: string;
+  signal: string;
+  ip: string;
+  basis: string;
+  site: string;
+  route: string;
+  severity: number;
+  status: "open" | "ack" | "closed" | "false_positive" | "recovered";
+  count: number;
+  firstSeen: number;
+  lastSeen: number;
+  mutedUntil: number;
+  evidence: { at: number; slot: number; total: number; reference: string }[];
+  assessment: string;
+  aiState: string;
+  baseline: number;
+  delivery: string;
+}
+
+export interface MailSettings { host: string; sender: string; recipient: string }
+
+export interface SecuritySnapshot {
+  watches: Watch[];
+  incidents: Incident[];
+  history: { serverId: string; time: number; action: string; detail: string }[];
+  mail: MailSettings | null;
+  model: string | null;
+  channels?: NotifyChannel[];
+}
+export type NotifyKind = "smtp" | "dingtalk" | "wecom" | "webhook" | "sms" | "twilio";
+export interface NotifyChannel { id: string; name: string; kind: NotifyKind; enabled: number }
+export interface ChannelSettings { kind: NotifyKind; name: string; endpoint: string; secret: string; sender: string; recipient: string }
+export interface Delivery { event: string; channel: string; phase: string; status: string; attempts: number; time: number; reason: string }
+export const notifications = {
+  list: () => invoke<{ channels: NotifyChannel[]; entries: Delivery[] }>("notification_channels"),
+  create: (input: ChannelSettings) => invoke<void>("notification_create", { input }),
+  action: (id: string, action: "enable" | "disable" | "test" | "remove") => invoke<void>("notification_action", { id, action }),
+};
+
+export interface CollectorPreview {
+  sessionId: string;
+  paths: string[];
+  installed: boolean;
+  mode: "logs" | "openresty";
+  sites: string[];
+  site?: string;
+  config: string;
+  changes: string[];
+  token: string;
+  note: string;
+}
+export interface ScanResult {
+  events: [string, string, string, string, string, string, number, number][];
+  invalid: number;
+  gap: string;
+}
+export const securityApi = {
+  snapshot: () => invoke<SecuritySnapshot>("security_snapshot"),
+  probe: (serverId: string, site = "") => invoke<CollectorPreview>("security_probe", { serverId, site }),
+  apply: (approval: {
+    serverId: string; sessionId: string; mode: string; protectedPaths: string[];
+    site: string; token: string; undo: boolean; confirmed: boolean;
+  }) => invoke<{ installed: boolean; site: string }>("security_apply", { approval }),
+  inspect: (input: WatchRequest) => invoke<ScanResult>("security_watch", { input, once: true }),
+  watch: (input: WatchRequest) => invoke<{ id: string }>("security_watch", { input, once: false }),
+  exportNode: (input: WatchRequest) => invoke<string>("security_export_node", { input }),
+  action: (id: string, action: string) => invoke<void>("security_action", { id, action }),
+  mail: (action: "save" | "test" | "remove", settings?: MailSettings, password?: string) =>
+    invoke<void>("security_mail", { action, settings: settings ?? null, password: password ?? null }),
+};

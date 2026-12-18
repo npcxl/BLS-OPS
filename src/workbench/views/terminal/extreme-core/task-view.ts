@@ -190,6 +190,8 @@ export interface TaskCardModel {
   outcome?: AgentOutcome | null;
   /** 后端确认的当前运行阶段（仅运行中有效，终态置空）。 */
   runtimePhase?: AgentRuntimePhase | null;
+  /** 仅用于实时压缩到模型请求的短暂过渡，不写入消息或恢复历史。 */
+  compactionStartedAt?: number;
 }
 
 export function stepProgress(steps: DeployStep[]): { done: number; total: number; current?: DeployStep } {

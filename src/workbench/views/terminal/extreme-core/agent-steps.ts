@@ -539,6 +539,7 @@ export function normalizeRuntimePhase(
   value: string | null | undefined,
 ): AgentRuntimePhase | null {
   if (
+    value === "compacting" ||
     value === "model_requesting" ||
     value === "queued" ||
     value === "executing" ||

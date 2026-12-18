@@ -36,8 +36,8 @@ function serializePayload(entries: ExtremeWorkspace[]): Record<string, unknown>[
     return {
       ...rest,
       messages: entry.messages
-        // 只要还有正文或有序片段就保留（纯工具轮次也有顺序信息）。
-        .filter((message) => message.text || message.parts?.length)
+        // 首字前停止也有独立状态，需要随对话恢复。
+        .filter((message) => message.text || message.parts?.length || message.interrupted === "cancelled")
         .map(({ tools: _tools, ...message }) => message),
     };
   }) as unknown as Record<string, unknown>[];

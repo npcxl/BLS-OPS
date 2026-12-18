@@ -46,9 +46,17 @@ pub async fn mcp_preview(
     server_id: Option<String>,
     workspace_id: Option<String>,
 ) -> OpsResult<Value> {
-    mcp::preview_capability(&state.db, &id, &method, &target, arguments,
-        server_id.as_deref(), workspace_id.as_deref()).await
-        .map_err(|error| OpsError::new("mcp", error.to_string()))
+    mcp::preview_capability(
+        &state.db,
+        &id,
+        &method,
+        &target,
+        arguments,
+        server_id.as_deref(),
+        workspace_id.as_deref(),
+    )
+    .await
+    .map_err(|error| OpsError::new("mcp", error.to_string()))
 }
 
 /// 未保存配置的连接测试：表单里先测再存，不落库、不写钥匙串。

@@ -1597,8 +1597,8 @@ it("新建任务选择服务器后创建空白对话", async () => {
     expect(holder.textContent).not.toContain("选择本机文件夹（可选）");
 
     await expandRail(holder);
-    const create = Array.from(holder.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("新建任务"),
+    const create = Array.from(holder.querySelectorAll<HTMLButtonElement>(".extreme-core-task-rail button")).find((button) =>
+      button.textContent?.trim() === "新聊天",
     );
     expect(create).toBeTruthy();
     await act(async () => create!.click());
@@ -2672,8 +2672,11 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     const workspace = holder.querySelector(".extreme-core-workspace")!;
     expect(taskSidebar.parentElement).toBe(workspace);
     expect(rail.closest(".extreme-core-row")).toBe(workspace.parentElement);
-    expect([...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")))
+    expect([...rail.querySelectorAll("button:not([aria-expanded])")].map((button) => button.getAttribute("aria-label")))
       .toEqual(["首页", "记忆", "设置", "权限", "MCP"]);
+    const toggle = rail.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(rail.querySelectorAll("button").item(5)).toBe(toggle);
+    expect(taskSidebar.querySelector('[aria-label="收起侧栏"]')).toBeNull();
     const home = rail.querySelector<HTMLButtonElement>('button[aria-label="首页"]')!;
     expect(home.getAttribute("aria-current")).toBe("page");
     const memory = rail.querySelector<HTMLButtonElement>('button[aria-label="记忆"]')!;
@@ -2682,6 +2685,7 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     expect(down.defaultPrevented).toBe(true);
     await act(async () => memory.click());
     expect(memory.getAttribute("aria-current")).toBe("page");
+    expect(rail.querySelector("button[aria-expanded]")).toBeNull();
     expect(taskSidebar.hasAttribute("hidden")).toBe(true);
     expect(holder.querySelector('button[aria-label="返回对话"]')).toBeNull();
     home.focus();
@@ -2697,15 +2701,20 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     await act(async () => home.click());
     expect(home.getAttribute("aria-current")).toBe("page");
     expect(document.activeElement).toBe(memory);
-    if (useExtremeStore.getState().railCollapsed) {
-      await act(async () => home.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
-      expect(taskSidebar.getAttribute("data-floating")).toBe("true");
-      expect(taskSidebar.hasAttribute("hidden")).toBe(false);
-      const expand = taskSidebar.querySelector<HTMLButtonElement>('button[aria-label="展开会话列表"]')!;
-      await act(async () => expand.click());
-      expect(useExtremeStore.getState().railCollapsed).toBe(false);
-      expect(taskSidebar.hasAttribute("data-floating")).toBe(false);
-    }
+    const sidebarToggle = rail.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    if (useExtremeStore.getState().railCollapsed) await act(async () => sidebarToggle.click());
+    expect(sidebarToggle.getAttribute("aria-label")).toBe("收起侧栏");
+    await act(async () => sidebarToggle.click());
+    expect(taskSidebar.hasAttribute("hidden")).toBe(true);
+    expect(sidebarToggle.getAttribute("aria-label")).toBe("展开会话列表");
+    expect(sidebarToggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => home.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+    expect(taskSidebar.getAttribute("data-floating")).toBe("true");
+    expect(taskSidebar.hasAttribute("hidden")).toBe(false);
+    await act(async () => sidebarToggle.click());
+    expect(useExtremeStore.getState().railCollapsed).toBe(false);
+    expect(sidebarToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(taskSidebar.hasAttribute("data-floating")).toBe(false);
   } finally {
     await act(async () => root.unmount());
     holder.remove();

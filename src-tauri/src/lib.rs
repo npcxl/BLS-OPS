@@ -218,7 +218,10 @@ pub fn run() {
                 eprintln!("[setup] DB init failed: {:#}", e);
                 return Err(e.into());
             }
-            app.manage(state::AppState::new(app_db));
+            commands::recover_work_automations(&app_db)?;
+            let ops_state = state::AppState::new(app_db);
+            app.manage(ops_state.clone());
+            commands::start_security_workers(ops_state, app.handle().clone());
             #[cfg(target_os = "macos")]
             {
                 let menu = build_macos_menu(app)?;
@@ -588,6 +591,20 @@ pub fn run() {
             commands::extreme_panel_resize,
             commands::extreme_pick_workspace_folders,
             commands::extreme_task_list,
+            commands::work_automation_list,
+            commands::work_automation_save,
+            commands::work_automation_change,
+            commands::work_automation_run,
+            commands::security_snapshot,
+            commands::security_probe,
+            commands::security_apply,
+            commands::security_watch,
+            commands::security_action,
+            commands::security_mail,
+            commands::notification_channels,
+            commands::notification_create,
+            commands::notification_action,
+            commands::security_export_node,
             commands::extreme_task_rename,
             commands::extreme_task_delete,
             // ---- 极核：右栏内置浏览器（独立子 WebView） ----

@@ -16,6 +16,7 @@ import type { MessagePart } from "./message-parts";
 import type { TaskCardModel } from "./task-view";
 
 export type TurnWaitLabelKey =
+  | "正在压缩上下文"
   | "思考中"
   | "正在准备执行…"
   | "正在处理…"
@@ -87,6 +88,7 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
     return null;
   }
 
+  if (input.runtimePhase === "compacting") return "正在压缩上下文";
   const pendingPlan = hasPendingPlanSteps(input.plan);
 
   if (input.runtimePhase === "queued") {

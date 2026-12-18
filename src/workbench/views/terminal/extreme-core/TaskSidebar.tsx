@@ -1,9 +1,12 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { Automation } from "@/api/work-automation";
+import { AutomationMenu } from "./automation/AutomationMenu";
+import { SecurityMenu } from "./security/SecurityMenu";
+import type { Watch } from "@/api/security-center";
 import {
   BrandChromeIcon,
   ChevronDown,
-  PanelRight,
   Copy,
   CopyPlus,
   FileDiff,
@@ -18,13 +21,10 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Plus,
-  Search,
   Terminal,
   Trash2,
   X,
 } from "@/components/icons";
-import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -35,9 +35,8 @@ import type { OutputStyle } from "./chat-context";
 import { dayTime, previewSnippet } from "./format-time";
 import { displayTitle, type ExtremeWorkspace } from "./workspace-history";
 import type { WorkspaceAttention } from "./workspace-attention";
+import { ServerFolderRow, TaskSectionHeading, useSectionFold, useServerFolds, type SidebarSection } from "./TaskSidebarGroups";
 
-/** 「任务」分组的折叠状态：只收列表，不影响新建任务和后台运行。 */
-const TASKS_COLLAPSED_KEY = "bls-ops.extreme-task-group-collapsed.v1";
 /** 「工作区」快捷菜单折叠状态。 */
 const WORKSPACE_MENU_COLLAPSED_KEY = "bls-ops.extreme-workspace-menu-collapsed.v1";
 /** 置顶对话集合（只记 workspaceId，独立持久化，不改后端 schema）。 */
@@ -100,22 +99,6 @@ const ROW_STATUS = {
   unread: { label: "有新结果", className: "bg-accent" },
 } as const;
 
-function readTasksCollapsed(): boolean {
-  try {
-    return localStorage.getItem(TASKS_COLLAPSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeTasksCollapsed(collapsed: boolean) {
-  try {
-    localStorage.setItem(TASKS_COLLAPSED_KEY, collapsed ? "1" : "0");
-  } catch {
-    // 存不了就只在本次会话里生效。
-  }
-}
-
 /** 收起时图标上显示的首字符（中文取第一个字，英文取首字母）。 */
 function initialOf(title: string): string {
   const trimmed = title.trim();
@@ -160,6 +143,15 @@ function TaskSidebarInner({
   hidden = false,
   onShowChat,
   onOpenHistory,
+  onOpenAutomations,
+  automationJobs,
+  automationOpen,
+  automationId,
+  securityOpen,
+  securityCount,
+  securityWatches,
+  securityId,
+  onOpenSecurity,
   onNewOnServer,
   onOpenWorkspacePane,
   activePaneTab,
@@ -199,6 +191,15 @@ function TaskSidebarInner({
   onShowChat?: () => void;
   /** 打开历史任务与产物面板（反重力 Inbox / History 入口）。 */
   onOpenHistory?: () => void;
+  onOpenAutomations?: (id: string | null) => void;
+  automationJobs?: Automation[];
+  automationOpen?: boolean;
+  automationId?: string | null;
+  securityOpen?: boolean;
+  securityCount?: number;
+  securityWatches?: Watch[];
+  securityId?: string | null;
+  onOpenSecurity?: (id: string | null) => void;
   /** 在指定服务器上直接新建一条任务。 */
   onNewOnServer?: (serverId: string) => void;
   /** 快捷打开右侧工作区面板（终端 / 远程文件 / 实时日志 / 文件变更 / 浏览器）。 */
@@ -213,12 +214,9 @@ function TaskSidebarInner({
 }) {
   const { t } = useTranslation();
   const current = entries.find((entry) => entry.id === currentId);
-  const [foldedServers, setFoldedServers] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem("bls-ops.extreme-server-groups.v1") ?? "[]")); }
-    catch { return new Set(); }
-  });
   const [pinnedIds, setPinnedIds] = useState<Set<string>>(readPinnedTasks);
-  const [searchQuery, setSearchQuery] = useState("");
+  const pinnedSection = useSectionFold("pinned");
+  const taskSection = useSectionFold("tasks");
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
   const [workspaceMenuCollapsed, setWorkspaceMenuCollapsed] = useState(readWorkspaceMenuCollapsed);
   const [editing, setEditing] = useState<string | null>(null);
@@ -226,9 +224,7 @@ function TaskSidebarInner({
   const [confirming, setConfirming] = useState<ExtremeWorkspace | null>(null);
   const [clearing, setClearing] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
-  const [tasksCollapsed, setTasksCollapsed] = useState(readTasksCollapsed);
   const inputRef = useRef<HTMLInputElement>(null);
-  const previousCurrentId = useRef(currentId);
   const renameSettledRef = useRef(false);
   const editingInitialRef = useRef<{
     id: string;
@@ -236,41 +232,15 @@ function TaskSidebarInner({
     display: string;
   } | null>(null);
   const menu = useContextMenu();
-  useEffect(() => {
-    if (previousCurrentId.current === currentId) return;
-    previousCurrentId.current = currentId;
-    const serverKey = entries.find((entry) => entry.id === currentId)?.serverId ?? "unlinked";
-    setFoldedServers((current) => {
-      if (!current.has(serverKey)) return current;
-      const next = new Set(current);
-      next.delete(serverKey);
-      try { localStorage.setItem("bls-ops.extreme-server-groups.v1", JSON.stringify([...next])); } catch { /* Keep in memory. */ }
-      return next;
-    });
-  }, [currentId, entries]);
   /* 左栏开合是所有对话共享的界面偏好。 */
   const railCollapsed = useExtremeStore((state) => state.railCollapsed);
   const collapsed = railCollapsed && !preview;
-  const storeSetRailCollapsed = useExtremeStore((state) => state.setRailCollapsed);
+  const setRailCollapsed = useExtremeStore((state) => state.setRailCollapsed);
 
-  /** 收/展左栏。收起时顺带把筛选放回「全部」，否则列表被一个看不见的条件限制着。 */
-  const setRailCollapsed = (next: boolean) => {
-    if (next) {
-      setSearchQuery("");
-      setTaskFilter("all");
-    }
-    storeSetRailCollapsed(next);
-  };
-
-  /** 只折叠任务列表（不动左栏宽度，也不影响运行中的任务）。 */
-  const setTasksFolded = (next: boolean) => {
-    if (next) {
-      setSearchQuery("");
-      setTaskFilter("all");
-    }
-    writeTasksCollapsed(next);
-    setTasksCollapsed(next);
-  };
+  // 开关位于外侧导航栏，收起时清除隐藏的筛选条件。
+  useEffect(() => {
+    if (railCollapsed) setTaskFilter("all");
+  }, [railCollapsed]);
 
   const toggleWorkspaceMenu = () => {
     setWorkspaceMenuCollapsed((prev) => {
@@ -281,6 +251,7 @@ function TaskSidebarInner({
   };
 
   const togglePin = (id: string) => {
+    if (!pinnedIds.has(id) && pinnedSection.folded) pinnedSection.change(false);
     setPinnedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -355,13 +326,6 @@ function TaskSidebarInner({
 
   const titleOf = (entry: ExtremeWorkspace) => rawTitleOf(entry) || t("新任务");
 
-  /*
-   * 分组收起时只留当前对话：列表收起来，但"我在哪、怎么回去"还在；
-   * 其余任务继续在后台跑，展开即恢复完整列表。
-   */
-  const showSearch = !collapsed && !tasksCollapsed && entries.length >= 6;
-  const normalizedQuery = showSearch ? searchQuery.trim().toLowerCase() : "";
-
   const attentionCount = useMemo(
     () =>
       entries.filter(
@@ -374,31 +338,21 @@ function TaskSidebarInner({
     () => entries.filter((entry) => Boolean(runningIds?.has(entry.id))).length,
     [entries, runningIds],
   );
-  const showTaskFilters = !collapsed && !tasksCollapsed && (activeCount > 0 || attentionCount > 0);
+  const showTaskFilters = !collapsed && (activeCount > 0 || attentionCount > 0);
   const effectiveTaskFilter: TaskFilter = showTaskFilters ? taskFilter : "all";
+  const { folded: foldedServers, toggle: toggleServer } =
+    useServerFolds(currentId, current?.serverId ?? "unlinked", effectiveTaskFilter);
 
-  const visible = tasksCollapsed
-    ? current
-      ? [current]
-      : []
-    : entries.filter((entry) => {
-        if (effectiveTaskFilter === "active" && !runningIds?.has(entry.id)) {
-          return false;
-        }
-        if (
-          effectiveTaskFilter === "attention" &&
-          !attentionById?.[entry.id] &&
-          !unreadIds?.has(entry.id)
-        ) {
-          return false;
-        }
-        if (!normalizedQuery) return true;
-        const hay = [titleOf(entry), entry.server, entry.host].filter(Boolean).join(" ").toLowerCase();
-        return hay.includes(normalizedQuery);
-      });
+  const visible = effectiveTaskFilter === "all"
+    ? entries
+    : entries.filter(({ id }) =>
+        effectiveTaskFilter === "active"
+          ? runningIds?.has(id)
+          : attentionById?.[id] || unreadIds?.has(id),
+      );
 
-  const pinnedVisible = tasksCollapsed ? [] : visible.filter((entry) => pinnedIds.has(entry.id));
-  const unpinnedVisible = tasksCollapsed ? visible : visible.filter((entry) => !pinnedIds.has(entry.id));
+  const pinnedVisible = visible.filter((entry) => pinnedIds.has(entry.id));
+  const unpinnedVisible = visible.filter((entry) => !pinnedIds.has(entry.id));
 
   const grouped = new Map<string, ExtremeWorkspace[]>();
   for (const entry of unpinnedVisible) {
@@ -418,31 +372,26 @@ function TaskSidebarInner({
     );
   });
   const rows: (
-    | { kind: "pinned-header"; count: number }
+    | { kind: "section"; section: SidebarSection }
     | { kind: "group"; key: string; entry: ExtremeWorkspace }
     | { kind: "entry"; entry: ExtremeWorkspace; pinned: boolean }
   )[] = [];
-  if (pinnedVisible.length > 0) {
-    if (!collapsed && !tasksCollapsed) {
-      rows.push({ kind: "pinned-header", count: pinnedVisible.length });
+  if (pinnedVisible.length) {
+    if (!collapsed) rows.push({ kind: "section", section: "pinned" });
+    if (!pinnedSection.folded) {
+      rows.push(...pinnedVisible.map((entry) => ({ kind: "entry" as const, entry, pinned: true })));
     }
-    rows.push(...pinnedVisible.map((entry) => ({ kind: "entry" as const, entry, pinned: true })));
   }
-  for (const [key, group] of sortedGroups) {
-    if (!collapsed && !tasksCollapsed) rows.push({ kind: "group", key, entry: group[0] });
-    if (collapsed || tasksCollapsed || normalizedQuery || effectiveTaskFilter !== "all" || !foldedServers.has(key)) {
-      rows.push(...group.map((entry) => ({ kind: "entry" as const, entry, pinned: false })));
+  if (!collapsed) rows.push({ kind: "section", section: "tasks" });
+  if (!taskSection.folded) {
+    for (const [key, group] of sortedGroups) {
+      if (!collapsed) rows.push({ kind: "group", key, entry: group[0] });
+      if (collapsed || !foldedServers.has(key)) {
+        rows.push(...group.map((entry) => ({ kind: "entry" as const, entry, pinned: false })));
+      }
     }
   }
 
-  const toggleServer = (key: string) => {
-    setFoldedServers((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      try { localStorage.setItem("bls-ops.extreme-server-groups.v1", JSON.stringify([...next])); } catch { /* Keep in memory. */ }
-      return next;
-    });
-  };
 
   /**
    * 悬停预览卡（对齐豆包的会话列表）：标题 + 内容摘要 + 「今天 14:01」。
@@ -624,119 +573,27 @@ function TaskSidebarInner({
       onPointerLeave={preview ? onPreviewLeave : undefined}
       aria-label={t("任务")}
     >
-      {collapsed ? (
-        <div className="flex flex-col items-center gap-1 px-1.5 py-2">
-          <Tooltip label={t("展开会话列表")} side="right" delay={140}>
-            <button
-              type="button"
-              aria-label={t("展开会话列表")}
-              onClick={() => setRailCollapsed(false)}
-              className="grid size-6 place-items-center rounded-[6px] text-fg-subtle transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <PanelRight size={14} />
-            </button>
-          </Tooltip>
-          <Tooltip label={t("新建任务")} side="right" delay={140}>
-            <button
-              type="button"
-              aria-label={t("新建任务")}
-              disabled={busy}
-              onClick={onNew}
-              className="grid size-7 place-items-center rounded-[8px] text-fg-muted transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40"
-            >
-              <Plus size={14} />
-            </button>
-          </Tooltip>
-          {onOpenHistory && (
-            <Tooltip label={t("任务历史")} side="right" delay={140}>
-              <button
-                type="button"
-                data-testid="rail-history"
-                aria-label={t("任务历史")}
-                onClick={onOpenHistory}
-                className="relative grid size-7 place-items-center rounded-[8px] text-fg-muted transition-colors duration-[120ms] ease-out hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                <History size={14} />
-                {attentionCount > 0 && (
-                  <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" aria-hidden="true" />
-                )}
-              </button>
-            </Tooltip>
-          )}
-        </div>
-      ) : (
+      {!collapsed && (
         <>
-          <div className="flex items-center justify-between px-6 pb-3 pt-6">
-            <h1 className="text-[20px] font-semibold tracking-[-0.4px] text-fg">{t("对话")}</h1>
-            <Tooltip label={t(preview ? "展开会话列表" : "收起侧栏")}>
-              <button
-                type="button"
-                aria-label={t(preview ? "展开会话列表" : "收起侧栏")}
-                onClick={() => setRailCollapsed(!preview)}
-                className="grid size-6 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                <PanelRight size={14} />
-              </button>
-            </Tooltip>
-          </div>
-          {/* 顶部主菜单区（参考 Antigravity：新建任务 + 任务历史/收件箱）。 */}
-          <div className="flex items-center gap-1 px-2 pb-0.5">
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={onNew}
-              disabled={busy}
-              className="min-w-0 flex-1 justify-start"
-            >
-              <Plus size={13} /> {t("新建任务")}
-            </Button>
-          </div>
-          {onOpenHistory && (
-            <div className="px-1.5 pb-1">
-              <button
-                type="button"
-                data-testid="rail-history"
-                onClick={onOpenHistory}
-                className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-12 text-fg-muted transition-colors duration-[120ms] ease-out hover:bg-fg/[0.055] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                <History size={13} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{t("任务历史")}</span>
-                {attentionCount > 0 && (
-                  <span className="shrink-0 rounded-full bg-fg/[0.085] px-1.5 py-0.5 text-10 leading-none tabular-nums text-fg-muted">
-                    {attentionCount}
-                  </span>
-                )}
-              </button>
-            </div>
-          )}
-          <div className="px-2 pb-1">
+          <div className="flex shrink-0 items-center px-2 pb-3 pt-4">
             <button
               type="button"
-              onClick={() => setTasksFolded(!tasksCollapsed)}
-              aria-expanded={!tasksCollapsed}
-              aria-label={tasksCollapsed ? t("展开任务列表") : t("收起任务列表")}
-              data-testid="task-group-toggle"
-              className="flex w-full min-w-0 items-center gap-1 rounded-[6px] px-1 py-1 text-left text-fg-subtle transition-colors duration-[120ms] ease-out hover:bg-fg/[0.055] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+              onClick={onNew}
+              disabled={busy}
+              className="group flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[16px] font-semibold text-fg transition-colors hover:bg-surface-hover active:bg-fg/[0.085] focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 max-[561px]:gap-1 max-[561px]:px-1 max-[561px]:text-13"
             >
-              <ChevronDown
-                size={12}
-                className={cn(
-                  "shrink-0 transition-transform duration-[140ms] ease-out motion-reduce:transition-none",
-                  tasksCollapsed && "-rotate-90",
-                )}
-              />
-              <span className="min-w-0 flex-1 truncate text-12 font-medium text-fg">
-                {t("任务")}
-              </span>
-              <span className="shrink-0 text-10 tabular-nums text-fg-subtle">
-                {entries.length}
-              </span>
+              <span className="truncate">{t("新聊天")}</span>
+              <Pencil size={16} className="shrink-0 text-fg-muted transition-colors group-hover:text-fg" />
             </button>
           </div>
+          {onOpenAutomations && <AutomationMenu jobs={automationJobs ?? []} open={!!automationOpen}
+            selected={automationId} onSelect={onOpenAutomations} />}
+          {onOpenSecurity && <SecurityMenu watches={securityWatches ?? []} open={!!securityOpen}
+            count={securityCount ?? 0} selected={securityId} onSelect={onOpenSecurity} />}
           {showTaskFilters && (
-            <div className="px-2 pb-1.5">
+            <div className="flex shrink-0 px-2 pb-2">
               <div
-                className="inline-flex items-center gap-0.5 rounded-[7px] bg-fg/[0.04] p-0.5"
+                className="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] bg-fg/[0.04] p-0.5"
                 role="group"
                 aria-label={t("任务状态筛选")}
               >
@@ -767,55 +624,10 @@ function TaskSidebarInner({
               </div>
             </div>
           )}
-          {showSearch && (
-            <div className="px-2 pb-1.5">
-              <div className="relative flex items-center">
-                <Search
-                  size={12}
-                  className="pointer-events-none absolute left-2 text-fg-subtle"
-                />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  data-testid="task-sidebar-search"
-                  aria-label={t("搜索任务")}
-                  placeholder={t("搜索任务或服务器…")}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape" && searchQuery) {
-                      event.preventDefault();
-                      setSearchQuery("");
-                    }
-                  }}
-                  className="h-7 w-full rounded-md border border-line/60 bg-surface-1/75 pl-6 pr-6 text-11 text-fg placeholder:text-fg-subtle outline-none transition-colors focus:border-accent/60 focus:bg-surface-2/85"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    aria-label={t("清空搜索")}
-                    onClick={() => setSearchQuery("")}
-                    className="absolute right-1.5 grid size-4 place-items-center rounded text-fg-subtle hover:bg-fg/10 hover:text-fg"
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
         </>
       )}
 
-      {!collapsed && tasksCollapsed && (
-        <p className="px-3 pb-1.5 text-10 leading-4 text-fg-subtle">
-          {entries.length > 1
-            ? t("任务列表已收起，还有 {{n}} 个任务在后台", {
-                n: entries.length - (current ? 1 : 0),
-              })
-            : t("任务列表已收起")}
-        </p>
-      )}
-
-      {!collapsed && !tasksCollapsed && current && current.folders.length > 0 && (
+      {!collapsed && current && current.folders.length > 0 && (
         <ul className="max-h-24 overflow-auto border-b border-line/60 px-3 pb-2 text-11 text-fg-muted">
           {current.folders.map((folder) => (
             <li key={folder} title={folder} className="flex items-center gap-1.5 py-0.5">
@@ -899,87 +711,43 @@ function TaskSidebarInner({
         className={cn(
           "min-h-0 flex-1 overflow-y-auto",
           // 收起时不留左右内边距：48px 减去滚动条后还要放得下 32px 图标。
-          collapsed ? "flex flex-col items-center gap-0.5 py-1" : "px-1.5 py-1",
+          collapsed ? "flex flex-col items-center gap-0.5 py-1" : "px-1.5 pb-3",
         )}
         role="listbox"
         aria-label={t("任务")}
       >
-        {rows.length === 0 && (normalizedQuery || effectiveTaskFilter !== "all") && (
+        {visible.length === 0 && effectiveTaskFilter !== "all" && (
           <li className="px-3 py-4 text-center text-11 text-fg-subtle">
             {t("没有匹配的任务")}
           </li>
         )}
         {rows.map((row) => {
-          if (row.kind === "pinned-header") {
+          if (row.kind === "section") {
             return (
-              <li
-                key="pinned-header"
-                data-testid="task-pinned-header"
-                className="flex items-center gap-1.5 px-2 pb-0.5 pt-1 text-10 font-medium text-fg-subtle"
-              >
-                <Pin size={11} className="shrink-0" />
-                <span>{t("已置顶")}</span>
-                <span className="tabular-nums opacity-75">{row.count}</span>
-              </li>
+              <TaskSectionHeading
+                key={row.section}
+                section={row.section}
+                fold={row.section === "pinned" ? pinnedSection : taskSection}
+              />
             );
           }
           if (row.kind === "group") {
-            const groupServerId = row.entry.serverId;
+            const id = row.entry.serverId;
             return (
-              <li key={`group-${row.key}`} className="group/srv relative pt-2">
-                <button
-                  type="button"
-                  aria-expanded={normalizedQuery || effectiveTaskFilter !== "all" ? true : !foldedServers.has(row.key)}
-                  onClick={() => toggleServer(row.key)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-12 text-fg-muted hover:bg-fg/[0.055] hover:text-fg",
-                    groupServerId && onNewOnServer && "pr-7",
-                  )}
-                >
-                  <ChevronDown
-                    size={12}
-                    className={cn(
-                      "shrink-0 transition-transform",
-                      !normalizedQuery && effectiveTaskFilter === "all" && foldedServers.has(row.key) && "-rotate-90",
-                    )}
-                  />
-                  <FolderOpen size={14} className="shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">{subtitle(row.entry)}</span>
-                  {groupServerId && groupServerId === reconnectServerId && (
-                    <span
-                      data-server-status="reconnecting"
-                      className="flex shrink-0 items-center gap-1 whitespace-nowrap text-10 text-accent"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="size-2.5 animate-spin rounded-full border border-accent/35 border-t-accent motion-reduce:animate-none"
-                      />
-                      {t("重连中")}
-                    </span>
-                  )}
-                </button>
-                {groupServerId && onNewOnServer && (
-                  <Tooltip label={t("在此服务器新建任务")}>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={t("在此服务器新建任务")}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onNewOnServer(groupServerId);
-                      }}
-                      className="pointer-events-none absolute right-1 top-1/2 grid size-5 -translate-y-1/2 translate-y-[calc(-50%+4px)] place-items-center rounded text-fg-subtle opacity-0 transition hover:bg-fg/10 hover:text-fg focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover/srv:pointer-events-auto group-hover/srv:opacity-100 disabled:opacity-30"
-                    >
-                      <Plus size={12} />
-                    </button>
-                  </Tooltip>
-                )}
-              </li>
+              <ServerFolderRow
+                key={`group-${row.key}`}
+                label={subtitle(row.entry)}
+                expanded={!foldedServers.has(row.key)}
+                onToggle={() => toggleServer(row.key)}
+                reconnecting={Boolean(id && id === reconnectServerId)}
+                onNew={id && onNewOnServer ? () => onNewOnServer(id) : undefined}
+                busy={busy}
+              />
             );
           }
           const entry = row.entry;
           const isPinned = row.pinned;
-          const active = entry.id === currentId;
+          const active = !automationOpen && !securityOpen && entry.id === currentId;
           const title = titleOf(entry);
           const serverLabel = subtitle(entry);
           const running = runningIds?.has(entry.id);
@@ -1002,7 +770,7 @@ function TaskSidebarInner({
           );
           if (editing === entry.id) {
             return (
-              <li key={entry.id} className="px-0.5 py-0.5">
+              <li key={entry.id} className="px-0.5 py-px">
                 <input
                   ref={inputRef}
                   autoFocus
@@ -1022,7 +790,7 @@ function TaskSidebarInner({
                     }
                   }}
                   onBlur={commitRename}
-                  className="w-full rounded-md border border-line bg-surface-2 px-1.5 py-1 text-12 text-fg outline-none focus:border-accent"
+                  className="block h-9 w-full rounded-md border border-line bg-surface-2 px-1.5 text-12 text-fg outline-none focus:border-accent"
                 />
               </li>
             );
@@ -1064,9 +832,7 @@ function TaskSidebarInner({
             );
           }
           return (
-            // 行与行之间留 4px 缝：悬停底色是圆角块，贴着排会连成一片，
-            // 分不清悬停的是哪一条（收起态另有 gap，不用这段内边距）。
-            <li key={entry.id} className={cn("group relative", !collapsed && "py-0.5")}>
+            <li key={entry.id} className="group relative py-px">
               {/* 整行一张预览卡（豆包式）：标题/摘要/时间都在卡里，行内不再单独挂提示。 */}
               <Tooltip label={previewOf(entry, statusLabel)} side="right" delay={400}>
               <button
@@ -1086,7 +852,7 @@ function TaskSidebarInner({
                 }}
                 onContextMenu={menu.onContextMenu(() => items(entry))}
                 className={cn(
-                  "extreme-core-task-item grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg py-2 pr-7 text-left focus-visible:outline-2 focus-visible:outline-accent",
+                  "extreme-core-task-item grid h-9 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg pr-7 text-left focus-visible:outline-2 focus-visible:outline-accent",
                   isPinned ? "pl-3" : "pl-8",
                 )}
                 data-active={active ? "true" : undefined}

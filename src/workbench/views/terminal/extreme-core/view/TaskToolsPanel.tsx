@@ -13,6 +13,7 @@ import { ChatActions } from "./TaskActions";
 import { TaskRunResult } from "../TaskRunResult";
 import { StepSkill } from "../StepSkill";
 import { McpOutput } from "./McpInspector";
+import { AutomationTimePicker, useLocalMinute } from "../automation/AutomationTimePicker";
 
 const btn = "rounded-md px-2 py-1 text-11 text-accent hover:bg-accent/10 disabled:opacity-40";
 const field = "min-w-0 rounded-md border border-line bg-surface-1 px-2 py-1.5 text-12 text-fg";
@@ -300,8 +301,8 @@ function Calls({ tools, taskId }: { tools: TaskTools; taskId?: string }) {
 function Library({ tools }: { tools: TaskTools }) {
   const l = useOpsLanguage();
   const [text, setText] = useState(tools.draft);
-  const [date, setDate] = useState("");
-  const time = Date.parse(date);
+  const [time, setTime] = useState(0);
+  const now = useLocalMinute();
   const server = useExtremeStore((s) => s.server);
   return (
     <>
@@ -324,20 +325,14 @@ function Library({ tools }: { tools: TaskTools }) {
         >
           {l("收藏为模板", "Save template")}
         </button>
-        <input
-          className={field}
-          type="datetime-local"
-          aria-label={l("本地时间", "Local time")}
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-        />
+        <AutomationTimePicker value={time} now={now} onChange={setTime} />
         <button
           className={btn}
           type="button"
-          disabled={!text.trim() || !(time > Date.now()) || !tools.workspaceId || !tools.serverId}
+          disabled={!text.trim() || !(time > now) || !tools.workspaceId || !tools.serverId}
           onClick={() => {
             tools.schedule(text, time);
-            setDate("");
+            setTime(0);
           }}
         >
           {l("预约一次只读执行", "Schedule one read-only run")}
@@ -345,8 +340,8 @@ function Library({ tools }: { tools: TaskTools }) {
       </div>
       <p className="text-11 text-fg-muted">
         {l(
-          "按本机时间执行，仅本次打开期间有效。需原对话处于超能模式、连接和模型未变且空闲。错过 1 分钟不补发，不携带附件或外接 MCP。",
-          "Local time, current app session only. Requires this idle chat in Extreme Mode with the same connection and model. Skips after one minute. No attachments or external MCP.",
+          "仅本次打开期间有效。需原对话处于超能模式、连接和模型未变且空闲。错过 1 分钟不补发，不携带附件或外接 MCP。",
+          "Current app session only. Requires this idle chat in Extreme Mode with the same connection and model. Skips after one minute. No attachments or external MCP.",
         )}
       </p>
       {tools.jobs.map((j) => (

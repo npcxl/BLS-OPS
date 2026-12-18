@@ -1,0 +1,23 @@
+# Merge once in http {}. This requires ngx_http_lua_module.
+lua_shared_dict bls_ip_watch 8m;
+lua_shared_dict bls_watch_health 256k;
+
+# Only add fixed, low-cardinality route labels for this deployment.
+# The URI is used locally for grouping and is never emitted.
+map $uri $bls_route_group {
+    default other;
+    # ~^/api/orders(?:/|$) orders;
+}
+
+# Default is intentionally empty. Connect only a trusted internal WAF decision.
+# Never map a client-supplied header, query parameter or cookie to this variable.
+map $server_name $bls_waf_verdict {
+    default "";
+}
+
+log_format bls_ip_event escape=json
+    '{"schema":"bls.ip.v1","time":"$time_iso8601","site":"$server_name",'
+    '"source_ip":"$bls_source_ip","source_basis":"$bls_ip_basis",'
+    '"route_group":"$bls_route_label","signal":"$bls_signal",'
+    '"status":"$status","request_id":"$request_id",'
+    '"window_start":"$bls_slot","count_at_least":"$bls_count"}';

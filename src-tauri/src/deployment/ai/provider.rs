@@ -855,7 +855,6 @@ impl OpenAiCompatibleAdvisor {
         }
     }
 
-
     async fn probe_models(
         &self,
         cancel: &AiCancel,

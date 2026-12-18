@@ -1,0 +1,476 @@
+mod ai;
+mod mail;
+pub(crate) mod notify;
+mod worker;
+
+use crate::{
+    db::{self, AppDb},
+    safe,
+    state::AppState,
+};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tauri::{AppHandle, State};
+use uuid::Uuid;
+
+pub use mail::*;
+pub use notify::*;
+pub use worker::start_security_workers;
+
+macro_rules! asset {
+    ($file:literal) => {
+        include_str!(concat!("../../../../scripts/security/openresty/", $file))
+    };
+}
+
+fn ipc<T>(r: Result<T>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
+}
+
+fn uid() -> String {
+    Uuid::new_v4().to_string()
+}
+
+fn identity(conn: &Connection, id: &str) -> Result<String> {
+    let s = db::get_server(conn, id)?.context("服务器已删除")?;
+    Ok(serde_json::to_string(&(
+        s.id,
+        s.host,
+        s.port,
+        s.username,
+        s.credential_id,
+        s.proxy_jump_id,
+    ))?)
+}
+
+fn session(conn: &Connection, id: &str) -> Result<String> {
+    Ok(conn.query_row("SELECT s.id FROM ssh_sessions s JOIN servers v ON v.id=s.server_id
+        WHERE s.server_id=?1 AND s.server_host=v.host AND s.server_port=v.port AND s.username=v.username
+        AND s.status='connected' ORDER BY s.connected_at DESC LIMIT 1",[id],|r|r.get(0))
+        .optional()?.context("请先连接目标服务器")?)
+}
+
+fn audit(c: &Connection, id: &str, action: &str, detail: &str) -> Result<()> {
+    c.execute(
+        "INSERT INTO security_audit(server_id,at,action,detail) VALUES(?1,?2,?3,?4)",
+        params![id, AppDb::now(), action, detail],
+    )?;
+    Ok(())
+}
+
+async fn remote(
+    state: &AppState,
+    sid: &str,
+    script: &str,
+    input: Value,
+    seconds: u64,
+) -> Result<Value> {
+    let cmd = format!(
+        "python3 -I -c {} {}",
+        safe::shell_quote(script),
+        safe::shell_quote(&input.to_string())
+    );
+    let output = state
+        .ssh
+        .exec(sid, &cmd, Duration::from_secs(seconds))
+        .await
+        .map_err(|_| anyhow::anyhow!("SSH 执行中断，结果未确认"))?;
+    ensure!(output.exit_code != Some(127), "需要远端 Python 3.8+");
+    ensure!(
+        output.exit_code == Some(0) && !output.truncated,
+        "采集端未正常返回，请核对 Python 版本、权限与连接"
+    );
+    let v: Value = serde_json::from_str(&output.stdout).context("采集端返回格式异常")?;
+    ensure!(
+        v.get("error").is_none(),
+        "日志不可读，请检查路径、权限和文件类型"
+    );
+    Ok(v)
+}
+
+fn plan(site: &str, apply: &str) -> Value {
+    json!({"site":site,"apply":apply,"assets":{
+        "ip-watch.lua":asset!("ip-watch.lua"),"http.conf":asset!("http.conf.example"),
+        "server.conf":asset!("server.conf.example")
+    }})
+}
+
+#[tauri::command]
+pub fn security_export_node(input: WatchInput) -> Result<String, String> {
+    ipc((|| {
+        validate(&input)?;
+        let folder = dirs::download_dir()
+            .or_else(dirs::document_dir)
+            .context("没有可用的下载目录")?
+            .join(format!("bls-watch-{}", uid()));
+        std::fs::create_dir(&folder)?;
+        let config = json!({"source":input.source,"path":input.path,"alias":"security-node",
+            "mail":input.mail,"threshold":input.threshold,"heartbeat":""});
+        for (name, contents) in [
+            ("collect.py", asset!("collect.py")),
+            ("watch_node.py", asset!("watch_node.py")),
+            ("README.md", asset!("NODE.md")),
+        ] {
+            std::fs::write(folder.join(name), contents)?;
+        }
+        std::fs::write(
+            folder.join("node.json"),
+            serde_json::to_vec_pretty(&config)?,
+        )?;
+        Ok(folder.to_string_lossy().into_owned())
+    })())
+}
+
+#[tauri::command]
+pub async fn security_probe(
+    state: State<'_, AppState>,
+    server_id: String,
+    site: String,
+) -> Result<Value, String> {
+    let sid = ipc(state.db.open().and_then(|c| session(&c, &server_id)))?;
+    let mut preview = ipc(remote(&state, &sid, asset!("manage.py"), plan(&site, ""), 12).await)?;
+    preview["sessionId"] = json!(sid);
+    Ok(preview)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectorApproval {
+    server_id: String,
+    session_id: String,
+    site: String,
+    token: String,
+    undo: bool,
+    mode: String,
+    protected_paths: Vec<String>,
+    confirmed: bool,
+}
+
+#[tauri::command]
+pub async fn security_apply(
+    state: State<'_, AppState>,
+    approval: CollectorApproval,
+) -> Result<Value, String> {
+    ipc(apply(&state, approval).await)
+}
+
+async fn apply(state: &AppState, a: CollectorApproval) -> Result<Value> {
+    ensure!(
+        a.confirmed && matches!(a.mode.as_str(), "ask" | "full") && a.token.len() == 64,
+        "需要确认且当前权限允许写入"
+    );
+    let id = &a.server_id;
+    ensure!(
+        session(&state.db.open()?, id)? == a.session_id,
+        "连接已变化，请重新预览"
+    );
+    let p = remote(
+        state,
+        &a.session_id,
+        asset!("manage.py"),
+        plan(&a.site, ""),
+        12,
+    )
+    .await?;
+    ensure!(
+        p["token"].as_str() == Some(a.token.as_str()) && p["installed"] == a.undo,
+        "预览已变化，请重新确认"
+    );
+    for path in p["changes"].as_array().context("缺少变更范围")? {
+        let path = path.as_str().context("路径无效")?;
+        ensure!(
+            !a.protected_paths
+                .iter()
+                .any(|s| safe::is_within(path, s) || safe::is_within(s, path)),
+            "目标包含受保护路径，拒绝自动变更"
+        );
+    }
+    let action = if a.undo { "uninstall" } else { "install" };
+    audit(
+        &state.db.open()?,
+        id,
+        action,
+        &format!("{} · {} · 待确认结果", a.site, a.token),
+    )?;
+    let result = remote(
+        state,
+        &a.session_id,
+        asset!("manage.py"),
+        plan(&a.site, &a.token),
+        65,
+    )
+    .await;
+    let conn = state.db.open()?;
+    let v = match result {
+        Ok(v) => v,
+        Err(e) => {
+            audit(&conn, id, action, "结果未知，请核对现场")?;
+            return Err(e);
+        }
+    };
+    if v["done"] != true || v["installed"] != !a.undo {
+        let note = v["note"].as_str().unwrap_or("未确认变更结果");
+        audit(&conn, id, action, note)?;
+        anyhow::bail!("{}", note);
+    }
+    if a.undo {
+        conn.execute("UPDATE security_watch SET enabled=0,revision=?2 WHERE server_id=?1 AND path='/var/log/bls-ops/ip-events.jsonl'",params![id,uid()])?;
+    }
+    audit(&conn, id, action, "已重载，已观察到新工作进程")?;
+    Ok(v)
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchInput {
+    pub server_id: String,
+    pub source: String,
+    pub path: String,
+    pub threshold: i64,
+    pub ai: bool,
+    pub mail: i64,
+    #[serde(default)]
+    pub channels: Option<Vec<String>>,
+    #[serde(default)]
+    pub create_only: bool,
+}
+
+fn validate(w: &WatchInput) -> Result<()> {
+    ensure!(
+        matches!(
+            w.source.as_str(),
+            "lua" | "access" | "auth" | "service" | "waf"
+        ),
+        "来源类型无效"
+    );
+    let path = safe::validate_abs_path(&w.path, "日志路径")?;
+    ensure!(
+        [
+            "/var/log/",
+            "/usr/local/openresty/nginx/logs/",
+            "/usr/local/nginx/logs/",
+            "/www/wwwlogs/"
+        ]
+        .iter()
+        .any(|s| path.starts_with(*s))
+            && !path.contains("//")
+            && path.len() < 512,
+        "请选择系统或网关日志目录下的普通文件"
+    );
+    ensure!(
+        (1..=10000).contains(&w.threshold) && (0..=3).contains(&w.mail),
+        "告警参数无效"
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn security_watch(
+    state: State<'_, AppState>,
+    input: WatchInput,
+    once: bool,
+) -> Result<Value, String> {
+    ipc(watch(&state, input, once).await)
+}
+
+async fn watch(state: &AppState, w: WatchInput, once: bool) -> Result<Value> {
+    validate(&w)?;
+    let (sid, binding, model) = {
+        let c = state.db.open()?;
+        let model = if w.ai && !once {
+            ai::binding(&c)?
+        } else {
+            String::new()
+        };
+        (
+            session(&c, &w.server_id)?,
+            identity(&c, &w.server_id)?,
+            model,
+        )
+    };
+    let report = remote(
+        state,
+        &sid,
+        asset!("collect.py"),
+        json!({"path":w.path,"source":w.source,"cursor":{},"once":once}),
+        15,
+    )
+    .await?;
+    let mut conn = state.db.open()?;
+    let tx = conn.transaction()?;
+    ensure!(
+        binding == identity(&tx, &w.server_id)? && sid == session(&tx, &w.server_id)?,
+        "目标已变化，请重试"
+    );
+    if once {
+        let results = worker::samples(&report)?;
+        audit(&tx, &w.server_id, "inspect", &w.path)?;
+        tx.commit()?;
+        return Ok(json!({"events":results,"invalid":report["invalid"],"gap":report["gap"]}));
+    }
+    let routes = if w.mail == 0 {
+        vec![]
+    } else {
+        let ids = match &w.channels {
+            Some(v) => v.clone(),
+            None => vec![mail::config(&tx)?.context("请先配置通知渠道")?.1],
+        };
+        ensure!(!ids.is_empty(), "请选择通知渠道");
+        notify::validate_routes(&tx, &ids)?;
+        ids
+    };
+    let revision = uid();
+    let prior:Option<(String,String,String,String,String)>=tx.query_row(
+        "SELECT id,binding,source,cursor,revision FROM security_watch WHERE server_id=?1 AND path=?2",
+        params![w.server_id,w.path],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+    let mut cursor = report["cursor"].to_string();
+    let mut id = uid();
+    if let Some((previous, old, kind, pos, _)) = prior {
+        ensure!(!w.create_only, "这份日志已有值守任务，请直接编辑。");
+        ensure!(
+            old == binding && kind == w.source,
+            "服务器身份或来源类型已变化，请先移除旧订阅"
+        );
+        cursor = pos;
+        id = previous;
+    }
+    tx.execute("INSERT INTO security_watch(id,server_id,binding,source,path,enabled,threshold,ai,mail,revision,cursor,last_read)
+        VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,?9,?10,?11)
+        ON CONFLICT(id) DO UPDATE SET enabled=1,threshold=excluded.threshold,ai=excluded.ai,
+        mail=excluded.mail,revision=excluded.revision,last_attempt=0",
+        params![id,w.server_id,binding,w.source,w.path,w.threshold,model,w.mail,revision,cursor,AppDb::now()])?;
+    tx.execute(
+        "UPDATE security_watch SET channels=?2 WHERE id=?1",
+        params![id, serde_json::to_string(&routes)?],
+    )?;
+    tx.execute(
+        "UPDATE notify_job SET status='cancelled' WHERE owner=?1 AND status='queued'
+        AND channel NOT IN (SELECT value FROM json_each(?2))",
+        params![id, serde_json::to_string(&routes)?],
+    )?;
+    if w.mail == 0 {
+        mail::cancel(&tx, &id)?;
+    }
+    if !w.ai {
+        tx.execute("UPDATE security_incident SET ai_state='' WHERE watch_id=?1 AND ai_state IN ('queued','running')",[&id])?;
+    }
+    audit(&tx, &w.server_id, "watch", &w.path)?;
+    tx.commit()?;
+    Ok(json!({"id":id}))
+}
+
+#[tauri::command]
+pub fn security_action(
+    state: State<'_, AppState>,
+    id: String,
+    action: String,
+) -> Result<(), String> {
+    ipc((|| {
+        let mut c = state.db.open()?;
+        let t = c.transaction()?;
+        let now = AppDb::now();
+        if matches!(action.as_str(), "pause" | "remove") {
+            let server: String = t.query_row(
+                "SELECT server_id FROM security_watch WHERE id=?1",
+                [&id],
+                |r| r.get(0),
+            )?;
+            mail::cancel(&t, &id)?;
+            t.execute("UPDATE security_incident SET ai_state='' WHERE watch_id=?1 AND ai_state IN ('queued','running')",[&id])?;
+            if action == "remove" {
+                t.execute("DELETE FROM security_watch WHERE id=?1", [&id])?;
+            } else {
+                t.execute(
+                    "UPDATE security_watch SET enabled=0,revision=?2 WHERE id=?1",
+                    params![id, uid()],
+                )?;
+            }
+            audit(&t, &server, &action, &id)?;
+        } else {
+            let (server, watch): (String, String) = t.query_row(
+                "SELECT server_id,watch_id FROM security_incident WHERE id=?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            match action.as_str() {
+                "ack" | "closed" | "false_positive" | "open" => {
+                    t.execute(
+                        "UPDATE security_incident SET status=?2,muted_until=0 WHERE id=?1",
+                        params![id, action],
+                    )?;
+                    if matches!(action.as_str(), "closed" | "false_positive") {
+                        t.execute("UPDATE security_outbox SET state='cancelled' WHERE incident_id=?1 AND state='queued'",[&id])?;
+                        t.execute("UPDATE notify_job SET status='cancelled' WHERE event=?1 AND status='queued'",[&id])?;
+                    }
+                }
+                "mute" | "unmute" => {
+                    let until = if action == "mute" { now + 3600000 } else { 0 };
+                    t.execute(
+                        "UPDATE security_incident SET muted_until=?2 WHERE id=?1",
+                        params![id, until],
+                    )?;
+                }
+                "analyze" => {
+                    let binding: String = t
+                        .query_row(
+                            "SELECT ai FROM security_watch WHERE id=?1 AND enabled=1",
+                            [&watch],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .context("需先开启此来源的值守")?;
+                    ensure!(
+                        !binding.is_empty() && binding == ai::binding(&t)?,
+                        "请在值守设置中授权当前模型"
+                    );
+                    t.execute("UPDATE security_incident SET ai_state='queued' WHERE id=?1 AND ai_state!='running'",[&id])?;
+                }
+                _ => anyhow::bail!("不支持的操作"),
+            }
+            audit(&t, &server, &action, &id)?;
+        }
+        t.commit()?;
+        Ok(())
+    })())
+}
+
+fn rows(c: &Connection, sql: &str) -> Result<Vec<Value>> {
+    let mut stmt = c.prepare(sql)?;
+    let values = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    values
+        .into_iter()
+        .map(|s| Ok(serde_json::from_str(&s)?))
+        .collect()
+}
+
+#[tauri::command]
+pub fn security_snapshot(state: State<'_, AppState>) -> Result<Value, String> {
+    ipc((|| {
+        let c = state.db.open()?;
+        let watches=rows(&c,"SELECT json_object('id',id,'serverId',server_id,'path',path,'source',source,
+            'enabled',enabled,'threshold',threshold,'ai',ai!='','mail',mail,'lastRead',last_read,'issue',issue,
+            'channels',json(channels),'lastEvent',last_event) FROM security_watch ORDER BY enabled DESC,path")?;
+        let incidents=rows(&c,"SELECT json_object('id',i.id,'serverId',i.server_id,'watchId',i.watch_id,
+            'signal',signal,'ip',address,'basis',basis,'site',site,'route',route,'severity',severity,'status',status,
+            'count',count,'firstSeen',first_seen,'lastSeen',last_seen,'mutedUntil',muted_until,'evidence',json(evidence),
+            'assessment',assessment,'aiState',ai_state,'baseline',baseline,
+            'delivery',coalesce((SELECT status||' '||label||' '||reason FROM notify_job WHERE event=i.id ORDER BY updated DESC LIMIT 1),
+              (SELECT state||' '||reason FROM security_outbox WHERE incident_id=i.id ORDER BY rowid DESC LIMIT 1),''))
+            FROM security_incident i ORDER BY status IN ('closed','false_positive','recovered'),severity,last_seen DESC LIMIT 500")?;
+        let history = rows(
+            &c,
+            "SELECT json_object('serverId',server_id,'time',at,'action',action,'detail',detail)
+            FROM security_audit ORDER BY id DESC LIMIT 100",
+        )?;
+        let channels=rows(&c,"SELECT json_object('id',id,'kind',kind,'name',name,'enabled',enabled) FROM notify_channel ORDER BY created")?;
+        let model = db::default_provider(&c)?.map(|m| format!("{} · {}", m.name, m.model));
+        Ok(
+            json!({"watches":watches,"incidents":incidents,"history":history,"mail":mail::config(&c)?.map(|v|v.0),"model":model,"channels":channels}),
+        )
+    })())
+}

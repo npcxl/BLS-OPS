@@ -46,7 +46,7 @@ import {
   upsertStep,
   type MessagePart,
 } from "../message-parts";
-import { shouldBackfillPrefix, terminalReplyText } from "../reply-authority";
+import { shouldBackfillPrefix, stoppedReplyPatch, terminalReplyText } from "../reply-authority";
 import {
   createStreamFilter,
   parseActions,
@@ -294,9 +294,9 @@ export function useAgentStream(deps: AgentStreamDeps) {
       if (
         existing &&
         !isTerminal(existing.status) &&
-        (existing.runtimePhase === "model_requesting" || existing.runtimePhase === "queued")
+        (existing.runtimePhase === "model_requesting" || existing.runtimePhase === "compacting" || existing.runtimePhase === "queued")
       ) {
-        upsertTask({ ...existing, runtimePhase: null });
+        upsertTask({ ...existing, runtimePhase: null, compactionStartedAt: undefined });
       }
     }
   }, [upsertTask]);
@@ -907,7 +907,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
         // **先过滤内部标记再上屏**：`[[upload]]` 这类平台指令不该留在气泡里
         // （重进路径没有 ask() 的主流程来清理，这里必须自己清干净）。
         const authoritative =
-          payload.kind === "finished"
+          payload.kind === "finished" || payload.kind === "cancelled"
             ? stripPanelAction(parseActions(payload.content ?? "").clean)
             : "";
         // `terminal` 分支已保证 kind 就是这三个之一；`AgentEvent.kind` 本身是宽类型。
@@ -922,34 +922,21 @@ export function useAgentStream(deps: AgentStreamDeps) {
          * 用终态全文整条覆盖会把「我先检查配置」这类说明抹掉。
          */
         const current = reply.parts?.length ? trailingText(reply.parts) : reply.text;
-        const text =
-          kind === "cancelled" && reply.text.trim()
-            ? null
-            : terminalReplyText(kind, authoritative, current, t("已停止。"));
-        if (text || kind !== "finished") {
-          /*
-           * **失败 / 停止也要在气泡上留痕**：用户已经看到的那半段正文不删，
-           * 只标清"回复中断 + 原因"，并给重试入口（切走再回来仍然在）。
-           */
-          const hadText = Boolean(reply.text.trim());
+        const text = kind === "cancelled" ? null : terminalReplyText(kind, authoritative, current);
+        if (kind === "cancelled") {
+          patchMessageIn(ownerId, reply.id, {
+            ...stoppedReplyPatch(reply, authoritative),
+            model: payload.model ?? reply.model,
+          });
+        } else if (text || kind === "failed") {
           const parts = text && reply.parts?.length
             ? replaceTrailingText(reply.parts, text)
             : undefined;
           patchMessageIn(ownerId, reply.id, {
             ...(parts ? { parts, text: partsText(parts) } : text ? { text } : {}),
             model: payload.model ?? reply.model,
-            interrupted:
-              kind === "failed"
-                ? "failed"
-                : kind === "cancelled" && hadText
-                  ? "cancelled"
-                  : null,
-            interruptReason:
-              kind === "failed"
-                ? payload.message?.trim() || t("执行失败")
-                : kind === "cancelled" && hadText
-                  ? t("已停止：上面是停止前已经生成的内容。")
-                  : null,
+            interrupted: kind === "failed" ? "failed" : null,
+            interruptReason: kind === "failed" ? payload.message?.trim() || t("执行失败") : null,
           });
         }
         // 终态带完整计划：把最后的状态写回消息（计划卡不会停在旧进度）。
@@ -1119,16 +1106,20 @@ export function useAgentStream(deps: AgentStreamDeps) {
       return;
     }
     const context = snapshot?.context ?? payload.context;
-    const foundForUsage = context || payload.kind === "context_usage" ? locateTask(payload.taskId) : null;
+    const compacting = payload.kind === "context_compacting";
+    const foundForUsage = context || compacting || payload.kind === "context_usage" ? locateTask(payload.taskId) : null;
     if (context && foundForUsage) setTaskUsage(payload.taskId, context);
-    if (payload.kind === "context_usage") {
+    if (compacting || payload.kind === "context_usage") {
       // 新一轮模型请求开始前先把缓冲里的旧正文落盘，避免旧正文首字与新一轮等待阶段交错。
       flushStreamText(payload.taskId, true);
       const currentTask = useExtremeStore.getState().tasks[payload.taskId] ?? foundForUsage?.existing;
       if (currentTask && !isTerminal(currentTask.status)) {
-        const nextPhase = normalizeRuntimePhase(payload.runtimePhase) ?? "model_requesting";
-        if (currentTask.runtimePhase !== nextPhase) {
-          upsertTask({ ...currentTask, runtimePhase: nextPhase });
+        const nextPhase = compacting ? "compacting" : normalizeRuntimePhase(payload.runtimePhase) ?? "model_requesting";
+        const compactionStartedAt = compacting
+          ? Date.now()
+          : currentTask.runtimePhase === "compacting" ? currentTask.compactionStartedAt : undefined;
+        if (currentTask.runtimePhase !== nextPhase || currentTask.compactionStartedAt !== compactionStartedAt) {
+          upsertTask({ ...currentTask, runtimePhase: nextPhase, compactionStartedAt });
         }
       }
       return;
@@ -1363,10 +1354,13 @@ export function useAgentStream(deps: AgentStreamDeps) {
             // （与实时终态同一原则）；cancelled / failed 只在空时兜底。
             const at = owner ? latest.messages.indexOf(owner) : -1;
             const reply = replyAfter(latest.messages, at, taskId);
-            const text =
-              stripPanelAction(parseActions(snapshot.content).clean) ||
-              (snapshot.status === "cancelled" ? t("已停止。") : "");
-            if (reply?.role === "assistant" && text) {
+            const text = stripPanelAction(parseActions(snapshot.content).clean);
+            if (reply?.role === "assistant" && snapshot.status === "cancelled") {
+              patchMessage(reply.id, {
+                ...stoppedReplyPatch(reply, text),
+                model: snapshot.model || reply.model,
+              });
+            } else if (reply?.role === "assistant" && text) {
               if (reply.parts?.length) {
                 // 有顺序信息：只校最后一段正文（前面几轮是过程记录）。
                 const current = trailingText(reply.parts);

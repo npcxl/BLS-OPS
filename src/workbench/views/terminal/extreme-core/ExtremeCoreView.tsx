@@ -85,6 +85,10 @@ import { ServiceCandidates } from "./ServiceCandidates";
 import { WelcomeIntro } from "./WelcomeIntro";
 import { ExtremeNavigationRail, type ExtremeManagementPage } from "./ExtremeNavigationRail";
 import { TaskSidebar } from "./TaskSidebar";
+import { AutomationEditor, AutomationPage } from "./automation/AutomationPage";
+import { useAutomations } from "./automation/use-automations";
+import { SecurityPage } from "./security/SecurityPage";
+import { dateText, label as securityLabel, unresolved, useSecurityCenter, wantsWatch } from "./security/use-security";
 import { NewTaskPage } from "./NewTaskPage";
 import { ServerConnectionPopover } from "./view/ServerConnectionPopover";
 import { ExtremeSettingsPage } from "./view/ExtremeSettingsPage";
@@ -681,7 +685,7 @@ export function ExtremeCoreView() {
   const [mainView, setMainView] = useState<ExtremeManagementPage | "new-task" | null>(null);
   const previousRailCollapsed = useRef(railCollapsed);
   useEffect(() => {
-    if (previousRailCollapsed.current && !railCollapsed && mainView) setMainView(null);
+    if (previousRailCollapsed.current && !railCollapsed && mainView && mainView !== "automations" && mainView !== "security") setMainView(null);
     previousRailCollapsed.current = railCollapsed;
   }, [railCollapsed, mainView]);
   const chatContentRef = useRef<HTMLDivElement>(null);
@@ -2797,10 +2801,17 @@ export function ExtremeCoreView() {
    * 「删除对话」和「停止任务」是两件事 —— 正在跑或等确认时删掉记录，用户就
    * 再也看不到进度与输出，任务却还在服务器上跑。
    */
-  const blockedIds = useMemo(
-    () => blockedWorkspaces(tasks, workspaceId, executing),
-    [tasks, workspaceId, executing],
-  );
+  const automations = useAutomations();
+  const automationOpen = mainView === "automations";
+  const securityOpen = mainView === "security";
+  const securityCenter = useSecurityCenter(securityOpen && active);
+  const blockedIds = useMemo(() => {
+    const ids = new Set(blockedWorkspaces(tasks, workspaceId, executing));
+    for (const job of automations.jobs) {
+      if (job.status === "scheduled" || job.status === "running") ids.add(job.spec.workspaceId);
+    }
+    return ids;
+  }, [tasks, workspaceId, executing, automations.jobs]);
 
   /**
    * 正在跑的对话（左栏小状态点）。
@@ -3438,7 +3449,8 @@ export function ExtremeCoreView() {
          */}
         <div ref={railRef} className="flex min-h-0 shrink-0">
           <ExtremeNavigationRail
-            activePage={mainView && mainView !== "new-task" ? mainView : "home"}
+            activePage={!mainView || mainView === "new-task" || automationOpen || securityOpen ? "home" : mainView}
+            showSidebarToggle={!mainView || automationOpen || securityOpen}
             homePreview={sidebarPreview && railCollapsed}
             onHomeEnter={() => {
               if (!railCollapsed) return;
@@ -3502,12 +3514,31 @@ export function ExtremeCoreView() {
             onOutputStyleChange={setOutputStyle}
             hasContext={hasContext}
             onClearCurrent={clearContext}
-            hidden={Boolean(mainView) && !sidebarPreview}
+            hidden={Boolean(mainView) && !automationOpen && !securityOpen && !sidebarPreview}
             preview={railCollapsed && sidebarPreview}
             onPreviewEnter={cancelSidebarPreviewClose}
             onPreviewLeave={closeSidebarPreviewSoon}
             onShowChat={() => setMainView(null)}
             onOpenHistory={() => setHistoryOpen(true)}
+            onOpenAutomations={(id) => {
+              setSidebarPreview(false);
+              automations.select(id);
+              openContentPage("automations");
+            }}
+            automationOpen={automationOpen}
+            automationJobs={automations.jobs}
+            automationId={automations.selected}
+            securityOpen={securityOpen}
+            securityCount={securityCenter.data.incidents.filter(unresolved).length}
+            securityWatches={securityCenter.data.watches}
+            securityId={securityCenter.selected}
+            onOpenSecurity={(id) => {
+              setSidebarPreview(false);
+              if (!securityOpen) securityCenter.show();
+              securityCenter.setTab("watch");
+              securityCenter.select(id);
+              openContentPage("security");
+            }}
             onNewOnServer={(targetServerId) => {
               setSidebarPreview(false);
               const target = useDomainStore.getState().servers.find((item) => item.id === targetServerId);
@@ -3536,7 +3567,7 @@ export function ExtremeCoreView() {
               else openPaneTab(tab);
             }}
             activePaneTab={paneTab}
-            paneShown={paneShown}
+            paneShown={paneShown && !automationOpen && !securityOpen}
             pendingChanges={pendingChangeCount}
             logLive={logStream?.status === "connecting" || logStream?.status === "live"}
           />
@@ -3835,6 +3866,45 @@ export function ExtremeCoreView() {
                 }
                 return;
               }
+              const pasted = (textCardsByWorkspace[ownerKey] ?? []).filter((card) => card.kind === "paste");
+              const requestText = [text, ...pasted.map((card) => card.text)].filter(Boolean).join("\n");
+              if (wantsWatch(requestText)) {
+                const current = useExtremeStore.getState();
+                const owner = current.workspaceId ?? current.ensureWorkspace();
+                securityCenter.show(requestText, () => {
+                  const latest = useExtremeStore.getState();
+                  if (!owner || !latest.workspaces.some((w) => w.id === owner && w.serverId === current.serverId)) return;
+                  latest.pushMessageTo(owner, { id: crypto.randomUUID(), role: "user", local: true, text: requestText });
+                  latest.pushMessageTo(owner, { id: crypto.randomUUID(), role: "assistant", local: true,
+                    text: t("值守已启动，结果会显示在安全事件中。") });
+                  if (latest.workspaceId === owner && latest.draft === draft) setDraft("");
+                  else if (latest.workspaceId !== owner && latest.workspaces.find((w) => w.id === owner)?.draft === draft) {
+                    setDraftTextFor(owner, "");
+                  }
+                  if (pasted.length) {
+                    const sent = new Set(pasted.map((card) => card.id));
+                    setTextCardsByWorkspace((prev) => ({
+                      ...prev, [ownerKey]: (prev[ownerKey] ?? []).filter((card) => !sent.has(card.id)),
+                    }));
+                  }
+                });
+                openContentPage("security");
+                return;
+              }
+              if (automations.capture(requestText, composerAttachments, (owner) => {
+                const current = useExtremeStore.getState();
+                if (current.workspaceId === owner && current.draft === draft) setDraft("");
+                else if (current.workspaceId !== owner && current.workspaces.find((w) => w.id === owner)?.draft === draft) {
+                  setDraftTextFor(owner, "");
+                }
+                clearSelectedAttachmentsFor(owner, composerAttachments.map((item) => item.id));
+                if (pasted.length) {
+                  const sent = new Set(pasted.map((card) => card.id));
+                  setTextCardsByWorkspace((prev) => ({
+                    ...prev, [ownerKey]: (prev[ownerKey] ?? []).filter((card) => !sent.has(card.id)),
+                  }));
+                }
+              })) return;
               const seq = (sendSeqRef.current += 1);
               sendingByWorkspaceRef.current.set(ownerKey, seq);
               updateAttachmentSendState(ownerKey, null);
@@ -3975,6 +4045,25 @@ export function ExtremeCoreView() {
             />
           )}
           {mainView === "memory" && <MemorySettings />}
+          {securityOpen && <SecurityPage center={securityCenter} onAddServer={() => openContentPage("new-task")}
+            onChat={(entry) => {
+              const state = useExtremeStore.getState();
+              const owner = state.serverId === entry.serverId ? state.workspaceId ?? state.ensureWorkspace() :
+                state.workspaces.find((w) => w.serverId === entry.serverId)?.id;
+              if (!owner) { securityCenter.setServer(entry.serverId); securityCenter.setTab("watch"); return; }
+              if (owner !== state.workspaceId) openWorkspace(owner);
+              const summary = [t("安全事件"), entry.id, securityLabel(entry.signal),
+                dateText(entry.lastSeen), "P" + entry.severity, "≥ " + entry.count,
+                t("请只读核对此事件，区分已确认事实和仍需检查的影响。")].join(" · ");
+              addTextCard({ id: "security-" + entry.id + "-" + entry.lastSeen, kind: "quote", text: summary });
+              setMainView(null);
+              focusComposerEnd();
+            }} />}
+          {mainView === "automations" && <AutomationPage controller={automations}
+            onChat={(id) => { openWorkspace(id); setMainView(null); }}
+            onNew={() => openContentPage("new-task")} />}
+          {automations.editing && <AutomationEditor key={automations.editing.original?.id ?? "new"}
+            initial={automations.editing} controller={automations} />}
           {mainView === "permissions" && (
             <ExtremePermissionsPage
               workspaceId={workspaceId}

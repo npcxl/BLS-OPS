@@ -20,7 +20,7 @@ export type AgentToolRisk = "read" | "write" | "danger";
 export type AgentRunStatus = "running" | "waiting" | "success" | "failed" | "cancelled";
 
 /** 后端确认的实时运行阶段（只表达可证实事实，缺失时不猜测）。 */
-export type AgentRuntimePhase = "model_requesting" | "queued" | "executing" | "waiting";
+export type AgentRuntimePhase = "compacting" | "model_requesting" | "queued" | "executing" | "waiting";
 
 /**
  * 任务结论的验证等级。
@@ -221,6 +221,13 @@ export interface ContextUsage {
   budget: number;
   used: number;
   report: PruneReport;
+  /** 自动压缩的触发水位与最近一次结果，旧记录无此字段。 */
+  compaction?: {
+    trigger: number;
+    count: number;
+    lastBefore: number;
+    lastAfter: number;
+  };
   /** 本任务累计（跨多次请求相加）。 */
   cumulative: TokenUsage;
   /** 最近一次请求的构成。 */
@@ -325,6 +332,7 @@ export interface AgentOperationRecord {
 export type AgentEventKind =
   /** 模型正文增量：边生成边追加到**同一条**回复气泡。 */
   | "text_delta"
+  | "context_compacting"
   | "context_usage"
   | "child_progress"
   | "tool_started"

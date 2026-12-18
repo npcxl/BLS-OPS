@@ -45,6 +45,7 @@ import type { AgentPlan, ServiceListItem } from "@/api/types/agent";
 import { splitStableBlocks, splitStreamingMarkdown } from "./stream-markdown";
 import { healStreamingTail, REVEAL_SETTLE_MS } from "./stream-reveal";
 import { useBatchedStreamReveal } from "./use-stream-reveal";
+import { isStopPlaceholder, stoppedReplyPatch } from "./reply-authority";
 import { syncPlanWithSteps } from "./view/command-output-model";
 import { EC } from "./theme";
 import type { ApprovalEntry } from "./view/types";
@@ -459,10 +460,24 @@ function stepIsActive(item: AgentStepItem): boolean {
  * * 有步骤在跑 / 等确认 → 步骤行自己就是提示，不再加字；
  * * 整批操作完成、模型还没开始写 → 在时间线末尾单独提示下一阶段，正文一出就撤掉提示。
  */
-function ReplyLoader({ label }: { label: string }) {
+function ReplyLoader({ label, task }: { label: string; task?: TaskCardModel }) {
+  const { t } = useTranslation();
+  // 压缩与请求事件可能在同一帧到达。只让这行文案短暂过渡，绝不延迟请求或正文。
+  const started = task?.runtimePhase === "model_requesting" ? task.compactionStartedAt : undefined;
+  const [finished, setFinished] = useState<number>();
+  useEffect(() => {
+    if (!started) return;
+    const timer = window.setTimeout(() => setFinished(started), Math.max(0, started + 850 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [started]);
+  const compacting = task?.runtimePhase === "compacting" ||
+    (started && finished !== started && Date.now() < started + 850);
+  const text = compacting ? t("正在压缩上下文") : started ? t("思考中") : label;
   return (
     <span className="extreme-live-line">
-      <span className="extreme-live-text extreme-text-sweep">{label}</span>
+      <span key={text} className="extreme-core-turn-stage-enter">
+        <span className="extreme-live-text extreme-text-sweep">{text}</span>
+      </span>
       <span className="extreme-wait-dots" aria-hidden="true"><i /><i /><i /></span>
     </span>
   );
@@ -556,6 +571,7 @@ function TurnTimeline({
   // 只有末尾最后一个有效片段就是可见正文，且未收到新一轮 model_requesting / queued 阶段事件时，才视为正文流式态。
   const isStreamingText =
     latestPartKind === "text" &&
+    runtimePhase !== "compacting" &&
     runtimePhase !== "model_requesting" &&
     runtimePhase !== "queued";
   const hasVisibleSteps = blocks.some((block) => block.kind === "steps");
@@ -581,7 +597,8 @@ function TurnTimeline({
   const betweenSteps = hasOpenStepBatch && allowWait && streaming && !active && !stepTaskEnded &&
     !waitingQuestion && !isRevealingText && !last.items.some(item => item.step?.state === "pending");
   const phase = betweenSteps
-    ? runtimePhase === "model_requesting" ? "思考中" : runtimePhase === "queued" ? "等待执行…" : "正在处理…"
+    ? runtimePhase === "compacting" ? "正在压缩上下文"
+      : runtimePhase === "model_requesting" ? "思考中" : runtimePhase === "queued" ? "等待执行…" : "正在处理…"
     : waitLabelKey;
   const stageVisible = useDelayedFlag(Boolean(phase), 200, stageOwnerKey);
   const stageLabel = stageVisible && phase && !(uncertainTaskId && uncertainTaskId === stepTask?.id)
@@ -739,7 +756,7 @@ function TurnTimeline({
           role="status"
           data-testid="extreme-turn-wait"
         >
-          <ReplyLoader label={stageLabel} />
+          <ReplyLoader label={stageLabel} task={stepTask} />
           <WaitDuration key={stageOwnerKey} reason={phase === "思考中" ? t("等待模型返回") : t("等待进度更新")} />
         </div>
       )}
@@ -941,7 +958,7 @@ const MARKDOWN_SANITIZE = {
  */
 const MessageRow = memo(function MessageRow({
   workspaceId,
-  message,
+  message: original,
   attachmentById,
   streaming,
   isLast = false,
@@ -1009,7 +1026,17 @@ const MessageRow = memo(function MessageRow({
   onAskServiceIntent?: (prompt: string) => unknown;
 }) {
   const { t } = useTranslation();
+  // 旧版本曾把停止占位写入正文，重放时只保留状态和真实片段。
+  const message = useMemo(() => {
+    if (original.role === "assistant" && isStopPlaceholder(original.text) &&
+        (original.local || original.interrupted === "cancelled" || stepTask?.status === "cancelled")) {
+      return { ...original, ...stoppedReplyPatch(original) };
+    }
+    return original;
+  }, [original, stepTask?.status]);
   const mine = message.role === "user";
+  const stopped = !mine && message.interrupted === "cancelled";
+  const interruptReason = stopped ? null : message.interruptReason;
   const inlineUserText = mine && Boolean(message.contextCards?.some(isInlineTextContext));
   const messageBody = inlineUserText ? messageWithInlineText(message) : message.text;
   const otherContextCards = message.contextCards?.filter((card) => !isInlineTextContext(card));
@@ -1071,8 +1098,10 @@ const MessageRow = memo(function MessageRow({
     !hasQuestion &&
     !hasServiceList;
   const waiting =
-    awaitingReply ||
-    (!mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList);
+    !stopped && (awaitingReply ||
+    (!mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList));
+  const stoppedWithoutBody = stopped && !visibleText && !hasSteps && !hasQuestion && !hasServiceList;
+  const activityShowsStop = task?.status === "cancelled" && isAgentActivity(task) && !inlineSteps && task.steps.length > 0;
   /** 本条回复曾在本会话里实时等待首字：首段气泡出现时给一次柔和渐入（历史回放不触发）。 */
   const seenLiveWaitRef = useRef(waiting);
   if (waiting) seenLiveWaitRef.current = true;
@@ -1110,7 +1139,7 @@ const MessageRow = memo(function MessageRow({
             streaming,
             taskEnded: effectiveTaskEnded || Boolean(message.interrupted),
             task: effectiveTask,
-            interruptReason: message.interruptReason,
+            interruptReason,
           })
         : null,
     [
@@ -1121,7 +1150,7 @@ const MessageRow = memo(function MessageRow({
       effectiveTaskEnded,
       message.interrupted,
       effectiveTask,
-      message.interruptReason,
+      interruptReason,
     ],
   );
   const canResumeUnfinished = Boolean(
@@ -1267,6 +1296,7 @@ const MessageRow = memo(function MessageRow({
             data-testid="extreme-thinking"
           >
             <ReplyLoader
+              task={effectiveTask}
               label={
                 awaitingReply
                   ? message.steerPhase === "applied"
@@ -1278,7 +1308,7 @@ const MessageRow = memo(function MessageRow({
             {!awaitingReply && <WaitDuration key={message.id} reason={t("等待模型返回")} />}
           </div>
         ) : null
-      ) : mine &&
+      ) : stoppedWithoutBody ? null : mine &&
         !messageBody.trim() &&
         (sentFiles.length > 0 || (message.contextCards?.length ?? 0) > 0) ? null : (
         <div
@@ -1339,17 +1369,29 @@ const MessageRow = memo(function MessageRow({
        * 用户可能已经看完一大半内容，把气泡删掉等于"回答凭空消失"；切走再
        * 回来这一行也还在（它写在消息上，不是临时状态）。
        */}
-      {!mine && message.interrupted && (
+      {stopped && !activityShowsStop && (
+        <div
+          id={stoppedWithoutBody ? `extreme-message-${message.id}` : undefined}
+          role="status"
+          data-testid="extreme-message-interrupted"
+          data-interrupted="cancelled"
+          className="inline-flex items-center gap-2 px-2 py-1 text-12 leading-5 text-fg-subtle"
+        >
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-[2px] bg-current opacity-65" />
+          {t("已停止")}
+        </div>
+      )}
+      {!mine && !stopped && message.interrupted && (
         <div
           data-testid="extreme-message-interrupted"
           data-interrupted={message.interrupted}
           className="flex max-w-[min(100%,36rem)] flex-wrap items-center justify-center gap-x-2 gap-y-1 self-center rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-center text-11 text-warning"
         >
           <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
-            {message.interrupted === "cancelled" ? t("已停止") : t("回复中断")}
-            {message.interruptReason ? `：${message.interruptReason}` : ""}
+            {t("回复中断")}
+            {interruptReason ? `：${interruptReason}` : ""}
           </span>
-          {message.interrupted !== "cancelled" && onRetryMessage && (
+          {onRetryMessage && (
             <button
               type="button"
               className="shrink-0 underline underline-offset-2 hover:text-fg"
@@ -1368,7 +1410,8 @@ const MessageRow = memo(function MessageRow({
           <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
             {t(unfinishedPlan.attempted ? "本轮结束，{{count}} 个计划步骤尚未完成" : "本轮已结束，尚有 {{count}} 步未执行", { count: unfinishedPlan.count })}
             {unfinishedPlan.reason &&
-            unfinishedPlan.reason !== message.interruptReason?.trim()
+            unfinishedPlan.reason !== interruptReason?.trim() &&
+            !(stopped && isStopPlaceholder(unfinishedPlan.reason))
               ? `：${unfinishedPlan.reason}`
               : ""}
           </span>
@@ -1424,7 +1467,7 @@ const MessageRow = memo(function MessageRow({
         </div>
       )}
       {/* Codex 式轻尾栏：用户消息悬停才显操作与时间；回复操作在左、模型与时间轻置右侧。 */}
-      {!waiting && (author || time || canAct) && (
+      {!waiting && !stoppedWithoutBody && (author || time || canAct) && (
         <div
           className={cn(
             "extreme-core-message-meta flex min-w-0 items-center gap-1.5 transition-opacity duration-200",

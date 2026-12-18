@@ -1569,19 +1569,8 @@ export function useAsk(deps: AskDeps) {
       // 快照是完整结果，终态事件先到也要用它校对步骤和输出。
       applyTerminalSnapshot(snapshot, true);
 
-      const visibleReply = stripPanelAction(parseActions(snapshot.content).clean);
-      if (snapshot.status === "cancelled") {
-        // 停止是用户主动的：保留已生成的正文，不当作错误。
-        patchMessageIn(workspaceAtRequest, currentReplyId(), {
-          text: visibleReply || t("已停止。"),
-          model: snapshot.model || undefined,
-          local: !visibleReply,
-          // 已经流出一半正文：标清"停止前的内容"，回来时不会以为回复完整。
-          interrupted: visibleReply ? "cancelled" : null,
-          interruptReason: visibleReply ? t("已停止：上面是停止前已经生成的内容。") : null,
-        });
-        return true;
-      }
+      // applyTerminalSnapshot 已统一收尾，不能再次用空快照覆盖流式正文。
+      if (snapshot.status === "cancelled") return true;
       if (snapshot.status === "failed") {
         throw new Error(snapshot.error?.trim() || t("执行失败"));
       }

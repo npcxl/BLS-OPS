@@ -13,6 +13,7 @@ import databaseUi from "./databaseUi";
 import databaseWorkspace from "./databaseWorkspace";
 import dbEngines from "./dbEngines";
 import extreme from "./extreme";
+import security from "./security";
 import redis from "./redis";
 import terminal from "./terminal";
 import workbenchUi from "./workbenchUi";
@@ -26,6 +27,7 @@ export default {
   ...databaseErrors,
   ...dbEngines,
   ...extreme,
+  ...security,
   ...redis,
   ...terminal,
   ...workbenchUi,

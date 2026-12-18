@@ -32,6 +32,7 @@ mod mcp;
 mod monitor;
 mod project;
 mod release_notes;
+mod security;
 mod servers;
 mod services;
 mod services_extreme;
@@ -43,6 +44,7 @@ mod transfer;
 mod trash;
 mod vscode;
 mod window_panel;
+mod work_automation;
 
 pub use agent::*;
 pub use ai_agent::*;
@@ -72,6 +74,7 @@ pub use mcp::*;
 pub use monitor::*;
 pub use project::*;
 pub use release_notes::*;
+pub use security::*;
 pub use servers::*;
 pub use services::*;
 pub use services_extreme::*;
@@ -83,6 +86,7 @@ pub use transfer::*;
 pub use trash::*;
 pub use vscode::*;
 pub use window_panel::*;
+pub use work_automation::*;
 
 use rusqlite::Connection;
 

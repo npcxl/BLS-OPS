@@ -59,6 +59,16 @@ beforeEach(() => {
 });
 
 describe("对话写入数据库", () => {
+  it("首字前停止保留状态，未完成的空占位仍过滤掉", async () => {
+    const row = workspace();
+    row.messages.push({ id: "m3", role: "assistant", text: "", interrupted: "cancelled" });
+    await saveWorkspacesToDb([row]);
+    expect(syncMock.mock.calls[0][0][0].messages).toEqual([
+      { id: "m1", role: "user", text: "看看磁盘" },
+      { id: "m3", role: "assistant", text: "", interrupted: "cancelled" },
+    ]);
+  });
+
   it("只写持久字段：不带 context、不存空消息与 tools", async () => {
     syncMock.mockResolvedValue(undefined);
     await expect(saveWorkspacesToDb([workspace()])).resolves.toBe(true);

@@ -1,3 +1,6 @@
+import type { ExtremeMessage } from "@/stores/extreme-store";
+import { partsText, replaceTrailingText } from "./message-parts";
+
 /**
  * 回复正文的**权威覆盖**判定（纯函数）。
  *
@@ -12,7 +15,7 @@
  * 终态时气泡该写什么。返回 `null` = 不动现有正文。
  *
  * * `finished` —— 权威全文非空且与现状不同就覆盖（修复重进丢开头）；
- * * `cancelled` —— 只在气泡为空时写「已停止。」，不清掉用户已看到的半截回答；
+ * * `cancelled` —— 只补回尚未上屏的正文，停止状态独立保存；
  * * `failed` —— 不动正文（失败原因在任务卡与错误条上）。
  *
  * `authoritative` 必须是**已过滤内部标记**的全文（调用方先跑
@@ -22,13 +25,39 @@ export function terminalReplyText(
   kind: "finished" | "failed" | "cancelled",
   authoritative: string,
   current: string,
-  stoppedLabel: string,
 ): string | null {
   if (kind === "finished") {
     return authoritative && authoritative !== current ? authoritative : null;
   }
-  if (kind === "cancelled" && !current) return stoppedLabel;
+  if (kind === "cancelled" && !current.trim() && authoritative.trim() && !isStopPlaceholder(authoritative)) {
+    return authoritative;
+  }
   return null;
+}
+
+/** 仅在已确认停止或旧版本地提示中识别占位文案，普通回复里的服务状态不受影响。 */
+export function isStopPlaceholder(text: string): boolean {
+  return /^(?:已停止[。.]?|Stopped\.?)$/i.test(text.trim());
+}
+
+/** 流事件、终态快照和重进会话复用同一规则，重复通知不能覆盖已经显示的内容。 */
+export function stoppedReplyPatch(reply: ExtremeMessage, content = ""): Partial<ExtremeMessage> {
+  let parts = reply.parts;
+  const existing = parts?.length ? partsText(parts) : reply.text;
+  if (parts?.length && isStopPlaceholder(existing)) {
+    parts = parts.filter((part) => part.kind !== "text");
+  }
+  const current = isStopPlaceholder(existing) ? "" : existing;
+  const text = terminalReplyText("cancelled", content, current) ?? current;
+  if (parts?.length && !current.trim() && text.trim()) parts = replaceTrailingText(parts, text);
+  return {
+    text,
+    ...(parts ? { parts } : {}),
+    local: false,
+    awaitingReply: false,
+    interrupted: "cancelled",
+    interruptReason: null,
+  };
 }
 
 /**

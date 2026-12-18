@@ -3194,7 +3194,9 @@ pub async fn discover_services_live(
                 continue;
             }
             let mut summary = match &target {
-                ServiceTarget::Compose { project, service, .. } => {
+                ServiceTarget::Compose {
+                    project, service, ..
+                } => {
                     format!("{project}/{service} · {}", container.image)
                 }
                 _ => container.image.clone(),
@@ -8218,7 +8220,8 @@ pub async fn verify_reported_services_live(
                 }
             }
             _ if containers::is_container(input) => {
-                if let Some((container, target)) = containers::resolve(input, &inventory, &metadata) {
+                if let Some((container, target)) = containers::resolve(input, &inventory, &metadata)
+                {
                     status = map_docker_status(&container.state);
                     status_text = container.status.clone();
                     let observed_ports = containers::ports(container);

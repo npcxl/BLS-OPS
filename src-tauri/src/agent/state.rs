@@ -54,6 +54,16 @@ pub struct ContextBreakdown {
     pub tools: usize,
 }
 
+/// 当前运行的自动压缩记录。只把计数发给界面，摘要本身留在任务内。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionStats {
+    pub trigger: usize,
+    pub count: usize,
+    pub last_before: usize,
+    pub last_after: usize,
+}
+
 /// 最近一轮的上下文用量（裁剪后**真正发给模型**的估算 token）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +74,7 @@ pub struct ContextUsage {
     pub used: usize,
     /// 这一轮用了哪几级降级、各处理了多少。
     pub report: PruneReport,
+    pub compaction: CompactionStats,
     /// 本任务累计（跨多次请求相加）。
     pub cumulative: TokenUsage,
     /// 最近一次请求的构成。
@@ -219,6 +230,15 @@ impl AgentHandle {
             .lock()
             .map(|snapshot| snapshot.clone())
             .unwrap_or_else(|poison| poison.into_inner().clone())
+    }
+
+    /// 压缩上下文时保留实时计划，不复制每一步的完整输出。
+    pub(crate) fn current_plan(&self) -> Option<AgentPlan> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .plan
+            .clone()
     }
 
     pub fn update<F: FnOnce(&mut AgentSnapshot)>(&self, change: F) {

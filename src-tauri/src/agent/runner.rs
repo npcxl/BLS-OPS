@@ -7,6 +7,7 @@
 //! 上限：单任务 [`MAX_ROUNDS`] 轮、单命令 [`MAX_COMMAND_SECONDS`] 秒、
 //! 总计 [`MAX_TOTAL_SECONDS`] 秒；超限以 `failed` 结束并说明停在哪条命令。
 
+mod compaction;
 pub(super) mod inventory;
 mod investigation;
 
@@ -2970,6 +2971,7 @@ pub(crate) async fn run_loop(
         input.capability.as_ref(),
         input.context_budget,
     );
+    let mut compactor = compaction::Compactor::new(&conversation, context_budget, lang);
 
     // The final child turn may only report already collected evidence.
     // It cannot start another tool batch or extend the wall-clock deadline.
@@ -3031,25 +3033,6 @@ pub(crate) async fn run_loop(
                 "调查轮次已用完。只汇总已取得的证据和未核实项，不要调用工具。",
                 "Investigation budget reached. Summarize existing evidence and gaps only. Do not call tools.")}));
         }
-        // 每轮发出前记一次裁剪结果：界面显示"已用 / 预算"，也方便回看丢了什么。
-        let report = prune_conversation(&mut conversation, context_budget);
-        let context = ContextUsage {
-            budget: context_budget,
-            used: report.after_tokens,
-            report: report.clone(),
-            cumulative: cumulative.clone(),
-            breakdown: context_breakdown(&conversation),
-            goal: goal.clone(),
-            tool_calls,
-        };
-        handle.update(|snapshot| {
-            snapshot.context = Some(context.clone());
-            snapshot.runtime_phase = Some("model_requesting".to_string());
-        });
-        let mut usage_event = AgentEvent::new(&input.task_id, "context_usage");
-        usage_event.context = Some(context);
-        usage_event.runtime_phase = Some("model_requesting".to_string());
-        io.emit(usage_event);
         /*
          * 正文**边生成边推**：同一条回复气泡逐段长出来，而不是等整段结束再
          * 一次性涌出。工具调用仍然在结束时汇总（流式协议里参数是分片的）。
@@ -3132,6 +3115,7 @@ pub(crate) async fn run_loop(
                 "Check the retry target and permissions",
             )));
         }
+        let mut request_tokens = 0;
         let reply = if retry.is_some() {
             ToolReply {
                 content: String::new(),
@@ -3139,10 +3123,38 @@ pub(crate) async fn run_loop(
                 tool_calls: vec![],
             }
         } else {
-            match io
-                .chat(conversation.clone(), schemas, handle.cancel(), on_delta)
-                .await
-            {
+            // 等整批工具回执和用户补充就绪后再压缩，包括 MCP 工具定义的输入成本。
+            let (request, report, breakdown) = compactor.prepare(
+                &mut conversation,
+                &schemas,
+                handle.current_plan().as_ref(),
+                || {
+                    handle.update(|snapshot| snapshot.runtime_phase = Some("compacting".into()));
+                    let mut event = AgentEvent::new(&input.task_id, "context_compacting");
+                    event.runtime_phase = Some("compacting".into());
+                    io.emit(event);
+                },
+            );
+            request_tokens = report.after_tokens;
+            let context = ContextUsage {
+                budget: context_budget,
+                used: request_tokens,
+                report,
+                compaction: compactor.stats.clone(),
+                cumulative: cumulative.clone(),
+                breakdown,
+                goal: goal.clone(),
+                tool_calls,
+            };
+            handle.update(|snapshot| {
+                snapshot.context = Some(context.clone());
+                snapshot.runtime_phase = Some("model_requesting".to_string());
+            });
+            let mut usage_event = AgentEvent::new(&input.task_id, "context_usage");
+            usage_event.context = Some(context);
+            usage_event.runtime_phase = Some("model_requesting".to_string());
+            io.emit(usage_event);
+            match io.chat(request, schemas, handle.cancel(), on_delta).await {
                 Ok(reply) => reply,
                 Err(AiProviderError::Cancelled) if handle.is_cancelled() => {
                     return Err(StopReason::Cancelled(ui(lang, "已停止", "Stopped")));
@@ -3158,7 +3170,7 @@ pub(crate) async fn run_loop(
          */
         if retry.is_none() {
             cumulative.requests += 1;
-            cumulative.input_tokens += report.after_tokens;
+            cumulative.input_tokens += request_tokens;
             cumulative.output_tokens += estimate_tokens(&reply.message);
             handle.update(|snapshot| {
                 if let Some(context) = snapshot.context.as_mut() {

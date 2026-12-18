@@ -61,27 +61,25 @@ describe("超能左栏", () => {
     useExtremeStore.setState({ railCollapsed: false, railByWorkspace: {} });
   });
 
-  it("任务分组收起后保留当前对话和工作区入口", () => {
+  it("任务标题独立折叠服务器和会话，工作区仍可访问", () => {
     const { holder, root, onOpenWorkspacePane } = renderRail();
     try {
       expect(holder.textContent).toContain("任务一");
       expect(holder.textContent).toContain("任务二");
-      expect(holder.textContent).toContain("新建任务");
+      expect(holder.textContent).toContain("新聊天");
 
-      const toggle = holder.querySelector<HTMLButtonElement>(
-        '[data-testid="task-group-toggle"]',
-      )!;
-      act(() => toggle.click());
-      expect(toggle.getAttribute("aria-expanded")).toBe("false");
-      expect(holder.textContent).toContain("任务一");
-      expect(holder.textContent).not.toContain("任务二");
-      expect(holder.textContent).toContain("任务列表已收起");
+      const heading = holder.querySelector<HTMLButtonElement>('[data-testid="task-group-toggle"]')!;
+      expect(heading.textContent).toBe("任务");
+      expect(heading.getAttribute("aria-expanded")).toBe("true");
+      expect(holder.querySelector('[data-testid="task-pinned-header"]')).toBeNull();
+      act(() => heading.click());
+      expect(heading.getAttribute("aria-expanded")).toBe("false");
+      expect(holder.querySelectorAll('[role="option"]')).toHaveLength(0);
+      act(() => heading.click());
+      expect(holder.querySelectorAll('[role="option"]')).toHaveLength(2);
 
       act(() => holder.querySelector<HTMLButtonElement>('[data-testid="rail-pane-files"]')!.click());
       expect(onOpenWorkspacePane).toHaveBeenCalledWith("files");
-
-      act(() => toggle.click());
-      expect(holder.textContent).toContain("任务二");
     } finally {
       act(() => root.unmount());
       holder.remove();
@@ -133,40 +131,61 @@ describe("超能左栏", () => {
     }
   });
 
-  it("记住任务分组折叠状态，重进左栏仍保持", () => {
-    const first = renderRail();
-    const toggle = first.holder.querySelector<HTMLButtonElement>(
-      '[data-testid="task-group-toggle"]',
-    )!;
-    act(() => toggle.click());
-    act(() => first.root.unmount());
-    first.holder.remove();
-
-    const second = renderRail();
+  it.each([false, true])("旧版折叠偏好不会隐藏会话，悬浮模式 %s", (preview) => {
+    localStorage.setItem("bls-ops.extreme-task-group-collapsed.v1", "1");
+    useExtremeStore.setState({ railCollapsed: preview });
+    const { holder, root } = renderRail(vi.fn(), { preview });
     try {
-      expect(second.holder.textContent).toContain("任务一");
-      expect(second.holder.textContent).not.toContain("任务二");
-      expect(
-        second.holder
-          .querySelector('[data-testid="task-group-toggle"]')!
-          .getAttribute("aria-expanded"),
-      ).toBe("false");
+      expect(holder.textContent).toContain("任务一");
+      expect(holder.textContent).toContain("任务二");
+      expect(holder.querySelector('[data-testid="task-group-toggle"]')?.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      act(() => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("置顶在任务上方，两个分组独立记住开合状态，悬浮预览同步", () => {
+    localStorage.setItem("bls-ops.extreme-pinned-tasks.v1", JSON.stringify(["w2"]));
+    const first = renderRail();
+    try {
+      const headings = first.holder.querySelectorAll<HTMLButtonElement>("aside h2 button");
+      expect([...headings].map((el) => el.textContent)).toEqual(["置顶", "任务"]);
+      const text = first.holder.textContent!;
+      expect(text.indexOf("任务二")).toBeLessThan(text.indexOf("任务", text.indexOf("任务二") + 3));
+      act(() => headings[0].click());
+      expect(first.holder.textContent).not.toContain("任务二");
+      expect(first.holder.textContent).toContain("任务一");
+      act(() => headings[1].click());
+      expect(first.holder.querySelectorAll('[role="option"]')).toHaveLength(0);
+    } finally {
+      act(() => first.root.unmount());
+      first.holder.remove();
+    }
+    useExtremeStore.setState({ railCollapsed: true });
+    const second = renderRail(vi.fn(), { preview: true });
+    try {
+      const headings = second.holder.querySelectorAll<HTMLButtonElement>("aside h2 button");
+      expect([...headings].map((el) => el.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
+      act(() => headings[0].click());
+      expect(second.holder.textContent).toContain("任务二");
+      expect(second.holder.textContent).not.toContain("任务一");
     } finally {
       act(() => second.root.unmount());
       second.holder.remove();
     }
   });
 
-  it("新建任务时左栏收起，只留图标与新建入口", () => {
-    // 新任务的默认收起由创建入口写进 store（这里直接模拟那一次初始化）。
+  it("收起侧栏后不再重复挂载新建和历史入口", () => {
     useExtremeStore.setState({ railCollapsed: true, railByWorkspace: { w1: true } });
     const { holder, root } = renderRail();
     try {
       const aside = holder.querySelector("aside")!;
       expect(aside.getAttribute("data-collapsed")).toBe("true");
-      // 收起态仍能新建任务、也能展开回列表。
-      expect(holder.querySelector('[aria-label="新建任务"]')).toBeTruthy();
-      expect(holder.querySelector('[aria-label="展开会话列表"]')).toBeTruthy();
+      expect(aside.hidden).toBe(true);
+      expect(holder.querySelector('[aria-label="新建任务"]')).toBeNull();
+      expect(holder.textContent).not.toContain("新聊天");
+      expect(holder.querySelector('[aria-label="展开会话列表"]')).toBeNull();
     } finally {
       act(() => root.unmount());
       holder.remove();
@@ -176,8 +195,8 @@ describe("超能左栏", () => {
   it("收起任务侧栏后仍可打开工作区，管理菜单独立显示", () => {
     const { holder, root } = renderRail();
     try {
-      const collapse = holder.querySelector<HTMLButtonElement>('[aria-label="收起侧栏"]')!;
-      act(() => collapse.click());
+      expect(holder.querySelector('[aria-label="收起侧栏"]')).toBeNull();
+      act(() => useExtremeStore.getState().setRailCollapsed(true));
       const aside = holder.querySelector("aside")!;
       expect(aside.getAttribute("data-collapsed")).toBe("true");
       expect(aside.querySelector('[data-testid="rail-pane-files"]')).not.toBeNull();
@@ -312,7 +331,7 @@ describe("超能左栏", () => {
     }
   });
 
-  it("支持双击重命名、置顶对话持久化与多任务轻量搜索", () => {
+  it("多任务时不显示侧栏搜索框，保留双击重命名与置顶对话持久化", () => {
     const onRename = vi.fn();
     const manyEntries = [
       entry("w1", "Nginx 反向代理排查", "prod-web"),
@@ -347,22 +366,9 @@ describe("超能左栏", () => {
     try {
       render();
 
-      // 1. 超过 6 条任务时展示搜索框，可按标题或服务器过滤
-      const searchInput = holder.querySelector<HTMLInputElement>('[data-testid="task-sidebar-search"]')!;
-      expect(searchInput).toBeTruthy();
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      act(() => {
-        setter.call(searchInput, "prod-db");
-        searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      expect(holder.textContent).toContain("MySQL 慢查询优化");
-      expect(holder.textContent).not.toContain("Redis 内存告警");
-
-      // 按 Escape 清空搜索恢复全部任务
-      act(() => {
-        searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      });
-      expect(holder.textContent).toContain("Redis 内存告警");
+      // 1. 达到原有的 6 条阈值后仍直接显示全部会话。
+      expect(holder.querySelector("aside input")).toBeNull();
+      expect(holder.querySelectorAll('[role="option"]')).toHaveLength(manyEntries.length);
 
       // 2. 双击任务行直接进入重命名，回车提交
       const redisOption = Array.from(holder.querySelectorAll<HTMLButtonElement>('[role="option"]'))
@@ -372,6 +378,7 @@ describe("超能左栏", () => {
       });
       const renameInput = holder.querySelector<HTMLInputElement>('input[aria-label="对话名称"]')!;
       expect(renameInput).toBeTruthy();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
       act(() => {
         setter.call(renameInput, "Redis 主从内存排查");
         renameInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -381,13 +388,13 @@ describe("超能左栏", () => {
       });
       expect(onRename).toHaveBeenCalledWith("w2", "Redis 主从内存排查");
 
-      // 3. 置顶对话后出现在顶部「已置顶」分组，重挂载后依然保持
+      // 3. 置顶对话后出现在顶部「置顶」分组，重挂载后依然保持
       const menuButtons = holder.querySelectorAll<HTMLButtonElement>('[aria-label="会话操作"]');
       act(() => menuButtons[2].click());
       const pinMenuItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
         .find((el) => el.textContent?.includes("置顶对话"))!;
       act(() => pinMenuItem.click());
-      expect(holder.querySelector('[data-testid="task-pinned-header"]')).toBeTruthy();
+      expect(holder.querySelector('[data-testid="task-pinned-header"] span')?.textContent).toBe("置顶");
       const firstOption = holder.querySelector<HTMLButtonElement>('[role="option"]')!;
       expect(firstOption.getAttribute("data-pinned")).toBe("true");
 
@@ -402,7 +409,28 @@ describe("超能左栏", () => {
     }
   });
 
-  it("提供反重力风格任务历史入口、状态筛选、工作区快捷菜单与服务器快捷新建", () => {
+  it.each([false, true])("固定和悬浮侧栏只保留一个带书写图标的新聊天入口，悬浮模式 %s", (preview) => {
+    useExtremeStore.setState({ railCollapsed: preview });
+    const onNew = vi.fn();
+    const { holder, root } = renderRail(vi.fn(), { preview, onNew, onOpenHistory: vi.fn() });
+    try {
+      const buttons = [...holder.querySelectorAll("aside button")];
+      const create = buttons.filter((btn) => btn.textContent?.trim() === "新聊天");
+      expect(create).toHaveLength(1);
+      expect(holder.querySelector("aside h1")).toBeNull();
+      expect(holder.textContent).not.toContain("任务历史");
+      expect(holder.textContent).not.toContain("新建任务");
+      expect(create[0].querySelector("svg")).toBeTruthy();
+      act(() => create[0].querySelector("svg")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      expect(onNew).toHaveBeenCalledTimes(1);
+      expect(useExtremeStore.getState().railCollapsed).toBe(preview);
+    } finally {
+      act(() => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("保留状态筛选、工作区快捷菜单、历史操作与服务器快捷新建", () => {
     const onOpenHistory = vi.fn();
     const onOpenWorkspacePane = vi.fn();
     const onNewOnServer = vi.fn();
@@ -437,20 +465,19 @@ describe("超能左栏", () => {
         );
       });
 
-      // 顶部「任务历史」入口可见并带待关注角标，点击触发回调
-      const historyBtn = holder.querySelector<HTMLButtonElement>('[data-testid="rail-history"]')!;
-      expect(historyBtn).toBeTruthy();
-      expect(historyBtn.textContent).toContain("任务历史");
-      expect(historyBtn.textContent).toContain("1");
-      act(() => historyBtn.click());
-      expect(onOpenHistory).toHaveBeenCalledTimes(1);
+      expect(holder.querySelector('[data-testid="rail-history"]')).toBeNull();
+      expect(holder.querySelector('[data-testid="task-filter-attention"]')?.textContent).toContain("1");
 
       // 状态筛选胶囊：切到「运行中」只展示 w1，切回「全部」恢复
       const activeFilter = holder.querySelector<HTMLButtonElement>('[data-testid="task-filter-active"]')!;
       act(() => activeFilter.click());
       expect(holder.textContent).toContain("任务一");
       expect(holder.textContent).not.toContain("任务二");
+      const server = [...holder.querySelectorAll("button")].find((button) => button.textContent === "s1")!;
+      act(() => server.click());
+      expect(holder.textContent).not.toContain("任务一");
       act(() => holder.querySelector<HTMLButtonElement>('[data-testid="task-filter-all"]')!.click());
+      expect(holder.textContent).toContain("任务一");
       expect(holder.textContent).toContain("任务二");
 
       // 工作区快捷菜单：高亮当前日志面板、展示变更待确认角标、支持折叠
@@ -474,6 +501,11 @@ describe("超能左栏", () => {
       expect(newOnServerItem).toBeTruthy();
       act(() => newOnServerItem.click());
       expect(onNewOnServer).toHaveBeenCalledWith("s1");
+      act(() => menuButtons[0].click());
+      const history = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find((el) => el.textContent?.includes("查看历史与产物"))!;
+      act(() => history.click());
+      expect(onOpenHistory).toHaveBeenCalledTimes(1);
     } finally {
       act(() => root.unmount());
       holder.remove();

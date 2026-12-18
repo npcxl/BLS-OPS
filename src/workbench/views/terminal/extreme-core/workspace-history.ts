@@ -125,7 +125,7 @@ export function writeWorkspaces(entries: ExtremeWorkspace[]): string | null {
           messages: entry.messages
             // 只有工具、没有正文的一轮（直接调用命令）也要留下来：
             // 丢掉它，重开会话后命令顺序就断了一截。
-            .filter((message) => message.text || message.parts?.length)
+            .filter((message) => message.text || message.parts?.length || message.interrupted === "cancelled")
             .map(({ tools: _tools, ...message }) => message),
         })),
       ),

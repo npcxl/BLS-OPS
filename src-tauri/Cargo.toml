@@ -63,6 +63,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # 显式安装 rustls provider：同一进程里 reqwest 与 mysql_async 都会用 rustls，
 # 没有进程级默认 provider 时 rustls 会在第一次握手 panic。
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ring = "0.17"
+webpki-roots = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # P5.1 制品导入：只用这四个，且都只做"读"。
 # * `sha2`   —— 内容指纹（Artifact 与内容哈希绑定，文件一变分析就失效）。
 # * `zip`    —— 读 ZIP 中央目录 + 按需读单个条目；`default-features = false`

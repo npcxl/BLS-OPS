@@ -46,6 +46,8 @@ export interface MessageNotePart {
 }
 
 export interface MessageStepPart {
+  databaseStep?: import("./deploy-plan").DeployStep;
+  databaseCardId?: string;
   kind: "step";
   id: string;
   /** 这条步骤属于哪次运行（一轮里可能续跑同一个 taskId）。 */
@@ -117,7 +119,8 @@ export type MessagePart =
   | MessageNotePart
   | MessagePlanPart
   | MessageQuestionPart
-  | MessageServiceListPart;
+  | MessageServiceListPart
+  | import("./database-turn").DatabasePart;
 
 /** 保存真实的工具批次边界，历史回放时不把相邻两轮调用合并；若其后已有正文，插在步骤紧后而非正文末尾。 */
 export function finishToolBatch(parts: MessagePart[], taskId: string): MessagePart[] {

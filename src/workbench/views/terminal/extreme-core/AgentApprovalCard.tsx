@@ -59,6 +59,7 @@ function useRemainingSeconds(
 
 /** 按操作类型给一条**可执行的验证建议**（计划预审的一部分）。 */
 function verificationHint(approval: AgentApproval, t: (key: string) => string): string {
+  if (approval.tool === "database") return t("请核对数据库、语句和影响范围");
   const command = approval.command.toLowerCase();
   if (/nginx/.test(command) && /(conf|nginx\.conf|\/etc\/nginx)/.test(command)) {
     return t("建议：先 nginx -t 通过，再 reload 并确认站点返回 200");
@@ -82,6 +83,9 @@ export function AgentApprovalCard({
   failure,
   stepState,
   onDecide,
+  allowDisabled,
+  confirmationField,
+  commandPreview,
   onOpenOutput,
   onOpenChanges,
 }: {
@@ -94,6 +98,9 @@ export function AgentApprovalCard({
   /** 执行器回报的这一步状态：`running` / `success` / `failed` / `skipped`。 */
   stepState?: string | null;
   onDecide: (allow: boolean) => void;
+  allowDisabled?: boolean;
+  confirmationField?: React.ReactNode;
+  commandPreview?: React.ReactNode;
   /** 「查看输出」：跳到右侧面板里这条命令的位置。 */
   onOpenOutput?: () => void;
   /**
@@ -118,7 +125,9 @@ export function AgentApprovalCard({
   const noTimeout = approval.deadline === 0;
   const remaining = useRemainingSeconds(approval.deadline, approval.callId, pending && !noTimeout);
 
-  const copy = commandPresentation(approval.summary, approval.impact, t);
+  const copy = approval.tool === "database"
+    ? { title: approval.summary, detail: approval.impact, hasPurpose: true }
+    : commandPresentation(approval.summary, approval.impact, t);
   const summary = copy.title || summaryOf(approval, t);
   const impact = copy.detail || t("确认前请核对命令原文和影响范围。");
 
@@ -252,7 +261,8 @@ export function AgentApprovalCard({
           <p className="mt-2.5 whitespace-pre-wrap break-words pl-8 text-12 leading-5 text-fg-muted">
             {impact}
           </p>
-          {copy.hasPurpose && !expanded && (
+          {commandPreview}
+          {!commandPreview && copy.hasPurpose && !expanded && (
             <pre className="ml-8 mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">
               {approval.command}
             </pre>
@@ -292,7 +302,7 @@ export function AgentApprovalCard({
             {approval.path && (
               <p className="break-all font-mono text-fg-muted">{approval.path}</p>
             )}
-            <div className="flex items-start gap-1.5">
+            {!commandPreview && <div className="flex items-start gap-1.5">
               <pre className="max-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-1 px-2.5 py-1.5 font-mono text-11">
                 {approval.command}
               </pre>
@@ -303,7 +313,7 @@ export function AgentApprovalCard({
                 className="size-6"
                 onClick={() => void copyTextWithFeedback(approval.command)}
               />
-            </div>
+            </div>}
             <p className="break-words text-fg-subtle">{verificationHint(approval, t)}</p>
             {approval.backupPath && (
               <p className="break-all text-fg-muted">
@@ -333,6 +343,7 @@ export function AgentApprovalCard({
           </div>
         )}
 
+        {confirmationField}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line/45 bg-surface-2/40 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <button
@@ -343,7 +354,7 @@ export function AgentApprovalCard({
               onClick={() => setExpanded((value) => !value)}
             >
               {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              {t("查看命令与影响")}
+              {t(approval.tool === "database" ? "核对操作影响" : "查看命令与影响")}
             </button>
             {approval.changeId && onOpenChanges && (
               <button
@@ -370,7 +381,7 @@ export function AgentApprovalCard({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={busy}
+                disabled={busy || allowDisabled}
                 className={
                   danger
                     ? "text-danger hover:bg-danger/12 hover:text-danger motion-safe:active:scale-95"

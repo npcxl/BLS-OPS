@@ -88,7 +88,11 @@ import { TaskSidebar } from "./TaskSidebar";
 import { AutomationEditor, AutomationPage } from "./automation/AutomationPage";
 import { useAutomations } from "./automation/use-automations";
 import { SecurityPage } from "./security/SecurityPage";
-import { dateText, label as securityLabel, unresolved, useSecurityCenter, wantsWatch } from "./security/use-security";
+import { dateText, label as securityLabel, useSecurityCenter, wantsWatch } from "./security/use-security";
+import { databaseMessageView } from "./database-turn";
+import { DatabaseContext } from "./database-context";
+import { useDatabaseConversations } from "./database-conversation";
+import { DatabaseApproval, DatabasePane, DatabasePermissions, DatabaseStatus, SlowQueryDialog } from "./DatabasePane";
 import { NewTaskPage } from "./NewTaskPage";
 import { ServerConnectionPopover } from "./view/ServerConnectionPopover";
 import { ExtremeSettingsPage } from "./view/ExtremeSettingsPage";
@@ -191,6 +195,13 @@ export function ExtremeCoreView() {
   const messages = useExtremeStore((state) => state.messages);
   const workspaces = useExtremeStore((state) => state.workspaces);
   const workspaceId = useExtremeStore((state) => state.workspaceId);
+  const databaseOpen = Boolean(workspaces.find(entry => entry.id === workspaceId)?.databaseProfileId);
+  const { task: database, activity: databaseActivity, slowTask, revision: databaseRevision } = useDatabaseConversations(workspaces, workspaceId, active);
+  const databaseProfile = database?.target?.profile;
+  const visibleMessages = useMemo(() => databaseProfile
+    ? messages.map(message => databaseMessageView(message, databaseProfile))
+    : messages, [messages, databaseProfile, i18n.language]);
+  const databaseContext = useMemo(() => ({ task: database, revision: databaseRevision }), [database, databaseRevision]);
   const railCollapsed = useExtremeStore((state) => state.railCollapsed);
   const [sidebarPreview, setSidebarPreview] = useState(false);
   const sidebarPreviewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1273,6 +1284,19 @@ export function ExtremeCoreView() {
   }, [active, scrollRef, stickToBottom, workspaceId]);
 
   /** 最后一条消息的文本长度：流式追加时 length 不变，靠它触发滚动。 */
+  // A new user bubble resumes following for every execution target, including
+  // queued sends and card actions. Switching workspaces preserves reading position.
+  const priorTurn = useRef({ workspaceId, length: messages.length });
+  useLayoutEffect(() => {
+    const previous = priorTurn.current;
+    priorTurn.current = { workspaceId, length: messages.length };
+    if (!active || !followLatest || previous.workspaceId !== workspaceId ||
+        messages.length <= previous.length || !messages.slice(previous.length).some(m => m.role === "user")) return;
+    stickToBottom.current = true;
+    windowControllerRef.current?.jumpToBottom();
+    followBottom();
+  }, [active, followLatest, workspaceId, messages, stickToBottom, followBottom]);
+
   const lastTextLength =
     messages.length > 0 ? messages[messages.length - 1].text.length : 0;
 
@@ -2330,11 +2354,15 @@ export function ExtremeCoreView() {
    * 找不到了；而 `taskId` 是稳定主键。
    */
   const sessionTasks = useMemo(() => {
+    if (database?.turn) {
+      const card = database.turn.taskCard(database.name ?? "");
+      return { [card.id]: card };
+    }
     const taskIds = new Set(messages.map((message) => message.taskId));
     return Object.fromEntries(
       Object.entries(tasks).filter(([id]) => taskIds.has(id)),
     );
-  }, [messages, tasks]);
+  }, [messages, tasks, database, databaseRevision]);
 
   /**
    * 右上角计划卡：只认**当前对话最近一版**计划。
@@ -2388,7 +2416,9 @@ export function ExtremeCoreView() {
       .filter((id): id is string => Boolean(id));
     return ids.length > 0 ? ids[ids.length - 1] : null;
   }, [messages]);
-  const activeTask = activeTaskId ? tasks[activeTaskId] : undefined;
+  const activeTask = activeTaskId ? sessionTasks[activeTaskId] : undefined;
+  const chatAsking = databaseOpen ? Boolean(database?.chatting && !database.proposal) : asking;
+  const chatRunning = databaseOpen ? Boolean(database?.busy) : asking || executing || workspaceRunning;
   const outputSelectionNonceRef = useRef(0);
   const [outputSelection, setOutputSelection] = useState<CommandOutputTarget | null>(null);
   useEffect(() => {
@@ -2462,7 +2492,7 @@ export function ExtremeCoreView() {
    */
   const runState = deriveRunState({
     task: activeTask,
-    thinking: asking && !activeTask,
+    thinking: chatAsking && !activeTask,
     stopping,
     stale: Boolean(staleTask),
   });
@@ -2671,8 +2701,11 @@ export function ExtremeCoreView() {
       else if (queueErrors.has(id) || upload?.phase === "failed") out[id] = "send_failed";
       else if (recent?.status === "failed" && unread[id]) out[id] = "failed";
     }
+    for (const [id, phase] of Object.entries(databaseActivity)) {
+      if (phase === "waiting") out[id] = "waiting";
+    }
     return out;
-  }, [approvalEntries, attachmentSendStates, connections, messages, queuedSends, tasks, unread, workspaceId, workspaces]);
+  }, [databaseActivity, approvalEntries, attachmentSendStates, connections, messages, queuedSends, tasks, unread, workspaceId, workspaces]);
   const unreadIds = useMemo(() => new Set(Object.keys(unread)), [unread]);
   const [attentionRequest, setAttentionRequest] = useState<{ id: string; kind: WorkspaceAttention } | null>(null);
   useEffect(() => {
@@ -2807,11 +2840,12 @@ export function ExtremeCoreView() {
   const securityCenter = useSecurityCenter(securityOpen && active);
   const blockedIds = useMemo(() => {
     const ids = new Set(blockedWorkspaces(tasks, workspaceId, executing));
+    for (const id of Object.keys(databaseActivity)) ids.add(id);
     for (const job of automations.jobs) {
       if (job.status === "scheduled" || job.status === "running") ids.add(job.spec.workspaceId);
     }
     return ids;
-  }, [tasks, workspaceId, executing, automations.jobs]);
+  }, [databaseActivity, tasks, workspaceId, executing, automations.jobs]);
 
   /**
    * 正在跑的对话（左栏小状态点）。
@@ -2830,8 +2864,11 @@ export function ExtremeCoreView() {
       }
     }
     if (executing && workspaceId) ids.add(workspaceId);
+    for (const [id, phase] of Object.entries(databaseActivity)) {
+      if (phase === "running") ids.add(id);
+    }
     return ids;
-  }, [tasks, workspaceId, executing]);
+  }, [databaseActivity, tasks, workspaceId, executing]);
 
   const targetRequest = useRef(0);
   const openWorkspaceTarget = useCallback(
@@ -2889,7 +2926,7 @@ export function ExtremeCoreView() {
   );
 
   const retryingWorkspaces = useRef(new Set<string>());
-  const chatVisible = active && !mainView && !historyOpen;
+  const chatVisible = active && !databaseOpen && !mainView && !historyOpen;
   const workConnection = useWorkReconnect(chatVisible, retryingWorkspaces);
   const { reconnect, reconnecting } = workConnection;
   const attempt = workConnection.running;
@@ -3025,9 +3062,11 @@ export function ExtremeCoreView() {
       const source = (card?.originMessageId
         ? preceding.find((item) => item.role === "user" && item.id === card.originMessageId)
         : undefined) ?? preceding.reverse().find((item) => item.role === "user");
-      if (source) void retryConversation(source, card, assistant);
+      if (source && databaseOpen) {
+        database?.send({ text: source.text, selection: selectionFromStore(), context: "", only: false });
+      } else if (source) void retryConversation(source, card, assistant);
     },
-    [retryConversation],
+    [database, databaseOpen, selectionFromStore, retryConversation],
   );
 
   const askServiceIntent = useCallback(
@@ -3165,7 +3204,12 @@ export function ExtremeCoreView() {
     return true;
   }, []);
 
+  const pastedDrafts = useRef(new Set<string>());
+  useEffect(() => {
+    if (!draft) pastedDrafts.current.delete(workspaceId ?? "__welcome__");
+  }, [draft, workspaceId]);
   const handlePasteText = useCallback((pasted: string) => {
+    pastedDrafts.current.add(useExtremeStore.getState().workspaceId ?? "__welcome__");
     if (Array.from(pasted.trim()).length <= CONTEXT_TEXT_FILE_THRESHOLD) return false;
     return addTextCard({ id: crypto.randomUUID(), kind: "paste", text: pasted });
   }, [addTextCard]);
@@ -3368,7 +3412,7 @@ export function ExtremeCoreView() {
   };
 
   const taskTools = useTaskTools({
-    visible: active && !mainView,
+    visible: active && !databaseOpen && !mainView,
     busy: asking || executing || workspaceRunning || currentApprovals.length > 0 ||
       Boolean(staleTask) || stopping || attachmentSendState?.phase === "uploading",
     draft, onDraft: setDraft, onCard: addTextCard, notify: setNotice,
@@ -3382,6 +3426,7 @@ export function ExtremeCoreView() {
   return (
     /* 主题提在根节点：气泡、输入、附件、弹窗共用同一套深色 token。 */
     <ConfigProvider theme={antdThemeFor(dark)}>
+    <DatabaseContext.Provider value={databaseContext}>
     <div
       className="extreme-core absolute inset-0 z-20 flex flex-col overflow-hidden text-fg"
       /*
@@ -3400,7 +3445,7 @@ export function ExtremeCoreView() {
          */
         if (event.dataTransfer.items.length === 0 && event.dataTransfer.types.length === 0) return;
         event.preventDefault();
-        if (reconnecting) { event.dataTransfer.dropEffect = "none"; return; }
+        if (databaseOpen || reconnecting) { event.dataTransfer.dropEffect = "none"; return; }
         event.dataTransfer.dropEffect = "copy";
         setDragOver(true);
       }}
@@ -3412,7 +3457,7 @@ export function ExtremeCoreView() {
       onDrop={(event) => {
         event.preventDefault();
         setDragOver(false);
-        if (reconnecting) return;
+        if (databaseOpen || reconnecting) return;
         // 文件夹会被递归展开成相对路径；没有 Entry API 时退回普通文件列表。
         void collectDropped(event.dataTransfer).then((entries) => {
           if (entries.length > 0) addFiles(entries);
@@ -3421,6 +3466,19 @@ export function ExtremeCoreView() {
     >
 
       {workConnection.editor}
+      {slowTask && <SlowQueryDialog key={slowTask.owner} task={slowTask} optimize={sql => {
+        slowTask.analysisDraft = true;
+        const owner = slowTask.owner;
+        const state = useExtremeStore.getState();
+        const old = state.workspaceId === owner ? state.draft :
+          state.workspaces.find(entry => entry.id === owner)?.draft;
+        const prompt = [old, t("只分析以下慢查询，给出索引、过滤条件和执行计划优化建议，不要执行 SQL。"), sql]
+          .filter(Boolean).join("\n");
+        if (state.workspaceId === owner) setDraft(prompt);
+        else { state.setDraftTextFor(owner, prompt); openWorkspace(owner); }
+        setMainView(null);
+        if (paneOverlay || paneView === "expanded") collapsePane();
+      }}/>}
       {chatVisible && !chatSearchOpen && <ReconnectFocus chatRoot={chatContentRef} />}
       {cleanupOffer && (
         <ConfirmDialog
@@ -3512,7 +3570,7 @@ export function ExtremeCoreView() {
             unreadIds={unreadIds}
             outputStyle={chatPrefs.output}
             onOutputStyleChange={setOutputStyle}
-            hasContext={hasContext}
+            hasContext={hasContext && !(workspaceId && databaseActivity[workspaceId])}
             onClearCurrent={clearContext}
             hidden={Boolean(mainView) && !automationOpen && !securityOpen && !sidebarPreview}
             preview={railCollapsed && sidebarPreview}
@@ -3527,17 +3585,20 @@ export function ExtremeCoreView() {
             }}
             automationOpen={automationOpen}
             automationJobs={automations.jobs}
-            automationId={automations.selected}
             securityOpen={securityOpen}
-            securityCount={securityCenter.data.incidents.filter(unresolved).length}
             securityWatches={securityCenter.data.watches}
-            securityId={securityCenter.selected}
             onOpenSecurity={(id) => {
               setSidebarPreview(false);
               if (!securityOpen) securityCenter.show();
               securityCenter.setTab("watch");
               securityCenter.select(id);
               openContentPage("security");
+            }}
+            onNewOnDatabase={(profileId, name) => {
+              setSidebarPreview(false);
+              composerFocusOnReturn.current = null;
+              useExtremeStore.getState().addDatabaseWorkspace(profileId, name);
+              setMainView(null);
             }}
             onNewOnServer={(targetServerId) => {
               setSidebarPreview(false);
@@ -3555,7 +3616,7 @@ export function ExtremeCoreView() {
                 void enterExtremeForServer(target, { newWorkspace: true });
               }
             }}
-            onOpenWorkspacePane={(tab) => {
+            onOpenWorkspacePane={databaseOpen ? undefined : (tab) => {
               setSidebarPreview(false);
               const wasManaging = Boolean(mainView);
               setMainView(null);
@@ -3632,7 +3693,7 @@ export function ExtremeCoreView() {
           {/*
            * 断连与重连反馈：新任务居中展示，已有对话置于右上角。
            */}
-          <ServerConnectionPopover
+          {databaseOpen ? <DatabaseStatus task={database} toggle={togglePane} /> : <ServerConnectionPopover
             centered={welcome}
             disconnected={!sessionId && !reconnecting && Boolean(workspaceId || serverId)}
             reconnectedName={workConnection.success}
@@ -3645,7 +3706,7 @@ export function ExtremeCoreView() {
             onCredential={workConnection.onCredential}
             onReconnect={reconnect}
             onSelectServer={() => openContentPage("new-task")}
-          />
+          />}
           {/*
            * 本地历史保存失败（配额满 / 被禁用）：明确告诉用户"现在能看，重启后
            * 可能没有"。以前这个错误被吞掉，最容易出现"聊了一下午，重开全没了"。
@@ -3684,6 +3745,7 @@ export function ExtremeCoreView() {
            */}
           {welcome && (
             <WelcomeIntro
+              database={databaseOpen ? server || t("数据库") : undefined}
               hasServer={Boolean(serverId || sessionId)}
               onNewTask={() => openContentPage("new-task")}
               attachmentCount={panelAttachments.length}
@@ -3716,12 +3778,12 @@ export function ExtremeCoreView() {
             stickToBottom={stickToBottom}
             atBottom={atBottom}
             scrollToBottom={scrollToBottom}
-            messages={messages}
-            asking={asking}
+            messages={visibleMessages}
+            asking={chatAsking}
             activeTaskId={activeTask?.id}
             suppressWait={stopping || Boolean(staleTask) || Boolean(activeTask?.sessionId && !sessionId)}
             uncertainTaskId={staleTask ?? (activeTask?.sessionId && !sessionId ? activeTask.id : undefined)}
-            taskRunning={asking || executing || workspaceRunning}
+            taskRunning={chatRunning}
             attachments={attachments}
             sessionTasks={sessionTasks}
             openArtifact={openArtifact}
@@ -3803,13 +3865,14 @@ export function ExtremeCoreView() {
             planTaskStatus={planCard ? sessionTasks[planCard.taskId]?.status : undefined}
             planOperations={planCard ? sessionTasks[planCard.taskId]?.steps : undefined}
             onFocusStep={focusPlanStep}
-            queueItems={currentQueue}
-            running={asking || workspaceRunning || executing || currentApprovals.length > 0}
+            queueItems={database?.queueItems ?? currentQueue}
+            running={chatRunning || currentApprovals.length > 0}
             waitingLabel={activeTask?.goal?.trim() || activeTask?.title?.trim() || null}
-            onMoveUp={moveSendUp}
+            onMoveUp={database ? id => database.changeQueue(id, "up") : moveSendUp}
             onEdit={editQueuedSend}
-            onInlineEdit={updateSendText}
+            onInlineEdit={database ? (id, text) => database.changeQueue(id, "edit", text) : updateSendText}
             onDrop={(id) => {
+              if (database) return database.changeQueue(id, "remove");
               if (attachmentSendState?.phase === "uploading" && attachmentSendState.queueId === id) {
                 attachmentSendState.cancel();
               } else {
@@ -3817,17 +3880,33 @@ export function ExtremeCoreView() {
               }
             }}
             onRetry={retrySend}
-            onSteerNow={(item) => void steerQueuedSend(item)}
+            onSteerNow={database ? (database.canSteer ? item => database.changeQueue(item.id, "steer") : undefined) : item => void steerQueuedSend(item)}
             changedFilesCount={workspaceChangedFilesCount}
             changedFiles={workspaceChangedFiles}
             onSelectChangedFile={(taskId, changeId) => openChanges(taskId, changeId)}
             onOpenChangesPane={openAllChanges}
           />
 
+          {database?.review && <div role="alert" className="mx-6 flex items-center gap-2 text-12 text-warning">
+            {database.review}
+            <button type="button" className="ml-auto shrink-0 hover:underline" disabled={!database.canResume}
+              onClick={() => database.resumeQueue()}>{t("已核对，继续")}</button>
+          </div>}
+          {database?.connectionNotice && <div role="status" className="mx-6 flex items-center gap-2 text-12 text-warning">
+            {database.connectionNotice}
+            <button type="button" className="ml-auto shrink-0 hover:underline" onClick={() => {
+              database.connectionNotice = ""; database.update();
+            }}>{t("关闭")}</button>
+          </div>}
+          {database && <DatabaseApproval task={database} />}
           <ComposerPanel
-            extraCommands={taskTools.commands}
-            extraSources={taskTools.sources}
-            taskTools={<TaskToolsPanel tools={taskTools}/>}
+            databasePermissions={databaseOpen ? <DatabasePermissions key={workspaceId} task={database}/> : undefined}
+            extraCommands={databaseOpen ? [
+              { key: "query", name: t("新建查询"), action: () => { database?.newQuery(); setPaneView("split"); } },
+              { key: "inspect", name: t(database?.redis ? "检查键数量和过期时间分布" : "列出数据库和表") },
+            ] : taskTools.commands}
+            extraSources={databaseOpen ? [{ key: "query", name: t("查询工作区"), action: () => setPaneView("split") }] : taskTools.sources}
+            taskTools={databaseOpen ? undefined : <TaskToolsPanel tools={taskTools}/>}
             draft={draft}
             attachmentSendState={attachmentSendState}
             onDismissAttachmentSend={() => {
@@ -3856,9 +3935,33 @@ export function ExtremeCoreView() {
                 return { ...current, [workspaceId]: next };
               });
             }}
-            onDraftChange={setDraft}
+            onDraftChange={value => {
+              if (!value) {
+                pastedDrafts.current.delete(workspaceId ?? "__welcome__");
+                if (database) database.analysisDraft = false;
+              }
+              setDraft(value);
+            }}
             onPasteText={handlePasteText}
             onSend={(text, selection, modeOverride) => {
+              if (databaseOpen) {
+                if (!workspaceId || database?.owner !== workspaceId) return;
+                const context = [
+                  ...currentTextCards.map(card => card.text),
+                  ...(chatPrefs.context === "picked" ? chatPrefs.picked.map(item => item.detail) : []),
+                ].join("\n");
+                const queuedBefore = database.queued;
+                if (database.send({
+                  analysisOnly: database.analysisDraft || currentTextCards.some(card => card.analysisOnly),
+                  text: text || context, selection, context: text ? context : "", only: chatPrefs.context !== "session",
+                }, modeOverride ?? sendWhileRunning)) {
+                  database.analysisDraft = false;
+                  if (database.queued > queuedBefore) setForegroundEnqueueNonce(n => n + 1);
+                  setDraft("");
+                  setTextCardsByWorkspace(previous => ({ ...previous, [workspaceId]: [] }));
+                }
+                return;
+              }
               const ownerKey = useExtremeStore.getState().workspaceId ?? "__welcome__";
               if (sendingByWorkspaceRef.current.has(ownerKey)) {
                 if (!stagingWorkspacesRef.current.has(ownerKey)) {
@@ -3868,7 +3971,8 @@ export function ExtremeCoreView() {
               }
               const pasted = (textCardsByWorkspace[ownerKey] ?? []).filter((card) => card.kind === "paste");
               const requestText = [text, ...pasted.map((card) => card.text)].filter(Boolean).join("\n");
-              if (wantsWatch(requestText)) {
+              const typed = !pastedDrafts.current.has(ownerKey) && !currentTextCards.length && !composerAttachments.length;
+              if (typed && wantsWatch(text)) {
                 const current = useExtremeStore.getState();
                 const owner = current.workspaceId ?? current.ensureWorkspace();
                 securityCenter.show(requestText, () => {
@@ -3932,10 +4036,10 @@ export function ExtremeCoreView() {
                 },
               }).finally(release);
             }}
-            onCancel={stopRun}
-            busy={canStop}
+            onCancel={databaseOpen ? () => database?.stop() : stopRun}
+            busy={databaseOpen ? Boolean(database?.busy) : canStop}
             onOpenAttachments={() => openPaneTab("attachments")}
-            onOpenChangesPane={openAllChanges}
+            onOpenChangesPane={databaseOpen ? undefined : openAllChanges}
             onClearContext={clearContext}
             onNewWorkspace={() => {
               openContentPage("new-task");
@@ -3980,12 +4084,16 @@ export function ExtremeCoreView() {
             onClearFocus={() => setFocusId(null)}
             permission={permission}
             onPermissionChange={setPermission}
-            onManagePermissions={() => openContentPage("permissions")}
-            connected={Boolean(sessionId)}
-            reconnectStatus={reconnectStatus}
+            onManagePermissions={databaseOpen ? undefined : () => openContentPage("permissions")}
+            connected={databaseOpen ? Boolean(database?.target && !database.connecting && !database.sampling && !database.review && (!database.watch || database.busy)) : Boolean(sessionId)}
+            reconnectStatus={databaseOpen ? undefined : reconnectStatus}
             onCancelReconnect={attempt ? workConnection.cancel : undefined}
-            hasServer={Boolean(serverId || sessionId)}
+            hasServer={databaseOpen || Boolean(serverId || sessionId)}
             onSendBlocked={() => {
+              if (databaseOpen) {
+                setNotice(t("请先连接数据库"));
+                return;
+              }
               if (!serverId && !sessionId) {
                 setNotice(t("未连接服务器：请先选择或添加一台服务器后再发送。"));
               } else {
@@ -4002,18 +4110,18 @@ export function ExtremeCoreView() {
             onProviderChange={setProviderId}
             modelSettings={modelSettings}
             onModelSettingChange={setModelSetting}
-            running={asking || executing || workspaceRunning}
+            running={chatRunning}
             sendWhileRunning={sendWhileRunning}
             onSendWhileRunningChange={setSendWhileRunning}
             maxRows={welcome ? Math.min(6, composerMaxRows) : composerMaxRows}
             minRows={welcome ? 1 : 2}
             suspended={Boolean(mainView)}
-            mcp={mcpCapabilities}
+            mcp={databaseOpen ? undefined : mcpCapabilities}
             onOpenMcpMarket={() => {
               setMcpTab("market");
               openContentPage("mcp");
             }}
-            onManageMcp={() => {
+            onManageMcp={databaseOpen ? undefined : () => {
               setMcpTab("connections");
               openContentPage("mcp");
             }}
@@ -4096,7 +4204,15 @@ export function ExtremeCoreView() {
           )}
         </main>
 
-        {paneShown && (
+        {database && paneShown && !mainView && !(database.proposal && (paneOverlay || paneView === "expanded")) && (
+          <DatabasePane key={database.owner} task={database} width={paneFit} overlay={paneOverlay}
+            expanded={paneView === "expanded"} onQuote={(text, analysisOnly) => {
+              addTextCard({ id: crypto.randomUUID(), kind: "quote", text, analysisOnly });
+              if (paneOverlay || paneView === "expanded") collapsePane();
+              focusComposerEnd();
+            }}/>
+        )}
+        {!databaseOpen && paneShown && (
           <WorkspacePanel
             sessionId={sessionId}
             serverName={server ?? ""}
@@ -4394,6 +4510,7 @@ export function ExtremeCoreView() {
         <FilePreviewModal source={filePreview} onClose={() => setFilePreview(null)} />
       )}
     </div>
+    </DatabaseContext.Provider>
     </ConfigProvider>
   );
 }

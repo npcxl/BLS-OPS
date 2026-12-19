@@ -23,6 +23,7 @@ import {
   mergeHistory,
 } from "./task-view";
 
+const HISTORY_LIMIT = 200;
 const KINDS = ["all", "deploy", "query", "probe", "build", "automation"] as const;
 const STATUSES = ["all", "running", "waiting", "interrupted", "success", "failed", "cancelled"] as const;
 
@@ -86,6 +87,8 @@ export function TaskHistoryPanel({
   const layer = useOverlayLayer(open, "history");
   const panelRef = useRef<HTMLDivElement>(null);
   const [records, setRecords] = useState<ExtremeTaskRecord[]>([]);
+  const loadSequence = useRef(0);
+  const minimumLoad = useRef(0);
   const [kind, setKind] = useState<string>("all");
   const [status, setStatus] = useState<string>("all");
   const [server, setServer] = useState<string>("all");
@@ -105,16 +108,24 @@ export function TaskHistoryPanel({
 
   /** 只查「全部」：类型 / 状态 / 服务器都在合并之后做，避免筛选与实时状态打架。 */
   const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    const request = ++loadSequence.current;
+    // 打开或手动重试立即作废更早的请求。后台轮询在返回时推进序号，
+    // 避免读取耗时超过 4 秒时，每个响应都被下一轮尚未完成的请求丢弃。
+    if (!silent) {
+      minimumLoad.current = request;
+      setLoading(true);
+    }
     try {
-      const list = await opsApi.extremeTaskList({ limit: 200 });
+      const list = await opsApi.extremeTaskList({ limit: HISTORY_LIMIT });
+      if (request < minimumLoad.current) return;
       setRecords(list);
       setError(null);
     } catch (cause) {
+      if (request < minimumLoad.current) return;
       setError(cause instanceof Error ? cause : new Error(String(cause)));
-    } finally {
-      if (!silent) setLoading(false);
     }
+    minimumLoad.current = request;
+    setLoading(false);
   }, []);
 
   // 打开就拉一次；之后**无条件**轮询，后台新建的任务不用重开面板也能出现。
@@ -122,7 +133,10 @@ export function TaskHistoryPanel({
     if (!open) return undefined;
     void load();
     const timer = window.setInterval(() => void load(true), 4000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      minimumLoad.current = ++loadSequence.current;
+    };
   }, [open, load]);
 
   const liveTasks = useExtremeStore((state) => state.tasks);
@@ -133,15 +147,13 @@ export function TaskHistoryPanel({
     [records, liveTasks, hiddenIds],
   );
 
-  const servers = useMemo(
-    () => [...new Set(mergedAll.map((record) => record.server).filter(Boolean))].sort(),
-    [mergedAll],
-  );
-
-  // 选中的服务器不在列表里了（记录被删 / 换了库）：回到「全部」，避免空列表。
-  useEffect(() => {
-    if (server !== "all" && !servers.includes(server)) setServer("all");
-  }, [server, servers]);
+  const servers = useMemo(() => {
+    const names = new Set(mergedAll.map((record) => record.server).filter(Boolean));
+    // 最近一批记录可能暂时没有选中的服务器，轮询不能扩大用户的筛选范围。
+    if (server !== "all") names.add(server);
+    return [...names].sort();
+  }, [mergedAll, server]);
+  const hasFilters = kind !== "all" || status !== "all" || server !== "all";
 
   const visible = useMemo(
     () => filterHistory(mergedAll, { kind, status, server }),
@@ -325,7 +337,13 @@ export function TaskHistoryPanel({
             )}
             {error && <div className="p-2"><ErrorState error={error} onRetry={() => void load()} /></div>}
             {!loading && !error && visible.length === 0 && (
-              <EmptyState className="px-3 py-6" title={t("还没有任务记录")} description={t("发起一次部署或检测后，这里会留下每一步的真实输出。")} />
+              <EmptyState
+                className="px-3 py-6"
+                title={t(hasFilters ? "当前筛选无匹配任务" : "还没有任务记录")}
+                description={hasFilters
+                  ? t("仅筛选最近加载的历史记录（最多 {{limit}} 条）和实时任务。", { limit: HISTORY_LIMIT })
+                  : t("发起一次部署或检测后，这里会留下每一步的真实输出。")}
+              />
             )}
             <ul>
               {visible.map((record) => (

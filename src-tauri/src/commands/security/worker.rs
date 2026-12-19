@@ -3,7 +3,6 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use tauri::Emitter;
 
-const COLLECT: &str = include_str!("../../../../scripts/security/openresty/collect.py");
 #[derive(Clone)]
 struct Job {
     id: String,
@@ -17,6 +16,8 @@ struct Job {
     mail: i64,
     ai: bool,
     last_read: i64,
+    issue: String,
+    last_attempt: i64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -29,6 +30,26 @@ pub(super) fn samples(report: &Value) -> Result<Vec<Sample>> {
             matches!(
                 signal.as_str(),
                 "sqli_blocked"
+                    | "http_flood"
+                    | "distributed_flood"
+                    | "syn_flood"
+                    | "port_scan"
+                    | "account_change"
+                    | "ssh_after_failures"
+                    | "waf_rce"
+                    | "waf_file"
+                    | "waf_xss"
+                    | "waf_ssrf"
+                    | "nginx_inactive"
+                    | "systemd_inactive"
+                    | "container_unstable"
+                    | "container_unhealthy"
+                    | "container_stopped"
+                    | "container_exit"
+                    | "node_not_ready"
+                    | "pod_crashloop"
+                    | "pod_image_pull"
+                    | "pod_failed"
                     | "sqli_suspected"
                     | "waf_blocked"
                     | "waf_suspected"
@@ -64,7 +85,7 @@ pub(super) fn samples(report: &Value) -> Result<Vec<Sample>> {
 fn scheduled(c: &Connection) -> Result<Vec<Job>> {
     let now = AppDb::now();
     let mut stmt = c.prepare(
-        "SELECT id,server_id,binding,revision,source,path,cursor,threshold,mail,ai!='',last_read
+        "SELECT id,server_id,binding,revision,source,path,cursor,threshold,mail,ai!='',last_read,issue,last_attempt
         FROM security_watch WHERE enabled=1 AND last_attempt<?1 ORDER BY last_attempt LIMIT 12",
     )?;
     let jobs = stmt
@@ -81,6 +102,8 @@ fn scheduled(c: &Connection) -> Result<Vec<Job>> {
                 mail: r.get(8)?,
                 ai: r.get(9)?,
                 last_read: r.get(10)?,
+                issue: r.get(11)?,
+                last_attempt: r.get(12)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -88,20 +111,33 @@ fn scheduled(c: &Connection) -> Result<Vec<Job>> {
 }
 
 async fn read(state: &AppState, j: &Job) -> Result<Value> {
-    let sid = {
+    let candidates = {
         let c = state.db.open()?;
         ensure!(
             identity(&c, &j.server)? == j.binding,
             "服务器配置已变化，请重新授权"
         );
-        session(&c, &j.server)?
+        session_candidates(&c, &j.server)?
     };
-    ensure!(state.ssh.is_connected(&sid).await, "SSH 连接已断开");
-    let cursor: Value = serde_json::from_str(&j.cursor)?;
+    // A saved session can outlive its transport. Try another live session
+    // for this exact server identity before reporting a local interruption.
+    let mut live = None;
+    for id in candidates {
+        if state.ssh.is_connected(&id).await {
+            live = Some(id);
+            break;
+        }
+    }
+    let sid = live.context("ops_ssh_waiting")?;
+    let cursor: Value = if service_source(&j.source) && !j.issue.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&j.cursor)?
+    };
     remote(
         state,
         &sid,
-        COLLECT,
+        collector(&j.source),
         json!({"path":j.path,"source":j.source,"cursor":cursor,"once":false}),
         12,
     )
@@ -119,7 +155,7 @@ struct Observation {
 
 fn record(c: &Connection, j: &Job, event: Sample, now: i64) -> Result<bool> {
     let Sample(signal, ip, basis, site, route, reference, slot, amount) = event;
-    let health = signal.starts_with("collection_");
+    let health = signal.starts_with("collection_") || service_source(&j.source);
     let previous = c
         .query_row(
             "SELECT id,count,severity,evidence,muted_until,baseline FROM security_incident
@@ -181,7 +217,16 @@ fn record(c: &Connection, j: &Job, event: Sample, now: i64) -> Result<bool> {
         1
     } else if health
         || signal == "sqli_suspected"
-        || signal == "waf_suspected"
+        || signal.starts_with("waf_")
+        || matches!(
+            signal.as_str(),
+            "port_scan"
+                | "syn_flood"
+                | "distributed_flood"
+                | "http_flood"
+                | "account_change"
+                | "ssh_after_failures"
+        )
         || count >= j.threshold
         || deviation
         || signal == "service_failure"
@@ -206,11 +251,10 @@ fn record(c: &Connection, j: &Job, event: Sample, now: i64) -> Result<bool> {
     Ok(changed)
 }
 
-fn save(state: &AppState, j: &Job, report: Result<Value>) -> Result<bool> {
-    let mut c = state.db.open()?;
+fn save(c: &mut Connection, j: &Job, report: Result<Value>) -> Result<bool> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM security_watch WHERE id=?1 AND revision=?2 AND enabled=1 AND cursor=?3)",
-        params![j.id,j.revision,j.cursor],|r|r.get(0))?;
+    let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM security_watch WHERE id=?1 AND revision=?2 AND enabled=1 AND cursor=?3 AND last_attempt=?4)",
+        params![j.id,j.revision,j.cursor,j.last_attempt],|r|r.get(0))?;
     if !current {
         return Ok(false);
     }
@@ -238,46 +282,51 @@ fn save(state: &AppState, j: &Job, report: Result<Value>) -> Result<bool> {
                 String::new()
             };
             let found = !events.is_empty();
-            let mut degraded = !issue.is_empty();
+            if service_source(&j.source) && r["comparable"] == true && j.issue.is_empty() {
+                // Resolve each object separately, only when its fault is absent
+                // in two successful observations. Other objects can still be down.
+                notify |= tx.execute(
+                    "UPDATE security_incident SET status='recovered'
+                     WHERE watch_id=?1 AND status IN ('open','ack')
+                     AND (signal||'/'||site) NOT IN (
+                         SELECT value FROM json_each(?2,'$.seen')
+                         UNION SELECT value FROM json_each(?3,'$.seen')
+                     )",
+                    params![j.id, j.cursor, r["cursor"].to_string()],
+                )? > 0;
+            }
+            // Keep real observations even in the first batch after a reconnect.
             for event in events {
-                if event.0.starts_with("collection_") {
-                    degraded = true;
-                }
                 notify |= record(&tx, j, event, now)?;
             }
-            if invalid > 0 || !gap.is_empty() {
+            // A rotated file or backlog after sleep is a local coverage gap.
+            // Surface it on the task without sending a second disconnect alert.
+            let resumed = j.issue == "ops_ssh_waiting" || now - j.last_read > 90_000;
+            let local_gap = resumed && matches!(gap, "backlog" | "rotated");
+            if invalid > 0 || (!gap.is_empty() && !local_gap) {
                 notify |= record(&tx, j, health("collection_gap", now), now)?;
             }
-            if !degraded {
-                let restored = {
-                    let mut s=tx.prepare("SELECT id FROM security_incident WHERE watch_id=?1 AND signal='collection_disconnected'
-                        AND status IN ('open','ack') AND last_seen<?2")?;
-                    let ids = s
-                        .query_map(params![j.id, now - 45000], |r| r.get::<_, String>(0))?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    ids
-                };
-                for id in restored {
-                    tx.execute(
-                        "UPDATE security_incident SET status='recovered' WHERE id=?1",
-                        [&id],
-                    )?;
-                    if j.mail >= 2 {
-                        notify::incident(&tx, &id, "recovered")?;
-                    }
-                    notify = true;
-                }
-            }
+            // Retain historical incidents, but close them silently after a
+            // successful read. No server recovery can be inferred from this.
+            notify |= tx.execute(
+                "UPDATE security_incident SET status='recovered'
+                 WHERE watch_id=?1 AND signal='collection_disconnected' AND status IN ('open','ack')",
+                [&j.id],
+            )? > 0;
+            notify |= j.issue != issue;
             tx.execute("UPDATE security_watch SET last_read=?2,cursor=?3,issue=?4,last_event=CASE WHEN ?5 THEN ?2 ELSE last_event END WHERE id=?1",
                 params![j.id,now,r["cursor"].to_string(),issue,found])?;
         }
         Err(e) => {
-            tx.execute(
-                "UPDATE security_watch SET issue=?2 WHERE id=?1",
-                params![j.id, e.to_string()],
-            )?;
-            if now - j.last_read >= 120000 {
-                notify |= record(&tx, j, health("collection_disconnected", now), now)?;
+            // No observation means no evidence of a host outage. Keep the
+            // cursor and last successful read intact, regardless of downtime.
+            let issue = e.to_string();
+            if j.issue != issue {
+                tx.execute(
+                    "UPDATE security_watch SET issue=?2 WHERE id=?1",
+                    params![j.id, issue],
+                )?;
+                notify = true;
             }
         }
     }
@@ -298,7 +347,30 @@ fn health(reason: &str, now: i64) -> Sample {
     )
 }
 
+// Older releases queued both disconnect and recovery messages for failed
+// desktop reads. Cancel only unsent jobs, preserving delivery history.
+fn cancel_legacy_disconnects(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "UPDATE notify_job SET status='cancelled',reason='OPS 采集状态仅在本机显示'
+         WHERE status='queued' AND owner!='automation' AND event IN
+             (SELECT id FROM security_incident WHERE signal='collection_disconnected');
+         UPDATE security_outbox SET state='cancelled',reason='OPS 采集状态仅在本机显示'
+         WHERE state='queued' AND incident_id IN
+             (SELECT id FROM security_incident WHERE signal='collection_disconnected');
+         UPDATE security_incident SET ai_state='' WHERE signal='collection_disconnected' AND ai_state='queued';"
+    )?;
+    Ok(())
+}
+
 pub fn start_security_workers(state: AppState, app: AppHandle) {
+    if state
+        .db
+        .open()
+        .and_then(|c| cancel_legacy_disconnects(&c))
+        .is_err()
+    {
+        eprintln!("[security] 旧采集通知清理失败，投递时仍会过滤");
+    }
     tauri::async_runtime::spawn(notify::dispatch(state.clone()));
     let model = state.clone();
     let mail_state = state.clone();
@@ -330,7 +402,7 @@ pub fn start_security_workers(state: AppState, app: AppHandle) {
                 .and_then(|c| scheduled(&c))
                 .unwrap_or_default();
             let mut occupied = std::collections::HashSet::new();
-            for job in jobs {
+            for mut job in jobs {
                 if !occupied.insert(job.server.clone()) {
                     continue;
                 }
@@ -338,14 +410,15 @@ pub fn start_security_workers(state: AppState, app: AppHandle) {
                     break;
                 };
                 let Ok(c) = state.db.open() else { break };
-                if c.execute("UPDATE security_watch SET last_attempt=?2 WHERE id=?1 AND revision=?3 AND enabled=1",
-                    params![job.id,now,job.revision]).ok()!=Some(1){continue}
+                if c.execute("UPDATE security_watch SET last_attempt=?2 WHERE id=?1 AND revision=?3 AND enabled=1 AND last_attempt=?4",
+                    params![job.id,now,job.revision,job.last_attempt]).ok()!=Some(1){continue}
+                job.last_attempt = now;
                 let state = state.clone();
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let _permit = permit;
                     let report = read(&state, &job).await;
-                    match save(&state, &job, report) {
+                    match state.db.open().and_then(|mut c| save(&mut c, &job, report)) {
                         Ok(true) => {
                             let _ = app.emit("security-changed", &job.server);
                         }
@@ -359,4 +432,204 @@ pub fn start_security_workers(state: AppState, app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(4)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (Connection, Job) {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(include_str!("../../db/security.sql"))
+            .unwrap();
+        c.execute_batch(
+            "ALTER TABLE security_watch ADD COLUMN channels TEXT NOT NULL DEFAULT '[]'",
+        )
+        .unwrap();
+        c.execute_batch(include_str!("../../db/notification_channels.sql"))
+            .unwrap();
+        c.execute_batch(
+            "INSERT INTO notify_channel(id,name,kind,created) VALUES('a','mail','smtp',0);
+             INSERT INTO security_watch(id,server_id,binding,revision,source,path,enabled,threshold,mail,ai,channels,last_read)
+             VALUES('w','s','binding','rev','auth','/var/log/auth.log',1,3,2,'enabled',json_array('a'),1);"
+        ).unwrap();
+        let job = scheduled(&c).unwrap().pop().unwrap();
+        (c, job)
+    }
+
+    fn count(c: &Connection, sql: &str) -> i64 {
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn missing_transport_timeout_and_log_errors_never_send() {
+        let (mut c, mut j) = fixture();
+        for error in [
+            "ops_ssh_waiting",
+            "OPS 未收到 SSH 执行结果，服务器状态未确认",
+            "日志不可读",
+            "需要远端 Python 3.8+",
+        ] {
+            assert!(save(&mut c, &j, Err(anyhow::anyhow!(error))).unwrap());
+            j = scheduled(&c).unwrap().pop().unwrap();
+            assert_eq!(j.issue, error);
+            assert_eq!(j.last_read, 1);
+            assert_eq!(j.cursor, "{}");
+            assert!(!save(&mut c, &j, Err(anyhow::anyhow!(error))).unwrap());
+        }
+        assert_eq!(count(&c, "SELECT count(*) FROM security_incident"), 0);
+        assert_eq!(count(&c, "SELECT count(*) FROM notify_job"), 0);
+        assert_eq!(count(&c, "SELECT count(*) FROM security_outbox"), 0);
+    }
+
+    #[test]
+    fn reconnect_after_sleep_keeps_real_failed_logins_but_does_not_send_for_backlog() {
+        let (mut c, j) = fixture();
+        let report = json!({"events":[["ssh_failure","192.0.2.3","direct","","","",1700000000,5]],
+            "cursor":{"inode":"a","offset":50},"gap":"backlog"});
+        save(&mut c, &j, Ok(report)).unwrap();
+        assert_eq!(count(&c, "SELECT count(*) FROM security_incident"), 1);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM notify_job n JOIN security_incident i ON i.id=n.event
+            WHERE i.signal='ssh_failure' AND n.phase='P2' AND n.status='queued'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn old_disconnect_and_recovery_are_cancelled_without_affecting_automation_or_history() {
+        let (mut c, j) = fixture();
+        record(
+            &c,
+            &j,
+            health("collection_disconnected", AppDb::now()),
+            AppDb::now(),
+        )
+        .unwrap();
+        c.execute_batch(
+            "INSERT INTO security_outbox(id,incident_id,phase,state,destination,next_at)
+                SELECT 'old',id,'recovered','queued','a',0 FROM security_incident;
+             INSERT INTO notify_job(id,owner,event,phase,channel,label,status,summary,due,updated,dedup)
+                VALUES ('auto','automation','task','Automation success','a','test','queued','',0,0,'task');
+             INSERT INTO security_outbox(id,incident_id,phase,state,destination,next_at)
+                SELECT 'sent',id,'P2','accepted','a',0 FROM security_incident;"
+        ).unwrap();
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM notify_job WHERE status='queued'"),
+            2
+        );
+        cancel_legacy_disconnects(&c).unwrap();
+        save(
+            &mut c,
+            &j,
+            Ok(json!({"events":[],"cursor":{"inode":"a","offset":8}})),
+        )
+        .unwrap();
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM security_incident WHERE status='recovered' AND ai_state=''"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM notify_job WHERE owner='w' AND status!='cancelled'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM security_outbox WHERE state='cancelled' AND id='old'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM security_outbox WHERE state='accepted'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM notify_job WHERE status='queued' AND owner='automation'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn late_failure_cannot_replace_newer_poll_state() {
+        let (mut c, j) = fixture();
+        c.execute("UPDATE security_watch SET last_attempt=2", [])
+            .unwrap();
+        assert!(!save(&mut c, &j, Err(anyhow::anyhow!("ops_ssh_waiting"))).unwrap());
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM security_watch WHERE issue!=''"),
+            0
+        );
+    }
+
+    #[test]
+    fn service_probes_reject_noncanonical_targets_and_preserve_confirmed_failures() {
+        assert!(validate_target("systemd", "systemd:sshd.service"));
+        assert!(validate_target("docker", "docker:web-1"));
+        assert!(validate_target("kubernetes", "kubernetes:prod"));
+        assert!(!validate_target("kubernetes", "kubernetes:--help"));
+        assert!(!validate_target("docker", "docker:web; echo"));
+        assert!(!validate_target("systemd", "systemd:../other.service"));
+        assert!(!validate_target("nginx", "systemd:nginx.service"));
+        let (mut c, mut j) = fixture();
+        c.execute(
+            "UPDATE security_watch SET source='docker',path='docker:*'",
+            [],
+        )
+        .unwrap();
+        j.source = "docker".into();
+        let report = json!({"cursor":{"inode":"docker","offset":0},"events":[["container_unhealthy","","unverified","front-web","unhealthy","",1700000000,1],["container_unhealthy","","unverified","other","unhealthy","",1700000000,1]]});
+        save(&mut c, &j, Ok(report)).unwrap();
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM notify_job WHERE phase='P2' AND status='queued'"
+            ),
+            1
+        );
+        let j = scheduled(&c).unwrap().pop().unwrap();
+        save(&mut c, &j, Err(anyhow::anyhow!("ops_ssh_waiting"))).unwrap();
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM security_incident WHERE status='open'"
+            ),
+            2
+        );
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM notify_job WHERE status='merged'"),
+            1
+        );
+        let j = scheduled(&c).unwrap().pop().unwrap();
+        save(
+            &mut c,
+            &j,
+            Ok(json!({"cursor":{"inode":"docker","offset":0,"seen":[]},"events":[],"comparable":false})),
+        )
+        .unwrap();
+        let j = scheduled(&c).unwrap().pop().unwrap();
+        save(&mut c, &j, Ok(json!({"cursor":{"inode":"docker","offset":0,"seen":["container_unhealthy/other"]},"events":[],"comparable":true}))).unwrap();
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM security_incident WHERE status='recovered'"
+            ),
+            1
+        );
+    }
 }

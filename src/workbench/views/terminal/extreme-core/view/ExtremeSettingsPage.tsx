@@ -760,6 +760,22 @@ export function ExtremeSettingsPage({
               onChange={(value: number) => settings.update({ commandTimeoutSeconds: value })}
             />
           </Row>
+          <Row label={t("数据库慢查询提醒")}
+            hint={t("数据库任务中的 SQL 超过此时间会询问是否停止，提醒最晚在超时前出现。")}>
+            <SelectBox testId="database-slow" value={settings.databaseSlowSeconds}
+              options={[2, 5, 10, 15, 30].map(value => ({ value, label: t("{{n}} 秒", { n: value }) }))}
+              onChange={value => settings.update({ databaseSlowSeconds: value })} />
+          </Row>
+          <Row label={t("数据库查询超时")}
+            hint={t("超时自动请求取消，取此处和连接超时设置中较短的时间。继续等待不会延长上限。")}>
+            <SelectBox testId="database-timeout" value={settings.databaseTimeoutSeconds}
+              options={[10, 15, 30, 60, 120, 300].map(value => ({ value, label: t("{{n}} 秒", { n: value }) }))}
+              onChange={value => settings.update({ databaseTimeoutSeconds: value })} />
+          </Row>
+          <Toggle label={t("模型发起只读 SQL 前确认")}
+            description={t("关闭后允许只读 SQL 自动执行并将结果发送给模型。写入和删除始终单独确认。")}
+            checked={settings.databaseConfirmRead}
+            onChange={value => settings.update({ databaseConfirmRead: value })} />
           <Row
             label={t("审批等待超时")}
             hint={t("写/危险操作挂起等待人工确认的最长时间；选「不超时」将一直等待直到你操作或取消。")}

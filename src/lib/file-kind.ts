@@ -78,6 +78,7 @@ export type FileIconKey =
   | "certificate"
   // ops & deployment
   | "docker"
+  | "kubernetes"
   | "nginx"
   | "systemd"
   | "config"

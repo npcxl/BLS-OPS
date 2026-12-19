@@ -1,6 +1,9 @@
 import { createContext, isValidElement, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, Terminal } from "@/components/icons";
+import { Check, Copy, Terminal, FileCode2 } from "@/components/icons";
+import { DatabaseContext } from "./database-context";
+import "./database-code.css";
+import { SqlText } from "./SqlText";
 import { Tooltip } from "@/components/ui/tooltip";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 
@@ -26,13 +29,20 @@ function extractCodeLanguage(children: ReactNode): string {
   return /\blanguage-([a-z0-9_+#.-]+)/i.exec(className ?? "")?.[1]?.toLowerCase() ?? "";
 }
 
-export function ReplyCodeBlock({ children }: { children?: ReactNode }) {
+export function SqlBlock({ sql, allowDraft = true }: { sql: string; allowDraft?: boolean }) {
+  return <ReplyCodeBlock allowDraft={allowDraft}><code className="language-sql">{sql}</code></ReplyCodeBlock>;
+}
+
+export function ReplyCodeBlock({ children, allowDraft = true }: { children?: ReactNode; allowDraft?: boolean }) {
   const { t } = useTranslation();
   const openTerminal = useContext(ReplyTerminalContext);
   const codeRef = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number>(0);
   const language = extractCodeLanguage(children);
+  const { task } = useContext(DatabaseContext);
+  const isSql = ["sql", "mysql", "postgres", "postgresql", "sqlite", "pgsql"].includes(language);
+  const source = isSql && isValidElement<{ children?: ReactNode }>(children) ? children.props.children : undefined;
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
@@ -41,6 +51,11 @@ export function ReplyCodeBlock({ children }: { children?: ReactNode }) {
       <div className="extreme-core-reply-code-head">
         <span className="extreme-core-reply-code-lang">{language || "text"}</span>
         <div className="extreme-core-reply-code-actions">
+          {allowDraft && isSql && task?.target && !task.redis && <button type="button"
+            className="extreme-core-reply-copy" disabled={task.connecting} onClick={() => {
+              const text = codeRef.current?.textContent;
+              if (text) task.newQuery(text);
+            }}><FileCode2 size={12}/>{t("新建查询")}</button>}
           {openTerminal && SHELL_LANGUAGES.has(language.toLowerCase()) && (
             <Tooltip label={t("打开终端")}>
               <button type="button" className="extreme-core-reply-copy" aria-label={t("打开终端")} onClick={openTerminal}>
@@ -57,8 +72,7 @@ export function ReplyCodeBlock({ children }: { children?: ReactNode }) {
               onClick={() => {
                 const text = codeRef.current?.textContent;
                 if (!text) return;
-                void copyTextWithFeedback(text);
-                setCopied(true);
+                void copyTextWithFeedback(text).then(setCopied);
                 window.clearTimeout(timerRef.current);
                 timerRef.current = window.setTimeout(() => setCopied(false), 1600);
               }}
@@ -69,7 +83,9 @@ export function ReplyCodeBlock({ children }: { children?: ReactNode }) {
           </Tooltip>
         </div>
       </div>
-      <pre ref={codeRef} className="select-menu">{children}</pre>
+      <pre ref={codeRef} className={isSql ? "select-menu extreme-query-code" : "select-menu"}>
+        {typeof source === "string" ? <code className="language-sql"><SqlText text={source}/></code> : children}
+      </pre>
     </div>
   );
 }

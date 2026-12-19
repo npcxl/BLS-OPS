@@ -311,6 +311,23 @@
     opacity: 0.45;
   }
 
+  .page-tabs--category {
+    gap: 5px;
+    min-height: 50px;
+    padding: 9px 0;
+  }
+
+  .page-tabs--category > [role="tab"] {
+    gap: 7px;
+    min-height: 32px;
+    padding: 7px 12px;
+    border: 0;
+  }
+
+  @container (max-width: 620px) {
+    .page-tabs--category > [role="tab"] { padding-inline: 9px; }
+  }
+
   .page-tab-count {
     padding: 0 5px;
     border-radius: var(--radius-badge);

@@ -260,7 +260,7 @@ export function ProjectView({ tab }: { tab: WorkspaceTab }) {
         <div className="project-main flex min-h-0 min-w-0 flex-1 flex-col">
           {/* 5 个分类：项目 / 待确认 / 应用服务 / 基础设施 / 基本信息 */}
           <PageTabs
-            className="project-category-tabs"
+            className="page-tabs--category project-category-tabs"
             value={activeTab}
             onChange={setActiveTab}
             label={t("Project categories")}

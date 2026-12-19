@@ -45,6 +45,7 @@ import type { ProviderSetup } from "@/workbench/ai-provider-presets";
 import { useFreeIds } from "@/stores/free-models";
 
 export interface ComposerPanelProps {
+  databasePermissions?: React.ReactNode;
   extraCommands?: PromptBarCommand[];
   extraSources?: PromptBarSource[];
   taskTools?: React.ReactNode;
@@ -307,7 +308,7 @@ function ContextSelects({
  * - 选中的模型 / 强度在**发送时**落到 store，`ask` 读最新值发请求。
  */
 export function ComposerPanel({
-  extraCommands, extraSources, taskTools,
+  databasePermissions, extraCommands, extraSources, taskTools,
   draft,
   attachmentSendState,
   onDismissAttachmentSend,
@@ -475,7 +476,7 @@ export function ComposerPanel({
     : t(running ? "正在计算上下文用量…" : "暂无上下文用量");
 
   const sources = useMemo<PromptBarSource[]>(
-    () => [
+    () => databasePermissions ? extraSources ?? [] : [
       {
         key: "attachments",
         name: t("附件"),
@@ -485,15 +486,17 @@ export function ComposerPanel({
       },
       ...(extraSources ?? []),
     ],
-    [t, extraSources],
+    [t, databasePermissions, extraSources],
   );
 
   const commands = useMemo<PromptBarCommand[]>(
     () => [
       ...(extraCommands ?? []),
+      ...(databasePermissions ? [] : [
       { key: "inspect", name: t("巡检这台服务器，给出结论"), description: t("CPU、内存、磁盘与关键服务") },
       { key: "logs", name: t("排查最近的错误日志"), description: t("定位报错并说明原因") },
       { key: "deploy", name: t("生成更新部署计划"), description: t("只生成计划，不执行") },
+      ]),
       ...(onOpenChangesPane
         ? [
             {
@@ -545,7 +548,7 @@ export function ComposerPanel({
           ]
         : []),
     ],
-    [t, extraCommands, onOpenChangesPane, onManagePermissions, onManageMcp, onClearContext, onNewWorkspace, hasContext, busy],
+    [t, databasePermissions, extraCommands, onOpenChangesPane, onManagePermissions, onManageMcp, onClearContext, onNewWorkspace, hasContext, busy],
   );
 
   /**
@@ -682,7 +685,7 @@ export function ComposerPanel({
             const removed = selectedAttachments.filter((name) => !files.includes(name));
             for (const name of removed) onRemoveAttachment(name);
           }}
-          placeholder={reconnectStatus ? t("连接恢复后即可输入，草稿已保留") : t("描述要做什么，或把文件拖到这里")}
+          placeholder={databasePermissions ? t("描述数据库运维需求…") : reconnectStatus ? t("连接恢复后即可输入，草稿已保留") : t("描述要做什么，或把文件拖到这里")}
           sources={sources}
           commands={commands}
           onAttach={() => {
@@ -722,7 +725,7 @@ export function ComposerPanel({
           sendDisabledReason={
             waitingForUpload
               ? t("等待附件上传")
-              : hasServer
+              : databasePermissions ? t("请先连接数据库") : hasServer
                 ? t("服务器未连接，重新连接后才能发送")
                 : t("未连接服务器，请先选择或添加一台服务器后再发送")
           }
@@ -1034,11 +1037,11 @@ export function ComposerPanel({
               </button>
             ))}
           </ComposerMenu>
-          <PermissionSelect
+          {databasePermissions ?? <PermissionSelect
             permission={permission}
             onChange={onPermissionChange}
             onManage={() => onManagePermissions?.()}
-          />
+          />}
           {mcp && (
             <ComposerMcpMenu
               state={mcp}

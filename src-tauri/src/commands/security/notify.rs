@@ -132,7 +132,8 @@ async fn deliver(
     if channel.starts_with("security-smtp:") {
         let (cfg, key) = mail::config(&state.db.open()?)?.context("邮件配置不可用")?;
         ensure!(channel == key, "邮件配置已改变");
-        return mail::send(&cfg, &key, subject, summary, id, submitted).await;
+        let notice = mail_view::queued(&state.db.open()?, id, cfg.include_ip)?;
+        return mail::send(&cfg, &key, &notice, id, submitted).await;
     }
     let raw =
         crate::keyring::read_secret(channel).map_err(|_| anyhow::anyhow!("无法读取渠道凭据"))?;
@@ -388,23 +389,22 @@ pub(crate) fn queue(
 }
 
 pub(super) fn incident(c: &Connection, id: &str, phase: &str) -> Result<()> {
-    let (server,watch,signal,site,route,count,channels):(String,String,String,String,String,i64,String)=c.query_row(
-        "SELECT i.server_id,i.watch_id,i.signal,i.site,i.route,i.count,w.channels FROM security_incident i JOIN security_watch w ON i.watch_id=w.id WHERE i.id=?1",
-        [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+    let (server,watch,signal,site,route,count,channels,source):(String,String,String,String,String,i64,String,String)=c.query_row(
+        "SELECT i.server_id,i.watch_id,i.signal,i.site,i.route,i.count,w.channels,w.source FROM security_incident i JOIN security_watch w ON i.watch_id=w.id WHERE i.id=?1",
+        [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
     let ids: Vec<String> = serde_json::from_str(&channels)?;
+    // Merge one fleet-wide failure into a single notification per watch and
+    // signal, while retaining one incident per affected container or pod.
+    let dedup = if service_source(&source) {
+        format!("{watch}:{signal}:{phase}")
+    } else {
+        format!("{watch}:{site}:{route}:{signal}:{phase}")
+    };
     let summary = format!(
         "服务器 {server}\n事件 {id}\n信号 {signal} · 至少 {count} 次\n{} · 请在安全中心核对证据",
         chrono::Utc::now().to_rfc3339()
     );
-    queue(
-        c,
-        &ids,
-        &watch,
-        id,
-        phase,
-        &summary,
-        &format!("{watch}:{site}:{route}:{signal}:{phase}"),
-    )
+    queue(c, &ids, &watch, id, phase, &summary, &dedup)
 }
 
 struct Pending {
@@ -418,7 +418,7 @@ fn next(c: &Connection) -> Result<Option<Pending>> {
     let row=c.query_row("SELECT n.id,n.channel,n.phase,n.summary,n.attempts FROM notify_job n JOIN notify_channel h ON h.id=n.channel
         LEFT JOIN security_incident i ON i.id=n.event LEFT JOIN security_watch w ON w.id=i.watch_id
         WHERE n.status='queued' AND n.due<=?1 AND h.enabled=1 AND
-        (n.owner='automation' OR (w.enabled=1 AND i.muted_until<=?1 AND i.status NOT IN ('closed','false_positive')
+        (n.owner='automation' OR (i.signal!='collection_disconnected' AND w.enabled=1 AND i.muted_until<=?1 AND i.status NOT IN ('closed','false_positive')
         AND w.mail>=i.severity AND (n.phase='recovered' OR (i.status!='recovered' AND n.phase='P'||i.severity))))
         ORDER BY n.due LIMIT 1",[AppDb::now()],|r|Ok(Pending{id:r.get(0)?,channel:r.get(1)?,phase:r.get(2)?,summary:r.get(3)?,attempts:r.get(4)?})).optional()?;
     if let Some(ref r) = row {

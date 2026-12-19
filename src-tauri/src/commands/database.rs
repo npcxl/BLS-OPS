@@ -7,6 +7,7 @@ use futures_util::FutureExt;
 use tauri::State;
 
 use super::open_db;
+use crate::database::chat_access::{classify, Access, ChatAccess};
 use crate::database::runtime::ProfileRuntime;
 use crate::database::session::SessionEntry;
 use crate::database::{
@@ -491,6 +492,107 @@ pub async fn db_read_cell(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
+pub async fn db_chat_connect(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<DbSessionInfo, DbErrorInfo> {
+    let plan = plan_for(&state, &profile_id)?;
+    state.database.open_chat_session(plan).await
+}
+
+#[tauri::command]
+pub fn db_chat_query_kind(sql: String) -> Result<Access, DbErrorInfo> {
+    classify(&sql)
+}
+
+#[tauri::command]
+pub async fn db_chat_query_start(
+    state: State<'_, AppState>,
+    session_id: String,
+    sql: String,
+    budget: Option<QueryBudget>,
+    access: ChatAccess,
+) -> Result<query::QueryStarted, DbErrorInfo> {
+    let kind = classify(&sql)?;
+    let owner = state.database.session(&session_id).await?;
+    let plan = plan_for(&state, &owner.profile_id)?;
+    access.check(&owner.profile_id, plan.profile.read_only, kind)?;
+    if kind == Access::Delete
+        && access.delete_confirmation.as_deref() != Some(plan.profile.name.as_str())
+    {
+        return Err(DbErrorInfo::new("permission", "删除前必须确认当前连接名称"));
+    }
+    let read_runtime = owner
+        .chat_runtime
+        .get()
+        .cloned()
+        .ok_or_else(|| DbErrorInfo::new("permission", "需要独立的数据库任务连接"))?;
+    if plan.profile.updated_at != access.revision
+        || read_runtime.endpoint.profile.updated_at != access.revision
+        || owner.info().await.current_database != access.database
+    {
+        return Err(DbErrorInfo::new(
+            "permission",
+            "连接或当前数据库已变更，请重新确认",
+        ));
+    }
+    let limit = std::time::Duration::from_millis(
+        access
+            .timeout_ms
+            .clamp(1000, 600000)
+            .min(plan.profile.query_timeout_ms),
+    );
+    // Never promote a read session to writable. Each approved write gets a
+    // separate single-use connection, bound to the reviewed database.
+    let (session, runtime) = if kind == Access::Read {
+        if !owner.read_only_enforced {
+            return Err(DbErrorInfo::new(
+                "permission",
+                "此引擎无法强制只读，已拒绝任务查询",
+            ));
+        }
+        (owner.clone(), read_runtime)
+    } else {
+        let pair = tokio::time::timeout(
+            limit,
+            state
+                .database
+                .isolated_chat_connection(plan, &session_id, access.database.as_deref()),
+        )
+        .await
+        .map_err(|_| DbErrorInfo::new("timeout", "建立写入连接超时，未执行语句"))??;
+        let current = state.database.session(&session_id).await?;
+        if !Arc::ptr_eq(&current, &owner)
+            || current.info().await.current_database != access.database
+        {
+            return Err(DbErrorInfo::new(
+                "permission",
+                "数据库会话已变更，未执行写入",
+            ));
+        }
+        pair
+    };
+    let mut budget = ResolvedBudget::resolve(budget.as_ref());
+    budget.max_rows = budget.max_rows.min(50);
+    budget.max_bytes = budget.max_bytes.min(65536);
+    let started = state
+        .database
+        .queries
+        .start(query::StartQueryRequest {
+            session,
+            runtime,
+            sql,
+            budget,
+        })
+        .await?;
+    state
+        .database
+        .queries
+        .arm_deadline(started.query_id.clone(), limit);
+    Ok(started)
+}
+
+#[tauri::command]
 pub async fn db_query_start(
     state: State<'_, AppState>,
     session_id: String,
@@ -501,7 +603,9 @@ pub async fn db_query_start(
         return Err(DbErrorInfo::new("query", "SQL 不能为空"));
     }
     let (session, runtime) = session_and_runtime(&state, &session_id).await?;
-
+    if session.chat_runtime.get().is_some() {
+        return Err(DbErrorInfo::new("permission", "请使用数据库任务查询入口"));
+    }
     // 只读连接 + 产品没有只读事务（Doris/StarRocks）：服务器不会拒绝写语句，
     // 只能在入口逐条拦截。**这是客户端保障**，界面必须如实说明。
     if session.read_only && !session.read_only_enforced {
@@ -1175,6 +1279,27 @@ pub async fn db_redis_key_delete(
 }
 
 #[tauri::command]
+pub async fn db_chat_redis_expire(
+    state: State<'_, AppState>,
+    profile_id: String,
+    db_index: i64,
+    key: String,
+    ttl_ms: i64,
+    access: ChatAccess,
+) -> Result<(), DbErrorInfo> {
+    let plan = plan_for(&state, &profile_id)?;
+    if plan.profile.updated_at != access.revision || access.database != Some(db_index.to_string()) {
+        return Err(DbErrorInfo::new("permission", "Redis 连接或库已变更"));
+    }
+    access.check(&profile_id, plan.profile.read_only, Access::Change)?;
+    if ttl_ms <= 0 {
+        return Err(DbErrorInfo::new("permission", "TTL must be positive"));
+    }
+    let session = redis_session_for(&state, &profile_id).await?;
+    session.expire_key(db_index, &key, Some(ttl_ms)).await
+}
+
+#[tauri::command]
 pub async fn db_redis_key_expire(
     state: State<'_, AppState>,
     profile_id: String,
@@ -1213,6 +1338,23 @@ pub async fn db_redis_publish(
 ) -> Result<i64, DbErrorInfo> {
     let session = redis_session_for(&state, &profile_id).await?;
     session.publish(db_index, &channel, &message).await
+}
+
+#[tauri::command]
+pub async fn db_chat_redis_subscribe(
+    state: State<'_, AppState>,
+    profile_id: String,
+    db_index: i64,
+    channel: String,
+    on_message: tauri::ipc::Channel<serde_json::Value>,
+    access: ChatAccess,
+) -> Result<String, DbErrorInfo> {
+    let plan = plan_for(&state, &profile_id)?;
+    if plan.profile.updated_at != access.revision || access.database != Some(db_index.to_string()) {
+        return Err(DbErrorInfo::new("permission", "Redis 连接或库已变更"));
+    }
+    access.check(&profile_id, plan.profile.read_only, Access::Listen)?;
+    db_redis_subscribe(state, profile_id, db_index, channel, on_message).await
 }
 
 /// 订阅：后台长任务把消息经 Channel 推给前端；返回 sub_id。

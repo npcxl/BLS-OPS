@@ -146,12 +146,10 @@ function TaskSidebarInner({
   onOpenAutomations,
   automationJobs,
   automationOpen,
-  automationId,
   securityOpen,
-  securityCount,
   securityWatches,
-  securityId,
   onOpenSecurity,
+  onNewOnDatabase,
   onNewOnServer,
   onOpenWorkspacePane,
   activePaneTab,
@@ -194,13 +192,11 @@ function TaskSidebarInner({
   onOpenAutomations?: (id: string | null) => void;
   automationJobs?: Automation[];
   automationOpen?: boolean;
-  automationId?: string | null;
   securityOpen?: boolean;
-  securityCount?: number;
   securityWatches?: Watch[];
-  securityId?: string | null;
   onOpenSecurity?: (id: string | null) => void;
   /** 在指定服务器上直接新建一条任务。 */
+  onNewOnDatabase?: (profileId: string, name: string) => void;
   onNewOnServer?: (serverId: string) => void;
   /** 快捷打开右侧工作区面板（终端 / 远程文件 / 实时日志 / 文件变更 / 浏览器）。 */
   onOpenWorkspacePane?: (tab: WorkspacePane) => void;
@@ -314,7 +310,10 @@ function TaskSidebarInner({
     return () => cancelAnimationFrame(raf);
   }, [editing]);
 
+  const groupKey = (entry?: ExtremeWorkspace) => entry?.databaseProfileId
+    ? `database:${entry.databaseProfileId}` : entry?.serverId ?? "unlinked";
   const subtitle = (entry: ExtremeWorkspace) => {
+    if (entry.databaseProfileId) return entry.server;
     if (!entry.serverId) return t("未关联服务器");
     return duplicatedNames.has(entry.server) && entry.host
       ? `${entry.server} · ${entry.host}`
@@ -338,10 +337,12 @@ function TaskSidebarInner({
     () => entries.filter((entry) => Boolean(runningIds?.has(entry.id))).length,
     [entries, runningIds],
   );
-  const showTaskFilters = !collapsed && (activeCount > 0 || attentionCount > 0);
-  const effectiveTaskFilter: TaskFilter = showTaskFilters ? taskFilter : "all";
+  // 数量归零时保留用户选中的状态，只有主动收起侧栏才清除隐藏筛选。
+  const effectiveTaskFilter = collapsed ? "all" : taskFilter;
+  const showActive = activeCount > 0 || effectiveTaskFilter === "active";
+  const showAttention = attentionCount > 0 || effectiveTaskFilter === "attention";
   const { folded: foldedServers, toggle: toggleServer } =
-    useServerFolds(currentId, current?.serverId ?? "unlinked", effectiveTaskFilter);
+    useServerFolds(currentId, groupKey(current), effectiveTaskFilter);
 
   const visible = effectiveTaskFilter === "all"
     ? entries
@@ -356,7 +357,7 @@ function TaskSidebarInner({
 
   const grouped = new Map<string, ExtremeWorkspace[]>();
   for (const entry of unpinnedVisible) {
-    const key = entry.serverId ?? "unlinked";
+    const key = groupKey(entry);
     grouped.set(key, [...(grouped.get(key) ?? []), entry]);
   }
   // 服务器分组按名称稳定排序（未关联放最后；同名服务器按最近活跃排前），避免不同服务器任务交替活动时整组上下互跳。
@@ -499,7 +500,13 @@ function TaskSidebarInner({
       },
     ];
     const quickItems: ContextMenuItem[] = [];
-    if (entry.serverId && onNewOnServer) {
+    const profileId = entry.databaseProfileId;
+    if (profileId && onNewOnDatabase) {
+      quickItems.push({
+        id: "new-on-database", label: t("在此数据库新建任务"), icon: CopyPlus, disabled: busy,
+        onSelect: () => onNewOnDatabase(profileId, entry.server),
+      });
+    } else if (entry.serverId && onNewOnServer) {
       const targetServerId = entry.serverId;
       quickItems.push({
         id: "new-on-server",
@@ -509,7 +516,7 @@ function TaskSidebarInner({
         onSelect: () => onNewOnServer(targetServerId),
       });
     }
-    if (onOpenHistory) {
+    if (onOpenHistory && !profileId) {
       quickItems.push({
         id: "open-history",
         label: t("查看历史与产物"),
@@ -522,7 +529,7 @@ function TaskSidebarInner({
     }
     if (entry.id === currentId) {
       base.push({ separator: true });
-      base.push({
+      if (!profileId) base.push({
         id: "output",
         label: t("输出偏好"),
         icon: FileText,
@@ -587,10 +594,10 @@ function TaskSidebarInner({
             </button>
           </div>
           {onOpenAutomations && <AutomationMenu jobs={automationJobs ?? []} open={!!automationOpen}
-            selected={automationId} onSelect={onOpenAutomations} />}
+            onSelect={onOpenAutomations} />}
           {onOpenSecurity && <SecurityMenu watches={securityWatches ?? []} open={!!securityOpen}
-            count={securityCount ?? 0} selected={securityId} onSelect={onOpenSecurity} />}
-          {showTaskFilters && (
+            onSelect={onOpenSecurity} />}
+          {(showActive || showAttention) && (
             <div className="flex shrink-0 px-2 pb-2">
               <div
                 className="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] bg-fg/[0.04] p-0.5"
@@ -600,8 +607,8 @@ function TaskSidebarInner({
                 {(
                   [
                     ["all", t("全部"), entries.length],
-                    ...(activeCount > 0 ? [["active", t("运行中"), activeCount] as const] : []),
-                    ...(attentionCount > 0 ? [["attention", t("待关注"), attentionCount] as const] : []),
+                    ...(showActive ? [["active", t("运行中"), activeCount] as const] : []),
+                    ...(showAttention ? [["attention", t("待关注"), attentionCount] as const] : []),
                   ] as const
                 ).map(([key, label, count]) => (
                   <button
@@ -717,8 +724,8 @@ function TaskSidebarInner({
         aria-label={t("任务")}
       >
         {visible.length === 0 && effectiveTaskFilter !== "all" && (
-          <li className="px-3 py-4 text-center text-11 text-fg-subtle">
-            {t("没有匹配的任务")}
+          <li role="status" className="px-3 py-4 text-center text-11 text-fg-subtle">
+            {t(effectiveTaskFilter === "active" ? "暂无运行中的任务" : "暂无待关注的任务")}
           </li>
         )}
         {rows.map((row) => {
@@ -733,6 +740,7 @@ function TaskSidebarInner({
           }
           if (row.kind === "group") {
             const id = row.entry.serverId;
+            const profileId = row.entry.databaseProfileId;
             return (
               <ServerFolderRow
                 key={`group-${row.key}`}
@@ -740,7 +748,11 @@ function TaskSidebarInner({
                 expanded={!foldedServers.has(row.key)}
                 onToggle={() => toggleServer(row.key)}
                 reconnecting={Boolean(id && id === reconnectServerId)}
-                onNew={id && onNewOnServer ? () => onNewOnServer(id) : undefined}
+                database={Boolean(profileId)}
+                engine={row.entry.databaseEngine}
+                onNew={profileId && onNewOnDatabase
+                  ? () => onNewOnDatabase(profileId, row.entry.server)
+                  : id && onNewOnServer ? () => onNewOnServer(id) : undefined}
                 busy={busy}
               />
             );

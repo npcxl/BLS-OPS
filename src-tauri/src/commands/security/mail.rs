@@ -16,6 +16,8 @@ pub struct MailConfig {
     host: String,
     sender: String,
     recipient: String,
+    #[serde(default, rename = "includeIp")]
+    pub(super) include_ip: bool,
 }
 
 pub(super) fn config(c: &Connection) -> Result<Option<(MailConfig, String)>> {
@@ -75,8 +77,7 @@ async fn command(s: &mut Stream, text: &str, code: u16) -> Result<String> {
 pub(super) async fn send(
     cfg: &MailConfig,
     key: &str,
-    subject: &str,
-    body: &str,
+    notice: &mail_view::Notice,
     id: &str,
     submitted: &AtomicBool,
 ) -> Result<()> {
@@ -118,17 +119,9 @@ pub(super) async fn send(
     command(&mut s, &format!("MAIL FROM:<{}>", cfg.sender), 250).await?;
     command(&mut s, &format!("RCPT TO:<{}>", cfg.recipient), 250).await?;
     command(&mut s, "DATA", 354).await?;
-    let encoded = STANDARD.encode(body);
-    let content = encoded
-        .as_bytes()
-        .chunks(76)
-        .map(|chunk| String::from_utf8_lossy(chunk).to_string())
-        .collect::<Vec<_>>()
-        .join("\r\n");
-    let msg=format!("Date: {}\r\nFrom: {}\r\nTo: {}\r\nSubject: {}\r\nMessage-ID: <{}@{}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n.",
-        chrono::Utc::now().to_rfc2822(),cfg.sender,cfg.recipient,subject,id,cfg.host,content);
+    let msg = notice.message(&cfg.sender, &cfg.recipient, &cfg.host, id);
     submitted.store(true, Ordering::SeqCst);
-    command(&mut s, &msg, 250).await?;
+    command(&mut s, &format!("{msg}."), 250).await?;
     let _ = s.get_mut().write_all(b"QUIT\r\n").await;
     Ok(())
 }
@@ -149,8 +142,7 @@ pub async fn security_mail(
                 send(
                     &cfg,
                     &key,
-                    "BLS-OPS security notification check",
-                    "这是一封由用户主动发送的安全中心测试邮件。",
+                    &mail_view::test_notice(cfg.include_ip),
                     &uid(),
                     &sent,
                 ),
@@ -218,8 +210,7 @@ struct Letter {
     id: String,
     config: MailConfig,
     key: String,
-    subject: String,
-    body: String,
+    notice: mail_view::Notice,
     attempts: i64,
 }
 fn next(c: &Connection) -> Result<Option<Letter>> {
@@ -227,27 +218,25 @@ fn next(c: &Connection) -> Result<Option<Letter>> {
         return Ok(None);
     };
     let now = AppDb::now();
-    let letter=c.query_row("SELECT o.id,o.attempts,o.phase,i.signal,i.count,i.id,i.server_id,i.last_seen
+    let row:Option<(String,i64,String)>=c.query_row("SELECT o.id,o.attempts,i.id
         FROM security_outbox o JOIN security_incident i ON i.id=o.incident_id JOIN security_watch w ON w.id=i.watch_id
-        WHERE o.state='queued' AND o.next_at<=?1 AND o.destination=?2 AND w.enabled=1 AND w.mail>=i.severity
+        WHERE o.state='queued' AND i.signal!='collection_disconnected' AND o.next_at<=?1 AND o.destination=?2 AND w.enabled=1 AND w.mail>=i.severity
         AND i.muted_until<=?1 AND i.status NOT IN ('closed','false_positive')
         AND (o.phase='recovered' OR (i.status!='recovered' AND o.phase='P'||i.severity))
-        ORDER BY i.severity,o.next_at LIMIT 1",params![now,key],|r|{
-            let phase:String=r.get(2)?;
-            let signal:String=r.get(3)?;
-            let incident:String=r.get(5)?;
-            let server:String=r.get(6)?;
-            let count:i64=r.get(4)?;
-            let time:i64=r.get(7)?;
-            let when=chrono::DateTime::<chrono::Utc>::from_timestamp_millis(time).map(|t|t.to_rfc3339()).unwrap_or_default();
-            Ok(Letter{id:r.get(0)?,attempts:r.get(1)?,config:cfg,key:key.clone(),
-                subject:format!("[BLS-OPS] {phase} {signal}"),
-                body:format!("安全中心 · {phase}\n服务器编号 {server}\n事件 {incident}\n信号 {signal}\n最近观测 {when}\n观测下界 {count} 次\n请打开 Work 安全中心核对。该信号本身不能证明入侵成功。")})
-        }).optional()?;
-    if let Some(ref l) = letter {
-        if c.execute("UPDATE security_outbox SET state='sending',attempts=attempts+1 WHERE id=?1 AND state='queued'",[&l.id])?==0{return Ok(None)}
-    }
-    Ok(letter)
+        ORDER BY i.severity,o.next_at LIMIT 1",params![now,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    let Some((id, attempts, event)) = row else {
+        return Ok(None);
+    };
+    let notice = mail_view::incident(c, &event, cfg.include_ip)?;
+    let letter = Letter {
+        id,
+        attempts,
+        config: cfg,
+        key,
+        notice,
+    };
+    if c.execute("UPDATE security_outbox SET state='sending',attempts=attempts+1 WHERE id=?1 AND state='queued'",[&letter.id])?==0 { return Ok(None); }
+    Ok(Some(letter))
 }
 
 pub(super) async fn run(state: AppState) {
@@ -265,7 +254,7 @@ pub(super) async fn run(state: AppState) {
         let submitted = AtomicBool::new(false);
         let result = tokio::time::timeout(
             Duration::from_secs(25),
-            send(&l.config, &l.key, &l.subject, &l.body, &l.id, &submitted),
+            send(&l.config, &l.key, &l.notice, &l.id, &submitted),
         )
         .await
         .context("SMTP 超时")

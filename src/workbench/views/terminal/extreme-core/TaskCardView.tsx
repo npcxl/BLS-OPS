@@ -14,7 +14,7 @@ import { StatusBadge, StatusNotice } from "@/components/ui/status";
 import { cn } from "@/lib/cn";
 import { FileKindIcon } from "./FileKindIcon";
 import { useStepTitle } from "./step-title-i18n";
-import { TaskSteps } from "./TaskSteps";
+import { groupSteps, TaskSteps } from "./TaskSteps";
 import { isTerminal, statusLabel, type TaskStatus } from "./task";
 import {
   canResumeFromCheckpoint,
@@ -77,7 +77,14 @@ export function TaskCardView({
   const detailsId = useId();
   const Icon = KIND_ICON[task.kind] ?? Container;
   const progress = stepProgress(task.steps);
-  const failedStep = task.steps.find((step) => step.state === "failed");
+  // 重试组已有逐次状态，外层不再单独摘录早先失败的输出。
+  const groups = expanded || task.kind === "query" ? groupSteps(task.steps) : [];
+  const failedStep = groups.find(({ repeat, attempts }) =>
+    repeat === 1 && attempts[0].outcome === "failed",
+  )?.step;
+  const queryPreview = task.kind === "query" && groups.some(({ repeat, step }) =>
+    repeat === 1 && step === progress.current,
+  ) ? progress.current?.stdout : undefined;
   const running = task.status === "running" || task.status === "verifying";
   /** 计划里会改动服务器的步骤（写 / 危险）：执行前就让人看清"要动哪里"。 */
   const writes = task.steps.filter(
@@ -138,20 +145,12 @@ export function TaskCardView({
              * 只数**真正执行失败**的步骤：内部纠错 / 用户拒绝都不是"异常项"，
              * 否则一次被拦下的写操作会让"查服务"看起来出了问题。
              */}
-            {t("异常项")}：
-            {
-              task.steps.filter(
-                (step) =>
-                  step.state === "failed" &&
-                  step.category !== "internal" &&
-                  step.category !== "denied",
-              ).length
-            }
+            {t("异常项")}：{tally.failed}
           </p>
         )}
-        {task.kind === "query" && progress.current?.stdout && (
+        {queryPreview && (
           <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded-[6px] bg-surface-2 px-2 py-1 font-mono text-11 text-fg-muted">
-            {progress.current.stdout.slice(0, 600)}
+            {queryPreview.slice(0, 600)}
           </pre>
         )}
         {task.artifacts.length > 0 && (
@@ -198,7 +197,7 @@ export function TaskCardView({
           {task.steps.length === 0 ? (
             <p className="px-3 py-2 text-11 text-fg-subtle">{t("这条记录没有保存步骤")}</p>
           ) : (
-            <TaskSteps steps={task.steps} />
+            <TaskSteps groups={groups} />
           )}
           {failedStep && (
             /*

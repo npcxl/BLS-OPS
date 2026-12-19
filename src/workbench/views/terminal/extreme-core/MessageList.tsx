@@ -2,6 +2,7 @@ import { XMarkdown } from "@ant-design/x-markdown";
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -30,6 +31,8 @@ import { AgentStepRow, AgentStepRun, type AgentStepItem } from "./AgentStepRow";
 import { chatTime } from "./format-time";
 import { QuestionCard } from "./QuestionCard";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { DatabaseContext } from "./database-context";
+import { DatabaseListCard } from "./DatabaseListCard";
 import { ServiceListCard } from "./ServiceListCard";
 import { stripDuplicateServiceTables } from "./service-list-dedup";
 import {
@@ -326,6 +329,7 @@ type TurnBlock =
   | { kind: "text"; part: MessageTextPart }
   | { kind: "note"; part: MessageNotePart }
   | { kind: "question"; part: MessageQuestionPart }
+  | { kind: "database-card"; part: import("./database-turn").DatabasePart }
   | { kind: "service-list"; part: MessageServiceListPart }
   | { kind: "steps"; items: AgentStepItem[]; closed?: boolean }
   /** 平台内部纠错：命令没有执行，收纳成一条可展开的记录。 */
@@ -371,6 +375,10 @@ function turnBlocks(
       blocks.push({ kind: "question", part });
       continue;
     }
+    if (part.kind === "database-card") {
+      blocks.push({ kind: "database-card", part });
+      continue;
+    }
     if (part.kind === "service-list") {
       blocks.push({ kind: "service-list", part });
       continue;
@@ -380,7 +388,7 @@ function turnBlocks(
       taskSteps = new Map(taskFor(part.taskId)?.steps.map((step) => [step.id, step]));
       stepsByTask.set(part.taskId, taskSteps);
     }
-    const step = taskSteps.get(`agent-${part.stepIndex}`);
+    const step = taskSteps.get(`agent-${part.stepIndex}`) ?? part.databaseStep;
     const approval = approvalByStep.get(`${part.taskId}:${part.stepIndex}`);
     const previous = blocks[blocks.length - 1];
     const item: AgentStepItem = { part, step, approval };
@@ -533,6 +541,7 @@ function TurnTimeline({
    */
   const verbose = useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
   const taskFor = (id: string) => stepTask?.id === id ? stepTask : additionalTasks?.[id];
+  const { task: database } = useContext(DatabaseContext);
   const blocks = turnBlocks(parts, taskFor, approvalByStep, t, verbose);
   const turnServiceLists = blocks
     .filter((block): block is Extract<typeof block, { kind: "service-list" }> => block.kind === "service-list")
@@ -649,6 +658,9 @@ function TurnTimeline({
         />
       );
     }
+    if (block.kind === "database-card") {
+      return <DatabaseListCard key={block.part.id} card={block.part.card} fresh={revealFresh}/>;
+    }
     if (block.kind === "service-list") {
       return (
         <ServiceListCard
@@ -679,7 +691,14 @@ function TurnTimeline({
     }
     const first = block.items[0].part;
     const operationTask = taskFor(first.taskId);
-    const operationEnded = Boolean(operationTask && isTerminal(operationTask.status));
+    const databaseStep = Boolean(first.databaseStep);
+    const operationEnded = databaseStep ? database?.turn?.id !== first.taskId :
+      Boolean(operationTask && isTerminal(operationTask.status));
+    const output = first.databaseCardId ? parts.find(part => part.kind === "database-card" && part.id === first.databaseCardId) : undefined;
+    if (databaseStep && database?.statements.has(first.id)) {
+      const item = block.items[0];
+      if (item.step) item.step = { ...item.step, command: database.statements.get(first.id) };
+    }
     const planStep = plan?.taskId === first.taskId
       ? plan.value.steps.find((step) => step.id === first.planStepId)
       : undefined;
@@ -727,7 +746,10 @@ function TurnTimeline({
         batchInProgress={streaming && block === last && !block.closed}
         showLatestFinding={stageVisible && block === last && !operationEnded}
         onDecide={onDecideApproval}
-        onOpenOutput={operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
+        onOpenOutput={databaseStep
+          ? (database && output?.kind === "database-card" && output.taskId === first.taskId
+            ? () => database.showCard(output.card) : undefined)
+          : operationTask && onOpenOutput ? (stepId) => onOpenOutput(operationTask.id, stepId) : undefined}
         onOpenChanges={operationTask && onOpenChanges ? (changeId) => onOpenChanges(operationTask, changeId) : undefined}
       />
     );
@@ -1045,7 +1067,7 @@ const MessageRow = memo(function MessageRow({
   const timeline = !mine && message.parts?.length ? message.parts : null;
   const inlineSteps = timeline
     ? hasStepParts(timeline) ||
-      timeline.some((part) => part.kind === "question" || part.kind === "service-list")
+      timeline.some((part) => part.kind === "question" || part.kind === "service-list" || part.kind === "database-card")
     : false;
   /**
    * 统一用稳定的片段 ID（与 `partsOf()` 一致：`text-${message.id}`）驱动 `TurnTimeline`：
@@ -1082,7 +1104,7 @@ const MessageRow = memo(function MessageRow({
     const ids = timeline?.flatMap((part) => part.kind === "service-list" ? [part.list.listId] : []);
     return ids?.length ? new Set(ids) : undefined;
   });
-  const hasServiceList = timeline ? timeline.some((part) => part.kind === "service-list") : false;
+  const hasServiceList = timeline ? timeline.some((part) => part.kind === "service-list" || part.kind === "database-card") : false;
   const effectiveTask = stepTask ?? task;
   const effectiveTaskEnded = Boolean(effectiveTask && isTerminal(effectiveTask.status));
   /*

@@ -6,15 +6,65 @@ import { useStepTitle } from "./step-title-i18n";
 import { isTerminal } from "./task";
 import type { TaskCardModel } from "./task-view";
 
-/** A check on another connection must not stand in for a check on the changed host. */
-function sameServer(task: TaskCardModel, operation: DeployStep, check: DeployStep): boolean {
-  const operationSession = operation.sessionId || task.sessionId;
-  const checkSession = check.sessionId || task.sessionId;
-  const operationServer = operation.serverId || (operationSession === task.sessionId ? task.serverId : null);
-  const checkServer = check.serverId || (checkSession === task.sessionId ? task.serverId : null);
-  if (operationServer && checkServer) return operationServer === checkServer;
-  return Boolean(operationSession && operationSession === checkSession &&
-    (operation.server || task.server) === (check.server || task.server));
+// 部署步骤继承计划的连接。子任务或异机记录不能仅凭名称借用主任务的连接。
+function targetOf(task: TaskCardModel, step: DeployStep): string | undefined {
+  const serverId = step.serverId?.trim();
+  if (serverId) return "server:" + serverId;
+  const session = step.sessionId?.trim();
+  const differentHost = step.server && step.server !== task.server;
+  if (differentHost || step.childId || (session && session !== task.sessionId)) {
+    return session && session !== task.sessionId ? "session:" + session : undefined;
+  }
+  if (task.serverId?.trim()) return "server:" + task.serverId.trim();
+  return task.sessionId?.trim() ? "session:" + task.sessionId.trim() : undefined;
+}
+
+function verificationGroups(
+  task: TaskCardModel,
+  steps: DeployStep[],
+  operations: DeployStep[],
+  checks: DeployStep[],
+) {
+  if (!operations.length) return [{ server: undefined, checks }];
+
+  // runPlan 串行执行计划数组。Agent 事件可能乱序到达，只认原始步骤序号。
+  const plan = task.source !== "agent" && steps.every((step) => step.kind !== "tool");
+  const order = new Map<string, number | undefined>();
+  steps.forEach((step, index) => {
+    const n = plan ? index : Number(/^agent-(0|[1-9]\d*)$/.exec(step.id)?.[1]);
+    const unique = typeof step.id === "string" && step.id.trim() && !order.has(step.id);
+    order.set(step.id, unique && Number.isSafeInteger(n) ? n : undefined);
+  });
+
+  // 目标不明时单独保留缺口。任一次写入的顺序不明，不能凭数组末项推断最新变更。
+  const targets = new Map<string | DeployStep, DeployStep[]>();
+  for (const operation of operations) {
+    const target = targetOf(task, operation) ?? operation;
+    const writes = targets.get(target) ?? [];
+    writes.push(operation);
+    targets.set(target, writes);
+  }
+  return Array.from(targets, ([target, writes]) => {
+    const server = writes.find((step) => step.server)?.server;
+    let last: DeployStep | undefined;
+    let latest = -1;
+    for (const write of writes) {
+      if (deployStepOutcome(write) === "unexecuted") continue;
+      const position = order.get(write.id);
+      if (position === undefined) return { server, checks: [] };
+      if (position > latest) {
+        last = write;
+        latest = position;
+      }
+    }
+    if (!last || deployStepOutcome(last) !== "success") return { server, checks: [] };
+    return {
+      server,
+      checks: checks.filter((check) =>
+        targetOf(task, check) === target && (order.get(check.id) ?? -1) > latest,
+      ),
+    };
+  });
 }
 
 export function TaskRunResult({
@@ -29,36 +79,38 @@ export function TaskRunResult({
   if (!isTerminal(task.status)) return null;
 
   const steps = task.steps.filter((step) => step.category !== "internal");
+  // 历史任务可能按用户目标重新分类，部署计划仍保留原始步骤类型。
   const operations = steps.filter((step) =>
     step.kind === "tool" ? step.risk === "write" || step.risk === "danger"
-      : task.kind === "deploy" && step.kind !== "verify",
+      : step.kind === "up" || step.kind === "upload" || step.kind === "pull",
   );
-  const explicitChecks = steps.filter((step) => step.kind === "verify");
-  if (operations.length === 0 && explicitChecks.length === 0) return task.status === "failed" ? <RecoveryButtons task={task}/> : null;
+  if (!operations.length && !steps.some((step) => step.kind === "verify")) {
+    return task.status === "failed" ? <RecoveryButtons task={task}/> : null;
+  }
 
   const execution = distributionLabels(tallyOutcomes(operations.map((step) => deployStepOutcome(step))), t);
-  const references = new Set(
-    (task.outcome?.evidence ?? []).map((label) => {
-      const number = label.match(/^#([1-9]\d*)\s/)?.[1];
-      return number ? `agent-${Number(number) - 1}` : null;
-    }).filter(Boolean),
+  const references = new Set<string>();
+  if (operations.length && task.outcome?.level === "verified" && Array.isArray(task.outcome.evidence)) {
+    for (const label of task.outcome.evidence) {
+      if (typeof label !== "string") continue;
+      const number = Number(label.match(/^#([1-9]\d*)\s/)?.[1]);
+      if (Number.isSafeInteger(number)) references.add(`agent-${number - 1}`);
+    }
+  }
+  const checks = steps.filter((step) =>
+    step.kind === "verify" ||
+    (step.kind === "tool" && references.has(step.id) && step.risk === "read" &&
+      deployStepOutcome(step) === "success"),
   );
-  const lastWrite = [...operations].reverse().find((step) =>
-    step.kind === "tool" && deployStepOutcome(step) === "success",
-  );
-  const recordedChecks = lastWrite && task.outcome?.level === "verified"
-    ? steps.filter((step) =>
-        references.has(step.id) && step.risk === "read" && deployStepOutcome(step) === "success" &&
-        Number(step.id.slice("agent-".length)) > Number(lastWrite.id.slice("agent-".length)) &&
-        sameServer(task, lastWrite, step),
-      )
-    : [];
-  const checks = explicitChecks.length ? explicitChecks : recordedChecks;
-  const detailSteps = [...operations, ...checks];
-  const stateLabel = (step: DeployStep, check = false) => {
+  const groups = verificationGroups(task, steps, operations, checks);
+  const matched = new Set(groups.flatMap((group) => group.checks));
+  const checkSet = new Set(checks);
+  const detailSet = new Set([...operations, ...checks]);
+  const detailSteps = steps.filter((step) => detailSet.has(step));
+  const stateLabel = (step: DeployStep) => {
     const outcome = deployStepOutcome(step);
-    if (check && outcome === "success") return t("通过");
-    if (check && outcome === "failed") return t("未通过");
+    if (matched.has(step) && outcome === "success") return t("通过");
+    if (checkSet.has(step) && outcome === "failed") return t("未通过");
     return outcomeStatusText(outcome, {
       step, part: { kind: "step", id: step.id, taskId: task.id, stepIndex: 0 },
     }, t);
@@ -73,23 +125,29 @@ export function TaskRunResult({
       )}
       <div className="mt-0.5 break-words text-fg-muted">
         <span className="font-medium text-fg">{t("验证结果")}</span>{" · "}
-        {checks.length > 0
-          ? checks.map((step) => `${localize(step.title)} (${stateLabel(step, true)})`).join(" · ")
-          : (task.outcome?.level !== "verified" && task.outcome?.reason) || t("缺少可确认的验证记录")}
+        {groups.map(({ server, checks: relevant }, index) => {
+          const target = groups.length > 1 ? (server || t("目标 {{n}}", { n: index + 1 })) + " · " : "";
+          const result = relevant.map((step) => `${localize(step.title)} (${stateLabel(step)})`).join(" · ");
+          return target + (result || t("缺少可确认的验证记录"));
+        }).join(" · ")}
+        {!matched.size && task.outcome?.level !== "verified" && task.outcome?.reason &&
+          <span>{" · "}{task.outcome.reason}</span>}
       </div>
       <details className="mt-1 text-fg-muted">
         <summary className="cursor-pointer">{t("查看依据")}</summary>
         <ul className="mt-1 space-y-1">
-          {detailSteps.map((step) => {
-            const label = `${localize(step.title)} · ${stateLabel(step, checks.includes(step))}`;
+          {detailSteps.map((step, index) => {
+            const independent = checkSet.has(step) && !matched.has(step);
+            const label = `${localize(step.title)} · ${stateLabel(step)}`;
             return (
-              <li key={step.id} className="break-words">
+              <li key={step.id + ":" + index} className="break-words">
                 {onOpenOutput ? (
                   <button type="button" onClick={() => onOpenOutput(step.id)} className="max-w-full break-words text-left text-accent hover:underline">
                     {label}
                   </button>
                 ) : label}
                 {step.server && step.server !== task.server && <span>{" · "}{step.server}</span>}
+                {independent && <span>{" · "}{t("独立检查，不作为本次变更依据")}</span>}
               </li>
             );
           })}

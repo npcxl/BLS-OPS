@@ -39,6 +39,7 @@
 
 pub mod adapter;
 pub mod capability;
+pub mod chat_access;
 pub mod driver;
 pub mod engine_registry;
 pub mod export;

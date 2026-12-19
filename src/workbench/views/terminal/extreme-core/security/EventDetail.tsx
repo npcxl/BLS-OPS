@@ -1,10 +1,54 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { securityApi, type Incident } from "@/api/security-center";
-import { useExtremeStore } from "@/stores/extreme-store";
-import { MessageSquare, Sparkles } from "@/components/icons";
+import { Check, ChevronRight, Clock, Copy, MessageSquare, MoreHorizontal } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
+import { Tooltip } from "@/components/ui/tooltip";
+import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
+import { cn } from "@/lib/cn";
+import { useExtremeStore } from "@/stores/extreme-store";
+import { SecurityIcon } from "./SecurityIcon";
+import { MailPreview } from "./MailPreview";
 import { dateText, label, unresolved, type SecurityCenterState } from "./use-security";
+import { describeTarget, isService } from "./WatchTargets";
+
+function Value({ text, action }: { text: string; action: string }) {
+  return <span className="inline-flex max-w-full items-center gap-1">
+    <span className="min-w-0 select-text break-all">{text}</span>
+    <Tooltip label={action}>
+      <Button size="xs" className="w-6 p-0 text-fg-muted" aria-label={action}
+        onClick={() => void copyTextWithFeedback(text)}><Copy size={13} /></Button>
+    </Tooltip>
+  </span>;
+}
+
+function Evidence({ item }: { item: Incident }) {
+  const { t } = useTranslation();
+  return <details className="group/evidence border-t border-fg/[0.08]">
+    <summary className="flex cursor-pointer list-none items-center gap-2 py-4 font-medium [&::-webkit-details-marker]:hidden">
+      <SecurityIcon kind="evidence" small />{t("证据时间线")}
+      <span className="text-12 font-normal tabular-nums text-fg-muted">{t("{{n}} 条记录", { n: item.evidence.length })}</span>
+      <ChevronRight size={14} className="ml-auto mr-2 text-fg-muted transition-transform group-open/evidence:rotate-90" />
+    </summary>
+    <div className="pb-4 pl-7 text-12 leading-6">
+      <div className="flex flex-wrap items-center gap-x-3 text-fg-muted">
+        {t("事件编号")}<Value text={item.id} action={t("复制事件编号")} />
+      </div>
+      {item.baseline > 0 && <p className="text-fg-muted">{t("近期同类事件均值")} · {item.baseline}</p>}
+      <ol className="max-h-64 overflow-auto">
+        {item.evidence.slice().reverse().map((point, index) => <li key={index}
+          className="mt-2 flex flex-wrap items-baseline gap-x-4 border-l-2 border-fg/15 pl-3">
+          <span className="tabular-nums">{t("采集于 {{time}}", { time: dateText(point.at) })}</span>
+          <span>{t("至少 {{n}} 次", { n: point.total })}</span>
+          {point.slot > 0 && dateText(point.slot * 1000) !== dateText(point.at) &&
+            <span className="text-fg-muted">{t("统计时间")} · {dateText(point.slot * 1000)}</span>}
+          {point.reference && <span className="select-text break-all font-mono text-fg-muted">{point.reference}</span>}
+        </li>)}
+      </ol>
+    </div>
+  </details>;
+}
 
 export function EventDetail({ item, center, onChat, serverName }: {
   item: Incident; center: SecurityCenterState; onChat: (entry: Incident) => void; serverName: string;
@@ -12,79 +56,113 @@ export function EventDetail({ item, center, onChat, serverName }: {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState(false);
-  const canChat = useExtremeStore((s) => s.serverId === item.serverId || s.workspaces.some((w) => w.serverId === item.serverId));
-  const source = center.data.watches.find((w) => w.id === item.watchId && w.serverId === item.serverId);
+  const menu = useContextMenu();
+  const canChat = useExtremeStore(s => s.serverId === item.serverId || s.workspaces.some(w => w.serverId === item.serverId));
+  const source = center.data.watches.find(w => w.id === item.watchId && w.serverId === item.serverId);
   const active = unresolved(item);
-  const delivery = item.delivery.trim().split(" ");
+  const muted = item.mutedUntil > Date.now();
+  const [delivery, ...channel] = (item.delivery || "").trim().split(/\s+/);
   const change = async (action: string) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try { await securityApi.action(item.id, action); await center.refresh(); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   };
   const canAnalyze = source?.enabled && source.ai && center.data.model;
-  return <article className="min-w-0 break-words motion-safe:animate-[ops-fade_140ms_ease-out]">
-    <div className="flex flex-wrap items-center gap-2">
-      <h2 className="mr-auto min-w-0 text-[20px] font-semibold">{label(item.signal)}</h2>
-      {canChat ? <Button variant="contrast" onClick={() => onChat(item)}>
-        <MessageSquare size={14} />{t("加入对话")}
-      </Button> : <span className="text-12 text-fg-muted">{t("此服务器暂无可用对话")}</span>}
-    </div>
-    <p role="status" className="mt-2 break-all text-13 text-fg-muted">
-      {serverName} · P{item.severity} · {label(item.status)}
-      {item.mutedUntil > Date.now() && " · " + t("静默至") + " " + dateText(item.mutedUntil)}
-    </p>
-    <div className="my-4 flex flex-wrap items-center gap-2">
-      {(active ? [...(item.status === "open" ? ["ack"] : []), item.mutedUntil > Date.now() ? "unmute" : "mute", "false_positive", "closed"] : ["open"]).map((action) =>
-        <Button key={action} disabled={busy} size="sm" variant="secondary" onClick={() => void change(action)}>
-          {({ ack: t("认领"), mute: t("静默 1 小时"), unmute: t("恢复提醒"), false_positive: t("误报"), closed: t("关闭事件"), open: t("重新打开") } as Record<string, string>)[action]}
-        </Button>)}
-    </div>
-
-    {error && <p className="text-12 text-danger" role="alert">{error}</p>}
-    <dl className="my-5 grid grid-cols-[minmax(80px,18%)_minmax(0,1fr)] gap-x-4 gap-y-2 border-y border-fg/10 py-4 leading-6">
-      {[
-        [t("采集来源"), source?.path ?? t("原订阅已移除")],
-        [t("来源 IP"), item.ip && item.ip + " · " + label(item.basis)],
-        [t("访问目标"), [item.site, item.route].filter(Boolean).join(" ")],
-        [t("观测时间"), dateText(item.firstSeen) + " – " + dateText(item.lastSeen)],
-        [t("至少观测到"), item.count + " · " + t("近期同类事件均值") + " " + (item.baseline || t("样本不足"))],
-        [t("事件编号"), item.id],
-      ].filter(([, value]) => value).map(([key, value]) => <div key={key} className="contents">
-        <dt className="text-fg-muted">{key}</dt><dd className="select-text break-all">{value}</dd>
-      </div>)}
-    </dl>
-    <div className="mb-6">
-      <div className="flex flex-wrap items-center gap-2 font-medium">
-        <Sparkles size={15} />{t("AI 研判")}
-        {canAnalyze ? <Button size="sm" variant="secondary" disabled={busy || ["running", "queued"].includes(item.aiState)}
-          onClick={() => void change("analyze")}>{t("请求研判")}</Button> :
-          source && <Button size="sm" variant="secondary" onClick={() => center.edit(source)}>{t("值守设置")}</Button>}
+  const analyzing = ["running", "queued"].includes(item.aiState);
+  const disconnected = item.signal === "collection_disconnected";
+  const target = [item.site, item.route === "other" ? "" : item.route].filter(Boolean).join(" ");
+  const first = dateText(item.firstSeen);
+  const last = dateText(item.lastSeen);
+  const time = first !== "—" && first !== last ? first + " – " + last : last;
+  const actions: ContextMenuItem[] = [
+    { label: muted ? t("恢复提醒") : t("静默 1 小时"), icon: Clock, onSelect: () => void change(muted ? "unmute" : "mute") },
+    { label: t("标记为误报"), onSelect: () => void change("false_positive") },
+    { separator: true },
+    { label: t("关闭事件"), icon: Check, onSelect: () => void change("closed") },
+  ];
+  const origin = source && describeTarget(source.source, source.path);
+  return <article className="min-w-0 break-words pt-5 motion-safe:animate-[ops-fade_140ms_ease-out]">
+    <header className="flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
+        <SecurityIcon kind={item.signal} size={32} />
+        <h1 className="text-[21px] font-semibold leading-tight tracking-tight">{label(item.signal)}</h1>
+        <span className={cn("rounded-md px-1.5 py-0.5 text-11 font-semibold tabular-nums",
+          item.severity === 1 ? "bg-danger/10 text-danger" : item.severity === 2
+            ? "bg-warning/10 text-warning" : "bg-sky-500/10 text-sky-700 dark:text-sky-300")}>P{item.severity}</span>
+        <span role="status" className="inline-flex items-center gap-1.5 text-12 text-fg-muted">
+          <span className={cn("size-1.5 rounded-full", active ? muted ? "bg-fg-muted" : "bg-warning" : "bg-success")} />
+          {label(item.status)}{muted && " · " + t("静默至") + " " + dateText(item.mutedUntil)}
+        </span>
       </div>
-      {item.assessment && <p className="my-2 select-text whitespace-pre-wrap text-13 leading-6">{item.assessment}</p>}
-      {item.aiState && item.aiState !== "done" && <p role="status" className="my-1 text-12">{label(item.aiState)}</p>}
-      {!canAnalyze && source && <p className="mt-1 text-12 text-fg-muted">
-        {!source.enabled ? t("此来源已暂停") : !source.ai ? t("此来源未授权 AI") : t("请先设置默认 AI 模型")}
-      </p>}
-      <p className="mt-1 text-12 text-fg-muted">{t("统计和模型判断不能单独证明入侵成功，请核对原始证据。")}</p>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {item.status === "open" && <Button disabled={busy} variant="secondary" onClick={() => void change("ack")}>{t("认领")}</Button>}
+        {!active && <Button disabled={busy} variant="secondary" onClick={() => void change("open")}>{t("重新打开")}</Button>}
+        {canChat ? <Button variant="contrast" onClick={() => onChat(item)}>
+          <MessageSquare size={14} />{t("加入对话")}</Button> :
+          <span className="text-12 text-fg-muted">{t("此服务器暂无可用对话")}</span>}
+        {active && <Tooltip label={t("更多操作")}><Button disabled={busy} aria-label={t("更多操作")} aria-haspopup="menu"
+          className="w-[30px] p-0" onClick={e => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            menu.openAt(Math.max(8, rect.right - 184), rect.bottom + 4, actions);
+          }}><MoreHorizontal size={17} /></Button></Tooltip>}
+      </div>
+    </header>
+    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-13 text-fg-muted">
+      <span className="inline-flex min-w-0 items-center gap-1.5 break-all font-medium text-fg">
+        <SecurityIcon kind="server" size={17} />{serverName}
+      </span>
+      <span className="text-fg-subtle">·</span><span className="tabular-nums">{time}</span>
+      <span className="text-fg-subtle">·</span>{t("至少 {{n}} 次", { n: item.count })}
     </div>
-    <h3 className="font-medium">{t("证据时间线")}</h3>
-    <div className="mt-1 max-h-64 overflow-auto text-12">
-      {item.evidence.slice().reverse().map((e, i) => <div key={i} className="border-b border-fg/10 py-1">
-        <span>{dateText(e.at)} · {t("至少观测到")} {e.total}</span>
-        <p className="break-all text-11 text-fg-muted">{dateText(e.slot * 1000)} {e.reference}</p>
-      </div>)}
-    </div>
-    <p className="mt-3 break-all text-12 text-fg-muted">{t("最近投递")} · {item.delivery ? [label(delivery[0]), ...delivery.slice(1)].join(" ") : t("未触发")}</p>
-    <Button size="sm" className="mt-1" aria-expanded={preview} onClick={() => setPreview(!preview)}>{t("通知预览")}</Button>
-    {preview && <div className="my-2 break-all rounded-lg bg-fg/[0.04] p-2 text-12">
-      <b>[BLS-OPS] {item.status === "recovered" ? "recovered" : "P" + item.severity} {item.signal}</b>
-      <p>{t("服务器编号")} {item.serverId}</p>
-      <p>{t("事件编号")} {item.id}</p><p>{dateText(item.lastSeen)} · ≥ {item.count}</p>
-    </div>}
+    {error && <p className="mt-3 text-12 text-danger" role="alert">{error}</p>}
 
+    <dl className="mt-5 grid gap-x-6 gap-y-3 rounded-xl bg-fg/[0.035] px-4 py-3.5 leading-6 [grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr))]">
+      {!!item.ip && <div className="min-w-0">
+        <dt className="text-12 text-fg-muted">{t("来源 IP")}</dt>
+        <dd className="mt-0.5 flex flex-wrap items-center gap-x-2">
+          <Value text={item.ip} action={t("复制 IP")} />
+          {item.basis && <span className="text-12 text-fg-muted">{label(item.basis)}</span>}
+        </dd>
+      </div>}
+      {!!target && <div className="min-w-0">
+        <dt className="text-12 text-fg-muted">{t(source && isService(source.source) ? "异常对象" : "访问目标")}</dt>
+        <dd className="mt-0.5 select-text break-all">{target}</dd>
+      </div>}
+      <div className="min-w-0">
+        <dt className="text-12 text-fg-muted">{t("采集来源")}</dt>
+        <dd className="mt-0.5">{origin ? <Value text={origin} action={t("复制采集来源")} /> : t("原订阅已移除")}</dd>
+      </div>
+    </dl>
+
+    {disconnected ? <p className="py-5 text-13 leading-6 text-fg-muted">{t("历史记录仅表示 OPS 当时未能读取日志，无法据此判断服务器是否离线。此类中断和恢复不再发送通知。")}</p> :
+      <section className="py-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <SecurityIcon kind="analysis" small /><h2 className="mr-auto font-medium">{t("AI 研判")}</h2>
+          {canAnalyze ? <Button size="sm" variant="secondary" disabled={busy || analyzing}
+            onClick={() => void change("analyze")}>{analyzing ? label(item.aiState) : t("请求研判")}</Button> :
+            source && <Button size="sm" variant="secondary" onClick={() => center.edit(source)}>{t("值守设置")}</Button>}
+        </div>
+        <div className="mt-1.5 pl-7 text-13 leading-6">
+          {item.assessment && <p className="mb-2 select-text whitespace-pre-wrap">{item.assessment}</p>}
+          {item.aiState && item.aiState !== "done" && !analyzing && <p role="status" className="text-warning">{label(item.aiState)}</p>}
+          {!canAnalyze && source && <p className="text-fg-muted">
+            {!source.enabled ? t("此来源已暂停") : !source.ai ? t("此来源未授权 AI") : t("请先设置默认 AI 模型")}
+          </p>}
+          {item.assessment ? <p className="text-12 text-fg-muted">{t("统计和模型判断不能单独证明入侵成功，请核对原始证据。")}</p> :
+            canAnalyze && !analyzing && <p className="text-fg-muted">{t("请求后将使用 {{model}} 分析脱敏事件数据。", { model: center.data.model })}</p>}
+        </div>
+      </section>}
+    <Evidence item={item} />
+    {!disconnected && <div className="flex flex-wrap items-center gap-2 border-t border-fg/[0.08] py-3.5">
+      <SecurityIcon kind="notifications" small /><span className="font-medium">{t("最近投递")}</span>
+      <span className="mr-auto min-w-0 break-words text-12 text-fg-muted">
+        {delivery ? [label(delivery), channel.join(" ")].filter(Boolean).join(" · ") : t("未触发")}
+      </span>
+      <MailPreview incidentId={item.id} />
+    </div>}
+    <ContextMenu {...menu.props} title={t("更多操作")} />
   </article>;
 }

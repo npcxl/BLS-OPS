@@ -6,6 +6,7 @@ import { Checkbox, Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SecurityIcon } from "./SecurityIcon";
 import { MailPanel } from "./MailPanel";
 import { dateText, label, type SecurityCenterState } from "./use-security";
 
@@ -73,12 +74,12 @@ export function NotificationPanel({ center }: { center: SecurityCenterState }) {
       <Button variant="contrast" className="ml-auto" onClick={() => choose(initial.kind)}>{t("添加渠道")}</Button>
     </div>
     {view==="channels" && <>
-      <p className="text-12 leading-5 text-fg-muted">{t("可同时选择多个渠道。仅发送编号、时间与状态摘要，不包含原始日志、IP、指令或模型回复。")}</p>
+      <p className="text-12 leading-5 text-fg-muted">{t("通知仅包含摘要，不发送原始日志、指令或模型回复。邮件中的来源 IP 默认脱敏。")}</p>
       {!channels.length && <div className="grid grid-cols-2 gap-2 max-[640px]:grid-cols-1">
-        {(Object.keys(titles) as NotifyKind[]).map((kind) => <Button key={kind} variant="outline" size="lg" onClick={() => choose(kind)}>{t(titles[kind])}</Button>)}
+        {(Object.keys(titles) as NotifyKind[]).map((kind) => <Button key={kind} variant="outline" size="lg" onClick={() => choose(kind)}><SecurityIcon kind={kind} small />{t(titles[kind])}</Button>)}
       </div>}
       {channels.map((ch) => <div key={ch.id} className="flex flex-wrap items-center gap-2 border-b border-fg/10 pb-3">
-        <div className="mr-auto min-w-0 break-all"><b>{ch.name}</b>
+        <SecurityIcon kind={ch.kind} /><div className="mr-auto min-w-0 break-all"><b>{ch.name}</b>
           <p className="text-12 text-fg-muted">{t(titles[ch.kind])} · {ch.enabled ? t("已启用") : t("已停用")}</p></div>
         {ch.kind==="smtp" ? <Button size="sm" onClick={() => choose("smtp")}>{t("管理邮件")}</Button> :
           (["test",ch.enabled?"disable":"enable","remove"] as const).map((action) =>

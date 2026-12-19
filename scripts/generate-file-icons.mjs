@@ -65,6 +65,7 @@ const CHAINS = {
   certificate: ["file-type-cert", "default-file"],
   // ops & deployment
   docker: ["file-type-docker", "default-file"],
+  kubernetes: ["material:kubernetes"],
   nginx: ["file-type-nginx", "file-type-config", "default-file"],
   systemd: ["file-type-systemd", "file-type-light-systemd", "file-type-config", "default-file"],
   config: ["file-type-config", "default-file"],

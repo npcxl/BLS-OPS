@@ -18,6 +18,9 @@ export interface ExtremeWorkspace {
   id: string;
   /** 服务器配置 id；`null` = 未关联（旧记录 / 服务器已删除）。 */
   serverId: string | null;
+  /** Database conversations never carry an SSH identity or a live database session. */
+  databaseProfileId?: string;
+  databaseEngine?: import("@/api/types/database").DbEngine;
   /** 展示名（服务器名，取不到时用地址）。 */
   server: string;
   /** 地址 / 账号，用于同名服务器消歧。 */
@@ -73,6 +76,10 @@ function normalize(entry: Record<string, unknown>): ExtremeWorkspace | null {
   return {
     id: entry.id,
     // 旧记录没有 serverId：保留为"未关联"，绝不猜一台绑上去。
+    ...(typeof entry.databaseProfileId === "string" && entry.databaseProfileId
+      ? { databaseProfileId: entry.databaseProfileId } : {}),
+    ...(typeof entry.databaseEngine === "string" && /^[a-z0-9_]+$/.test(entry.databaseEngine)
+      ? { databaseEngine: entry.databaseEngine as ExtremeWorkspace["databaseEngine"] } : {}),
     serverId: typeof entry.serverId === "string" && entry.serverId ? entry.serverId : null,
     server: typeof entry.server === "string" && entry.server ? entry.server : legacy.server,
     host: typeof entry.host === "string" ? entry.host : legacy.host,
@@ -114,6 +121,8 @@ export function writeWorkspaces(entries: ExtremeWorkspace[]): string | null {
         entries.map((entry) => ({
           id: entry.id,
           serverId: entry.serverId,
+          databaseProfileId: entry.databaseProfileId,
+          databaseEngine: entry.databaseEngine,
           server: entry.server,
           host: entry.host,
           serverKey: entry.serverKey,

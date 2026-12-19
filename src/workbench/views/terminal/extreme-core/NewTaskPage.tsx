@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Plus, Server, X } from "@/components/icons";
+import { DatabaseTask } from "./DatabaseTask";
+import { Database, Plus, Server, X } from "@/components/icons";
 import { opsApi, type ServerRecord } from "@/api/ops-api";
 import type { TransientAuth } from "@/api/types/ssh";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,7 @@ import { ErrorState } from "@/components/ui/error-state";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/ui/empty-state";
 import { emptyServer, useDomainStore } from "@/stores/domain-store";
+import { useExtremeStore } from "@/stores/extreme-store";
 import { useSessionStore } from "@/stores/session-store";
 import { PageHeader, PageScroll, PageSurface } from "@/workbench/page-layout";
 import { SettingsSidebar } from "@/workbench/SettingsLayout";
@@ -38,6 +40,8 @@ export function NewTaskPage({
 }) {
   const { t } = useTranslation();
   const servers = useDomainStore((state) => state.servers);
+  const [sshEngine, setSshEngine] = useState("");
+  const [database, setDatabase] = useState<"create" | "list" | null>(null);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState(currentServerId);
   const [draft, setDraft] = useState<ServerRecord | null>(null);
@@ -87,7 +91,7 @@ export function NewTaskPage({
 
   // Esc 返回原对话（编辑新增服务器表单时留给表单自己处理）。
   useEffect(() => {
-    if (!onCancel || draft) return undefined;
+    if (!onCancel || draft || database) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -95,7 +99,7 @@ export function NewTaskPage({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [draft, onCancel]);
+  }, [draft, onCancel, database]);
 
   const dropSession = (sessionId?: string) => {
     if (sessionId) useSessionStore.getState().remove(sessionId);
@@ -107,6 +111,14 @@ export function NewTaskPage({
     void opsApi.sshDisconnect(attempt.sessionId).catch(() => undefined);
     dropSession(attempt.sessionId);
   };
+
+  function enterTask(server: ServerRecord, sessionId: string) {
+    enterExtremeWithSession(server, sessionId, { newWorkspace: true });
+    if (sshEngine) {
+      useExtremeStore.getState().setDraftText(t("请只读检查这台服务器上的 {{engine}} 服务和可用客户端，确认实例、版本及运行状态。不要输出凭据或修改数据。", { engine: sshEngine }));
+    }
+    onEntered?.();
+  }
 
   /** 连上之后再进入对话；连接期间页面保持原样。 */
   const enterSelected = async (server: ServerRecord) => {
@@ -126,8 +138,7 @@ export function NewTaskPage({
           discardNewSession(attempt);
           return;
         }
-        enterExtremeWithSession(server, attempt.sessionId, { newWorkspace: true });
-        onEntered?.();
+        enterTask(server, attempt.sessionId);
         return;
       }
       if (attempt.kind === "challenge") {
@@ -167,11 +178,20 @@ export function NewTaskPage({
         discardNewSession(attempt);
         return { kind: "error", message: t("已取消添加服务器") };
       }
-      enterExtremeWithSession(saved, attempt.sessionId, { newWorkspace: true });
-      onEntered?.();
+      enterTask(saved, attempt.sessionId);
     }
     return attempt;
   };
+
+  if (database) return <DatabaseTask create={database === "create"} onStart={profile => {
+    const state = useExtremeStore.getState();
+    state.addDatabaseWorkspace(profile.id, profile.name);
+    state.setRailCollapsed(false);
+    onEntered?.();
+  }} back={engine => {
+    setDatabase(null);
+    setSshEngine(engine ?? "");
+  }} />;
 
   return (
     <PageSurface className="settings-page" role="region" aria-label={t("新建任务")}>
@@ -219,6 +239,16 @@ export function NewTaskPage({
             <Plus size={17} aria-hidden="true" />
             {t("Add server")}
           </button>
+          <button type="button" className="settings-nav-item shrink-0" disabled={!!draft || enter.phase === "connecting" || enter.phase === "challenge"}
+            onClick={() => setDatabase("create")}>
+            <Plus size={17} aria-hidden="true" />
+            {t("添加数据库")}
+          </button>
+          <button type="button" className="settings-nav-item shrink-0" disabled={!!draft || enter.phase === "connecting" || enter.phase === "challenge"}
+            onClick={() => setDatabase("list")}>
+            <Database size={17} aria-hidden="true" />
+            {t("选择数据库")}
+          </button>
         </SettingsSidebar>
         <section className="settings-detail">
           <PageHeader
@@ -232,6 +262,10 @@ export function NewTaskPage({
               ) : undefined
             }
           />
+          {sshEngine && <div className="flex items-center justify-between gap-2 px-5 py-2 text-13">
+            <span>{t("数据库运维")} · {sshEngine} (SSH)</span>
+            <Button size="sm" onClick={() => setSshEngine("")}>{t("取消")}</Button>
+          </div>}
           {draft ? (
             <ServerForm
               server={draft}

@@ -11,7 +11,7 @@ import { i18n } from "@/i18n";
 import { emptyServer, useDomainStore } from "@/stores/domain-store";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useSessionStore } from "@/stores/session-store";
-import { opsApi } from "@/api/ops-api";
+import { databaseApi, opsApi } from "@/api/ops-api";
 import type { SshConnectResult } from "@/api/types/ssh";
 import { NewTaskPage } from "../NewTaskPage";
 
@@ -101,6 +101,33 @@ afterEach(async () => {
 });
 
 describe("已选服务器", () => {
+  it("没有服务器也能打开数据库连接表单", async () => {
+    vi.spyOn(databaseApi, "listProfiles").mockResolvedValue([]);
+    vi.spyOn(databaseApi, "enginesCatalog").mockResolvedValue([]);
+    useDomainStore.setState({ servers: [] });
+    await mount(null);
+    await click("添加数据库");
+    expect(document.body.textContent).toContain(i18n.t("新建数据库连接"));
+    expect(monitor).not.toHaveBeenCalled();
+  });
+
+  it("无专用驱动时只生成服务器检查草稿，不自动运行", async () => {
+    vi.spyOn(databaseApi, "listProfiles").mockResolvedValue([]);
+    vi.spyOn(databaseApi, "enginesCatalog").mockResolvedValue([]);
+    await mount();
+    await click("选择数据库");
+    const input = holder!.querySelector<HTMLInputElement>('input[placeholder*="ClickHouse"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "TestDB");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("选择服务器并生成检查草稿");
+    expect(monitor).not.toHaveBeenCalled();
+    await click("新建任务");
+    expect(useExtremeStore.getState().draft).toContain("TestDB");
+    expect(onEntered).toHaveBeenCalledOnce();
+  });
+
   it("搜索词只过滤左侧列表，不会让右侧已选服务器消失", async () => {
     await mount();
     const search = holder!.querySelector<HTMLInputElement>('input[aria-label="搜索服务器…"]')!;

@@ -846,3 +846,15 @@ export interface RedisPubSubEvent {
   /** 消息事件的字节负载：统一 Base64 编码（二进制无损），前端解码显示。 */
   messageBase64?: string;
 }
+
+export type DatabaseGrant = "read" | "create" | "change" | "delete" | "maintain" | "listen";
+export interface DatabaseAccess {
+  deleteConfirmation?: string;
+  revision: number;
+  database: string | null;
+  timeoutMs: number;
+  profileId: string;
+  grants: DatabaseGrant[];
+  expected: DatabaseGrant;
+  monitoring: boolean;
+}

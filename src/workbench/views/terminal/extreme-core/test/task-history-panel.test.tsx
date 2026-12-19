@@ -81,6 +81,183 @@ describe("TaskHistoryPanel 任务历史修复与续跑交互", () => {
     useExtremeStore.setState({ tasks: {}, workspaces: [] });
   });
 
+  describe("历史刷新顺序", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.spyOn(opsApi, "aiAgentOperationList").mockResolvedValue([]);
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    function delayedList() {
+      let resolve!: (rows: ExtremeTaskRecord[]) => void;
+      let reject!: (cause: Error) => void;
+      const promise = new Promise<ExtremeTaskRecord[]>((done, fail) => { resolve = done; reject = fail; });
+      return { promise, resolve, reject };
+    }
+
+    const renderPanel = (open = true) => act(async () => {
+      root.render(<TaskHistoryPanel open={open} onClose={vi.fn()} onOpenWorkspace={vi.fn()} />);
+    });
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] ul li button'));
+    const retry = () => act(async () => {
+      Array.from(document.querySelectorAll("button")).find(button => button.textContent === "重试")!.click();
+    });
+
+    it.each(["成功", "失败"])("旧加载迟到%s不覆盖轮询的新状态、筛选与已选详情", async late => {
+      const first = delayedList();
+      const record = makeRecord({ goal: "合成任务", summary: "已更新", status: "success" });
+      const list = vi.spyOn(opsApi, "extremeTaskList")
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce([record])
+        .mockResolvedValue([{ ...record, status: "failed", summary: "下一轮结果" }]);
+      await renderPanel();
+      await tick();
+      expect(rows()[0].textContent).toContain("已更新");
+      await act(async () => rows()[0].click());
+      const success = Array.from(document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"))
+        .find(b => b.textContent === "成功")!;
+      await act(async () => success.click());
+      await act(async () => {
+        if (late === "成功") first.resolve([{ ...record, status: "failed", summary: "过时的失败" }]);
+        else first.reject(new Error("过时的错误"));
+      });
+      expect(document.body.textContent).not.toMatch(/过时的|读取中…/);
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].textContent).toContain("已更新");
+      expect(success.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector('input[placeholder="给这个任务起个名字"]')).toBeTruthy();
+      await tick();
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(rows()).toHaveLength(0);
+      expect(document.body.textContent).toContain("当前筛选无匹配任务");
+      expect(document.body.textContent).toContain("下一轮结果");
+      expect(success.getAttribute("aria-pressed")).toBe("true");
+    });
+
+    it("轮询缺少所选服务器时保留范围，重新出现后只显示符合联合筛选的记录", async () => {
+      const a = makeRecord({ id: "a", server: "A", goal: "检查甲", summary: "甲的结果" });
+      const b = makeRecord({ id: "b", server: "B", serverId: "srv-b", goal: "检查乙", summary: "乙的结果" });
+      const list = vi.spyOn(opsApi, "extremeTaskList")
+        .mockResolvedValueOnce([a, b])
+        .mockResolvedValueOnce([b])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ ...a, status: "failed" }, b])
+        .mockResolvedValueOnce([b, { ...a, summary: "甲的新结果" }])
+        .mockResolvedValue([b]);
+      const action = vi.fn();
+      await act(async () => root.render(
+        <TaskHistoryPanel open onClose={action} onOpenWorkspace={action} onOpenTask={action}
+          onPreview={action} onResumeTask={action} onFollowUpTask={action} />,
+      ));
+      const server = () => document.querySelector<HTMLButtonElement>('[data-testid="history-server-filter"]')!;
+      const choose = async (name: string) => {
+        await act(async () => server().click());
+        const options = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+        expect(options.filter(option => option.textContent === name)).toHaveLength(1);
+        await act(async () => options.find(option => option.textContent === name)!.click());
+      };
+      const filter = (name: string) => Array.from(document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"))
+        .find(button => button.textContent === name)!;
+      await choose("A");
+      await act(async () => filter("检测").click());
+      await act(async () => filter("成功").click());
+      expect(rows()).toHaveLength(1);
+      await act(async () => rows()[0].click());
+      expect(document.body.textContent).toContain("甲的结果");
+
+      // 依次只返回 B、返回空集合、A 回来但状态不匹配。
+      for (let i = 0; i < 3; i++) {
+        await tick();
+        expect(server().textContent).toBe("A");
+        expect(rows()).toHaveLength(0);
+        expect(document.body.textContent).toContain("当前筛选无匹配任务");
+        expect(document.body.textContent).toContain("最多 200 条");
+        expect(document.body.textContent).not.toMatch(/还没有任务记录|乙的结果/);
+        expect(filter("检测").getAttribute("aria-pressed")).toBe("true");
+        expect(filter("成功").getAttribute("aria-pressed")).toBe("true");
+        if (i < 2) expect(document.body.textContent).toContain("选一条任务查看详情");
+      }
+      await tick();
+      expect(server().textContent).toBe("A");
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].textContent).toContain("甲的新结果");
+      expect(document.body.textContent).not.toContain("乙的结果");
+      await tick();
+      await choose("全部服务器");
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].textContent).toContain("乙的结果");
+      expect(document.body.textContent).toContain("选一条任务查看详情");
+      expect(list).toHaveBeenCalledTimes(6);
+      expect(list.mock.calls.every(([options]) => options?.limit === 200)).toBe(true);
+      expect(action).not.toHaveBeenCalled();
+    });
+
+    it("慢轮询仍能更新，迟到的旧列表不能清掉较新的失败提示", async () => {
+      const slow = delayedList();
+      const late = delayedList();
+      const list = vi.spyOn(opsApi, "extremeTaskList")
+        .mockResolvedValueOnce([])
+        .mockReturnValueOnce(slow.promise)
+        .mockReturnValueOnce(late.promise)
+        .mockRejectedValueOnce(new Error("本轮读取失败"))
+        .mockResolvedValue([]);
+      await renderPanel();
+      await tick();
+      await tick();
+      await act(async () => slow.resolve([makeRecord({ goal: "慢轮询已返回" })]));
+      expect(rows()[0].textContent).toContain("慢轮询已返回");
+      await tick();
+      await act(async () => late.resolve([]));
+      expect(document.body.textContent).toContain("本轮读取失败");
+      expect(rows()[0].textContent).toContain("慢轮询已返回");
+      await tick();
+      expect(list).toHaveBeenCalledTimes(5);
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+      expect(document.body.textContent).toContain("还没有任务记录");
+    });
+
+    it("关闭后停止轮询，重开时旧轮的完成不能结束新加载或写入旧列表", async () => {
+      const old = delayedList();
+      const current = delayedList();
+      const list = vi.spyOn(opsApi, "extremeTaskList")
+        .mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+      await renderPanel();
+      await renderPanel(false);
+      await tick();
+      expect(list).toHaveBeenCalledTimes(1);
+      await renderPanel();
+      await act(async () => old.resolve([makeRecord({ goal: "上次打开" })]));
+      expect(document.body.textContent).toContain("读取中…");
+      expect(rows()).toHaveLength(0);
+      await act(async () => current.resolve([]));
+      expect(document.body.textContent).not.toContain("读取中…");
+      expect(document.body.textContent).toContain("还没有任务记录");
+    });
+
+    it("连续手动重试时，旧成功不能结束新加载或覆盖较新的错误", async () => {
+      const older = delayedList();
+      const newer = delayedList();
+      vi.spyOn(opsApi, "extremeTaskList")
+        .mockRejectedValueOnce(new Error("读取异常"))
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise)
+        .mockResolvedValue([makeRecord({ goal: "刷新恢复" })]);
+      await renderPanel();
+      await retry();
+      await retry();
+      await act(async () => older.resolve([makeRecord({ goal: "旧的结果" })]));
+      expect(document.body.textContent).toContain("读取中…");
+      expect(rows()).toHaveLength(0);
+      await act(async () => newer.reject(new Error("新请求失败")));
+      expect(document.body.textContent).toContain("新请求失败");
+      expect(document.body.textContent).not.toContain("读取中…");
+      await tick();
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+      expect(rows()[0].textContent).toContain("刷新恢复");
+    });
+  });
+
   it("连续切换 4 条任务不会叠出多个重命名输入框，且孤儿 running/waiting 统一标为「已中断」", async () => {
     const records: ExtremeTaskRecord[] = [
       makeRecord({ id: "t-orphan-run", status: "running", goal: "任务一（失联运行）", summary: "执行中…", createdAt: 400 }),

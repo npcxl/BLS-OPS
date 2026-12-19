@@ -157,10 +157,12 @@ async fn sqlite_session_query_returns_typed_rows() {
     assert!(saw_binary, "BLOB 必须以二进制值返回，不能当文本");
     assert_eq!(finished.as_deref(), Some("completed"));
 
+    drop(session);
     manager.close_session("sqlite-session").await;
     manager.close_profile("sqlite-test").await;
-    let _ = std::fs::remove_file(db_path);
-    let _ = std::fs::remove_file(app_path);
+    drop(app_conn);
+    std::fs::remove_file(app_path).expect("remove temporary app database");
+    std::fs::remove_file(db_path).expect("remove temporary SQLite database");
 }
 
 #[tokio::test]
@@ -816,6 +818,90 @@ async fn read_only_file_rejects_writes_at_the_engine() {
     drop(conn);
     let _ = tokio::time::sleep(Duration::from_millis(10)).await;
 
-    let _ = std::fs::remove_file(db_path);
+    drop(app_conn);
+    std::fs::remove_file(app_path).expect("remove temporary app database");
+    std::fs::remove_file(db_path).expect("remove temporary SQLite database");
+}
+
+#[tokio::test]
+async fn chat_session_is_read_only_and_deadline_interrupts_only_its_own_query() {
+    let (app_path, app_conn) = temp_app_db();
+    let path = sqlite_db("chat-guard");
+    let manager = DatabaseManager::default();
+    let open = || driver::plan_from_profile(&app_conn, &profile(&path), None).unwrap();
+    let first = manager.open_chat_session(open()).await.unwrap();
+    let second = manager.open_chat_session(open()).await.unwrap();
+    assert!(first.read_only && second.read_only);
+    let a = manager.session(&first.session_id).await.unwrap();
+    let b = manager.session(&second.session_id).await.unwrap();
+    assert!(!std::sync::Arc::ptr_eq(
+        a.chat_runtime.get().unwrap(),
+        b.chat_runtime.get().unwrap()
+    ));
+    // The worker has already materialized the result when the first batch arrives.
+    // Keep the output channel full so cancellation races delivery, not execution.
+    let mut budget = ResolvedBudget::resolve(None);
+    budget.batch_rows = 1;
+    let delivery = manager.queries.start(query::StartQueryRequest {
+        session: b.clone(),
+        runtime: b.chat_runtime.get().unwrap().clone(),
+        sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<200) SELECT x FROM n".into(),
+        budget,
+    }).await.unwrap();
+    let id = &delivery.query_id;
+    assert!(matches!(
+        manager.queries.next(id).await.unwrap().batch,
+        Some(DbBatch::ResultSet { .. })
+    ));
+    manager.queries.cancel(id).await.unwrap();
+    loop {
+        if let Some(DbBatch::Finished { state, .. }) = manager.queries.next(id).await.unwrap().batch
+        {
+            assert_eq!(state, "completed");
+            break;
+        }
+    }
+    manager.queries.release(id).await;
+    let first_worker = a.chat_runtime.get().unwrap().sqlite().unwrap();
+    assert!(first_worker
+        .query("DELETE FROM items", 5, 4096)
+        .await
+        .is_err());
+    let started = manager.queries.start(query::StartQueryRequest {
+        session: a.clone(),
+        runtime: a.chat_runtime.get().unwrap().clone(),
+        sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT sum(x) FROM n".into(),
+        budget: ResolvedBudget::resolve(None),
+    }).await.unwrap();
+    manager.queries.arm_deadline(
+        started.query_id.clone(),
+        std::time::Duration::from_millis(150),
+    );
+    let end = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let next = manager.queries.next(&started.query_id).await.unwrap();
+            if let Some(DbBatch::Finished { state, .. }) = next.batch {
+                break state;
+            }
+        }
+    })
+    .await
+    .expect("backend timeout must interrupt the running SQLite statement");
+    assert_eq!(end, "cancelled");
+    manager.queries.release(&started.query_id).await;
+    let rows = b
+        .chat_runtime
+        .get()
+        .unwrap()
+        .sqlite()
+        .unwrap()
+        .query("SELECT * FROM items", 5, 4096)
+        .await
+        .unwrap();
+    assert_eq!(rows.rows.len(), 2);
+    manager.close_session(&first.session_id).await;
+    manager.close_session(&second.session_id).await;
+    drop(app_conn);
     let _ = std::fs::remove_file(app_path);
+    let _ = std::fs::remove_file(path);
 }

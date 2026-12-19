@@ -20,6 +20,7 @@ export type ContextMode = "session" | "only" | "picked";
 export type OutputStyle = "auto" | "brief" | "detailed" | "structured";
 
 export interface DraftTextCard {
+  analysisOnly?: boolean;
   id: string;
   kind: "quote" | "paste";
   text: string;

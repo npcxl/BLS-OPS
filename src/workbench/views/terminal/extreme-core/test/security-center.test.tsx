@@ -2,12 +2,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifications, securityApi, type SecuritySnapshot, type Watch, type Incident } from "@/api/security-center";
+import { useExtremePermissionsStore } from "@/stores/extreme-permissions-store";
 import { useDomainStore } from "@/stores/domain-store";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { i18n } from "@/i18n";
 import { SecurityPage } from "../security/SecurityPage";
 import { SecurityMenu } from "../security/SecurityMenu";
-import { useSecurityCenter } from "../security/use-security";
+import { useSecurityCenter, wantsWatch, watchState } from "../security/use-security";
 
 let root: Root;
 let data: SecuritySnapshot;
@@ -20,7 +21,7 @@ const source: Watch = { id: "w", serverId: "s", path: "/var/log/auth.log", sourc
 function Page() {
   const center = useSecurityCenter(true);
   return <>
-    <aside><SecurityMenu watches={center.data.watches} open count={0} selected={center.selected}
+    <aside><SecurityMenu watches={center.data.watches} open
       onSelect={center.select} /></aside>
     <SecurityPage center={center} onAddServer={vi.fn()} onChat={onChat} />
   </>;
@@ -38,6 +39,343 @@ async function open() {
   await act(async () => root.render(<Page />));
 }
 describe("安全中心值守任务", () => {
+  it("分类标签使用项目页同款图标导航，键盘切换同步选中态", async () => {
+    await open();
+    const tabs = document.querySelectorAll<HTMLButtonElement>('.page-tabs--category [role="tab"]');
+    expect(tabs).toHaveLength(4);
+    expect(Array.from(tabs).every(button => button.querySelector("svg"))).toBe(true);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    await act(async () => {
+      tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(tabs[0].getAttribute("aria-selected")).toBe("false");
+    expect(tabs[1].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[1].getAttribute("aria-controls")).toBe(document.querySelector('[role="tabpanel"]')?.id);
+  });
+
+  it("OPS 会话缺失时任务显示等待 SSH，不推断服务器离线", async () => {
+    data.watches[0].issue = "ops_ssh_waiting";
+    useExtremeStore.setState({ sessionId: null, connections: {} });
+    await open();
+    expect(document.querySelector("aside")?.textContent).toBe("安全中心1");
+    expect(document.querySelector("li")?.textContent).toContain("等待 SSH");
+    await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+    expect(document.body.textContent).toContain("服务器是否在线尚未确认");
+    expect(document.body.textContent).not.toContain("ops_ssh_waiting");
+    expect(find("连接服务器")).toBeTruthy();
+    expect(securityApi.watch).not.toHaveBeenCalled();
+    expect(securityApi.inspect).not.toHaveBeenCalled();
+  });
+
+  it("采集失败保留具体原因，历史中断不再预览为安全告警", async () => {
+    data.watches[0].issue = "日志不可读，请检查路径、权限和文件类型";
+    data.incidents = [{ id: "old", status: "open", severity: 2, signal: "collection_disconnected",
+      serverId: "s", watchId: "w", evidence: [], delivery: "", count: 1, lastSeen: Date.now() } as unknown as Incident];
+    await open();
+    await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+    expect(document.body.textContent).toContain("日志不可读");
+    expect(document.body.textContent).not.toContain("等待 SSH");
+    const old = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("OPS 日志采集中断"));
+    await act(async () => old!.click());
+    expect(document.body.textContent).toContain("无法据此判断服务器是否离线");
+    expect(find("通知预览")).toBeUndefined();
+  });
+
+  it("Web 攻击的默认日志不存在时，提示切换到同类可读路径，绝不自动创建", async () => {
+    data.channels = [];
+    const other = "/var/log/nginx/modsec_audit.log";
+    vi.mocked(securityApi.logPaths).mockResolvedValue({
+      paths: [other, "/var/log/nginx/access.log"], issues: { "/var/log/modsec_audit.log": "missing" },
+    });
+    await open();
+    await click("新建值守");
+    await click("网络与入侵");
+    expect(securityApi.logPaths).not.toHaveBeenCalled();
+    await click("Web 攻击");
+    expect(securityApi.logPaths).toHaveBeenCalledWith("s");
+    expect(document.body.textContent).toContain("日志路径不存在");
+    expect(find("使用可读路径 · /var/log/nginx/access.log")).toBeUndefined();
+    expect(securityApi.inspect).not.toHaveBeenCalled();
+    await click("使用可读路径 · " + other);
+    expect(document.body.textContent).toContain("当前 SSH 账号可读取此日志");
+    await click("检查一次");
+    expect(securityApi.inspect).toHaveBeenCalledWith(expect.objectContaining({ source: "waf", path: other, mail: 0, ai: false }));
+    expect(securityApi.apply).not.toHaveBeenCalled();
+    expect(securityApi.watch).not.toHaveBeenCalled();
+  });
+
+  it("拒绝访问和未启用审计日志有不同提示，重新检测只更新路径状态", async () => {
+    data.channels = [];
+    vi.mocked(securityApi.logPaths)
+      .mockResolvedValueOnce({ paths: [], issues: { "/var/log/modsec_audit.log": "denied" } })
+      .mockResolvedValueOnce({ paths: [], issues: { "/var/log/modsec_audit.log": "missing" } });
+    await open();
+    await click("新建值守");
+    await click("网络与入侵");
+    await click("Web 攻击");
+    expect(document.body.textContent).toContain("当前 SSH 账号无权读取");
+    expect(document.body.textContent).not.toContain("SecAuditLog");
+    await click("重新检测");
+    expect(document.body.textContent).toContain("SecAuditLog");
+    expect(document.body.textContent).not.toContain("当前 SSH 账号无权读取");
+    expect(securityApi.watch).not.toHaveBeenCalled();
+    expect(securityApi.apply).not.toHaveBeenCalled();
+  });
+
+  it.each([["missing", "create", "创建审计日志"], ["denied", "acl", "授予读取权限"]] as const)(
+    "日志访问 %s 先预览，确认后复查，保留开启值守的单独确认", async (issue, action, title) => {
+      data.channels = [];
+      const path = "/var/log/modsec_audit.log";
+      vi.mocked(securityApi.logPaths).mockResolvedValueOnce({ paths: [], issues: { [path]: issue } })
+        .mockResolvedValueOnce({ paths: [path], issues: {} });
+      const plan = vi.spyOn(securityApi, "planLogAccess").mockResolvedValue({
+        sessionId: "test", token: "a".repeat(64), user: "ops", action, matched: false,
+      });
+      const apply = vi.spyOn(securityApi, "repairLogAccess").mockResolvedValue({ done: true });
+      await open();
+      await click("新建值守");
+      await click("网络与入侵");
+      await click("Web 攻击");
+      expect(find("开启值守 · 1")?.disabled).toBe(true);
+      await click(title);
+      expect(plan).toHaveBeenCalledWith("s", "waf", path);
+      expect(apply).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain(action === "acl" ? "非交互 sudo" : "0600");
+      await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+      expect(apply).toHaveBeenCalledWith("s", "waf", path, expect.objectContaining({
+        confirmed: true, sessionId: "test", token: "a".repeat(64),
+      }));
+      expect(securityApi.logPaths).toHaveBeenCalledTimes(2);
+      expect(find("开启值守 · 1")?.disabled).toBe(false);
+      expect(securityApi.watch).not.toHaveBeenCalled();
+    });
+
+  it("可读的空审计文件在收到有效记录前只显示等待审计数据", async () => {
+    data.watches[0] = { ...source, source: "waf", path: "/var/log/modsec_audit.log", wafReady: 0, lastRead: Date.now() };
+    await open();
+    expect(document.querySelector("li")?.textContent).toContain("等待审计数据");
+    await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+    expect(document.body.textContent).toContain("正在等待新的 ModSecurity JSON 审计记录");
+  });
+
+  it("只读模式不会请求创建文件，批量值守可跳过缺失日志", async () => {
+    const saved = useExtremePermissionsStore.getState();
+    useExtremePermissionsStore.setState({ defaultMode: "readonly", byServer: {}, byWorkspace: {} });
+    const preview = vi.spyOn(securityApi, "planLogAccess");
+    const apply = vi.spyOn(securityApi, "repairLogAccess");
+    try {
+      data.channels = [];
+      vi.mocked(securityApi.logPaths).mockResolvedValue({ paths: [], issues: { "/var/log/modsec_audit.log": "missing" } });
+      await open();
+      await click("新建值守");
+      await click("网络与入侵");
+      await click("Web 攻击");
+      await click("创建审计日志");
+      expect(document.body.textContent).toContain("只读模式下不能创建文件");
+      expect(preview).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+      await click("服务状态");
+      await click("Docker");
+      expect(find("开启值守 · 2")?.disabled).toBe(true);
+      await click("取消勾选不可用项 · 1");
+      expect(find("开启值守 · 1")?.disabled).toBe(false);
+      expect(securityApi.watch).not.toHaveBeenCalled();
+    } finally {
+      useExtremePermissionsStore.setState(saved);
+    }
+  });
+
+  it("网络与入侵展示真实日志来源，检查一次不自动发信", async () => {
+    data.channels = [];
+    await open();
+    await click("新建值守");
+    await click("网络与入侵");
+    expect(document.body.textContent).toContain("疑似 DoS");
+    await click("防火墙与 SYN");
+    await click("检查一次");
+    expect(securityApi.inspect).toHaveBeenCalledWith(expect.objectContaining({
+      source: "firewall", path: "/var/log/kern.log", mail: 0, ai: false,
+    }));
+    await click("账号变更");
+    await click("检查一次");
+    expect(securityApi.inspect).toHaveBeenLastCalledWith(expect.objectContaining({
+      source: "audit", path: "/var/log/audit/audit.log",
+    }));
+    await click("SSH 登录");
+    expect(document.body.textContent).toContain("该目标已在值守");
+    expect(securityApi.watch).not.toHaveBeenCalled();
+  });
+
+  it("服务值守区分网关、容器、Pod 和节点，手动检查与开启值守分离", async () => {
+    data.channels = [];
+    vi.mocked(securityApi.inspect).mockResolvedValue({ checked: 4, events: [], invalid: 0, gap: "" });
+    await open();
+    await click("新建值守");
+    await click("服务状态");
+    for (const [title, source, path] of [
+      ["Nginx / OpenResty", "nginx", "nginx:nginx.service"],
+      ["Docker", "docker", "docker:*"],
+      ["Kubernetes Pod", "kubernetes", "kubernetes:default"],
+      ["Kubernetes 节点", "nodes", "nodes:*"],
+      ["系统服务", "systemd", "systemd:sshd.service"],
+    ]) {
+      expect(find(title)?.querySelector("[data-security-icon]")?.getAttribute("data-security-icon")).toBe(source);
+      await click(title);
+      await click("检查一次");
+      expect(securityApi.inspect).toHaveBeenLastCalledWith(expect.objectContaining({ source, path, mail: 0 }));
+      expect(document.body.textContent).toContain("检查 4 个对象");
+    }
+    expect(find("导出节点包")).toBeUndefined();
+    expect(securityApi.inspect).toHaveBeenCalledTimes(15);
+    await click("开启值守 · 5");
+    expect(securityApi.watch).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(securityApi.watch).toHaveBeenCalledTimes(5);
+    expect(securityApi.watch).toHaveBeenCalledWith(expect.objectContaining({
+      source: "docker", path: "docker:*", mail: 0, ai: false, createOnly: true,
+    }));
+    expect(securityApi.apply).not.toHaveBeenCalled();
+  });
+
+  it("跨分类保留目标并仅新建未值守项，服务和日志使用各自的阈值", async () => {
+    data.channels = [];
+    await open();
+    await click("新建值守");
+    await click("服务状态");
+    expect(find("检查一次")?.disabled).toBe(true);
+    await click("Docker");
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Docker · 容器名称"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "gateway");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("网络与入侵");
+    await click("SSH 登录");
+    await click("防火墙与 SYN");
+    await click("服务状态");
+    expect(find("Docker")?.getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Docker · 容器名称"]')?.value).toBe("gateway");
+    await click("检查一次");
+    expect(securityApi.inspect).toHaveBeenCalledTimes(3);
+    await click("开启值守 · 2");
+    expect(securityApi.watch).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(vi.mocked(securityApi.watch).mock.calls.map(([v]) => [v.path, v.threshold, v.createOnly])).toEqual([
+      ["docker:gateway", 2, true], ["/var/log/kern.log", 20, true],
+    ]);
+    expect(find("新建值守")).toBeTruthy();
+  });
+
+  it("四个标签来回切换，选择数、日志输入及服务目标保持独立且不重复探测", async () => {
+    data.channels = [];
+    await open();
+    await click("新建值守");
+    expect(find("批量选择日志")?.textContent).toBe("批量选择日志2");
+    const auth = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => auth.click());
+    await click("服务状态");
+    await click("全选本类");
+    await click("网络与入侵");
+    await click("防火墙与 SYN");
+    await click("账号变更");
+    await click("Web 攻击");
+    expect(find("服务状态")?.textContent).toBe("服务状态5");
+    expect(find("网络与入侵")?.textContent).toBe("网络与入侵3");
+    expect(document.body.textContent).toContain("本类已选 3 / 5 · 两类合计 8 项");
+    expect(find("取消选择 Docker")).toBeUndefined();
+    expect(find("服务状态")?.getAttribute("aria-description")).toBe("已选 5 个");
+    await click("清空本类");
+    expect(find("服务状态")?.textContent).toBe("服务状态5");
+    expect(find("网络与入侵")?.textContent).toBe("网络与入侵");
+    await click("防火墙与 SYN");
+    await click("账号变更");
+    await click("Web 攻击");
+    await click("单独配置日志");
+    await click("手动填写日志路径");
+    const path = document.querySelector<HTMLInputElement>('input[value="/var/log/nginx/access.log"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(path, "/var/log/nginx/custom.log");
+      path.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("批量选择日志");
+    expect(find("批量选择日志")?.textContent).toBe("批量选择日志1");
+    expect(auth.checked).toBe(false);
+    expect(find("单独配置日志")?.textContent).toBe("单独配置日志1");
+    await click("服务状态");
+    expect(find("Docker")?.getAttribute("aria-checked")).toBe("true");
+    expect(find("开启值守 · 8")).toBeTruthy();
+    await click("取消本类全选");
+    expect(find("服务状态")?.textContent).toBe("服务状态");
+    expect(find("网络与入侵")?.textContent).toBe("网络与入侵3");
+    await click("单独配置日志");
+    expect(path.isConnected).toBe(true);
+    expect(path.value).toBe("/var/log/nginx/custom.log");
+    expect(securityApi.probe).toHaveBeenCalledTimes(1);
+    expect(securityApi.logPaths).toHaveBeenCalledTimes(2);
+    expect(securityApi.watch).not.toHaveBeenCalled();
+  });
+
+  it("全选只作用于当前分类，部分失败后重试不会重新创建成功项", async () => {
+    data.channels = [];
+    vi.mocked(securityApi.watch).mockResolvedValueOnce({ id: "first" }).mockRejectedValueOnce(new Error("容器不可读"));
+    await open();
+    await click("新建值守");
+    await click("网络与入侵");
+    await click("账号变更");
+    await click("服务状态");
+    await click("全选本类");
+    expect(find("开启值守 · 6")).toBeTruthy();
+    await click("取消本类全选");
+    expect(find("开启值守 · 1")).toBeTruthy();
+    await click("Docker");
+    await click("开启值守 · 2");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(document.body.textContent).toContain("容器不可读");
+    expect(document.body.textContent).toContain("已开启 1 项，1 项失败");
+    // A second deliberate confirmation happens after the dialog’s double-click guard.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 500);
+    await click("开启值守 · 1");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(vi.mocked(securityApi.watch).mock.calls.map(([v]) => v.source)).toEqual(["audit", "docker", "docker"]);
+  });
+
+  it("未添加服务器也能查看数据库和云资源入口，不触发采集或创建任务", async () => {
+    data.watches = [];
+    data.channels = [];
+    useDomainStore.setState({ servers: [] });
+    await open();
+    await click("新建值守");
+    expect(find("服务器值守")?.getAttribute("aria-pressed")).toBe("true");
+    await click("数据库值守");
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain("待接入");
+    expect(dialog.textContent).toContain("OPS 中已保存的数据库连接");
+    await click("云资源值守");
+    expect(dialog.textContent).toContain("云数据库实例");
+    expect(find("云资源值守")?.getAttribute("aria-pressed")).toBe("true");
+    expect(securityApi.probe).not.toHaveBeenCalled();
+    expect(securityApi.watch).not.toHaveBeenCalled();
+    expect(securityApi.inspect).not.toHaveBeenCalled();
+    expect(securityApi.apply).not.toHaveBeenCalled();
+  });
+
+  it("切换值守来源保留服务器配置，不重复检测或开启值守", async () => {
+    data.channels = [];
+    await open();
+    await click("新建值守");
+    expect(securityApi.probe).toHaveBeenCalledTimes(1);
+    await click("数据库值守");
+    expect(find("批量选择日志")?.closest("[hidden]")).toBeTruthy();
+    await click("服务器值守");
+    expect(find("批量选择日志")?.closest("[hidden]")).toBeNull();
+    expect(securityApi.probe).toHaveBeenCalledTimes(1);
+    await click("单独配置日志");
+    await click("云资源值守");
+    await click("服务器值守");
+    expect(find("单独配置日志")?.getAttribute("aria-pressed")).toBe("true");
+    expect(securityApi.watch).not.toHaveBeenCalled();
+  });
+
   it("全维度检测去重，已有来源不覆盖，批量确认仅写入新来源", async () => {
     data.channels = [];
     vi.mocked(securityApi.probe).mockResolvedValue({sessionId:"test", paths:[
@@ -53,6 +391,189 @@ describe("安全中心值守任务", () => {
     expect(vi.mocked(securityApi.watch).mock.calls.map(([v])=>v.source)).toEqual(["access","service"]);
     expect(securityApi.apply).not.toHaveBeenCalled();
   });
+  it("未核实服务对象不显示正常", () => {
+    expect(watchState({ ...source, source: "docker", checked: 0, faults: 0 })).toBe("review");
+    expect(watchState({ ...source, source: "docker", checked: 1, faults: 0 })).toBe("active");
+    expect(watchState({ ...source, source: "docker", faults: 2 })).toBe("abnormal");
+  });
+
+  it("自定义路径不能沿用默认路径检测，手动验证只对原路径有效", async () => {
+    data.channels = [];
+    vi.mocked(securityApi.logPaths).mockResolvedValue({ paths: ["/var/log/kern.log"], issues: {} });
+    await open();
+    await click("新建值守");
+    await click("网络与入侵");
+    await click("防火墙与 SYN");
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="防火墙与 SYN · 服务器日志路径"]')!;
+    const edit = async (path: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, path);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await edit("/var/log/local.log");
+    expect(find("开启值守 · 1")?.disabled).toBe(true);
+    await click("检查一次");
+    expect(find("开启值守 · 1")?.disabled).toBe(false);
+    await edit("/var/log/another.log");
+    expect(find("开启值守 · 1")?.disabled).toBe(true);
+    expect(securityApi.inspect).toHaveBeenCalledOnce();
+    expect(securityApi.watch).not.toHaveBeenCalled();
+  });
+
+  it("手动日志提交成功后读失败，重试不再提交", async () => {
+    await open();
+    await click("新建值守");
+    await click("手动填写日志路径");
+    await click("开启值守");
+    vi.mocked(securityApi.snapshot).mockRejectedValueOnce(new Error("failed read"));
+    await confirmWatch();
+    expect(find("重试读取")).toBeTruthy();
+    await click("重试读取");
+    expect(securityApi.watch).toHaveBeenCalledOnce();
+  });
+
+  const confirmWatch = async () => act(async () =>
+    document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+
+  it.each(["断连", "发现失败"])("批量中另一台%s仍列出回执，不以已发现行数当成功总数", async reason => {
+    data.channels = [];
+    useDomainStore.setState({ servers: [...useDomainStore.getState().servers,
+      { id: "b", name: "Beta", host: "beta.test" }] as typeof original.servers });
+    if (reason === "发现失败") {
+      useExtremeStore.setState({ connections: { b: { sessionId: "b1", host: "beta.test" } } });
+      const probe = vi.mocked(securityApi.probe).getMockImplementation()!;
+      vi.mocked(securityApi.probe).mockImplementation(id => id === "b" ? Promise.reject(new Error("发现失败")) : probe(id));
+    }
+    await open();
+    await click("新建值守");
+    const extra = Array.from(document.querySelectorAll("label")).find(l => l.textContent?.includes("Beta"))!;
+    await act(async () => extra.querySelector("input")!.click());
+    await click("开启值守 · 1");
+    await confirmWatch();
+    expect(securityApi.watch).toHaveBeenCalledOnce();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Beta");
+    expect(dialog?.textContent).toContain(reason === "断连" ? "SSH 未连接" : reason);
+    expect(dialog?.textContent).toContain("已添加");
+    expect(dialog?.textContent).toContain("已存在");
+    expect(find("开启值守 · 0")?.disabled).toBe(true);
+  });
+
+  it("切换主机后清除上一台的勾选、数量和草稿", async () => {
+    data.channels = [];
+    useDomainStore.setState({ servers: [...useDomainStore.getState().servers,
+      { id: "b", name: "Beta", host: "beta.test" }] as typeof original.servers });
+    await open();
+    await click("新建值守");
+    await click("服务状态");
+    await click("Docker");
+    expect(find("服务状态")?.textContent).toContain("1");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-label="选择服务器"]')!.click());
+    await click("Beta · beta.test");
+    expect(find("服务状态")?.textContent).toBe("服务状态");
+    expect(find("Docker")?.getAttribute("aria-checked")).toBe("false");
+    expect(find("批量选择日志")?.textContent).toBe("批量选择日志");
+    expect(securityApi.watch).not.toHaveBeenCalled();
+  });
+
+  it("保留已跳过、已存在、已添加与失败回执，再确认只提交失败项", async () => {
+    data.channels = [];
+    const paths = [source.path, "/var/log/secure", "/var/log/nginx/access.log", "/var/log/nginx/error.log"];
+    vi.mocked(securityApi.probe).mockResolvedValue({ sessionId: "test", paths, mode: "logs",
+      installed: false, sites: [], token: "", note: "", changes: [], config: "" });
+    vi.mocked(securityApi.watch).mockResolvedValueOnce({ id: "ok" }).mockRejectedValueOnce(new Error("读取失败"));
+    await open();
+    await click("新建值守");
+    await act(async () => document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')[3].click());
+    await click("开启值守 · 2");
+    await confirmWatch();
+    for (const status of ["已存在", "已添加", "读取失败", "已跳过"])
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(status);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 500);
+    await click("开启值守 · 1");
+    await confirmWatch();
+    expect(vi.mocked(securityApi.watch).mock.calls.map(([req]) => req.path)).toEqual([paths[1], paths[2], paths[2]]);
+  });
+
+  it("批量写入时第二台断开，保留原路径和第一台的回执", async () => {
+    data.channels = [];
+    useDomainStore.setState({ servers: [...useDomainStore.getState().servers,
+      { id: "b", name: "Beta", host: "beta.test" }] as typeof original.servers });
+    useExtremeStore.setState({ connections: { b: { sessionId: "b1", host: "beta.test" } } });
+    vi.mocked(securityApi.probe).mockImplementation(async id => ({
+      sessionId: id === "b" ? "b1" : "test", paths: ["/var/log/" + id + ".log"], mode: "logs" as const,
+      installed: false, sites: [], token: "", note: "", changes: [], config: "",
+    }));
+    vi.mocked(securityApi.watch).mockImplementationOnce(async () => {
+      useExtremeStore.setState({ connections: {} });
+      return { id: "success" };
+    });
+    await open();
+    await click("新建值守");
+    const extra = Array.from(document.querySelectorAll("label")).find(l => l.textContent?.includes("Beta"))!;
+    await act(async () => extra.querySelector("input")!.click());
+    await click("开启值守 · 2");
+    await confirmWatch();
+    expect(securityApi.watch).toHaveBeenCalledOnce();
+    const receipt = document.querySelector('[role="dialog"]')?.textContent;
+    expect(receipt).toContain("/var/log/b.log");
+    expect(receipt).toContain("SSH 未连接");
+    expect(receipt).toContain("已添加");
+  });
+
+  it("已预检的日志写入失败后允许只重试失败项", async () => {
+    data.channels = [];
+    vi.mocked(securityApi.watch).mockResolvedValueOnce({ id: "first" }).mockRejectedValueOnce(new Error("写入失败"));
+    await open();
+    await click("新建值守");
+    await click("网络与入侵");
+    await click("防火墙与 SYN");
+    await click("账号变更");
+    await click("开启值守 · 2");
+    await confirmWatch();
+    expect(find("开启值守 · 1")?.disabled).toBe(false);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 500);
+    await click("开启值守 · 1");
+    await confirmWatch();
+    expect(vi.mocked(securityApi.watch).mock.calls.map(([v]) => v.source)).toEqual(["firewall", "audit", "audit"]);
+  });
+
+  it("写入成功后刷新失败，只重读快照", async () => {
+    data.channels = [];
+    await open();
+    await click("新建值守");
+    await click("开启值守 · 1");
+    vi.mocked(securityApi.snapshot).mockRejectedValueOnce(new Error("read failed"));
+    await confirmWatch();
+    expect(securityApi.watch).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("已添加");
+    await click("重试读取");
+    expect(securityApi.snapshot).toHaveBeenCalledTimes(3);
+    expect(securityApi.watch).toHaveBeenCalledOnce();
+  });
+
+  it("换会话后拒绝迟到的日志检测，未知路径不能视为可读", async () => {
+    data.channels = [];
+    let old!: () => void;
+    vi.mocked(securityApi.logPaths).mockImplementationOnce(() => new Promise(resolve => {
+      old = () => resolve({ paths: ["/var/log/kern.log"], issues: {} });
+    })).mockResolvedValue({ paths: [], issues: { "/var/log/kern.log": "unavailable" } });
+    await open();
+    await click("新建值守");
+    await click("网络与入侵");
+    await click("防火墙与 SYN");
+    await act(async () => { useExtremeStore.setState({ sessionId: "new-session" }); });
+    await act(async () => old());
+    expect(document.body.textContent).not.toContain("当前 SSH 账号可读取此日志");
+    expect(find("开启值守 · 1")?.disabled).toBe(true);
+    expect(securityApi.watch).not.toHaveBeenCalled();
+  });
+
+  it("普通讨论、否定与粘贴片段不会被识别为开启请求", () => {
+    for (const text of ["请解释安全值守", "我不想开启安全值守", "安全中心", "日志：开启安全值守", "开启安全值守\\n示例", "开启安全值守有什么风险"])
+      expect(wantsWatch(text), text).toBe(false);
+    expect(wantsWatch("请开启安全值守")).toBe(true);
+  });
+
   beforeEach(async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     await i18n.changeLanguage("zh-CN");
@@ -63,6 +584,9 @@ describe("安全中心值守任务", () => {
     });
     vi.spyOn(securityApi, "inspect").mockResolvedValue({ gap: "", invalid: 0, events: [] });
     vi.spyOn(securityApi, "watch").mockResolvedValue({ id: "new" });
+    vi.spyOn(securityApi, "logPaths").mockResolvedValue({
+      paths: ["/var/log/kern.log", "/var/log/audit/audit.log", "/var/log/nginx/access.log", source.path, "/var/log/modsec_audit.log"], issues: {},
+    });
     vi.spyOn(securityApi, "probe").mockResolvedValue({ sessionId: "test", paths: [source.path, "/var/log/secure"],
       installed: false, mode: "logs", sites: [], token: "", note: "", changes: [], config: "" });
     vi.spyOn(securityApi, "apply").mockRejectedValue(new Error("no changes"));
@@ -79,10 +603,10 @@ describe("安全中心值守任务", () => {
     vi.unstubAllGlobals();
   });
 
-  it("点左侧任务进入详情，检查一次不改订阅，暂停后保持详情，移除要确认", async () => {
+  it("点列表任务进入详情，检查一次不改订阅，暂停后保持详情，移除要确认", async () => {
     await open();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await act(async () => document.querySelector<HTMLButtonElement>('aside [aria-pressed]')!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('li button')!.click());
     expect(document.body.textContent).toContain("值守详情");
     expect(find("新建值守")).toBeUndefined();
     await click("检查一次");
@@ -110,6 +634,31 @@ describe("安全中心值守任务", () => {
     expect(securityApi.apply).not.toHaveBeenCalled();
   });
 
+  it("预览邮件不投递，只有确认后才向已保存的收件人发送测试邮件", async () => {
+    data.channels = [{ id: "mail", name: "SMTP", enabled: 1, kind: "smtp" }];
+    data.mail = { host: "smtp.example.invalid", sender: "demo@example.invalid", recipient: "ops@example.invalid" };
+    const preview = vi.spyOn(securityApi, "previewMail").mockResolvedValue({
+      subject: "[OPS Works] 测试邮件", html: "<p>模拟数据</p>",
+    });
+    const send = vi.spyOn(securityApi, "mail").mockResolvedValue();
+    await open();
+    await click("通知渠道");
+    await click("管理邮件");
+    await click("预览测试邮件");
+    expect(preview).toHaveBeenCalledWith(undefined);
+    const frame = document.querySelector("iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).toContain("模拟数据");
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="关闭"]')!.click());
+    await click("发送测试邮件");
+    expect(send).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("ops@example.invalid");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("test");
+  });
+
   it("发送真实通知前先确认，取消不调用渠道，确认后只调用一次", async () => {
     data.channels = [{ id: "team", name: "值班组", enabled: 1, kind: "wecom" }];
     const action = vi.spyOn(notifications, "action").mockResolvedValue(undefined);
@@ -125,6 +674,61 @@ describe("安全中心值守任务", () => {
     expect(action).toHaveBeenCalledWith("team", "test");
   });
 
+  it("安全中心普通图标仅给线条上色，品牌图标保留原图，均不带底板", async () => {
+    data.watches = (["auth", "nginx", "docker", "kubernetes", "firewall", "waf"] as const)
+      .map((kind, index) => ({ ...source, source: kind, id: String(index), path: kind + ":demo" }));
+    await open();
+    const icons = Array.from(document.querySelectorAll<HTMLElement>("[data-security-icon]"));
+    expect(icons.length).toBeGreaterThanOrEqual(10);
+    for (const icon of icons) {
+      expect(icon.className).not.toMatch(/bg-|rounded/);
+      const svg = icon.querySelector("svg")!;
+      expect(svg).toBeTruthy();
+      if (["docker", "nginx", "kubernetes"].includes(icon.dataset.securityIcon!)) {
+        expect(svg.innerHTML).toContain("fill=");
+      } else {
+        expect(icon.className).toContain("text-");
+        expect(svg.getAttribute("stroke")).toBe("currentColor");
+        expect(svg.getAttribute("fill")).toBe("none");
+        expect(svg.innerHTML).not.toMatch(/gradient/i);
+      }
+    }
+  });
+
+  it("事件列表和详情都隐藏占位目标，返回原筛选，次要处置在更多菜单中", async () => {
+    const seen = Date.now();
+    data.incidents = [{ id: "incident-1", status: "open", severity: 3, signal: "ssh_failure",
+      serverId: "s", watchId: "w", firstSeen: seen, lastSeen: seen, count: 1, basis: "unverified",
+      site: "", route: "other", ip: "192.0.2.1", mutedUntil: 0, assessment: "", aiState: "", baseline: 0,
+      evidence: [{ at: seen, slot: Math.floor(seen / 60000) * 60, total: 1, reference: "a1" }], delivery: "merged SMTP" }];
+    await open();
+    await act(async () => document.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click());
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="搜索 IP、站点或事件编号"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "192.0.2");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.querySelector("li")?.textContent).not.toContain("other");
+    const scroll = document.querySelector<HTMLElement>('[role="tabpanel"]')!;
+    scroll.scrollTop = 120;
+    await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+    expect(scroll.scrollTop).toBe(0);
+    expect(document.querySelector("nav")?.textContent).toBe("安全中心安全事件事件详情");
+    expect(document.querySelector("article")?.textContent).not.toContain("other");
+    expect(document.querySelector("article")?.textContent).not.toContain("样本不足");
+    expect(document.querySelector("article header")?.nextElementSibling?.textContent).not.toContain("–");
+    expect(document.querySelector("article details")?.hasAttribute("open")).toBe(false);
+    expect(find("复制 IP")).toBeTruthy();
+    expect(find("关闭事件")).toBeUndefined();
+    await click("更多操作");
+    expect(find("标记为误报")).toBeTruthy();
+    await click("静默 1 小时");
+    expect(securityApi.action).toHaveBeenCalledWith("incident-1", "mute");
+    await click("返回事件列表");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="搜索 IP、站点或事件编号"]')?.value).toBe("192.0.2");
+    expect(scroll.scrollTop).toBe(120);
+  });
+
   it("关联事件同时匹配服务器和来源，处理后可以回到当前值守", async () => {
     const item = { id: "e", status: "open", severity: 2, delivery: "", signal: "ssh_failure",
       serverId: "s", watchId: "w", evidence: [], count: 5, lastSeen: Date.now() } as unknown as Incident;
@@ -134,6 +738,15 @@ describe("安全中心值守任务", () => {
     const related = Array.from(document.querySelectorAll("button")).filter((b) => b.textContent?.includes("SSH 认证失败"));
     expect(related).toHaveLength(1);
     await act(async () => related[0].click());
+    expect(document.querySelector("nav")?.textContent).toBe("安全中心值守详情事件详情");
+    expect(document.body.textContent).not.toContain("返回值守详情");
+    const preview = vi.spyOn(securityApi, "previewMail").mockResolvedValue({
+      subject: "[OPS Works] P2 · 重要 · SSH 认证失败", html: "<p>事件编号 e</p>",
+    });
+    await click("通知预览");
+    expect(preview).toHaveBeenCalledWith("e");
+    expect(document.querySelector("iframe")?.getAttribute("srcdoc")).toContain("事件编号 e");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="关闭"]')!.click());
     await click("认领");
     expect(securityApi.action).toHaveBeenCalledWith("e", "ack");
     await click("返回值守详情");
@@ -157,7 +770,8 @@ describe("安全中心值守任务", () => {
     expect(securityApi.watch).toHaveBeenCalledWith(expect.objectContaining({
       serverId: "s", source: "auth", path: "/var/log/secure", createOnly: true, ai: false, mail: 0,
     }));
-    expect(document.querySelector('aside [aria-pressed="true"]')?.textContent).toContain("secure");
+    expect(document.querySelector('aside')?.textContent).toBe('安全中心2');
+    expect(document.body.textContent).toContain('/var/log/secure');
     expect(document.body.textContent).toContain("值守详情");
   });
 

@@ -60,16 +60,45 @@ def masters():
     return rows
 
 
+def log_status(path):
+    try:
+        if path.resolve(strict=True) != path:
+            return "unsafe"
+        if not path.is_file():
+            return "not_file"
+        # Check access as this SSH user, without reading any log content.
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            return "" if stat.S_ISREG(os.fstat(fd).st_mode) else "not_file"
+        finally:
+            os.close(fd)
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except PermissionError:
+        return "denied"
+    except (RuntimeError, OSError):
+        return "unavailable"
+
+
 def probe():
-    paths = []
+    paths, issues = [], {}
     for path in (event_file, Path("/var/log/nginx/access.log"), Path("/usr/local/openresty/nginx/logs/access.log"),
                  Path("/var/log/auth.log"), Path("/var/log/secure"), Path("/var/log/nginx/error.log"),
-                 Path("/var/log/modsec_audit.log"), Path("/var/log/nginx/modsec_audit.log")):
-        if path.is_file() and path.resolve() == path and os.access(str(path), os.R_OK):
+                 Path("/var/log/ufw.log"), Path("/var/log/kern.log"), Path("/var/log/audit/audit.log"),
+                 Path("/var/log/modsec_audit.log"), Path("/var/log/nginx/modsec_audit.log"),
+                 Path("/var/log/apache2/modsec_audit.log"), Path("/var/log/httpd/modsec_audit.log"),
+                 Path("/var/log/modsecurity/audit.log"), Path("/usr/local/openresty/nginx/logs/modsec_audit.log")):
+        issue = log_status(path)
+        if issue:
+            issues[str(path)] = issue
+        else:
             paths.append(str(path))
-    info = dict(paths=paths, installed=manifest.is_file(), sites=[], config="", mode="logs",
+    if args.get("logsOnly"):
+        return dict(paths=paths, issues=issues)
+    info = dict(paths=paths, installed=False, sites=[], config="", mode="logs",
                 note="没有发现可管理的宿主机 OpenResty，可选择已有日志", changes=[], token="")
     try:
+        info["installed"] = manifest.is_file()
         master = masters()
         need(len(master) == 1, "需要唯一可识别的宿主机网关进程，可改用已有日志")
         pid, binary, cmd = master[0]

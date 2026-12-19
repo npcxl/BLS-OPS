@@ -1,16 +1,18 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Incident } from "@/api/security-center";
 import { useDomainStore } from "@/stores/domain-store";
+import { PageTabs, type PageTab } from "@/workbench/page-layout";
 import { ChevronRight, LoaderCircle, Plus, RefreshCw } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { dateText, label, unresolved, type SecurityCenterState, type SecurityTab } from "./use-security";
+import { SecurityIcon } from "./SecurityIcon";
 import { MailPanel } from "./MailPanel";
 import { NotificationPanel } from "./NotificationPanel";
-import { WatchList, WatchDetail } from "./WatchTasks";
+import { WatchList, WatchDetail, type WatchFilter } from "./WatchTasks";
 import { WatchPanel } from "./WatchPanel";
 import { EventsPanel } from "./EventsPanel";
 
@@ -22,24 +24,44 @@ export function SecurityPage({ center, onChat, onAddServer }: {
   const { data, ready, tab, setTab, server, setServer, refresh, error } = center;
   const [refreshing, setRefreshing] = useState(false);
   const selected = data.watches.find((w) => w.id === center.selected);
-  const [filter, setFilter] = useState("all");
+  const [eventId, openEvent] = useState("");
+  const event = data.incidents.find(i => i.id === eventId && (selected
+    ? i.serverId === selected.serverId && i.watchId === selected.id
+    : tab === "events" && (!server || i.serverId === server)));
+  const [filter, setFilter] = useState<WatchFilter>("all");
   const [query, setQuery] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
   const position = useRef(0);
+  const beforeEvent = useRef(0);
+  const fromEvent = useRef(false);
+  const showEvent = (id: string) => {
+    beforeEvent.current = scroll.current?.scrollTop ?? 0;
+    openEvent(id);
+  };
   useLayoutEffect(() => {
-    if (scroll.current) scroll.current.scrollTop = !selected && tab === "watch" ? position.current : 0;
-  }, [selected?.id, tab, server]);
+    if (eventId && !event) openEvent("");
+    if (scroll.current) {
+      scroll.current.scrollTop = event ? 0 : fromEvent.current && (selected || tab === "events")
+        ? beforeEvent.current : !selected && tab === "watch" ? position.current : 0;
+    }
+    fromEvent.current = !!event;
+  }, [selected?.id, tab, server, event?.id, eventId]);
   const name = (id: string) => servers.find((item) => item.id === id)?.name ?? id;
   const watches = data.watches.filter((w) => !server || server === w.serverId);
   const incidents = data.incidents.filter((i) => !server || i.serverId === server);
   const audit = data.history.filter((row) => !server || !row.serverId || server === row.serverId);
-  const tabs: [SecurityTab, string, number?][] = [
-    ["watch", t("值守任务")],
-    ["events", t("安全事件"), incidents.filter(unresolved).length],
-    ["mail", data.channels ? t("通知渠道") : t("邮件通知")], ["audit", t("操作记录")],
+  const panelId = useId();
+  const unresolvedCount = incidents.filter(unresolved).length;
+  const tabs: PageTab<SecurityTab>[] = [
+    { id: "watch", label: t("值守任务"), icon: <SecurityIcon kind="watch" size={17} /> },
+    { id: "events", icon: <SecurityIcon kind="events" size={17} />, label: <>
+      {t("安全事件")}
+      {unresolvedCount > 0 && <span className="text-11 tabular-nums text-warning">{unresolvedCount}</span>}
+    </> },
+    { id: "mail", label: data.channels ? t("通知渠道") : t("邮件通知"), icon: <SecurityIcon kind="notifications" size={17} /> },
+    { id: "audit", label: t("操作记录"), icon: <SecurityIcon kind="history" size={17} /> },
   ];
   const create = () => {
-    if (!servers.length) return onAddServer();
     center.setRequest("");
     center.edit("new");
   };
@@ -59,11 +81,18 @@ export function SecurityPage({ center, onChat, onAddServer }: {
     <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-13 text-fg">
       <header className={cn(width, "shrink-0 pt-5")}>
         <div className="flex flex-wrap items-center gap-2">
-          {selected ? <nav className="mr-auto flex items-center gap-1 text-13 text-fg-muted">
-            <Button className="-ml-2 px-2" aria-label={t("查看全部值守任务")} onClick={() => center.select(null)}>{t("安全中心")}</Button>
-            <ChevronRight size={13} /><span className="ml-1">{t("值守详情")}</span>
+          {selected || event ? <nav className="mr-auto flex min-w-0 flex-wrap items-center gap-1 text-13 text-fg-muted">
+            <Button className="-ml-2 px-2" aria-label={t("查看全部值守任务")} onClick={() => {
+              openEvent(""); center.select(null); setTab("watch");
+            }}>{t("安全中心")}</Button>
+            <ChevronRight size={13} />
+            {event ? <>
+              <Button className="px-2" aria-label={selected ? t("返回值守详情") : t("返回事件列表")}
+                onClick={() => openEvent("")}>{selected ? t("值守详情") : t("安全事件")}</Button>
+              <ChevronRight size={13} /><span aria-current="page" className="ml-1 font-medium text-fg">{t("事件详情")}</span>
+            </> : <span aria-current="page" className="ml-1 text-fg">{t("值守详情")}</span>}
           </nav> : <h1 className="mr-auto text-[19px] font-semibold">{t("安全中心")}</h1>}
-          {!selected && tab !== "mail" && servers.length > 0 && (
+          {!event && !selected && tab !== "mail" && servers.length > 0 && (
             <Select ariaLabel={t("选择服务器")} className="w-[226px] max-w-full" value={server}
               options={[{ value: "", label: t("全部服务器") }, ...servers.map((s) => ({ value: s.id, label: s.name + " · " + s.host }))]}
               onChange={switchServer} />
@@ -73,18 +102,16 @@ export function SecurityPage({ center, onChat, onAddServer }: {
               <RefreshCw size={15} className={refreshing ? "motion-safe:animate-spin" : ""} />
             </Button>
           </Tooltip>
-          {!selected && ready && tab === "watch" && !!servers.length && <Button variant="contrast" onClick={create}><Plus size={14} />{t("新建值守")}</Button>}
+          {!selected && ready && tab === "watch" && <Button variant="contrast" onClick={create}><Plus size={14} />{t("新建值守")}</Button>}
         </div>
-        {!selected && <nav className="mb-4 mt-3 flex flex-wrap items-center gap-x-5 border-b border-fg/[0.08]">
-          {tabs.map(([id, text, count]) => (
-            <Button key={id} size="sm" aria-current={id === tab ? "page" : undefined}
-              className="h-9 rounded-none border-b-2 border-transparent px-0 text-13 hover:bg-transparent aria-[current=page]:border-fg aria-[current=page]:text-fg"
-              onClick={() => { if (tab !== id) setTab(id); }}>
-              {text}
-              {!!count && <span className="text-11 tabular-nums text-warning">{count}</span>}
-            </Button>
-          ))}
-        </nav>}
+        {!event && !selected && <PageTabs
+          className="page-tabs--category mb-2 mt-1"
+          label={t("安全中心")}
+          panelId={panelId}
+          items={tabs}
+          value={tab}
+          onChange={setTab}
+        />}
         {error && <div className="mb-3 flex flex-wrap items-center gap-2 text-12 text-danger" role="alert">
           <span className="min-w-0 break-words">{ready && t("刷新失败，仍显示上次数据。")} {error}</span>
           <Button size="xs" variant="secondary" disabled={refreshing} onClick={() => void reload()}>{t("重试")}</Button>
@@ -93,12 +120,14 @@ export function SecurityPage({ center, onChat, onAddServer }: {
       {!ready ? !error && <div role="status" className="flex items-center justify-center gap-2 py-16 text-fg-muted">
         <LoaderCircle size={16} className="motion-safe:animate-spin" />{t("正在读取监控状态")}
       </div> : <div className="min-h-0 flex-1 overflow-y-auto" ref={scroll}
+        id={panelId} role={selected || event ? undefined : "tabpanel"}
+        aria-label={selected || event ? undefined : t("安全中心")}
         onScroll={(event) => { if (!selected && tab === "watch") position.current = event.currentTarget.scrollTop; }}>
         <div className={cn(width, "pb-8")}>
-          {selected ? <WatchDetail key={selected.id} watch={selected} center={center} name={name} onChat={onChat} /> : <>
-          {tab === "watch" && <WatchList watches={watches} center={center} name={name} create={create}
+          {selected ? <WatchDetail event={event} showEvent={showEvent} key={selected.id} watch={selected} center={center} name={name} onChat={onChat} /> : <>
+          {tab === "watch" && <WatchList watches={watches} center={center} name={name} create={onAddServer}
             filter={filter} setFilter={setFilter} query={query} setQuery={setQuery} hasServers={!!servers.length} />}
-          {tab === "events" && <EventsPanel key={server} center={center} name={name} incidents={incidents}
+          {tab === "events" && <EventsPanel event={event} showEvent={showEvent} key={server} center={center} name={name} incidents={incidents}
             watches={watches} onChat={onChat} onManage={() => setTab("watch")} onAddServer={onAddServer}
             hasServers={!!servers.length} />}
           {tab === "mail" && (data.channels ? <NotificationPanel center={center} /> : <MailPanel center={center} />)}

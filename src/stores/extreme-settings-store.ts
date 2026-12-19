@@ -50,6 +50,9 @@ export interface ExtremeSettings {
   autoReconnect: boolean;
   /** 单条命令超时（秒）。 */
   commandTimeoutSeconds: number;
+  databaseSlowSeconds: number;
+  databaseTimeoutSeconds: number;
+  databaseConfirmRead: boolean;
   /** 审批等待超时（秒）；0 = 不超时。 */
   approvalTimeoutSeconds: number;
   planCard: PlanCardMode;
@@ -79,6 +82,9 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
   childModel: "",
   autoReconnect: true,
   commandTimeoutSeconds: 600,
+  databaseSlowSeconds: 5,
+  databaseTimeoutSeconds: 30,
+  databaseConfirmRead: true,
   approvalTimeoutSeconds: 300,
   planCard: "expand",
   toolDetails: "collapsed",
@@ -138,6 +144,11 @@ function normalize(raw: unknown): ExtremeSettings {
       typeof value.commandTimeoutSeconds === "number" && Number.isFinite(value.commandTimeoutSeconds)
         ? Math.max(30, Math.min(3600, Math.round(value.commandTimeoutSeconds)))
         : DEFAULT_EXTREME_SETTINGS.commandTimeoutSeconds,
+    databaseSlowSeconds: typeof value.databaseSlowSeconds === "number" && [2, 5, 10, 15, 30].includes(value.databaseSlowSeconds)
+      ? value.databaseSlowSeconds : DEFAULT_EXTREME_SETTINGS.databaseSlowSeconds,
+    databaseTimeoutSeconds: typeof value.databaseTimeoutSeconds === "number" && [10, 15, 30, 60, 120, 300].includes(value.databaseTimeoutSeconds)
+      ? value.databaseTimeoutSeconds : DEFAULT_EXTREME_SETTINGS.databaseTimeoutSeconds,
+    databaseConfirmRead: value.databaseConfirmRead !== false,
     approvalTimeoutSeconds:
       typeof value.approvalTimeoutSeconds === "number" && Number.isFinite(value.approvalTimeoutSeconds)
         ? value.approvalTimeoutSeconds <= 0

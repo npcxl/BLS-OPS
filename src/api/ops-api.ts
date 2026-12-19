@@ -1360,7 +1360,10 @@ export const opsApi = {
   aiChat: (
     messages: { role: "system" | "user" | "assistant"; content: string }[],
     taskId: string,
-  ) => invoke<{ content: string; model: string }>("ai_chat", { messages, taskId }),
+    selection?: { providerId: string | null; model: string; effort?: string },
+  ) => invoke<{ content: string; model: string }>("ai_chat", {
+    messages, taskId, providerId: selection?.providerId ?? null, model: selection?.model || null, effort: selection?.effort ?? null,
+  }),
   /** 取消进行中的对话：让后端真的断开请求，而不是只丢掉界面上的结果。 */
   /**
    * **流式**对话：后端每收到一段就 `emit("ai-chat-delta", { taskId, delta })`，
@@ -1370,7 +1373,10 @@ export const opsApi = {
   aiChatStream: (
     messages: { role: "system" | "user" | "assistant"; content: string }[],
     taskId: string,
-  ) => invoke<{ content: string; model: string }>("ai_chat_stream", { messages, taskId }),
+    selection?: { providerId: string | null; model: string; effort?: string },
+  ) => invoke<{ content: string; model: string }>("ai_chat_stream", {
+    messages, taskId, providerId: selection?.providerId ?? null, model: selection?.model || null, effort: selection?.effort ?? null,
+  }),
   /**
    * **带工具循环**的对话：模型可以提出只读检查，后端校验参数后在绑定会话上
    * 执行，把结构化的输出回给模型继续判断（最多 4 轮）。
@@ -1883,6 +1889,17 @@ export interface SqlFilePayload {
  * 的对象里会让"这条命令属于哪个模块"更难查。命令名统一以 `db_` 开头。
  */
 export const databaseApi = {
+  chatConnect: (profileId: string) => invoke<DbSessionInfo>("db_chat_connect", { profileId }),
+  chatQueryKind: (sql: string) => invoke<import("./types/database").DatabaseGrant>("db_chat_query_kind", { sql }),
+  chatQueryStart: (sessionId: string, sql: string, budget: QueryBudget, access: import("./types/database").DatabaseAccess) =>
+    invoke<QueryStarted>("db_chat_query_start", { sessionId, sql, budget, access }),
+  chatRedisSubscribe: (profileId: string, dbIndex: number, channel: string,
+    onMessage: (event: RedisPubSubEvent) => void, access: import("./types/database").DatabaseAccess) =>
+    invoke<string>("db_chat_redis_subscribe", {
+      profileId, dbIndex, channel, access, onMessage: new Channel<RedisPubSubEvent>(onMessage),
+    }),
+  chatRedisExpire: (profileId: string, dbIndex: number, key: string, ttlMs: number, access: import("./types/database").DatabaseAccess) =>
+    invoke<void>("db_chat_redis_expire", { profileId, dbIndex, key, ttlMs, access }),
   // -- 连接配置 ------------------------------------------------------------
   listProfiles: () => invoke<DatabaseProfile[]>("db_profile_list"),
   getProfile: (id: string) => invoke<DatabaseProfile | null>("db_profile_get", { id }),

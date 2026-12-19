@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
+import { emptySpec } from "../automation/request";
 import { TaskSidebar } from "../TaskSidebar";
 import type { ExtremeWorkspace } from "../workspace-history";
 
@@ -59,6 +60,38 @@ describe("超能左栏", () => {
     document.body.innerHTML = "";
     // 左栏开合现在记在 store 里：用例之间复位，避免互相影响。
     useExtremeStore.setState({ railCollapsed: false, railByWorkspace: {} });
+  });
+
+  it("自动化与安全只显示任务数量，点击整行进入列表，不再展开子菜单", () => {
+    const onOpenSecurity = vi.fn();
+    const onOpenAutomations = vi.fn();
+    const options: Partial<React.ComponentProps<typeof TaskSidebar>> = {
+      onOpenSecurity, onOpenAutomations, securityOpen: true,
+      securityWatches: [{ id: "watch", serverId: "s1", path: "/var/log/auth.log", source: "auth",
+        enabled: 1, threshold: 20, ai: 0, mail: 0, lastRead: 0, lastEvent: 0, issue: "" }],
+      automationJobs: [{ id: "job", spec: { ...emptySpec("w1", "s1", "zh-CN"), title: "日常巡检" },
+        status: "scheduled", dueAt: 0, revision: 1, result: "", updatedAt: Date.now() },
+        { id: "past", spec: emptySpec("w1", "s1", "zh-CN"), status: "success", dueAt: 0, revision: 1, result: "", updatedAt: Date.now() }],
+    };
+    localStorage.setItem("bls-ops.extreme-sidebar-security-folded.v1", "0");
+    const rail = renderRail(vi.fn(), options);
+    try {
+      const buttons = Array.from(rail.holder.querySelectorAll("button"));
+      const security = buttons.find(b => b.textContent === "安全中心1")!;
+      const automation = buttons.find(b => b.textContent === "自动化任务1")!;
+      expect(security.getAttribute("aria-current")).toBe("page");
+      expect(automation.hasAttribute("aria-expanded")).toBe(false);
+      expect(rail.holder.querySelector('[aria-label*="自动化任务"],[aria-label*="安全中心"]')).toBeNull();
+      expect(rail.holder.textContent).not.toContain("auth.log");
+      expect(rail.holder.textContent).not.toContain("日常巡检");
+      act(() => security.click());
+      act(() => automation.click());
+      expect(onOpenSecurity).toHaveBeenCalledWith(null);
+      expect(onOpenAutomations).toHaveBeenCalledWith(null);
+    } finally {
+      act(() => rail.root.unmount());
+      rail.holder.remove();
+    }
   });
 
   it("任务标题独立折叠服务器和会话，工作区仍可访问", () => {
@@ -506,6 +539,77 @@ describe("超能左栏", () => {
         .find((el) => el.textContent?.includes("查看历史与产物"))!;
       act(() => history.click());
       expect(onOpenHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it.each([
+    ["active", "运行中", "暂无运行中的任务"],
+    ["attention", "待关注", "暂无待关注的任务"],
+  ] as const)("%s 归零仍保留筛选和返回入口，恢复后沿用置顶及服务器折叠", (key, label, empty) => {
+    localStorage.setItem("bls-ops.extreme-pinned-tasks.v1", JSON.stringify(["w1"]));
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const externalAction = vi.fn();
+    const workspaces = [...entries, entry("w3", "任务三", "s3")];
+    const other = key === "active" ? "attention" : "active";
+    const render = (matches: boolean, otherActive: boolean) => {
+      const running = key === "active" ? (matches ? ["w1", "w2"] : []) : (otherActive ? ["w3"] : []);
+      const attention = key === "attention" ? (matches ? "w1" : "") : (otherActive ? "w3" : "");
+      act(() => root.render(
+        <TaskSidebar entries={workspaces} currentId="w3" currentTitle="任务三" busy={false}
+          runningIds={new Set(running)} attentionById={attention ? { [attention]: "waiting" } : {}}
+          unreadIds={new Set(key === "attention" && matches ? ["w1", "w2"] : [])}
+          onNew={externalAction} onOpen={externalAction} onShowChat={externalAction}
+          onRename={externalAction} onDelete={externalAction} onOutputStyleChange={externalAction}
+          outputStyle="auto" hasContext={false} />,
+      ));
+    };
+    const filter = (name: string) => holder.querySelector<HTMLButtonElement>('[data-testid="task-filter-' + name + '"]');
+    const options = () => [...holder.querySelectorAll('[role="option"]')];
+    try {
+      render(true, true);
+      act(() => filter(key)!.click());
+      expect(filter(key)?.textContent).toBe(label + "2");
+      expect(options()).toHaveLength(2);
+      expect(options()[0].getAttribute("data-pinned")).toBe("true");
+      expect(options()[1].textContent).toContain("任务二");
+      const server = [...holder.querySelectorAll("button")].find(b => b.textContent === "s2")!;
+      act(() => server.click());
+      expect(options()).toHaveLength(1);
+
+      for (const hasOther of [true, false]) {
+        render(false, hasOther);
+        expect(filter(key)?.getAttribute("aria-pressed")).toBe("true");
+        expect(filter(key)?.textContent).toBe(label + "0");
+        expect(Boolean(filter(other))).toBe(hasOther);
+        expect(filter("all")?.textContent).toBe("全部3");
+        expect(options()).toHaveLength(0);
+        expect(holder.querySelector('[role="status"]')?.textContent).toBe(empty);
+      }
+
+      render(true, false);
+      expect(filter(key)?.getAttribute("aria-pressed")).toBe("true");
+      expect(filter(key)?.textContent).toBe(label + "2");
+      expect(holder.textContent).not.toContain(empty);
+      expect(options()).toHaveLength(1);
+      expect(options()[0].textContent).toContain("任务一");
+      expect(holder.textContent).toContain("s2");
+      render(false, false);
+      act(() => filter("all")!.click());
+      expect(filter("all")).toBeNull();
+      expect(options()).toHaveLength(3);
+      expect(options()[2].getAttribute("aria-selected")).toBe("true");
+
+      render(true, false);
+      act(() => filter(key)!.click());
+      act(() => useExtremeStore.getState().setRailCollapsed(true));
+      act(() => useExtremeStore.getState().setRailCollapsed(false));
+      expect(filter("all")?.getAttribute("aria-pressed")).toBe("true");
+      expect(options()).toHaveLength(3);
+      expect(externalAction).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       holder.remove();

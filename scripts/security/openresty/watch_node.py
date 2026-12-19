@@ -1,5 +1,6 @@
 """Independent, foreground read-only monitor for a trusted Linux log mirror."""
 import hashlib
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ poll = runpy.run_path(str(directory / "collect.py"))["poll"]
 os.umask(0o077)
 settings = json.loads((directory / "node.json").read_text(encoding="utf-8"))
 source, path = settings["source"], settings["path"]
-assert source in {"lua", "access", "auth", "service", "waf"}
+assert source in {"lua", "access", "auth", "service", "waf", "audit", "firewall"}
 threshold = max(1, int(settings["threshold"]))
 level = int(settings["mail"])
 state = Path(os.environ.get("BLS_STATE", str(directory / "state")))
@@ -54,7 +55,7 @@ def record(event, now):
     else:
         count += amount
     priority = 3
-    if count >= threshold or signal in ("service_failure", "sqli_suspected", "waf_suspected") or signal.startswith("collection_"):
+    if count >= threshold or signal in ("service_failure", "sqli_suspected", "ssh_after_failures", "http_flood", "distributed_flood", "syn_flood", "port_scan", "account_change") or signal.startswith(("collection_", "waf_")):
         priority = 2
     if count >= threshold * 5 and signal in ("service_failure", "server_error"):
         priority = 1
@@ -73,18 +74,54 @@ def record(event, now):
     db.execute("INSERT INTO mail VALUES(?,?,?,?,?,'queued',0)", (str(uuid4()), bucket, now, phase, summary))
 
 
+def compose(body, phase, timestamp):
+    # Reuse the desktop layout and static icon. No source IP or request data
+    # is stored in the node's mail queue, including after retries.
+    msg = EmailMessage()
+    msg["From"] = "OPS Works <" + os.environ["BLS_SMTP_FROM"] + ">"
+    msg["To"] = os.environ["BLS_SMTP_TO"]
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid()
+    labels = json.loads((directory / "mail_signals.json").read_text(encoding="utf-8"))
+    signal = body.partition(" / ")[0].partition(" ")[2]
+    title = labels.get(signal, "安全事件提醒")
+    badge, tone, tint = {
+        "P1": ("P1 · 紧急", "#b42318", "#fff0ee"),
+        "P2": ("P2 · 重要", "#984709", "#fff3df"),
+        "P3": ("P3 · 提醒", "#1756aa", "#eaf3ff"),
+    }[phase]
+    msg["Subject"] = "[OPS Works] " + badge + " · " + title
+    count, ident = body.rsplit(" / ", 2)[-2:]
+    fields = [("值守节点", settings["alias"]), ("发生次数", count.replace(">= ", "至少 ") + " 次"),
+              ("发送时间", time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(timestamp))), ("事件编号", ident)]
+    cid = make_msgid()
+    tokens = {"area": "安全中心", "title": title, "badge": badge, "tone": tone, "tint": tint,
+              "logo": "cid:" + cid[1:-1], "summary": "独立值守节点检测到异常，请核对事件详情。",
+              "note": "请结合原始日志判断影响范围，单条告警无法证明入侵成功。"}
+    msg.set_content("\n".join([badge + " · " + title, tokens["summary"], ""] +
+                             [k + "  " + v for k, v in fields] + ["", tokens["note"]]))
+    layout = (directory / "mail.html").read_text(encoding="utf-8")
+    before, rest = layout.split("<!--row-->")
+    row, after = rest.split("<!--/row-->")
+    for k, v in tokens.items():
+        before = before.replace("{{" + k + "}}", escape(v))
+        after = after.replace("{{" + k + "}}", escape(v))
+    rows = "".join(row.replace("{{key}}", k).replace("{{value}}", escape(v)) for k, v in fields)
+    logo = directory / "ops-works.png"
+    if not logo.exists():
+        logo = directory.parents[2] / "src-tauri" / "icons" / "128x128.png"
+    msg.add_alternative(before + rows + after, subtype="html")
+    msg.get_payload()[-1].add_related(logo.read_bytes(), maintype="image", subtype="png",
+                                     cid=cid, disposition="inline", filename="ops-works.png")
+    return msg
+
+
 def deliver(now):
     row = db.execute("SELECT id,body,phase,tries FROM mail WHERE status='queued' AND at<=? ORDER BY phase,at LIMIT 1", (now,)).fetchone()
     if not level or not row:
         return
     ident, body, phase, tries = row
-    msg = EmailMessage()
-    msg["From"] = os.environ["BLS_SMTP_FROM"]
-    msg["To"] = os.environ["BLS_SMTP_TO"]
-    msg["Subject"] = "[BLS-OPS] " + phase + " security event"
-    msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid()
-    msg.set_content(body + "\nReview the evidence. This observation alone does not establish compromise.")
+    msg = compose(body, phase, now)
     submitted = False
     with db:
         db.execute("UPDATE mail SET status='sending' WHERE id=?", (ident,))

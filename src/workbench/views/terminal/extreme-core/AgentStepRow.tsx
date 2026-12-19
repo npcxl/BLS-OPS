@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LiveChildren, WaitDuration } from "./view/LiveRunProgress";
 import { StepSkill } from "./StepSkill";
+import { SqlBlock } from "./ReplyCodeBlock";
 import { useStepTitle } from "./step-title-i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
@@ -29,6 +30,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
+import { DatabaseInlineApproval } from "./DatabasePane";
 import { AgentApprovalCard } from "./AgentApprovalCard";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import type { DeployStep } from "./deploy-plan";
@@ -156,7 +158,7 @@ export function AgentStepRow({
   const skippedReason = denied && !internal && !userDenied ? unexecutedReason({ step, part, approval }, t) : "";
   const note = reason || skippedReason;
   const canExpand = Boolean(
-    step?.command || step?.script || step?.stdout || step?.stderr || step?.rollback || step?.backupPath ||
+    part.databaseStep?.detail || step?.command || step?.script || step?.stdout || step?.stderr || step?.rollback || step?.backupPath ||
       step?.cwd || step?.server || step?.exitCode != null || onOpenOutput,
   );
   const approvalPending = waiting && approval && onDecide;
@@ -274,6 +276,7 @@ export function AgentStepRow({
         </p>
       )}
 
+      {waiting && part.databaseStep && <DatabaseInlineApproval turnId={part.taskId}/>}
       {approvalPending && (
         <div className="extreme-core-step-approval">
           <AgentApprovalCard
@@ -293,7 +296,7 @@ export function AgentStepRow({
 
       {!approvalPending && expanded && (
         <div className="extreme-core-step-detail">
-          {(step?.server || server) && <p className="extreme-core-step-meta">{t("服务器")} · {step?.server || server}</p>}
+          {!part.databaseStep && (step?.server || server) && <p className="extreme-core-step-meta">{t("服务器")} · {step?.server || server}</p>}
           {step?.cwd && <p className="extreme-core-step-meta break-all">{t("工作目录")} · <code>{step.cwd}</code></p>}
           {step?.detail && <p className="extreme-core-step-meta">{step.detail}</p>}
           {step?.risk && step.risk !== "read" && (
@@ -301,7 +304,8 @@ export function AgentStepRow({
               {t("风险")}：{step.risk === "danger" ? t("危险") : t("写入")}
             </p>
           )}
-          {step?.command && (
+          {step?.command && part.databaseStep && <SqlBlock sql={step.command}/>}
+          {step?.command && !part.databaseStep && (
             <div className="flex items-start gap-1">
               <pre className="extreme-core-step-code min-w-0 flex-1">{step.command}</pre>
               <ExtremeIconButton
@@ -358,8 +362,8 @@ export function AgentStepRow({
           )}
           {onOpenOutput && !internal && (
             <Button variant="ghost" size="xs" className="gap-1.5 rounded-full bg-surface-2 px-3 text-fg-muted hover:bg-surface-hover hover:text-fg" onClick={onOpenOutput}>
-              <Terminal size={12} />
-              {t("在右侧终端查看")}
+              {!part.databaseStep && <Terminal size={12} />}
+              {t(part.databaseStep ? "在右侧查看" : "在右侧终端查看")}
             </Button>
           )}
         </div>

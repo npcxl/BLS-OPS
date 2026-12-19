@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type LogKind = "lua" | "access" | "auth" | "service" | "waf";
+export type LogKind = "lua" | "access" | "auth" | "service" | "waf" | "firewall" | "audit" | "nginx" | "docker" | "kubernetes" | "nodes" | "systemd";
 export interface WatchRequest {
   serverId: string;
   source: LogKind;
@@ -19,6 +19,9 @@ export interface Watch extends Omit<WatchRequest, "ai"> {
   lastRead: number;
   lastEvent: number;
   issue: string;
+  checked?: number | null;
+  faults?: number | null;
+  wafReady?: number | null;
 }
 
 export interface Incident {
@@ -43,7 +46,7 @@ export interface Incident {
   delivery: string;
 }
 
-export interface MailSettings { host: string; sender: string; recipient: string }
+export interface MailSettings { host: string; sender: string; recipient: string; includeIp?: boolean }
 
 export interface SecuritySnapshot {
   watches: Watch[];
@@ -63,6 +66,16 @@ export const notifications = {
   action: (id: string, action: "enable" | "disable" | "test" | "remove") => invoke<void>("notification_action", { id, action }),
 };
 
+export interface LogAccessPlan {
+  sessionId: string; token: string; user: string; action: "create" | "owner" | "acl"; matched: boolean;
+}
+
+export interface LogPaths {
+  sessionId?: string;
+  paths: string[];
+  issues: Record<string, "missing" | "denied" | "not_file" | "unsafe" | "unavailable">;
+}
+
 export interface CollectorPreview {
   sessionId: string;
   paths: string[];
@@ -76,12 +89,19 @@ export interface CollectorPreview {
   note: string;
 }
 export interface ScanResult {
+  checked?: number | null;
   events: [string, string, string, string, string, string, number, number][];
   invalid: number;
   gap: string;
 }
 export const securityApi = {
   snapshot: () => invoke<SecuritySnapshot>("security_snapshot"),
+  planLogAccess: (serverId: string, source: LogKind, path: string) =>
+    invoke<LogAccessPlan>("security_log_access", { serverId, source, path, approval: null }),
+  repairLogAccess: (serverId: string, source: LogKind, path: string, approval: {
+    sessionId: string; token: string; confirmed: boolean; mode: string; protectedPaths: string[];
+  }) => invoke<{ done: true }>("security_log_access", { serverId, source, path, approval }),
+  logPaths: (serverId: string) => invoke<LogPaths>("security_probe", { serverId, site: "", logsOnly: true }),
   probe: (serverId: string, site = "") => invoke<CollectorPreview>("security_probe", { serverId, site }),
   apply: (approval: {
     serverId: string; sessionId: string; mode: string; protectedPaths: string[];
@@ -91,6 +111,8 @@ export const securityApi = {
   watch: (input: WatchRequest) => invoke<{ id: string }>("security_watch", { input, once: false }),
   exportNode: (input: WatchRequest) => invoke<string>("security_export_node", { input }),
   action: (id: string, action: string) => invoke<void>("security_action", { id, action }),
+  previewMail: (incidentId?: string) =>
+    invoke<{ subject: string; html: string }>("security_mail_preview", { incidentId: incidentId ?? null }),
   mail: (action: "save" | "test" | "remove", settings?: MailSettings, password?: string) =>
     invoke<void>("security_mail", { action, settings: settings ?? null, password: password ?? null }),
 };

@@ -828,6 +828,7 @@ export interface ExtremeState {
   /** 当前对话的草稿（切走时留在 workspace 上，切回来还原）。 */
   draft: string;
   openWorkspace: (id: string) => void;
+  addDatabaseWorkspace: (profileId: string, name: string) => void;
   addWorkspace: (folders: string[], attachments?: ExtremeAttachment[]) => void;
   /** 往当前任务里追加文件夹（欢迎页的"选择本机文件夹"，不新建任务）。 */
   addFolders: (folders: string[]) => void;
@@ -1488,6 +1489,20 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       workspaceId: null,
     });
   },
+  addDatabaseWorkspace: (profileId, name) => {
+    if (!profileId) return;
+    const entry = newWorkspace({
+      serverId: null, server: name, host: null, sessionId: "", folders: [],
+    });
+    entry.databaseProfileId = profileId;
+    entry.serverKey = JSON.stringify(["database", profileId]);
+    set(state => ({
+      workspaces: [entry, ...state.workspaces],
+      paneViewByWorkspace: { ...state.paneViewByWorkspace, [entry.id]: "split" },
+    }));
+    get().openWorkspace(entry.id);
+    persistWorkspaces();
+  },
   addWorkspace: (folders, attachments = []) => {
     const state = get();
     if (!state.sessionId || !state.server || state.executing) return;
@@ -1668,7 +1683,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         ? undefined
         : workspaces.find(
           (entry) =>
-            entry.host === serverHost &&
+            !entry.databaseProfileId && entry.host === serverHost &&
             (entry.serverId === null ||
               serverId.startsWith("quick:") ||
               entry.serverId === serverId),
@@ -1877,7 +1892,11 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       persistWorkspaces();
       return;
     }
-    const next = mostRecentForServer(rest, state.serverId);
+    const databaseId = captured.find(entry => entry.id === id)?.databaseProfileId;
+    const next = databaseId
+      ? rest.filter(entry => entry.databaseProfileId === databaseId)
+          .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      : mostRecentForServer(rest, state.serverId);
     const currentLast = { ...lastWorkspaceByServer };
     if (state.serverId) {
       if (next) currentLast[state.serverId] = next.id;
@@ -1889,6 +1908,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         workspaces: rest,
         queuedSends,
         workspaceId: null,
+        ...(databaseId ? { server: null, serverHost: null, sessionId: null } : {}),
         ...emptyContext(),
         draft: "",
         chatPrefs: defaultChatPrefs(),

@@ -1,5 +1,6 @@
 mod ai;
 mod mail;
+mod mail_view;
 pub(crate) mod notify;
 mod worker;
 
@@ -17,6 +18,7 @@ use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 pub use mail::*;
+pub use mail_view::*;
 pub use notify::*;
 pub use worker::start_security_workers;
 
@@ -46,11 +48,21 @@ fn identity(conn: &Connection, id: &str) -> Result<String> {
     ))?)
 }
 
+fn session_candidates(conn: &Connection, id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT s.id FROM ssh_sessions s JOIN servers v ON v.id=s.server_id
+         WHERE s.server_id=?1 AND s.server_host=v.host AND s.server_port=v.port AND s.username=v.username
+         AND s.status='connected' ORDER BY s.connected_at DESC",
+    )?;
+    let rows = stmt.query_map([id], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn session(conn: &Connection, id: &str) -> Result<String> {
-    Ok(conn.query_row("SELECT s.id FROM ssh_sessions s JOIN servers v ON v.id=s.server_id
-        WHERE s.server_id=?1 AND s.server_host=v.host AND s.server_port=v.port AND s.username=v.username
-        AND s.status='connected' ORDER BY s.connected_at DESC LIMIT 1",[id],|r|r.get(0))
-        .optional()?.context("请先连接目标服务器")?)
+    session_candidates(conn, id)?
+        .into_iter()
+        .next()
+        .context("请先连接目标服务器")
 }
 
 fn audit(c: &Connection, id: &str, action: &str, detail: &str) -> Result<()> {
@@ -77,17 +89,30 @@ async fn remote(
         .ssh
         .exec(sid, &cmd, Duration::from_secs(seconds))
         .await
-        .map_err(|_| anyhow::anyhow!("SSH 执行中断，结果未确认"))?;
+        .map_err(|_| anyhow::anyhow!("OPS 未收到 SSH 执行结果，服务器状态未确认"))?;
     ensure!(output.exit_code != Some(127), "需要远端 Python 3.8+");
     ensure!(
         output.exit_code == Some(0) && !output.truncated,
         "采集端未正常返回，请核对 Python 版本、权限与连接"
     );
     let v: Value = serde_json::from_str(&output.stdout).context("采集端返回格式异常")?;
-    ensure!(
-        v.get("error").is_none(),
-        "日志不可读，请检查路径、权限和文件类型"
-    );
+    if let Some(error) = v.get("error") {
+        anyhow::bail!(match error.as_str() {
+            Some("missing_tool") => "缺少所需的管理工具，请检查 systemctl、docker、kubectl 或 k3s",
+            Some("too_many_objects") => "返回对象过多，请缩小检查范围",
+            Some("missing_target") => "未找到目标，请核实服务名、容器名或命名空间",
+            Some("service_unavailable") => "无法确认服务状态，请检查工具权限、运行环境和连接",
+            Some("log_missing") if input["source"] == "waf" => {
+                "未找到 ModSecurity 审计日志。请核对 SecAuditLog 路径和审计日志是否已启用。容器部署请填写宿主机挂载路径。"
+            }
+            Some("log_missing") => "日志路径不存在，请检测可用日志或填写服务器上的实际路径。",
+            Some("log_denied") =>
+                "当前 SSH 账号无权读取日志或访问上级目录，请核对目录访问权限和文件读取权限。",
+            Some("log_not_file") => "该路径不是普通日志文件，请选择具体的日志文件。",
+            Some("log_unsafe") => "路径含链接或不受支持的字符，请填写允许目录内的真实文件路径。",
+            _ => "采集失败，未能确认具体原因，请检查采集器和日志状态。",
+        })
+    }
     Ok(v)
 }
 
@@ -102,6 +127,7 @@ fn plan(site: &str, apply: &str) -> Value {
 pub fn security_export_node(input: WatchInput) -> Result<String, String> {
     ipc((|| {
         validate(&input)?;
+        ensure!(!service_source(&input.source), "服务状态仅支持桌面端值守");
         let folder = dirs::download_dir()
             .or_else(dirs::document_dir)
             .context("没有可用的下载目录")?
@@ -112,10 +138,13 @@ pub fn security_export_node(input: WatchInput) -> Result<String, String> {
         for (name, contents) in [
             ("collect.py", asset!("collect.py")),
             ("watch_node.py", asset!("watch_node.py")),
+            ("mail.html", asset!("mail.html")),
+            ("mail_signals.json", asset!("mail_signals.json")),
             ("README.md", asset!("NODE.md")),
         ] {
             std::fs::write(folder.join(name), contents)?;
         }
+        std::fs::write(folder.join("ops-works.png"), mail_view::LOGO)?;
         std::fs::write(
             folder.join("node.json"),
             serde_json::to_vec_pretty(&config)?,
@@ -129,11 +158,132 @@ pub async fn security_probe(
     state: State<'_, AppState>,
     server_id: String,
     site: String,
+    logs_only: Option<bool>,
 ) -> Result<Value, String> {
     let sid = ipc(state.db.open().and_then(|c| session(&c, &server_id)))?;
+    if logs_only.unwrap_or(false) {
+        let mut logs = ipc(remote(
+            &state,
+            &sid,
+            asset!("manage.py"),
+            json!({"logsOnly":true}),
+            12,
+        )
+        .await)?;
+        logs["sessionId"] = json!(sid);
+        return Ok(logs);
+    }
     let mut preview = ipc(remote(&state, &sid, asset!("manage.py"), plan(&site, ""), 12).await)?;
     preview["sessionId"] = json!(sid);
     Ok(preview)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogAccessApproval {
+    session_id: String,
+    token: String,
+    mode: String,
+    protected_paths: Vec<String>,
+    confirmed: bool,
+}
+
+fn check_log_change(path: &str, session: &str, approval: &LogAccessApproval) -> Result<()> {
+    ensure!(
+        approval.confirmed && matches!(approval.mode.as_str(), "ask" | "full"),
+        "需要确认且当前权限允许写入"
+    );
+    ensure!(
+        approval.session_id == session && approval.token.len() == 64,
+        "连接已变化，请重新检查"
+    );
+    ensure!(
+        !approval
+            .protected_paths
+            .iter()
+            .any(|root| safe::is_within(path, root) || safe::is_within(root, path)),
+        "目标包含受保护路径，拒绝自动变更"
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn security_log_access(
+    state: State<'_, AppState>,
+    server_id: String,
+    source: String,
+    path: String,
+    approval: Option<LogAccessApproval>,
+) -> Result<Value, String> {
+    let sid = ipc(state.db.open().and_then(|c| session(&c, &server_id)))?;
+    let mut input = json!({"source":source,"path":path});
+    if let Some(a) = &approval {
+        ipc(check_log_change(&path, &sid, a))?;
+        input["token"] = json!(a.token);
+        ipc(state.db.open().and_then(|c| {
+            audit(
+                &c,
+                &server_id,
+                "log_access",
+                &format!("{path} · 已确认，等待复查"),
+            )
+        }))?;
+    }
+    let mut report = ipc(remote(&state, &sid, asset!("log_access.py"), input, 15).await)?;
+    if let Some(note) = report["note"].as_str() {
+        if approval.is_some() {
+            ipc(state.db.open().and_then(|c| {
+                audit(
+                    &c,
+                    &server_id,
+                    "log_access",
+                    &format!("{path} · 未确认成功"),
+                )
+            }))?;
+        }
+        return Err(note.to_owned());
+    }
+    if approval.is_some() {
+        if report["done"] != true {
+            return Err("未确认权限变更结果，请重新检测。".into());
+        }
+        ipc(state.db.open().and_then(|c| {
+            audit(
+                &c,
+                &server_id,
+                "log_access",
+                &format!("{path} · 已复查可读"),
+            )
+        }))?;
+    }
+    report["sessionId"] = json!(sid);
+    Ok(report)
+}
+
+#[cfg(test)]
+mod log_access_tests {
+    use super::*;
+
+    #[test]
+    fn log_repair_checks_confirmation_session_permission_and_protected_paths() {
+        let mut a = LogAccessApproval {
+            session_id: "session".into(),
+            token: "a".repeat(64),
+            mode: "ask".into(),
+            protected_paths: vec![],
+            confirmed: false,
+        };
+        let path = "/var/log/modsec_audit.log";
+        assert!(check_log_change(path, "session", &a).is_err());
+        a.confirmed = true;
+        assert!(check_log_change(path, "session", &a).is_ok());
+        assert!(check_log_change(path, "other", &a).is_err());
+        a.mode = "readonly".into();
+        assert!(check_log_change(path, "session", &a).is_err());
+        a.mode = "full".into();
+        a.protected_paths.push("/var/log".into());
+        assert!(check_log_change(path, "session", &a).is_err());
+    }
 }
 
 #[derive(Deserialize)]
@@ -238,11 +388,70 @@ pub struct WatchInput {
     pub create_only: bool,
 }
 
+fn service_source(source: &str) -> bool {
+    matches!(
+        source,
+        "nginx" | "systemd" | "docker" | "kubernetes" | "nodes"
+    )
+}
+
+fn collector(source: &str) -> &'static str {
+    if service_source(source) {
+        asset!("service_watch.py")
+    } else {
+        asset!("collect.py")
+    }
+}
+
+fn validate_target(source: &str, path: &str) -> bool {
+    let Some((kind, name)) = path.split_once(':') else {
+        return false;
+    };
+    if kind != source || name.is_empty() {
+        return false;
+    }
+    let safe_name = name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c));
+    match source {
+        "nginx" => matches!(name, "nginx.service" | "openresty.service"),
+        "systemd" => {
+            name.len() <= 119
+                && name.ends_with(".service")
+                && name.as_bytes()[0].is_ascii_alphanumeric()
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(&c))
+        }
+        "docker" => name == "*" || (safe_name && name.len() <= 128),
+        "nodes" => name == "*",
+        "kubernetes" => {
+            name == "*"
+                || (safe_name
+                    && name.len() <= 63
+                    && !name.ends_with('-')
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+        }
+        _ => false,
+    }
+}
+
 fn validate(w: &WatchInput) -> Result<()> {
+    ensure!(
+        (1..=10000).contains(&w.threshold) && (0..=3).contains(&w.mail),
+        "告警参数无效"
+    );
+    if service_source(&w.source) {
+        ensure!(validate_target(&w.source, &w.path), "服务目标无效");
+        return Ok(());
+    }
     ensure!(
         matches!(
             w.source.as_str(),
-            "lua" | "access" | "auth" | "service" | "waf"
+            "lua" | "access" | "auth" | "service" | "waf" | "audit" | "firewall"
         ),
         "来源类型无效"
     );
@@ -260,10 +469,7 @@ fn validate(w: &WatchInput) -> Result<()> {
             && path.len() < 512,
         "请选择系统或网关日志目录下的普通文件"
     );
-    ensure!(
-        (1..=10000).contains(&w.threshold) && (0..=3).contains(&w.mail),
-        "告警参数无效"
-    );
+
     Ok(())
 }
 
@@ -294,7 +500,7 @@ async fn watch(state: &AppState, w: WatchInput, once: bool) -> Result<Value> {
     let report = remote(
         state,
         &sid,
-        asset!("collect.py"),
+        collector(&w.source),
         json!({"path":w.path,"source":w.source,"cursor":{},"once":once}),
         15,
     )
@@ -309,7 +515,9 @@ async fn watch(state: &AppState, w: WatchInput, once: bool) -> Result<Value> {
         let results = worker::samples(&report)?;
         audit(&tx, &w.server_id, "inspect", &w.path)?;
         tx.commit()?;
-        return Ok(json!({"events":results,"invalid":report["invalid"],"gap":report["gap"]}));
+        return Ok(
+            json!({"events":results,"invalid":report["invalid"],"gap":report["gap"],"checked":report["checked"].as_u64()}),
+        );
     }
     let routes = if w.mail == 0 {
         vec![]
@@ -334,7 +542,9 @@ async fn watch(state: &AppState, w: WatchInput, once: bool) -> Result<Value> {
             old == binding && kind == w.source,
             "服务器身份或来源类型已变化，请先移除旧订阅"
         );
-        cursor = pos;
+        if !service_source(&w.source) {
+            cursor = pos;
+        }
         id = previous;
     }
     tx.execute("INSERT INTO security_watch(id,server_id,binding,source,path,enabled,threshold,ai,mail,revision,cursor,last_read)
@@ -454,7 +664,8 @@ pub fn security_snapshot(state: State<'_, AppState>) -> Result<Value, String> {
         let c = state.db.open()?;
         let watches=rows(&c,"SELECT json_object('id',id,'serverId',server_id,'path',path,'source',source,
             'enabled',enabled,'threshold',threshold,'ai',ai!='','mail',mail,'lastRead',last_read,'issue',issue,
-            'channels',json(channels),'lastEvent',last_event) FROM security_watch ORDER BY enabled DESC,path")?;
+            'channels',json(channels),'lastEvent',last_event,
+            'wafReady',json_extract(cursor,'$.wafReady'),'checked',json_extract(cursor,'$.checked'),'faults',json_extract(cursor,'$.faults')) FROM security_watch ORDER BY enabled DESC,path")?;
         let incidents=rows(&c,"SELECT json_object('id',i.id,'serverId',i.server_id,'watchId',i.watch_id,
             'signal',signal,'ip',address,'basis',basis,'site',site,'route',route,'severity',severity,'status',status,
             'count',count,'firstSeen',first_seen,'lastSeen',last_seen,'mutedUntil',muted_until,'evidence',json(evidence),

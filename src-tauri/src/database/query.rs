@@ -374,7 +374,7 @@ impl QueryRegistry {
                             Ok(Ok(None)) => break,
                             Ok(Err(error)) => {
                                 let mapped = map_pg_error(&error, "query");
-                                if mapped.stage == "cancelled" || *cancel_rx.borrow() {
+                                if mapped.stage == "cancelled" {
                                     cancelled = true;
                                 } else {
                                     let _ = tx.try_send(DbBatch::Error { error: mapped });
@@ -487,9 +487,6 @@ impl QueryRegistry {
                     set_index += 1;
                 }
 
-                if !truncated && *cancel_rx.borrow() {
-                    cancelled = true;
-                }
                 let final_state = if cancel_failed.load(Ordering::Acquire) {
                     STATE_OUTCOME_UNKNOWN
                 } else if cancelled {
@@ -517,13 +514,16 @@ impl QueryRegistry {
                 )
                 .await;
 
-                let transaction = if cancelled || error_seen {
+                // A late cancel may still be in flight. Retire its connection
+                // without changing the result of an already drained statement.
+                let reusable = !cancelled && !error_seen && !*cancel_rx.borrow();
+                let transaction = if !reusable {
                     TransactionState::Unknown
                 } else {
                     conn.transaction_state().await
                 };
                 task_session
-                    .release_postgres(conn, !cancelled && !error_seen, transaction)
+                    .release_postgres(conn, reusable, transaction)
                     .await;
             })
             .catch_unwind()
@@ -710,6 +710,22 @@ impl QueryRegistry {
         })
     }
 
+    /// Enforce a wall-clock deadline even if the webview is suspended.
+    pub fn arm_deadline(&self, query_id: String, limit: Duration) {
+        let registry = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            if registry
+                .state(&query_id)
+                .await
+                .is_some_and(|s| !is_terminal(&s))
+            {
+                let _ =
+                    tokio::time::timeout(CANCEL_CONFIRM_TIMEOUT, registry.cancel(&query_id)).await;
+            }
+        });
+    }
+
     /// 主动取消：先发 `KILL QUERY`，再通知任务等待确认。
     pub async fn cancel(&self, query_id: &str) -> Result<String, DbErrorInfo> {
         let entry = self
@@ -724,7 +740,10 @@ impl QueryRegistry {
             // 状态迁移和终态判断必须同一把写锁：否则任务可能在 read 之后
             // 写入 completed，取消流程再把终态覆盖成 cancelling。
             let mut state = entry.handle.state.write().await;
-            if is_terminal(&state) || entry.finished.load(Ordering::Acquire) {
+            if is_terminal(&state)
+                || *state == STATE_CANCELLING
+                || entry.finished.load(Ordering::Acquire)
+            {
                 return Ok(state.clone());
             }
             *state = STATE_CANCELLING.to_string();
@@ -754,9 +773,17 @@ impl QueryRegistry {
     pub async fn release(&self, query_id: &str) {
         let entry = self.entries.lock().await.remove(query_id);
         if let Some(entry) = entry {
-            let _ = entry.handle.cancel.send(true);
-            // 任务可能正卡在 socket 读取上：主动 KILL 一次，避免连接长期挂着。
-            let _ = entry.runtime.cancel(&entry.handle.cancel_token).await;
+            // A terminal query may already have returned its connection to the
+            // session. Never send a late cancel against its successor.
+            let state = entry.handle.state.read().await.clone();
+            if !is_terminal(&state) && !entry.finished.load(Ordering::Acquire) {
+                let _ = entry.handle.cancel.send(true);
+                let _ = tokio::time::timeout(
+                    CANCEL_CONFIRM_TIMEOUT,
+                    entry.runtime.cancel(&entry.handle.cancel_token),
+                )
+                .await;
+            }
 
             // 不能只把任务从注册表移除就假定资源已经释放：等任务真正退出；
             // 超时说明物理连接仍被占用，标记会话失效，绝不复用状态未知的连接。
@@ -970,10 +997,8 @@ async fn run_sqlite_script(
         }
     }
 
-    if !truncated && *cancel_rx.borrow() {
-        cancelled = true;
-    }
-
+    // SQLite has materialized every completed statement. Interrupting delivery
+    // cannot undo it. The loop above still stops before a subsequent statement.
     let final_state = if cancel_failed.load(Ordering::Acquire) {
         STATE_OUTCOME_UNKNOWN
     } else if cancelled {
@@ -1064,7 +1089,12 @@ async fn run_script(
     let mut result = match tokio::time::timeout(timeout, conn.query_iter(&sql)).await {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
-            *state.write().await = STATE_FAILED.to_string();
+            let terminal = if *cancel_rx.borrow() && driver::is_interrupted(&error) {
+                STATE_CANCELLED
+            } else {
+                STATE_FAILED
+            };
+            *state.write().await = terminal.to_string();
             send_batch(
                 &tx,
                 DbBatch::Error {
@@ -1074,7 +1104,7 @@ async fn run_script(
             .await;
             finalize(
                 &tx,
-                STATE_FAILED,
+                terminal,
                 started,
                 rows_total,
                 bytes_total,
@@ -1082,7 +1112,8 @@ async fn run_script(
                 truncation_reason,
             )
             .await;
-            session.release_conn(conn, !error.is_fatal()).await;
+            let reusable = !error.is_fatal() && !*cancel_rx.borrow();
+            session.release_conn(conn, reusable).await;
             return;
         }
         Err(_) => {
@@ -1224,7 +1255,7 @@ async fn run_script(
                             break 'outer;
                         }
                         if *cancel_rx.borrow() {
-                            cancelled = true;
+                            // Await the driver's outcome before reporting cancellation.
                             kill_deadline = Some(tokio::time::Instant::now() + CANCEL_CONFIRM_TIMEOUT);
                         }
                         continue;
@@ -1240,7 +1271,15 @@ async fn run_script(
                     Ok(Some(row)) => {
                         // 超过展示预算后继续把结果集读干净：只丢弃、不解码、不保留。
                         // 这是"连接不断"的代价 —— 网络照读，内存不变。
-                        if truncated {
+                        // Reaching the exact row limit does not mean a row was skipped.
+                        if rows_total >= budget.max_rows || bytes_total >= budget.max_bytes as usize
+                        {
+                            if !truncated {
+                                truncated = true;
+                                truncation_reason = Some(format!(
+                                    "已显示前 {rows_total} 行，已跳过超出结果预算的行"
+                                ));
+                            }
                             continue;
                         }
                         let columns_ref = row.columns_ref();
@@ -1291,34 +1330,13 @@ async fn run_script(
                             sequence += 1;
                             batch_bytes = 0;
                         }
-
-                        if rows_total >= budget.max_rows || bytes_total >= budget.max_bytes as usize
-                        {
-                            truncated = true;
-                            truncation_reason = Some(if rows_total >= budget.max_rows {
-                                format!(
-                                    "已显示前 {} 行，其余结果已跳过（连接保持可用）",
-                                    budget.max_rows
-                                )
-                            } else {
-                                format!(
-                                    "已显示前 {} MiB，其余结果已跳过（连接保持可用）",
-                                    budget.max_bytes / (1024 * 1024)
-                                )
-                            });
-                            // **不要 KILL**：MySQL 的连接必须把结果集读干净才能复用，
-                            // 中途停下只能丢弃连接（用户会看到"会话连接已关闭"）。
-                            // 这里继续消费剩余行但不再保留 —— 内存不变，连接干净归还。
-                        }
                     }
                     Ok(None) => break,
                     Err(error) => {
                         if driver::is_interrupted(&error) {
-                            if truncated {
-                                // 达到展示预算后我们自己发的 KILL：这是预期结果。
-                            } else if timed_out {
-                                // 超时路径：保持 timed_out。
-                            } else {
+                            // Truncation only discards rows locally. An interrupt
+                            // during the drain is a real cancellation.
+                            if !timed_out {
                                 cancelled = true;
                             }
                         } else {
@@ -1404,12 +1422,10 @@ async fn run_script(
             cancelled = true;
             clean = false;
         } else {
-            let end_sent = tokio::select! {
-                changed = cancel_rx.changed() => {
-                    let _ = changed;
-                    false
-                }
-                sent = tx.send(DbBatch::ResultSetEnd {
+            // Acknowledged writes already have an OK packet. Preserve affected
+            // rows even if cancellation races delivery of that packet.
+            if tx
+                .send(DbBatch::ResultSetEnd {
                     result_set_id,
                     affected_rows: result.affected_rows(),
                     last_insert_id: result.last_insert_id().map(|value| value.to_string()),
@@ -1418,19 +1434,13 @@ async fn run_script(
                     rows: 0,
                     bytes: 0,
                     elapsed_ms: started.elapsed().as_millis() as u64,
-                }) => sent.is_ok(),
-            };
-            if !end_sent {
-                cancelled = true;
+                })
+                .await
+                .is_err()
+            {
                 clean = false;
             }
         }
-    }
-
-    // 取消信号可能与"服务器已结束"同时到达：结束前再看一眼标志，
-    // 否则用户点了取消却看到 completed。
-    if !outcome_unknown && !timed_out && *cancel_rx.borrow() {
-        cancelled = true;
     }
 
     let final_state = if outcome_unknown || cancel_failed.load(Ordering::Acquire) {
@@ -1457,12 +1467,14 @@ async fn run_script(
     )
     .await;
 
-    // 取消/超时/截断/未知/协议致命错误：连接不可信，绝不能放回会话继续用。
+    // Local display limits leave the wire protocol intact only after the
+    // complete result stream has drained. Interruptions must still discard it.
     let keep = clean
+        && !*cancel_rx.borrow()
         && !outcome_unknown
         && !timed_out
         && !cancelled
-        && !truncated
+        && (!truncated || (!error_seen && result.is_empty()))
         && !cancel_failed.load(Ordering::Acquire);
     session.release_conn(conn, keep).await;
 }

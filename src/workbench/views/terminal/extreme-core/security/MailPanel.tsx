@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { securityApi } from "@/api/security-center";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Input } from "@/components/ui/input";
+import { MailPreview } from "./MailPreview";
+import { Checkbox, Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/modal";
 import type { SecurityCenterState } from "./use-security";
 
@@ -39,7 +40,7 @@ export function MailPanel({ center }: { center: SecurityCenterState }) {
   }
   return <div className="mx-auto flex max-w-[680px] flex-col gap-4 text-13">
     <div><h2 className="text-15 font-semibold">SMTP · TLS 465</h2>
-      <p className="mt-1 text-12 text-fg-muted">{t("授权码只存入本机凭据管理器。邮件仅含事件编号、服务器编号、信号、时间和次数。")}</p>
+      <p className="mt-1 text-12 text-fg-muted">{t("授权码仅保存在本机。告警邮件包含服务器名称、事件摘要和编号，来源 IP 默认脱敏。")}</p>
     </div>
     <Field label={t("SMTP 服务器")}><Input value={form.host} placeholder="smtp.example.com" autoComplete="off"
       onChange={(e) => setForm({ ...form, host: e.target.value.trim() })} /></Field>
@@ -49,7 +50,10 @@ export function MailPanel({ center }: { center: SecurityCenterState }) {
       onChange={(e) => setPassword(e.target.value)} /></Field>
     <Field label={t("收件邮箱")}><Input value={form.recipient} type="email"
       onChange={(e) => setForm({ ...form, recipient: e.target.value.trim() })} /></Field>
+    <Checkbox checked={!!form.includeIp} label={t("在安全告警邮件中显示完整来源 IP")}
+      onChange={(e) => setForm({ ...form, includeIp: e.target.checked })} />
     <div className="flex flex-wrap items-center gap-2">
+      <MailPreview />
       {saved && <>
         <Button onClick={() => setAction("remove")}>{names.remove}</Button>
         <Button variant="secondary" onClick={() => setAction("test")}>{names.test}</Button>

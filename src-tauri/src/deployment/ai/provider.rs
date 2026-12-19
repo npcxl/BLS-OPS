@@ -183,6 +183,20 @@ impl OpenAiCompatibleAdvisor {
         &self,
         messages: Vec<serde_json::Value>,
         cancel: &AiCancel,
+        on_delta: F,
+    ) -> Result<String, AiProviderError>
+    where
+        F: FnMut(&str),
+    {
+        self.chat_stream_with_effort(messages, cancel, None, on_delta)
+            .await
+    }
+
+    pub async fn chat_stream_with_effort<F>(
+        &self,
+        messages: Vec<serde_json::Value>,
+        cancel: &AiCancel,
+        effort: Option<&str>,
         mut on_delta: F,
     ) -> Result<String, AiProviderError>
     where
@@ -190,12 +204,18 @@ impl OpenAiCompatibleAdvisor {
     {
         use futures_util::StreamExt as _;
 
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.config.model,
             "messages": messages,
             "stream": true,
             "temperature": 0.2,
         });
+        if let Some(effort) = effort {
+            body["reasoning_effort"] = serde_json::json!(effort);
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("temperature");
+            }
+        }
         let target = url::completions_url(&self.config.base_url);
 
         /*
@@ -227,6 +247,29 @@ impl OpenAiCompatibleAdvisor {
             let bytes = response.bytes().await.unwrap_or_default();
             // 走同一套脱敏：不要把服务端原始响应整段带回界面。
             return Err(self.status_error(status, &bytes, None));
+        }
+
+        // Some compatible gateways return a regular completion even with stream=true.
+        // Decode that same response without re-submitting a second request.
+        if response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
+            })
+        {
+            let bytes = tokio::select! {
+                _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
+                result = self.read_limited(response) => result?,
+            };
+            let content = extract_content(&bytes)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| self.status_error(status, &bytes, None))?;
+            on_delta(&content);
+            return Ok(content);
         }
 
         let mut stream = response.bytes_stream();
@@ -314,7 +357,16 @@ impl OpenAiCompatibleAdvisor {
                 detail: detail.to_string(),
             });
         }
-        let Some(delta) = value["choices"][0]["delta"]["content"].as_str() else {
+        let choice = &value["choices"][0];
+        let Some(delta) = choice["delta"]["content"]
+            .as_str()
+            .or_else(|| {
+                choice["message"]["content"]
+                    .as_str()
+                    .filter(|_| full.is_empty())
+            })
+            .or_else(|| choice["text"].as_str())
+        else {
             return Ok(None);
         };
         if delta.is_empty() {
@@ -350,12 +402,29 @@ impl OpenAiCompatibleAdvisor {
         cancel: &AiCancel,
         max_output_tokens: Option<u32>,
     ) -> Result<String, AiProviderError> {
-        let body = serde_json::json!({
+        self.chat_with_effort(messages, cancel, max_output_tokens, None)
+            .await
+    }
+
+    pub async fn chat_with_effort(
+        &self,
+        messages: Vec<serde_json::Value>,
+        cancel: &AiCancel,
+        max_output_tokens: Option<u32>,
+        effort: Option<&str>,
+    ) -> Result<String, AiProviderError> {
+        let mut body = serde_json::json!({
             "model": self.config.model,
             "messages": messages,
             "stream": false,
             "temperature": 0.2,
         });
+        if let Some(effort) = effort {
+            body["reasoning_effort"] = serde_json::json!(effort);
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("temperature");
+            }
+        }
         let attempts = std::sync::atomic::AtomicU32::new(0);
         let max_tokens = max_output_tokens
             .map(|value| {
@@ -1512,6 +1581,16 @@ mod tests {
     }
 
     /// `[DONE]`、注释行、非 `data:` 行都不产生正文。
+    #[test]
+    fn chat_sse_accepts_compatibility_message_once() {
+        let mut full = String::new();
+        let line = br#"data: {"choices":[{"message":{"content":"reply"}}]}"#;
+        for _ in 0..2 {
+            OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full).unwrap();
+        }
+        assert_eq!(full, "reply");
+    }
+
     #[test]
     fn sse_line_ignores_done_and_noise() {
         let mut full = String::new();

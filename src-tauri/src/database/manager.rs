@@ -375,6 +375,53 @@ impl DatabaseManager {
         Ok(entry.info().await)
     }
 
+    // Separate runtime maps also isolate read-only session settings from the
+    // interactive SQL workbench. SSH leases still share the tunnel registry.
+    pub async fn isolated_chat_connection(
+        &self,
+        plan: EndpointPlan,
+        id: &str,
+        database: Option<&str>,
+    ) -> Result<(Arc<SessionEntry>, Arc<ProfileRuntime>), DbErrorInfo> {
+        let private = Self {
+            tunnels: self.tunnels.clone(),
+            ..Default::default()
+        };
+        let info = private.open_session(plan, id).await?;
+        if let Some(name) = database.filter(|name| Some(*name) != info.current_database.as_deref())
+        {
+            private.use_database(id, name).await?;
+        }
+        let session = private.session(id).await?;
+        let runtime = private
+            .runtimes
+            .lock()
+            .await
+            .remove(&session.profile_id)
+            .ok_or_else(|| DbErrorInfo::new("database", "数据库连接已失效"))?;
+        Ok((session, runtime))
+    }
+
+    pub async fn open_chat_session(
+        &self,
+        mut plan: EndpointPlan,
+    ) -> Result<DbSessionInfo, DbErrorInfo> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let epoch = self.current_epoch(&plan.profile.id).await;
+        plan.profile.read_only = true;
+        let (session, runtime) = self.isolated_chat_connection(plan, &id, None).await?;
+        session
+            .chat_runtime
+            .set(runtime)
+            .map_err(|_| DbErrorInfo::new("database", "重复连接"))?;
+        self.sessions.insert(session.clone()).await;
+        if epoch != self.current_epoch(&session.profile_id).await {
+            self.close_session(&id).await;
+            return Err(DbErrorInfo::new("config", "数据库连接已更改，请重新连接"));
+        }
+        Ok(session.info().await)
+    }
+
     pub async fn close_session(&self, session_id: &str) {
         // 先递增代次再移除：in-flight open_session 即使已建好连接也不能插回。
         self.bump_session_epoch(session_id).await;

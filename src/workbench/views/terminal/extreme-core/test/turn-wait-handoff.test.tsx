@@ -3,6 +3,7 @@
  */
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { buildStaticUpdatePlan } from "../static-update-plan";
 import { TaskRunResult } from "../TaskRunResult";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +14,7 @@ import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import type { DeployStep } from "../deploy-plan";
 import { finishToolBatch, type MessagePart } from "../message-parts";
 import { MessageList } from "../MessageList";
-import type { TaskCardModel } from "../task-view";
+import { cardFromRecord, type TaskCardModel } from "../task-view";
 import { hasVisibleProse, resolveTurnWaitLabel } from "../turn-wait-state";
 
 const cleanups: Array<() => void> = [];
@@ -114,7 +115,7 @@ async function mountMessages(props: {
 function reportText(task: TaskCardModel) {
   const holder = document.createElement("div");
   holder.innerHTML = renderToStaticMarkup(<TaskRunResult task={task} />);
-  return holder.textContent;
+  return holder.textContent ?? "";
 }
 
 describe("对话中的检查依据和验证结果", () => {
@@ -179,6 +180,110 @@ describe("对话中的检查依据和验证结果", () => {
     const result = reportText(task);
     expect(result).toContain("执行情况 · 1 项成功");
     expect(result).toContain("验证结果 · 检查网站响应 (未通过)");
+  });
+});
+
+describe("回执按每台服务器的最后一次变更核对", () => {
+  const write = makeStep({ id: "apply", kind: "up", title: "更新", serverId: "a", server: "A" });
+  const verify = makeStep({ id: "verify", kind: "verify", title: "核对", serverId: "a", server: "A" });
+  const receipt = (steps: DeployStep[]) =>
+    reportText(makeTask(steps, { source: undefined, kind: "deploy", status: "done" }));
+  const summary = (text: string) => text.split("查看依据")[0];
+
+  it("实际静态部署计划的前置检查仅供参考，写后验证保留真实状态", () => {
+    const plan = buildStaticUpdatePlan({ root: "/fixture", zipPath: "/fixture.zip" })
+      .map((step): DeployStep => ({ ...step, state: "success" }));
+    const text = receipt(plan);
+    expect(summary(text)).toContain("验证站点响应 (通过)");
+    expect(summary(text)).not.toContain("检查 ZIP 布局");
+    expect(text).toContain("检查 ZIP 布局与站点目录 · 已完成");
+    expect(text).toContain("独立检查，不作为本次变更依据");
+    const incomplete = receipt(plan.slice(0, -1));
+    expect(summary(incomplete)).toContain("缺少可确认的验证记录");
+    expect(incomplete).not.toContain("(通过)");
+  });
+
+  it("跨主机、写前、再次写入前的检查不能替当前变更背书", () => {
+    expect(summary(receipt([write, verify]))).toContain("核对 (通过)");
+    for (const steps of [
+      [write, { ...verify, serverId: "b", server: "B" }],
+      [verify, write],
+      [write, verify, { ...write, id: "apply-2" }],
+      [write, { ...verify, serverId: undefined, server: "B" }],
+      [write, { ...verify, id: "" }],
+    ]) {
+      const text = receipt(steps);
+      expect(summary(text)).toContain("缺少可确认的验证记录");
+      expect(text).not.toContain("(通过)");
+      expect(text).toContain("核对 · 已完成");
+    }
+  });
+
+  it("多目标分别展示缺口与已确认的核对，失败、拦截和未知保持原分类", () => {
+    const second = { ...write, id: "b-write", serverId: "b", server: "B" };
+    const partial = summary(receipt([write, second, verify]));
+    expect(partial).toContain("A · 核对 (通过)");
+    expect(partial).toContain("B · 缺少可确认的验证记录");
+    const checkB = { ...verify, id: "b-verify", serverId: "b", server: "B" };
+    for (const [patch, label] of [
+      [{ state: "failed" }, "未通过"],
+      [{ category: "denied" }, "未执行"],
+      [{ stale: true }, "结果待核实"],
+      [{}, "通过"],
+    ] as const) {
+      const text = summary(receipt([write, second, verify, { ...checkB, ...patch }]));
+      expect(text).toContain("A · 核对 (通过)");
+      expect(text).toContain("B · 核对 (" + label + ")");
+    }
+    expect(summary(receipt([verify]))).toContain("验证结果 · 核对 (通过)");
+  });
+
+  it("旧记录没有可靠目标或步骤序号时不推断；Agent 的核对不会被独立检查挤掉", () => {
+    const change = { ...write, kind: "tool" as const, risk: "write" as const, id: "agent-0" };
+    const read = { ...verify, kind: "tool" as const, risk: "read" as const, id: "agent-1" };
+    const task = makeTask([change, read], {
+      status: "done", outcome: { level: "verified", reason: "", evidence: ["#1 更新", "#2 核对"] },
+    });
+    for (const steps of [
+      [{ ...change, id: "agent-" }, read],
+      [{ ...change, id: "agent-2" }, read],
+      [change, { ...verify, id: "legacy" }],
+      [change, read, { ...change, id: "agent-2" }],
+      [change, read, { ...read, serverId: "b" }],
+      [change, read].map((step) => ({ ...step, serverId: undefined })),
+    ]) {
+      const text = reportText({ ...task, sessionId: "", steps });
+      expect(summary(text)).toContain("缺少可确认的验证记录");
+      expect(text).not.toContain("(通过)");
+    }
+    const text = reportText({ ...task, steps: [change, read, { ...verify, title: "无关检查" }] });
+    expect(summary(text)).toContain("核对 (通过)");
+    expect(summary(text)).not.toContain("无关检查");
+  });
+
+  it("历史部署按计划顺序，乱序到达的 Agent 事件按原始序号", () => {
+    const restore = (steps: DeployStep[]) => cardFromRecord({
+      id: "task-1", kind: "deploy", goal: "更新站点", server: "A", sessionId: "session-a",
+      status: "success", createdAt: 1, summary: "", planJson: JSON.stringify(steps),
+      outcomeJson: JSON.stringify({ level: "verified", reason: "", evidence: ["#2 核对"] }),
+    });
+    const history = restore([verify, write]);
+    expect(history.kind).toBe("automation");
+    expect(summary(reportText(history))).toContain("缺少可确认的验证记录");
+
+    const change = { ...write, kind: "tool" as const, risk: "write" as const, id: "agent-0" };
+    const read = { ...verify, kind: "tool" as const, risk: "read" as const, id: "agent-1" };
+    expect(summary(reportText(restore([read, change])))).toContain("核对 (通过)");
+    const later = { ...change, id: "agent-2" };
+    expect(summary(reportText(restore([later, read, change])))).toContain("缺少可确认的验证记录");
+  });
+
+  it("英文回执也将独立检查与本次核对分开", async () => {
+    await i18n.changeLanguage("en");
+    const text = receipt([verify, write]);
+    expect(text).toContain("No confirmed verification record");
+    expect(text).toContain("Independent check");
+    expect(text).not.toContain("(Passed)");
   });
 });
 

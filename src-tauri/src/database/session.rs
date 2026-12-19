@@ -47,6 +47,9 @@ struct SessionInner {
 }
 
 pub struct SessionEntry {
+    // Work reads own their physical connection so cancelling them cannot
+    // interrupt another tab sharing the same PostgreSQL client or SQLite worker.
+    pub chat_runtime: std::sync::OnceLock<Arc<super::runtime::ProfileRuntime>>,
     pub session_id: String,
     pub profile_id: String,
     pub generation: u64,
@@ -84,6 +87,7 @@ impl SessionEntry {
         let cancel = CancelHandle::mysql(conn.id());
         let transaction = driver::transaction_state(&conn);
         Self {
+            chat_runtime: Default::default(),
             session_id,
             profile_id,
             generation,
@@ -117,6 +121,7 @@ impl SessionEntry {
     ) -> Self {
         let identity = ConnectionIdentity::named(format!("file:{}", worker.path().display()));
         Self {
+            chat_runtime: Default::default(),
             session_id,
             profile_id,
             generation,
@@ -157,6 +162,7 @@ impl SessionEntry {
             None => ConnectionIdentity::named("postgres"),
         };
         Self {
+            chat_runtime: Default::default(),
             session_id,
             profile_id,
             generation,

@@ -1,18 +1,22 @@
-import { ThoughtChain } from "@ant-design/x";
+import { ThoughtChain, type ThoughtChainItemType } from "@ant-design/x";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import type { DeployStep } from "./deploy-plan";
+import { deployStepOutcome, type StepOutcome } from "./step-state";
 import { useStepTitle } from "./step-title-i18n";
 
-/** 六种步骤状态都要有映射：`waiting` / `skipped` 在真实执行里会出现。 */
-const STEP_STATUS = {
-  pending: undefined,
-  waiting: undefined,
-  running: "loading",
-  success: "success",
-  failed: "error",
-  skipped: undefined,
+const OUTCOME_LABEL = {
+  pending: "待执行",
+  waiting: "等待你的确认",
+  approved: "已批准，等待执行",
+  running: "执行中",
+  success: "已完成",
+  failed: "执行失败",
+  unexecuted: "未执行",
+  unverified: "结果待核实",
 } as const;
 
 const RISK_LABEL = {
@@ -21,92 +25,164 @@ const RISK_LABEL = {
   danger: "危险",
 } as const;
 
-/**
- * 连续重复的同一步合并成一条。
- *
- * 模型重试时后端会再发一次"解压归档"（同样的标题、同样的影响），逐条铺开就是
- * 六行一模一样的东西。这里只合并**相邻**且标题/影响/命令完全相同的步骤，
- * 保留最后一次的状态与输出，并用次数标出来 —— 不改变执行记录本身。
- */
+interface Attempt {
+  id: string;
+  outcome: StepOutcome;
+  exitCode?: number | null;
+}
+
 export interface StepGroup {
   step: DeployStep;
-  /** 连续出现几次（1 = 没有重复）。 */
   repeat: number;
+  attempts: Attempt[];
+}
+
+// id 标识某一次尝试。比较动作本身时仍须区分任务、目标与执行上下文。
+const ACTION_FIELDS = [
+  "kind", "title", "command", "script", "risk", "category", "blocked", "stale",
+  "groupId", "planStepId", "sourceTool", "skillId", "childId", "childGoal",
+  "server", "serverId", "sessionId", "cwd", "remotePath", "sourcePath",
+  "attachmentId", "text", "data",
+] as const;
+
+function sameDetail(a: DeployStep, b: DeployStep) {
+  if (a.detail === b.detail) return true;
+  // toDeploySteps 在命令说明前拼接「风险 · 状态」。历史可能来自另一种语言。
+  // 仅忽略与实际状态吻合的前缀，路径、影响说明等差异仍应分行。
+  if (a.kind !== "tool" || !a.sourceTool || !a.command || a.blocked || a.stale) return false;
+  const activeNote = (state: DeployStep["state"]) =>
+    state === "success" || state === "failed" || state === "running" ? OUTCOME_LABEL[state] : null;
+  const first = activeNote(a.state);
+  const next = activeNote(b.state);
+  if (!first || !next || first === next) return false;
+  return ["zh-CN", "en"].some((lang) => {
+    const tr = i18n.getFixedT(lang);
+    const risk = tr(RISK_LABEL[a.risk ?? "read"]);
+    const prefix = risk + " · " + tr(first);
+    return (a.detail === prefix || a.detail?.startsWith(prefix + " · ")) &&
+      b.detail === risk + " · " + tr(next) + a.detail.slice(prefix.length);
+  });
 }
 
 export function groupSteps(steps: DeployStep[]): StepGroup[] {
   const groups: StepGroup[] = [];
   for (const step of steps) {
     const previous = groups[groups.length - 1];
-    /*
-     * 只合并**显示上完全相同**的相邻步骤。类别必须一起比较：一次内部纠错
-     * 和一次真实执行即使命令相同，也不是同一条记录（审计与状态都要保留）。
-     */
-    const same =
-      previous &&
-      previous.step.title === step.title &&
-      (previous.step.command ?? "") === (step.command ?? "") &&
-      (previous.step.detail ?? "") === (step.detail ?? "") &&
-      (previous.step.risk ?? "") === (step.risk ?? "") &&
-      (previous.step.category ?? "") === (step.category ?? "");
-    if (same) {
-      // 保留最新一条（状态/输出/退出码以最后这次为准）。
+    const last = previous?.step;
+    const outcome = deployStepOutcome(step, { ended: false });
+    const attempt = {
+      id: step.id,
+      outcome,
+      exitCode: outcome === "success" || outcome === "failed" ? step.exitCode : undefined,
+    };
+    if (
+      last &&
+      ACTION_FIELDS.every((key) => last[key] === step[key]) &&
+      last.childRun?.id === step.childRun?.id &&
+      sameDetail(last, step)
+    ) {
       previous.step = step;
+      previous.attempts.push(attempt);
       previous.repeat += 1;
-      continue;
+    } else {
+      groups.push({ step, repeat: 1, attempts: [attempt] });
     }
-    groups.push({ step, repeat: 1 });
   }
   return groups;
 }
 
-export function TaskSteps({
-  steps,
-  onLocateStep,
-}: {
-  steps: DeployStep[];
-  /** 点步骤标题：定位到聊天里对应的那条命令（按 taskId + 步骤 id）。 */
-  onLocateStep?: (stepId: string) => void;
+function AttemptList({ attempts, onLocateStep }: {
+  attempts: Attempt[];
+  onLocateStep?: (id: string) => void;
 }) {
+  const { t } = useTranslation();
+  return (
+    <ol className="space-y-1 text-12 tabular-nums text-fg-muted">
+      {attempts.map(({ id, outcome, exitCode }, index) => {
+        const label = t("第 {{n}} 次", { n: index + 1 });
+        return (
+          <li key={id} className="flex flex-wrap items-center gap-x-3">
+            {onLocateStep ? (
+              <button
+                type="button"
+                title={t("在聊天里定位这一步")}
+                className="underline underline-offset-2 hover:text-fg"
+                onClick={() => onLocateStep(id)}
+              >
+                {label}
+              </button>
+            ) : <span>{label}</span>}
+            <span className={cn(outcome === "failed" && "text-danger")}>{t(OUTCOME_LABEL[outcome])}</span>
+            {Number.isInteger(exitCode) && <span>{t("退出码 {{code}}", { code: exitCode })}</span>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+type TaskStepsProps = ({ steps: DeployStep[] } | { groups: StepGroup[] }) & {
+  /** 可用时在聊天里定位单步或某一次尝试。 */
+  onLocateStep?: (stepId: string) => void;
+};
+
+export function TaskSteps(props: TaskStepsProps) {
+  const { onLocateStep } = props;
   const { t } = useTranslation();
   // 步骤标题是 Rust 拼的（"解压归档" / "重启服务 nginx"），英文界面要兜底。
   const localize = useStepTitle();
-  return (
-    <ThoughtChain
-      className="px-3 py-2.5"
-      line="solid"
-      /* 内部纠错没有真正执行：任务卡只列服务器上真实发生过的操作。 */
-      items={groupSteps(steps.filter((step) => step.category !== "internal")).map(({ step, repeat }) => ({
-        key: step.id,
+  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
+  // 先分组，再隐藏内部步骤，避免合并实际不相邻的操作。
+  const groups = "groups" in props ? props.groups : groupSteps(props.steps);
+  const items = groups
+    .filter(({ step }) => step.category !== "internal")
+    .map(({ step, repeat, attempts }): ThoughtChainItemType => {
+      const key = attempts[0].id;
+      const outcome = attempts[repeat - 1].outcome;
+      const recovered = outcome === "success" && attempts.some((a) => a.outcome === "failed");
+      const repeated = repeat > 1;
+      // 旧记录的标题可能直接取自命令首行。
+      const title = repeated && step.command && (
+        step.title.includes(step.command) || step.command.trimStart().startsWith(step.title.replace(/…$/, ""))
+      ) ? t("执行命令") : localize(step.title);
+      return {
+        key,
         title: (
           <button
             type="button"
-            title={t("在聊天里定位这一步")}
+            aria-expanded={repeated ? expandedKeys.includes(key) : undefined}
+            title={!repeated && onLocateStep ? t("在聊天里定位这一步") : undefined}
             onClick={(event) => {
-              // ThoughtChain 自己会展开/收起，这里只拦点击、不再冒泡。
+              // 重试组交给 ThoughtChain 展开，定位入口在每次尝试上。
+              if (repeated || !onLocateStep) return;
               event.stopPropagation();
-              onLocateStep?.(step.id);
+              onLocateStep(step.id);
             }}
             className={cn(
-              "relative inline-block max-w-full overflow-hidden truncate rounded-[4px] align-baseline text-left hover:text-fg",
-              // 当前步骤扫光：一眼看出"正在刷新的是这一步"，不是整列一起动。
-              step.state === "running" && "extreme-step-sweep",
+              "inline-flex min-w-0 max-w-full items-center gap-2 rounded-[4px] text-left hover:text-fg",
+              outcome === "running" && "extreme-step-sweep",
             )}
           >
-            {repeat > 1 ? `${localize(step.title)} ×${repeat}` : localize(step.title)}
+            <span className="truncate">{title}</span>
+            {repeated && (
+              <span className="shrink-0 whitespace-nowrap text-12 text-fg-muted">
+                ×{repeat} · {t(recovered ? "重试后成功" : OUTCOME_LABEL[outcome])}
+              </span>
+            )}
           </button>
         ),
-        // `detail` 是执行器拼好的整句（已按当前语言写过），不能当成 key 再查一次。
-        description: step.detail || undefined,
-        // 内部纠错 / 被拦下不是"执行失败"：面板里保留记录，但不上红色错误态。
-        status:
-          step.category === "internal" || step.category === "denied"
-            ? undefined
-            : STEP_STATUS[step.state],
-        collapsible: Boolean(
+        description: repeated ? undefined : step.detail || undefined,
+        status: outcome === "running" ? "loading" : outcome === "success" ? "success" :
+          outcome === "failed" ? "error" : undefined,
+        collapsible: repeated || Boolean(
           step.command || step.script || step.stdout || step.stderr || step.rollback || step.backupPath || step.childUsage,
         ),
-        content: (
+        content: repeated ? (
+          <div className="space-y-1 text-12 text-fg-muted">
+            {step.risk && <p>{t("风险")}：{t(RISK_LABEL[step.risk])}</p>}
+            <AttemptList attempts={attempts} onLocateStep={onLocateStep} />
+          </div>
+        ) : (
           <div className="min-w-0 space-y-1 text-11 text-fg-muted">
             {/* Agent 步骤标出风险：危险操作即使执行完了也要看得见。 */}
             {step.risk && (
@@ -168,7 +244,15 @@ export function TaskSteps({
             )}
           </div>
         ),
-      }))}
+      };
+    });
+  return (
+    <ThoughtChain
+      className="px-3 py-2.5"
+      line="solid"
+      expandedKeys={expandedKeys}
+      onExpand={setExpandedKeys}
+      items={items}
     />
   );
 }

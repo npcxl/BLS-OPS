@@ -1639,3 +1639,47 @@ async fn mysql_ddl_disconnect_is_reported_unknown() {
     runtime.close().await;
     let _ = std::fs::remove_file(path);
 }
+
+#[tokio::test]
+async fn chat_mysql_preview_keeps_the_same_read_only_session() {
+    if std::env::var("BLS_TEST_MYSQL_REQUIRED").as_deref() != Ok("1") {
+        eprintln!("skip: requires the isolated MySQL integration server");
+        return;
+    }
+    let (path, conn) = temp_app_db();
+    let plan = driver::plan_from_profile(&conn, &profile(), Some(&password())).unwrap();
+    let manager = DatabaseManager::default();
+    let opened = manager.open_chat_session(plan).await.unwrap();
+    let session = manager.session(&opened.session_id).await.unwrap();
+    assert!(session.read_only_enforced);
+    for count in [49, 50, 51, 1] {
+        let mut budget = ResolvedBudget::resolve(None);
+        budget.max_rows = 50;
+        budget.max_bytes = 65536;
+        let preview = manager
+            .queries
+            .start(query::StartQueryRequest {
+                session: session.clone(),
+                runtime: session.chat_runtime.get().unwrap().clone(),
+                sql: vec!["SELECT 1"; count].join(" UNION ALL "),
+                budget,
+            })
+            .await
+            .unwrap();
+        let batches = drain(&manager.queries, &preview.query_id).await;
+        assert!(
+            batches.iter().any(
+                |b| matches!(b, DbBatch::Finished { state, truncated, rows, .. }
+            if state == "completed" && *truncated == (count > 50) && *rows == count.min(50) as u64)
+            ),
+            "preview {count}: {batches:?}"
+        );
+        manager.queries.release(&preview.query_id).await;
+        let current = session.refresh_info().await;
+        assert_eq!(current.state, "ready");
+        assert_eq!(current.connection.numeric, opened.connection.numeric);
+    }
+    manager.close_session(&opened.session_id).await;
+    drop(conn);
+    let _ = std::fs::remove_file(path);
+}

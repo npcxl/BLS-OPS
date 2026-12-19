@@ -8,6 +8,7 @@ import { EC } from "./theme";
 
 export interface WelcomeIntroProps {
   /** 是否已经绑定服务器或连接；无服务器冷启动时优先引导「新建任务」。 */
+  database?: string;
   hasServer?: boolean;
   /** 无服务器时打开新建任务页。 */
   onNewTask?: () => void;
@@ -34,6 +35,7 @@ export interface WelcomeIntroProps {
  * 任务"等于把判断留给用户。纯展示，动作全部回调。
  */
 export function WelcomeIntro({
+  database,
   hasServer = true,
   onNewTask,
   attachmentCount,
@@ -67,11 +69,11 @@ export function WelcomeIntro({
     <div className="extreme-core-intro">
       <h1>{t("下一步，交给超能。")}</h1>
       <p>
-        {hasServer
+        {database ? t("描述你想在数据库「{{name}}」上完成的任务。", { name: database }) : hasServer
           ? t("上传项目文件，或描述你想在这台服务器上完成的任务。")
           : t("选择或添加一台服务器，开始你的第一个超能运维任务。")}
       </p>
-      {!hasServer ? (
+      {database ? null : !hasServer ? (
         onNewTask && (
           <div className="mt-4 flex flex-col items-center gap-2">
             <Button

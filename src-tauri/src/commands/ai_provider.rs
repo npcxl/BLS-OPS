@@ -433,14 +433,23 @@ pub async fn ai_chat(
     state: State<'_, AppState>,
     task_id: String,
     messages: Vec<ChatTurn>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> OpsResult<AiChatReply> {
     let config = {
         let conn = state.db.open().map_err(store_error)?;
-        db::default_provider(&conn)
+        db::provider_for(&conn, provider_id.as_deref())
             .map_err(store_error)?
             .ok_or_else(|| "还没有配置 AI 模型".to_string())?
     };
+    let config = config.for_model(model.as_deref()).map_err(invalid)?;
     let model = config.model.clone();
+    let reasoning = crate::deployment::ai::resolve_effort_with(
+        &model,
+        config.model_limits().as_ref(),
+        effort.as_deref().filter(|e| *e != "auto"),
+    );
     let api_key = crate::keyring::read_secret(&config.keyring_account())
         .map_err(|_| "这个提供方还没有保存可用的 API Key".to_string())?;
     let advisor =
@@ -458,7 +467,7 @@ pub async fn ai_chat(
      */
     let cancel = state.ai_reviews.register(&task_id);
     let content = advisor
-        .chat(payload, &cancel)
+        .chat_with_effort(payload, &cancel, None, reasoning.as_deref())
         .await
         .map_err(|error| error.user_message())?;
     Ok(AiChatReply { content, model })
@@ -474,14 +483,23 @@ pub async fn ai_chat_stream(
     state: State<'_, AppState>,
     task_id: String,
     messages: Vec<ChatTurn>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> OpsResult<AiChatReply> {
     let config = {
         let conn = state.db.open().map_err(store_error)?;
-        db::default_provider(&conn)
+        db::provider_for(&conn, provider_id.as_deref())
             .map_err(store_error)?
             .ok_or_else(|| "还没有配置 AI 模型".to_string())?
     };
+    let config = config.for_model(model.as_deref()).map_err(invalid)?;
     let model = config.model.clone();
+    let reasoning = crate::deployment::ai::resolve_effort_with(
+        &model,
+        config.model_limits().as_ref(),
+        effort.as_deref().filter(|e| *e != "auto"),
+    );
     let api_key = crate::keyring::read_secret(&config.keyring_account())
         .map_err(|_| "这个提供方还没有保存可用的 API Key".to_string())?;
     let advisor =
@@ -495,7 +513,7 @@ pub async fn ai_chat_stream(
     use tauri::Emitter as _;
     let channel = task_id.clone();
     let outcome = advisor
-        .chat_stream(payload, &cancel, move |delta| {
+        .chat_stream_with_effort(payload, &cancel, reasoning.as_deref(), move |delta| {
             let _ = app.emit(
                 "ai-chat-delta",
                 serde_json::json!({ "taskId": channel.as_str(), "delta": delta }),

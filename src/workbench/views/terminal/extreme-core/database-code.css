@@ -1,0 +1,17 @@
+.extreme-core-reply-code > pre.extreme-query-code {
+  margin: 0;
+  max-height: min(36vh, 280px);
+  padding: 10px 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.65 var(--font-mono);
+  tab-size: 2;
+  user-select: text;
+  color: rgb(var(--fg));
+}
+.extreme-query-code .tok-keyword { color: rgb(var(--accent)); font-weight: 650; }
+.extreme-query-code .tok-string { color: rgb(var(--success)); }
+.extreme-query-code .tok-number { color: rgb(var(--warning)); }
+.extreme-query-code .tok-comment { color: rgb(var(--fg-subtle)); }
+.extreme-query-code .tok-operator { color: rgb(var(--fg-muted)); }

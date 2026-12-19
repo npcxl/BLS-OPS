@@ -1392,6 +1392,88 @@ function agentStep(overrides: Partial<AgentStep> = {}): AgentStep {
   };
 }
 
+it("Work 运行中归零时保留甲的历史详情和完成回执，返回全部仍在甲对话", async () => {
+  const state = useExtremeStore.getState;
+  const previous = state();
+  const language = i18n.language;
+  const taskId = "history-live-a";
+  const sessionId = "history-session-a";
+  const step = agentStep({ state: "running", exitCode: null, command: "fixture-a", summary: "甲的检查步骤" });
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockRejectedValue(new Error("unexpected run"));
+  const resume = vi.spyOn(opsApi, "aiAgentResume").mockRejectedValue(new Error("unexpected resume"));
+  const approve = vi.spyOn(opsApi, "aiAgentApprove").mockResolvedValue(false);
+  vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(
+    snapshot({ taskId, sessionId, server: "server-a", status: "running", steps: [step] }),
+  );
+  vi.spyOn(opsApi, "extremeTaskList").mockResolvedValue([]);
+  vi.spyOn(opsApi, "aiAgentOperationList").mockResolvedValue([]);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const filter = (id: string) => holder.querySelector<HTMLButtonElement>('[data-testid="task-filter-' + id + '"]')!;
+  const history = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="任务历史"]')!;
+  const openHistory = () => act(async () => holder.querySelector<HTMLButtonElement>('header [aria-label="任务历史"]')!.click());
+  try {
+    channels.clear();
+    await i18n.changeLanguage("zh-CN");
+    useExtremeStore.setState({ tasks: {}, workspaces: [], workspaceId: null, historyOpen: false, railCollapsed: false });
+    state().enter("srv-b", "server-b", "history-session-b");
+    const ownerB = state().ensureWorkspace()!;
+    state().pushMessage({ id: "user-b", role: "user", text: "检查乙任务" });
+    state().upsertTask({
+      id: "history-done-b", workspaceId: ownerB, serverId: "srv-b", server: "server-b", sessionId: "history-session-b",
+      kind: "probe", title: "检查乙任务", goal: "检查乙任务", status: "done", result: "乙的完成回执",
+      createdAt: 1, updatedAt: 2, steps: [], artifacts: [],
+    });
+    state().enter("srv-a", "server-a", sessionId);
+    const ownerA = state().ensureWorkspace()!;
+    state().pushMessage({ id: "user-a", role: "user", text: "检查甲任务", taskId });
+    state().pushMessage({ id: "reply-a", role: "assistant", text: "" });
+    await act(async () => root.render(<><AppTopBar/><ExtremeCoreView/></>));
+    await flushAgent();
+    expect(filter("active").textContent).toBe("运行中1");
+    await act(async () => filter("active").click());
+    await openHistory();
+    const itemA = [...history().querySelectorAll<HTMLButtonElement>("ul li button")]
+      .find(button => button.textContent?.includes("server-a"))!;
+    expect(history().textContent).toContain("乙的完成回执");
+    await act(async () => itemA.click());
+    const detail = () => history().querySelector("section")!.textContent;
+    expect(detail()).toContain("甲的检查步骤");
+    expect(detail()).toContain("执行中");
+
+    await emitAgent({ taskId, kind: "tool_finished", stepIndex: 0, callId: step.callId,
+      state: "success", category: "executed", exitCode: 0, stdout: "sample-a" });
+    await emitAgent({ taskId, kind: "finished", content: "甲的完成回执", model: "test-model",
+      outcome: { level: "verified", reason: "已核对", evidence: ["#1 甲的完成依据"] } });
+    await flushAgent();
+    expect(filter("active").textContent).toBe("运行中0");
+    expect(filter("active").getAttribute("aria-pressed")).toBe("true");
+    expect(holder.textContent).toContain("暂无运行中的任务");
+    expect(detail()).toContain("甲的检查步骤");
+    expect(detail()).toContain("甲的完成依据");
+    expect(detail()).not.toContain("乙的完成回执");
+    expect(state().tasks[taskId]).toMatchObject({ status: "done", workspaceId: ownerA,
+      steps: [{ state: "success", stdout: "sample-a" }] });
+
+    await act(async () => history().querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.click());
+    await act(async () => filter("all").click());
+    expect(state().workspaceId).toBe(ownerA);
+    expect(holder.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain("检查甲任务");
+    expect(holder.querySelector(".extreme-core-chat")?.textContent).toContain("甲的完成回执");
+    expect(state().tasks["history-done-b"]).toMatchObject({ status: "done", workspaceId: ownerB, result: "乙的完成回执" });
+    for (const spy of [run, resume, approve]) expect(spy).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(previous, true);
+    channels.clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    await i18n.changeLanguage(language);
+  }
+});
+
 it("重进时接回运行中的任务：进度、待确认都能恢复", async () => {
   const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(
     snapshot({

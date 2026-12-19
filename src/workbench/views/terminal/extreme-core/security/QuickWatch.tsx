@@ -10,19 +10,23 @@ import { useDomainStore } from "@/stores/domain-store";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useSessionStore } from "@/stores/session-store";
 import { enterExtremeForServer } from "../enter-extreme";
-import { label, type SecurityCenterState } from "./use-security";
+import { currentSession, label, watchState, watchStates, type SecurityCenterState } from "./use-security";
 import { ChannelPicker, NotificationPanel } from "./NotificationPanel";
+import { SecurityIcon } from "./SecurityIcon";
 import { InspectionResult } from "./WatchTasks";
 
-export const dimensions: LogKind[] = ["access","waf","auth","service","lua"];
+export const dimensions: LogKind[] = ["access","waf","auth","service","lua","firewall","audit"];
 export const kindFor = (path: string): LogKind => /modsec/i.test(path) ? "waf" : /ip-events\.jsonl$/.test(path) ? "lua"
+  : /(?:ufw|kern)\.log$/.test(path) ? "firewall" : /audit\.log$/.test(path) ? "audit"
   : /auth\.log|secure$/.test(path) ? "auth" : /error\.log/.test(path) ? "service" : "access";
 interface Choice { id: string; serverId: string; path: string; source: LogKind }
-interface Outcome { error?: string; result?: ScanResult; saved?: string }
+interface Outcome { error?: string; result?: ScanResult; session: string }
+interface Receipt { row: Choice; status: "已存在" | "已跳过" | "已添加" | "失败"; saved?: string; error?: string }
 export function sourcesFor(serverId: string, paths: string[]): Choice[] {
   return [...new Set(paths)].map((path) => ({ id: JSON.stringify([serverId,path]), serverId, path, source: kindFor(path) }));
 }
-export function QuickWatch({ center, target, busy, setBusy }: {
+export function QuickWatch({ center, target, busy, setBusy, report }: {
+  report: (key: "quick", count: number) => void;
   center: SecurityCenterState; target: string; busy: boolean; setBusy: (value:boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -45,60 +49,117 @@ export function QuickWatch({ center, target, busy, setBusy }: {
   const [retry,setRetry] = useState(0);
   const lock = useRef(false);
   const ids = useMemo(() => [target, ...extra], [target,extra]);
-  const sessionFor = (id: string) => connections[id]?.sessionId || (id === current && session)
+  const sessionFor = (id: string) => (id === current && session) || connections[id]?.sessionId
     || Object.values(sessions).find((s) => s.serverId === id && s.status === "connected")?.sessionId || "";
   const sessionKey = JSON.stringify(ids.map((id) => [id, sessionFor(id)]));
   const connected = (id: string) => !!sessionFor(id);
   const name = (id:string) => servers.find((s) => s.id===id)?.name || id;
   const known = center.data.watches;
   const [probing, setProbing] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [receipts, setReceipts] = useState<Record<string, Receipt>>({});
+  const cache = useRef(new Map<string, { sid: string; rows: Choice[] }>());
   useEffect(() => {
     let stale = false;
-    const targets = (JSON.parse(sessionKey) as [string,string][]).filter(([,sid])=>sid);
-    setProbing(true); setErrors({}); setFound({}); setConfirm(false);
-    void Promise.all(targets.map(async ([id]) => {
+    const targets = JSON.parse(sessionKey) as [string,string][];
+    setProbing(true);
+    setErrors({});
+    setConfirm(false);
+    for (const [id, item] of cache.current) {
+      if (!targets.some(([key, sid]) => id === key && sid === item.sid)) cache.current.delete(id);
+    }
+    setFound(Object.fromEntries([...cache.current].map(([id, item]) => [id, item.rows])));
+    void Promise.all(targets.map(async ([id, sid]) => {
+      if (!sid || cache.current.has(id)) return;
       try {
-        const preview=await securityApi.probe(id);
-        if(!stale) setFound((prev) => ({...prev,[id]:sourcesFor(id,preview.paths)}));
-      } catch(e) {
-        if(!stale) setErrors((prev) => ({...prev,[id]:String(e)}));
+        const preview = await securityApi.probe(id);
+        if (stale || currentSession(id) !== sid) return;
+        if (preview.sessionId !== sid) throw new Error(t("请核对服务器连接和监控设置"));
+        const rows = sourcesFor(id, preview.paths);
+        if (!rows.length) throw new Error(t("未发现"));
+        cache.current.set(id, { sid, rows });
+        setFound(prev => ({ ...prev, [id]: rows }));
+      } catch (e) {
+        if (!stale) setErrors(prev => ({ ...prev, [id]: String(e) }));
       }
-    })).finally(()=>{if(!stale)setProbing(false);});
-    return () => {stale=true;};
-  },[sessionKey,retry]);
-  const rows = ids.flatMap((id) => found[id] ?? []);
+    })).finally(() => { if (!stale) setProbing(false); });
+    return () => { stale = true; };
+  }, [sessionKey, retry, t]);
+  const rows = ids.flatMap(id => found[id] ?? []);
+  const incomplete = ids.some(id => !connected(id) || !!errors[id] || !found[id]?.length);
+  const status = (id: string) => !connected(id) ? t("SSH 未连接") : errors[id] || "";
+  const readBack = async () => {
+    const ok = await center.refresh();
+    setReadFailed(!ok);
+    return ok;
+  };
   const existing = (row:Choice) => known.find((w) => w.serverId===row.serverId && w.path===row.path);
   const included = rows.filter((row)=>!excluded.includes(row.id));
-  const pending = included.filter((row)=>!existing(row) && !results[row.id]?.saved);
+  useEffect(() => {
+    if (!probing) report("quick", included.length);
+  }, [included.length, probing, report]);
+  const pending = included.filter((row)=>!existing(row) && !receipts[row.id]?.saved);
   const routes = center.data.channels?.filter((ch)=>!!ch.enabled && channels.includes(ch.id)) ?? [];
-  const execute = async (once:boolean) => {
-    if(lock.current || probing || (!once && routes.length !== channels.length)) return;
-    lock.current=true;setBusy(true);setConfirm(false);
-    const list=once?included:pending;
-    const saved:string[]=[];
+  const execute = async (once: boolean) => {
+    if (lock.current || probing || (!once && (readFailed || routes.length !== channels.length))) return;
+    lock.current = true;
+    setBusy(true);
+    setConfirm(false);
+    const list = once ? included : pending;
+    if (!once) {
+      // Keep the submitted paths even when subsequent discovery drops an offline host.
+      setReceipts(previous => {
+        const next = { ...previous };
+        for (const row of rows) {
+          if (next[row.id]?.saved) continue;
+          if (excluded.includes(row.id)) next[row.id] = { row, status: "已跳过" };
+          else if (existing(row)) next[row.id] = { row, status: "已存在" };
+        }
+        return next;
+      });
+    }
+    const saved: string[] = [];
     try {
-      for(const [index,row] of list.entries()){
-        setProgress((index+1)+"/"+list.length+" · "+name(row.serverId)+" · "+label(row.source));
-        const input:WatchRequest={serverId:row.serverId,source:row.source,path:row.path,ai:!once && ai,
-          threshold:20,channels:once?[]:channels,mail:once||!channels.length?0:level,createOnly:true};
+      for (const [index, row] of list.entries()) {
+        setProgress((index + 1) + "/" + list.length + " · " + name(row.serverId) + " · " + label(row.source));
+        const input: WatchRequest = { serverId: row.serverId, source: row.source, path: row.path, ai: !once && ai,
+          threshold: 20, channels: once ? [] : channels, mail: once || !channels.length ? 0 : level, createOnly: true };
+        const sid = sessionFor(row.serverId);
         try {
-          const outcome:Outcome=once?{result:await securityApi.inspect(input)}:{saved:(await securityApi.watch(input)).id};
-          if(outcome.saved)saved.push(outcome.saved);
-          setResults((prev)=>({...prev,[row.id]:{...outcome,saved:outcome.saved || prev[row.id]?.saved}}));
-        }catch(e){
-          setResults((prev)=>({...prev,[row.id]:{error:String(e)}}));
+          if (!sid || currentSession(row.serverId) !== sid || cache.current.get(row.serverId)?.sid !== sid)
+            throw new Error(t("请核对服务器连接和监控设置"));
+          if (once) {
+            const result = await securityApi.inspect(input);
+            if (currentSession(row.serverId) === sid)
+              setResults(prev => ({ ...prev, [row.id]: { session: sid, result } }));
+          } else {
+            const { id } = await securityApi.watch(input);
+            saved.push(id);
+            setReceipts(prev => ({ ...prev, [row.id]: { row, saved: id, status: "已添加" } }));
+          }
+        } catch (cause) {
+          const error = String(cause);
+          if (once) setResults(prev => ({ ...prev, [row.id]: { error, session: sid } }));
+          else setReceipts(prev => ({ ...prev, [row.id]: { row, error, status: "失败" } }));
         }
       }
-      if(saved.length){
-        await center.refresh();
-        if(saved.length===list.length){
-          center.setServer(ids.length===1 ? target : "");
-          center.saved(saved[0]);
-          if(rows.length>1 || ids.length>1) center.select(null);
-        }
+      if (saved.length && await readBack() && saved.length === list.length && !incomplete &&
+          ids.length === 1 && rows.length === 1 && sessionFor(target) === currentSession(target)) {
+        center.setServer(target);
+        center.saved(saved[0]);
       }
-    }finally{lock.current=false;setBusy(false);setProgress("");}
+    } finally {
+      lock.current = false;
+      setBusy(false);
+      setProgress("");
+    }
   };
+  const receiptLine = (receipt: Receipt) =>
+    <p key={receipt.row.id} role={receipt.error ? "alert" : "status"}
+      className={"break-all text-12 " + (receipt.error ? "text-danger" : "text-fg-muted")}>
+      {receipt.row.path} · {t(receipt.status)} {receipt.error}
+    </p>;
+  const savedItem = rows.map(row => receipts[row.id]?.saved).find(Boolean);
   return <div className="flex min-w-0 flex-col gap-3">
     {servers.length>1 && !center.request && <details>
       <summary className="cursor-pointer text-12 text-fg-muted">{t("同时值守其他服务器")} · {extra.length}</summary>
@@ -109,7 +170,10 @@ export function QuickWatch({ center, target, busy, setBusy }: {
     </details>}
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="mr-auto font-medium">{probing?t("正在识别日志来源"):t("已选择")+" "+included.length+" / "+rows.length}</h3>
-      <Button size="xs" disabled={busy||probing} onClick={()=>setRetry((v)=>v+1)}>{t("重新检测")}</Button>
+      <Button size="xs" disabled={busy||probing} onClick={() => {
+        if (!incomplete) cache.current.clear();
+        setRetry(v => v + 1);
+      }}>{t("重新检测")}</Button>
       <Button size="xs" variant="secondary" disabled={busy||!rows.length}
         onClick={()=>setExcluded(included.length===rows.length?rows.map((r)=>r.id):[])}>{included.length===rows.length?t("取消全选"):t("全选")}</Button>
     </div>
@@ -121,17 +185,19 @@ export function QuickWatch({ center, target, busy, setBusy }: {
           if(host) void enterExtremeForServer(host).catch((e)=>setErrors((prev)=>({...prev,[id]:String(e)})));
         }}>{t("连接服务器")}</Button>}
       </div>
-      {errors[id] && <p className="break-all text-12 text-danger">{errors[id]}</p>}
+      {status(id) && <p role="alert" className="break-all text-12 text-danger">{status(id)}</p>}
+      {Object.values(receipts).filter(({ row }) => row.serverId === id &&
+        !found[id]?.some(item => item.id === row.id)).map(receiptLine)}
       {found[id]?.map((row)=>{
         const prior=existing(row);
-        const outcome=results[row.id];
+        const outcome = results[row.id]?.session === sessionFor(id) ? results[row.id] : undefined;
         return <div className="mt-2 border-t border-fg/[0.06] pt-2" key={row.id}>
-          <Checkbox disabled={busy} checked={!excluded.includes(row.id)}
+          <div className="flex items-center gap-2"><SecurityIcon small kind={row.source} /><Checkbox disabled={busy} checked={!excluded.includes(row.id)}
             onChange={(e)=>setExcluded(e.target.checked?excluded.filter((v)=>v!==row.id):[...excluded,row.id])}
-            label={label(row.source)+(prior?" · "+(prior.enabled?t("值守中"):t("已暂停")):"")} />
-          <p className="ml-5 break-all text-11 text-fg-muted">{row.path}</p>
+            label={label(row.source)+(prior?" · "+t(watchStates[watchState(prior)]):"")} /></div>
+          {receipts[row.id] ? receiptLine(receipts[row.id]) :
+            <p className="ml-5 break-all text-11 text-fg-muted">{row.path}</p>}
           {outcome?.error && <p role="alert" className="break-words text-12 text-danger">{outcome.error}</p>}
-          {outcome?.saved && <p className="text-12 text-accent">{t("已添加")}</p>}
           {outcome?.result && <InspectionResult result={outcome.result} />}
         </div>;
       })}
@@ -149,16 +215,23 @@ export function QuickWatch({ center, target, busy, setBusy }: {
     </div>
     <ChannelPicker channels={center.data.channels??[]} selected={channels} change={setChannels} />
     {!channels.length && <p className="text-12 text-fg-muted">{t("未选择渠道，仅在应用内记录。")}</p>}
+    {readFailed && <div role="alert">{t("已保存，列表刷新失败。")}
+      <Button disabled={busy} onClick={() => void readBack()}>{t("重试读取")}</Button></div>}
     {progress && <p role="status">{progress}</p>}
     <div className="flex flex-wrap justify-end gap-2">
       <Button variant="secondary" disabled={busy||probing||!included.length} onClick={()=>void execute(true)}>{t("立即巡检")} · {included.length}</Button>
-      <Button variant="contrast" disabled={busy||probing||!pending.length||routes.length!==channels.length} onClick={()=>setConfirm(true)}>
+      {savedItem && !incomplete && !pending.length && !readFailed && <Button disabled={busy || probing} onClick={() => {
+        center.setServer(ids.length === 1 ? target : "");
+        center.saved(savedItem);
+        if (rows.length > 1 || ids.length > 1) center.select(null);
+      }}>{t("完成")}</Button>}
+      <Button variant="contrast" disabled={busy||readFailed||probing||!pending.length||routes.length!==channels.length} onClick={()=>setConfirm(true)}>
         {t("开启值守")} · {pending.length}</Button>
     </div>
     {showSettings && <Modal open title={t("通知渠道")} width={600} onClose={()=>setSettings(false)}><NotificationPanel center={center}/></Modal>}
     <ConfirmDialog open={confirm} title={t("确认开启值守")} onConfirm={()=>void execute(false)} onCancel={()=>setConfirm(false)}
       description={<div className="space-y-2 break-words text-12">
-        {ids.map((id)=><p key={id}>{name(id)} · {pending.filter((r)=>r.serverId===id).map((r)=>r.path).join("、")||"—"}</p>)}
+        {ids.map((id)=><p key={id}>{name(id)} · {status(id) || pending.filter(r=>r.serverId===id).map(r=>r.path).join("、") || t("已跳过")}</p>)}
         <p>{t("桌面在线值守")} · {t("首次从文件末尾开始，恢复后从上次位置继续。")}</p>
         <p>{ai?t("允许 AI 研判")+" · "+center.data.model:t("此来源未授权 AI")}</p>
         <p>{routes.length?routes.map((ch)=>ch.name).join("、")+" · P1–P"+level:t("未选择渠道，仅在应用内记录。")}</p>

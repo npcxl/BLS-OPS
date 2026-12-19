@@ -347,6 +347,12 @@ export async function enterExtremeForServer(
 export function openExtremeWorkspace(workspaceId: string): boolean {
   const entry = useExtremeStore.getState().workspaces.find((item) => item.id === workspaceId);
   if (!entry) return false;
+  if (entry.databaseProfileId) {
+    const state = useExtremeStore.getState();
+    state.openWorkspace(workspaceId);
+    state.openExtremeMode();
+    return true;
+  }
   const server = entry.serverId
     ? useDomainStore.getState().servers.find((item) => item.id === entry.serverId)
     : undefined;

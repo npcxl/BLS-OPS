@@ -112,6 +112,8 @@ export interface ExtremeMessage {
   }[];
   /** 本机生成的事实性提示，不伪装成模型回答。 */
   local?: boolean;
+  /** 本地自动化卡片只记录任务标识，未确认的编辑留在当前视图。 */
+  automation?: { jobId?: string };
   /** 这条消息发起的任务：卡片渲染在消息下面，与历史共用同一个 taskId。 */
   taskId?: string;
   /**

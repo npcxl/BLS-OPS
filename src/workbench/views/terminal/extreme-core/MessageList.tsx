@@ -14,6 +14,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { Copy, Pencil, Quote } from "@/components/icons";
 import { Tooltip } from "@/components/ui/tooltip";
+import { AutomationChatCard } from "./automation/AutomationChatCard";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { CollapsedMessageText } from "./InlineMessageText";
 import { isInlineTextContext, messageWithInlineText } from "./chat-context";
@@ -1385,6 +1386,7 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
       )}
+      {!mine && message.local && message.automation && <AutomationChatCard message={message} />}
       {/*
        * 回复中断：正文保留在上面，这里只补一行**状态与重试入口**。
        *

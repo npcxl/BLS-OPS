@@ -86,6 +86,7 @@ import { WelcomeIntro } from "./WelcomeIntro";
 import { ExtremeNavigationRail, type ExtremeManagementPage } from "./ExtremeNavigationRail";
 import { TaskSidebar } from "./TaskSidebar";
 import { AutomationEditor, AutomationPage } from "./automation/AutomationPage";
+import { AutomationChatContext } from "./automation/AutomationChatCard";
 import { useAutomations } from "./automation/use-automations";
 import { SecurityPage } from "./security/SecurityPage";
 import { dateText, label as securityLabel, useSecurityCenter, wantsWatch } from "./security/use-security";
@@ -3427,6 +3428,7 @@ export function ExtremeCoreView() {
     /* 主题提在根节点：气泡、输入、附件、弹窗共用同一套深色 token。 */
     <ConfigProvider theme={antdThemeFor(dark)}>
     <DatabaseContext.Provider value={databaseContext}>
+    <AutomationChatContext.Provider value={automations}>
     <div
       className="extreme-core absolute inset-0 z-20 flex flex-col overflow-hidden text-fg"
       /*
@@ -3995,19 +3997,14 @@ export function ExtremeCoreView() {
                 openContentPage("security");
                 return;
               }
-              if (automations.capture(requestText, composerAttachments, (owner) => {
+              // Pasted context may contain examples or logs with a schedule, not a new instruction.
+              if (!pasted.length && automations.capture(text, composerAttachments, (owner) => {
                 const current = useExtremeStore.getState();
                 if (current.workspaceId === owner && current.draft === draft) setDraft("");
                 else if (current.workspaceId !== owner && current.workspaces.find((w) => w.id === owner)?.draft === draft) {
                   setDraftTextFor(owner, "");
                 }
                 clearSelectedAttachmentsFor(owner, composerAttachments.map((item) => item.id));
-                if (pasted.length) {
-                  const sent = new Set(pasted.map((card) => card.id));
-                  setTextCardsByWorkspace((prev) => ({
-                    ...prev, [ownerKey]: (prev[ownerKey] ?? []).filter((card) => !sent.has(card.id)),
-                  }));
-                }
               })) return;
               const seq = (sendSeqRef.current += 1);
               sendingByWorkspaceRef.current.set(ownerKey, seq);
@@ -4168,7 +4165,12 @@ export function ExtremeCoreView() {
               focusComposerEnd();
             }} />}
           {mainView === "automations" && <AutomationPage controller={automations}
-            onChat={(id) => { openWorkspace(id); setMainView(null); }}
+            onChat={(id) => {
+              const job = automations.jobs.find(j => j.id === automations.selected && j.spec.workspaceId === id);
+              openWorkspace(id);
+              setMainView(null);
+              if (job) automations.show(job);
+            }}
             onNew={() => openContentPage("new-task")} />}
           {automations.editing && <AutomationEditor key={automations.editing.original?.id ?? "new"}
             initial={automations.editing} controller={automations} />}
@@ -4510,6 +4512,7 @@ export function ExtremeCoreView() {
         <FilePreviewModal source={filePreview} onClose={() => setFilePreview(null)} />
       )}
     </div>
+    </AutomationChatContext.Provider>
     </DatabaseContext.Provider>
     </ConfigProvider>
   );

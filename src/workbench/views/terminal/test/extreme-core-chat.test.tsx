@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
+import { automationApi, type Automation } from "@/api/work-automation";
+import { emptySpec } from "../extreme-core/automation/request";
 import type { AgentEvent, AgentSnapshot, AgentStep } from "@/api/types/agent";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { emptyServer, useDomainStore } from "@/stores/domain-store";
@@ -313,6 +315,149 @@ it("同一服务器上命令失败后改法成功，下一次请求在执行前�
     for (const spy of [run, snap, read, save, mcp]) spy.mockRestore();
     vi.unstubAllGlobals();
     channels.clear();
+  }
+});
+
+it("暂停和恢复走应用内确认，旧版本的确认不再可用", async () => {
+  const store = useExtremeStore.getState;
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  channels.clear();
+  store().enter("server-pause", "server", "extreme-chat-test", "demo");
+  const workspaceId = store().ensureWorkspace()!;
+  let job: Automation = {
+    id: "inspection", status: "scheduled", revision: 1, updatedAt: Date.now(), dueAt: Date.now() + 600_000, result: "",
+    spec: { ...emptySpec(workspaceId, "server-pause", "zh-CN"), title: "检查站点", prompt: "检查站点状态" },
+  };
+  const list = vi.spyOn(automationApi, "list").mockImplementation(async () => [job]);
+  const change = vi.spyOn(automationApi, "change").mockImplementation(async () => {
+    job = { ...job, status: "paused", revision: job.revision + 1 };
+  });
+  const save = vi.spyOn(automationApi, "save").mockImplementation(async (spec, dueAt) => {
+    job = { ...job, status: "scheduled", revision: job.revision + 1, spec, dueAt };
+    return job;
+  });
+  const execute = vi.spyOn(automationApi, "run").mockResolvedValue(null);
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const btn = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === label);
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "暂停自动化任务「检查站点」");
+    expect(change).not.toHaveBeenCalled();
+    expect(btn("确认暂停")).toBeTruthy();
+    job = { ...job, revision: 2 };
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(btn("确认暂停")).toBeUndefined();
+    expect(holder.textContent).toContain("任务状态已变化");
+    await submit(holder, "暂停自动化任务「检查站点」");
+    await act(async () => btn("确认暂停")!.click());
+    expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: job.id, revision: 2 }), "pause");
+    expect(holder.textContent).toContain("已暂停");
+    await submit(holder, "恢复这个任务，改成 30 分钟后");
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => btn("核对并恢复")!.click());
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => btn("确认并定时巡检")!.click());
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][2]).toBe(true);
+    expect(save.mock.calls[0][4]).toMatchObject({ id: job.id, revision: 3 });
+    expect(job.dueAt).toBeGreaterThan(Date.now() + 1_740_000);
+    expect(holder.textContent).toContain("已计划");
+    expect(run).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    store().exit();
+    for (const mock of [run, save, execute, change, list]) mock.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("准备自动化发布测试文件走模型，后续对话预览、修改、保存并删除同一草稿", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async taskId =>
+    snapshot({ taskId, content: "可以准备测试页面。" }));
+  let rows: Automation[] = [];
+  const list = vi.spyOn(automationApi, "list").mockImplementation(async () => [...rows]);
+  const change = vi.spyOn(automationApi, "change").mockImplementation(async () => { rows = []; });
+  const save = vi.spyOn(automationApi, "save").mockImplementation(async (spec, dueAt, _, __, original) => {
+    rows = [{ id: "draft", spec, dueAt, revision: (original?.revision ?? 0) + 1,
+      status: "draft", result: "", updatedAt: Date.now() }];
+    return rows[0];
+  });
+  const execute = vi.spyOn(automationApi, "run");
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  channels.clear();
+  useExtremeStore.getState().enter("server-auto", "server", "extreme-chat-test", "demo");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    const text = "帮我建立一个 html文件 来测试自动化任务发布的  建立好了后 给我路径";
+    await submit(holder, text);
+    await flushAgent();
+    expect(save).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][0].messages.some(m => m.content.includes("建立好了后 给我路径"))).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const card = () => holder.querySelector<HTMLElement>('section[aria-label="自动化任务预览"]')!;
+    const click = async (label: string) => {
+      const btn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === label);
+      expect(btn, label).toBeTruthy();
+      await act(async () => btn!.click());
+    };
+    const start = Date.now();
+    await submit(holder, "然后这个帮我建立一个自动化任务发布的，发布到 test.example.cn这个域名上，十分钟后自动发布");
+    expect(card()?.textContent).toContain("test.example.cn");
+    expect(card().textContent).toContain("待设置目录");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    await submit(holder, "我说的是 在自动化任务里面发布 你写哪去了，自动化任务你不是添加了一个任务了吗 然后你在设置好时间和要求就好了啊");
+    expect(card()?.textContent).toContain("test.example.cn");
+    await submit(holder, "发布目录改成 /opt/demo/dist");
+    expect(card().textContent).toContain("/opt/demo/dist");
+    await click("编辑并确认");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("确认并定时发布");
+    await click("取消");
+    expect(save).not.toHaveBeenCalled();
+    await click("编辑并确认");
+    await click("保存草稿");
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][0]).toMatchObject({ kind: "deploy", title: "发布 test.example.cn", target: "/opt/demo/dist", repo: "", health: "" });
+    expect(save.mock.calls[0][1]).toBeGreaterThanOrEqual(start + 600_000);
+    expect(save.mock.calls[0][1]).toBeLessThanOrEqual(Date.now() + 600_000);
+    expect(save.mock.calls[0][2]).toBe(false);
+    expect(card().textContent).toContain("待确认");
+    await submit(holder, "改成 20 分钟后，名称改为首页发布");
+    expect(card().textContent).toContain("首页发布");
+    await click("编辑并确认");
+    await click("保存草稿");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1][4]).toMatchObject({ id: "draft", revision: 1 });
+    expect(save.mock.calls[1][1]).toBeGreaterThanOrEqual(start + 1_200_000);
+    await submit(holder, "删除这个任务");
+    expect(change).not.toHaveBeenCalled();
+    await click("确认删除任务");
+    expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "draft", revision: 2 }), "delete");
+    expect(holder.textContent).toContain("自动化任务已删除");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.getState().exit();
+    for (const mock of [run, snap, save, execute, change, list]) mock.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
   }
 });
 
@@ -3502,7 +3647,7 @@ it("深色欢迎页挂载 Galaxy，进入对话后卸载背景", async () => {
 it("气泡下有复制 / 引用 / 编辑，编辑与引用把文本送回输入框并聚焦末尾", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
   const replyText = `第一行\n第二行\n第三行\n第四行\n第五行\n${"引用内容".repeat(60)}\n引用结尾`;
-  const pastedText = `${"粘贴内容\n".repeat(45)}粘贴结尾`;
+  const pastedText = `每天五点巡检服务器\n${"粘贴内容\n".repeat(45)}粘贴结尾`;
   const snap = vi
     .spyOn(opsApi, "aiAgentSnapshot")
     .mockImplementation(async (taskId) => snapshot({ taskId, content: replyText }));

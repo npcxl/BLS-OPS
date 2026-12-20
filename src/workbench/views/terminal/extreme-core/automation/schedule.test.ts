@@ -32,6 +32,37 @@ describe("自动化时间与任务识别",()=>{
     const job=automationRequest("明天下午五点部署 https://example.org/demo.git 到 /opt/app/dist",[],now);
     expect(job?.patch).toMatchObject({kind:"deploy",source:"git",target:"/opt/app/dist",repo:"https://example.org/demo.git"});
   });
+  it.each([
+    "帮我建立一个 html文件 来测试自动化任务发布的  建立好了后 给我路径",
+    "帮我建立一个 html文件 来测试自动化任务发布的  建立好了后 给我路径 然后就给我发送自动化任务了？",
+    "帮我做一个用来测试定时发布的网页",
+    "帮我创建一个自动化任务发布的测试文件",
+    "帮我测试一下每天五点巡检的自动化任务",
+    "定时任务的执行记录在哪里看",
+    "帮我看看自动化任务的发布记录",
+    "我说了这句话后就给我弹出自动化任务了",
+    "帮我看一下明天五点发布的自动化任务配置对不对",
+    "给我一个每天五点巡检的自动化任务示例",
+    "先不要创建自动化任务，明天下午五点发布可以吗",
+    "分析这段话：“每天五点巡检服务器”",
+    "Explain how to schedule a deployment tomorrow",
+    "Write an HTML file to test scheduled deployments",
+  ])("讨论、引用或准备素材交给正常对话 %s", text => {
+    expect(automationRequest(text, [], now)).toBeNull();
+  });
+  it.each([
+    ["帮我创建一个自动化任务", "check"],
+    ["帮我设置定时巡检服务器", "check"],
+    ["定时发布到 /opt/demo/dist", "deploy"],
+    ["帮我明天五点发布到 /opt/demo/dist", "deploy"],
+    ["帮我创建自动化任务，每天五点检查服务", "check"],
+    ["10 分钟后把测试页面部署到 /opt/demo/dist", "deploy"],
+    ["每隔十五分钟检查服务", "check"],
+    ["每天上午九点检查 Nginx 是否运行", "check"],
+    ["Please schedule a deployment tomorrow at 5 pm", "deploy"],
+  ])("明确安排任务仍生成对应草稿 %s", (text, kind) => {
+    expect(automationRequest(text, [], now)?.patch.kind).toBe(kind);
+  });
   it("月末日期不会从 31 日漂移到 28 日，遵守截止时间",()=>{
     const start=+new Date(2027,0,31,9);
     const rule={frequency:"monthly" as const, minutes:60,until:+new Date(2027,3,1)};

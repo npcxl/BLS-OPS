@@ -4,7 +4,7 @@ import { i18n } from "@/i18n";
 import { effectivePermission, useExtremePermissionsStore } from "@/stores/extreme-permissions-store";
 import { useExtremeStore, type ExtremeAttachment } from "@/stores/extreme-store";
 import { stageWorkspaceAttachment, verifyStagedAttachment } from "../attachments/staging";
-import { automationRequest, emptySpec } from "./request";
+import { conversationRequest, hasSecret, type ConversationCard } from "./conversation";
 
 export function statusLabel(status: Automation["status"]) {
   const labels = {
@@ -29,10 +29,12 @@ function sessionFor(spec: AutomationSpec) {
     (state.serverId === spec.serverId ? state.sessionId : null) ?? "";
 }
 
-function post(spec: AutomationSpec, text: string, role: "user" | "assistant" = "assistant") {
+function post(spec: Pick<AutomationSpec, "workspaceId" | "serverId">, text: string, role: "user" | "assistant" = "assistant", automation?: { jobId?: string }) {
   const store = useExtremeStore.getState();
   if (store.workspaces.some((w) => w.id === spec.workspaceId && w.serverId === spec.serverId)) {
-    store.pushMessageTo(spec.workspaceId, { id: crypto.randomUUID(), role, local: true, text });
+    const id = crypto.randomUUID();
+    store.pushMessageTo(spec.workspaceId, { id, role, local: true, text, automation });
+    return id;
   }
 }
 
@@ -64,7 +66,7 @@ export function useAutomations() {
   const [editing, edit] = useState<EditJob | null>(null);
   const request = useRef(0);
   const inflight = useRef(new Set<string>());
-  const capturing = useRef(new Set<string>());
+  const [cards, setCards] = useState<Record<string, ConversationCard>>({});
   const refresh = useCallback(async () => {
     const token = ++request.current;
     try {
@@ -99,7 +101,7 @@ export function useAutomations() {
         void automationApi.run(job, sessionFor(job.spec), policy(job.spec)).then((finished) => {
           if (finished) {
             post(finished.spec, [i18n.t("自动化任务"), finished.spec.title, statusLabel(finished.status)].join(" · ")
-              + "\n\n" + finished.result);
+              + "\n\n" + finished.result, "assistant", { jobId: finished.id });
             void refresh();
           }
         }).catch((cause) => setError(String(cause))).finally(() => inflight.current.delete(job.id));
@@ -123,31 +125,43 @@ export function useAutomations() {
     };
   }, [jobs, refresh]);
 
+  function show(job: Automation) {
+    post(job.spec, i18n.t("自动化任务") + " · " + job.spec.title, "assistant", { jobId: job.id });
+  }
+
   function capture(text: string, attachments: ExtremeAttachment[], accepted: (owner: string) => void) {
-    const intent = automationRequest(text, attachments);
-    if (!intent) return false;
     const store = useExtremeStore.getState();
+    const scope = { workspaceId: store.workspaceId ?? "", serverId: store.serverId ?? "", locale: i18n.language };
+    const intent = conversationRequest(text, attachments, scope, jobs, store.messages, cards[scope.workspaceId]);
+    if (!intent) return false;
+    if (hasSecret(text)) {
+      store.setNotice(i18n.t("请移除密钥后再创建自动化任务"));
+      return true;
+    }
     const owner = store.workspaceId ?? store.ensureWorkspace();
     if (!owner || !store.serverId) {
       store.setNotice(i18n.t("请先连接目标服务器"));
       return true;
     }
-    if (capturing.current.has(owner)) return true;
-    if (/(?:https?:\/\/[^\s/]+@|(?:token|password|api[_-]?key|密码)\s*[:=：]|-----BEGIN .*PRIVATE KEY)/i.test(text)) {
-      store.setNotice(i18n.t("请移除密钥后再创建自动化任务"));
-      return true;
+    scope.workspaceId = owner;
+    const preview = intent.preview;
+    if (preview) {
+      if (!preview.original) preview.spec = { ...preview.spec, workspaceId: owner };
+      const last = store.messages[store.messages.length - 1];
+      const task = last?.role === "assistant" && last.taskId ? store.tasks[last.taskId] : undefined;
+      if (!preview.reference && preview.spec.kind === "deploy" && /这个|上面|刚才|刚刚/.test(text)
+          && task?.workspaceId === owner && task.serverId === scope.serverId) {
+        const paths = new Set(task.steps.filter(step => step.state === "success" && !step.stale &&
+          step.sourceTool === "write_file" && step.remotePath?.endsWith(".html")).map(step => step.remotePath));
+        if (paths.size === 1) preview.reference = [...paths][0];
+      }
     }
-    capturing.current.add(owner);
-    const spec = { ...emptySpec(owner, store.serverId, i18n.language), ...intent.patch };
-    void automationApi.save(spec, intent.dueAt, false, policy(spec)).then((job) => {
-      post(spec, text, "user");
-      post(spec, i18n.t("已加入自动化任务，确认时间和执行条件后才会运行。"));
-      accepted(owner);
-      if (useExtremeStore.getState().workspaceId === owner) edit({ spec, dueAt: job.dueAt, original: job });
-      void refresh();
-    }).catch((cause) => {
-      store.setNotice(i18n.t("未创建自动化任务") + " · " + String(cause));
-    }).finally(() => capturing.current.delete(owner));
+    post(scope, text, "user");
+    const summary = preview ? [i18n.t("自动化任务预览"), preview.spec.title, i18n.t("尚未提交")].join(" · ")
+      : i18n.t("请选择当前对话中的自动化任务");
+    const messageId = post(scope, summary, "assistant", {});
+    if (messageId) setCards(prev => ({ ...prev, [owner]: { ...intent, messageId } }));
+    accepted(owner);
     return true;
   }
 
@@ -164,13 +178,16 @@ export function useAutomations() {
     // Keep an open detail in place, including when rescheduling creates a new job.
     setJobs((rows) => [job, ...rows.filter((row) => row.id !== job.id)]);
     select((current) => current ? job.id : null);
-    if (schedule) post(spec, [i18n.t("已计划"), spec.title, new Date(job.dueAt).toLocaleString()].join(" · "));
+    post(spec, [i18n.t(schedule ? "已计划" : "草稿已保存"), spec.title,
+      job.dueAt ? new Date(job.dueAt).toLocaleString() : i18n.t("待设置时间")].join(" · "), "assistant", { jobId: job.id });
     edit(null);
     void refresh();
   }
 
   async function change(job: Automation, action: "pause" | "delete") {
     await automationApi.change(job, action);
+    post(job.spec, [i18n.t(action === "delete" ? "自动化任务已删除" : "已暂停"), job.spec.title].join(" · "),
+      "assistant", action === "pause" ? { jobId: job.id } : undefined);
     if (action === "delete") {
       setJobs((rows) => rows.filter((row) => row.id !== job.id));
       select((current) => current === job.id ? null : current);
@@ -178,7 +195,7 @@ export function useAutomations() {
     await refresh();
   }
 
-  return { jobs, error, refresh, editing, edit, save, capture, change, selected, select };
+  return { jobs, cards, show, error, refresh, editing, edit, save, capture, change, selected, select };
 }
 
 export type AutomationController = ReturnType<typeof useAutomations>;

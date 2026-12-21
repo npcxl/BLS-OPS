@@ -30,18 +30,20 @@ export function BrowserPane({
   workspaceId,
   url,
   onUrlChange,
+  drafts,
   suspended = false,
 }: {
   workspaceId: string;
   /** 这条对话上次打开的地址；为空时显示地址输入。 */
   url: string | null;
   onUrlChange: (url: string) => void;
+  drafts?: Map<string, string>;
   suspended?: boolean;
 }) {
   const { t } = useTranslation();
   const mountId = useId();
   const hostRef = useRef<HTMLDivElement>(null);
-  const [address, setAddress] = useState(url ?? "");
+  const [address, setAddress] = useState(() => drafts?.get(workspaceId) ?? url ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingSince, setLoadingSince] = useState<number | null>(null);
@@ -240,7 +242,7 @@ export function BrowserPane({
       setLoadTimedOut(false);
       setHistory({ canGoBack: false, canGoForward: false });
     }
-    setAddress(url ?? "");
+    setAddress(drafts?.get(workspaceId) ?? url ?? "");
     if (!url) {
       void hide();
       return undefined;
@@ -253,7 +255,7 @@ export function BrowserPane({
       if (token === generation.current && !suspendedRef.current) void openAt(url);
     });
     return () => cancelAnimationFrame(frame);
-  }, [workspaceId, url, hide, openAt]);
+  }, [workspaceId, url, hide, openAt, drafts]);
 
   const wasSuspended = useRef(false);
   useEffect(() => {
@@ -328,7 +330,7 @@ export function BrowserPane({
           setLoadingSince(Date.now());
           setLoadTimedOut(false);
         }
-        setAddress(next);
+        setAddress(drafts?.get(workspaceId) ?? next);
         current.current = next;
         onUrlChangeRef.current(next);
       },
@@ -337,7 +339,7 @@ export function BrowserPane({
       disposed = true;
       void unlisten.then((stop) => stop?.());
     };
-  }, [sessionFor]);
+  }, [sessionFor, drafts, workspaceId]);
 
   useEffect(() => {
     let disposed = false;
@@ -393,6 +395,7 @@ export function BrowserPane({
 
   const navigate = async (raw: string) => {
     const next = normalizeBrowserAddress(raw);
+    if (next) drafts?.delete(workspaceId);
     if (!next) {
       setError(t("请输入有效的 HTTP 或 HTTPS 网址。"));
       return;
@@ -484,11 +487,15 @@ export function BrowserPane({
           <span aria-hidden="true"><BrandChromeIcon size={14} /></span>
           <input
             value={address}
-            onChange={(event) => setAddress(event.target.value)}
+            onChange={(event) => {
+              drafts?.set(workspaceId, event.target.value);
+              setAddress(event.target.value);
+            }}
             onFocus={(event) => event.currentTarget.select()}
             onKeyDown={(event) => {
               if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
               event.stopPropagation();
+              drafts?.delete(workspaceId);
               setAddress(url ?? "");
               event.currentTarget.blur();
             }}

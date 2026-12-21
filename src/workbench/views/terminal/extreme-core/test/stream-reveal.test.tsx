@@ -108,6 +108,35 @@ describe("MessageList 流式呈现与平滑排空", () => {
     }
   });
 
+  it.each([false, true])("回复首段被更正时不闪空白或倒退到旧内容，减少动效=%s", async reduced => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IntersectionObserver", undefined);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const holder = document.body.appendChild(document.createElement("div"));
+    holder.className = "extreme-core";
+    holder.dataset.motion = reduced ? "reduced" : "normal";
+    const root = createRoot(holder);
+    const show = async (text: string, asking: boolean) => act(async () => {
+      root.render(<MessageList messages={[{ id: "update", role: "assistant", text }]} asking={asking} />);
+    });
+    try {
+      const suffix = reduced ? "检查记录".repeat(480) : "";
+      await show("正在查服务" + suffix, true);
+      if (reduced) {
+        await act(async () => { vi.advanceTimersByTime(100); });
+        await show("正在查服务" + suffix + "。", true);
+      }
+      await show("核对结果已更新" + suffix, reduced);
+      expect(holder.textContent).toContain("核对结果已更新");
+      expect(holder.textContent).not.toContain("正在查服务");
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("流式突发大块正文分批淡入，结束后在限定时间内显示全文", async () => {
     vi.useFakeTimers();
     const holder = document.body.appendChild(document.createElement("div"));

@@ -40,6 +40,54 @@ pub struct TokenUsage {
     pub input_tokens: usize,
     /// 每次请求返回的正文 + 工具参数 token 之和。
     pub output_tokens: usize,
+    /// Group per request model and source. Older snapshots only contain estimates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_model: Vec<ModelUsage>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsage {
+    pub model: String,
+    pub estimated: bool,
+    pub requests: usize,
+    pub input_tokens: usize,
+    pub output_tokens: usize,
+}
+
+impl TokenUsage {
+    pub(super) fn record(&mut self, model: &str, input: usize, output: usize, estimated: bool) {
+        if self.requests > 0 && self.by_model.is_empty() {
+            self.by_model.push(ModelUsage {
+                model: String::new(),
+                estimated: true,
+                requests: self.requests,
+                input_tokens: self.input_tokens,
+                output_tokens: self.output_tokens,
+            });
+        }
+        let row = match self
+            .by_model
+            .iter_mut()
+            .find(|r| r.model == model && r.estimated == estimated)
+        {
+            Some(row) => row,
+            None => {
+                self.by_model.push(ModelUsage {
+                    model: model.to_owned(),
+                    estimated,
+                    ..Default::default()
+                });
+                self.by_model.last_mut().unwrap()
+            }
+        };
+        row.requests = row.requests.saturating_add(1);
+        row.input_tokens = row.input_tokens.saturating_add(input);
+        row.output_tokens = row.output_tokens.saturating_add(output);
+        self.requests = self.requests.saturating_add(1);
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+    }
 }
 
 /// 最近一次请求的构成（按角色归类）。

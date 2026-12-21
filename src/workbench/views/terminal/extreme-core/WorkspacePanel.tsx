@@ -1,14 +1,18 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
   BrandChromeIcon,
   ChevronsLeft,
+  Container,
+  Database,
+  MessageSquare,
   FileDiff,
   FileUp,
   FolderOpen,
   ListOrdered,
   Maximize2,
+  Plus,
   ScrollText,
   Server,
   SquareTerminal,
@@ -22,6 +26,10 @@ import { PaneTabBar, type PaneTab } from "@/components/ui/pane-tab-bar";
 import { ToolbarIcon } from "@/workbench/views/terminal/ToolbarIcon";
 import { RunPlanPanel } from "./RunPlanPanel";
 import { ExtremeIconButton } from "./ExtremeIconButton";
+import { paneKind, toolTab } from "@/stores/extreme-store";
+import { useOpsLanguage } from "./view/ops-language";
+import { WorkspaceNewTab } from "./WorkspaceNewTab";
+import type { WorkspaceTarget } from "./RemoteWorkspacePanel";
 import { WorkspaceOpenTabsButton } from "./WorkspaceOpenTabsButton";
 import { attachmentReadState } from "./attachments";
 import { describeIntegrity } from "./attachments/integrity";
@@ -60,6 +68,8 @@ import type {
   ExtremeAttachment,
   TerminalPane,
   WorkspacePane,
+  NewWorkspaceTab,
+  WorkspaceTool,
   WorkspacePaneView,
 } from "@/stores/extreme-store";
 
@@ -71,8 +81,18 @@ import type {
  * 文件与终端内容由页面注入（它们需要 SSH、任务与预览状态）；附件与计划在
  * 这里渲染，因为它们只用会话里的数据。
  */
+function isNewTab(id: WorkspacePane): id is NewWorkspaceTab {
+  return id.startsWith("new:");
+}
+
 export function WorkspacePanel({
+  sessionId,
   serverName,
+  hasServiceTarget,
+  sideChat,
+  sql,
+  docker,
+  onOpenAddress,
   view,
   width,
   overlay = false,
@@ -115,7 +135,7 @@ export function WorkspacePanel({
   plan,
   onFocusStep,
   outputCount,
-  logLive = false,
+  liveLogIds = [],
 }: {
   sessionId: string | null;
   serverName: string;
@@ -132,7 +152,12 @@ export function WorkspacePanel({
   /** 这条对话**已打开**的标签（浏览器式，可关闭）。 */
   tabs: WorkspacePane[];
   terminalTab: TerminalPane;
-  onTabChange: (tab: WorkspacePane) => void;
+  onTabChange: (tab: WorkspacePane, replace?: NewWorkspaceTab) => void;
+  hasServiceTarget?: boolean;
+  sideChat?: ReactNode;
+  sql?: ReactNode;
+  docker?: ReactNode;
+  onOpenAddress?: (target: WorkspaceTarget, replace: NewWorkspaceTab) => Promise<boolean>;
   /**
    * 快捷入口：**打开**一个标签（不存在时先加进这条会话的标签列表）。
    *
@@ -189,9 +214,10 @@ export function WorkspacePanel({
   onFocusStep: (step: PaneStep) => void;
   outputCount: number;
   /** 日志标签是否正在监听（只影响标签上的状态点）。 */
-  logLive?: boolean;
+  liveLogIds?: string[];
 }) {
   const { t } = useTranslation();
+  const l = useOpsLanguage();
   // 步骤标题由执行器拼好（中文），英文界面按动词 + 目标改写。
   const localize = useStepTitle();
   const asideRef = useRef<HTMLElement>(null);
@@ -223,9 +249,12 @@ export function WorkspacePanel({
 
   /** 标签的固定信息；打开列表由页面按当前对话传入。 */
   const meta: Record<
-    WorkspacePane,
+    WorkspaceTool,
     { label: string; icon: IconComponent; badge?: ReactNode }
   > = {
+    sidechat: { label: l("侧边聊天", "Side chat"), icon: MessageSquare },
+    sql: { label: l("SQL 查询", "SQL query"), icon: Database },
+    docker: { label: l("Docker 容器", "Docker containers"), icon: Container },
     files: { label: t("远程文件"), icon: FolderOpen },
     monitor: { label: t("Service monitor"), icon: Activity },
     terminal: {
@@ -241,10 +270,6 @@ export function WorkspacePanel({
     logs: {
       label: t("实时日志"),
       icon: ScrollText,
-      // 只在监听中点亮：一眼看出后台还在收。
-      badge: logLive ? (
-        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" />
-      ) : undefined,
     },
     attachments: {
       label: t("附件"),
@@ -293,17 +318,43 @@ export function WorkspacePanel({
   const visibleTabs: WorkspacePane[] = FILE_CHANGES_VISIBLE
     ? tabs
     : tabs.filter((id) => id !== "changes");
-  const items: PaneTab[] = visibleTabs.map((id) => ({
-    id,
-    label: meta[id].label,
-    icon: meta[id].icon,
-    badge: meta[id].badge,
-    onClose: () => onCloseTab(id),
-  }));
+  // Query drafts belong only to this panel. Persist tab IDs, never typed paths or URLs.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const forget = (id: WorkspacePane) => {
+    if (isNewTab(id)) setDrafts(current => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+  const ordinals = new Map<string, number>();
+  const items: PaneTab[] = visibleTabs.map((id) => {
+    const kind = paneKind(id);
+    const key = isNewTab(kind) ? "new" : kind;
+    const ordinal = (ordinals.get(key) ?? 0) + 1;
+    ordinals.set(key, ordinal);
+    const info = isNewTab(kind) ? { label: t("New tab"), icon: Plus } : meta[kind];
+    return {
+      ...info,
+      ...(kind === "logs" && liveLogIds.includes(id) ? {
+        badge: <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" />,
+      } : {}),
+      id,
+      label: ordinal > 1 ? `${info.label} ${ordinal}` : info.label,
+      onClose: () => { forget(id); onCloseTab(id); },
+    };
+  });
+  const addTab = <ExtremeIconButton label={t("New tab")} icon={Plus} iconSize={16}
+    side="bottom" onClick={() => onTabChange(`new:${crypto.randomUUID()}`)} />;
+  const shortcuts: WorkspaceTool[] = ["sidechat", "terminal", "browser", "files", "sql", "docker", "logs", "monitor", "attachments", "plan"];
+  if (FILE_CHANGES_VISIBLE) shortcuts.push("changes");
+  if (hasServiceTarget) shortcuts.push("services");
   // 当前标签可能刚被关掉：渲染时退到第一个已打开的标签。
-  const activeTab: WorkspacePane = visibleTabs.includes(tab)
+  const activeId: WorkspacePane = visibleTabs.includes(tab)
     ? tab
     : visibleTabs[0] ?? (FILE_CHANGES_VISIBLE ? tab : "files");
+  const activeTab = paneKind(activeId);
+  const hasTool = (tool: WorkspaceTool) => visibleTabs.some(id => paneKind(id) === tool);
 
   /**
    * 标签栏右侧的固定入口。
@@ -314,7 +365,7 @@ export function WorkspacePanel({
     <div role="toolbar" aria-label={t("远程工作区")} className="flex shrink-0 items-center">
       <WorkspaceOpenTabsButton
         tabs={items}
-        activeTab={activeTab}
+        activeTab={activeId}
         onSelect={(id) => onTabChange(id as WorkspacePane)}
       />
       <ToolbarIcon
@@ -496,10 +547,10 @@ export function WorkspacePanel({
           <div className="extreme-core-pane-tabs min-w-0 flex-1 overflow-x-auto">
             <PaneTabBar
               tabs={items}
-              value={activeTab}
+              value={activeId}
               onChange={(id) => onTabChange(id as WorkspacePane)}
               ariaLabel={t("会话工作区标签")}
-              trailing={paneTrailing}
+              trailing={<>{addTab}{paneTrailing}</>}
             />
           </div>
           <Button variant="ghost" size="xs" onClick={onRestore} title={t("退出全屏，回到分栏")}>
@@ -539,21 +590,44 @@ export function WorkspacePanel({
           <div className="extreme-core-pane-tabs px-2">
             <PaneTabBar
               tabs={items}
-              value={activeTab}
+              value={activeId}
               onChange={(id) => onTabChange(id as WorkspacePane)}
               ariaLabel={t("会话工作区标签")}
+              trailing={addTab}
             />
           </div>
         </>
       )}
 
       {/* `min-w-0 overflow-hidden`：长路径 / 长文件名只能在自己的区域截断，不能撑宽右栏。 */}
+      {isNewTab(activeTab) && (
+        <WorkspaceNewTab key={activeTab}
+          items={shortcuts.map(id => ({ id, ...meta[id] }))}
+          sessionId={sessionId} attachments={attachments} onPreview={onPreviewAttachment}
+          query={drafts[activeTab] ?? ""}
+          onQuery={value => setDrafts(current => ({ ...current, [activeTab]: value }))}
+          onChoose={id => {
+            onTabChange(toolTab(id, activeTab), activeTab);
+            forget(activeTab);
+          }}
+          onAddress={onOpenAddress && (async target => {
+            const opened = await onOpenAddress(target, activeTab);
+            if (opened) forget(activeTab);
+            return opened;
+          })}
+        />
+      )}
+
+      {hasTool("sidechat") && sideChat}
+      {hasTool("sql") && sql}
+      {hasTool("docker") && docker}
+
       {activeTab === "changes" && (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{changes}</div>
       )}
 
-      {visibleTabs.includes("monitor") && (
-        <div className={activeTab === "monitor" ? "min-h-0 min-w-0 flex-1 overflow-hidden" : "hidden"}>
+      {activeTab === "monitor" && (
+        <div key={activeId} className="min-h-0 min-w-0 flex-1 overflow-hidden">
           {monitor}
         </div>
       )}
@@ -610,10 +684,10 @@ export function WorkspacePanel({
        */}
 
 
-      {visibleTabs.includes("browser") && (
+      {activeTab === "browser" && (
         // 留出两边手柄的 10px：原生子 WebView 会盖住同位置的主 WebView 元素，
         // 不留缝的话右缘外拖 / 左缘内拖在浏览器标签下点不到。
-        <div hidden={activeTab !== "browser"} className={activeTab === "browser" ? "flex min-h-0 min-w-0 flex-1 flex-col px-3" : undefined}>
+        <div key={activeId} className="flex min-h-0 min-w-0 flex-1 flex-col px-3">
           {browser}
         </div>
       )}

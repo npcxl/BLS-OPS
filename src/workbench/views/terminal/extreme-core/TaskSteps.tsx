@@ -1,3 +1,4 @@
+import { UsageSource } from "./view/UsageSource";
 import { ThoughtChain, type ThoughtChainItemType } from "@ant-design/x";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -206,7 +207,7 @@ export function TaskSteps(props: TaskStepsProps) {
             {step.childUsage && (
               <details>
                 <summary className="cursor-pointer select-none text-fg-subtle">
-                  {t("子任务用量（估算）")}
+                  <UsageSource child usage={step.childUsage} />
                 </summary>
                 <p className="mt-1">
                   {t("输入 {{input}}，输出 {{output}}", {

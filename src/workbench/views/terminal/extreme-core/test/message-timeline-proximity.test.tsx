@@ -32,6 +32,43 @@ describe("MessageTimeline proximity reveal", () => {
     document.body.innerHTML = "";
   });
 
+  it("快速连点时间轴以最后一次为准，切换会话取消未落地的跳转", () => {
+    vi.useFakeTimers();
+    const box = document.createElement("div");
+    box.dataset.motion = "reduced";
+    box.innerHTML = '<div data-message-id="u-1"></div>';
+    box.scrollTo = vi.fn();
+    const stick = { current: true };
+    const scrollRef = { current: box };
+    const render = (id: string) => act(() => root.render(<MessageTimeline
+      messages={MESSAGES} workspaceId={id} asking={false} stick={stick} scrollRef={scrollRef} />));
+    const ticks = () => holder.querySelectorAll<HTMLButtonElement>(".extreme-core-timeline button");
+    try {
+      render("A");
+      act(() => {
+        ticks()[1].click();
+        ticks()[0].click();
+        vi.advanceTimersByTime(40);
+      });
+      expect(stick.current).toBe(false);
+      expect(box.scrollTo).toHaveBeenCalledTimes(1);
+      expect(box.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "auto" });
+      vi.mocked(box.scrollTo).mockClear();
+      act(() => ticks()[1].click());
+      render("B");
+      act(() => vi.advanceTimersByTime(40));
+      expect(box.scrollTo).not.toHaveBeenCalled();
+      act(() => {
+        ticks()[1].click();
+        vi.advanceTimersByTime(40);
+      });
+      expect(box.scrollTo).toHaveBeenCalledTimes(1);
+      expect(stick.current).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("默认隐藏，指针靠近时间轴时淡入，离开后隐藏", () => {
     const scrollEl = document.createElement("div");
     const stick = { current: true };

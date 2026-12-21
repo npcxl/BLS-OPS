@@ -5,11 +5,8 @@ import { AutomationMenu } from "./automation/AutomationMenu";
 import { SecurityMenu } from "./security/SecurityMenu";
 import type { Watch } from "@/api/security-center";
 import {
-  BrandChromeIcon,
-  ChevronDown,
   Copy,
   CopyPlus,
-  FileDiff,
   FileText,
   History,
   Sparkles,
@@ -21,7 +18,6 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Terminal,
   Trash2,
   X,
 } from "@/components/icons";
@@ -35,38 +31,13 @@ import type { OutputStyle } from "./chat-context";
 import { dayTime, previewSnippet } from "./format-time";
 import { displayTitle, type ExtremeWorkspace } from "./workspace-history";
 import type { WorkspaceAttention } from "./workspace-attention";
+import { WorkspaceShortcuts, type DatabaseMenu } from "./WorkspaceShortcuts";
 import { ServerFolderRow, TaskSectionHeading, useSectionFold, useServerFolds, type SidebarSection } from "./TaskSidebarGroups";
 
-/** 「工作区」快捷菜单折叠状态。 */
-const WORKSPACE_MENU_COLLAPSED_KEY = "bls-ops.extreme-workspace-menu-collapsed.v1";
 /** 置顶对话集合（只记 workspaceId，独立持久化，不改后端 schema）。 */
 const PINNED_TASKS_KEY = "bls-ops.extreme-pinned-tasks.v1";
 
 type TaskFilter = "all" | "active" | "attention";
-
-const WORKSPACE_SHORTCUTS: { id: WorkspacePane; label: string; icon: typeof Terminal }[] = [
-  { id: "terminal", label: "远程终端", icon: Terminal },
-  { id: "files", label: "远程文件", icon: FolderOpen },
-  { id: "logs", label: "实时日志", icon: ScrollText },
-  { id: "changes", label: "文件变更", icon: FileDiff },
-  { id: "browser", label: "内置浏览器", icon: BrandChromeIcon },
-];
-
-function readWorkspaceMenuCollapsed(): boolean {
-  try {
-    return localStorage.getItem(WORKSPACE_MENU_COLLAPSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeWorkspaceMenuCollapsed(collapsed: boolean) {
-  try {
-    localStorage.setItem(WORKSPACE_MENU_COLLAPSED_KEY, collapsed ? "1" : "0");
-  } catch {
-    // Keep in memory.
-  }
-}
 
 function readPinnedTasks(): Set<string> {
   try {
@@ -150,6 +121,7 @@ function TaskSidebarInner({
   securityWatches,
   onOpenSecurity,
   onNewOnDatabase,
+  databaseMenu,
   onNewOnServer,
   onOpenWorkspacePane,
   activePaneTab,
@@ -200,6 +172,7 @@ function TaskSidebarInner({
   onNewOnServer?: (serverId: string) => void;
   /** 快捷打开右侧工作区面板（终端 / 远程文件 / 实时日志 / 文件变更 / 浏览器）。 */
   onOpenWorkspacePane?: (tab: WorkspacePane) => void;
+  databaseMenu?: DatabaseMenu;
   activePaneTab?: WorkspacePane | null;
   paneShown?: boolean;
   pendingChanges?: number;
@@ -214,7 +187,6 @@ function TaskSidebarInner({
   const pinnedSection = useSectionFold("pinned");
   const taskSection = useSectionFold("tasks");
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
-  const [workspaceMenuCollapsed, setWorkspaceMenuCollapsed] = useState(readWorkspaceMenuCollapsed);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [confirming, setConfirming] = useState<ExtremeWorkspace | null>(null);
@@ -237,14 +209,6 @@ function TaskSidebarInner({
   useEffect(() => {
     if (railCollapsed) setTaskFilter("all");
   }, [railCollapsed]);
-
-  const toggleWorkspaceMenu = () => {
-    setWorkspaceMenuCollapsed((prev) => {
-      const next = !prev;
-      writeWorkspaceMenuCollapsed(next);
-      return next;
-    });
-  };
 
   const togglePin = (id: string) => {
     if (!pinnedIds.has(id) && pinnedSection.folded) pinnedSection.change(false);
@@ -911,102 +875,15 @@ function TaskSidebarInner({
         })}
       </ul>
 
-      {/*
-       * 工作区快捷入口（参考 Antigravity 侧栏工作区菜单：终端 / 文件 / 日志 / 变更 / 浏览器）。
-       * 可折叠，点击直接切到右侧对应面板，当前已打开的面板同步高亮。
-       */}
-      {onOpenWorkspacePane && (
-        <div
-          className={cn(
-            "shrink-0 border-t border-line/60",
-            collapsed ? "flex flex-col items-center gap-1 px-1.5 py-1.5" : "px-1.5 py-1.5",
-          )}
-        >
-          {!collapsed && (
-            <button
-              type="button"
-              data-testid="workspace-menu-toggle"
-              aria-expanded={!workspaceMenuCollapsed}
-              onClick={toggleWorkspaceMenu}
-              className="mb-0.5 flex w-full items-center gap-1 rounded-[6px] px-1.5 py-1 text-left text-11 font-medium text-fg-subtle transition-colors duration-[120ms] hover:bg-fg/[0.055] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <ChevronDown
-                size={11}
-                className={cn(
-                  "shrink-0 transition-transform duration-[140ms]",
-                  workspaceMenuCollapsed && "-rotate-90",
-                )}
-              />
-              <span className="min-w-0 flex-1 truncate">{t("工作区")}</span>
-              {workspaceMenuCollapsed && pendingChanges > 0 && (
-                <span className="shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5 text-10 leading-none tabular-nums text-warning">
-                  {pendingChanges}
-                </span>
-              )}
-              {workspaceMenuCollapsed && logLive && pendingChanges === 0 && (
-                <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
-              )}
-            </button>
-          )}
-          {(collapsed || !workspaceMenuCollapsed) && (
-            <div className={collapsed ? "flex flex-col items-center gap-1" : "space-y-0.5"}>
-              {WORKSPACE_SHORTCUTS.map(({ id, label, icon: Icon }) => {
-                const active = paneShown && activePaneTab === id;
-                const button = (
-                  <button
-                    key={id}
-                    type="button"
-                    data-testid={`rail-pane-${id}`}
-                    aria-pressed={active}
-                    aria-label={t(label)}
-                    onClick={() => onOpenWorkspacePane(id)}
-                    className={cn(
-                      "relative transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-accent",
-                      collapsed
-                        ? "grid size-7 place-items-center rounded-[8px]"
-                        : "flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-12",
-                      active
-                        ? "bg-fg/[0.085] font-medium text-fg hover:bg-fg/[0.105]"
-                        : "text-fg-muted hover:bg-fg/[0.055] hover:text-fg",
-                    )}
-                  >
-                    <Icon size={collapsed ? 14 : 13} className="shrink-0" />
-                    {!collapsed && <span className="min-w-0 flex-1 truncate">{t(label)}</span>}
-                    {id === "logs" && logLive && (
-                      <span
-                        className={cn(
-                          "rounded-full bg-success",
-                          collapsed ? "absolute right-1 top-1 size-1.5" : "size-1.5 shrink-0",
-                        )}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {id === "changes" && pendingChanges > 0 && (
-                      collapsed ? (
-                        <span
-                          className="absolute right-1 top-1 size-1.5 rounded-full bg-warning"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <span className="shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5 text-10 leading-none tabular-nums text-warning">
-                          {pendingChanges}
-                        </span>
-                      )
-                    )}
-                  </button>
-                );
-                return collapsed ? (
-                  <Tooltip key={id} label={t(label)} side="right" delay={140}>
-                    {button}
-                  </Tooltip>
-                ) : (
-                  button
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      <WorkspaceShortcuts
+        collapsed={collapsed}
+        paneShown={paneShown}
+        onOpenWorkspacePane={onOpenWorkspacePane}
+        activePaneTab={activePaneTab}
+        pendingChanges={pendingChanges}
+        logLive={logLive}
+        database={databaseMenu}
+      />
 
       <ContextMenu {...menu.props} title={t("对话")} />
     </aside>

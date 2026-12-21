@@ -1109,6 +1109,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
     const compacting = payload.kind === "context_compacting";
     const foundForUsage = context || compacting || payload.kind === "context_usage" ? locateTask(payload.taskId) : null;
     if (context && foundForUsage) setTaskUsage(payload.taskId, context);
+    // A receipt updates the counters only. Do not restart the waiting animation or flush text.
+    if (payload.kind === "model_usage") return;
     if (compacting || payload.kind === "context_usage") {
       // 新一轮模型请求开始前先把缓冲里的旧正文落盘，避免旧正文首字与新一轮等待阶段交错。
       flushStreamText(payload.taskId, true);

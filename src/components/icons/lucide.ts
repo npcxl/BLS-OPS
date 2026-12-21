@@ -45,6 +45,7 @@ export {
   ListTodo,
   Loader2,
   LoaderCircle,
+  MapPin,
   MemoryStick,
   MessageSquare,
   Minus,

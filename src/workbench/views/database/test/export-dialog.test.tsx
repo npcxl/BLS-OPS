@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/i18n";
 import "./zh-setup";
+import { pushDesktopNotification } from "@/desktop-notification/bridge";
 import { ExportDialog } from "../ExportDialog";
 import { exportFileName } from "../export-formats";
 
@@ -10,6 +11,7 @@ const api = vi.hoisted(() => ({
   pickExportPath: vi.fn(), exportStart: vi.fn(), exportRemove: vi.fn(),
   exportStatus: vi.fn(), exportOutcome: vi.fn(), exportCancel: vi.fn(),
 }));
+vi.mock("@/desktop-notification/bridge", () => ({ pushDesktopNotification: vi.fn() }));
 vi.mock("@/api/ops-api", () => ({ databaseApi: api }));
 vi.mock("@/components/ui/toast", () => ({pushToast: vi.fn()}));
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,6 +35,21 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); holder.remove(); });
 
 describe("export formats and native path authorization", () => {
+  it.each(["completed", "failed"])("labels %s export notifications with OPS and the source", async state => {
+    vi.useFakeTimers();
+    try {
+      const outcome = { state, rows: 2, bytes: 16, elapsed_ms: 20 };
+      api.exportStatus.mockResolvedValueOnce(outcome);
+      api.exportOutcome.mockResolvedValueOnce(outcome);
+      await render();
+      await click("浏览…");
+      await click("开始导出");
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(pushDesktopNotification).toHaveBeenCalledWith(expect.objectContaining({ source: "OPS · 数据导出" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("submits the selected format and disables BOM for JSON", async () => {
     await render(); await formatMenu(); await click("JSON.json");
     expect(document.querySelector('[role="switch"]')).toBeNull();

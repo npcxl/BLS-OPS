@@ -217,18 +217,21 @@ export function ChatColumn({
               <Tooltip
                 side="top"
                 delay={260}
-                label={atBottom ? "" : taskRunning ? t("正在执行 · 回到底部") : t("回到底部")}
+                label={atBottom ? "" : t("回到底部")}
               >
                 <button
                   type="button"
                   data-testid="scroll-to-bottom-btn"
                   tabIndex={atBottom ? -1 : 0}
-                  aria-label={t("Scroll to bottom")}
+                  aria-label={taskRunning ? t("回到最新") : t("Scroll to bottom")}
                   onClick={() => {
                     jumpWindowToBottom();
                     scrollToBottom({ smooth: true });
                   }}
-                  className="extreme-core-scroll-btn grid size-9 cursor-pointer place-items-center rounded-full border border-line/75 bg-surface-2/95 text-fg-muted shadow-[0_4px_14px_-4px_rgba(0,0,0,0.16),0_1px_2px_rgba(0,0,0,0.06)] backdrop-blur-md transition-all duration-150 ease-out hover:-translate-y-0.5 hover:border-line-strong/80 hover:bg-surface-hover hover:text-fg active:translate-y-0 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent"
+                  className={cn(
+                    "extreme-core-scroll-btn inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-line/75 bg-surface-2/95 text-fg-muted shadow-[0_4px_14px_-4px_rgba(0,0,0,0.16),0_1px_2px_rgba(0,0,0,0.06)] backdrop-blur-md transition-all duration-150 ease-out hover:-translate-y-0.5 hover:border-line-strong/80 hover:bg-surface-hover hover:text-fg active:translate-y-0 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent",
+                    taskRunning ? "gap-1.5 whitespace-nowrap pl-2.5 pr-3.5 text-12 font-medium" : "w-9",
+                  )}
                 >
                   {taskRunning ? (
                     <span className="extreme-core-scroll-indicator" aria-hidden="true">
@@ -244,6 +247,7 @@ export function ChatColumn({
                   ) : (
                     <ArrowDown size={15} aria-hidden="true" />
                   )}
+                  {taskRunning && <span>{t("回到最新")}</span>}
                 </button>
               </Tooltip>
             </div>

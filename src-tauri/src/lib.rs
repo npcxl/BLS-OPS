@@ -600,6 +600,8 @@ pub fn run() {
             commands::security_log_access,
             commands::security_apply,
             commands::security_watch,
+            commands::security_database_targets,
+            commands::security_database_watch,
             commands::security_action,
             commands::security_mail,
             commands::security_mail_preview,

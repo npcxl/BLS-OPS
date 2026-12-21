@@ -13,6 +13,10 @@ import {
   effectiveModelSetting,
   mergedModelSettings,
   useExtremeStore,
+  type NewWorkspaceTab,
+  paneKind,
+  paneScope,
+  toolTab,
   type ExtremeMessage,
 } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
@@ -38,6 +42,9 @@ import { useTaskTools } from "./view/use-task-tools";
 import { TaskToolsPanel } from "./view/TaskToolsPanel";
 import type { AttachmentSendState } from "./AttachmentSendStatus";
 import { WorkspacePanel } from "./WorkspacePanel";
+import { WorkspaceSideChat, useSideChatMemory } from "./WorkspaceSideChat";
+import { WorkspaceDocker } from "./WorkspaceDocker";
+import { WorkspaceSql, useSqlLauncher } from "./WorkspaceSql";
 import { WorkspaceMonitor } from "./WorkspaceMonitor";
 import { ManualTerminal } from "./ManualTerminal";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -93,7 +100,7 @@ import { dateText, label as securityLabel, useSecurityCenter, wantsWatch } from 
 import { databaseMessageView } from "./database-turn";
 import { DatabaseContext } from "./database-context";
 import { useDatabaseConversations } from "./database-conversation";
-import { DatabaseApproval, DatabasePane, DatabasePermissions, DatabaseStatus, SlowQueryDialog } from "./DatabasePane";
+import { DatabaseApproval, DatabasePane, DatabasePermissions, DatabaseStatus, DatabaseTaskTools, SlowQueryDialog } from "./DatabasePane";
 import { NewTaskPage } from "./NewTaskPage";
 import { ServerConnectionPopover } from "./view/ServerConnectionPopover";
 import { ExtremeSettingsPage } from "./view/ExtremeSettingsPage";
@@ -198,6 +205,8 @@ export function ExtremeCoreView() {
   const workspaceId = useExtremeStore((state) => state.workspaceId);
   const databaseOpen = Boolean(workspaces.find(entry => entry.id === workspaceId)?.databaseProfileId);
   const { task: database, activity: databaseActivity, slowTask, revision: databaseRevision } = useDatabaseConversations(workspaces, workspaceId, active);
+  const sideChatMemory = useSideChatMemory();
+  const openSql = useSqlLauncher(database, workspaceId);
   const databaseProfile = database?.target?.profile;
   const visibleMessages = useMemo(() => databaseProfile
     ? messages.map(message => databaseMessageView(message, databaseProfile))
@@ -385,7 +394,12 @@ export function ExtremeCoreView() {
   useEffect(() => {
     const id = workspaceId;
     return () => {
-      if (id) disposeManualShell(id);
+      if (id) {
+        disposeManualShell(id);
+        for (const tab of useExtremeStore.getState().paneLists[id] ?? []) {
+          if (tab.startsWith("terminal:")) disposeManualShell(paneScope(id, tab));
+        }
+      }
     };
   }, [workspaceId]);
   useEffect(() => () => disposeAllManualShells(), []);
@@ -428,6 +442,28 @@ export function ExtremeCoreView() {
     paneOverlay,
     onPaneOuterDragStart,
   } = usePane({ active, workspaceId, setAskError });
+  const browserDrafts = useRef(new Map<string, string>());
+  const openTabs = paneLists[workspaceId ?? ""] ?? [paneTab];
+  const activeTool = paneKind(paneTab);
+  const scope = workspaceId ? paneScope(workspaceId, paneTab) : "";
+  const scopedFiles = activeTool === "files" && paneTab !== "files";
+  const initialFilePath = useMemo(() => scopedFiles && paneShown
+    ? useExtremeStore.getState().remotePathByWorkspace[scope] : undefined, [scopedFiles, scope, paneShown]);
+  const shellView = useExtremeStore(s => s.terminalPaneByWorkspace[scope]);
+  // PTYs and tail streams outlive React tab switches, but not closing their own tab.
+  useEffect(() => useExtremeStore.subscribe((next, prev) => {
+    if (next.paneLists === prev.paneLists) return;
+    for (const [id, tabs] of Object.entries(prev.paneLists)) {
+      if (tabs === next.paneLists[id]) continue;
+      for (const tab of tabs) {
+        if (next.paneLists[id]?.includes(tab)) continue;
+        const key = paneScope(id, tab);
+        if (paneKind(tab) === "terminal") disposeManualShell(key);
+        if (paneKind(tab) === "browser") browserDrafts.current.delete(key);
+        if (paneKind(tab) === "logs") useLogStreamStore.getState().stopWorkspace(key);
+      }
+    }
+  }), []);
   const openReplyTerminal = useCallback(() => openPaneTab("terminal", "manual"), [openPaneTab]);
   const paneToggleRequest = useExtremeStore((state) => state.paneToggleRequest);
   const handledPaneToggleRef = useRef(paneToggleRequest);
@@ -445,7 +481,12 @@ export function ExtremeCoreView() {
 
   /** 文件变更摘要：事件与右栏查询都写进 store（正文按需加载）。 */
   const mergeFileChange = useExtremeStore((state) => state.mergeFileChange);
-  const logStream = useLogStreamStore((state) => activeLogFor(state, workspaceId));
+  const logStream = useLogStreamStore(state => activeTool === "logs" ? activeLogFor(state, scope) : undefined);
+  const liveLogIds = useLogStreamStore(state => workspaceId ? openTabs.filter(tab => {
+    if (paneKind(tab) !== "logs") return false;
+    const status = activeLogFor(state, paneScope(workspaceId, tab))?.status;
+    return status === "connecting" || status === "live";
+  }).join(",") : "");
   /** 输入框底栏：上下文范围 / 输出形态 / 自选材料（按会话记忆）。 */
   const chatPrefs = useExtremeStore((state) => state.chatPrefs);
   const followLatest = useExtremeSettingsStore((state) => state.followLatest);
@@ -2838,7 +2879,10 @@ export function ExtremeCoreView() {
   const automations = useAutomations();
   const automationOpen = mainView === "automations";
   const securityOpen = mainView === "security";
-  const securityCenter = useSecurityCenter(securityOpen && active);
+  const chatVisible = active && !databaseOpen && !mainView && !historyOpen;
+  const chatAutoReconnect = useExtremeSettingsStore(state => state.autoReconnect);
+  const securityCenter = useSecurityCenter(securityOpen && active,
+    chatVisible && workspaceId && !sessionId && chatAutoReconnect ? serverId : null);
   const blockedIds = useMemo(() => {
     const ids = new Set(blockedWorkspaces(tasks, workspaceId, executing));
     for (const id of Object.keys(databaseActivity)) ids.add(id);
@@ -2871,16 +2915,25 @@ export function ExtremeCoreView() {
     return ids;
   }, [databaseActivity, tasks, workspaceId, executing]);
 
-  const targetRequest = useRef(0);
+  const targetRequest = useRef<{ replace?: NewWorkspaceTab } | null>(null);
+  useLayoutEffect(() => () => {
+    // Leaving the launcher cancels its navigation intent, even on a quick round trip.
+    if (targetRequest.current?.replace) targetRequest.current = null;
+  }, [paneTab, paneShown, workspaceId, sessionId, mainView, active]);
   const openWorkspaceTarget = useCallback(
-    async (target: WorkspaceTarget, options?: { previewFile?: boolean }): Promise<boolean> => {
-      const request = ++targetRequest.current;
+    async (target: WorkspaceTarget, options?: { previewFile?: boolean; replace?: NewWorkspaceTab }): Promise<boolean> => {
       const state = useExtremeStore.getState();
       const owner = state.workspaceId;
-      if (!owner) return false;
+      const replace = options?.replace;
+      if (!owner || (replace && state.paneTab !== replace)) return false;
+      const request = { replace };
+      targetRequest.current = request;
       if (target.kind === "website") {
-        setBrowserUrl(owner, target.url);
-        openPaneTab("browser");
+        const browser = replace ? toolTab("browser", replace) : "browser";
+        browserDrafts.current.delete(paneScope(owner, browser));
+        setBrowserUrl(paneScope(owner, browser), target.url);
+        if (replace) state.setPaneTab(browser, replace);
+        else openPaneTab("browser");
         return true;
       }
       const session = state.sessionId;
@@ -2890,35 +2943,43 @@ export function ExtremeCoreView() {
       }
       const stillHere = () => {
         const current = useExtremeStore.getState();
-        return targetRequest.current === request && current.workspaceId === owner && current.sessionId === session;
+        return targetRequest.current === request && current.workspaceId === owner && current.sessionId === session &&
+          (!replace || (current.paneTab === replace && current.paneView !== "hidden"));
       };
       try {
         let entry = await opsApi.sftpStat(session, target.path);
         if (entry.kind === "symlink" && options?.previewFile && stillHere()) {
           const resolvedPath = await opsApi.sftpRealpath(session, entry.path);
-          if (!stillHere()) return true;
+          if (!stillHere()) return !replace;
           entry = await opsApi.sftpStat(session, resolvedPath);
         }
-        if (!stillHere()) return true;
+        if (!stillHere()) return !replace;
         if (entry.kind !== "directory" && entry.kind !== "file") {
           if (options?.previewFile) setNotice(t("此路径不是可打开的目录或文件。"));
           return false;
         }
-        setWorkspaceTarget((previous) => ({
-          ...target,
-          path: entry.path,
-          sessionId: session,
-          revealNonce: previous?.kind === "directory" && previous.path === entry.path
-            ? (previous.revealNonce ?? 1) + 1
-            : 1,
-        }));
-        openPaneTab("files");
+        if (replace) {
+          const files = toolTab("files", replace);
+          const directory = entry.kind === "file" ? entry.path.slice(0, entry.path.lastIndexOf("/")) || "/" : entry.path;
+          state.setRemotePath(paneScope(owner, files), directory);
+          state.setPaneTab(files, replace);
+        } else {
+          setWorkspaceTarget((previous) => ({
+            ...target,
+            path: entry.path,
+            sessionId: session,
+            revealNonce: previous?.kind === "directory" && previous.path === entry.path
+              ? (previous.revealNonce ?? 1) + 1
+              : 1,
+          }));
+          openPaneTab("files");
+        }
         if (options?.previewFile && entry.kind === "file") {
           setFilePreview({ kind: "remote", sessionId: session, path: entry.path });
         }
         return true;
       } catch (cause) {
-        if (!stillHere()) return true;
+        if (!stillHere()) return !replace;
         setNotice(toAppError(cause).message);
         return false;
       }
@@ -2927,7 +2988,6 @@ export function ExtremeCoreView() {
   );
 
   const retryingWorkspaces = useRef(new Set<string>());
-  const chatVisible = active && !databaseOpen && !mainView && !historyOpen;
   const workConnection = useWorkReconnect(chatVisible, retryingWorkspaces);
   const { reconnect, reconnecting } = workConnection;
   const attempt = workConnection.running;
@@ -3618,6 +3678,17 @@ export function ExtremeCoreView() {
                 void enterExtremeForServer(target, { newWorkspace: true });
               }
             }}
+            databaseMenu={database && {
+              tab: database.pane,
+              redis: database.redis,
+              listening: database.listening,
+              open: (tab) => {
+                setSidebarPreview(false);
+                setMainView(null);
+                if (!mainView && paneShown && database.pane === tab) collapsePane();
+                else database.openPane(tab);
+              },
+            }}
             onOpenWorkspacePane={databaseOpen ? undefined : (tab) => {
               setSidebarPreview(false);
               const wasManaging = Boolean(mainView);
@@ -3629,10 +3700,10 @@ export function ExtremeCoreView() {
               if (tab === "terminal") openPaneTab("terminal", "manual");
               else openPaneTab(tab);
             }}
-            activePaneTab={paneTab}
+            activePaneTab={activeTool}
             paneShown={paneShown && !automationOpen && !securityOpen}
-            pendingChanges={pendingChangeCount}
-            logLive={logStream?.status === "connecting" || logStream?.status === "live"}
+            pendingChanges={databaseOpen ? 0 : pendingChangeCount}
+            logLive={!!liveLogIds}
           />
         <div className="extreme-core-content relative flex min-h-0 min-w-0 flex-1">
       {/*
@@ -3695,7 +3766,9 @@ export function ExtremeCoreView() {
           {/*
            * 断连与重连反馈：新任务居中展示，已有对话置于右上角。
            */}
-          {databaseOpen ? <DatabaseStatus task={database} toggle={togglePane} /> : <ServerConnectionPopover
+          {databaseOpen ? (
+            !welcome && <DatabaseStatus task={database} toggle={togglePane} paneShown={paneShown}/>
+          ) : <ServerConnectionPopover
             centered={welcome}
             disconnected={!sessionId && !reconnecting && Boolean(workspaceId || serverId)}
             reconnectedName={workConnection.success}
@@ -3747,7 +3820,11 @@ export function ExtremeCoreView() {
            */}
           {welcome && (
             <WelcomeIntro
-              database={databaseOpen ? server || t("数据库") : undefined}
+              database={databaseOpen ? {
+                name: server || t("数据库"),
+                action: <DatabaseStatus task={database} paneShown={paneShown} welcome
+                  toggle={paneShown || !database ? togglePane : () => database.openPane("query")}/>,
+              } : undefined}
               hasServer={Boolean(serverId || sessionId)}
               onNewTask={() => openContentPage("new-task")}
               attachmentCount={panelAttachments.length}
@@ -3826,10 +3903,7 @@ export function ExtremeCoreView() {
             onDecideApproval={(allow, callId, taskId) =>
               void decideApprovalById(allow, callId, taskId)
             }
-            onOpenServiceDetail={(item) => {
-              if (workspaceId) useServiceListPanel.getState().showDetail(workspaceId);
-              openServiceDetail(workspaceId, item);
-            }}
+            onOpenServiceDetail={(item) => openServiceDetail(workspaceId, item)}
             onAskServiceIntent={askServiceIntent}
             windowControllerRef={windowControllerRef}
           />
@@ -3908,7 +3982,9 @@ export function ExtremeCoreView() {
               { key: "inspect", name: t(database?.redis ? "检查键数量和过期时间分布" : "列出数据库和表") },
             ] : taskTools.commands}
             extraSources={databaseOpen ? [{ key: "query", name: t("查询工作区"), action: () => setPaneView("split") }] : taskTools.sources}
-            taskTools={databaseOpen ? undefined : <TaskToolsPanel tools={taskTools}/>}
+            taskTools={databaseOpen
+              ? database && <DatabaseTaskTools key={"database-tools-" + database.owner} task={database} welcome={welcome}/>
+              : <TaskToolsPanel tools={taskTools}/>}
             draft={draft}
             attachmentSendState={attachmentSendState}
             onDismissAttachmentSend={() => {
@@ -4222,34 +4298,48 @@ export function ExtremeCoreView() {
             width={paneFit}
             overlay={paneOverlay}
             tab={paneTab}
-            tabs={paneLists[workspaceId ?? ""] ?? [paneTab]}
-            terminalTab={terminalPane}
+            tabs={openTabs}
+            terminalTab={paneTab.startsWith("terminal:") ? shellView ?? "manual" : terminalPane}
             onTabChange={setPaneTab}
             onOpenPaneTab={openPaneTab}
+            onOpenAddress={(target, replace) => openWorkspaceTarget(target, { previewFile: true, replace })}
+            sideChat={workspaceId && openTabs.filter(id => paneKind(id) === "sidechat").map(id =>
+              <WorkspaceSideChat key={paneScope(workspaceId, id)} owner={workspaceId} tab={id} memory={sideChatMemory}
+                selection={selectionFromStore} visible={paneTab === id && !mainView} />)}
+            sql={workspaceId && openTabs.filter(id => paneKind(id) === "sql").map(id =>
+              <WorkspaceSql key={paneScope(workspaceId, id)} visible={paneTab === id && !mainView} onOpen={openSql} />)}
+            docker={workspaceId && openTabs.filter(id => paneKind(id) === "docker").map(id =>
+              <WorkspaceDocker key={JSON.stringify([workspaceId, serverId, sessionId, id])} tab={id} visible={paneTab === id && !mainView}
+                owner={workspaceId} server={server ?? ""} serverId={serverId} sessionId={sessionId} />)}
+            hasServiceTarget={!!selectedServiceList || !!(workspaceId && serviceDetailTargetByWorkspace[workspaceId])}
             onCloseTab={closePane}
-            onTerminalTabChange={setTerminalPane}
+            onTerminalTabChange={view => {
+              if (!paneTab.startsWith("terminal:")) setTerminalPane(view);
+              else useExtremeStore.setState(s => ({
+                terminalPaneByWorkspace: { ...s.terminalPaneByWorkspace, [scope]: view },
+              }));
+            }}
             monitor={workspaceId && (
               <WorkspaceMonitor
                 key={workspaceId}
                 sessionId={sessionId}
                 serverId={serverId}
-                active={chatVisible && paneTab === "monitor"}
+                active={chatVisible && activeTool === "monitor"}
                 reconnecting={reconnecting}
                 onReconnect={reconnect}
               />
             )}
-            logLive={logStream?.status === "connecting" || logStream?.status === "live"}
+            liveLogIds={liveLogIds.split(",")}
             logs={
               workspaceId ? (
                 <LogsPane
-                  key={workspaceId}
-                  workspaceId={workspaceId}
+                  key={scope}
+                  workspaceId={scope}
                   serverId={serverId}
                   sessionId={sessionId}
-                  source={logSourceByWorkspace[workspaceId] ?? logStream?.source ?? null}
+                  source={logSourceByWorkspace[scope] ?? logStream?.source ?? null}
                   onChoose={(source) => {
-                    setLogSource(workspaceId, source);
-                    openPaneTab("logs");
+                    setLogSource(scope, source);
                   }}
                 />
               ) : null
@@ -4257,11 +4347,14 @@ export function ExtremeCoreView() {
             browser={
               workspaceId ? (
                 <BrowserPane
-                  key={workspaceId}
-                  workspaceId={workspaceId}
-                  url={browserByWorkspace[workspaceId] ?? null}
-                  suspended={Boolean(mainView) || paneTab !== "browser"}
-                  onUrlChange={(url) => setBrowserUrl(workspaceId, url)}
+                  key={scope}
+                  workspaceId={scope}
+                  url={browserByWorkspace[scope] ?? null}
+                  drafts={browserDrafts.current}
+                  suspended={Boolean(mainView) || activeTool !== "browser"}
+                  onUrlChange={(url) => {
+                    if (useExtremeStore.getState().paneLists[workspaceId]?.includes(paneTab)) setBrowserUrl(scope, url);
+                  }}
                 />
               ) : null
             }
@@ -4289,7 +4382,7 @@ export function ExtremeCoreView() {
             onOuterDragStart={onPaneOuterDragStart}
             onDraggingChange={setPaneDragging}
             onCollapse={collapsePane}
-            onAddTerminalOutput={() => void addTerminalOutput()}
+            onAddTerminalOutput={() => void addTerminalOutput(scope)}
             onExpand={() => setPaneView("expanded")}
             onRestore={() => setPaneView("split")}
             attachments={panelAttachments}
@@ -4338,21 +4431,23 @@ export function ExtremeCoreView() {
             outputCount={outputTask?.steps.length ?? 0}
             files={
               <RemoteWorkspacePanel
+                key={scope}
                 embedded
                 sessionId={sessionId ?? ""}
                 remoteRoot={remoteRoot}
-                target={
-                  workspaceTarget ??
+                target={scopedFiles
+                  ? initialFilePath ? { kind: "directory", path: initialFilePath, sessionId: sessionId ?? "" } : null
+                  : workspaceTarget ??
                   (panelTarget?.path
                     ? { kind: "directory", path: panelTarget.path, sessionId: sessionId ?? "" }
                     : null)
                 }
-                onReset={() => setWorkspaceTarget(null)}
+                onReset={() => { if (!scopedFiles) setWorkspaceTarget(null); }}
                 onClose={collapsePane}
                 attachments={panelAttachments}
                 preview={preview}
                 follow={
-                  workspaceTarget
+                  scopedFiles || workspaceTarget
                     ? null
                     : agentCwdRef.current
                       ? { nonce: followNonce, path: agentCwdRef.current }
@@ -4363,13 +4458,13 @@ export function ExtremeCoreView() {
                 onAddToChat={handleAddToChat}
                 onAddRemoteToChat={handleAddRemoteToChat}
                 onPathChange={(path) => {
-                  if (workspaceId) setRemotePath(workspaceId, path);
+                  if (workspaceId && useExtremeStore.getState().paneLists[workspaceId]?.includes(paneTab)) setRemotePath(scope, path);
                 }}
                 onError={(cause) => setAskError(toAppError(cause).message)}
               />
             }
 
-            manual={<ManualTerminal workspaceId={workspaceId} sessionId={sessionId} />}
+            manual={<ManualTerminal key={scope} workspaceId={scope} sessionId={sessionId} />}
             output={
               <CommandOutput
                 key={`${workspaceId ?? "none"}:${outputTask?.id ?? "none"}`}
@@ -4399,32 +4494,26 @@ export function ExtremeCoreView() {
             servicesListActive={serviceListSelection?.mode === "list" && Boolean(selectedServiceList)}
             services={
               serviceListSelection?.mode === "list" && selectedServiceList ? (
-                <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-2 pb-4">
-                  <ServiceListCard
-                    panel
-                    list={selectedServiceList}
-                    sessionId={sessionId ?? undefined}
-                    onOpenDetail={(item) => {
-                      if (workspaceId) useServiceListPanel.getState().showDetail(workspaceId);
-                      openServiceDetail(workspaceId, item);
-                    }}
-                    onAskServiceIntent={askServiceIntent}
-                    onOpenRemotePath={(path, targetSessionId) => {
-                      const boundSession = targetSessionId || sessionId;
-                      if (!boundSession) return;
-                      void openWorkspaceTarget({ kind: "directory", path, sessionId: boundSession }, { previewFile: true });
-                    }}
-                  />
-                </div>
+                <ServiceListCard
+                  key={JSON.stringify([workspaceId, selectedServiceList.listId])}
+                  panel
+                  list={selectedServiceList}
+                  sessionId={sessionId ?? undefined}
+                  onOpenDetail={(item) => openServiceDetail(workspaceId, item)}
+                  onAskServiceIntent={askServiceIntent}
+                  onOpenRemotePath={(path, targetSessionId) => {
+                    const boundSession = targetSessionId || sessionId;
+                    if (!boundSession) return;
+                    void openWorkspaceTarget({ kind: "directory", path, sessionId: boundSession }, { previewFile: true });
+                  }}
+                />
               ) : <>
               {selectedServiceList && workspaceId && (
-                <Tooltip label={t("返回服务列表")}>
-                  <button type="button" aria-label={t("返回服务列表")}
-                    onClick={() => useServiceListPanel.getState().showList(workspaceId, selectedServiceList.listId)}
-                    className="mx-3 mt-2 grid size-7 shrink-0 self-start place-items-center rounded-md text-fg-muted hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
-                    <ChevronLeft size={16} aria-hidden="true" />
-                  </button>
-                </Tooltip>
+                <button type="button" aria-label={t("返回服务列表")}
+                  onClick={() => useServiceListPanel.getState().showList(workspaceId, selectedServiceList.listId)}
+                  className="mx-3 mt-2 inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-start rounded-md px-2 text-12 text-fg-muted transition-colors hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
+                  <ChevronLeft size={15} aria-hidden="true" />{t("返回服务列表")}
+                </button>
               )}
               <ServiceDetailPane
                 target={workspaceId ? serviceDetailTargetByWorkspace[workspaceId] : undefined}

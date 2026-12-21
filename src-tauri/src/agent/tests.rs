@@ -1697,6 +1697,7 @@ mod loop_tests {
                         // 真实实现是一段段回调；假数据把整段当一次增量。
                         on_delta(&content, None);
                         Ok(ToolReply {
+                            usage: None,
                             message: serde_json::json!({ "role": "assistant", "content": content }),
                             content,
                             tool_calls: Vec::new(),
@@ -1707,6 +1708,10 @@ mod loop_tests {
                         name,
                         arguments,
                     }) => Ok(ToolReply {
+                        usage: Some(crate::deployment::ai::provider::CompletionUsage {
+                            input: 120,
+                            output: 18,
+                        }),
                         content: String::new(),
                         message: serde_json::json!({
                             "role": "assistant",
@@ -1827,6 +1832,7 @@ mod loop_tests {
                     r#"<tool name="parallel_readonly_agents">{"tasks":[{"title":"disk","goal":"check disk"},{"title":"memory","goal":"check memory"}]}</tool>"#
                 };
                 Ok(ToolReply {
+                    usage: None,
                     message: json!({"role":"assistant","content":content}),
                     content: content.to_string(),
                     tool_calls: Vec::new(),
@@ -2574,6 +2580,7 @@ mod loop_tests {
                     r#"<tool name="parallel_readonly_agents">{"tasks":[{"id":"disk","title":"disk","goal":"check disk"},{"id":"memory","title":"memory","goal":"check memory","server":"srv-b"}]}</tool>"#
                 };
                 Ok(ToolReply {
+                    usage: None,
                     message: json!({"role":"assistant","content":content}),
                     content: content.to_string(),
                     tool_calls: Vec::new(),
@@ -2715,6 +2722,7 @@ mod loop_tests {
                     if text.contains("Assigned read-only investigation:") {
                         tokio::time::sleep(Duration::from_secs(3)).await;
                         return Ok(ToolReply {
+                            usage: None,
                             message: json!({"role":"assistant","content":"late"}),
                             content: "late".into(),
                             tool_calls: Vec::new(),
@@ -2722,6 +2730,7 @@ mod loop_tests {
                     }
                     if text.contains("<tool_result") {
                         return Ok(ToolReply {
+                            usage: None,
                             message: json!({"role":"assistant","content":"done"}),
                             content: "done".into(),
                             tool_calls: Vec::new(),
@@ -2729,6 +2738,7 @@ mod loop_tests {
                     }
                     let content = r#"<tool name="parallel_readonly_agents">{"tasks":[{"title":"a","goal":"x"},{"title":"b","goal":"y"}]}</tool>"#;
                     Ok(ToolReply {
+                        usage: None,
                         message: json!({"role":"assistant","content":content}),
                         content: content.to_string(),
                         tool_calls: Vec::new(),
@@ -2843,6 +2853,7 @@ mod loop_tests {
                         r#"<tool name="parallel_readonly_agents">{"tasks":[{"id":"disk","title":"disk","goal":"check disk"},{"id":"memory","title":"memory","goal":"check memory"}]}</tool>"#
                     };
                     Ok(ToolReply {
+                        usage: None,
                         message: json!({"role":"assistant","content":content}),
                         content: content.to_string(),
                         tool_calls: Vec::new(),
@@ -2956,6 +2967,7 @@ mod loop_tests {
                         r#"<tool name="parallel_readonly_agents">{"tasks":[{"title":"a","goal":"check disk"},{"title":"b","goal":"check memory"}]}</tool>"#
                     };
                     Ok(ToolReply {
+                        usage: None,
                         message: json!({"role":"assistant","content":content}),
                         content: content.to_string(),
                         tool_calls: Vec::new(),
@@ -3823,7 +3835,21 @@ mod loop_tests {
 
         let context = handle.snapshot().context.expect("应当记录上下文用量");
         assert_eq!(context.goal, "处理这台机器");
+        let events = io.events.lock().unwrap();
+        let receipts: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == "model_usage")
+            .map(|e| e.context.as_ref().unwrap().cumulative.requests)
+            .collect();
+        assert_eq!(receipts, [1, 2]);
         assert_eq!(context.cumulative.requests, 2, "工具轮 + 收尾轮");
+        let rows = &context.cumulative.by_model;
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].estimated);
+        assert_eq!((rows[0].input_tokens, rows[0].output_tokens), (120, 18));
+        assert!(rows[1].estimated);
+        assert_eq!(context.cumulative.input_tokens, 120 + rows[1].input_tokens);
+        assert_eq!(context.cumulative.output_tokens, 18 + rows[1].output_tokens);
         assert!(context.cumulative.input_tokens > 0);
         assert!(context.cumulative.output_tokens > 0);
         assert_eq!(context.tool_calls, 1);
@@ -3842,11 +3868,14 @@ mod loop_tests {
             requests: 4,
             input_tokens: 1000,
             output_tokens: 200,
+            ..Default::default()
         });
 
         run_loop(&handle, &input, &io, None, None).await.unwrap();
         let context = handle.snapshot().context.expect("应当记录上下文用量");
         assert_eq!(context.cumulative.requests, 5);
+        assert_eq!(context.cumulative.by_model[0].requests, 4);
+        assert!(context.cumulative.by_model[0].estimated);
         assert!(context.cumulative.input_tokens > 1000);
         assert!(context.cumulative.output_tokens > 200);
     }

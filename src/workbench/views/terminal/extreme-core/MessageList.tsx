@@ -191,7 +191,10 @@ const StreamingTailMarkdown = memo(function StreamingTailMarkdown({
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
   }, []);
 
-  const activeContent = isLarge ? throttled : content;
+  // Throttle only appends to the same large block. A replacement or a newly
+  // large block must never render the previous tail, even for a single frame.
+  const activeContent = isLarge && throttled.length > LARGE_TAIL_THROTTLE_CHARS && content.startsWith(throttled)
+    ? throttled : content;
   const healed = useMemo(() => healStreamingTail(activeContent), [activeContent]);
 
   return (
@@ -481,13 +484,13 @@ function ReplyLoader({ label, task }: { label: string; task?: TaskCardModel }) {
   }, [started]);
   const compacting = task?.runtimePhase === "compacting" ||
     (started && finished !== started && Date.now() < started + 850);
-  const text = compacting ? t("正在压缩上下文") : started ? t("思考中") : label;
+  const text = compacting ? t("正在压缩上下文") : label;
   return (
     <span className="extreme-live-line">
       <span key={text} className="extreme-core-turn-stage-enter">
         <span className="extreme-live-text extreme-text-sweep">{text}</span>
       </span>
-      <span className="extreme-wait-dots" aria-hidden="true"><i /><i /><i /></span>
+      {!/(…|\.\.\.)$/.test(text) && <span className="extreme-wait-dots" aria-hidden="true"><i /><i /><i /></span>}
     </span>
   );
 }
@@ -775,7 +778,7 @@ function TurnTimeline({
       ) : nodes}
       {stageLabel && (
         <div
-          className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
+          className="extreme-core-reply-wait extreme-core-turn-stage"
           role="status"
           data-testid="extreme-turn-wait"
         >
@@ -1113,6 +1116,7 @@ const MessageRow = memo(function MessageRow({
    * 只要还没有任何内容就显示「正在处理」——否则用户会看到一个空气泡，
    * 不知道刚才那句补充到底有没有被受理。
    */
+  const allowWait = !suppressWait && !effectiveTaskEnded && !message.interrupted;
   const awaitingReply =
     !mine &&
     Boolean(message.awaitingReply) &&
@@ -1121,7 +1125,7 @@ const MessageRow = memo(function MessageRow({
     !hasQuestion &&
     !hasServiceList;
   const waiting =
-    !stopped && (awaitingReply ||
+    !message.interrupted && !effectiveTaskEnded && (awaitingReply ||
     (!mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList));
   const stoppedWithoutBody = stopped && !visibleText && !hasSteps && !hasQuestion && !hasServiceList;
   const activityShowsStop = task?.status === "cancelled" && isAgentActivity(task) && !inlineSteps && task.steps.length > 0;
@@ -1138,7 +1142,7 @@ const MessageRow = memo(function MessageRow({
     : message.steerPhase === "waiting" ? t("已补充给当前任务，等待当前步骤结束…")
     : t("正在处理…");
   const initialWaitLabelKey = resolveTurnWaitLabel({
-    allowWait: !suppressWait,
+    allowWait,
     streaming: streaming || awaitingReply,
     taskEnded: effectiveTaskEnded,
     hasActiveStep: false,
@@ -1150,9 +1154,10 @@ const MessageRow = memo(function MessageRow({
     runtimePhase: effectiveTask?.runtimePhase ?? null,
   });
   const thinking = useDelayedFlag(
-    waiting && !suppressWait && !passiveWait && Boolean(initialWaitLabelKey || awaitingReply),
+    // The reply is mounted before the server assigns a task ID. Keep the same timer.
+    waiting && allowWait && !passiveWait && Boolean(initialWaitLabelKey || awaitingReply),
     200,
-    `${workspaceId ?? "none"}:${effectiveTask?.id ?? message.id}`,
+    `${workspaceId ?? "none"}:${message.id}`,
   );
   const unfinishedPlan = useMemo(
     () =>
@@ -1308,7 +1313,7 @@ const MessageRow = memo(function MessageRow({
         </div>
       )}
       {waiting ? (
-        passiveWait && !suppressWait ? (
+        passiveWait && allowWait ? (
           <p className="extreme-core-reply-wait text-12 text-fg-muted" role="status">
             {steerWaitLabel}
           </p>
@@ -1328,7 +1333,8 @@ const MessageRow = memo(function MessageRow({
                   : t(initialWaitLabelKey ?? "思考中")
               }
             />
-            {!awaitingReply && <WaitDuration key={message.id} reason={t("等待模型返回")} />}
+            {!awaitingReply && <WaitDuration key={message.id}
+              reason={initialWaitLabelKey === "思考中" ? t("等待模型返回") : t("等待进度更新")} />}
           </div>
         ) : null
       ) : stoppedWithoutBody ? null : mine &&
@@ -1359,7 +1365,7 @@ const MessageRow = memo(function MessageRow({
               messageId={message.id}
               parts={assistantParts}
               streaming={streaming}
-              allowWait={!suppressWait}
+              allowWait={allowWait}
               uncertainTaskId={uncertainTaskId}
               revealFresh={revealFresh}
               initialServiceLists={initialServiceLists}

@@ -83,10 +83,11 @@ pub(super) fn incident(c: &Connection, id: &str, full: bool) -> Result<Notice> {
                 (_,2) => (Tone::Orange,"P2 · 重要"),
                 _ => (Tone::Blue,"P3 · 提醒"),
             };
-            let mut fields=vec![("服务器",r.get::<_,String>(0)?)];
+            let database=signal.starts_with("database_");
+            let mut fields=vec![(if database {"数据库连接"} else {"服务器"},r.get::<_,String>(0)?)];
             let target:String=r.get(8)?;
             let service=matches!(signal.as_str(),"nginx_inactive"|"systemd_inactive"|"container_unstable"|"container_unhealthy"|"container_stopped"|"container_exit"|"pod_crashloop"|"pod_image_pull"|"pod_failed"|"node_not_ready");
-            if service && !target.is_empty() { fields.push(("服务对象",target)); }
+            if database { fields.push(("指标",target)); } else if service && !target.is_empty() { fields.push(("服务对象",target)); }
             if let Some(ip)=source_ip(&r.get::<_,String>(2)?,full) {
                 let name=if r.get::<_,String>(3)?=="unverified" {"IP（未核实）"} else {"来源 IP"};
                 fields.push((name,ip));
@@ -98,10 +99,10 @@ pub(super) fn incident(c: &Connection, id: &str, full: bool) -> Result<Notice> {
             ]);
             Ok(Notice{
                 area:"安全中心",tone,badge,
-                title:if recovered && service {"服务异常已解除"} else if recovered {"日志采集已恢复"} else {labels[&signal].as_str().unwrap_or("安全事件提醒")}.into(),
-                summary:if recovered && service {"连续两次检查未再发现该异常。"} else if recovered {"值守任务已重新读到日志。"} else if service {"连续两次只读检查发现同一服务异常，请核对运行状态。"} else {"值守任务检测到异常，请在安全中心核对事件详情。"},
+                title:if database && recovered {"数据库指标已恢复"} else if signal=="database_collection" {"数据库采集失败"} else if database {"数据库指标超限"} else if recovered && service {"服务异常已解除"} else if recovered {"日志采集已恢复"} else {labels[&signal].as_str().unwrap_or("安全事件提醒")}.into(),
+                summary:if signal=="database_collection" && !recovered {"采集连续失败，数据库状态未知，请检查连接和权限。"} else if database && !recovered {"连续两次采样达到阈值。"} else if recovered && (service || database) {"连续两次检查未再发现该异常。"} else if recovered {"值守任务已重新读到日志。"} else if service {"连续两次只读检查发现同一服务异常，请核对运行状态。"} else {"值守任务检测到异常，请在安全中心核对事件详情。"},
                 fields,
-                note:if service {"请在 Work 的安全中心核对检查结果。值守不会自动重启服务。"} else if recovered {"可在 Work 的安全中心查看中断期间的采集记录。"} else {"请结合原始日志判断影响范围，单条告警无法证明入侵成功。"},
+                note:if database {"请在安全中心核对读数和阈值。"} else if service {"请在 Work 的安全中心核对检查结果。值守不会自动重启服务。"} else if recovered {"可在 Work 的安全中心查看中断期间的采集记录。"} else {"请结合原始日志判断影响范围，单条告警无法证明入侵成功。"},
             })
         })?;
     Ok(result)

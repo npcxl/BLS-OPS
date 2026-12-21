@@ -4,6 +4,7 @@ import { securityApi, type Incident, type SecuritySnapshot, type Watch } from "@
 import { i18n } from "@/i18n";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useWatchReconnect } from "./use-watch-reconnect";
+import type { SecurityScope } from "./SecurityTypes";
 import { isService } from "./WatchTargets";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -41,6 +42,7 @@ const labels: Record<string, string> = {
   waf_blocked: "WAF 拦截请求", authentication_required: "接口要求身份验证",
   access_denied: "接口拒绝访问", rate_limit_rejected: "网关限流拒绝",
   too_many_requests: "请求过多", server_error: "服务端错误", service_failure: "服务异常日志",
+  database: "数据库值守", database_watch: "保存数据库值守", database_threshold: "数据库指标超限", database_collection: "数据库采集失败",
   ssh_failure: "SSH 认证失败", collection_gap: "日志存在缺口", collection_disconnected: "OPS 日志采集中断",
   collection_pressure: "采集内存紧张", collection_sampled: "采集超出预算", collection_error: "采集器异常",
   open: "待处理", ack: "已认领", false_positive: "误报", closed: "已关闭", recovered: "已恢复",
@@ -84,7 +86,18 @@ export const watchStates = {
 
 function waitingForSsh(watch: Watch) {
   // Include messages saved before the first poll after upgrading.
-  return ["ops_ssh_waiting", "请先连接目标服务器", "SSH 连接已断开"].includes(watch.issue);
+  return watch.source !== "database" && ["ops_ssh_waiting", "请先连接目标服务器", "SSH 连接已断开"].includes(watch.issue);
+}
+
+function sshInterrupted(watch: Watch) {
+  return watch.issue === "SSH 执行中断，结果未确认" || watch.issue === "OPS 未收到 SSH 执行结果，服务器状态未确认";
+}
+
+// An interrupted command warrants a connection check, but is not evidence
+// that the session is gone. Keep the review state until a real poll succeeds.
+export function canReconnectWatch(watch: Watch) {
+  return !!watch.enabled && watch.source !== "database" && !watch.serverId.startsWith("db:") &&
+    (waitingForSsh(watch) || sshInterrupted(watch));
 }
 
 export function watchState(watch: Watch): keyof typeof watchStates {
@@ -97,15 +110,22 @@ export function watchState(watch: Watch): keyof typeof watchStates {
   return (watch.faults ?? 0) > 0 ? "abnormal" : "active";
 }
 
+export function databaseIssue(cause: unknown) {
+  const text = cause instanceof Error ? cause.message : String(cause);
+  const suffix = "（已尝试 3 次）";
+  return text.endsWith(suffix) ? i18n.t(text.slice(0, -suffix.length)) + i18n.t(suffix) : i18n.t(text);
+}
+
 export function watchIssue(watch: Watch) {
   if (waitingForSsh(watch)) {
     return i18n.t("OPS 当前没有可用的 SSH 会话。服务器是否在线尚未确认，重新连接后将自动继续采集。");
   }
-  if (watch.issue === "SSH 执行中断，结果未确认" || watch.issue === "OPS 未收到 SSH 执行结果，服务器状态未确认") {
+  if (sshInterrupted(watch)) {
     return i18n.t("OPS 未收到 SSH 执行结果，服务器状态未确认");
   }
   const timeIssue = watchTimeIssue(watch);
   if (timeIssue && !watch.issue) return i18n.t(timeIssue);
+  if (watch.source === "database") return databaseIssue(watch.issue || "数据库采样已过期，请检查连接。");
   return watch.issue || i18n.t("OPS 最近未读到日志，服务器状态未确认。请检查 SSH 连接和日志权限。");
 }
 
@@ -131,7 +151,7 @@ export function wantsWatch(text: string) {
   return /^(?:(?:请)?(?:帮我)?(?:开启|启用|新建|启动)(?:服务器)?安全值守|(?:please )?(?:start|enable) security watch)[。！!]?$/i.test(text.trim());
 }
 
-export function useSecurityCenter(visible: boolean) {
+export function useSecurityCenter(visible: boolean, chatReconnecting: string | null = null) {
   // 本地视图获取成功的时间与数据一起更新，远端采集时间仍以每条值守的记录为准。
   const [{ data, lastRefreshAt, error }, setSnapshot] = useState<{
     data: SecuritySnapshot; lastRefreshAt: number | null; error: string;
@@ -141,6 +161,7 @@ export function useSecurityCenter(visible: boolean) {
   });
   const ready = lastRefreshAt !== null;
   const [server, setServer] = useState("");
+  const [scope, setScope] = useState<SecurityScope>("all");
   const [tab, setTab] = useState<SecurityTab>("watch");
   const [selected, select] = useState<string | null>(null);
   const [editing, edit] = useState<Watch | "new" | null>(null);
@@ -179,6 +200,7 @@ export function useSecurityCenter(visible: boolean) {
   function show(intent = "", onSaved?: () => void) {
     const id = useExtremeStore.getState().serverId ?? "";
     acceptRequest.current = onSaved;
+    setScope(intent ? "server" : "all");
     setServer(intent ? id : "");
     setTab("watch");
     select(null);
@@ -186,7 +208,9 @@ export function useSecurityCenter(visible: boolean) {
     setRequest(intent);
     void refresh();
   }
-  function saved(id: string) {
+  function saved(id: string, type: "database" | "server" = "server") {
+    setScope(old => old === "all" ? old : type);
+    if (type === "server" && server.startsWith("db:")) setServer(old => old.startsWith("db:") ? "" : old);
     if (request) acceptRequest.current?.();
     acceptRequest.current = undefined;
     setRequest("");
@@ -194,9 +218,9 @@ export function useSecurityCenter(visible: boolean) {
     select(id);
     setTab("watch");
   }
-  const waiting = useMemo(() => data.watches.filter(w => watchState(w) === "waiting"), [data.watches]);
-  const recovery = useWatchReconnect(waiting, async () => { await refresh(); });
-  return { data, ready, lastRefreshAt, refresh, recovery, error, server, setServer, tab, setTab, request, setRequest, show, saved,
+  const reconnectable = useMemo(() => data.watches.filter(canReconnectWatch), [data.watches]);
+  const recovery = useWatchReconnect(reconnectable, refresh, data.watches, ready && !error, chatReconnecting);
+  return { data, ready, lastRefreshAt, refresh, recovery, error, scope, setScope, server, setServer, tab, setTab, request, setRequest, show, saved,
     selected, select, editing, edit };
 }
 export type SecurityCenterState = ReturnType<typeof useSecurityCenter>;

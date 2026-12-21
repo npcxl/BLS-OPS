@@ -24,8 +24,8 @@ export interface DeployStep {
   planStepId?: string;
   sourceTool?: string;
   skillId?: string;
-  /** 子代理模型请求累计估算量，与主任务上下文分开。 */
-  childUsage?: { requests: number; inputTokens: number; outputTokens: number };
+  /** 子代理模型请求累计用量，与主任务上下文分开。 */
+  childUsage?: import("@/api/types/agent").TokenUsage;
   /** 子任务绑定的服务器（主 Agent 自己的步骤为空）。 */
   server?: string;
   /** 实际执行目录，旧记录可能没有。 */

@@ -2,7 +2,7 @@
  * 左右栏布局的**任务级记忆**。
  *
  * 这里锁住的是三条容易回归的规则：
- * 1. 真正新建任务才写默认值（左栏收起、右栏按设置），连续新建各自初始化；
+ * 1. 真正新建任务才写默认值（左栏保持、右栏收起），连续新建各自初始化；
  * 2. 已有任务切走再切回只恢复，不因为它是空白任务就重新收起；
  * 3. 升级前就存在的任务没有专属记录时，按旧全局偏好回退，并落成自己的记录。
  */
@@ -73,6 +73,29 @@ describe("超能左右栏布局", () => {
     expect(useExtremeStore.getState().railCollapsed).toBe(true);
     expect(useExtremeStore.getState().paneView).toBe("hidden");
     expect(layout(b)).toEqual({ rail: true, pane: "hidden" });
+  });
+
+  it("数据库和服务器新任务使用相同的布局，空白任务按各自设置恢复", () => {
+    const state = useExtremeStore.getState;
+    state().addWorkspace([]);
+    const server = state().workspaceId!;
+    state().setPaneView("expanded");
+    state().setRailCollapsed(true);
+    state().addDatabaseWorkspace("db", "订单库");
+    const first = state().workspaceId!;
+    expect(layout(first)).toEqual({ rail: true, pane: "hidden" });
+    expect(state().paneView).toBe("hidden");
+    expect(state().railCollapsed).toBe(true);
+    state().setPaneView("split");
+    state().addDatabaseWorkspace("db", "订单库");
+    const second = state().workspaceId!;
+    expect(layout(second)).toEqual({ rail: true, pane: "hidden" });
+    state().openWorkspace(first);
+    expect(state().paneView).toBe("split");
+    state().openWorkspace(server);
+    expect(state().paneView).toBe("expanded");
+    state().openWorkspace(second);
+    expect(state().paneView).toBe("hidden");
   });
 
   it("从新建任务进入另一台没有历史的服务器时左栏保持展开", () => {

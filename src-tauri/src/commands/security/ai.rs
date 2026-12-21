@@ -18,7 +18,8 @@ struct Review {
 fn claim(c: &Connection) -> Result<Option<Review>> {
     let now = AppDb::now();
     let review=c.query_row("SELECT i.id,i.server_id,w.revision,w.ai,i.signal,i.count,i.baseline,
-        i.severity,i.first_seen,i.last_seen,w.source,i.basis,w.issue!=''
+        i.severity,i.first_seen,i.last_seen,w.source,i.basis,w.issue!='',
+        CASE WHEN w.source='database' THEN i.site||' '||json_extract(i.evidence,'$[#-1].reference') END
         FROM security_incident i JOIN security_watch w ON w.id=i.watch_id
         WHERE i.ai_state='queued' AND w.enabled=1 AND w.ai!=''
         AND (SELECT count(*) FROM security_audit k WHERE k.server_id=i.server_id AND k.action='ai' AND k.at>?1)<12
@@ -27,7 +28,7 @@ fn claim(c: &Connection) -> Result<Option<Review>> {
             summary:json!({"signal":r.get::<_,String>(4)?,"countLowerBound":r.get::<_,i64>(5)?,
                 "historicalMeanOrZero":r.get::<_,i64>(6)?,"priority":r.get::<_,i64>(7)?,
                 "durationSeconds":(r.get::<_,i64>(9)?-r.get::<_,i64>(8)?)/1000,
-                "source":r.get::<_,String>(10)?,"ipTrust":r.get::<_,String>(11)?,"sourceDegraded":r.get::<_,bool>(12)?})
+                "source":r.get::<_,String>(10)?,"ipTrust":r.get::<_,String>(11)?,"sourceDegraded":r.get::<_,bool>(12)?,"databaseReading":r.get::<_,Option<String>>(13)?})
         })).optional()?;
     if let Some(ref r) = review {
         if c.execute("UPDATE security_incident SET ai_state='running',ai_at=?2 WHERE id=?1 AND ai_state='queued'",params![r.id,now])?==0{return Ok(None)}

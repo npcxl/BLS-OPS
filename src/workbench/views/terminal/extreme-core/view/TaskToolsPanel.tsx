@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Activity, Clock, History, ListTodo, ScrollText, Workflow } from "@/components/icons";
+import { Usage } from "./TaskModelUsage";
 import { Modal } from "@/components/ui/modal";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { opsApi } from "@/api/ops-api";
@@ -15,50 +17,65 @@ import { StepSkill } from "../StepSkill";
 import { McpOutput } from "./McpInspector";
 import { AutomationTimePicker, useLocalMinute } from "../automation/AutomationTimePicker";
 
-const btn = "rounded-md px-2 py-1 text-11 text-accent hover:bg-accent/10 disabled:opacity-40";
-const field = "min-w-0 rounded-md border border-line bg-surface-1 px-2 py-1.5 text-12 text-fg";
-const card = "space-y-1.5 rounded-xl border border-line/70 p-3";
+const btn = "rounded-lg px-2.5 py-1.5 text-12 font-medium text-fg hover:bg-fg/[0.06] disabled:opacity-40";
+const field = "min-w-0 rounded-lg border border-line bg-surface-1 px-3 py-2 text-13 text-fg";
+const card = "space-y-2 rounded-xl border border-line/70 p-4";
 function when(time: number) {
   return new Date(time).toLocaleString();
+}
+
+export function TaskToolsButton({ expanded, count = 0, onClick }: {
+  expanded: boolean;
+  count?: number;
+  onClick: () => void;
+}) {
+  const l = useOpsLanguage();
+  return (
+    <button
+      type="button"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-12 text-fg-muted hover:bg-fg/5 hover:text-fg"
+      aria-haspopup="dialog"
+      aria-expanded={expanded}
+      onClick={onClick}
+    >
+      <Workflow size={14} aria-hidden="true" />
+      {l("任务工具", "Task tools")}
+      {!!count && <span className="rounded-full bg-fg/[0.07] px-1.5 tabular-nums">{count}</span>}
+    </button>
+  );
 }
 
 export function TaskToolsPanel({ tools }: { tools: TaskTools }) {
   const l = useOpsLanguage();
   const { panel, open, close } = tools;
   const tabs = [
-    ["tasks", l("任务总览", "Tasks")],
-    ["tools", l("调用与报告", "Calls and reports")],
-    ["library", l("模板与定时", "Templates and schedules")],
-    ["history", l("版本与分支", "Versions and branches")],
-    ["usage", l("模型用量", "Usage")],
+    ["tasks", l("任务总览", "Tasks"), ListTodo],
+    ["tools", l("调用与报告", "Calls and reports"), ScrollText],
+    ["library", l("模板与定时", "Templates and schedules"), Clock],
+    ["history", l("版本与分支", "Versions and branches"), History],
+    ["usage", l("模型用量", "Usage"), Activity],
   ] as const;
   const jobs = tools.jobs.filter((j) => j.state === "armed" || j.state === "missed" || j.state === "failed");
   return (
     <>
-      <button
-        type="button"
-        className="rounded-full px-2 py-1 text-11 text-fg-muted hover:bg-fg/5"
-        onClick={() => open(jobs.length ? "library" : "tasks")}
-      >
-        {l("任务工具", "Task tools")}
-        {jobs.length ? " · " + jobs.length : ""}
-      </button>
+      <TaskToolsButton expanded={!!panel} count={jobs.length} onClick={() => open(jobs.length ? "library" : "tasks")}/>
       {panel && (
-        <Modal open title={l("任务工具", "Task tools")} width={740} onClose={close}>
-          <div className="flex flex-wrap gap-1 border-b border-line pb-2">
-            {tabs.map(([tab, label]) => (
+        <Modal open title={l("任务工具", "Task tools")} size="xl" onClose={close}>
+          <div className="sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-surface-1 pb-2"
+            role="group" aria-label={l("任务工具", "Task tools")}>
+            {tabs.map(([tab, label, Icon]) => (
               <button
                 key={tab}
                 type="button"
-                className={btn + (panel.tab === tab ? " bg-accent/10 font-medium" : " text-fg-muted")}
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-13 text-fg-muted hover:bg-fg/[0.04] aria-pressed:bg-fg/[0.07] aria-pressed:font-medium aria-pressed:text-fg"
                 aria-pressed={panel.tab === tab}
                 onClick={() => open(tab)}
               >
-                {label}
+                <Icon size={15} aria-hidden="true" />{label}
               </button>
             ))}
           </div>
-          <div className="mt-3 max-h-[60vh] space-y-2 overflow-auto text-12 text-fg">
+          <div key={panel.tab} className="mt-4 min-h-[min(44vh,320px)] space-y-3 text-13 leading-relaxed text-fg">
             {panel.tab === "tasks" && <Overview tools={tools} />}
             {panel.tab === "tools" && <Calls tools={tools} taskId={panel.taskId} />}
             {panel.tab === "library" && <Library tools={tools} />}
@@ -106,7 +123,7 @@ function Overview({ tools }: { tools: TaskTools }) {
                 <button
                   type="button"
                   key={task.id}
-                  className="flex w-full items-center gap-2 rounded-md p-1 text-left hover:bg-fg/5"
+                  className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-fg/5"
                   disabled={!owner}
                   onClick={() => {
                     const state = useExtremeStore.getState();
@@ -117,7 +134,7 @@ function Overview({ tools }: { tools: TaskTools }) {
                     }
                   }}
                 >
-                  <span className="truncate">{task.goal || task.title}</span>
+                  <span className="min-w-0 truncate">{task.goal || task.title}</span>
                   <span className="ml-auto shrink-0 text-fg-muted">
                     {t(statusLabel(task.status))} · {p.done}/{p.total}
                   </span>
@@ -239,11 +256,17 @@ function Calls({ tools, taskId }: { tools: TaskTools; taskId?: string }) {
           {l("导出报告", "Export report")}
         </button>
       </div>
-      <p className="text-fg-muted">
-        {l("已知结果", "Known outcomes")} {completed.length} · {l("成功率", "Success rate")} {rate} ·{" "}
-        {l("平均耗时", "Mean duration")}{" "}
-        {timed.length ? Math.round(timed.reduce((a, b) => a + b, 0) / timed.length) + " ms" : "—"}
-      </p>
+      <dl className="grid grid-cols-3 gap-2 rounded-xl bg-fg/[0.04] px-4 py-3 tabular-nums">
+        {[
+          [l("已知结果", "Known outcomes"), completed.length],
+          [l("成功率", "Success rate"), rate],
+          [l("平均耗时", "Mean duration"), timed.length
+            ? Math.round(timed.reduce((a, b) => a + b, 0) / timed.length) + " ms" : "—"],
+        ].map(([label, value]) => <div key={label}>
+          <dt className="text-12 text-fg-muted">{label}</dt>
+          <dd className="mt-1 text-16 font-semibold">{value}</dd>
+        </div>)}
+      </dl>
       {notice && <p role="status">{notice}</p>}
       {selected && (
         <div className={card}>
@@ -340,8 +363,8 @@ function Library({ tools }: { tools: TaskTools }) {
       </div>
       <p className="text-11 text-fg-muted">
         {l(
-          "仅本次打开期间有效。需原对话处于超能模式、连接和模型未变且空闲。错过 1 分钟不补发，不携带附件或外接 MCP。",
-          "Current app session only. Requires this idle chat in Extreme Mode with the same connection and model. Skips after one minute. No attachments or external MCP.",
+          "仅本次打开期间有效。需原对话处于 Work 模式、连接和模型未变且空闲。错过 1 分钟不补发，不携带附件或外接 MCP。",
+          "Current app session only. Requires this idle chat in Work mode with the same connection and model. Skips after one minute. No attachments or external MCP.",
         )}
       </p>
       {tools.jobs.map((j) => (
@@ -403,7 +426,7 @@ function Versions({ tools }: { tools: TaskTools }) {
             msg.text.trim() && (
               <div className={card} key={msg.id}>
                 <p className="text-fg-muted">
-                  {msg.role} · {msg.createdAt ? when(msg.createdAt) : "—"}
+                  {msg.role === "user" ? l("我", "You") : msg.model || l("助手", "Assistant")} · {msg.createdAt ? when(msg.createdAt) : "—"}
                 </p>
                 <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{msg.text}</p>
                 <button className={btn} type="button" disabled={tools.blocked} onClick={() => tools.branch(i)}>
@@ -424,108 +447,5 @@ function Versions({ tools }: { tools: TaskTools }) {
         )
         .reverse()}
     </>
-  );
-}
-
-function Usage({ tools }: { tools: TaskTools }) {
-  const l = useOpsLanguage();
-  const usage = useExtremeStore((s) => s.taskUsage);
-  const groups = new Map<string, { input: number; output: number; requests: number }>();
-  const seenRuns = new Set<string>();
-  for (const task of tools.own) {
-    for (const step of task.steps) {
-      const u = step.childUsage;
-      const run = step.childRun;
-      if (!u || !run || seenRuns.has(run.id)) continue;
-      seenRuns.add(run.id);
-      const entry = groups.get(run.model) || { input: 0, output: 0, requests: 0 };
-      entry.input += u.inputTokens;
-      entry.output += u.outputTokens;
-      entry.requests += u.requests;
-      groups.set(run.model, entry);
-    }
-  }
-  const ids = new Set([...tools.own.map((task) => task.id), ...tools.messages.map((m) => m.taskId)]);
-  for (const id of ids) {
-    if (!id || !usage[id]?.cumulative) continue;
-    const model =
-      tools.messages.find((m) => m.taskId === id && m.model)?.model || l("模型未知", "Unknown model");
-    const entry = groups.get(model) || { input: 0, output: 0, requests: 0 };
-    const u = usage[id].cumulative;
-    entry.input += u.inputTokens;
-    entry.output += u.outputTokens;
-    entry.requests += u.requests;
-    groups.set(model, entry);
-  }
-  return (
-    <>
-      <p>
-        {l(
-          "按主任务及有独立运行记录的子代理累计估算。单价按每百万 Token 填写，未计缓存折扣及税费。",
-          "Includes the main task and recorded subagent runs. Enter rates per million tokens. Excludes cache discounts and taxes.",
-        )}
-      </p>
-      {!groups.size && <p>{l("暂无用量记录", "No usage data")}</p>}
-      {[...groups].map(([model, row]) => (
-        <Cost key={model} model={model} {...row} />
-      ))}
-    </>
-  );
-}
-function Cost({
-  model,
-  input,
-  output,
-  requests,
-}: {
-  model: string;
-  input: number;
-  output: number;
-  requests: number;
-}) {
-  const l = useOpsLanguage();
-  const key = "bls-ops.prices.v1." + model;
-  const [prices, set] = useState<string[]>(() => {
-    try {
-      const value = JSON.parse(localStorage.getItem(key) || "[]");
-      if (Array.isArray(value) && value.length === 2 && value.every((p) => typeof p === "string")) return value;
-    } catch {}
-    return ["", ""];
-  });
-  const cost = prices.every((p) => p !== "" && Number.isFinite(Number(p)) && Number(p) >= 0)
-    ? (input * Number(prices[0]) + output * Number(prices[1])) / 1e6
-    : null;
-  return (
-    <div className={card}>
-      <strong>
-        {model} · {requests} {l("次请求", "requests")}
-      </strong>
-      <p>
-        {l("输入", "Input")} {input.toLocaleString()} · {l("输出", "Output")} {output.toLocaleString()} ·{" "}
-        {l("估算费用", "Estimated cost")} {cost == null ? "—" : cost.toFixed(6)}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        {[l("输入单价", "Input rate"), l("输出单价", "Output rate")].map((label, i) => (
-          <label key={i}>
-            {label}{" "}
-            <input
-              className={field + " w-28"}
-              type="number"
-              step="any"
-              min="0"
-              value={prices[i]}
-              onChange={(e) => {
-                const next = [...prices];
-                next[i] = e.target.value;
-                set(next);
-                try {
-                  localStorage.setItem(key, JSON.stringify(next));
-                } catch {}
-              }}
-            />
-          </label>
-        ))}
-      </div>
-    </div>
   );
 }

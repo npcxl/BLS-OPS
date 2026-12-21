@@ -107,6 +107,7 @@ describe("审批通知", () => {
     expect(bridge.push).toHaveBeenCalledTimes(1);
     const payload = bridge.push.mock.calls[0][0];
     expect(payload.id).toBe("extreme-approval-task-1|call-1");
+    expect(payload.source).toBe("Work · 需要确认");
     expect(payload.title).toContain("确认重载 Nginx");
     expect(payload.body).toContain("配置校验通过后重载");
     expect(payload.body).toContain("aliyun");
@@ -148,6 +149,7 @@ describe("审批通知", () => {
     syncApprovalNotification({ ...pending, phase: "denied" }, t);
     expect(bridge.push).toHaveBeenCalledTimes(1);
     const payload = bridge.push.mock.calls[0][0];
+    expect(payload.source).toBe("Work · 已处理");
     expect(payload.title).toBe("已拒绝 · 此步骤未执行");
     expect(payload.buttons).toBeUndefined();
   });

@@ -18,7 +18,7 @@ import {
 import type { i18n as I18n } from "i18next";
 import { opsApi } from "@/api/ops-api";
 import type { AgentApproval, AgentStep } from "@/api/types/agent";
-import { useExtremeStore } from "@/stores/extreme-store";
+import { paneScope, useExtremeStore } from "@/stores/extreme-store";
 import type {
   ExtremeAttachment,
   ExtremeMessage,
@@ -1405,7 +1405,8 @@ export function useAsk(deps: AskDeps) {
       const terminalTail =
         shouldAttachTerminalTail(scopeAtRequest.prefs.context, scopeAtRequest.prefs.picked) &&
         workspaceAtRequest
-          ? await manualShellTail(workspaceAtRequest, 120)
+          ? await manualShellTail(stateBefore.workspaceId === workspaceAtRequest && stateBefore.paneTab.startsWith("terminal:")
+            ? paneScope(workspaceAtRequest, stateBefore.paneTab) : workspaceAtRequest, 120)
           : "";
       let memories: Awaited<ReturnType<typeof opsApi.extremeMemoryList>> = [];
       const requestedMemory = isNew && !options?.readOnlyCheck ? explicitMemory(text) : null;

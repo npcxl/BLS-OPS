@@ -62,6 +62,24 @@ describe("超能左栏", () => {
     useExtremeStore.setState({ railCollapsed: false, railByWorkspace: {} });
   });
 
+  it("自动化任务仅有历史记录时，左侧数量仍与全部一致", () => {
+    const rail = renderRail(vi.fn(), {
+      onOpenAutomations: vi.fn(),
+      automationJobs: (["success", "failed", "missed"] as const).map(status => ({
+        id: status, spec: emptySpec("w1", "s1", "zh-CN"), status,
+        dueAt: 0, revision: 1, result: "", updatedAt: Date.now(),
+      })),
+    });
+    try {
+      const menu = Array.from(rail.holder.querySelectorAll("button"))
+        .find(button => button.textContent?.startsWith("自动化任务"));
+      expect(menu?.textContent).toBe("自动化任务3");
+    } finally {
+      act(() => rail.root.unmount());
+      rail.holder.remove();
+    }
+  });
+
   it("自动化与安全只显示任务数量，点击整行进入列表，不再展开子菜单", () => {
     const onOpenSecurity = vi.fn();
     const onOpenAutomations = vi.fn();
@@ -78,7 +96,7 @@ describe("超能左栏", () => {
     try {
       const buttons = Array.from(rail.holder.querySelectorAll("button"));
       const security = buttons.find(b => b.textContent === "安全中心1")!;
-      const automation = buttons.find(b => b.textContent === "自动化任务1")!;
+      const automation = buttons.find(b => b.textContent === "自动化任务2")!;
       expect(security.getAttribute("aria-current")).toBe("page");
       expect(automation.hasAttribute("aria-expanded")).toBe(false);
       expect(rail.holder.querySelector('[aria-label*="自动化任务"],[aria-label*="安全中心"]')).toBeNull();

@@ -14,6 +14,20 @@ const INITIAL_FRESH_BATCH_CHARS = 12;
 // 终态有时会一次带回数千字。按剩余时间均摊，避免任务已结束还要等几十秒。
 const MAX_DRAIN_MS = 1200;
 
+function firstBatch(content: string): string {
+  return content.length > INITIAL_FRESH_BURST_THRESHOLD
+    ? content.slice(0, alignToBatchBoundary(content, INITIAL_FRESH_BATCH_CHARS))
+    : content;
+}
+
+// Corrections can replace the entire opening. Never emit an empty frame or
+// paint the superseded text while waiting for the next reveal tick.
+function reconcileShown(shown: string, content: string): string {
+  if (content.startsWith(shown)) return shown;
+  const prefix = commonPrefixLength(shown, content);
+  return prefix >= INITIAL_FRESH_BATCH_CHARS ? content.slice(0, prefix) : firstBatch(content);
+}
+
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined") return false;
   if (document.querySelector('.extreme-core[data-motion="reduced"]')) return true;
@@ -46,11 +60,7 @@ export function useBatchedStreamReveal(
   const shouldPace = !reduced && (streaming || revealFresh);
 
   const [shown, setShown] = useState<string>(() => {
-    if (!shouldPace) return content;
-    if (revealFresh && content.length > INITIAL_FRESH_BURST_THRESHOLD) {
-      return content.slice(0, alignToBatchBoundary(content, INITIAL_FRESH_BATCH_CHARS));
-    }
-    return content;
+    return shouldPace && revealFresh ? firstBatch(content) : content;
   });
   const [settling, setSettling] = useState<boolean>(false);
 
@@ -103,10 +113,8 @@ export function useBatchedStreamReveal(
     }
 
     // 终态文本发生轻度规整（如收尾空白/去重表格）时保留公共前缀平滑续放，避免整块跳变。
-    let currentShown = shownRef.current;
-    if (!content.startsWith(currentShown)) {
-      const prefix = commonPrefixLength(currentShown, content);
-      currentShown = content.slice(0, prefix);
+    const currentShown = reconcileShown(shownRef.current, content);
+    if (currentShown !== shownRef.current) {
       shownRef.current = currentShown;
       setShown(currentShown);
     }
@@ -207,9 +215,10 @@ export function useBatchedStreamReveal(
     return { text: content, active: streaming, revealing: false };
   }
 
-  const draining = shown.length < content.length;
+  const visible = reconcileShown(shown, content);
+  const draining = visible.length < content.length;
   return {
-    text: shown,
+    text: visible,
     active: streaming || draining || settling,
     revealing: draining,
   };

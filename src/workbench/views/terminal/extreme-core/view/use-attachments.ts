@@ -403,16 +403,18 @@ export function useAttachments({
    * 自动附带只在「当前会话」范围里发生；「仅本条 / 自选」要看输出就自己加
    * —— 加完在输入框上方能看到这条材料，发送前就知道模型会收到什么。
    */
-  const addTerminalOutput = useCallback(async () => {
-    if (!workspaceId) return;
-    const tail = (await manualShellTail(workspaceId, 120)).trim();
-    if (useExtremeStore.getState().workspaceId !== workspaceId) return;
+  const addTerminalOutput = useCallback(async (scope = workspaceId) => {
+    if (!workspaceId || !scope) return;
+    const tab = useExtremeStore.getState().paneTab;
+    const tail = (await manualShellTail(scope, 120)).trim();
+    const current = useExtremeStore.getState();
+    if (current.workspaceId !== workspaceId || current.paneTab !== tab) return;
     if (!tail) {
       setNotice(t("右侧真实终端还没有输出可以加入。"));
       return;
     }
-    const pickedId = `terminal:${workspaceId}`;
-    const snippetId = `snippet-terminal:${workspaceId}`;
+    const pickedId = `terminal:${scope}`;
+    const snippetId = `snippet-terminal:${scope}`;
     if (Array.from(tail).length > CONTEXT_TEXT_FILE_THRESHOLD) {
       const file = createInlineTextAttachment({
         id: snippetId,

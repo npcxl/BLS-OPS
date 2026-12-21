@@ -1,3 +1,4 @@
+import { UsageSource } from "./view/UsageSource";
 /**
  * 对话里的一行工具步骤（Codex 式：命令跟着正文走）。
  *
@@ -330,7 +331,7 @@ export function AgentStepRow({
             /* token 是模型内部账本，不当成执行结果摆出来；要看再展开。 */
             <details>
               <summary className="cursor-pointer select-none text-fg-subtle">
-                {t("子任务用量（估算）")}
+                <UsageSource child usage={step.childUsage} />
               </summary>
               <p className="extreme-core-step-meta mt-1">
                 {t("输入 {{input}}，输出 {{output}}", {

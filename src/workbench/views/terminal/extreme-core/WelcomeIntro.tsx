@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderOpen, Plus } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { EC } from "./theme";
 
 export interface WelcomeIntroProps {
   /** 是否已经绑定服务器或连接；无服务器冷启动时优先引导「新建任务」。 */
-  database?: string;
+  database?: { name: string; action: ReactNode };
   hasServer?: boolean;
   /** 无服务器时打开新建任务页。 */
   onNewTask?: () => void;
@@ -69,11 +69,11 @@ export function WelcomeIntro({
     <div className="extreme-core-intro">
       <h1>{t("下一步，交给超能。")}</h1>
       <p>
-        {database ? t("描述你想在数据库「{{name}}」上完成的任务。", { name: database }) : hasServer
+        {database ? t("描述你想在数据库「{{name}}」上完成的任务。", { name: database.name }) : hasServer
           ? t("上传项目文件，或描述你想在这台服务器上完成的任务。")
           : t("选择或添加一台服务器，开始你的第一个超能运维任务。")}
       </p>
-      {database ? null : !hasServer ? (
+      {!database && !hasServer ? (
         onNewTask && (
           <div className="mt-4 flex flex-col items-center gap-2">
             <Button
@@ -89,19 +89,23 @@ export function WelcomeIntro({
         )
       ) : (
         <>
-          {/* 文件夹是**可选**：空着进来直接说「看看这台机器」也能开始。 */}
+          {/* 可选操作与标题和输入框一起居中，不单独占用聊天顶部。 */}
           <div className="mt-3 flex flex-col items-center gap-1.5">
-            <Button variant="ghost" size="sm" disabled={importing} onClick={() => void chooseFolder()}>
-              <FolderOpen size={14} />
-              {importing ? t("读取中…") : t("选择本机文件夹（可选）")}
-            </Button>
-            {error && (
-              <p role="alert" className="text-11 text-danger">
-                {t("无法读取所选文件夹")}
-              </p>
+            {database ? database.action : (
+              <>
+                <Button variant="ghost" size="sm" disabled={importing} onClick={() => void chooseFolder()}>
+                  <FolderOpen size={14} />
+                  {importing ? t("读取中…") : t("选择本机文件夹（可选）")}
+                </Button>
+                {error && (
+                  <p role="alert" className="text-11 text-danger">
+                    {t("无法读取所选文件夹")}
+                  </p>
+                )}
+              </>
             )}
           </div>
-          {attachmentCount > 0 && (
+          {!database && attachmentCount > 0 && (
             <div className="mt-3 flex flex-col items-center gap-2">
               <p className="text-11" style={{ color: EC.fgMuted }}>
                 {remoteRoot

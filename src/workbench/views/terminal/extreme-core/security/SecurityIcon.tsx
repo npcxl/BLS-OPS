@@ -7,36 +7,38 @@ import { VscodeIcon } from "../FileKindIcon";
 
 // Keep the workbench's outline glyphs. Only product logos have their own fills.
 const lines = {
-  auth: [KeyRound, "text-violet-500"],
-  access: [Globe, "text-sky-500"],
-  firewall: [Ban, "text-orange-500"],
-  service: [AlertTriangle, "text-amber-500"],
-  audit: [ScrollText, "text-indigo-500"],
-  waf: [ShieldCheck, "text-teal-500"],
-  lua: [FileCode2, "text-indigo-500"],
-  network: [Activity, "text-rose-500"],
-  intrusion: [ShieldAlert, "text-red-500"],
-  nodes: [Network, "text-blue-500"],
-  systemd: [Settings, "text-slate-500"],
-  smtp: [Inbox, "text-sky-500"],
-  dingtalk: [Send, "text-blue-500"],
-  wecom: [MessageSquare, "text-emerald-500"],
-  webhook: [Workflow, "text-violet-500"],
-  sms: [MessageSquare, "text-cyan-500"],
-  twilio: [Phone, "text-rose-500"],
-  watch: [ShieldCheck, "text-teal-500"],
-  events: [ShieldAlert, "text-orange-500"],
-  notifications: [Bell, "text-amber-500"],
-  history: [History, "text-blue-500"],
-  server: [Server, "text-sky-500"],
-  database: [Database, "text-indigo-500"],
-  cloud: [Cloud, "text-cyan-500"],
-  analysis: [Sparkles, "text-violet-500"],
-  evidence: [FileText, "text-blue-500"],
-  disconnected: [WifiOff, "text-slate-500"],
-  success: [CheckCircle2, "text-success"],
-  error: [XCircle, "text-danger"],
-  account: [Users, "text-indigo-500"],
+  auth: KeyRound,
+  access: Globe,
+  firewall: Ban,
+  service: AlertTriangle,
+  audit: ScrollText,
+  waf: ShieldCheck,
+  lua: FileCode2,
+  network: Activity,
+  intrusion: ShieldAlert,
+  nodes: Network,
+  systemd: Settings,
+  smtp: Inbox,
+  dingtalk: Send,
+  wecom: MessageSquare,
+  webhook: Workflow,
+  sms: MessageSquare,
+  twilio: Phone,
+  watch: ShieldCheck,
+  events: ShieldAlert,
+  notifications: Bell,
+  history: History,
+  server: Server,
+  database: Database,
+  database_threshold: Database,
+  database_collection: Database,
+  cloud: Cloud,
+  analysis: Sparkles,
+  evidence: FileText,
+  disconnected: WifiOff,
+  success: CheckCircle2,
+  error: XCircle,
+  account: Users,
 } as const;
 
 type Visual = keyof typeof lines | "docker" | "nginx" | "kubernetes";
@@ -70,8 +72,8 @@ export function SecurityIcon({ kind, small, size = small ? 18 : 26 }: {
       <VscodeIcon iconKey={key} size={size} />
     </span>;
   }
-  const [Icon, color] = lines[key];
-  return <span aria-hidden="true" data-security-icon={key} className={frame + " " + color}>
+  const Icon = lines[key];
+  return <span aria-hidden="true" data-security-icon={key} className={frame + " text-current"}>
     <Icon size={size} strokeWidth={size > 20 ? 1.75 : 2} />
   </span>;
 }

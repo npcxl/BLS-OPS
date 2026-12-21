@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type LogKind = "lua" | "access" | "auth" | "service" | "waf" | "firewall" | "audit" | "nginx" | "docker" | "kubernetes" | "nodes" | "systemd";
 export interface WatchRequest {
@@ -12,7 +12,32 @@ export interface WatchRequest {
   createOnly?: boolean;
 }
 
-export interface Watch extends Omit<WatchRequest, "ai"> {
+export interface DatabaseMetric {
+  key: string; title: string; group: string; unit: string; limit: number | null;
+}
+export interface DatabasePoint {
+  at: number;
+  values: Record<string, number>;
+  reasons?: Record<string, string>;
+  clients?: { ip: string; count: number }[];
+  unresolved?: number;
+  hot?: { id: string; calls: number; rate: number }[];
+}
+export interface DatabaseTarget {
+  profileId: string; name: string; engine: string; endpoint: string; binding: string | null; metrics: DatabaseMetric[];
+}
+export interface DatabaseWatchRequest {
+  profileId: string; binding: string; rules: Record<string, number | null>;
+  watchId?: string; revision?: string; ai: boolean; channels: string[];
+}
+export interface DatabaseHistory extends Omit<DatabaseTarget, "endpoint" | "binding"> {
+  binding: string; history: DatabasePoint[];
+}
+
+export interface Watch extends Omit<WatchRequest, "ai" | "source"> {
+  source: LogKind | "database";
+  database?: DatabaseHistory | null;
+  revision?: string;
   id: string;
   enabled: number;
   ai: number;
@@ -94,7 +119,20 @@ export interface ScanResult {
   invalid: number;
   gap: string;
 }
+async function runDatabaseWatch<T>(input: DatabaseWatchRequest, once: boolean, progress?: (n: number) => void) {
+  let active = true;
+  const onAttempt = new Channel<number>(n => { if (active) progress?.(n); });
+  try {
+    return await invoke<T>("security_database_watch", { input, once, onAttempt });
+  } finally {
+    active = false;
+  }
+}
+
 export const securityApi = {
+  databaseTargets: () => invoke<DatabaseTarget[]>("security_database_targets"),
+  inspectDatabase: (input: DatabaseWatchRequest, progress?: (n: number) => void) => runDatabaseWatch<DatabasePoint>(input, true, progress),
+  watchDatabase: (input: DatabaseWatchRequest, progress?: (n: number) => void) => runDatabaseWatch<{ id: string }>(input, false, progress),
   snapshot: () => invoke<SecuritySnapshot>("security_snapshot"),
   planLogAccess: (serverId: string, source: LogKind, path: string) =>
     invoke<LogAccessPlan>("security_log_access", { serverId, source, path, approval: null }),

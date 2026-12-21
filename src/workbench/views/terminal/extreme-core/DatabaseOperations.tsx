@@ -88,7 +88,7 @@ export function DatabaseMonitor({ task, children }: Props) {
   </div>;
 }
 
-export function ConnectionTools({ task, children }: Props) {
+export function ConnectionTools({ task, children, onDraft }: Props & { onDraft?: () => void }) {
   const { t } = useTranslation();
   const target = task.target;
   const slow = useExtremeSettingsStore(s => s.databaseSlowSeconds);
@@ -132,7 +132,7 @@ export function ConnectionTools({ task, children }: Props) {
       <div className="grid grid-cols-2 gap-1.5">
         {diagnosticDrafts(profile.engine).map(draft => <button key={draft.title} type="button"
           className="flex items-center gap-2 rounded-lg bg-fg/[0.04] p-3 text-left hover:bg-fg/[0.08]"
-          title={draft.sql} onClick={() => task.newQuery(draft.sql)}>
+          title={draft.sql} onClick={() => { onDraft?.(); task.newQuery(draft.sql); }}>
           <FileCode2 size={14}/>{t(draft.title)}
         </button>)}
       </div>

@@ -465,7 +465,7 @@ pub struct AgentStep {
     /// 只是一个标识：正文 Diff 按需从变更注册表取，不塞进步骤事件。
     pub change_id: Option<String>,
     pub elapsed_ms: u64,
-    /// Estimated child-agent usage, separate from the parent's context window.
+    /// Child-agent usage by source, separate from the parent's context window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_usage: Option<super::state::TokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

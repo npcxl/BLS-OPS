@@ -168,7 +168,7 @@ export function ExportDialog({
                 pushDesktopNotification({
                   id: `export-${started.export_id}`,
                   tone: "success",
-                  source: "数据导出",
+                  source: t("OPS · 数据导出"),
                   time: "刚刚",
                   title: t("导出完成：{{rows}} 行", { rows: final.rows.toLocaleString() }),
                   body: final.path ?? undefined,
@@ -180,7 +180,7 @@ export function ExportDialog({
                 pushDesktopNotification({
                   id: `export-${started.export_id}`,
                   tone: "danger",
-                  source: "数据导出",
+                  source: t("OPS · 数据导出"),
                   time: "刚刚",
                   title: t("导出失败"),
                   body: final.error?.message,

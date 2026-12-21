@@ -2966,8 +2966,9 @@ pub(crate) async fn run_loop(
     let mut inventory = inventory::Inventory::default();
     let mut latest_request = last_human_text(&input.messages).unwrap_or("").to_string();
     // 预算来自**这次启动的模型**：切模型只影响下一条消息。
+    let request_model = handle.snapshot().model;
     let context_budget = crate::deployment::ai::context_budget_tokens_with(
-        &handle.snapshot().model,
+        &request_model,
         input.capability.as_ref(),
         input.context_budget,
     );
@@ -3118,6 +3119,7 @@ pub(crate) async fn run_loop(
         let mut request_tokens = 0;
         let reply = if retry.is_some() {
             ToolReply {
+                usage: None,
                 content: String::new(),
                 message: Value::Null,
                 tool_calls: vec![],
@@ -3163,20 +3165,26 @@ pub(crate) async fn run_loop(
             }
         };
 
-        /*
-         * 累计用量按**每次请求**相加：输入记这一轮真正发出去的估算，
-         * 输出记正文 + 工具参数（两者都算模型产出）。同一段历史在下一轮
-         * 会再次计入 —— 那正是"累计"和"当前上下文"分开显示的原因。
-         */
+        // Count each completed reply once. Context budgeting remains a local estimate.
         if retry.is_none() {
-            cumulative.requests += 1;
-            cumulative.input_tokens += request_tokens;
-            cumulative.output_tokens += estimate_tokens(&reply.message);
+            if let Some(usage) = reply.usage {
+                cumulative.record(&request_model, usage.input, usage.output, false);
+            } else {
+                cumulative.record(
+                    &request_model,
+                    request_tokens,
+                    estimate_tokens(&reply.message),
+                    true,
+                );
+            }
+            let mut receipt = AgentEvent::new(&input.task_id, "model_usage");
             handle.update(|snapshot| {
                 if let Some(context) = snapshot.context.as_mut() {
                     context.cumulative = cumulative.clone();
+                    receipt.context = Some(context.clone());
                 }
             });
+            io.emit(receipt);
         }
         /*
          * 两个来源统一成 `PendingCall`：

@@ -1,3 +1,4 @@
+import { UsageSource } from "./view/UsageSource";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Attachment01Icon } from "@hugeicons/core-free-icons";
@@ -939,7 +940,7 @@ export function ComposerPanel({
 
                 <div className="border-t border-line/60 pt-1.5">
                   <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
-                    {t("本任务累计")}
+                    {t("本任务累计")} · <UsageSource usage={contextUsage.cumulative} />
                   </p>
                   <p className="mt-1 text-fg-muted">
                     {t("{{requests}} 次请求 · 输入 {{input}} · 输出 {{output}}", {

@@ -1,7 +1,9 @@
 import { useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Database, X, ShieldCheck, RefreshCw, Maximize2, ChevronsLeft, History, Activity, Table2, FileCode2, Plug } from "@/components/icons";
+import { Database, X, ShieldCheck, RefreshCw, Maximize2, ChevronsLeft, Activity, FileCode2 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { TaskToolsButton } from "./view/TaskToolsPanel";
+import { useOpsLanguage } from "./view/ops-language";
 import { DatabaseBrand } from "./DatabaseBrand";
 import { DatabaseContext } from "./database-context";
 import { PaneTabBar, type PaneTab } from "@/components/ui/pane-tab-bar";
@@ -10,6 +12,7 @@ import { WorkspaceOpenTabsButton } from "./WorkspaceOpenTabsButton";
 import { DatabaseObjectsPane } from "./DatabaseObjectsPane";
 import { QueryTools, DatabaseHistory } from "./DatabaseQueryTools";
 import { DatabaseMonitor, ConnectionTools, QueryProgress } from "./DatabaseOperations";
+import { databaseTabs } from "./database-tabs";
 import { isPg, type DatabaseTab } from "./database-workspace";
 import { SqlBlock } from "./ReplyCodeBlock";
 import { AgentApprovalCard } from "./AgentApprovalCard";
@@ -58,18 +61,47 @@ export function DatabasePermissions({ task }: { task?: DatabaseConversation }) {
   </>;
 }
 
-export function DatabaseStatus({ task, toggle }: { task?: DatabaseConversation; toggle: () => void }) {
+export function DatabaseStatus({ task, toggle, welcome = false, paneShown }: {
+  task?: DatabaseConversation; toggle: () => void; welcome?: boolean; paneShown: boolean;
+}) {
   const { t } = useTranslation();
-  return <div className="flex shrink-0 items-center gap-2 px-4 py-2 text-12 text-fg-muted">
-    {task ? <DatabaseBrand task={task} size={19} showName/> : <Database size={14}/>}
-    {task?.database && <button type="button" className="min-w-0 truncate rounded-md px-2 py-1 hover:bg-fg/[0.06]"
+  return <div className={"flex min-w-0 max-w-full shrink-0 items-center text-12 text-fg-muted " +
+    (welcome ? "justify-center gap-1" : "gap-2 px-4 py-2")}>
+    {!welcome && (task ? <DatabaseBrand task={task} size={19} showName/> : <Database size={14}/>)}
+    {!welcome && task?.database && <button type="button" className="min-w-0 truncate rounded-md px-2 py-1 hover:bg-fg/[0.06]"
       title={t(task.redis ? "浏览键" : "浏览库表")} onClick={() => task.openPane("objects")}>/ {task.database}</button>}
-    {task?.connecting && <span>{t("正在连接…")}</span>}
+    {task?.connecting && <span role="status">{t("正在连接…")}</span>}
     {task && !task.target && !task.connecting && <Button size="xs" onClick={() => void task.connect()}>{t("连接")}</Button>}
     {task?.watch && <span className="text-11">{t("执行中")} · {task.watch.limit / 1000}s</span>}
     {task?.listening && <Button size="xs" className={task.redis ? "text-success" : undefined} onClick={() => task.openPane("monitor")}>{t(task.monitorLabel)}</Button>}
-    <Button size="sm" className="ml-auto" onClick={toggle}>{t("查询工作区")}</Button>
+    <Button variant="ghost" size="sm" className={welcome ? undefined : "ml-auto"} aria-expanded={paneShown} onClick={toggle}>
+      {welcome && <FileCode2 size={14}/>}
+      {t(welcome ? paneShown ? "收起查询工作区" : "打开查询工作区（可选）" : "查询工作区")}
+    </Button>
   </div>;
+}
+
+/** 数据库沿用任务工具入口，只显示当前连接可用的操作。 */
+export function DatabaseTaskTools({ task, welcome }: { task: DatabaseConversation; welcome: boolean }) {
+  const { t } = useTranslation();
+  const l = useOpsLanguage();
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  return <>
+    {welcome && <DatabaseBrand task={task} size={15} showName/>}
+    <TaskToolsButton expanded={open} onClick={() => setOpen(true)}/>
+    {open && <Modal open title={l("任务工具", "Task tools")} width={540} onClose={close}>
+      <div className="space-y-3 text-12">
+        <div className="flex flex-wrap items-center gap-1">
+          {databaseTabs(task.redis).map(({ id, shortcut, icon: Icon }) =>
+            <Button key={id} size="sm" variant="ghost" onClick={() => { close(); task.openPane(id); }}>
+              <Icon size={14}/>{t(shortcut)}
+            </Button>)}
+        </div>
+        <ConnectionTools task={task} onDraft={close}/>
+      </div>
+    </Modal>}
+  </>;
 }
 
 // Advisory only. Permission decisions always use the backend classification.
@@ -169,13 +201,10 @@ export function DatabasePane({ task, width, overlay, expanded, onQuote }: {
   const [start, setStart] = useState<{ x: number; width: number }>();
   const [index, setIndex] = useState(String(task.index));
   useEffect(() => setIndex(String(task.index)), [task.index]);
-  const tabs: PaneTab[] = [
-    { id: "query", label: t("查询"), icon: FileCode2 },
-    { id: "objects", label: t(task.redis ? "键" : "对象"), icon: Table2 },
-    { id: "history", label: t("历史"), icon: History },
-    { id: "monitor", label: t("监听"), icon: Activity, badge: task.listening ? <span className="size-1.5 rounded-full bg-success"/> : undefined },
-    { id: "connection", label: t("连接"), icon: Plug },
-  ];
+  const tabs: PaneTab[] = databaseTabs(task.redis).map(({ id, label, icon }) => ({
+    id, label: t(label), icon,
+    badge: id === "monitor" && task.listening ? <span className="size-1.5 rounded-full bg-success"/> : undefined,
+  }));
   const selectTab = (id: string) => task.openPane(id as DatabaseTab);
   const databaseLabel = isPg(task.target?.profile.engine) ? "Schema" : t("数据库名");
   const permissions = <DatabasePermissions task={task}/>;

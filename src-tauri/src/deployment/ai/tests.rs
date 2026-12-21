@@ -802,6 +802,88 @@ fn tool_round_reply(body: String) -> Reply {
 }
 
 #[test]
+fn usage_only_chunks_replace_snapshots_and_never_enter_history() {
+    let server = MockServer::spawn(vec![tool_round_reply(sse(&[
+        r#"{"choices":[{"delta":{"content":"OK"}}],"usage":null}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":3}}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":8,"total_tokens":108}}"#,
+    ]))]);
+    let mut text = String::new();
+    let reply = block_on(advisor(&server, "test-key").chat_with_tools_stream(
+        vec![],
+        serde_json::json!([]),
+        &AiCancel::new(),
+        None,
+        None,
+        |part, _| text.push_str(part),
+    ))
+    .unwrap();
+    assert_eq!(text, "OK");
+    assert!(reply.message.get("usage").is_none());
+    let usage = reply.usage.unwrap();
+    assert_eq!((usage.input, usage.output), (100, 8));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains(r#""include_usage":true"#));
+}
+
+#[test]
+fn usage_json_completion_and_tool_fallback_preserve_counts() {
+    for fallback in [false, true] {
+        let mut replies = Vec::new();
+        if fallback {
+            replies.push(Reply::Json(
+                400,
+                r#"{"error":{"message":"unsupported tools"}}"#.into(),
+            ));
+        }
+        replies.push(Reply::Json(200, chat_body("done")));
+        let server = MockServer::spawn(replies);
+        let reply = block_on(advisor(&server, "test-key").chat_with_tools_stream(
+            vec![],
+            serde_json::json!([]),
+            &AiCancel::new(),
+            None,
+            None,
+            |_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(reply.content, "done");
+        let usage = reply.usage.unwrap();
+        assert_eq!((usage.input, usage.output), (10, 20));
+        assert_eq!(server.requests().len(), if fallback { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn usage_option_rejection_keeps_tools_and_partial_usage_is_not_zero() {
+    let server = MockServer::spawn(vec![
+        Reply::Json(
+            422,
+            r#"{"error":{"message":"unsupported stream_options"}}"#.into(),
+        ),
+        tool_round_reply(sse(&[
+            r#"{"choices":[{"delta":{"content":"OK"}}],"usage":{"prompt_tokens":15}}"#,
+        ])),
+    ]);
+    let reply = block_on(advisor(&server, "test-key").chat_with_tools_stream(
+        vec![],
+        serde_json::json!([]),
+        &AiCancel::new(),
+        None,
+        None,
+        |_, _| {},
+    ))
+    .unwrap();
+    assert!(reply.usage.is_none());
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].contains("stream_options"));
+    assert!(!requests[1].contains("stream_options"));
+    assert!(requests[1].contains("tool_choice"));
+}
+
+#[test]
 fn tool_round_sends_reasoning_effort_and_returns_reasoning_content() {
     let server = MockServer::spawn(vec![tool_round_reply(sse(&[
         r#"{"choices":[{"delta":{"reasoning_content":"先看一下"}}]}"#,

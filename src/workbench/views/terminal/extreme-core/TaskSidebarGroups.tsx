@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Database, Folder, FolderOpen, Plus } from "@/components/icons";
 import type { DbEngine } from "@/api/types/database";
@@ -75,8 +75,9 @@ function SectionChevron({ folded }: { folded: boolean }) {
   );
 }
 
-export function SidebarMenuSection({ title, open, count, onOpen }: {
+export function SidebarMenuSection({ title, icon, open, count, onOpen }: {
   title: string;
+  icon: ReactNode;
   open: boolean;
   count: number;
   onOpen: () => void;
@@ -87,6 +88,7 @@ export function SidebarMenuSection({ title, open, count, onOpen }: {
         "mx-2 mb-2 flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-13 text-fg-muted hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent",
         open && "bg-fg/[0.075] text-fg",
       )}>
+      <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{title}</span>
       <span className="min-w-5 rounded-full bg-fg/[0.06] px-1.5 text-center text-11 tabular-nums">{count}</span>
     </button>

@@ -66,3 +66,34 @@ it("keeps loading until a page event and resumes the same view after a tab switc
     vi.restoreAllMocks();
   }
 });
+
+it("keeps unsubmitted addresses separate when switching browser tabs without navigating", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const open = vi.spyOn(opsApi, "extremeBrowserOpen").mockResolvedValue(false);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const drafts = new Map<string, string>();
+  const show = (scope: string) => act(async () => {
+    root.render(<BrowserPane key={scope} workspaceId={scope} drafts={drafts} url={null} onUrlChange={vi.fn()} />);
+  });
+  const address = () => holder.querySelector("input")!;
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(address(), text);
+    address().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  try {
+    await show("a#browser:one");
+    await type("first.example.test");
+    await show("a#browser:two");
+    expect(address().value).toBe("");
+    await type("second.example.test");
+    await show("a#browser:one");
+    expect(address().value).toBe("first.example.test");
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    holder.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

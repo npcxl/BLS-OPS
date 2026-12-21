@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AutomationSpec } from "@/api/work-automation";
-import { Clock, ShieldCheck } from "@/components/icons";
+import { ShieldCheck, Workflow } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Field, Modal } from "@/components/ui/modal";
@@ -66,7 +66,7 @@ export function AutomationEditor({ initial, controller }: {
   );
   return (
     <Modal open title={initial.original ? t("编辑自动化任务") : t("新建自动化任务")} width={600}
-      headerPrefix={<Clock size={17} />} busy={busy} onClose={() => controller.edit(null)}
+      headerPrefix={<Workflow size={17} aria-hidden="true" />} busy={busy} onClose={() => controller.edit(null)}
       footer={<>
         <Button disabled={busy} onClick={() => controller.edit(null)}>{t("取消")}</Button>
         <Button disabled={busy} variant="secondary" onClick={() => void save(false)}>

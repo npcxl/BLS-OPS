@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Automation } from "@/api/work-automation";
-import { LoaderCircle } from "@/components/icons";
+import {
+  Activity, Ban, Check, CircleHelp, Clock, History, LoaderCircle, Pause, Pencil, Upload, XCircle,
+} from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { statusLabel } from "./use-automations";
 
@@ -15,19 +17,31 @@ export function scheduleTime(time: number, locale: string) {
   });
 }
 
+export function AutomationKindIcon({ kind, size = 18 }: { kind: Automation["spec"]["kind"]; size?: number }) {
+  const Icon = kind === "deploy" ? Upload : Activity;
+  return <span aria-hidden="true" className="inline-flex shrink-0 items-center" data-automation-kind={kind}>
+    <Icon size={size} />
+  </span>;
+}
+
+const statusIcons = {
+  draft: Pencil, scheduled: Clock, running: LoaderCircle, paused: Pause, blocked: Ban,
+  missed: History, unknown: CircleHelp, success: Check, failed: XCircle,
+};
+
 export function AutomationStatus({ job, now }: { job: Automation; now: number }) {
   const { t } = useTranslation();
   const { status, dueAt } = job;
   const waiting = status === "scheduled" && dueAt <= now;
+  const Icon = statusIcons[status] ?? CircleHelp;
   const caution = waiting || ["draft", "missed", "unknown"].includes(status);
   return (
-    <span className={cn("inline-flex shrink-0 items-center gap-1.5 text-12 font-medium text-fg-muted",
+    <span className={cn("inline-flex min-w-0 max-w-full items-center gap-1.5 text-12 font-medium leading-5 text-fg-muted",
       status === "success" && "text-success", caution && "text-warning",
       (status === "blocked" || status === "failed") && "text-danger")}>
-      {status === "running"
-        ? <LoaderCircle size={13} className="motion-safe:animate-spin" />
-        : <span className={cn("size-1.5 rounded-full bg-current", status === "scheduled" && !waiting && "bg-fg",
-          status === "paused" && "opacity-50")} />}
+      <span aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
+        <Icon size={14} className={status === "running" ? "motion-safe:animate-spin" : undefined} />
+      </span>
       {waiting ? t("等待连接或执行") : statusLabel(status)}
     </span>
   );

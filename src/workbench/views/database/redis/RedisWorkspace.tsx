@@ -306,7 +306,7 @@ export function RedisWorkspace({ profile }: { profile: DatabaseProfile }) {
     pushDesktopNotification({
       id: `redis-delete-${profile.id}`,
       tone: "success",
-      source: "Redis",
+      source: "OPS · Redis",
       time: "刚刚",
       title: t("已删除 {{count}} 个键", { count: keys.length }),
       durationMs: 6000,

@@ -287,7 +287,13 @@ export type ExtremeRightTab = "preflight" | "steps" | "logs" | "panel";
  * 原来只有四个固定标签；现在按浏览器式工作区管理：日志与内置浏览器也是独立
  * 标签，标签可以关闭（最后一个关闭时收起右栏）。
  */
-export type WorkspacePane =
+export type WorkspacePane = WorkspaceTool | NewWorkspaceTab | WorkspaceToolTab;
+export type WorkspaceToolTab = `${WorkspaceTool}:${string}`;
+export type NewWorkspaceTab = `new:${string}`;
+export type WorkspaceTool =
+  | "sidechat"
+  | "sql"
+  | "docker"
   | "files"
   | "monitor"
   | "terminal"
@@ -540,6 +546,9 @@ export function mergedModelSettings(
 }
 
 const PANE_KINDS: WorkspacePane[] = [
+  "sidechat",
+  "sql",
+  "docker",
   "files",
   "monitor",
   "terminal",
@@ -551,8 +560,25 @@ const PANE_KINDS: WorkspacePane[] = [
   "browser",
 ];
 
+// Bare IDs remain the stable destination for shortcuts and task-generated links.
+// The + launcher carries its UUID through to the chosen tool, even for the first instance.
+export function toolTab(tool: WorkspaceTool, launcher: NewWorkspaceTab): WorkspaceToolTab {
+  return `${tool}:${launcher.slice(4)}`;
+}
+
+export function paneKind(tab: WorkspacePane): WorkspaceTool | NewWorkspaceTab {
+  return tab.startsWith("new:") ? tab as NewWorkspaceTab : tab.split(":", 1)[0] as WorkspaceTool;
+}
+
+export function paneScope(owner: string, tab: WorkspacePane): string {
+  return tab.includes(":") ? `${owner}#${tab}` : owner;
+}
+
 function isPane(value: unknown): value is WorkspacePane {
-  return PANE_KINDS.includes(value as WorkspacePane);
+  if (typeof value !== "string") return false;
+  if (PANE_KINDS.includes(value as WorkspacePane)) return true;
+  const match = /^([a-z]+):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.exec(value);
+  return !!match && (match[1] === "new" || PANE_KINDS.includes(match[1] as WorkspaceTool));
 }
 
 interface PaneState {
@@ -950,7 +976,7 @@ export interface ExtremeState {
    * 已经展开（含占满视图）时保持原形态，不把展开视图缩回分栏。
    */
   openPane: (tab: WorkspacePane, terminal?: TerminalPane) => void;
-  setPaneTab: (tab: WorkspacePane) => void;
+  setPaneTab: (tab: WorkspacePane, replace?: NewWorkspaceTab) => void;
   setPaneView: (view: WorkspacePaneView) => void;
   /**
    * 右栏宽度。
@@ -1353,6 +1379,16 @@ function paneViewFor(
   return paneViews[workspaceId] ?? LEGACY_PANE_VIEW;
 }
 
+/** 服务器和数据库新任务共用初始布局。已有任务只恢复自己的开合记录。 */
+function newWorkspaceLayout(state: ExtremeState, id: string) {
+  const paneView: WorkspacePaneView = "hidden";
+  const paneViewByWorkspace = { ...state.paneViewByWorkspace, [id]: paneView };
+  const railByWorkspace = { ...state.railByWorkspace, [id]: state.railCollapsed };
+  writePaneViews(paneViewByWorkspace);
+  writeRailViews(railByWorkspace);
+  return { paneView, paneViewByWorkspace, railByWorkspace };
+}
+
 export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   active: false,
   stepReveal: null,
@@ -1500,7 +1536,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     entry.serverKey = JSON.stringify(["database", profileId]);
     set(state => ({
       workspaces: [entry, ...state.workspaces],
-      paneViewByWorkspace: { ...state.paneViewByWorkspace, [entry.id]: "split" },
+      ...newWorkspaceLayout(state, entry.id),
     }));
     get().openWorkspace(entry.id);
     persistWorkspaces();
@@ -1518,14 +1554,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     const prefs = defaultChatPrefs();
     const chatMap = { ...state.chatPrefsByWorkspace, [entry.id]: prefs };
     writeChatPrefs(chatMap);
-    // 新建任务时：右侧面板若开着就收起，没开就保持收起；已有会话保留各自的展开状态。
-    const newPane: WorkspacePaneView = "hidden";
-    const paneMap = { ...state.paneViewByWorkspace, [entry.id]: newPane };
-    writePaneViews(paneMap);
-    // 新建任务不收起左栏：沿用当前左栏的开合状态并记在这条新任务上。
-    const keepRail = state.railCollapsed;
-    const railMap = { ...state.railByWorkspace, [entry.id]: keepRail };
-    writeRailViews(railMap);
     set({
       ...emptyContext(),
       attachments,
@@ -1537,10 +1565,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       paneTab: "files",
       paneLists: { ...state.paneLists, [entry.id]: ["files"] },
       paneMru: { ...state.paneMru, [entry.id]: ["files"] },
-      paneView: newPane,
-      paneViewByWorkspace: paneMap,
-      railCollapsed: keepRail,
-      railByWorkspace: railMap,
+      ...newWorkspaceLayout(state, entry.id),
       rightTab: null,
       lastWorkspaceByServer: state.serverId
         ? { ...state.lastWorkspaceByServer, [state.serverId]: entry.id }
@@ -1782,12 +1807,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
     const prefs = defaultChatPrefs();
     const chatMap = { ...state.chatPrefsByWorkspace, [entry.id]: prefs };
     writeChatPrefs(chatMap);
-    const lazyPane: WorkspacePaneView = "hidden";
-    const paneMap = { ...state.paneViewByWorkspace, [entry.id]: lazyPane };
-    writePaneViews(paneMap);
-    const keepRail = state.railCollapsed;
-    const railMap = { ...state.railByWorkspace, [entry.id]: keepRail };
-    writeRailViews(railMap);
     set({
       workspaceId: entry.id,
       chatPrefs: prefs,
@@ -1796,11 +1815,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       paneTab: "files",
       paneLists: { ...state.paneLists, [entry.id]: ["files"] },
       paneMru: { ...state.paneMru, [entry.id]: ["files"] },
-      // 懒创建也是新任务：右栏默认收起，左栏沿用当前状态不强制收起。
-      paneView: lazyPane,
-      paneViewByWorkspace: paneMap,
-      railCollapsed: keepRail,
-      railByWorkspace: railMap,
+      ...newWorkspaceLayout(state, entry.id),
       lastWorkspaceByServer: {
         ...state.lastWorkspaceByServer,
         [state.serverId]: entry.id,
@@ -1853,6 +1868,7 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       const drop = <T,>(map: Record<string, T>) => {
         const next = { ...map };
         delete next[id];
+        for (const tab of state.paneLists[id] ?? []) delete next[paneScope(id, tab)];
         return next;
       };
       const chatMap = drop(state.chatPrefsByWorkspace);
@@ -2308,15 +2324,20 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         panelOpen: true,
       };
     }),
-  setPaneTab: (tab) =>
+  setPaneTab: (tab, replace) =>
     set((state) => {
       const ws = state.workspaceId;
+      if (replace && (!ws || state.paneTab !== replace || !state.paneLists[ws]?.includes(replace))) return state;
       const active = ws ? { ...state.paneByWorkspace, [ws]: tab } : state.paneByWorkspace;
-      const lists = ws && !(state.paneLists[ws] ?? []).includes(tab)
-        ? { ...state.paneLists, [ws]: [...(state.paneLists[ws] ?? []), tab] }
-        : state.paneLists;
+      const current = ws ? state.paneLists[ws] ?? [] : [];
+      const exists = current.includes(tab);
+      // Replace exactly one launcher in place. Switching existing tabs never reorders them.
+      if (replace && exists) return state;
+      const list = replace ? current.map(id => id === replace ? tab : id)
+        : exists ? current : [...current, tab];
+      const lists = ws && list !== current ? { ...state.paneLists, [ws]: list } : state.paneLists;
       const mru = ws
-        ? { ...state.paneMru, [ws]: [tab, ...(state.paneMru[ws] ?? []).filter((item) => item !== tab)] }
+        ? { ...state.paneMru, [ws]: [tab, ...(state.paneMru[ws] ?? []).filter(id => id !== tab && id !== replace)] }
         : state.paneMru;
       writePaneState({
         active,
@@ -2339,18 +2360,27 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
       let view = state.paneView;
       if (activeTab === tab) {
         // 关掉当前标签：切到最近用过的；一个都不剩就收起右栏。
-        nextTab = mru.find((item) => list.includes(item)) ?? list[list.length - 1] ?? tab;
+        nextTab = mru.find((item) => list.includes(item)) ?? list[list.length - 1] ?? (tab.includes(":") ? "files" : tab);
         if (list.length === 0) view = "hidden";
       }
       const active = { ...state.paneByWorkspace, [ws]: nextTab };
       const lists = { ...state.paneLists, [ws]: list };
       const mrus = { ...state.paneMru, [ws]: mru };
+      const scope = paneScope(ws, tab);
+      const release = <T,>(map: Record<string, T>) => {
+        if (scope === ws || !(scope in map)) return map;
+        const next = { ...map };
+        delete next[scope];
+        return next;
+      };
+      const browser = release(state.browserByWorkspace);
+      const logs = release(state.logSourceByWorkspace);
       writePaneState({
         active,
         lists,
         mru: mrus,
-        browser: state.browserByWorkspace,
-        logs: state.logSourceByWorkspace,
+        browser,
+        logs,
         width: state.paneWidth,
       });
       writePaneView(view);
@@ -2363,6 +2393,10 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         paneByWorkspace: active,
         paneLists: lists,
         paneMru: mrus,
+        browserByWorkspace: browser,
+        logSourceByWorkspace: logs,
+        remotePathByWorkspace: release(state.remotePathByWorkspace),
+        terminalPaneByWorkspace: release(state.terminalPaneByWorkspace),
         rightTab: view === "hidden" ? null : "panel",
         panelShown: view !== "hidden",
       };

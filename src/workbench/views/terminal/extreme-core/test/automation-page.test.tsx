@@ -60,6 +60,57 @@ describe("自动化任务管理", () => {
     vi.unstubAllGlobals();
   });
 
+  it("巡检和发布使用不同的线性图标，详情沿用任务类型，只有执行中显示旋转", async () => {
+    jobs[1] = { ...jobs[1], spec: { ...jobs[1].spec, kind: "deploy", title: "发布站点" } };
+    await act(async () => controller.refresh());
+    const icon = (kind: string) => document.querySelector('[data-automation-kind="' + kind + '"] svg');
+    expect(icon("check")).toBeTruthy();
+    expect(icon("deploy")).toBeTruthy();
+    expect(icon("check")?.innerHTML).not.toBe(icon("deploy")?.innerHTML);
+    expect(document.querySelector('li [class*="animate-spin"]')).toBeNull();
+    jobs[0] = { ...jobs[0], status: "running" };
+    await act(async () => controller.refresh());
+    expect(document.querySelectorAll('li [class*="animate-spin"]')).toHaveLength(1);
+    await act(async () => icon("deploy")!.closest("button")!.click());
+    expect(icon("deploy")).toBeTruthy();
+    expect(icon("check")).toBeNull();
+    expect(automationApi.run).not.toHaveBeenCalled();
+    expect(automationApi.change).not.toHaveBeenCalled();
+  });
+
+  it("自动化筛选归零不跳回全部，恢复后沿用选择", async () => {
+    await click("待执行1");
+    const scheduled = jobs[0];
+    jobs[0] = { ...scheduled, status: "running" };
+    await act(async () => controller.refresh());
+    expect(find("待执行0")?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelectorAll("li")).toHaveLength(0);
+    expect(find("全部2")).toBeDefined();
+    jobs[0] = scheduled;
+    await act(async () => controller.refresh());
+    expect(document.querySelectorAll("li")).toHaveLength(1);
+    expect(document.querySelector("li")?.textContent).toContain("日常巡检");
+    expect(automationApi.run).not.toHaveBeenCalled();
+  });
+
+  it("自动化筛选计数跟随搜索，清除筛选恢复所有任务", async () => {
+    await click("待执行1");
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索任务、服务器或发布目录"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "旧任务");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(find("全部1")).toBeDefined();
+    expect(find("历史记录1")).toBeDefined();
+    expect(find("待执行0")?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelectorAll("li")).toHaveLength(0);
+    await click("清除筛选");
+    expect(document.querySelectorAll("li")).toHaveLength(2);
+    expect(input.value).toBe("");
+    expect(automationApi.change).not.toHaveBeenCalled();
+    expect(automationApi.run).not.toHaveBeenCalled();
+  });
+
   it("按状态筛选，打开历史结果，重新安排保留原记录，返回保留筛选", async () => {
     await click("历史记录1");
     expect(document.querySelectorAll("li")).toHaveLength(1);

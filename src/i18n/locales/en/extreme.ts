@@ -33,6 +33,8 @@ export default {
   "此连接已设为只读": "This connection is read-only",
   "请使用最小权限账号。语句检查无法识别所有触发器和函数的副作用。": "Use a least-privilege account. SQL checks cannot detect every side effect of triggers or functions.",
   "查询工作区": "Query workspace",
+  "打开查询工作区（可选）": "Open query workspace (optional)",
+  "收起查询工作区": "Hide query workspace",
   "数据库名": "Database name",
   "新建查询": "New query",
   "关闭查询": "Close query",
@@ -2364,8 +2366,10 @@ export default {
   /* ---- 超能：桌面通知 / 预览里仍会漏中文的 key ---- */
   "正在提交…": "Submitting…",
   "确认没有送达": "The approval did not reach the app",
-  "超能模式 · 已处理": "Extreme mode · Handled",
-  "超能模式 · 需要确认": "Extreme mode · Needs approval",
+  "OPS · SSH 会话": "OPS · SSH session",
+  "OPS · 数据导出": "OPS · Data export",
+  "Work · 已处理": "Work · Handled",
+  "Work · 需要确认": "Work · Needs approval",
   "本地文件（未上传）": "Local file (not uploaded)",
   "没有可预览的来源": "Nothing to preview",
   "后续计划：补齐该引擎的真实驱动后，这张表会逐项变为「支持」，届时才开放连接与查询。":
@@ -2416,10 +2420,10 @@ export default {
   "还有任务在后台运行": "Tasks are still running in the background",
   "{{count}} 个任务尚未完成，收起窗口不会中断它们。":
     "{{count}} task(s) have not finished; hiding the window does not interrupt them.",
-  "任务已执行完成，点击回到超能模式查看结果。":
-    "The task finished. Click to return to Super Mode and review the result.",
-  "任务执行失败，点击回到超能模式查看详情。":
-    "The task failed. Click to return to Super Mode for details.",
+  "任务已执行完成，点击回到 Work 查看结果。":
+    "The task finished. Click to return to Work and review the result.",
+  "任务执行失败，点击回到 Work 查看详情。":
+    "The task failed. Click to return to Work for details.",
   "服务器：{{server}}": "Server: {{server}}",
   "刚刚": "Just now",
 
@@ -2665,6 +2669,7 @@ export default {
   "搜索服务名或摘要…": "Search service name or summary…",
   "搜索服务": "Search services",
   "清除搜索": "Clear search",
+  "本次未返回服务记录": "No service records returned",
   "异常/停止": "Unhealthy / stopped",
   "没有匹配当前筛选条件的服务": "No services match the current filter",
   "取消置顶": "Unpin",

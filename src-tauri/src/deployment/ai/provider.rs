@@ -56,9 +56,32 @@ pub struct NativeToolCall {
     pub arguments: String,
 }
 
+/// Only complete, non-negative token pairs from the response envelope.
+/// Never attach usage to the assistant message sent back to the model.
+#[derive(Debug, Clone, Copy)]
+pub struct CompletionUsage {
+    pub input: usize,
+    pub output: usize,
+}
+
+impl CompletionUsage {
+    fn parse(payload: &serde_json::Value) -> Option<Self> {
+        let usage = payload.get("usage")?;
+        let count = |key: &str, alias: &str| {
+            let n = usage.get(key).or_else(|| usage.get(alias))?.as_u64()?;
+            usize::try_from(n).ok()
+        };
+        Some(Self {
+            input: count("prompt_tokens", "input_tokens")?,
+            output: count("completion_tokens", "output_tokens")?,
+        })
+    }
+}
+
 /// 一次带工具的原生答复。
 #[derive(Debug, Clone)]
 pub struct ToolReply {
+    pub usage: Option<CompletionUsage>,
     /// 模型正文（可能为空：纯工具调用轮次）。
     pub content: String,
     /// 原样的 assistant 消息：带 `tool_calls` 回灌时必须一字不改。
@@ -192,16 +215,78 @@ impl OpenAiCompatibleAdvisor {
             .await
     }
 
+    async fn stream_response(
+        &self,
+        mut body: serde_json::Value,
+        cancel: &AiCancel,
+    ) -> Result<reqwest::Response, AiProviderError> {
+        let target = url::completions_url(&self.config.base_url);
+        loop {
+            let requested = self
+                .client
+                .post(&target)
+                .header("Authorization", format!("Bearer {}", self.api_key))
+                .header("Content-Type", "application/json")
+                .json(&body)
+                .send();
+            let response = tokio::select! {
+                _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
+                result = requested => result.map_err(|error| {
+                    if error.is_timeout() {
+                        AiProviderError::Timeout
+                    } else {
+                        AiProviderError::Network(error.to_string())
+                    }
+                })?,
+            };
+
+            // Only retry an explicitly rejected option, never a successful or interrupted stream.
+            if response.status().is_success() {
+                return Ok(response);
+            }
+            let status = response.status().as_u16();
+            let bytes = tokio::select! {
+                _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
+                result = self.read_limited(response) => result?,
+            };
+            if matches!(status, 400 | 422) && body.get("stream_options").is_some() {
+                let detail = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                if detail.contains("stream_options") || detail.contains("include_usage") {
+                    body.as_object_mut().unwrap().remove("stream_options");
+                    continue;
+                }
+            }
+            return Err(self.status_error(status, &bytes, None));
+        }
+    }
+
     pub async fn chat_stream_with_effort<F>(
         &self,
         messages: Vec<serde_json::Value>,
         cancel: &AiCancel,
         effort: Option<&str>,
-        mut on_delta: F,
+        on_delta: F,
     ) -> Result<String, AiProviderError>
     where
         F: FnMut(&str),
     {
+        self.text_stream(messages, cancel, effort, false, on_delta)
+            .await
+            .map(|(content, _)| content)
+    }
+
+    async fn text_stream<F>(
+        &self,
+        messages: Vec<serde_json::Value>,
+        cancel: &AiCancel,
+        effort: Option<&str>,
+        include_usage: bool,
+        mut on_delta: F,
+    ) -> Result<(String, Option<CompletionUsage>), AiProviderError>
+    where
+        F: FnMut(&str),
+    {
+        let mut usage = None;
         use futures_util::StreamExt as _;
 
         let mut body = serde_json::json!({
@@ -216,39 +301,11 @@ impl OpenAiCompatibleAdvisor {
                 fields.remove("temperature");
             }
         }
-        let target = url::completions_url(&self.config.base_url);
-
-        /*
-         * **等待响应也要能被取消**。
-         *
-         * `send()` 在服务端迟迟不回包时可能挂到总超时，用户点了「停止」却要
-         * 干等到那一刻。用 `select!` 让取消令牌直接打断这次等待。
-         */
-        let requested = self
-            .client
-            .post(target)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .json(&body)
-            .send();
-        let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
-            result = requested => result.map_err(|error| {
-                if error.is_timeout() {
-                    AiProviderError::Timeout
-                } else {
-                    AiProviderError::Network(error.to_string())
-                }
-            })?,
-        };
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let bytes = response.bytes().await.unwrap_or_default();
-            // 走同一套脱敏：不要把服务端原始响应整段带回界面。
-            return Err(self.status_error(status, &bytes, None));
+        if include_usage {
+            body["stream_options"] = serde_json::json!({ "include_usage": true });
         }
-
+        let response = self.stream_response(body, cancel).await?;
+        let status = response.status().as_u16();
         // Some compatible gateways return a regular completion even with stream=true.
         // Decode that same response without re-submitting a second request.
         if response
@@ -269,7 +326,11 @@ impl OpenAiCompatibleAdvisor {
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| self.status_error(status, &bytes, None))?;
             on_delta(&content);
-            return Ok(content);
+            let usage = serde_json::from_slice(&bytes)
+                .ok()
+                .as_ref()
+                .and_then(CompletionUsage::parse);
+            return Ok((content, usage));
         }
 
         let mut stream = response.bytes_stream();
@@ -294,14 +355,14 @@ impl OpenAiCompatibleAdvisor {
             pending.extend_from_slice(&bytes);
             while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=position).collect();
-                if let Some(delta) = Self::parse_sse_line(&line, status, &mut full)? {
+                if let Some(delta) = Self::parse_sse_line(&line, status, &mut full, &mut usage)? {
                     on_delta(&delta);
                 }
             }
         }
         // 结尾可能没有换行：最后一段也要处理，否则尾字会被吞掉。
         if !pending.is_empty() {
-            if let Some(delta) = Self::parse_sse_line(&pending, status, &mut full)? {
+            if let Some(delta) = Self::parse_sse_line(&pending, status, &mut full, &mut usage)? {
                 on_delta(&delta);
             }
         }
@@ -318,7 +379,7 @@ impl OpenAiCompatibleAdvisor {
                 detail: "模型返回了空回复（没有正文内容）".to_string(),
             });
         }
-        Ok(full)
+        Ok((full, usage))
     }
 
     /// 解一行 SSE：返回本次新增的正文片段（没有正文就返回 `None`）。
@@ -329,6 +390,7 @@ impl OpenAiCompatibleAdvisor {
         line: &[u8],
         status: u16,
         full: &mut String,
+        usage: &mut Option<CompletionUsage>,
     ) -> Result<Option<String>, AiProviderError> {
         // 只有整行都到齐了才解码，中文不会在中间被切断。
         let text = String::from_utf8_lossy(line);
@@ -356,6 +418,10 @@ impl OpenAiCompatibleAdvisor {
                 status,
                 detail: detail.to_string(),
             });
+        }
+        if let Some(counts) = CompletionUsage::parse(&value) {
+            // The final usage-only chunk may have no choices. Replace cumulative snapshots.
+            *usage = Some(counts);
         }
         let choice = &value["choices"][0];
         let Some(delta) = choice["delta"]["content"]
@@ -413,6 +479,18 @@ impl OpenAiCompatibleAdvisor {
         max_output_tokens: Option<u32>,
         effort: Option<&str>,
     ) -> Result<String, AiProviderError> {
+        self.text_completion(messages, cancel, max_output_tokens, effort)
+            .await
+            .map(|(content, _)| content)
+    }
+
+    async fn text_completion(
+        &self,
+        messages: Vec<serde_json::Value>,
+        cancel: &AiCancel,
+        max_output_tokens: Option<u32>,
+        effort: Option<&str>,
+    ) -> Result<(String, Option<CompletionUsage>), AiProviderError> {
         let mut body = serde_json::json!({
             "model": self.config.model,
             "messages": messages,
@@ -454,7 +532,7 @@ impl OpenAiCompatibleAdvisor {
                 status,
                 detail: "响应里没有可用的 content".to_string(),
             })?;
-        Ok(content.to_string())
+        Ok((content.to_string(), CompletionUsage::parse(&payload)))
     }
 
     /// 一次带**标准 function calling** 的对话（Agent 用）。
@@ -496,10 +574,11 @@ impl OpenAiCompatibleAdvisor {
             Err(AiProviderError::Http {
                 status: 400 | 422, ..
             }) => {
-                let content = self
-                    .chat_limited(fallback, cancel, max_output_tokens)
+                let (content, usage) = self
+                    .text_completion(fallback, cancel, max_output_tokens, None)
                     .await?;
                 return Ok(ToolReply {
+                    usage,
                     message: serde_json::json!({ "role": "assistant", "content": content }),
                     content,
                     tool_calls: Vec::new(),
@@ -515,6 +594,13 @@ impl OpenAiCompatibleAdvisor {
                 status,
                 detail: format!("响应不是合法 JSON：{error}"),
             })?;
+        Self::parse_tool_completion(&payload, status)
+    }
+
+    fn parse_tool_completion(
+        payload: &serde_json::Value,
+        status: u16,
+    ) -> Result<ToolReply, AiProviderError> {
         let message = payload["choices"][0]["message"].clone();
         if !message.is_object() {
             return Err(AiProviderError::Http {
@@ -554,6 +640,7 @@ impl OpenAiCompatibleAdvisor {
             }
         }
         Ok(ToolReply {
+            usage: CompletionUsage::parse(payload),
             content,
             message,
             tool_calls,
@@ -595,6 +682,7 @@ impl OpenAiCompatibleAdvisor {
             "tools": tools,
             "tool_choice": "auto",
             "stream": true,
+            "stream_options": { "include_usage": true },
             "temperature": 0.2,
             "max_tokens": max_tokens,
         });
@@ -613,35 +701,14 @@ impl OpenAiCompatibleAdvisor {
             }
             None => body,
         };
-        let target = url::completions_url(&self.config.base_url);
-
-        let requested = self
-            .client
-            .post(target)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .json(&body)
-            .send();
-        let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
-            result = requested => result.map_err(|error| {
-                if error.is_timeout() {
-                    AiProviderError::Timeout
-                } else {
-                    AiProviderError::Network(error.to_string())
-                }
-            })?,
-        };
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let bytes = response.bytes().await.unwrap_or_default();
-            // 网关不支持 `tools` / 流式工具：优先退回纯文本流式，避免干等整段结束后一次性弹出；
-            // 纯文本流式也不可用时再退回非流式，并补推增量让前端平滑呈现。
-            if matches!(status, 400 | 422) {
+        let response = match self.stream_response(body, cancel).await {
+            Ok(response) => response,
+            Err(AiProviderError::Http {
+                status: 400 | 422, ..
+            }) => {
                 let mut emitted = false;
-                let content = match self
-                    .chat_stream(fallback.clone(), cancel, |delta| {
+                let (content, usage) = match self
+                    .text_stream(fallback.clone(), cancel, None, true, |delta| {
                         emitted = true;
                         on_delta(delta, None);
                     })
@@ -651,24 +718,26 @@ impl OpenAiCompatibleAdvisor {
                     Err(AiProviderError::Cancelled) => return Err(AiProviderError::Cancelled),
                     Err(error) if emitted => return Err(error),
                     Err(_) => {
-                        let plain = self
-                            .chat_limited(fallback, cancel, max_output_tokens)
+                        let (plain, counts) = self
+                            .text_completion(fallback, cancel, max_output_tokens, None)
                             .await?;
                         if !plain.is_empty() {
                             on_delta(&plain, None);
                         }
-                        plain
+                        (plain, counts)
                     }
                 };
                 return Ok(ToolReply {
+                    usage,
                     message: serde_json::json!({ "role": "assistant", "content": content }),
                     content,
                     tool_calls: Vec::new(),
                 });
             }
-            return Err(self.status_error(status, &bytes, None));
-        }
-
+            Err(error) => return Err(error),
+        };
+        let status = response.status().as_u16();
+        let mut usage = None;
         let mut stream = response.bytes_stream();
         let mut pending: Vec<u8> = Vec::new();
         let mut full = String::new();
@@ -680,6 +749,7 @@ impl OpenAiCompatibleAdvisor {
         let mut reasoning = String::new();
         let mut final_text = String::new();
         let mut current_phase = None;
+        let mut json_body = false;
         let mut calls: std::collections::BTreeMap<usize, StreamToolCall> =
             std::collections::BTreeMap::new();
         loop {
@@ -690,6 +760,14 @@ impl OpenAiCompatibleAdvisor {
             let Some(chunk) = chunk else { break };
             let bytes = chunk.map_err(|error| AiProviderError::Network(error.to_string()))?;
             pending.extend_from_slice(&bytes);
+            // Some gateways reply with a JSON completion despite stream=true.
+            if json_body || pending.trim_ascii_start().first() == Some(&b'{') {
+                json_body = true;
+                if pending.len() > self.budget.max_response_bytes {
+                    return Err(AiProviderError::ResponseTooLarge);
+                }
+                continue;
+            }
             while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=position).collect();
                 if let Some((delta, phase)) = Self::parse_stream_event(
@@ -699,6 +777,7 @@ impl OpenAiCompatibleAdvisor {
                     &mut reasoning,
                     &mut calls,
                     &mut current_phase,
+                    &mut usage,
                 )? {
                     if phase.as_deref() == Some("final") {
                         final_text.push_str(&delta);
@@ -706,6 +785,21 @@ impl OpenAiCompatibleAdvisor {
                     on_delta(&delta, phase.as_deref());
                 }
             }
+        }
+        if json_body {
+            let value = serde_json::from_slice(&pending)
+                .map_err(|_| self.status_error(status, &pending, None))?;
+            let reply = Self::parse_tool_completion(&value, status)?;
+            if reply.content.is_empty() && reply.tool_calls.is_empty() {
+                return Err(AiProviderError::Http {
+                    status,
+                    detail: "模型返回了空回复（没有正文内容）".into(),
+                });
+            }
+            if !reply.content.is_empty() {
+                on_delta(&reply.content, None);
+            }
+            return Ok(reply);
         }
         if !pending.is_empty() {
             if let Some((delta, phase)) = Self::parse_stream_event(
@@ -715,6 +809,7 @@ impl OpenAiCompatibleAdvisor {
                 &mut reasoning,
                 &mut calls,
                 &mut current_phase,
+                &mut usage,
             )? {
                 if phase.as_deref() == Some("final") {
                     final_text.push_str(&delta);
@@ -781,6 +876,7 @@ impl OpenAiCompatibleAdvisor {
             full.trim().to_string()
         };
         Ok(ToolReply {
+            usage,
             message,
             content,
             tool_calls,
@@ -796,6 +892,7 @@ impl OpenAiCompatibleAdvisor {
         reasoning: &mut String,
         calls: &mut std::collections::BTreeMap<usize, StreamToolCall>,
         current_phase: &mut Option<String>,
+        usage: &mut Option<CompletionUsage>,
     ) -> Result<Option<(String, Option<String>)>, AiProviderError> {
         let text = String::from_utf8_lossy(line);
         let text = text.trim();
@@ -815,6 +912,10 @@ impl OpenAiCompatibleAdvisor {
                 status,
                 detail: format!("模型流式响应报错：{}", value["error"]),
             });
+        }
+        if let Some(counts) = CompletionUsage::parse(&value) {
+            // The final usage-only chunk may have no choices. Replace cumulative snapshots.
+            *usage = Some(counts);
         }
         let choice = &value["choices"][0];
         let delta = &choice["delta"];
@@ -1565,7 +1666,8 @@ mod tests {
     fn sse_line_decodes_whole_chinese_text() {
         let mut full = String::new();
         let line = "data: {\"choices\":[{\"delta\":{\"content\":\"你好，世界\"}}]}\n".as_bytes();
-        let delta = OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full).expect("可解析");
+        let delta = OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full, &mut None)
+            .expect("可解析");
         assert_eq!(delta.as_deref(), Some("你好，世界"));
         assert_eq!(full, "你好，世界");
     }
@@ -1575,7 +1677,7 @@ mod tests {
     fn sse_line_reports_provider_errors() {
         let mut full = String::new();
         let line = "data: {\"error\":{\"message\":\"context length exceeded\"}}".as_bytes();
-        let error = OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full)
+        let error = OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full, &mut None)
             .expect_err("错误事件应当失败");
         assert!(error.user_message().contains("context length exceeded"));
     }
@@ -1586,7 +1688,7 @@ mod tests {
         let mut full = String::new();
         let line = br#"data: {"choices":[{"message":{"content":"reply"}}]}"#;
         for _ in 0..2 {
-            OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full).unwrap();
+            OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full, &mut None).unwrap();
         }
         assert_eq!(full, "reply");
     }
@@ -1600,8 +1702,8 @@ mod tests {
             &b"event: message"[..],
             &b"data: "[..],
         ] {
-            let delta =
-                OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full).expect("可解析");
+            let delta = OpenAiCompatibleAdvisor::parse_sse_line(line, 200, &mut full, &mut None)
+                .expect("可解析");
             assert!(
                 delta.is_none(),
                 "不应产生正文: {}",

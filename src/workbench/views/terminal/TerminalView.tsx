@@ -1297,7 +1297,7 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
       pushDesktopNotification({
         id: `ssh-closed-${sessionId}`,
         tone: "danger",
-        source: "SSH 会话",
+        source: t("OPS · SSH 会话"),
         time: "刚刚",
         title: tab.title ? `与 ${tab.title} 的连接已断开` : "SSH 连接已断开",
         body: message,
@@ -1305,7 +1305,7 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
         action: { kind: "none" },
       });
     },
-    [sessionId, setStatus, tab.title],
+    [sessionId, setStatus, t, tab.title],
   );
 
   /** 主动断开（工具栏按钮与右键菜单共用同一条路径）。 */

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -34,11 +34,12 @@ import {
   effectivePermission,
   useExtremePermissionsStore,
 } from "@/stores/extreme-permissions-store";
-import { useExtremeStore } from "@/stores/extreme-store";
+import { paneKind, useExtremeStore } from "@/stores/extreme-store";
 import { serviceStatusLabel, serviceSummaryText } from "./service-i18n";
 import { logSourceForService } from "./service-log-source";
 import { SERVICE_PREVIEW_COUNT, ServiceCardReveal, ServiceRows, useServiceExpansion } from "./ServiceListMotion";
-import { useServiceListPanel } from "./service-list-panel-store";
+import { useServiceMenu } from "./use-service-menu";
+import { useServiceListPanel, type ServiceFilter } from "./service-list-panel-store";
 
 type RowActionPhase =
   | "idle"
@@ -116,10 +117,25 @@ function kindLabel(
   }
 }
 
-function statusTone(status: ServiceStatus): string {
+function serviceGroup(status: ServiceStatus): Exclude<ServiceFilter, "all"> {
   switch (status) {
     case "running":
     case "enabled":
+    case "restarting":
+      return status;
+    case "failed":
+    case "degraded":
+    case "disabled":
+    case "stopped":
+      return "issue";
+    default:
+      return "unknown";
+  }
+}
+
+function statusTone(status: ServiceStatus): string {
+  switch (status) {
+    case "running":
       return "bg-success/12 text-success";
     case "failed":
       return "bg-danger/12 text-danger";
@@ -134,7 +150,6 @@ function statusTone(status: ServiceStatus): string {
 function statusDotTone(status: ServiceStatus): string {
   switch (status) {
     case "running":
-    case "enabled":
       return "bg-success";
     case "failed":
       return "bg-danger";
@@ -313,7 +328,7 @@ function ActionIcon({ action }: { action: ServiceActionKind }) {
 export const ServiceListCard = memo(function ServiceListCard({
   list,
   sessionId,
-  onOpenDetail,
+  onOpenDetail: openDetail,
   onOpenRemotePath,
   onAskServiceIntent,
   panel = false,
@@ -342,17 +357,48 @@ export const ServiceListCard = memo(function ServiceListCard({
     effectivePermission(s, list.workspaceId ?? currentWorkspaceId),
   );
   const updateServiceItem = useExtremeStore((s) => s.updateServiceItemInWorkspace);
-  const activeDetailServiceId = useExtremeStore((s) => {
+  const activeDetail = useExtremeStore((s) => {
     const ws = list.workspaceId ?? s.workspaceId;
-    if (!ws || s.paneView === "hidden" || s.paneTab !== "services") return null;
-    return s.serviceDetailTargetByWorkspace[ws]?.service.serviceId ?? null;
+    if (!ws || ws !== s.workspaceId || s.paneView === "hidden" || paneKind(s.paneTab) !== "services") return null;
+    return s.serviceDetailTargetByWorkspace[ws]?.service ?? null;
   });
 
   const rootRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
-  const [openMenu, setOpenMenu] = useState<{ id: string; flipUp: boolean } | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "running" | "issue">("all");
+  const { openMenu, setOpenMenu, menuRef, showMenu } = useServiceMenu();
+  const ownerId = list.workspaceId ?? currentWorkspaceId;
+  const scroller = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const selection = useServiceListPanel(s => panel && ownerId ? s.selections[ownerId] : undefined);
+  const saved = selection?.listId === list.listId ? selection.view : undefined;
+  const [searchQuery, setSearchQuery] = useState(saved?.searchQuery ?? "");
+  const [statusFilter, setStatusFilter] = useState<ServiceFilter>(saved?.statusFilter ?? "all");
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node || selection?.mode !== "list") return;
+    setSearchQuery(saved?.searchQuery ?? "");
+    setStatusFilter(saved?.statusFilter ?? "all");
+    node.scrollTop = saved?.scrollTop ?? 0;
+    if (saved?.focusId && document.activeElement === document.body) {
+      const row = Array.from(node.querySelectorAll<HTMLElement>("[data-service-id]"))
+        .find(el => el.dataset.serviceId === saved.focusId);
+      row?.querySelector<HTMLButtonElement>("[data-service-detail]")?.focus({ preventScroll: true });
+    }
+  }, [selection, saved]);
+  const rememberList = useCallback((item: ServiceListItem) => {
+    if (!ownerId || useExtremeStore.getState().workspaceId !== ownerId) return;
+    const node = scroller.current;
+    const activeRow = document.activeElement?.closest<HTMLElement>("[data-service-id]");
+    useServiceListPanel.getState().showDetail(ownerId, list.listId, {
+      searchQuery, statusFilter, scrollTop: node?.scrollTop ?? 0,
+      focusId: activeRow && node?.contains(activeRow) && activeRow.dataset.serviceId === item.serviceId
+        ? item.serviceId : undefined,
+    });
+  }, [list.listId, ownerId, searchQuery, statusFilter]);
+  const onOpenDetail = openDetail && ((item: ServiceListItem) => {
+    rememberList(item);
+    openDetail(item);
+  });
   const { expanded, transition, toggle, settle } = useServiceExpansion();
   const [rowStates, setRowStates] = useState<Record<string, RowActionState>>({});
   const [pendingApprovals, setPendingApprovals] = useState<Record<string, ServiceActionApproval>>(
@@ -387,22 +433,6 @@ export const ServiceListCard = memo(function ServiceListCard({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-
-  useEffect(() => {
-    if (!openMenu) return undefined;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
-    };
-    const onDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpenMenu(null);
-    };
-    window.addEventListener("keydown", onKey);
-    document.addEventListener("mousedown", onDown);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.removeEventListener("mousedown", onDown);
-    };
-  }, [openMenu]);
 
   const setRowState = useCallback((serviceId: string, state: RowActionState) => {
     if (!mountedRef.current) return;
@@ -655,7 +685,7 @@ export const ServiceListCard = memo(function ServiceListCard({
             });
           }
         } else if (ws) {
-          if (ws) useServiceListPanel.getState().showDetail(ws);
+          rememberList(item);
           useExtremeStore.getState().openServiceDetail(ws, item, { focusSection: "config" });
         }
         return;
@@ -740,6 +770,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       list.serverId,
       list.workspaceId,
       onOpenDetail,
+      rememberList,
       onOpenRemotePath,
       pendingApprovals,
       permissionMode,
@@ -774,22 +805,12 @@ export const ServiceListCard = memo(function ServiceListCard({
     [runExecute, targetSessionFor],
   );
 
-  const showFilterBar = list.items.length >= 6;
-  const visibleItems = useMemo(() => {
+  // Keep a way out of the filter even if a refreshed list shrinks below the preview size.
+  const filtered = Boolean(searchQuery) || statusFilter !== "all";
+  const showFilterBar = list.items.length >= SERVICE_PREVIEW_COUNT || filtered;
+  const matching = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return list.items.filter((item) => {
-      if (statusFilter === "running" && item.status !== "running" && item.status !== "enabled") {
-        return false;
-      }
-      if (
-        statusFilter === "issue" &&
-        item.status !== "failed" &&
-        item.status !== "degraded" &&
-        item.status !== "stopped" &&
-        item.status !== "disabled"
-      ) {
-        return false;
-      }
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -801,9 +822,17 @@ export const ServiceListCard = memo(function ServiceListCard({
         (item.evidence ?? []).some((e) => e.toLowerCase().includes(q))
       );
     });
-  }, [list.items, searchQuery, statusFilter, t]);
+  }, [list.items, searchQuery, t]);
+  const counts: Record<ServiceFilter, number> = {
+    all: matching.length, running: 0, issue: 0, enabled: 0, restarting: 0, unknown: 0,
+  };
+  for (const item of matching) counts[serviceGroup(item.status)]++;
+  const visibleItems = statusFilter === "all" ? matching : matching.filter(item => serviceGroup(item.status) === statusFilter);
+  const clearSearch = () => {
+    setSearchQuery("");
+    searchInput.current?.focus();
+  };
   const displayedItems = panel || expanded || transition === "closing" ? visibleItems : visibleItems.slice(0, SERVICE_PREVIEW_COUNT);
-  const ownerId = list.workspaceId ?? currentWorkspaceId;
 
   const activeApprovals = list.items
     .map((item) => ({ item, approval: pendingApprovals[item.serviceId] }))
@@ -811,7 +840,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       Boolean(entry.approval),
     );
 
-  return (
+  const card = (
     <ServiceCardReveal
       key={scopeRef.current}
       fresh={revealFresh && list.items.some((item) => !item.fromHistory)}
@@ -850,7 +879,7 @@ export const ServiceListCard = memo(function ServiceListCard({
               data-testid="service-list-open-panel"
               onClick={() => {
                 if (useExtremeStore.getState().workspaceId !== ownerId) return;
-                useServiceListPanel.getState().showList(ownerId, list.listId);
+                useServiceListPanel.getState().showList(ownerId, list.listId, { searchQuery, statusFilter, scrollTop: 0 });
                 useExtremeStore.getState().openPane("services");
               }}
               className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-fg-muted hover:bg-fg/[0.08] hover:text-fg"
@@ -870,8 +899,15 @@ export const ServiceListCard = memo(function ServiceListCard({
           <div className="relative flex min-w-[140px] flex-1 items-center">
             <Search size={11} className="pointer-events-none absolute left-2.5 text-fg-subtle" />
             <input
+              ref={searchInput}
               type="text"
               value={searchQuery}
+              onKeyDown={e => {
+                if (e.key !== "Escape" || e.nativeEvent.isComposing || !searchQuery) return;
+                e.preventDefault();
+                e.stopPropagation();
+                clearSearch();
+              }}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("搜索服务名或摘要…")}
               aria-label={t("搜索服务")}
@@ -881,21 +917,25 @@ export const ServiceListCard = memo(function ServiceListCard({
               <button
                 type="button"
                 aria-label={t("清除搜索")}
-                onClick={() => setSearchQuery("")}
+                onClick={clearSearch}
                 className="absolute right-1.5 grid size-4 cursor-pointer place-items-center rounded text-fg-subtle hover:text-fg"
               >
                 <X size={10} />
               </button>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div role="group" aria-label={t("服务状态")} className="flex flex-wrap items-center gap-1">
             {(
               [
                 ["all", t("全部")],
                 ["running", t("运行中")],
                 ["issue", t("异常/停止")],
+                ["restarting", t("重启中")],
+                ["unknown", t("未知")],
+                ["enabled", t("已启用")],
               ] as const
-            ).map(([key, label]) => (
+            ).filter(([key]) => key === "all" || key === "running" || key === "issue" || key === statusFilter || counts[key])
+            .map(([key, label]) => (
               <button
                 key={key}
                 type="button"
@@ -903,13 +943,16 @@ export const ServiceListCard = memo(function ServiceListCard({
                 aria-pressed={statusFilter === key}
                 onClick={() => setStatusFilter(key)}
                 className={cn(
-                  "h-5 cursor-pointer rounded-full px-2 text-10 font-medium leading-none transition-colors",
+                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-11 font-medium transition-colors focus-visible:outline-accent",
                   statusFilter === key
                     ? "bg-fg/[0.085] text-fg hover:bg-fg/[0.105]"
                     : "text-fg-subtle hover:bg-fg/[0.055] hover:text-fg",
                 )}
               >
                 {label}
+                <span className={cn("tabular-nums", key === "issue" && counts.issue > 0 ? "text-warning" : "opacity-75")}>
+                  {counts[key]}
+                </span>
               </button>
             ))}
           </div>
@@ -919,13 +962,18 @@ export const ServiceListCard = memo(function ServiceListCard({
       {/* 结构化服务列表：紧凑双行信息 + 右侧固定操作区，杜绝长名称竖排挤压 */}
       <div role="list" className="mt-0.5 flex flex-col gap-0.5">
         {visibleItems.length === 0 && (
-          <p className="px-3 py-3 text-center text-11 text-fg-subtle">
-            {t("没有匹配当前筛选条件的服务")}
-          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-3 text-12 text-fg-muted">
+            <span role="status">{filtered ? t("没有匹配当前筛选条件的服务") : t("本次未返回服务记录")}</span>
+            {filtered && <button type="button" data-testid="service-filter-clear"
+              className="cursor-pointer rounded-md px-2 py-1 text-fg hover:bg-fg/[0.07] focus-visible:outline-accent"
+              onClick={() => { setStatusFilter("all"); clearSearch(); }}>{t("清除筛选")}</button>}
+          </div>
         )}
         <ServiceRows panel={panel} transition={transition} settle={settle}>
         {displayedItems.map((item) => {
-          const isSelected = activeDetailServiceId === item.serviceId;
+          const isSelected = activeDetail?.serviceId === item.serviceId &&
+            (activeDetail.serverId ? activeDetail.serverId === ownerServerOf(item)
+              : Boolean(activeDetail.sessionId && activeDetail.sessionId === item.sessionId));
           const rowState = rowStates[item.serviceId] ?? { phase: "idle" as RowActionPhase };
           const badge = phaseBadge(rowState, t);
           const busy =
@@ -1031,30 +1079,31 @@ export const ServiceListCard = memo(function ServiceListCard({
                   void handleAction(item, detailSpec);
                 }}
               >
-                <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
                   <span
                     className={cn("size-1.5 shrink-0 rounded-full", statusDotTone(item.status))}
                     aria-hidden="true"
                   />
                   <span
                     title={item.name}
-                    className="min-w-0 truncate font-mono text-12 font-semibold text-fg select-text"
+                    className="min-w-0 max-w-[calc(100%-14px)] truncate font-mono text-12 font-semibold text-fg select-text"
                   >
                     {item.name}
                   </span>
-                  <span className="shrink-0 rounded-[6px] bg-fg/[0.06] px-1.5 py-0.5 text-10 font-medium text-fg-muted">
+                  <span title={kindLabel(item, t)} className="max-w-full truncate rounded-[6px] bg-fg/[0.06] px-1.5 py-0.5 text-10 font-medium text-fg-muted">
                     {kindLabel(item, t)}
                   </span>
                   <span
                     className={cn(
-                      "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-10 font-medium",
+                      "max-w-full truncate rounded-full px-2 py-0.5 text-11 font-medium",
                       statusTone(item.status),
                     )}
+                    title={serviceStatusLabel(item.status, item.statusText, t)}
                   >
                     {serviceStatusLabel(item.status, item.statusText, t)}
                   </span>
                   {item.serverName !== list.serverName && (
-                    <span className="shrink-0 rounded-[6px] bg-fg/[0.05] px-1.5 py-0.5 text-10 text-fg-subtle">
+                    <span title={item.serverName} className="max-w-full truncate rounded-[6px] bg-fg/[0.05] px-1.5 py-0.5 text-10 text-fg-subtle">
                       {item.serverName}
                     </span>
                   )}
@@ -1182,6 +1231,7 @@ export const ServiceListCard = memo(function ServiceListCard({
               <div className="relative flex shrink-0 items-center gap-1">
                 <button
                   type="button"
+                  data-service-detail=""
                   data-testid={`service-detail-btn-${item.serviceId}`}
                   onClick={() => void handleAction(item, detailSpec)}
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[8px] bg-fg/[0.06] px-2.5 text-11 font-medium text-fg transition-colors hover:bg-fg/[0.11]"
@@ -1271,15 +1321,15 @@ export const ServiceListCard = memo(function ServiceListCard({
                       aria-expanded={openMenu?.id === item.serviceId}
                       aria-label={t("更多操作")}
                       data-testid={`service-more-btn-${item.serviceId}`}
-                      onClick={(event) => {
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        const flipUp =
-                          typeof window !== "undefined" &&
-                          window.innerHeight - rect.bottom < 180 &&
-                          rect.top > 180;
-                        setOpenMenu((cur) =>
-                          cur?.id === item.serviceId ? null : { id: item.serviceId, flipUp },
-                        );
+                      onKeyDown={event => {
+                        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        showMenu(event.currentTarget, item.serviceId, event.key === "ArrowDown" ? "first" : "last");
+                      }}
+                      onClick={event => {
+                        if (openMenu?.id === item.serviceId) setOpenMenu(null);
+                        else showMenu(event.currentTarget, item.serviceId, event.detail === 0 ? "first" : undefined);
                       }}
                       className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[8px] bg-fg/[0.06] text-fg-muted transition-colors hover:bg-fg/[0.11] hover:text-fg"
                     >
@@ -1288,8 +1338,11 @@ export const ServiceListCard = memo(function ServiceListCard({
                     {openMenu?.id === item.serviceId && (
                       <div
                         role="menu"
+                        ref={menuRef}
+                        style={{ maxHeight: openMenu.maxHeight }}
+                        aria-label={item.name + " · " + t("更多操作")}
                         className={cn(
-                          "absolute right-0 z-30 min-w-[152px] rounded-[12px] bg-overlay p-1 text-left shadow-[0_14px_36px_-10px_rgb(0_0_0/0.28),0_2px_8px_-1px_rgb(0_0_0/0.1)]",
+                          "absolute right-0 z-30 min-w-[152px] overflow-y-auto overscroll-contain rounded-[12px] bg-overlay p-1 text-left shadow-[0_14px_36px_-10px_rgb(0_0_0/0.28),0_2px_8px_-1px_rgb(0_0_0/0.1)]",
                           openMenu.flipUp ? "bottom-[calc(100%+4px)]" : "top-[calc(100%+4px)]",
                         )}
                       >
@@ -1311,7 +1364,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                               className={cn(
                                 // `text-left` 必须显式声明：button 默认居中，
                                 // 否则 flex-1 的标签会在整行里居中，和左侧图标脱开。
-                                "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-11 transition-colors",
+                                "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-11 transition-colors focus-visible:outline-accent",
                                 isDisabled
                                   ? "cursor-not-allowed text-fg-subtle opacity-55"
                                   : spec.action === "stop"
@@ -1353,7 +1406,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                                 if (intent.id === "inspect") void handleCheck(item, intent.prompt);
                               }}
                               className={cn(
-                                "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-11 transition-colors",
+                                "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-11 transition-colors focus-visible:outline-accent",
                                 isDisabled
                                   ? "cursor-not-allowed text-fg-subtle opacity-55"
                                   : "cursor-pointer text-fg hover:bg-fg/[0.08]",
@@ -1486,4 +1539,7 @@ export const ServiceListCard = memo(function ServiceListCard({
     </div>
     </ServiceCardReveal>
   );
+  return panel ? <div ref={scroller} data-service-list-scroll="" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-2 pb-4">
+    {card}
+  </div> : card;
 });

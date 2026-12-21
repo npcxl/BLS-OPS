@@ -216,6 +216,35 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       stick.current = false;
       smoothGliding.current = false;
     };
+    // Manual expansion is a reading action. Stop before the card grows so
+    // even a pending follow frame cannot jump past the first newly visible row.
+    let reading: Element | null = null;
+    const onDisclosure = (event: MouseEvent) => {
+      const button = event.target instanceof Element
+        ? event.target.closest("button[aria-expanded]:not([aria-haspopup]), summary") : null;
+      if (!button?.closest(".extreme-core-messages") || !node.contains(button)) return;
+      const opening = button.matches("summary")
+        ? !button.parentElement?.hasAttribute("open") : button.getAttribute("aria-expanded") === "false";
+      if (opening && stick.current) {
+        reading = button;
+        userScrollDirection = null;
+        clearSettle();
+        release();
+      }
+    };
+    const resumeAfterCollapse = () => {
+      if (!reading) return;
+      if (stick.current || !node.contains(reading)) {
+        reading = null;
+        return;
+      }
+      const closed = reading.matches("summary")
+        ? !reading.parentElement?.hasAttribute("open") : reading.getAttribute("aria-expanded") === "false";
+      if (closed && node.scrollHeight - node.clientHeight - node.scrollTop < NEAR_BOTTOM) {
+        reading = null;
+        stick.current = true;
+      }
+    };
     const onWheel = (event: WheelEvent) => {
       if (Math.abs(event.deltaY) >= 1 && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
         showStickyDuringScroll();
@@ -297,6 +326,7 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
       showStickyDuringScroll();
     };
 
+    node.addEventListener("click", onDisclosure, true);
     node.addEventListener("wheel", onWheel, { passive: true });
     node.addEventListener("touchstart", onTouchStart, { passive: true });
     node.addEventListener("touchmove", onTouchMove, { passive: true });
@@ -315,6 +345,7 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
     let childMutation: MutationObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver(() => {
+        resumeAfterCollapse();
         const currentClientHeight = node.clientHeight;
         const viewportChanged = Math.abs(currentClientHeight - lastClientHeight.current) >= 1;
         lastClientHeight.current = currentClientHeight;
@@ -352,6 +383,7 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
     }
 
     return () => {
+      node.removeEventListener("click", onDisclosure, true);
       node.removeEventListener("wheel", onWheel);
       node.removeEventListener("touchstart", onTouchStart);
       node.removeEventListener("touchmove", onTouchMove);
@@ -381,7 +413,7 @@ export function useChatScroll(enabled: boolean, followEnabled = true): ChatScrol
         typeof window !== "undefined" &&
         typeof window.matchMedia === "function" &&
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (options?.smooth && !reducedMotion && typeof node.scrollTo === "function") {
+      if (options?.smooth && !reducedMotion && !node.closest('[data-motion="reduced"]') && typeof node.scrollTo === "function") {
         // 立刻标记已贴底让按钮丝滑淡出，并在平滑滚动途中抑制中间帧闪回。
         smoothGliding.current = true;
         if (smoothTimer.current !== null) window.clearTimeout(smoothTimer.current);

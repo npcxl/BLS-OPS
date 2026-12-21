@@ -1,11 +1,11 @@
 import { useTranslation } from "react-i18next";
 import type { Automation } from "@/api/work-automation";
-import { Clock, Copy, ExternalLink, MessageSquare, Pause, Pencil, Rocket, Server, ShieldCheck, Trash2 } from "@/components/icons";
+import { Clock, Copy, ExternalLink, MessageSquare, Pause, Pencil, Server, Trash2 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { useExtremeStore } from "@/stores/extreme-store";
-import { AutomationStatus, isHistory, scheduleTime, ScheduleCountdown } from "./AutomationStatus";
+import { AutomationKindIcon, AutomationStatus, isHistory, scheduleTime, ScheduleCountdown } from "./AutomationStatus";
 import { AutomationTimePicker } from "./AutomationTimePicker";
 import { frequencyOf, frequencyNames } from "./schedule";
 import type { AutomationController } from "./use-automations";
@@ -55,7 +55,7 @@ export function AutomationDetail({ job, now, pending, edit, onChat, onPause, onD
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-13 text-fg-muted">
         <span role="status"><AutomationStatus job={job} now={now} /></span>
         <span className="inline-flex items-center gap-1.5">
-          {deploy ? <Rocket size={15} /> : <ShieldCheck size={15} />}
+          <AutomationKindIcon kind={spec.kind} size={15} />
           {deploy ? t("静态站点发布") : t("只读巡检")}
         </span>
         <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">

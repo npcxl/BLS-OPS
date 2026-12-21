@@ -1,4 +1,6 @@
 mod ai;
+mod database;
+pub use database::*;
 mod mail;
 mod mail_view;
 pub(crate) mod notify;
@@ -658,14 +660,19 @@ fn rows(c: &Connection, sql: &str) -> Result<Vec<Value>> {
         .collect()
 }
 
+fn watch_rows(c: &Connection) -> Result<Vec<Value>> {
+    rows(c,"SELECT json_object('id',id,'serverId',server_id,'path',path,'source',source,
+            'enabled',enabled,'threshold',threshold,'ai',ai!='','mail',mail,'lastRead',last_read,'issue',issue,
+            'channels',json(channels),'lastEvent',last_event,
+            'database',json(CASE WHEN source='database' THEN cursor END),'revision',revision,
+            'wafReady',json_extract(cursor,'$.wafReady'),'checked',json_extract(cursor,'$.checked'),'faults',json_extract(cursor,'$.faults')) FROM security_watch ORDER BY enabled DESC,path")
+}
+
 #[tauri::command]
 pub fn security_snapshot(state: State<'_, AppState>) -> Result<Value, String> {
     ipc((|| {
         let c = state.db.open()?;
-        let watches=rows(&c,"SELECT json_object('id',id,'serverId',server_id,'path',path,'source',source,
-            'enabled',enabled,'threshold',threshold,'ai',ai!='','mail',mail,'lastRead',last_read,'issue',issue,
-            'channels',json(channels),'lastEvent',last_event,
-            'wafReady',json_extract(cursor,'$.wafReady'),'checked',json_extract(cursor,'$.checked'),'faults',json_extract(cursor,'$.faults')) FROM security_watch ORDER BY enabled DESC,path")?;
+        let watches = watch_rows(&c)?;
         let incidents=rows(&c,"SELECT json_object('id',i.id,'serverId',i.server_id,'watchId',i.watch_id,
             'signal',signal,'ip',address,'basis',basis,'site',site,'route',route,'severity',severity,'status',status,
             'count',count,'firstSeen',first_seen,'lastSeen',last_seen,'mutedUntil',muted_until,'evidence',json(evidence),

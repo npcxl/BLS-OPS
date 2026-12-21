@@ -86,7 +86,7 @@ fn scheduled(c: &Connection) -> Result<Vec<Job>> {
     let now = AppDb::now();
     let mut stmt = c.prepare(
         "SELECT id,server_id,binding,revision,source,path,cursor,threshold,mail,ai!='',last_read,issue,last_attempt
-        FROM security_watch WHERE enabled=1 AND last_attempt<?1 ORDER BY last_attempt LIMIT 12",
+        FROM security_watch WHERE enabled=1 AND last_attempt<?1 - CASE WHEN source='database' THEN 45000 ELSE 0 END ORDER BY last_attempt LIMIT 12",
     )?;
     let jobs = stmt
         .query_map([now - 15000], |r| {
@@ -111,6 +111,9 @@ fn scheduled(c: &Connection) -> Result<Vec<Job>> {
 }
 
 async fn read(state: &AppState, j: &Job) -> Result<Value> {
+    if j.source == "database" {
+        return database::poll(state, &j.server, &j.binding, &j.cursor, &j.id, &j.revision).await;
+    }
     let candidates = {
         let c = state.db.open()?;
         ensure!(
@@ -155,7 +158,7 @@ struct Observation {
 
 fn record(c: &Connection, j: &Job, event: Sample, now: i64) -> Result<bool> {
     let Sample(signal, ip, basis, site, route, reference, slot, amount) = event;
-    let health = signal.starts_with("collection_") || service_source(&j.source);
+    let health = j.source == "database" || signal.starts_with("collection_") || service_source(&j.source);
     let previous = c
         .query_row(
             "SELECT id,count,severity,evidence,muted_until,baseline FROM security_incident
@@ -251,6 +254,71 @@ fn record(c: &Connection, j: &Job, event: Sample, now: i64) -> Result<bool> {
     Ok(changed)
 }
 
+fn save_database(c: &Connection, j: &Job, report: Result<Value>, now: i64) -> Result<()> {
+    let mut h: database::History = serde_json::from_str(&j.cursor)?;
+    if let Err(e) = h.verify(c) {
+        c.execute("UPDATE security_watch SET issue=?2 WHERE id=?1", params![j.id,e.to_string()])?;
+        return Ok(());
+    }
+    let mut point: database::Point = match report {
+        Ok(v) => serde_json::from_value(v)?,
+        Err(e) => {
+            if h.failed_at > 0 && (1..=105000).contains(&(now - h.failed_at)) {
+                record(c, j, Sample("database_collection".into(), String::new(), String::new(),
+                    "连接与可用性".into(), String::new(), "采集失败，状态未知".into(), now / 60000 * 60, 1), now)?;
+            }
+            h.failed_at = now;
+            c.execute("UPDATE security_watch SET issue=?2,cursor=?3,last_event=coalesce((SELECT max(last_seen) FROM security_incident WHERE watch_id=?1),0) WHERE id=?1",
+                params![j.id,e.to_string(),serde_json::to_string(&h)?])?;
+            return Ok(());
+        }
+    };
+    let continuous = j.issue.is_empty() && h.failed_at == 0 && h.history.last()
+        .is_some_and(|p| (1..=105000).contains(&(now - p.at)));
+    if continuous {
+        c.execute("UPDATE security_incident SET status='recovered' WHERE watch_id=?1 AND signal='database_collection' AND status IN ('open','ack')",[&j.id])?;
+    }
+    h.failed_at = 0;
+    point.at = now;
+    for (metric, breach) in h.update(point, continuous) {
+        if let Some(reference) = breach {
+            record(c, j, Sample("database_threshold".into(), String::new(), String::new(),
+                metric, String::new(), reference, now / 60000 * 60, 1), now)?;
+        } else {
+            c.execute("UPDATE security_incident SET status='recovered' WHERE watch_id=?1 AND signal='database_threshold' AND site=?2 AND status IN ('open','ack')",
+                params![j.id,metric])?;
+        }
+    }
+    h.faults = c.query_row("SELECT count(*) FROM security_incident WHERE watch_id=?1 AND status IN ('open','ack')", [&j.id], |r| r.get(0))?;
+    c.execute("UPDATE security_watch SET cursor=?2,last_read=?3,issue='',last_event=coalesce((SELECT max(last_seen) FROM security_incident WHERE watch_id=?1),0) WHERE id=?1",
+        params![j.id,serde_json::to_string(&h)?,now])?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn verify_database_polls(c: &mut Connection) -> Result<()> {
+    let sample = |n| Ok(json!({"values":{"latency":1.0,"tables":n}}));
+    let failure = || Err(anyhow::anyhow!("test"));
+    let count = |c: &Connection, signal: &str| c.query_row(
+        "SELECT count(*) FROM security_incident WHERE signal=?1 AND status='open'", [signal], |r| r.get::<_,i64>(0));
+    let now = AppDb::now();
+    assert!(scheduled(c)?.is_empty());
+    for (i,(report,alerts,failures)) in [
+        (sample(1),1,0), (failure(),1,0), (failure(),1,1),
+        (sample(0),1,1), (Ok(json!({"values":{"latency":1.0}})),1,0),
+        (sample(0),1,0), (sample(0),0,0),
+    ].into_iter().enumerate() {
+        c.execute("UPDATE security_watch SET last_attempt=0", [])?;
+        let job = scheduled(c)?.pop().unwrap();
+        save_database(c, &job, report, now + (i as i64 + 1)*60000)?;
+        assert_eq!(count(c,"database_threshold")?, alerts);
+        assert_eq!(count(c,"database_collection")?, failures);
+        assert!(!save(c, &job, sample(1))?);
+    }
+    assert_eq!(c.query_row("SELECT count(*) FROM notify_job",[],|r| r.get::<_,i64>(0))?, 0);
+    Ok(())
+}
+
 fn save(c: &mut Connection, j: &Job, report: Result<Value>) -> Result<bool> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM security_watch WHERE id=?1 AND revision=?2 AND enabled=1 AND cursor=?3 AND last_attempt=?4)",
@@ -259,6 +327,11 @@ fn save(c: &mut Connection, j: &Job, report: Result<Value>) -> Result<bool> {
         return Ok(false);
     }
     let now = AppDb::now();
+    if j.source == "database" {
+        save_database(&tx, j, report, now)?;
+        tx.commit()?;
+        return Ok(true);
+    }
     let mut notify = false;
     let parsed = report.and_then(|v| {
         let rows = samples(&v)?;

@@ -1256,6 +1256,106 @@ describe("结构化服务列表与右侧服务详情（service-list.v1 / service
     expect(stripDuplicateServiceTables(dupMarkdown, [])).toBe(dupMarkdown);
   });
 
+  it("服务卡分开统计运行、启用和未知，搜索与列表缩短后仍能清除筛选", async () => {
+    const items = (["running", "running", "failed", "unknown", "enabled", "restarting"] as const)
+      .map((status, index) => makeItem({ serviceId: "demo-" + index, name: "demo-" + index, status, statusText: status }));
+    const list = makeList(items);
+    const { holder, rerender } = await mount(<ServiceListCard list={list} />);
+    const filter = (key: string) => byTestId(holder, "service-filter-" + key);
+    await act(async () => filter("running").click());
+    expect(holder.querySelectorAll('[role="listitem"]')).toHaveLength(2);
+    expect(filter("running").textContent).toContain("2");
+    expect(filter("enabled").textContent).toContain("1");
+    expect(filter("restarting").textContent).toContain("1");
+    const input = holder.querySelector<HTMLInputElement>('input[aria-label="搜索服务"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "demo-3");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(filter("all").textContent).toContain("1");
+    expect(filter("unknown").textContent).toContain("1");
+    expect(filter("running").textContent).toContain("0");
+    await act(async () => filter("unknown").click());
+    expect(holder.querySelector('[role="listitem"]')?.getAttribute("data-service-id")).toBe("demo-3");
+    await rerender(<ServiceListCard list={{ ...list, items: items.slice(0, 2) }} />);
+    expect(filter("unknown").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => byTestId(holder, "service-filter-clear").click());
+    expect(holder.querySelectorAll('[role="listitem"]')).toHaveLength(2);
+    expect(mockedApi.extremeServiceActionPrepare).not.toHaveBeenCalled();
+    expect(mockedApi.extremeServiceActionExecute).not.toHaveBeenCalled();
+  });
+
+  it("服务卡列表缩短时仍能退出原来的异常筛选", async () => {
+    const items = Array.from({ length: 6 }, (_, i) => makeItem({ serviceId: "demo-" + i, status: i ? "running" : "failed" }));
+    const { holder, rerender } = await mount(<ServiceListCard list={makeList(items)} />);
+    await act(async () => byTestId(holder, "service-filter-issue").click());
+    await rerender(<ServiceListCard list={makeList(items.slice(1))} />);
+    expect(byTestId(holder, "service-filter-issue").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => byTestId(holder, "service-filter-all").click());
+    expect(holder.querySelectorAll('[role="listitem"]')).toHaveLength(5);
+  });
+
+  it("从新标签查看服务详情时高亮正确的服务器，切走便取消高亮", async () => {
+    const item = makeItem();
+    useExtremeStore.setState({
+      paneView: "split", paneTab: "services:00000000-0000-4000-8000-000000000002",
+      serviceDetailTargetByWorkspace: { "ws-1": { service: item, nonce: 1 } },
+    });
+    const { holder } = await mount(<ServiceListCard list={makeList([item])} />);
+    const selected = () => holder.querySelector('[role="listitem"]')?.getAttribute("data-selected");
+    expect(selected()).toBe("true");
+    act(() => useExtremeStore.setState({
+      paneTab: "services", serviceDetailTargetByWorkspace: {
+        "ws-1": { service: { ...item, serverId: "srv-b" }, nonce: 2 },
+      },
+    }));
+    expect(selected()).toBeNull();
+    act(() => useExtremeStore.setState({
+      paneTab: "files", serviceDetailTargetByWorkspace: { "ws-1": { service: item, nonce: 3 } },
+    }));
+    expect(selected()).toBeNull();
+  });
+
+  it("服务操作菜单只响应当前行，按 Esc 还原焦点，点击卡内其他区域或过滤后不残留", async () => {
+    const items = Array.from({ length: 7 }, (_, i) => makeItem({
+      serviceId: "svc-" + i, name: "row-" + i, kind: "systemd",
+      target: { kind: "systemd", unit: "demo-" + i + ".service" },
+    }));
+    const { holder } = await mount(<ServiceListCard list={makeList(items)} sessionId="sess-a" />);
+    const more = byTestId(holder, "service-more-btn-svc-0");
+    const menu = () => holder.querySelector<HTMLElement>('[role="menu"]');
+    const search = holder.querySelector<HTMLInputElement>('input[aria-label="搜索服务"]')!;
+    await act(async () => more.click());
+    expect(menu()).toBeTruthy();
+    await act(async () => {
+      search.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(menu()).toBeNull();
+    await act(async () => more.click());
+    await act(async () => search.focus());
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(search);
+    more.focus();
+    const key = (target: Element, value: string) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+    });
+    await key(more, "ArrowDown");
+    const actions = holder.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    expect(actions.length).toBeGreaterThan(1);
+    expect(document.activeElement).toBe(actions[0]);
+    await key(actions[0], "ArrowUp");
+    expect(document.activeElement).toBe(actions[actions.length - 1]);
+    await key(document.activeElement!, "Escape");
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(more);
+    await act(async () => more.click());
+    await act(async () => byTestId(holder, "service-filter-issue").click());
+    await act(async () => byTestId(holder, "service-filter-all").click());
+    expect(menu()).toBeNull();
+    expect(mockedApi.extremeServiceActionPrepare).not.toHaveBeenCalled();
+    expect(mockedApi.extremeServiceActionExecute).not.toHaveBeenCalled();
+  });
+
   it("长列表支持搜索与状态筛选、右栏当前选中行高亮，以及「查看日志」直达日志标签", async () => {
     const items = Array.from({ length: 6 }, (_, i) =>
       makeItem({

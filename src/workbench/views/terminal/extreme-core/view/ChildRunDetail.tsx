@@ -1,3 +1,4 @@
+import { UsageSource } from "./UsageSource";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { opsApi } from "@/api/ops-api";
@@ -70,7 +71,7 @@ export function ChildRunDetail({ taskId, step, onRetry }: {
           </li>
         ))}
       </ol>
-      {step.childUsage && <p className="text-fg-muted">{t("子任务用量（估算）")} · {step.childUsage.requests} × · ↑ {step.childUsage.inputTokens} · ↓ {step.childUsage.outputTokens}</p>}
+      {step.childUsage && <p className="text-fg-muted"><UsageSource child usage={step.childUsage} /> · {step.childUsage.requests} × · ↑ {step.childUsage.inputTokens} · ↓ {step.childUsage.outputTokens}</p>}
       {live && !stopping && (
         <form onSubmit={(ev) => { ev.preventDefault(); void action("steer"); }} className="space-y-1">
           <input className="w-full rounded-md border border-line bg-transparent px-2 py-1.5 text-12" disabled={busy}

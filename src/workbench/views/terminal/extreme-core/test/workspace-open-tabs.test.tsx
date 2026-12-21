@@ -29,6 +29,7 @@ async function renderPanel({
   tabs = ["logs", "files", "attachments", "terminal", "changes"],
   onTabChange = vi.fn(),
   onOpenPaneTab = vi.fn(),
+  onOpenAddress = vi.fn(),
   onCloseTab = vi.fn(),
 }: {
   view?: "split" | "expanded";
@@ -36,6 +37,7 @@ async function renderPanel({
   tabs?: WorkspacePane[];
   onTabChange?: (next: WorkspacePane) => void;
   onOpenPaneTab?: (next: WorkspacePane) => void;
+  onOpenAddress?: React.ComponentProps<typeof WorkspacePanel>["onOpenAddress"];
   onCloseTab?: (id: WorkspacePane) => void;
 } = {}) {
   const holder = document.createElement("div");
@@ -58,6 +60,7 @@ async function renderPanel({
         terminalTab="output"
         onTabChange={onTabChange}
         onOpenPaneTab={onOpenPaneTab}
+        onOpenAddress={onOpenAddress}
         onCloseTab={onCloseTab}
         onTerminalTabChange={vi.fn()}
         onWidthChange={vi.fn()}
@@ -91,6 +94,63 @@ async function renderPanel({
 }
 
 describe("WorkspacePanel 顶栏样式与已打开标签浮窗", () => {
+  it("常用入口编辑只改变本机排序，重开后继续生效并可恢复默认", async () => {
+    const tab = "new:00000000-0000-4000-8000-000000000011";
+    const key = "bls-ops.workspace-shortcuts.v1";
+    const click = async (parent: HTMLElement, text: string) => {
+      const target = Array.from(parent.querySelectorAll("button")).find(b =>
+        b.textContent?.trim() === text || b.getAttribute("aria-label") === text);
+      expect(target, text).toBeTruthy();
+      await act(async () => target!.click());
+    };
+    try {
+      const first = await renderPanel({ tab, tabs: [tab] });
+      await click(first.holder, "自定义常用入口");
+      await click(first.holder, "侧边聊天");
+      await click(first.holder, "Docker 容器");
+      await click(first.holder, "完成");
+      expect(first.onTabChange).not.toHaveBeenCalled();
+      const next = await renderPanel({ tab, tabs: [tab] });
+      const names = () => Array.from(next.holder.querySelectorAll("section .grid button")).slice(0, 4).map(b => b.textContent);
+      expect(names()).toEqual(["终端", "浏览器", "远程文件", "Docker 容器"]);
+      await click(next.holder, "自定义常用入口");
+      await click(next.holder, "恢复默认");
+      await click(next.holder, "完成");
+      expect(names()).toEqual(["侧边聊天", "终端", "浏览器", "远程文件"]);
+      await click(next.holder, "SQL 查询");
+      expect(next.onTabChange).toHaveBeenCalledWith(tab.replace("new:", "sql:"), tab);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it.each(["split", "expanded"] as const)("新标签仅在提交有效地址后定位到当前会话 (%s)", async (view) => {
+    const tab = "new:00000000-0000-4000-8000-000000000001";
+    const open = vi.fn().mockResolvedValue(true);
+    const { holder } = await renderPanel({ view, tab, tabs: ["files", tab], onOpenAddress: open });
+    expect(holder.querySelectorAll('button[aria-label="新建标签页"]')).toHaveLength(1);
+    const input = holder.querySelector<HTMLInputElement>('input[aria-label^="搜索工具"]')!;
+    const type = async (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const submit = async () => act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    for (const value of ["nginx.conf", "file:///private", "javascript:void(0)", "https://user:pass@example.test"]) {
+      await type(value);
+      await submit();
+    }
+    await type("https://example.test/docs");
+    expect(open).not.toHaveBeenCalled();
+    await submit();
+    expect(open).toHaveBeenCalledWith({ kind: "website", url: "https://example.test/docs" }, tab);
+    await type("/etc/sample.conf");
+    await submit();
+    expect(open).toHaveBeenLastCalledWith({ kind: "directory", path: "/etc/sample.conf", sessionId: "sess-1" }, tab);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["split", "expanded"] as const)("在已打开标签右侧提供唯一的服务监控入口 (%s)", async (view) => {
     const open = vi.fn();
     const { holder } = await renderPanel({ view, onOpenPaneTab: open });

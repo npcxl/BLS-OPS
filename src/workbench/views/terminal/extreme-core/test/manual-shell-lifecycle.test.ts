@@ -80,3 +80,20 @@ it("reuses one opening request and releases both listeners on a failed open", as
   expect(first).toHaveBeenCalledOnce();
   expect(second).toHaveBeenCalledOnce();
 });
+
+it("same SSH session, two terminal tabs: closing one leaves the other channel untouched", async () => {
+  const a = "w#terminal:a";
+  const b = "w#terminal:b";
+  await Promise.all([ensureManualShell(a, "same-session"), ensureManualShell(b, "same-session")]);
+  const first = manualShellId(a);
+  const second = manualShellId(b);
+  expect(first).toBeTruthy();
+  expect(second).toBeTruthy();
+  expect(first).not.toBe(second);
+  expect(io.sshShellOpen).toHaveBeenCalledTimes(2);
+  disposeManualShell(a);
+  expect(io.sshShellClose).toHaveBeenCalledExactlyOnceWith(first);
+  expect(manualShellId(b)).toBe(second);
+  expect(await ensureManualShell(b, "same-session")).toBe(true);
+  expect(io.sshShellOpen).toHaveBeenCalledTimes(2);
+});

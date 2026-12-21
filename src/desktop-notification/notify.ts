@@ -56,7 +56,7 @@ function notifyCollapsed(): void {
   pushDesktopNotification({
     id: COLLAPSE_NOTICE_ID,
     tone: "info",
-    source: i18n.t("超能模式"),
+    source: "Work",
     time: i18n.t("刚刚"),
     title: i18n.t("还有任务在后台运行"),
     body: i18n.t("{{count}} 个任务尚未完成，收起窗口不会中断它们。", {

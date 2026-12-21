@@ -39,6 +39,98 @@ async function open() {
   await act(async () => root.render(<Page />));
 }
 describe("安全中心值守任务", () => {
+  it("分组收起仍显示未解决数，搜索会展开命中任务，清空后保留折叠偏好", async () => {
+    data.watches.push({ ...source, id: "dock", path: "docker:*", source: "docker", checked: 2, faults: 0 });
+    data.incidents = [{ id: "alert", serverId: "s", watchId: "dock", status: "open", signal: "container_exit" } as Incident];
+    await open();
+    const group = () => document.querySelector<HTMLButtonElement>('button[aria-expanded][aria-controls*="watch-group"]')!;
+    expect(group().getAttribute("aria-expanded")).toBe("true");
+    await act(async () => group().click());
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    expect(group().textContent).toContain("未解决 1");
+    expect(document.querySelectorAll("li")).toHaveLength(1);
+    await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+    await click("查看全部值守任务");
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="搜索服务器、服务或日志"]')!;
+    async function input(value: string) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value);
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await input("docker");
+    expect(document.querySelector("li")?.textContent).toContain("Docker");
+    await input("");
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => group().click());
+    expect(document.querySelectorAll("li")).toHaveLength(2);
+    expect(document.querySelector('li')?.textContent).not.toContain("异常 0");
+  });
+
+  it("按来源分开任务、目标、事件和操作记录，已移除的数据库仍可查看历史", async () => {
+    const now = Date.now();
+    data.watches.push({ ...source, id: "db", source: "database", serverId: "db:orders", path: "database",
+      database: { name: "订单库", engine: "MySQL", profileId: "orders", binding: "v", metrics: [], history: [] } },
+      { ...source, id: "net", source: "firewall", path: "/var/log/kern.log" },
+      { ...source, id: "container", source: "docker", path: "docker:*" });
+    const incident: Incident = { id: "login", serverId: "s", watchId: "w", signal: "ssh_failure", status: "open", severity: 1,
+      firstSeen: now, lastSeen: now, count: 2, ip: "", basis: "", site: "", route: "", evidence: [],
+      mutedUntil: 0, assessment: "", aiState: "", baseline: 0, delivery: "" };
+    data.incidents = [incident, { ...incident, id: "slow", serverId: "db:orders", watchId: "db", signal: "database_threshold" },
+      { ...incident, id: "old", serverId: "db:removed", watchId: "removed", signal: "database_collection", status: "closed" }];
+    data.history = ["s","db:orders",""].map((serverId, i) => ({serverId, time: now, action: "pause", detail: ["服务器记录","数据库记录","全局记录"][i]}));
+    await open();
+    const panel = () => document.querySelector('[role="tabpanel"]')!.textContent;
+    const tab = (index: number) => act(async () => document.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index].click());
+    expect(Array.from(document.querySelectorAll('[role="tabpanel"] ul'), el => el.getAttribute("aria-label")))
+      .toEqual(["服务与容器", "登录与账号", "网络与 Web 安全", "数据库值守"]);
+    await click("仅看数据库");
+    expect(document.querySelectorAll("li")).toHaveLength(1);
+    expect(panel()).toContain("订单库");
+    expect(panel()).not.toContain("SSH");
+    await click("选择数据库");
+    expect(document.querySelector('[role=listbox]')?.textContent).not.toContain("Example");
+    await act(async () => document.querySelectorAll<HTMLButtonElement>('[role=option]')[1].click());
+    await click("仅看服务器");
+    expect(document.querySelectorAll("li")).toHaveLength(3);
+    expect(panel()).not.toContain("订单库");
+    await tab(1);
+    expect(panel()).toContain("SSH 认证失败");
+    expect(panel()).not.toContain("数据库指标超限");
+    await click("仅看数据库");
+    expect(panel()).toContain("数据库指标超限");
+    expect(panel()).not.toContain("SSH 认证失败");
+    await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+    await click("返回事件列表");
+    expect(find("仅看数据库")?.getAttribute("aria-pressed")).toBe("true");
+    await click("历史记录");
+    expect(panel()).toContain("数据库采集失败");
+    await tab(3);
+    expect(panel()).toContain("数据库记录");
+    expect(panel()).not.toContain("服务器记录");
+    expect(panel()).not.toContain("全局记录");
+    await click("全部值守类型");
+    expect(panel()).toContain("全局记录");
+    expect(panel()).toContain("服务器记录");
+  });
+
+  it("数据库分类直接新建数据库值守，切换到服务器之前不读取服务器日志", async () => {
+    data.channels = [];
+    await open();
+    await click("仅看数据库");
+    expect(document.body.textContent).toContain("尚未创建数据库值守");
+    await click("新建值守");
+    expect(find("数据库值守")?.getAttribute("aria-pressed")).toBe("true");
+    expect(securityApi.databaseTargets).toHaveBeenCalledTimes(1);
+    expect(securityApi.probe).not.toHaveBeenCalled();
+    await click("服务器值守");
+    expect(securityApi.probe).toHaveBeenCalledTimes(1);
+    await click("数据库值守");
+    expect(securityApi.databaseTargets).toHaveBeenCalledTimes(1);
+    expect(securityApi.watchDatabase).not.toHaveBeenCalled();
+  });
+
   it("分类标签使用项目页同款图标导航，键盘切换同步选中态", async () => {
     await open();
     const tabs = document.querySelectorAll<HTMLButtonElement>('.page-tabs--category [role="tab"]');
@@ -62,7 +154,7 @@ describe("安全中心值守任务", () => {
     await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
     expect(document.body.textContent).toContain("服务器是否在线尚未确认");
     expect(document.body.textContent).not.toContain("ops_ssh_waiting");
-    expect(find("连接服务器")).toBeTruthy();
+    expect(find("一键重连")).toBeTruthy();
     expect(securityApi.watch).not.toHaveBeenCalled();
     expect(securityApi.inspect).not.toHaveBeenCalled();
   });
@@ -339,6 +431,118 @@ describe("安全中心值守任务", () => {
     expect(vi.mocked(securityApi.watch).mock.calls.map(([v]) => v.source)).toEqual(["audit", "docker", "docker"]);
   });
 
+  it("数据库单次概览、指标原因、来源分布和多次采样的慢查询增量可独立核对", async () => {
+    const metrics = [
+      { key: "latency", title: "连接耗时", unit: "ms", limit: 1500 },
+      { key: "slow", title: "累计慢查询", unit: "", limit: null },
+      { key: "lag", title: "最大复制延迟", unit: "s", limit: 60 },
+      { key: "clientSessions", title: "按来源统计连接", unit: "", limit: null },
+      { key: "repeatRate", title: "单一指纹最高执行频率", unit: "次/s", limit: 20 },
+    ].map(m => ({ ...m, group: "会话与慢查询" }));
+    const point = { at: Date.now(), values: { latency: 123, slow: 43, clientSessions: 4, repeatRate: 30 },
+      reasons: { lag: "noChannels" }, clients: [{ ip: "10.1.1.4", count: 4 }], hot: [{ id: "aabb3344", calls: 1800, rate: 30 }] };
+    data.watches = [{ ...source, serverId: "db:p", source: "database", checked: 4, database: {
+      profileId: "p", name: "mysql", engine: "MySQL", binding: "b1", history: [point], metrics,
+    } }];
+    await open();
+    expect(document.body.textContent).not.toContain("部分指标未采集");
+    await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+    expect(document.querySelector('[role="img"][aria-label*="连接耗时"]')).toBeTruthy();
+    expect(document.body.textContent).toContain("未配置复制通道");
+    expect(document.body.textContent).toContain("10.1.1.4");
+    expect(document.body.textContent).toContain("aabb3344");
+    expect(document.body.textContent).not.toContain("本轮新增 43");
+    data.watches[0].database!.history.unshift({ at: point.at - 60000, values: { latency: 99, slow: 38 } });
+    await click("刷新");
+    expect(document.body.textContent).toContain("本轮新增 5");
+    data.watches[0].database!.history[0].values.slow = 55;
+    await click("刷新");
+    expect(document.body.textContent).not.toContain("本轮新增 5");
+  });
+
+  it("确认后自动连接，重试时保留同一份配置且失败不创建任务", async () => {
+    data.watches = [];
+    data.channels = [];
+    useDomainStore.setState({ servers: [] });
+    vi.mocked(securityApi.databaseTargets).mockResolvedValue([{
+      profileId: "p", binding: "v1", name: "Demo", engine: "MySQL", endpoint: "demo.test:3306",
+      metrics: [{ group: "连接与可用性", key: "latency", title: "连接耗时", unit: "ms", limit: 1500 }],
+    }]);
+    let reject!: (e: Error) => void;
+    const pending = new Promise<{ id: string }>((_, fail) => { reject = fail; });
+    vi.mocked(securityApi.watchDatabase).mockReturnValueOnce(pending);
+    await open();
+    await click("新建值守");
+    await click("数据库值守");
+    await click("开启值守");
+    expect(securityApi.inspectDatabase).not.toHaveBeenCalled();
+    expect(securityApi.watchDatabase).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(document.body.textContent).toContain("正在自动连接");
+    const [, progress] = vi.mocked(securityApi.watchDatabase).mock.calls[0];
+    await act(async () => progress!(2));
+    expect(document.body.textContent).toContain("第 2/3 次连接");
+    await act(async () => progress!(3));
+    expect(document.body.textContent).toContain("第 3/3 次连接");
+    await act(async () => reject(new Error("数据库连接中断，请检查网络和服务状态（已尝试 3 次）")));
+    expect(document.body.textContent).toContain("已尝试 3 次");
+    expect(document.body.textContent).not.toContain("正在自动连接");
+    expect(securityApi.watchDatabase).toHaveBeenCalledTimes(1);
+    expect(securityApi.watch).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Demo");
+    expect(data.watches).toHaveLength(0);
+  });
+
+  it("数据库值守只读预览、确认保存、读取失败只重试读取，任务支持检查和暂停", async () => {
+    const target = { profileId: "p", binding: "v1", name: "Local", engine: "SQLite", endpoint: "demo.db", metrics: [
+      { group: "连接与可用性", key: "latency", title: "连接耗时", unit: "ms", limit: 1500 },
+      { group: "容量与对象", key: "tables", title: "用户表数量", unit: "", limit: null },
+    ] };
+    const point = { at: Date.now(), values: { latency: 2 } };
+    data.watches = [];
+    data.channels = [];
+    useDomainStore.setState({ servers: [] });
+    vi.mocked(securityApi.databaseTargets).mockResolvedValue([target]);
+    vi.mocked(securityApi.inspectDatabase).mockResolvedValue(point);
+    vi.mocked(securityApi.watchDatabase).mockImplementation(async () => {
+      data.watches = [{ ...source, id: "db1", serverId: "db:p", path: "database", source: "database", revision: "rev",
+        database: { ...target, history: [{ ...point, at: point.at - 60000 }, point] }, checked: 1, faults: 0 }];
+      vi.mocked(securityApi.snapshot).mockRejectedValueOnce(new Error("offline"));
+      return { id: "db1" };
+    });
+    await open();
+    await click("新建值守");
+    await click("数据库值守");
+    expect(securityApi.inspectDatabase).not.toHaveBeenCalled();
+    await click("检查一次");
+    expect(document.body.textContent).toContain("2 ms");
+    expect(document.body.textContent).toContain("未取得读数");
+    await click("云资源值守");
+    await click("数据库值守");
+    expect(securityApi.databaseTargets).toHaveBeenCalledTimes(1);
+    await click("开启值守");
+    expect(securityApi.watchDatabase).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]')!.click());
+    expect(securityApi.watchDatabase).toHaveBeenCalledWith(expect.objectContaining({
+      profileId: "p", binding: "v1", rules: { latency: 1500, tables: null }, ai: false, channels: [],
+    }), expect.any(Function));
+    expect(document.body.textContent).toContain("已保存，列表刷新失败");
+    await click("重试读取");
+    expect(securityApi.watchDatabase).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("采样趋势");
+    expect(document.body.textContent).toContain("部分指标未采集");
+    expect(document.body.textContent).not.toContain("新日志未确认");
+    expect(document.querySelector('[role="img"][aria-label*="连接耗时"]')).toBeTruthy();
+    await click("检查一次");
+    expect(securityApi.inspectDatabase).toHaveBeenCalledTimes(2);
+    expect(securityApi.inspect).not.toHaveBeenCalled();
+    await click("暂停");
+    await click("重新启用");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Local");
+    expect(securityApi.watchDatabase).toHaveBeenCalledTimes(1);
+    expect(securityApi.probe).not.toHaveBeenCalled();
+  });
+
   it("未添加服务器也能查看数据库和云资源入口，不触发采集或创建任务", async () => {
     data.watches = [];
     data.channels = [];
@@ -348,8 +552,9 @@ describe("安全中心值守任务", () => {
     expect(find("服务器值守")?.getAttribute("aria-pressed")).toBe("true");
     await click("数据库值守");
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector('[role="status"]')?.textContent).toContain("待接入");
-    expect(dialog.textContent).toContain("OPS 中已保存的数据库连接");
+    expect(dialog.textContent).toContain("未找到可值守的连接");
+    expect(securityApi.inspectDatabase).not.toHaveBeenCalled();
+    expect(securityApi.watchDatabase).not.toHaveBeenCalled();
     await click("云资源值守");
     expect(dialog.textContent).toContain("云数据库实例");
     expect(find("云资源值守")?.getAttribute("aria-pressed")).toBe("true");
@@ -578,6 +783,9 @@ describe("安全中心值守任务", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     await i18n.changeLanguage("zh-CN");
     data = { watches: [{ ...source, lastRead: Date.now() }], incidents: [], model: null, mail: null, history: [] };
+    vi.spyOn(securityApi, "databaseTargets").mockResolvedValue([]);
+    vi.spyOn(securityApi, "inspectDatabase").mockResolvedValue({ at: Date.now(), values: {} });
+    vi.spyOn(securityApi, "watchDatabase").mockResolvedValue({ id: "db1" });
     vi.spyOn(securityApi, "snapshot").mockImplementation(async () => structuredClone(data));
     vi.spyOn(securityApi, "action").mockImplementation(async (id, action) => {
       if (action === "pause") data.watches.find((w) => w.id === id)!.enabled = 0;
@@ -674,7 +882,7 @@ describe("安全中心值守任务", () => {
     expect(action).toHaveBeenCalledWith("team", "test");
   });
 
-  it("安全中心普通图标仅给线条上色，品牌图标保留原图，均不带底板", async () => {
+  it("安全中心普通线性图标跟随文字颜色，品牌图标保留原图，均不带底板", async () => {
     data.watches = (["auth", "nginx", "docker", "kubernetes", "firewall", "waf"] as const)
       .map((kind, index) => ({ ...source, source: kind, id: String(index), path: kind + ":demo" }));
     await open();
@@ -687,7 +895,7 @@ describe("安全中心值守任务", () => {
       if (["docker", "nginx", "kubernetes"].includes(icon.dataset.securityIcon!)) {
         expect(svg.innerHTML).toContain("fill=");
       } else {
-        expect(icon.className).toContain("text-");
+        expect(icon.className).toContain("text-current");
         expect(svg.getAttribute("stroke")).toBe("currentColor");
         expect(svg.getAttribute("fill")).toBe("none");
         expect(svg.innerHTML).not.toMatch(/gradient/i);

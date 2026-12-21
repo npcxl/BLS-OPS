@@ -374,6 +374,56 @@ describe("turn-wait-state 状态交接纯函数", () => {
 });
 
 describe("流式正文与等待提示统一交接验收", () => {
+  it("同一条回复补齐任务编号时，已显示的思考行不闪断", async () => {
+    vi.useFakeTimers();
+    const message: ExtremeMessage = { id: "pending", role: "assistant", text: "" };
+    const props = { workspaceId: "ws-1", asking: true, messages: [message] };
+    const { holder, rerender } = await mountMessages(props);
+    await act(async () => { vi.advanceTimersByTime(220); });
+    const loader = holder.querySelector('[data-testid="extreme-thinking"]');
+    expect(loader?.textContent).toBe("思考中");
+    const task = makeTask([], { runtimePhase: "model_requesting" });
+    await rerender({ ...props, messages: [{ ...message, taskId: task.id }], tasks: { [task.id]: task } });
+    expect(holder.querySelector('[data-testid="extreme-thinking"]')).toBe(loader);
+    await rerender({ ...props, messages: [{ ...message, taskId: task.id, text: "检查完成" }], tasks: { [task.id]: { ...task, runtimePhase: null } } });
+    expect(holder.textContent).not.toContain("思考中");
+  });
+
+  it("已结束或中断的补充不会继续显示正在处理", async () => {
+    vi.useFakeTimers();
+    const message: ExtremeMessage = { id: "finished", role: "assistant", text: "", taskId: "task-1", awaitingReply: true };
+    const { holder, rerender } = await mountMessages({
+      asking: false, messages: [message], tasks: { "task-1": makeTask([], { status: "done" }) },
+    });
+    expect(holder.querySelector(".extreme-core-reply-wait")).toBeNull();
+    await rerender({ asking: true, messages: [{ ...message, interrupted: "failed" }] });
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(holder.textContent).toContain("回复中断");
+    expect(holder.querySelector(".extreme-core-reply-wait")).toBeNull();
+  });
+
+  it("服务卡到达后仍在请求模型时有且仅有一行进度，正文接管后消失", async () => {
+    vi.useFakeTimers();
+    const task = makeTask([makeStep()], { runtimePhase: "model_requesting" });
+    const parts: MessagePart[] = [
+      { kind: "plan", id: "plan", taskId: task.id, plan: makePlan("done") },
+      ...finishToolBatch([{ kind: "step", id: "s0", taskId: task.id, stepIndex: 0 }], task.id),
+      { kind: "service-list", id: "services", taskId: task.id, list: {
+        type: "service-list.v1", listId: "demo", taskId: task.id, title: "服务列表",
+        serverName: "demo", sessionId: "sess-1", items: [], verifiedAt: 1,
+      } },
+    ];
+    const message: ExtremeMessage = { id: "answer", role: "assistant", text: "", taskId: task.id, parts };
+    const { holder, rerender } = await mountMessages({ asking: true, messages: [message], tasks: { [task.id]: task } });
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect(holder.querySelector('[data-testid="service-list-card"]')).toBeTruthy();
+    expect(holder.querySelectorAll(".extreme-core-reply-wait")).toHaveLength(1);
+    expect(holder.textContent).toContain("正在整理结果");
+    await rerender({ asking: true, messages: [{ ...message, text: "本次检查", parts: [...parts,
+      { kind: "text", id: "final", text: "本次检查" }] }], tasks: { [task.id]: { ...task, runtimePhase: null } } });
+    expect(holder.querySelector(".extreme-core-reply-wait")).toBeNull();
+  });
+
   it("命令成功后再次请求模型，思考提示独占一行，展开命令时仍在最后", async () => {
     vi.useFakeTimers();
     const parts = finishToolBatch([{ kind: "step", id: "s0", taskId: "task-1", stepIndex: 0 }], "task-1");

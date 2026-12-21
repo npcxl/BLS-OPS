@@ -69,14 +69,14 @@ export async function notifyTaskOutcome(
   pushDesktopNotification({
     id: `extreme-${task.id}`,
     tone: task.status === "done" ? "success" : "danger",
-    source: i18n.t("超能模式"),
+    source: "Work",
     time: i18n.t("刚刚"),
     title: task.title,
     body:
       task.result ||
       (task.status === "done"
-        ? i18n.t("任务已执行完成，点击回到超能模式查看结果。")
-        : i18n.t("任务执行失败，点击回到超能模式查看详情。")),
+        ? i18n.t("任务已执行完成，点击回到 Work 查看结果。")
+        : i18n.t("任务执行失败，点击回到 Work 查看详情。")),
     durationMs: 9000,
     action: task.serverId
       ? {

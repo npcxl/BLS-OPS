@@ -65,7 +65,32 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     await act(async () => root.render(<ExtremeCoreView />));
     expect(holder.querySelector('[aria-label="在此数据库新建任务"]')?.parentElement?.textContent).toContain(db.name);
     expect(holder.querySelector("[data-extreme-composer] textarea")).toBe(input());
-    expect(holder.querySelector('[aria-label="查询工作区"]')?.textContent).toContain("订单库");
+    const intro = holder.querySelector(".extreme-core-intro")!;
+    expect(intro.textContent).toContain("订单库");
+    expect(intro.querySelector("h1")?.textContent).toContain("下一步，交给超能。");
+    expect(holder.querySelector(".extreme-core-composer-meta [data-db-engine]")).toBeTruthy();
+    expect(intro.querySelector("button")?.textContent).toContain("打开查询工作区（可选）");
+    expect(holder.querySelector('aside[aria-label="查询工作区"]')).toBeNull();
+    expect(holder.querySelector('[data-testid="rail-pane-terminal"]')).toBeNull();
+    for (const tab of ["query", "objects", "history", "monitor", "connection"]) {
+      expect(holder.querySelector('[data-testid="rail-pane-' + tab + '"]')?.getAttribute("aria-pressed")).toBe("false");
+    }
+    const tools = Array.from(holder.querySelectorAll(".extreme-core-composer-meta button"))
+      .find(button => button.textContent === "任务工具") as HTMLButtonElement;
+    await act(async () => tools.click());
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("运维诊断");
+    await act(async () => Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "查询历史")!.click());
+    expect(holder.querySelector('[data-testid="rail-pane-history"]')?.getAttribute("aria-pressed")).toBe("true");
+    await click('[data-testid="rail-pane-history"]');
+    await click('.extreme-core-intro [aria-expanded="false"]');
+    expect(holder.querySelector('aside[aria-label="查询工作区"]')?.textContent).toContain("订单库");
+    expect(holder.querySelector('[data-testid="rail-pane-query"]')?.getAttribute("aria-pressed")).toBe("true");
+    await click('[data-testid="rail-pane-history"]');
+    expect(holder.querySelector('[data-testid="rail-pane-history"]')?.getAttribute("aria-pressed")).toBe("true");
+    await click('[data-testid="rail-pane-history"]');
+    expect(state().paneView).toBe("hidden");
+    expect(query).not.toHaveBeenCalled();
     expect(holder.querySelector('[data-db-engine="sqlite"][aria-expanded] svg')).toBeTruthy();
     await click('[data-db-engine="sqlite"][aria-label*="查看连接信息"]');
     expect(holder.querySelector('aside[aria-label="查询工作区"]')?.textContent).toContain("运维诊断");
@@ -81,6 +106,8 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     const original = '[role="option"][aria-label*="列出表 · 订单库"]';
     await click('[role="option"][aria-label*="查看服务 · ali"]');
     expect(state().sessionId).toBe("ssh-1");
+    expect(holder.querySelector('[data-testid="rail-pane-terminal"]')).toBeTruthy();
+    expect(holder.querySelector('[data-testid="rail-pane-query"]')).toBeNull();
     await click(original);
     expect(state().sessionId).toBeNull();
     expect(input().value).toBe("草稿");
@@ -106,9 +133,12 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     expect(ai.mock.calls[1][0]).toContainEqual({ role: "assistant", content: "已收到" });
     await click('[aria-label="在此数据库新建任务"]');
     expect(state().workspaceId).not.toBe(first);
+    expect(holder.querySelector('aside[aria-label="查询工作区"]')).toBeNull();
+    expect(holder.querySelector(".extreme-core-intro")).toBeTruthy();
     expect(state().messages).toEqual([]);
     expect(holder.querySelectorAll('[aria-label="在此数据库新建任务"]')).toHaveLength(1);
     await click(original);
+    expect(state().paneView).toBe("split");
     const reject = Array.from(holder.querySelectorAll("button")).find(b => b.textContent === "拒绝执行");
     await act(async () => reject!.click());
     expect(query).not.toHaveBeenCalled();

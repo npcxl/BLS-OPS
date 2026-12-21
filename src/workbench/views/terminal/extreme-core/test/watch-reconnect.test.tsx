@@ -50,6 +50,7 @@ beforeEach(async () => {
   }));
   vi.spyOn(opsApi, "sshConnectMonitor").mockImplementation(async args => connected(args.serverId!));
   vi.spyOn(opsApi, "sshDisconnect").mockResolvedValue(undefined);
+  vi.spyOn(opsApi, "getServer").mockImplementation(async id => servers.find(h => h.id === id) ?? null);
   vi.spyOn(opsApi, "sshStatus").mockResolvedValue(true);
   vi.spyOn(opsApi, "trustKnownHost").mockResolvedValue(null);
   root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -61,7 +62,204 @@ afterEach(() => {
   useSessionStore.setState(sessions, true);
   useDomainStore.setState(original, true);
   useExtremeStore.setState(work, true);
+  vi.useRealTimers();
+  localStorage.removeItem("bls-ops.security-auto-reconnect.v1");
   vi.unstubAllGlobals();
+});
+
+const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const auto = () => button("自动重连")!;
+const enableAuto = async () => {
+  await click("自动重连");
+  expect(auto().getAttribute("aria-pressed")).toBe("true");
+};
+
+it("自动重连需主动开启，按服务器去重，认证失败停止，网络异常最多尝试三次", async () => {
+  vi.useFakeTimers();
+  vi.mocked(opsApi.sshConnectMonitor).mockImplementation(async a => {
+    throw new Error(a.serverId === "beta" ? "认证失败，网络超时" : "网络超时");
+  });
+  await open();
+  await advance(8000);
+  expect(opsApi.sshConnectMonitor).not.toHaveBeenCalled();
+  await enableAuto();
+  await advance(2999);
+  expect(opsApi.sshConnectMonitor).not.toHaveBeenCalled();
+  await advance(1);
+  await advance(10);
+  const ids = () => vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId);
+  expect(ids()).toEqual(["alpha", "beta"]);
+  await advance(10000);
+  await advance(30000);
+  await advance(90000);
+  expect(ids()).toEqual(["alpha", "beta", "alpha", "alpha"]);
+  expect(button("重试失败项")).toBeTruthy();
+  await click("异常报告");
+  expect(document.body.textContent).toContain("认证失败");
+});
+
+it("按筛选开启后仍可在详情关闭，后台自动连接成功须等待实际采集", async () => {
+  vi.useFakeTimers();
+  await open();
+  await search("alpha");
+  await enableAuto();
+  await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+  expect(auto().getAttribute("aria-pressed")).toBe("true");
+  await click("自动重连");
+  await advance(6000);
+  expect(opsApi.sshConnectMonitor).not.toHaveBeenCalled();
+  await enableAuto();
+  await advance(3000);
+  expect(vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId)).toEqual(["alpha"]);
+  expect(document.body.textContent).toContain("等待采集");
+  expect(useExtremeStore.getState().sessionId).toBe("working");
+  watches.forEach(w => { w.issue = ""; w.lastRead = Date.now(); });
+  await click("刷新");
+  expect(document.body.textContent).not.toContain("等待采集");
+  expect(opsApi.sshDisconnect).not.toHaveBeenCalled();
+});
+
+it("自动重连跳过未确认中断、数据库、主动断开、暂停和读取权限错误", async () => {
+  vi.useFakeTimers();
+  watches = [watch("a", "alpha"), watch("b", "beta", { issue: "SSH 执行中断，结果未确认" }),
+    watch("c", "paused"), watch("db", "db:demo", { source: "database" }),
+    watch("d", "beta", { issue: "无权读取日志" })];
+  await open();
+  await enableAuto();
+  await act(async () => useExtremeStore.setState({ manualDisconnects: { alpha: true } }));
+  watches[2].enabled = 0;
+  await advance(3000);
+  await advance(65000);
+  expect(opsApi.sshConnectMonitor).not.toHaveBeenCalled();
+  await click("仅看数据库");
+  expect(auto()).toBeUndefined();
+});
+
+it("自动重连不接受新指纹，目标变化后不拨号，保留人工处理入口", async () => {
+  vi.useFakeTimers();
+  vi.mocked(opsApi.sshConnectMonitor).mockResolvedValue({
+    ...connected("alpha"), status: "host_key_unknown", challenge_host: "jump.test", challenge_port: 2222,
+  });
+  await open();
+  await enableAuto();
+  vi.mocked(opsApi.getServer).mockImplementation(async id => id === "beta"
+    ? { ...servers[1], host: "changed.test" } : servers[0]);
+  await advance(3000);
+  await advance(60000);
+  expect(vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId)).toEqual(["alpha"]);
+  expect(opsApi.trustKnownHost).not.toHaveBeenCalled();
+  expect(useSessionStore.getState().challenge).toBeNull();
+  expect(useSessionStore.getState().sessions).toEqual({});
+  await click("异常报告");
+  expect(document.body.textContent).toContain("主机指纹");
+  expect(document.body.textContent).toContain("连接配置已变化");
+});
+
+it("等待自动重连时手动接管，旧计时器不再拨号", async () => {
+  vi.useFakeTimers();
+  watches = [watch("a", "alpha")];
+  vi.mocked(opsApi.sshConnectMonitor).mockRejectedValueOnce(new Error("连接超时"));
+  await open();
+  await enableAuto();
+  await advance(3000);
+  expect(document.body.textContent).toContain("等待自动重连");
+  await click("重试失败项");
+  await advance(31000);
+  expect(opsApi.sshConnectMonitor).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toContain("等待采集");
+});
+
+it("关闭自动重连撤销在途连接，迟到的成功不能恢复值守", async () => {
+  vi.useFakeTimers();
+  watches = [watch("a", "alpha")];
+  let done!: (result: ReturnType<typeof connected>) => void;
+  vi.mocked(opsApi.sshConnectMonitor).mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));
+  await open();
+  await enableAuto();
+  await advance(3000);
+  const id = vi.mocked(opsApi.sshConnectMonitor).mock.calls[0][0].sessionId;
+  await click("自动重连");
+  expect(opsApi.sshDisconnect).toHaveBeenCalledWith(id);
+  await act(async () => done(connected("alpha")));
+  await advance(61000);
+  expect(useSessionStore.getState().sessions).toEqual({});
+  expect(opsApi.sshConnectMonitor).toHaveBeenCalledTimes(1);
+  expect(button("一键重连")).toBeTruthy();
+});
+
+it("记住本机选择，后台值守避开对话正在重连的服务器，复用存活连接", async () => {
+  vi.useFakeTimers();
+  watches = [watch("a", "alpha"), watch("b", "beta")];
+  await open();
+  await enableAuto();
+  expect(localStorage.getItem("bls-ops.security-auto-reconnect.v1")).not.toMatch(/alpha\.test|cred-alpha/);
+  function Background({ chat }: { chat: string | null }) {
+    useSecurityCenter(false, chat);
+    return null;
+  }
+  await act(async () => root.render(<Background chat="alpha" />));
+  await advance(3000);
+  expect(vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId)).toEqual(["beta"]);
+  await act(async () => {
+    useSessionStore.getState().register({ sessionId: "live", serverId: "alpha", tabId: "terminal", title: "alpha" });
+    useSessionStore.getState().setStatus("live", "connected");
+    root.render(<Background chat={null} />);
+  });
+  await advance(3000);
+  expect(opsApi.sshStatus).toHaveBeenCalledWith("live");
+  expect(opsApi.sshConnectMonitor).toHaveBeenCalledTimes(1);
+  expect(opsApi.sshDisconnect).not.toHaveBeenCalled();
+});
+
+it("覆盖不足与需检查只重连筛选内的 SSH 问题，不把采集失败当作断线", async () => {
+  watches = [
+    watch("a", "alpha"), watch("b", "beta", { issue: "OPS 未收到 SSH 执行结果，服务器状态未确认" }),
+    watch("b2", "beta", { issue: "SSH 执行中断，结果未确认" }),
+    watch("permission", "other", { issue: "当前 SSH 账号无权读取日志" }),
+    watch("paused", "paused", { enabled: 0 }),
+    watch("db", "db:demo", { source: "database", issue: "SSH 连接已断开" }),
+  ];
+  await open();
+  await click("需检查4");
+  expect(button("一键重连")).toBeTruthy();
+  expect(opsApi.sshConnectMonitor).not.toHaveBeenCalled();
+  await click("异常报告");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("服务器状态未确认");
+  const retry = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent?.includes("一键重连"));
+  expect(retry).toBeTruthy();
+  await act(async () => retry!.click());
+  expect(vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId)).toEqual(["beta"]);
+  expect(document.body.textContent).toContain("等待采集");
+  await click("覆盖不足 5");
+  await click("等待 SSH 1");
+  await click("一键重连");
+  expect(vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId)).toEqual(["beta", "alpha"]);
+  await click("仅看数据库");
+  expect(button("一键重连")).toBeUndefined();
+  expect(opsApi.sshDisconnect).not.toHaveBeenCalled();
+});
+
+it("详情一键重连只处理当前服务器，SSH 执行中断仍提示状态未确认", async () => {
+  watches[0].issue = "SSH 执行中断，结果未确认";
+  await open();
+  await act(async () => document.querySelector<HTMLButtonElement>("li button")!.click());
+  expect(document.body.textContent).toContain("服务器状态未确认");
+  await click("一键重连");
+  expect(vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId)).toEqual(["alpha"]);
+  expect(document.body.textContent).toContain("等待采集");
+  expect(useExtremeStore.getState()).toMatchObject({ serverId: "other", sessionId: "working" });
+  expect(opsApi.sshDisconnect).not.toHaveBeenCalled();
+});
+
+it("事件页可直接重连当前来源，权限错误、数据库、暂停任务不进入重连批次", async () => {
+  watches = [watch("missing", "alpha"), watch("perm", "beta", { issue: "日志无权读取" }),
+    watch("off", "paused", { enabled: 0 }), watch("db", "db:p", { source: "database" })];
+  await open();
+  await act(async () => document.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click());
+  await click("一键重连");
+  expect(vi.mocked(opsApi.sshConnectMonitor).mock.calls.map(([a]) => a.serverId)).toEqual(["alpha"]);
+  expect(document.body.textContent).toContain("等待采集");
 });
 
 it("四条等待任务只连接两台服务器，双击不重复且不离开安全中心，等待真实采集", async () => {

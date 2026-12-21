@@ -119,6 +119,11 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
     return input.hasSteps ? "正在整理结果" : "思考中";
   }
 
+  // A service card can arrive after the batch boundary, before the closing reply.
+  if (input.latestPartKind === "service-list" && input.runtimePhase === "model_requesting") {
+    return input.hasSteps ? "正在整理结果" : "思考中";
+  }
+
   if (input.latestPartKind === "tool-batch-end") {
     // 纯文字轮次没有任务步骤：不再挂「正在整理结果」，避免收尾时反复闪动。
     return input.hasSteps === false ? null : "正在整理结果";

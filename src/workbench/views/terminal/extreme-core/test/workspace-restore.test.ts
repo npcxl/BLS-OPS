@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { persistExtremeState, useExtremeStore } from "@/stores/extreme-store";
+import { paneKind, paneScope, toolTab, persistExtremeState, useExtremeStore, type WorkspaceTool, type NewWorkspaceTab } from "@/stores/extreme-store";
 import { readLastWorkspaces, readWorkspaces } from "../workspace-history";
 
 /**
@@ -275,6 +275,44 @@ describe("右栏标签页按对话隔离", () => {
     store().closePane("files");
     expect(store().paneView).toBe("hidden");
     expect(store().paneLists[id]).toEqual([]);
+  });
+
+  it.each(["files", "logs", "terminal", "browser", "sidechat", "sql", "docker", "changes",
+    "plan", "attachments", "monitor", "services"] as WorkspaceTool[])("同类标签独立创建、定位、关闭 · %s", tool => {
+    enter("srv-multi", "demo", "session-multi");
+    const owner = store().ensureWorkspace()!;
+    const launch = () => {
+      const blank: NewWorkspaceTab = ("new:" + crypto.randomUUID()) as NewWorkspaceTab;
+      store().openPane(blank);
+      const id = toolTab(tool, blank);
+      store().setPaneTab(id, blank);
+      return id;
+    };
+    const a = launch();
+    const b = launch();
+    expect(a).not.toBe(b);
+    expect(paneKind(a)).toBe(tool);
+    const first = paneScope(owner, a);
+    const second = paneScope(owner, b);
+    expect(first).not.toBe(second);
+    store().setBrowserUrl(first, "https://a.example.test/");
+    store().setBrowserUrl(second, "https://b.example.test/");
+    store().setLogSource(first, { kind: "journal", unit: "a", label: "a" });
+    store().setLogSource(second, { kind: "journal", unit: "b", label: "b" });
+    store().setRemotePath(first, "/a");
+    store().setRemotePath(second, "/b");
+    const order = store().paneLists[owner];
+    store().setPaneTab(a);
+    expect(store().paneLists[owner]).toEqual(order);
+    store().closePane(a);
+    expect(store().paneTab).toBe(b);
+    expect(store().paneMru[owner]).not.toContain(a);
+    expect(store().browserByWorkspace[first]).toBeUndefined();
+    expect(store().browserByWorkspace[second]).toBe("https://b.example.test/");
+    expect(store().logSourceByWorkspace[first]).toBeUndefined();
+    expect(store().logSourceByWorkspace[second]?.label).toBe("b");
+    expect(store().remotePathByWorkspace[first]).toBeUndefined();
+    expect(store().remotePathByWorkspace[second]).toBe("/b");
   });
 
   it("两条对话各自恢复标签、浏览器地址与日志来源", () => {

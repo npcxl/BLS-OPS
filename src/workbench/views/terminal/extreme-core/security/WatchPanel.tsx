@@ -18,6 +18,7 @@ import { ChannelPicker, NotificationPanel } from "./NotificationPanel";
 import { SecurityIcon } from "./SecurityIcon";
 import { describeTarget, isService, presets, WatchTargetField } from "./WatchTargets";
 import { WatchTargets, useWatchTargets } from "./PresetWatch";
+import { DatabaseWatchForm } from "./DatabaseWatch";
 import { WatchSources } from "./WatchSources";
 import { QuickWatch, kindFor } from "./QuickWatch";
 
@@ -52,11 +53,13 @@ export function WatchPanel({ center, editing, onAddServer }: {
   const navigate = (key: Mode) => {
     if (key !== mode) setPanes(previous => [key, ...previous.filter(v => paneKey(v) !== paneKey(key))]);
   };
-  const [target, setTarget] = useState(watch?.serverId || center.server ||
+  const [target, setTarget] = useState(watch?.serverId || servers.find(s => s.id === center.server)?.id ||
     servers.find((s) => s.id === active)?.id || (servers.length === 1 ? servers[0].id : ""));
   const host = servers.find((s) => s.id === target);
   const [busy, setBusy] = useState(false);
   const close = () => { center.edit(null); center.setRequest(""); };
+  const databaseFirst = center.scope === "database" || center.server.startsWith("db:");
+  const databaseForm = <DatabaseWatchForm center={center} existing={watch} busy={busy} setBusy={setBusy} />;
   const serverForm = <>
     {servers.length ? <Field label={t("服务器")}>
       <Select ariaLabel={t("选择服务器")} value={target} disabled={busy || !!watch}
@@ -91,7 +94,7 @@ export function WatchPanel({ center, editing, onAddServer }: {
     width={600} busy={busy} onClose={close} closeOnBackdrop={false}>
     <div className="flex min-w-0 flex-col gap-4 pb-2 text-13">
       {!!center.request && <p className="break-words rounded-lg bg-fg/[0.045] p-3 leading-6">{t("来自对话")} · {center.request}</p>}
-      {watch ? serverForm : <WatchSources busy={busy}>{serverForm}</WatchSources>}
+      {watch ? watch.source === "database" ? databaseForm : serverForm : <WatchSources initial={databaseFirst ? "database" : "server"} busy={busy} database={databaseForm}>{serverForm}</WatchSources>}
     </div>
   </Modal>;
 }
@@ -125,7 +128,7 @@ function WatchForm({ center, server, mode, existing, busy, setBusy, close, repor
   const lock = useRef(false);
   const initial = service ? "nginx" : /登录|ssh/i.test(request) ? "auth" : "access";
   const [form, setForm] = useState<WatchRequest>({
-    serverId: server, source: existing?.source ?? initial, path: existing?.path ?? presets[initial].path,
+    serverId: server, source: existing?.source === "database" ? initial : existing?.source ?? initial, path: existing?.path ?? presets[initial].path,
     threshold: existing?.threshold ?? 20, ai: !!existing?.ai,
     channels: existing?.channels ?? (data.channels ? [] : undefined),
     mail: existing?.mail ?? (/邮件|邮箱/.test(request) && data.mail ? 2 : 0),

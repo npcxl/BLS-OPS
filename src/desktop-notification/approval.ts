@@ -180,7 +180,7 @@ function compose(
   switch (notice.phase) {
     case "sending":
       return {
-        source: t("超能模式 · 需要确认"),
+        source: t("Work · 需要确认"),
         tone: "warning",
         title: t("确认{{what}}", { what: notice.operation }),
         body: t("正在提交…"),
@@ -189,7 +189,7 @@ function compose(
       };
     case "allowed":
       return {
-        source: t("超能模式 · 已处理"),
+        source: t("Work · 已处理"),
         tone: "success",
         title: t("已允许 · 正在执行"),
         body: [notice.operation, where].filter(Boolean).join("\n"),
@@ -198,7 +198,7 @@ function compose(
       };
     case "denied":
       return {
-        source: t("超能模式 · 已处理"),
+        source: t("Work · 已处理"),
         tone: "info",
         title: t("已拒绝 · 此步骤未执行"),
         body: [notice.operation, where].filter(Boolean).join("\n"),
@@ -207,7 +207,7 @@ function compose(
       };
     case "failed":
       return {
-        source: t("超能模式 · 需要确认"),
+        source: t("Work · 需要确认"),
         tone: "danger",
         title: t("确认没有送达"),
         body: [
@@ -224,7 +224,7 @@ function compose(
       };
     default:
       return {
-        source: t("超能模式 · 需要确认"),
+        source: t("Work · 需要确认"),
         tone: notice.risk === "danger" ? "danger" : "warning",
         title: t("确认{{what}}", { what: notice.operation }),
         body: [notice.impact, where, t("5 分钟内未确认，任务将自动停止。")]

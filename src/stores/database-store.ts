@@ -276,6 +276,7 @@ function isRedisProfile(get: () => DatabaseAssetState, profileId: string): boole
  */
 const redisConnectInFlight = new Map<string, Promise<void>>();
 const sqlConnectInFlight = new Map<string, Promise<DbSessionInfo | null>>();
+let profileRequest = 0;
 const connectionEpoch = new Map<string, number>();
 const statusRevision = new Map<string, number>();
 const metadataRequests = new Map<string, symbol>();
@@ -375,11 +376,19 @@ export const useDatabaseStore = create<DatabaseAssetState>()((set, get) => ({
     }),
 
   refreshProfiles: async () => {
+    const request = ++profileRequest;
+    const before = get().profiles;
     set({ loadingProfiles: true, profileError: null });
     try {
       const profiles = await databaseApi.listProfiles();
+      if (request !== profileRequest) return;
+      // A save/delete committed during this read. Re-read local metadata so a
+      // stale list cannot undo the change or drop unrelated profiles on first load.
+      if (before !== get().profiles) return get().refreshProfiles();
       set({ profiles, loadingProfiles: false });
     } catch (error) {
+      if (request !== profileRequest) return;
+      if (before !== get().profiles) return get().refreshProfiles();
       set({ loadingProfiles: false, profileError: toDbError(error) });
     }
   },

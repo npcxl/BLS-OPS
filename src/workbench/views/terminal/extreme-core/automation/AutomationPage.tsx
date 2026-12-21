@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Automation } from "@/api/work-automation";
-import { ChevronRight, Clock, Plus, RefreshCw, Rocket, ShieldCheck } from "@/components/icons";
+import { ChevronRight, Plus, RefreshCw, Workflow } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SearchField } from "@/components/ui/input";
@@ -9,7 +9,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { AutomationDetail } from "./AutomationDetail";
-import { AutomationStatus, isHistory, scheduleTime } from "./AutomationStatus";
+import { AutomationKindIcon, AutomationStatus, isHistory, scheduleTime } from "./AutomationStatus";
 import { frequencyNames, frequencyOf } from "./schedule";
 import { useLocalMinute } from "./AutomationTimePicker";
 import { emptySpec } from "./request";
@@ -43,24 +43,23 @@ export function AutomationPage({ controller, onChat, onNew }: {
     setError("");
   }, [selected?.id]);
 
-  const filters = ([
-    ["all", t("全部")], ["running", t("执行中")], ["scheduled", t("待执行")],
-    ["draft", t("待确认")], ["paused", t("已暂停")], ["history", t("历史记录")],
-  ] as const).map(([key, label]) => ({
-    key, label, count: key === "all" ? jobs.length : jobs.filter((job) => category(job) === key).length,
-  }));
-  const active = filters.some((f) => f.key === filter && f.count) ? filter : "all";
   const keyword = query.trim().toLowerCase();
   const serverFor = (spec: Automation["spec"]) => workspaces.find(
     (w) => w.id === spec.workspaceId && w.serverId === spec.serverId);
-  const visible = selected ? [] : jobs.filter((job) => {
-    if (active !== "all" && category(job) !== active) return false;
+  const matching = jobs.filter((job) => {
     if (!keyword) return true;
     const { spec } = job;
     const workspace = serverFor(spec);
     return [spec.title, spec.repo, spec.target, spec.fileName, workspace?.server, workspace?.host]
       .some((text) => text?.toLowerCase().includes(keyword));
-  }).sort((a, b) => {
+  });
+  const filters = ([
+    ["all", t("全部")], ["running", t("执行中")], ["scheduled", t("待执行")],
+    ["draft", t("待确认")], ["paused", t("已暂停")], ["history", t("历史记录")],
+  ] as const).map(([key, label]) => ({
+    key, label, count: key === "all" ? matching.length : matching.filter((job) => category(job) === key).length,
+  }));
+  const visible = selected ? [] : matching.filter(job => filter === "all" || category(job) === filter).sort((a, b) => {
     const rank = (job: Automation) => filters.findIndex((f) => f.key === category(job));
     return rank(a) - rank(b) || (isHistory(a) ? b.updatedAt - a.updatedAt :
       (a.dueAt || Infinity) - (b.dueAt || Infinity) || a.updatedAt - b.updatedAt);
@@ -98,12 +97,14 @@ export function AutomationPage({ controller, onChat, onNew }: {
         {selected ? (
           <nav className="mr-auto flex min-w-0 items-center gap-1 text-13 text-fg-muted">
             <Button className="-ml-2 px-2" aria-label={t("查看全部自动化任务")} onClick={() => select(null)}>
-              {t("自动化任务")}
+              <Workflow size={16} aria-hidden="true" />{t("自动化任务")}
             </Button>
             <ChevronRight size={13} />
             <span className="ml-1">{t("任务详情")}</span>
           </nav>
-        ) : <h1 className="mr-auto text-[19px] font-semibold">{t("自动化任务")}</h1>}
+        ) : <h1 className="mr-auto flex items-center gap-2 text-[19px] font-semibold">
+          <Workflow size={20} aria-hidden="true" />{t("自动化任务")}
+        </h1>}
         <Tooltip label={t("刷新")}>
           <Button className="w-[30px] p-0" onClick={() => void reload()} disabled={refreshing}
             aria-busy={refreshing} aria-label={t("刷新")}>
@@ -123,19 +124,19 @@ export function AutomationPage({ controller, onChat, onNew }: {
           </div>
         </div>
       ) : (
-        <div ref={list} className="min-h-0 flex-1 overflow-y-auto"
+        <div ref={list} className="-mt-1 min-h-0 flex-1 scroll-pt-1 overflow-y-auto pt-1"
           onScroll={(e) => { listPosition.current = e.currentTarget.scrollTop; }}>
           <div className={cn(width, "pb-8")}>
-            {!jobs.length ? <div className="flex flex-col items-center gap-3 py-16 text-center">
-              <Clock size={26} className="text-fg-muted" />
+            {!jobs.length && filter === "all" && !query ? <div className="flex flex-col items-center gap-3 py-16 text-center">
+              <Workflow size={28} aria-hidden="true" className="text-fg-muted" />
               <h2 className="text-14 font-medium">{t("安排一次巡检或发布")}</h2>
               <p className="max-w-md text-13 leading-6 text-fg-muted">{t("也可以在对话里附上 ZIP 或 Git 地址，说「明天下午五点更新到 /opt/my-app/dist，检查通过再替换」。")}</p>
               {!workspaces.some((w) => w.serverId) && <Button variant="secondary" onClick={onNew}>{t("先连接服务器")}</Button>}
             </div> : <>
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1" role="group" aria-label={t("任务状态")}>
-                  {filters.filter((f) => f.count).map(({ key, label, count }) => (
-                    <Button key={key} size="sm" aria-pressed={active === key} onClick={() => setFilter(key)}
+                  {filters.filter((f) => f.count || f.key === filter || f.key === "all").map(({ key, label, count }) => (
+                    <Button key={key} size="sm" aria-pressed={filter === key} onClick={() => setFilter(key)}
                       className="gap-1.5 aria-pressed:bg-fg/[0.07] aria-pressed:text-fg">
                       {label}<span className="text-11 tabular-nums opacity-65">{count}</span>
                     </Button>
@@ -144,35 +145,38 @@ export function AutomationPage({ controller, onChat, onNew }: {
                 <SearchField containerClassName="min-w-0 flex-1 basis-48 max-w-72" value={query}
                   onChange={setQuery} aria-label={t("搜索任务、服务器或发布目录")} placeholder={t("搜索任务、服务器或发布目录")} />
               </div>
-              {!visible.length && <p className="py-10 text-center text-13 text-fg-muted">{t("没有匹配的任务")}</p>}
-              <ul className="divide-y divide-line/50">
+              {!visible.length && <div className="space-y-2 py-10 text-center text-13 text-fg-muted">
+                <p role="status">{t("没有匹配的任务")}</p>
+                <Button variant="secondary" size="sm" onClick={() => { setFilter("all"); setQuery(""); }}>
+                  {t("清除筛选")}
+                </Button>
+              </div>}
+              <ul className="@container divide-y divide-line/50">
                 {visible.map((job) => {
                   const { spec, dueAt } = job;
                   const deploy = spec.kind === "deploy";
                   const server = serverFor(spec)?.server || t("原对话不可用");
+                  const frequency = frequencyOf(spec.schedule);
+                  const subtitle = [server, deploy ? t("静态站点发布") : t("只读巡检"),
+                    frequency !== "once" && t(frequencyNames[frequency]), deploy && spec.target].filter(Boolean).join(" · ");
                   return (
                     <li key={job.id}>
                       <button type="button" onClick={() => select(job.id)}
-                        className="group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-4 text-left transition-colors hover:bg-fg/[0.04] focus-visible:bg-fg/[0.04]">
-                        <span className="shrink-0 text-fg-muted">
-                          {deploy ? <Rocket size={17} /> : <ShieldCheck size={17} />}
+                        className="group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-3.5 text-left transition-colors hover:bg-fg/[0.04] focus-visible:bg-fg/[0.04] focus-visible:outline-2 focus-visible:outline-accent">
+                        <span className="grid size-6 shrink-0 place-items-center text-fg-muted transition-colors group-hover:text-fg group-focus-visible:text-fg">
+                          <AutomationKindIcon kind={spec.kind} />
                         </span>
-                        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-1">
-                          <span className="min-w-0 flex-1 basis-48">
-                            <span className="block truncate text-14 font-medium">{spec.title || t("未命名任务")}</span>
-                            <span className="mt-1 block truncate text-12 text-fg-muted">
-                              {[server, deploy ? t("静态站点发布") : t("只读巡检"), deploy && spec.target,
-                                frequencyOf(spec.schedule)!=="once" && t(frequencyNames[frequencyOf(spec.schedule)])].filter(Boolean).join(" · ")}
-                            </span>
+                        <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_fit-content(43%)] items-center gap-x-4 gap-y-1 @[600px]:grid-cols-[minmax(0,1fr)_auto_8rem]">
+                          <span className="min-w-0">
+                            <span className="block truncate text-14 font-medium" title={spec.title}>{spec.title || t("未命名任务")}</span>
+                            <span className="mt-1 block truncate text-12 text-fg-muted" title={subtitle}>{subtitle}</span>
                           </span>
-                          <span className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1">
-                            <span className="text-12 tabular-nums text-fg-muted">
-                              {dueAt ? scheduleTime(dueAt, i18n.language) : t("待设置时间")}
-                            </span>
-                            <span className="flex min-w-[76px] justify-end"><AutomationStatus job={job} now={now} /></span>
+                          <span className="order-last col-span-2 text-12 tabular-nums text-fg-muted @[600px]:order-none @[600px]:col-span-1">
+                            {dueAt ? scheduleTime(dueAt, i18n.language) : t("待设置时间")}
                           </span>
+                          <span className="inline-flex min-w-0 justify-end"><AutomationStatus job={job} now={now} /></span>
                         </span>
-                        <ChevronRight size={14} className="shrink-0 text-fg-subtle transition-transform motion-safe:group-hover:translate-x-0.5" />
+                        <ChevronRight size={14} className="hidden shrink-0 text-fg-subtle transition-transform @[480px]:inline motion-safe:group-hover:translate-x-0.5" />
                       </button>
                     </li>
                   );

@@ -133,7 +133,7 @@ export interface AgentStep {
   rollback?: string | null;
   impact?: string | null;
   elapsedMs: number;
-  /** Estimated child-agent usage; separate from the parent context window. */
+  /** Child-agent usage by source; separate from the parent context window. */
   childUsage?: TokenUsage | null;
   childRun?: ChildRun | null;
   /** 子任务绑定的服务器；主 Agent 自己的步骤为空。 */
@@ -207,6 +207,13 @@ export interface TokenUsage {
   requests: number;
   inputTokens: number;
   outputTokens: number;
+  /** Missing on older snapshots, whose counts were entirely estimated. */
+  byModel?: ModelUsage[];
+}
+
+export interface ModelUsage extends Omit<TokenUsage, "byModel"> {
+  model: string;
+  estimated: boolean;
 }
 
 /** 最近一次请求的构成（token）。 */
@@ -334,6 +341,7 @@ export type AgentEventKind =
   | "text_delta"
   | "context_compacting"
   | "context_usage"
+  | "model_usage"
   | "child_progress"
   | "tool_started"
   | "tool_output"

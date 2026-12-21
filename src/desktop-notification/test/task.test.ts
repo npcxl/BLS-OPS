@@ -64,10 +64,24 @@ describe("任务结果通知", () => {
     expect(bridge.push.mock.calls[0][0]).toMatchObject({
       id: "extreme-hidden-task",
       tone: "success",
-      // 文案跟随界面语言（测试固定英文），不能在通知里漏中文。
-      source: i18n.t("超能模式"),
+      source: "Work",
       durationMs: 9000,
     });
+  });
+
+  it.each(["zh-CN", "en"])("通知来源和默认结果文案使用 Work · %s", async language => {
+    const previous = i18n.language;
+    try {
+      await i18n.changeLanguage(language);
+      for (const status of ["done", "failed"] as const) {
+        await notifyTaskOutcome({ ...card(language + status, status), result: "" });
+        expect(bridge.push).toHaveBeenLastCalledWith(expect.objectContaining({
+          source: "Work", body: expect.stringContaining("Work"),
+        }));
+      }
+    } finally {
+      await i18n.changeLanguage(previous);
+    }
   });
 
   it("失败也是同一条路径，带 danger 样式", async () => {

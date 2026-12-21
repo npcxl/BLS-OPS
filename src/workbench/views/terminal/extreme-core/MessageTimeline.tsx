@@ -11,7 +11,7 @@
  * * 滚动时按"当前阅读到哪一轮"高亮，长回复仍算同一轮；
  * * 刻度多到放不下时刻度区自己滚动，当前高亮始终可见。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import LineSidebar from "@/components/ui/line-sidebar";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -275,6 +275,13 @@ export function MessageTimeline({
     }
   }, [controlledActive]);
 
+  const jumpFrame = useRef<number | null>(null);
+  const cancelJump = useCallback(() => {
+    if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
+    jumpFrame.current = null;
+  }, []);
+  useLayoutEffect(() => cancelJump, [workspaceId, cancelJump]);
+
   /**
    * 跳到某一轮：只在聊天容器里滚。
    *
@@ -285,12 +292,16 @@ export function MessageTimeline({
     (turn: Turn, isLast: boolean) => {
       const box = scrollRef.current;
       if (!box) return;
+      cancelJump();
+      const motion: ScrollBehavior = box.closest('[data-motion="reduced"]') ||
+        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
       setActiveId(turn.id);
       if (isLast) {
         onJumpToBottom?.();
         stick.current = true;
-        requestAnimationFrame(() => {
-          box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+        jumpFrame.current = requestAnimationFrame(() => {
+          jumpFrame.current = null;
+          if (scrollRef.current === box && stick.current) box.scrollTo({ top: box.scrollHeight, behavior: motion });
         });
         return;
       }
@@ -303,17 +314,19 @@ export function MessageTimeline({
       };
       const existing = box.querySelector<HTMLElement>(selector);
       if (existing) {
-        scrollToElement(existing, "smooth");
+        scrollToElement(existing, motion);
         return;
       }
       if (onEnsureMessage?.(turn.id)) {
-        requestAnimationFrame(() => {
+        jumpFrame.current = requestAnimationFrame(() => {
+          jumpFrame.current = null;
+          if (scrollRef.current !== box || stick.current) return;
           const mounted = box.querySelector<HTMLElement>(selector);
           if (mounted) scrollToElement(mounted, "auto");
         });
       }
     },
-    [onEnsureMessage, onJumpToBottom, scrollRef, stick],
+    [cancelJump, onEnsureMessage, onJumpToBottom, scrollRef, stick],
   );
 
   /**

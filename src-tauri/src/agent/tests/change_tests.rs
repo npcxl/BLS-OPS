@@ -240,6 +240,7 @@ impl AgentIo for ChangeIo {
                 Some(content) => {
                     on_delta(&content, None);
                     Ok(ToolReply {
+                        usage: None,
                         message: json!({ "role": "assistant", "content": content }),
                         content,
                         tool_calls: Vec::new(),

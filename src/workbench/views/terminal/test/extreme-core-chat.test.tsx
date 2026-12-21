@@ -1252,12 +1252,37 @@ it("shows the latest request context and the task totals in the usage popover", 
     expect(text).toContain("3 次请求");
     expect(text).toContain("输入 39K");
 
+    const finalUsage = { ...usage, cumulative: {
+      requests: 4, inputTokens: 40100, outputTokens: 1808,
+      byModel: [
+        { ...usage.cumulative, model: "test-model", estimated: true },
+        { requests: 1, inputTokens: 100, outputTokens: 8, model: "test-model", estimated: false },
+      ],
+    } };
+    const phase = useExtremeStore.getState().tasks[taskId]?.runtimePhase;
+    await emitAgent({ taskId, kind: "model_usage", context: finalUsage });
+    await flushAgent();
+    expect(useExtremeStore.getState().taskUsage[taskId]).toEqual(finalUsage);
+    expect(useExtremeStore.getState().tasks[taskId]?.runtimePhase).toBe(phase);
     await act(async () => finish(snapshot({ taskId, status: "success", content: "ok" })));
-    const finalUsage = { ...usage, cumulative: { ...usage.cumulative, requests: 4 } };
     await emitAgent({ taskId, kind: "finished", content: "ok", model: "test-model", context: finalUsage });
     await flushAgent();
     // 结束后仍保留最终用量。
     expect(useExtremeStore.getState().taskUsage[taskId]).toEqual(finalUsage);
+    await act(async () => trigger!.click());
+    const clickTool = async (label: string) => {
+      const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === label);
+      expect(button, label).toBeTruthy();
+      await act(async () => button!.click());
+    };
+    await clickTool("任务工具");
+    await clickTool("模型用量");
+    const panel = document.querySelector('[role="dialog"]')!;
+    expect(panel.textContent).toContain("接口 Token 合计108");
+    expect(panel.textContent).toContain("1 / 4 次回复");
+    expect(panel.textContent).toContain("本地估算");
+    expect(panel.querySelectorAll("article")).toHaveLength(1);
+    expect(run).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -2595,6 +2620,78 @@ it("右栏按标签页工作：固定入口开标签，收起再开复原，换�
       );
     expect(tab("远程文件"), "远程文件").toBeTruthy();
     expect(tab("远程文件")!.getAttribute("aria-selected")).toBe("true");
+
+    const addTab = () => holder.querySelector<HTMLButtonElement>('.extreme-core-pane-tabs [aria-label="新建标签页"]')!;
+    const search = () => holder.querySelector<HTMLInputElement>('[data-pane-view] input[aria-label^="搜索工具"]')!;
+    const type = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), value);
+      search().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const state = useExtremeStore.getState;
+    await act(async () => addTab().click());
+    const firstBlank = state().paneTab;
+    expect(firstBlank).toMatch(/^new:/);
+    // A slow path lookup must not replace the draft after navigating away and back.
+    let release!: () => void;
+    const stat = vi.spyOn(opsApi, "sftpStat").mockImplementationOnce(async (_session, path) => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { kind: "directory", name: "demo", path, size: 0, hidden: false };
+    });
+    try {
+      await type("/demo");
+      await act(async () => { search().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      expect(stat).toHaveBeenCalledTimes(1);
+      await act(async () => tab("远程文件")!.click());
+      await act(async () => tab("新建标签页")!.click());
+      expect(search().value).toBe("/demo");
+      await type("新的草稿");
+      await act(async () => release());
+      expect(state().paneTab).toBe(firstBlank);
+      expect(search().value).toBe("新的草稿");
+    } finally { stat.mockRestore(); }
+    await type("文件");
+    await act(async () => addTab().click());
+    const secondBlank = state().paneTab;
+    expect(secondBlank).not.toEqual(firstBlank);
+    expect(search().value).toBe("");
+    expect(state().paneLists[firstWorkspace]).toEqual(["files", firstBlank, secondBlank]);
+    await act(async () => tab("新建标签页")!.click());
+    expect(search().value).toBe("文件");
+    await act(async () => { search().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const duplicateFiles = firstBlank.replace("new:", "files:");
+    expect(state().paneLists[firstWorkspace]).toEqual(["files", duplicateFiles, secondBlank]);
+    expect(state().paneTab).toBe(duplicateFiles);
+    expect(tab("远程文件 2")!.getAttribute("aria-selected")).toBe("true");
+    await act(async () => tab("新建标签页")!.click());
+    await type("计划");
+    await act(async () => { search().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(state().paneLists[firstWorkspace]).toEqual(["files", duplicateFiles, secondBlank.replace("new:", "plan:")]);
+    await act(async () => tab("计划")!.querySelector<HTMLButtonElement>('button[aria-label="关闭标签"]')!.click());
+    expect(state().paneTab).toBe(duplicateFiles);
+    await act(async () => tab("远程文件 2")!.querySelector<HTMLButtonElement>('button[aria-label="关闭标签"]')!.click());
+    expect(state().paneTab).toBe("files");
+
+    // Two instances from the same launcher keep separate drafts; closing one preserves its sibling.
+    const openChat = async () => {
+      await act(async () => addTab().click());
+      await type("侧边聊天");
+      await act(async () => { search().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    };
+    const sideDraft = () => holder.querySelector<HTMLTextAreaElement>('section:not([hidden]) > form textarea[aria-label="侧边聊天输入"]')!;
+    await openChat();
+    const firstChat = state().paneTab;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(sideDraft(), "first draft");
+      sideDraft().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await openChat();
+    expect(state().paneTab).not.toBe(firstChat);
+    expect(sideDraft().value).toBe("");
+    await act(async () => tab("侧边聊天 2")!.querySelector<HTMLButtonElement>('button[aria-label="关闭标签"]')!.click());
+    expect(state().paneTab).toBe(firstChat);
+    expect(sideDraft().value).toBe("first draft");
+    await act(async () => tab("侧边聊天")!.querySelector<HTMLButtonElement>('button[aria-label="关闭标签"]')!.click());
+    expect(state().paneLists[firstWorkspace]).toEqual(["files"]);
 
     // 快捷入口在顶栏（服务器名右侧、展开左边），标签行整行留给标签。
     const shortcut = holder.querySelector<HTMLButtonElement>(

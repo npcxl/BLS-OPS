@@ -184,9 +184,7 @@ export function NewTaskPage({
   };
 
   if (database) return <DatabaseTask create={database === "create"} onStart={profile => {
-    const state = useExtremeStore.getState();
-    state.addDatabaseWorkspace(profile.id, profile.name);
-    state.setRailCollapsed(false);
+    useExtremeStore.getState().addDatabaseWorkspace(profile.id, profile.name);
     onEntered?.();
   }} back={engine => {
     setDatabase(null);

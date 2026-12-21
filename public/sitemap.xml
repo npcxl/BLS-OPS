@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://ops.xlcig.cn/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/en/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/ai-ops/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/ai-ops/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/ai-ops/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/ai-ops/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/en/ai-ops/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/ai-ops/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/ai-ops/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/ai-ops/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/ssh-client/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/ssh-client/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/ssh-client/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/ssh-client/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/en/ssh-client/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/ssh-client/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/ssh-client/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/ssh-client/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/database/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/database/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/database/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/database/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/en/database/</loc>
+    <lastmod>2026-11-23</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/database/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/database/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/database/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/ai-ops-safety/</loc>
+    <lastmod>2026-11-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/ai-ops-safety/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/ai-ops-safety/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/ai-ops-safety/"/>
+  </url>
+  <url>
+    <loc>https://ops.xlcig.cn/en/ai-ops-safety/</loc>
+    <lastmod>2026-11-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://ops.xlcig.cn/ai-ops-safety/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://ops.xlcig.cn/en/ai-ops-safety/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ops.xlcig.cn/ai-ops-safety/"/>
+  </url>
+</urlset>

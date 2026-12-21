@@ -1,4 +1,5 @@
-'use client';
+/** React Bits · https://reactbits.dev/micro/lattice-loader · LICENSE.txt */
+import './LatticeLoader.css';
 
 import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 
@@ -24,6 +25,8 @@ export interface LatticePattern {
 }
 
 export interface LatticeLoaderProps {
+  /** In an existing live region, expose only the current localized label. */
+  embedded?: boolean;
   label?: string;
   doneLabel?: string;
   errorLabel?: string;
@@ -90,18 +93,6 @@ const LIT: Record<number, string> = {
   35: 'animate-[lattice-on-35_var(--ll-cycle)_infinite]',
   25: 'animate-[lattice-on-25_var(--ll-cycle)_infinite]'
 };
-const STYLE = `
-@keyframes lattice-on { 0%, 100% { opacity: var(--ll-idle); } 18%, 42% { opacity: var(--ll-peak); } 62% { opacity: var(--ll-idle); } }
-@keyframes lattice-on-45 { 0%, 100% { opacity: var(--ll-idle); } 13%, 31% { opacity: var(--ll-peak); } 45% { opacity: var(--ll-idle); } }
-@keyframes lattice-on-35 { 0%, 100% { opacity: var(--ll-idle); } 10%, 24% { opacity: var(--ll-peak); } 35% { opacity: var(--ll-idle); } }
-@keyframes lattice-on-25 { 0%, 100% { opacity: var(--ll-idle); } 7%, 17% { opacity: var(--ll-peak); } 25% { opacity: var(--ll-idle); } }
-@media (prefers-reduced-motion: reduce) {
-  .ll-run { --ll-peak: 0.7; }
-  .ll-run > span { animation-delay: 0ms !important; animation-duration: 1400ms !important; }
-  .ll-mark { transform: none !important; }
-  .ll-text { filter: none !important; }
-}
-`;
 const fmt = (ds: number) =>
   ds < 600 ? `${(ds / 10).toFixed(1)}s` : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`;
 const spoken = (ds: number) =>
@@ -110,6 +101,7 @@ const spoken = (ds: number) =>
     : `${Math.floor(ds / 600)} minutes ${((ds % 600) / 10).toFixed(1)} seconds`;
 
 const LatticeLoader: React.FC<LatticeLoaderProps> = ({
+  embedded = false,
   label = 'Thinking',
   doneLabel = 'Done in',
   errorLabel = 'Failed after',
@@ -151,6 +143,7 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
   };
 
   useLayoutEffect(() => {
+    if (!showTimer) return;
     if (elapsed != null) {
       paint(Math.round(elapsed * 10));
       return undefined;
@@ -160,17 +153,17 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
     paint(0);
     const id = setInterval(() => paint(Math.floor((performance.now() - startedAt) / 100)), 100);
     return () => clearInterval(id);
-  }, [status, elapsed]);
+  }, [status, elapsed, showTimer]);
 
   useEffect(() => {
+    if (embedded) return;
     if (status === 'working') setAnnounce(`${label}, in progress`);
     else setAnnounce(`${status === 'done' ? doneLabel : errorLabel}${showTimer ? ` ${spoken(dsRef.current)}` : ''}`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status]);
+  }, [embedded, status, label, doneLabel, errorLabel, showTimer]);
 
   return (
     <span
-      role="status"
+      role={embedded ? undefined : 'status'}
       className={`ll-root group relative inline-flex items-center leading-none [font-family:inherit] [gap:calc(var(--ll-font)*0.625)] [font-size:var(--ll-font)]${className ? ` ${className}` : ''}`}
       data-status={status}
       data-shape={shape}
@@ -194,7 +187,6 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
         } as CSSProperties
       }
     >
-      <style>{STYLE}</style>
       <span className="grid shrink-0" aria-hidden="true">
         <span className="ll-run [grid-area:1/1] grid [grid-template-columns:repeat(var(--ll-n),var(--ll-cell))] [gap:var(--ll-gap)] [transition:opacity_200ms_ease] group-data-[status=done]:opacity-0 group-data-[status=error]:opacity-0 group-data-[status=done]:[&>span]:[animation-play-state:paused] group-data-[status=error]:[&>span]:[animation-play-state:paused]">
           {pat.cells.map((unit, i) => (
@@ -207,7 +199,7 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
               }
               data-hole={unit == null ? '' : undefined}
               data-lit={pat.lit && pat.lit !== 0.62 ? Math.round(pat.lit * 100) : undefined}
-              style={unit == null ? undefined : { animationDelay: `${Math.round(unit * d)}ms` }}
+              style={unit == null ? undefined : { animationDelay: `${Math.round(unit * d) - 2 * cycle}ms` }}
             />
           ))}
         </span>
@@ -221,26 +213,32 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
           ))}
         </span>
       </span>
-      <span className="relative inline-block font-medium" aria-hidden="true">
-        <span
-          className="ll-text absolute top-0 left-0 whitespace-nowrap opacity-0 [filter:blur(2px)] [transition:opacity_200ms_ease,filter_200ms_ease] data-[active]:static data-[active]:opacity-100 data-[active]:[filter:blur(0)]"
-          data-active={status === 'working' ? '' : undefined}
-        >
-          {label}
+      {embedded ? (
+        <span className="min-w-0 leading-5 [overflow-wrap:anywhere]">
+          {status === 'working' ? label : status === 'done' ? doneLabel : errorLabel}
         </span>
-        <span
-          className="ll-text absolute top-0 left-0 whitespace-nowrap opacity-0 [filter:blur(2px)] [transition:opacity_200ms_ease,filter_200ms_ease] data-[active]:static data-[active]:opacity-100 data-[active]:[filter:blur(0)]"
-          data-active={status === 'done' ? '' : undefined}
-        >
-          {doneLabel}
+      ) : (
+        <span className="relative inline-block font-medium" aria-hidden="true">
+          <span
+            className="ll-text absolute top-0 left-0 whitespace-nowrap opacity-0 [filter:blur(2px)] [transition:opacity_200ms_ease,filter_200ms_ease] data-[active]:static data-[active]:opacity-100 data-[active]:[filter:blur(0)]"
+            data-active={status === 'working' ? '' : undefined}
+          >
+            {label}
+          </span>
+          <span
+            className="ll-text absolute top-0 left-0 whitespace-nowrap opacity-0 [filter:blur(2px)] [transition:opacity_200ms_ease,filter_200ms_ease] data-[active]:static data-[active]:opacity-100 data-[active]:[filter:blur(0)]"
+            data-active={status === 'done' ? '' : undefined}
+          >
+            {doneLabel}
+          </span>
+          <span
+            className="ll-text absolute top-0 left-0 whitespace-nowrap opacity-0 [filter:blur(2px)] [transition:opacity_200ms_ease,filter_200ms_ease] data-[active]:static data-[active]:opacity-100 data-[active]:[filter:blur(0)]"
+            data-active={status === 'error' ? '' : undefined}
+          >
+            {errorLabel}
+          </span>
         </span>
-        <span
-          className="ll-text absolute top-0 left-0 whitespace-nowrap opacity-0 [filter:blur(2px)] [transition:opacity_200ms_ease,filter_200ms_ease] data-[active]:static data-[active]:opacity-100 data-[active]:[filter:blur(0)]"
-          data-active={status === 'error' ? '' : undefined}
-        >
-          {errorLabel}
-        </span>
-      </span>
+      )}
       {showTimer ? (
         <span
           ref={timerRef}
@@ -250,7 +248,7 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
           0.0s
         </span>
       ) : null}
-      <span className="sr-only">{announce}</span>
+      {!embedded && <span className="sr-only">{announce}</span>}
     </span>
   );
 };

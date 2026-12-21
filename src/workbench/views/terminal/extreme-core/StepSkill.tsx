@@ -49,7 +49,7 @@ export function StepSkill({ steps, inline = false, summary = false, busy = false
       );
     }
     return (
-      <span key={key} data-testid="step-skill" title={label} aria-label={label}
+      <span key={key} data-testid="step-skill" data-skill-summary={summary || undefined} title={label} aria-label={label}
         className={"inline-flex min-w-0 shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-11 font-medium leading-4 " +
           (summary ? "max-w-full whitespace-normal [overflow-wrap:anywhere] " : "max-w-[35%] ") +
           (kind === "tool" ? "bg-fg/[0.05] text-fg-muted" : "bg-accent/[0.08] text-accent")}>

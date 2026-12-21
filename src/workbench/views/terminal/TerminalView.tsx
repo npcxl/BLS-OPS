@@ -396,42 +396,41 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
    * 读到的是上一帧的光标位置。输入、输出、滚动、缩放、fit 之后都要调用。
    */
   const updateSuggestAnchor = useCallback(() => {
+    /*
+     * 补全关着（默认关闭 / 行尾空格 / 已提交 / 全屏程序）直接短路，
+     * 绝不在每条终端输出 chunk 上空排一个 requestAnimationFrame。
+     */
+    if (!suggestionsEnabledRef.current) {
+      setSuggestAnchor((current) => (current === null ? current : null));
+      return;
+    }
     requestAnimationFrame(() => {
       const instance = terminalRef.current;
       const container = containerRef.current;
       const wrapper = suggestWrapperRef.current;
-      if (!instance || !container || !wrapper) {
-        setSuggestAnchor(null);
-        return;
-      }
-      /*
-       * 补全关着（行尾是空格 / 已提交 / 全屏程序）就不做测量：
-       * `getBoundingClientRect` 会强制同步布局，每敲一个键量一次，在大量输出
-       * 时就是肉眼可见的卡顿。没有提示要定位时，这次测量纯属浪费。
-       */
-      if (!suggestionsEnabledRef.current) {
-        setSuggestAnchor(null);
+      if (!instance || !container || !wrapper || !suggestionsEnabledRef.current) {
+        setSuggestAnchor((current) => (current === null ? current : null));
         return;
       }
       const screen = container.querySelector<HTMLElement>(".xterm-screen");
       const cols = instance.cols;
       const rows = instance.rows;
       if (!screen || cols <= 0 || rows <= 0) {
-        setSuggestAnchor(null);
+        setSuggestAnchor((current) => (current === null ? current : null));
         return;
       }
       const rect = screen.getBoundingClientRect();
       const cellWidth = rect.width / cols;
       const cellHeight = rect.height / rows;
       if (cellWidth <= 0 || cellHeight <= 0) {
-        setSuggestAnchor(null);
+        setSuggestAnchor((current) => (current === null ? current : null));
         return;
       }
       const cursorX = instance.buffer.active.cursorX;
       const cursorY = instance.buffer.active.cursorY;
       // 光标滚出可视区（用户上翻回滚缓冲）时不显示提示。
       if (cursorY < 0 || cursorY >= rows || cursorX < 0 || cursorX >= cols) {
-        setSuggestAnchor(null);
+        setSuggestAnchor((current) => (current === null ? current : null));
         return;
       }
       const containerRect = container.getBoundingClientRect();
@@ -983,17 +982,9 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
      */
     (suggestions.items.length > 0 || suggestions.searching);
 
-  // 行内 ghost（收起态）：第一条候选的剩余部分 + Tab 徽标。
-  const parsed = parseLine(draft, draft.length);
+  // 行内 ghost（收起态）：仅在启用终端补全且未以空格结尾时解析。
+  const parsed = suggestionsEnabled && !draft.endsWith(" ") ? parseLine(draft, draft.length) : null;
   const ghostPrefix = parsed && parsed.index > 0 ? parsed.prefix : null;
-  /*
-   * **行尾是空格时不画 ghost**。
-   *
-   * 空格本身没有可见字形，ghost 又从光标位置起笔：两者叠在一起时用户看到的是
-   * "我按了空格，屏幕上什么都没有，光标还贴在 cd 后面" —— 其实空格已经在行里，
-   * 只是被紧贴光标的提示占住了视觉位置（用户原话："好像被提示给挡住了"）。
-   * 正在输入参数时本来也不需要 ghost，直接不画最干净。
-   */
   const ghostText =
     suggestionsEnabled && !draft.endsWith(" ")
       ? ghostTextFor(suggestions.items[0], draft, ghostPrefix)
@@ -1365,6 +1356,15 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
     onReconnect: reconnect,
   });
 
+  const handleComposerSubmit = useCallback(
+    (command: string) => {
+      noteExecutedCommand(command);
+      executeTerminalCommand(command, "input");
+    },
+    [executeTerminalCommand, noteExecutedCommand],
+  );
+  const handleComposerInterrupt = useCallback(() => sendInput("\x03"), [sendInput]);
+
   const inspection = useInspectionMode();
 
   if (!hasTarget) {
@@ -1529,11 +1529,8 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
         disabled={phase !== "connected"}
         interactive={inAlternate}
         history={commandHistory}
-        onSubmit={(command) => {
-          noteExecutedCommand(command);
-          executeTerminalCommand(command, "input");
-        }}
-        onInterrupt={() => sendInput("\x03")}
+        onSubmit={handleComposerSubmit}
+        onInterrupt={handleComposerInterrupt}
       />
 
       {pendingPaste !== null && (

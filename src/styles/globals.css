@@ -99,6 +99,19 @@
     cursor: default;
   }
 
+  /* 统一普通模式与超能模式的交互指针反馈，避免漏写 cursor-pointer。 */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not(:disabled),
+  [role="menuitem"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [role="button"][aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
   /*
    * 可编辑的 contenteditable 也要 I-beam。
    *
@@ -127,23 +140,24 @@
 
   .ops-scroll {
     scrollbar-gutter: stable;
-    scrollbar-width: auto;
-    scrollbar-color: rgb(var(--line-strong)) rgb(var(--surface-2));
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--line-strong)) transparent;
   }
 
   .ops-scroll::-webkit-scrollbar {
-    width: 12px;
+    width: 10px;
+    height: 10px;
   }
 
   .ops-scroll::-webkit-scrollbar-track {
-    background: rgb(var(--surface-2) / 0.72);
-    border-left: 1px solid rgb(var(--line) / 0.55);
+    background: transparent;
   }
 
   .ops-scroll::-webkit-scrollbar-thumb {
     min-height: 36px;
-    background-color: rgb(var(--line-strong));
-    border: 3px solid transparent;
+    border-radius: 999px;
+    background-color: rgb(var(--line-strong) / 0.72);
+    border: 2px solid transparent;
     background-clip: padding-box;
   }
 

@@ -65,6 +65,12 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     await act(async () => root.render(<ExtremeCoreView />));
     expect(holder.querySelector('[aria-label="在此数据库新建任务"]')?.parentElement?.textContent).toContain(db.name);
     expect(holder.querySelector("[data-extreme-composer] textarea")).toBe(input());
+    await type("创建 HTML 测试自动化发布", true);
+    expect(ai).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    expect(state().draft).toBe("创建 HTML 测试自动化发布");
+    expect(state().notice).toContain("请切换到目标服务器对话");
+    await type("");
     const intro = holder.querySelector(".extreme-core-intro")!;
     expect(intro.textContent).toContain("订单库");
     expect(intro.querySelector("h1")?.textContent).toContain("下一步，交给超能。");
@@ -99,7 +105,9 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     await act(async () => Array.from(document.body.querySelectorAll("button")).find(b => b.textContent === "完成")!.click());
     await type("列出表", true);
     await act(async () => { await new Promise(done => setTimeout(done, 300)); });
-    expect(holder.querySelector('[data-testid="extreme-thinking"]')?.textContent).toContain("思考中");
+    expect(holder.querySelector('[data-testid="extreme-thinking"]')?.textContent).toContain("正在思考");
+    const meter = () => holder.querySelector('[aria-label="上下文用量"]')?.textContent;
+    expect(meter()).toContain("%");
     await act(async () => reply({ content: "已收到", model: "test" }));
     expect(holder.querySelector('[data-testid="extreme-thinking"]')).toBeNull();
     await type("草稿");
@@ -136,8 +144,10 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     expect(holder.querySelector('aside[aria-label="查询工作区"]')).toBeNull();
     expect(holder.querySelector(".extreme-core-intro")).toBeTruthy();
     expect(state().messages).toEqual([]);
+    expect(meter()).toBe("");
     expect(holder.querySelectorAll('[aria-label="在此数据库新建任务"]')).toHaveLength(1);
     await click(original);
+    expect(meter()).toContain("%");
     expect(state().paneView).toBe("split");
     const reject = Array.from(holder.querySelectorAll("button")).find(b => b.textContent === "拒绝执行");
     await act(async () => reject!.click());
@@ -161,7 +171,7 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     await type("列出数据库", true);
     await act(async () => { await new Promise(done => setTimeout(done, 320)); });
     expect(holder.querySelector('[data-kind="databases"]')).toBeTruthy();
-    expect(holder.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toContain("思考中");
+    expect(holder.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toContain("正在思考");
     await act(async () => reply({ content: "已列出数据库。", model: "test" }));
     expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
     const last = state().messages[state().messages.length - 1];
@@ -234,6 +244,12 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     await paneAction("执行查询");
     expect(pane.textContent).toContain("无法确认数据库会话");
     expect(pane.querySelector("td")?.textContent).toBe("7132");
+    // Old assistant replies must also render safely with no live profile.
+    const leaked = '<｜｜DSML｜｜calls><｜｜DSML｜｜invoke name="tool">sql';
+    await act(async () => state().pushMessage({ id: "old-call", role: "assistant", text: leaked }));
+    expect(holder.textContent).not.toContain("DSML");
+    expect(holder.textContent).toContain("这一步未执行");
+    expect(query).toHaveBeenCalledOnce();
     await choosePane("历史");
     expect(pane.textContent).toContain("已完成");
     await choosePane("查询");

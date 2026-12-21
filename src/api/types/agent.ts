@@ -63,6 +63,8 @@ export type AgentPlanStepState =
 
 export interface AgentPlanStep {
   superseded?: boolean;
+  phase?: string;
+  fallbackFor?: string | null;
   /** 稳定 id（工具调用用它归属到步骤）。 */
   id: string;
   title: string;
@@ -225,6 +227,8 @@ export interface ContextBreakdown {
 
 /** 最近一轮的上下文用量（裁剪后真正发给模型的估算 token）。 */
 export interface ContextUsage {
+  /** 数据库流式请求为本地估算。历史预览仅供显示，不计入任务累计。 */
+  source?: "database" | "database-history";
   budget: number;
   used: number;
   report: PruneReport;
@@ -443,7 +447,7 @@ export interface AgentStartRequest {
   serverId?: string | null;
   workspaceId?: string | null;
   cwd: string;
-  messages: { role: "system" | "user" | "assistant"; content: string }[];
+  messages: { role: "system" | "user" | "assistant"; content: string; context?: string }[];
   /** 只有打开「完全权限」才允许 sudo。 */
   /** 这条会话选中的模型（provider id）；不传 = 默认提供方。 */
   providerId?: string | null;

@@ -37,7 +37,7 @@ import { useActionError } from "@/hooks/use-action-error";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { notifyAiProvidersChanged } from "@/stores/ai-providers-sync";
-import { useCatalogRevision } from "@/stores/ai-model-catalog";
+import { catalogKey, providerCatalog, savedModels, useCatalogRevision, type ModelCatalog } from "@/stores/ai-model-catalog";
 import { formatTokens } from "./views/terminal/extreme-core/model-choice";
 
 import { EmptyRow, Group, ListGroup } from "./settings-parts";
@@ -63,6 +63,8 @@ import { freeSourceFor, useFreeIds } from "@/stores/free-models";
 type CapabilityMode = "auto" | "manual" | "provider";
 
 type Draft = {
+  catalog?: ModelCatalog;
+  updatedAt?: number;
   /** `null` = 新建。 */
   id: string | null;
   name: string;
@@ -164,6 +166,8 @@ function draftFrom(provider: AiProviderView): Draft {
   return {
     id: provider.id,
     name: provider.name,
+    catalog: providerCatalog(provider),
+    updatedAt: provider.updated_at,
     base_url: provider.base_url,
     model: provider.model,
     // 不回显原 Key；留空即保留。
@@ -230,13 +234,23 @@ export function ConnectPreset({ item, onConnected, onClose }: {
   }} />;
 }
 
-export function AiProviderSettings() {
+export function AiProviderSettings({ initialCreate = false, providerHint }: { initialCreate?: boolean; providerHint?: string } = {}) {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<AiProviderView[] | null>(null);
   const revision = useCatalogRevision();
   const [selectedCategory, setCategory] = useState<ModelCategory | null>(null);
   const category = selectedCategory ?? (providers?.length ? "saved" : "preset");
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(() => {
+    if (!initialCreate) return null;
+    const hint = providerHint?.toLowerCase() ?? "";
+    const matches = MODEL_PRESETS.filter(p => [p.id, p.name, ...(p.keywords?.split(" ") ?? [])]
+      .some(name => name && hint.includes(name.toLowerCase())));
+    if (matches.length !== 1) return emptyDraft();
+    const p = matches[0];
+    const matchesModel = p.models.filter(name => hint.includes(name.toLowerCase()));
+    return { ...emptyDraft(), name: p.name, base_url: p.base_url,
+      model: matchesModel.length === 1 ? matchesModel[0] : p.models[0] ?? "" };
+  });
   const [setup, setSetup] = useState<ProviderSetup | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AiProviderView | null>(null);
   const [deleteSecret, setDeleteSecret] = useState(false);
@@ -665,6 +679,11 @@ function AiProviderForm({
     clear();
     try {
       const saved = await opsApi.aiProviderSave(buildRequest());
+      // 草稿查询不入库。新密钥保存成功后，用已保存的连接同步目录，不阻塞关闭弹窗。
+      if (saved?.enabled && saved.has_api_key && draft.api_key.trim() && !saved.model_ids?.length) {
+        const key = catalogKey(saved.id, saved.base_url, saved.updated_at);
+        void savedModels(key, saved.id).catch(() => {});
+      }
       await onSaved(saved);
     } catch (cause) {
       fail(cause, () => void submit());
@@ -837,6 +856,8 @@ function AiProviderForm({
             {t("默认模型")} {modelIsFree && <FreeBadge />}
           </div>
           <ModelField key={activePreset} id={draft.id} baseUrl={draft.base_url} apiKey={draft.api_key}
+            catalog={original.base_url === draft.base_url ? original.catalog : undefined}
+            updatedAt={original.base_url === draft.base_url ? original.updatedAt : undefined}
             allowInsecureHttp={draft.allow_insecure_http}
             saved={original.base_url === draft.base_url ? original.model : undefined}
             value={draft.model} onChange={changeModel} />

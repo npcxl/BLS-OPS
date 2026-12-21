@@ -29,11 +29,13 @@ import {
  * 关掉、再在后台悄悄连接——那样失败时用户已经丢了上下文。
  */
 export function NewTaskPage({
+  initialForm,
   currentServerId,
   onEntered,
   onCancel,
 }: {
   currentServerId: string | null;
+  initialForm?: "server" | "create" | "list";
   /** 已经进入对话，父级可以关闭本页。 */
   onEntered?: () => void;
   onCancel?: () => void;
@@ -41,10 +43,10 @@ export function NewTaskPage({
   const { t } = useTranslation();
   const servers = useDomainStore((state) => state.servers);
   const [sshEngine, setSshEngine] = useState("");
-  const [database, setDatabase] = useState<"create" | "list" | null>(null);
+  const [database, setDatabase] = useState<"create" | "list" | null>(initialForm === "server" ? null : initialForm ?? null);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState(currentServerId);
-  const [draft, setDraft] = useState<ServerRecord | null>(null);
+  const [draft, setDraft] = useState<ServerRecord | null>(() => initialForm === "server" ? emptyServer() : null);
   const [enter, setEnter] = useState<{
     phase: "idle" | "connecting" | "challenge" | "error";
     message?: string;

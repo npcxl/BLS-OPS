@@ -4,6 +4,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -18,6 +19,7 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   FilePlus2,
   FolderPlus,
   Loader2,
@@ -26,10 +28,13 @@ import {
   Server as ServerIcon,
   Pencil,
   RefreshCw,
+  Search,
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "@/components/icons";
+import { Button } from "@/components/ui/button";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ErrorState } from "@/components/ui/error-state";
@@ -51,9 +56,14 @@ import { toAppError } from "@/lib/app-error";
 import type { PreviewTarget } from "@/workbench/views/preview/FilePreviewModal";
 import { useDirSizeStore } from "@/stores/dir-size-store";
 import { activityLabel, useTransferStore, useTransferSync } from "@/stores/transfer-store";
-import { FileRow } from "./FileRow";
+import {
+  filterAndSortEntries,
+  type FileSortDir,
+  type FileSortKey,
+} from "./file-list-filter";
 import { NamePromptModal } from "./NamePromptModal";
 import { PanelButton } from "./PanelButton";
+import { RemoteFileList } from "./RemoteFileList";
 import { TrashDialog } from "./TrashDialog";
 import { TransferCenterPanel } from "./TransferCenterPanel";
 import { useRemoteDirectory } from "./use-remote-directory";
@@ -77,6 +87,28 @@ import {
 const DEFAULT_WIDTH = 320;
 const MIN_WIDTH = 240;
 const MAX_WIDTH = 560;
+const PANEL_WIDTH_KEY = "ops.remoteFiles.width";
+const SHOW_HIDDEN_KEY = "ops.remoteFiles.showHidden";
+/** 单目录自动统计大小的文件夹总数上限，避免 `/usr/lib` 等超大目录持续打满后端。 */
+const MAX_AUTO_DIR_SCAN = 24;
+
+function readInitialWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(PANEL_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_WIDTH && raw <= MAX_WIDTH) return raw;
+  } catch {
+    // 忽略存储读取异常，退回默认宽度。
+  }
+  return DEFAULT_WIDTH;
+}
+
+function readShowHidden(): boolean {
+  try {
+    return localStorage.getItem(SHOW_HIDDEN_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 /**
  * The editor (and its CodeMirror dependency tree) is code-split: it loads the
@@ -97,7 +129,7 @@ const FilePreviewModal = lazy(() => import("@/workbench/views/preview/FilePrevie
 function LazyOverlayFallback() {
   return (
     <div
-      className="fixed inset-0 flex items-center justify-center bg-black/40"
+      className="fixed inset-0 flex items-center justify-center bg-black/28 backdrop-blur-[2px]"
       style={{ zIndex: modalZIndex(1) }}
     >
       <LoadingState />
@@ -160,10 +192,10 @@ function TransferEntry({ sessionId, onOpen }: { sessionId: string; onOpen: () =>
       title={label ? t("Transfers · {{label}}", { label }) : t("Transfers")}
       onClick={onOpen}
       className={cn(
-        "flex h-6 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-10",
+        "flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-control px-1.5 text-10 transition-colors",
         label
           ? "bg-accent/12 text-accent hover:bg-accent/20"
-          : "text-fg-muted hover:bg-surface-hover hover:text-fg",
+          : "text-fg-muted hover:bg-fg/[0.08] hover:text-fg active:bg-fg/[0.12]",
       )}
     >
       <ArrowUpDown size={13} strokeWidth={1.75} />
@@ -193,8 +225,11 @@ function RemoteFilePanelImpl({
   onClose,
 }: RemoteFilePanelProps) {
   const { t } = useTranslation();
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
-  /** Canonical navigation history: back/forward + current location. */
+  const [width, setWidth] = useState(readInitialWidth);
+  const [filterQuery, setFilterQuery] = useState("");
+  const [showHidden, setShowHidden] = useState(readShowHidden);
+  const [sortKey, setSortKey] = useState<FileSortKey>("name");
+  const [sortDir, setSortDir] = useState<FileSortDir>("asc");
   const [selected, setSelected] = useState<string | null>(null);
   const menu = useContextMenu();
   const [nameDialog, setNameDialog] = useState<(NameDialog & { directory: string }) | null>(null);
@@ -254,13 +289,60 @@ function RemoteFilePanelImpl({
     });
     setRenaming(current => current && paths.has(current.path) ? current : null);
   }, []);
-  const { cwd, entries, status, run: load, refresh: refreshDirectory, refreshChanged } =
+  const { cwd, entries, status, refreshing, run: load, refresh: refreshDirectory, refreshChanged } =
     useRemoteDirectory(sessionId, connected, initialPath, onListed);
   // 只上报已落地的目录，不跟随输入中的地址栏草稿。
   useEffect(() => {
     if (cwd) onPathChange?.(cwd);
   }, [cwd, onPathChange]);
-  const selectedEntry = entries.find((entry) => entry.path === selected) ?? null;
+
+  // 切换目录时清掉搜索过滤，避免新目录看起来像"空的"。
+  useEffect(() => {
+    setFilterQuery("");
+  }, [cwd]);
+
+  const toggleShowHidden = useCallback(() => {
+    setShowHidden((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem(SHOW_HIDDEN_KEY, next ? "1" : "0");
+      } catch {
+        // 忽略存储写入失败。
+      }
+      return next;
+    });
+  }, []);
+
+  const cycleSort = useCallback(() => {
+    setSortKey((currentKey) => {
+      if (currentKey === "name") {
+        setSortDir("desc");
+        return "modified";
+      }
+      if (currentKey === "modified") {
+        setSortDir("desc");
+        return "size";
+      }
+      setSortDir("asc");
+      return "name";
+    });
+  }, []);
+
+  const displayEntries = useMemo(
+    () =>
+      filterAndSortEntries(entries, {
+        query: filterQuery,
+        showHidden,
+        sortKey,
+        sortDir,
+      }),
+    [entries, filterQuery, showHidden, sortDir, sortKey],
+  );
+
+  const selectedEntry = useMemo(
+    () => (selected ? displayEntries.find((entry) => entry.path === selected) ?? null : null),
+    [displayEntries, selected],
+  );
 
   /**
    * 地址栏：`null` = 不在编辑（显示当前目录）。聚焦后变成可编辑输入框，
@@ -313,6 +395,34 @@ function RemoteFilePanelImpl({
         navigate(entry.path);
         return;
       }
+      if (entry.kind === "symlink") {
+        // 符号链接可能指向目录或文件：先 stat 探测目标类型，指向目录则直接进入，
+        // 避免误按普通文件打开而报错。
+        void opsApi
+          .sftpStat(sessionId, entry.path)
+          .then((resolved) => {
+            if (resolved.kind === "directory") {
+              navigate(resolved.path);
+              return;
+            }
+            if (isEditableKind(resolved)) {
+              setEditor({
+                path: resolved.path,
+                name: entry.name,
+                language: fileKind(resolved).language,
+              });
+              return;
+            }
+            setPreview({ path: resolved.path, name: entry.name, size: resolved.size });
+          })
+          .catch((cause) =>
+            pushErrorToast(cause, {
+              title: t("Cannot open {{path}}", { path: entry.path }),
+              persist: false,
+            }),
+          );
+        return;
+      }
       // Text/code files open straight in the editor — editing is the useful
       // action there. Everything else goes to the preview, which renders what
       // it can and explains what it cannot.
@@ -322,7 +432,7 @@ function RemoteFilePanelImpl({
       }
       setPreview({ path: entry.path, name: entry.name, size: entry.size });
     },
-    [navigate],
+    [navigate, sessionId, t],
   );
 
   // -- file operations -------------------------------------------------------
@@ -658,56 +768,59 @@ function RemoteFilePanelImpl({
    * 每完成一个，这个数就变，下面的 effect 重跑并补上下一个。
    * 50 个文件夹也会陆续算完，只是同时占用的任务数始终有上限。
    */
+  /** 自动统计大小的目录集合（最多取当前展示列表前 MAX_AUTO_DIR_SCAN 个子目录）。 */
+  const autoScanDirs = useMemo(() => {
+    const dirs: string[] = [];
+    for (const entry of displayEntries) {
+      if (entry.kind !== "directory") continue;
+      dirs.push(entry.path);
+      if (dirs.length >= MAX_AUTO_DIR_SCAN) break;
+    }
+    return dirs;
+  }, [displayEntries]);
+
+  /**
+   * 仅订阅上述自动扫描窗口内已完成的数量，避免 500+ 子目录无限滚动统计
+   * 或被其他会话的大小事件频繁触发整个面板重渲染。
+   */
   const completedInView = useDirSizeStore((state) => {
     let count = 0;
-    for (const entry of entries) {
-      if (entry.kind !== "directory") continue;
-      if (state.get(sessionId, entry.path)?.complete) count += 1;
+    for (const path of autoScanDirs) {
+      if (state.get(sessionId, path)?.complete) count += 1;
     }
     return count;
   });
 
   useEffect(() => {
     if (!connected || !listenerReady) return;
-    const current = new Set<string>();
-    for (const entry of entries) {
-      if (entry.kind === "directory") current.add(entry.path);
-    }
-    // **需求登记独立于是否启动任务**：已有缓存的目录也要登记，
-    // 否则另一个面板离开目录时会把我们还需要的结果当成"没人要"取消掉。
+    const current = new Set<string>(autoScanDirs);
     for (const path of current) requireDirSize(path);
 
-    // 待发送：旧目录的项直接丢；在途/已完成：减需求，没人需要才真的取消。
     dropQueued((path) => current.has(path));
     releaseStale((path) => current.has(path));
 
-    // 补到上限。只有**有数字的结果**才跳过；cancelled / timed_out / failed
-    // 会重新入队（内部有退避，不会空转）。
     let scheduled = 0;
-    for (const entry of entries) {
-      if (entry.kind !== "directory") continue;
+    for (const path of autoScanDirs) {
       if (scheduled >= AUTO_DIR_SIZE_LIMIT) break;
       const store = useDirSizeStore.getState();
-      // 刷新/文件操作刚把这个目录标脏：必须带 force 重算，否则后端会回放旧数字。
-      const stale = store.consumeStale(sessionId, entry.path);
-      const cached = store.get(sessionId, entry.path);
+      const stale = store.consumeStale(sessionId, path);
+      const cached = store.get(sessionId, path);
       if (!stale && hasUsableSize(cached)) continue;
-      // 排队中 / 计算中：已经占着名额，不重复提交。
       if (!stale && cached && !cached.complete) {
         scheduled += 1;
         continue;
       }
-      // 没有状态，或"结束了但没结果"：入队。退避中的不占名额。
-      if (computeDirSize(entry.path, stale)) scheduled += 1;
+      if (computeDirSize(path, stale)) scheduled += 1;
     }
   }, [
+    autoScanDirs,
     connected,
     listenerReady,
-    entries,
     sessionId,
     computeDirSize,
     dropQueued,
     releaseStale,
+    requireDirSize,
     completedInView,
   ]);
 
@@ -719,14 +832,15 @@ function RemoteFilePanelImpl({
     if (!connected) useDirSizeStore.getState().forgetSession(sessionId);
   }, [connected, sessionId]);
 
-  useAutoDismiss(uploadNotice, () => setUploadNotice(null), 4500);
+  const clearUploadNotice = useCallback(() => setUploadNotice(null), []);
+  useAutoDismiss(uploadNotice, clearUploadNotice, 4500);
 
   // Upload from a click: opens the OS file picker, because drag & drop is not
   // discoverable and does not work at all for keyboard-only users. The native
   // dialog returns absolute local paths — exactly what `sftp_upload` wants.
   const [picking, setPicking] = useState(false);
   const pickFilesToUpload = useCallback(async () => {
-    if (!cwd || picking) return;
+    if (!cwd || picking || blockedByInspection()) return;
     setPicking(true);
     try {
       const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
@@ -744,7 +858,7 @@ function RemoteFilePanelImpl({
     } finally {
       setPicking(false);
     }
-  }, [cwd, picking, uploadFiles, t]);
+  }, [blockedByInspection, cwd, picking, uploadFiles, t]);
 
   // Drag & drop from the local machine. Tauri intercepts the OS drop and hands
   // over absolute paths; DOM drop events would only give opaque File objects.
@@ -758,14 +872,16 @@ function RemoteFilePanelImpl({
         import("@tauri-apps/api/window"),
       ]);
       if (cancelled) return;
-      // `over` reports physical pixels; the panel is measured in CSS pixels.
-      const scale = await getCurrentWindow().scaleFactor();
+      const win = getCurrentWindow();
+      let scale = await win.scaleFactor();
       if (cancelled) return;
+      const refreshScale = () => {
+        void win.scaleFactor().then((next) => {
+          if (!cancelled && next > 0) scale = next;
+        }).catch(() => undefined);
+      };
 
       const el = panelRef.current;
-      // The event goes to the whole webview, so hit-test it: dragging over the
-      // terminal or another pane must not highlight this panel and must not
-      // upload into its directory.
       const hit = (position: { x: number; y: number }) => {
         if (!el) return false;
         const rect = el.getBoundingClientRect();
@@ -777,7 +893,10 @@ function RemoteFilePanelImpl({
       const handler = await getCurrentWebview().onDragDropEvent((event) => {
         if (cancelled) return;
         const payload = event.payload;
-        if (payload.type === "enter" || payload.type === "over") {
+        if (payload.type === "enter") {
+          refreshScale();
+          setDragging(hit(payload.position));
+        } else if (payload.type === "over") {
           setDragging(hit(payload.position));
         } else if (payload.type === "leave") {
           setDragging(false);
@@ -800,20 +919,38 @@ function RemoteFilePanelImpl({
 
   // -- interactions ----------------------------------------------------------
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
   const startDrag = (event: React.PointerEvent) => {
     event.preventDefault();
+    dragCleanupRef.current?.();
     const startX = event.clientX;
     const startWidth = width;
+    let latestWidth = startWidth;
     const onMove = (move: PointerEvent) => {
-      const next = startWidth - (move.clientX - startX);
-      setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, next)));
+      const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth - (move.clientX - startX)));
+      latestWidth = next;
+      setWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      dragCleanupRef.current = null;
     };
+    const onUp = () => {
+      cleanup();
+      try {
+        localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(latestWidth)));
+      } catch {
+        // 忽略存储写入失败。
+      }
+    };
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -957,12 +1094,12 @@ function RemoteFilePanelImpl({
         id: "upload",
         label: t("Upload files…"),
         icon: Upload,
-        disabled: !cwd || picking,
+        disabled: !cwd || picking || inspection,
         onSelect: () => void pickFilesToUpload(),
       },
       { id: "sep1", separator: true },
-      { id: "mkdir", label: t("New folder"), icon: FolderPlus, disabled: !cwd, onSelect: createFolder },
-      { id: "touch", label: t("New file"), icon: FilePlus2, disabled: !cwd, onSelect: createFile },
+      { id: "mkdir", label: t("New folder"), icon: FolderPlus, disabled: !cwd || inspection, onSelect: createFolder },
+      { id: "touch", label: t("New file"), icon: FilePlus2, disabled: !cwd || inspection, onSelect: createFile },
       { id: "sep2", separator: true },
       { id: "refresh", label: t("Refresh"), icon: RefreshCw, disabled: !cwd, onSelect: refresh },
     ];
@@ -1022,13 +1159,84 @@ function RemoteFilePanelImpl({
     { id: "collapse", label: t("Collapse panel"), icon: Pause, onSelect: onClose },
   ];
 
+  const clearSelection = useCallback(() => setSelected(null), []);
+  const sortLabel =
+    sortKey === "name"
+      ? t("Name")
+      : sortKey === "modified"
+        ? t("Modified")
+        : t("Size");
+
+  const emptyOverlay = (
+    <>
+      {status.state === "loading" && (
+        <div className="flex items-center gap-2 px-3 py-3 text-11 text-fg-subtle">
+          <Loader2 size={13} className="animate-spin" />
+          {t("Loading")}
+        </div>
+      )}
+
+      {status.state === "empty" && (
+        <p className="px-3 py-4 text-11 text-fg-subtle">
+          {t("This folder is empty. Drop local files here to upload.")}
+        </p>
+      )}
+
+      {status.state === "ready" && displayEntries.length === 0 && (
+        <div className="flex flex-col items-start gap-1.5 px-3 py-4 text-11 text-fg-subtle">
+          <span>{t("No matching items")}</span>
+          {filterQuery && (
+            <Button variant="ghost" size="xs" onClick={() => setFilterQuery("")}>
+              {t("Clear")}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {status.state === "error" && embedded && (
+        <div role="alert" className="flex flex-col items-center gap-2 px-4 py-8 text-center">
+          <p className="text-12 font-medium text-fg-muted">{t("Could not read this folder")}</p>
+          <p className="max-w-sm break-words text-11 leading-relaxed text-fg-subtle">
+            {toAppError(status.error).message}
+          </p>
+          <Button variant="secondary" size="xs" onClick={refresh}>
+            <RefreshCw size={11} />
+            {t("Retry")}
+          </Button>
+        </div>
+      )}
+
+      {status.state === "error" && !embedded && (
+        <ErrorState
+          error={status.error}
+          compact
+          title={t("Could not read this folder")}
+          onRetry={refresh}
+          className="px-3 py-2"
+        />
+      )}
+
+      {status.state === "disconnected" && (
+        <div
+          className={cn(
+            "text-11 text-fg-subtle",
+            embedded ? "px-4 py-8 text-center" : "flex items-center gap-2 px-3 py-3",
+          )}
+        >
+          {!embedded && <Pause size={13} />}
+          {t("Connection lost. File browsing is unavailable.")}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <aside
       ref={panelRef}
       className={
         embedded
           ? "relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-surface-1"
-          : "relative flex h-full min-h-0 shrink-0 flex-col border-l border-line-strong/45 bg-content"
+          : "relative flex h-full min-h-0 shrink-0 flex-col border-l border-line bg-content"
       }
       style={embedded ? undefined : { width }}
       aria-label={t("Remote files")}
@@ -1039,18 +1247,17 @@ function RemoteFilePanelImpl({
           role="separator"
           aria-orientation="vertical"
           aria-label={t("Drag to resize")}
-          className="page-resizer absolute inset-y-0 left-0 z-10 w-[5px] cursor-col-resize hover:bg-accent/40"
+          className="page-resizer absolute inset-y-0 left-0 z-10 w-[5px] cursor-col-resize transition-colors hover:bg-accent/25"
           onPointerDown={startDrag}
         />
       )}
 
       {/* 身份条：服务器与环境始终可见 —— 路径再像，也不能搞错在哪台机器上。 */}
-      {/* 嵌入时顶部已经有一处服务器名，不再重复。 */}
       {!embedded && server && (
-        <div className="flex h-7 shrink-0 items-center gap-1.5 bg-fg/[0.03] px-2 text-10">
+        <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-line bg-fg/[0.025] px-2.5 text-10">
           <ServerIcon size={11} className="shrink-0 text-fg-subtle" />
           <span
-            className="min-w-0 truncate text-fg-muted"
+            className="min-w-0 truncate font-medium text-fg-muted"
             title={`${server.username}@${server.host}:${server.port}`}
           >
             {server.name}
@@ -1059,14 +1266,14 @@ function RemoteFilePanelImpl({
             {server.host}
           </span>
           {inspection && (
-            <span className="shrink-0 rounded bg-warning/15 px-1.5 py-0.5 text-warning">
+            <span className="shrink-0 rounded-badge bg-warning/15 px-1.5 py-0.5 text-warning">
               {t("Read-only")}
             </span>
           )}
         </div>
       )}
 
-      <div className="page-panel-header border-b border-line-strong/45 px-1.5">
+      <div className="page-panel-header border-b border-line px-2">
         {/* 上一级与"返回"合并为一个：文件树里最常用的后退就是回父目录。 */}
         <PanelButton
           label="Go up"
@@ -1087,6 +1294,7 @@ function RemoteFilePanelImpl({
             requestAnimationFrame(() => pathInputRef.current?.select());
           }}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") {
               event.preventDefault();
               const target = event.currentTarget;
@@ -1099,7 +1307,14 @@ function RemoteFilePanelImpl({
             }
           }}
           onBlur={() => setPathDraft(null)}
-          className="h-[24px] min-w-0 flex-1 rounded-[8px] border-0 bg-transparent px-2 font-mono text-11 text-fg outline-none transition-colors hover:bg-fg/[0.06] focus:bg-fg/[0.06] focus:ring-2 focus:ring-accent/25"
+          className="h-6 min-w-0 flex-1 rounded-control border-0 bg-transparent px-2 font-mono text-11 text-fg outline-none transition-colors hover:bg-fg/[0.06] focus:bg-fg/[0.06] focus:ring-2 focus:ring-focus/40"
+        />
+        <PanelButton
+          label="Refresh"
+          icon={RefreshCw}
+          disabled={!cwd || refreshing}
+          className={refreshing ? "[&>svg]:animate-spin" : undefined}
+          onClick={refresh}
         />
         {/* 传输入口：有任务时显示数量与简短进度，点开才展开面板。 */}
         <TransferEntry sessionId={sessionId} onOpen={() => setTransferOpen(true)} />
@@ -1113,112 +1328,107 @@ function RemoteFilePanelImpl({
             // 菜单右对齐到按钮，并保证不跑出窗口左边。
             toolMenu.openAt(Math.max(8, rect.right - 184), rect.bottom + 4, toolItems);
           }}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-fg-muted hover:bg-surface-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40"
+          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-control text-fg-muted transition-colors hover:bg-fg/[0.08] hover:text-fg active:bg-fg/[0.12] disabled:pointer-events-none disabled:opacity-40"
         >
-          <MoreHorizontal size={14} strokeWidth={1.75} />
+          <MoreHorizontal size={13} strokeWidth={1.75} />
         </button>
       </div>
 
-      {/*
-       * 选中项的操作条已移除（用户裁决）：同一组动作右键菜单里全都有，
-       * 选中就把工具栏顶下去一行，反而让列表跟着"跳"。键盘（F2 / Delete /
-       * Enter）仍然作用于当前选中项。
-       */}
-
-      {/* 提示固定在列表上方：列表滚到哪儿都看得见（地址栏输错路径要靠它）。 */}
-      {notice && (
-        <div
-          className={cn(
-            "shrink-0 px-3 py-2 text-11",
-            noticeTone === "danger"
-              ? "bg-danger/10 text-danger"
-              : "bg-surface-2/70 text-fg-muted",
-          )}
-        >
-          {notice}
+      {/* 紧凑搜索、排序与隐藏文件过滤条：目录已连接就绪时随时可筛选。 */}
+      {connected && cwd && (
+        <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line bg-fg/[0.015] px-2">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search
+              size={12}
+              className="pointer-events-none absolute left-2 text-fg-subtle"
+              aria-hidden
+            />
+            <input
+              type="text"
+              value={filterQuery}
+              aria-label={t("Filter files")}
+              placeholder={t("Filter files…")}
+              spellCheck={false}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && filterQuery) {
+                  event.preventDefault();
+                  setFilterQuery("");
+                }
+              }}
+              className="h-6 w-full rounded-control border-0 bg-fg/[0.045] pl-6 pr-5 text-11 text-fg outline-none transition-colors placeholder:text-fg-subtle hover:bg-fg/[0.07] focus:bg-surface-1 focus:ring-2 focus:ring-focus/40"
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                aria-label={t("Clear")}
+                onClick={() => setFilterQuery("")}
+                className="absolute right-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-badge text-fg-subtle hover:bg-fg/[0.08] hover:text-fg"
+              >
+                <X size={10} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={cycleSort}
+            title={`${t("Sort")}: ${sortLabel}`}
+            className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-control px-1.5 text-10 text-fg-muted transition-colors hover:bg-fg/[0.08] hover:text-fg"
+          >
+            <ArrowUpDown size={11} strokeWidth={1.75} />
+            <span className="truncate">{sortLabel}</span>
+          </button>
+          <PanelButton
+            label={showHidden ? "Hide hidden files" : "Show hidden files"}
+            icon={showHidden ? Eye : EyeOff}
+            active={!showHidden}
+            onClick={toggleShowHidden}
+          />
         </div>
       )}
 
-      <div
-        tabIndex={0}
-        className="min-h-0 flex-1 overflow-y-auto outline-none"
+      {/* 提示固定在列表上方：列表滚到哪儿都看得见。 */}
+      {notice && (
+        <div
+          className={cn(
+            "page-notice shrink-0 py-1.5 text-11",
+            noticeTone === "danger" ? "page-notice--danger" : "page-notice--neutral",
+          )}
+        >
+          <span className="page-notice__message">{notice}</span>
+        </div>
+      )}
+
+      {uploadNotice && (
+        <div className="flex shrink-0 items-center justify-between gap-2 bg-success/10 px-3 py-1.5 text-11 text-success">
+          <span className="min-w-0 flex-1 truncate">{uploadNotice}</span>
+          <button
+            type="button"
+            className="shrink-0 cursor-pointer text-success/80 transition-colors hover:text-success"
+            onClick={clearUploadNotice}
+          >
+            {t("Close")}
+          </button>
+        </div>
+      )}
+
+      <RemoteFileList
+        sessionId={sessionId}
+        cwd={cwd}
+        entries={displayEntries}
+        selected={selected}
+        renaming={renaming}
+        onSelect={handleRowSelect}
+        onClearSelection={clearSelection}
+        onOpen={handleRowOpen}
+        onContextMenu={handleRowContextMenu}
+        onBackgroundContextMenu={backgroundMenu}
+        onRenameSubmit={submitRename}
+        onRenameCancel={cancelRename}
         onKeyDown={onKeyDown}
-        onContextMenu={backgroundMenu}
-        onClick={(event) => {
-          // Clicking empty space clears the selection (rows stop propagation).
-          if (event.target === event.currentTarget) setSelected(null);
-        }}
-      >
-
-        {uploadNotice && (
-          <div className="flex items-center justify-between bg-success/10 px-3 py-2 text-11 text-success">
-            <span>{uploadNotice}</span>
-            <button type="button" className="text-success/70 hover:text-success" onClick={() => setUploadNotice(null)}>
-              {t("Close")}
-            </button>
-          </div>
-        )}
-
-        {status.state === "loading" && (
-          <div className="flex items-center gap-2 px-3 py-3 text-11 text-fg-subtle">
-            <Loader2 size={13} className="animate-spin" />
-            {t("Loading")}
-          </div>
-        )}
-
-        {status.state === "empty" && (
-          <p className="px-3 py-3 text-11 text-fg-subtle">{t("This folder is empty. Drop local files here to upload.")}</p>
-        )}
-
-        {status.state === "error" && embedded && (
-          <div role="alert" className="flex flex-col items-center gap-1 px-4 py-8 text-center">
-            <p className="text-12 font-medium text-fg-muted">{t("Could not read this folder")}</p>
-            <p className="max-w-sm break-words text-11 leading-relaxed text-fg-subtle">
-              {toAppError(status.error).message}
-            </p>
-          </div>
-        )}
-
-        {status.state === "error" && !embedded && (
-          <ErrorState
-            error={status.error}
-            compact
-            title={t("Could not read this folder")}
-            onRetry={refresh}
-            className="px-3 py-2"
-          />
-        )}
-
-        {status.state === "disconnected" && (
-          <div className={cn(
-            "text-11 text-fg-subtle",
-            embedded ? "px-4 py-8 text-center" : "flex items-center gap-2 px-3 py-3",
-          )}>
-            {!embedded && <Pause size={13} />}
-            {t("Connection lost. File browsing is unavailable.")}
-          </div>
-        )}
-
-        {status.state === "ready" && (
-          <div>
-            {entries.map((entry) => (
-              <FileRow
-                key={entry.path}
-                sessionId={sessionId}
-                entry={entry}
-                selected={entry.path === selected}
-                renaming={renaming?.path === entry.path}
-                renameInitial={renaming?.path === entry.path ? renaming.name : ""}
-                onRenameSubmit={submitRename}
-                onRenameCancel={cancelRename}
-                onSelect={handleRowSelect}
-                onOpen={handleRowOpen}
-                onContextMenu={handleRowContextMenu}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+        emptyOverlay={emptyOverlay}
+        showList={status.state === "ready"}
+      />
 
       {/* 传输中心停靠在面板底部：不遮罩、不抢焦点，打开时仍能继续浏览文件。 */}
       {transferOpen && (

@@ -324,3 +324,19 @@ export function describeAction(action: ChatAction): string {
       return `在右侧真实终端执行：${action.command}`;
   }
 }
+
+/** Render old assistant control lines as inert history. Keep code examples verbatim. */
+export function replayProse(text: string): string {
+  if (!text.includes("[[")) return text;
+  let fence = "";
+  return text.split("\n").map(line => {
+    const marker = line.trimStart().match(/^(~{3,}|`{3,})/)?.[0];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = "";
+      return line;
+    }
+    if (fence || !line.includes("[[")) return line;
+    return line.split(/(`[^`]*`)/).map((chunk, i) => i % 2 ? chunk : chunk.replace(PATTERN, "")).join("");
+  }).join("\n");
+}

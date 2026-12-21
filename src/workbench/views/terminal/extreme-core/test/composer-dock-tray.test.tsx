@@ -107,6 +107,9 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       const planTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
       expect(planTab.textContent).toContain("计划步骤");
       expect(planTab.textContent).toContain("1/3");
+      expect(planTab.getAttribute("aria-expanded")).toBe("false");
+      expect(planTab.textContent).not.toContain("次调用");
+      await act(async () => planTab.click());
       expect(planTab.textContent).toContain("2 次调用");
       expect(planTab.textContent).toContain("1 个子任务");
       expect(planTab.getAttribute("aria-expanded")).toBe("true");
@@ -143,7 +146,42 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
     }
   });
 
-  it("按任务状态自动开合，并持久保留手动选择", async () => {
+  it("按主计划展示进度，替代步骤下可定位失败记录且不增加分母", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const onFocusStep = vi.fn();
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const card = samplePlan(true);
+    const [one, two, three] = card.plan.steps;
+    card.plan.steps = [
+      { ...one, phase: "准备" },
+      { ...two, phase: "实施", state: "failed", superseded: true },
+      { ...two, phase: "实施", id: "alternative", fallbackFor: two.id, title: "改用备用方案" },
+      { ...three, phase: "实施" },
+    ];
+    try {
+      await act(async () => root.render(<ComposerDockTray planCard={card} planTaskStatus="running"
+        queueItems={[]} onMoveUp={vi.fn()} onEdit={vi.fn()} onDrop={vi.fn()} onRetry={vi.fn()} onFocusStep={onFocusStep} />));
+      const tab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
+      expect(tab.textContent).toContain("主计划1/2");
+      expect(tab.textContent).toContain("3 个子步骤");
+      await act(async () => tab.click());
+      const phase = holder.querySelector('[data-plan-phase="实施"]')!;
+      expect(phase.textContent).toContain("改用备用方案");
+      expect(phase.textContent).toContain("0/2");
+      expect(phase.querySelector("details")?.open).toBe(false);
+      await act(async () => phase.querySelector<HTMLButtonElement>("details button")!.click());
+      expect(onFocusStep).toHaveBeenCalledWith(card.taskId, two.id);
+      await act(async () => phase.querySelector("button")!.click());
+      expect(phase.textContent).not.toContain("备用方案");
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("详细模式按任务状态自动开合，并持久保留手动选择", async () => {
+    useExtremeSettingsStore.setState({ toolDetails: "expanded" });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const holder = document.body.appendChild(document.createElement("div"));
     let root = createRoot(holder);
@@ -194,6 +232,9 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
         root.render(<ComposerDockTray {...base} queueItems={[]} />);
       });
       const planTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
+      expect(planTab.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => planTab.click());
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
       await act(async () => planTab.click());
       expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
 

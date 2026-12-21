@@ -52,9 +52,6 @@ import { ChevronLeft } from "@/components/icons";
 import {
   disposeAllManualShells,
   disposeManualShell,
-  ensureManualShell,
-  manualShellSend,
-  manualShellTail,
 } from "./manual-shell";
 import {
   panelTitle,
@@ -63,7 +60,7 @@ import {
   type PanelRequest,
 } from "./panel-target";
 import {
-  ambiguityQuestion,
+  describeSource,
   discoveryCommand,
   parseCandidates,
   pickLogSource,
@@ -82,8 +79,8 @@ import { ChatSearch } from "./ChatSearch";
 import { BrowserPane } from "./BrowserPane";
 import { LogsPane } from "./LogsPane";
 import { activeLogFor, useLogStreamStore } from "./log-stream-store";
-import { blockedWorkspaces, type TaskCardModel } from "./task-view";
-import { cardFromAgent } from "./agent-steps";
+import { blockedWorkspaces, canResumeFromCheckpoint, type TaskCardModel } from "./task-view";
+import { modelErrorLabel } from "./reply-recovery";
 import {
   forgetAgentWait,
   waitForAgentRun,
@@ -95,6 +92,10 @@ import { TaskSidebar } from "./TaskSidebar";
 import { AutomationEditor, AutomationPage } from "./automation/AutomationPage";
 import { AutomationChatContext } from "./automation/AutomationChatCard";
 import { useAutomations } from "./automation/use-automations";
+import { automationRequest, scriptRoute } from "./automation/request";
+import { useGitGrantRequest } from "./use-git-grant-request";
+import { useWorkActions } from "./local-actions/WorkActions";
+import { WorkEditor } from "./local-actions/WorkEditor";
 import { SecurityPage } from "./security/SecurityPage";
 import { dateText, label as securityLabel, useSecurityCenter, wantsWatch } from "./security/use-security";
 import { databaseMessageView } from "./database-turn";
@@ -117,10 +118,10 @@ import {
   type ActionScope,
   type ScopeWorld,
 } from "./action-scope";
+import { needsDecision } from "./composer/send-policy";
 import { sendsFor, type QueuedSend } from "./send-queue";
 import { ComposerDockTray, type DockChangedFile } from "./ComposerDockTray";
 import { useChatScroll } from "./use-chat-scroll";
-import { runReport } from "./execution-report";
 import type { CheckItem } from "./checks";
 import { checksFromProbe, parseProbe, probeCommand } from "./probe-runner";
 import type { PermissionMode } from "./permissions";
@@ -143,14 +144,14 @@ import {
 } from "./run-plan";
 import "./extreme-core.css";
 import { focusComposerEnd } from "./view/helpers";
-import { signalOperation } from "./operation-feedback";
+import { deliverSteer } from "./composer/steer-delivery";
 import { latestTaskCwd, steerText, type DraftTextCard } from "./chat-context";
-import { approvalKeyOf, type ActionResult, type ApprovalEntry } from "./view/types";
+import { approvalKeyOf, type ApprovalEntry } from "./view/types";
 import { approvalMessage, pendingQuestion, type WorkspaceAttention } from "./workspace-attention";
-import { latestPlan, planForTask } from "./message-parts";
+import { planForTask } from "./message-parts";
 import { CommandOutput, type CommandOutputTarget } from "./view/CommandOutput";
 import { useTaskLocate, type HistoryLocateTarget } from "./view/use-task-locate";
-import { syncPlanWithSteps } from "./view/command-output-model";
+import { turnInProgress, turnPresentation, workspaceTask } from "./view/turn-state";
 import { useApprovalEntries } from "./view/use-approval-entries";
 import { useApprovalActions } from "./view/use-approval-actions";
 import { usePane } from "./view/use-pane";
@@ -158,7 +159,7 @@ import {
   CONTEXT_TEXT_FILE_THRESHOLD,
   useAttachments,
 } from "./view/use-attachments";
-import { pickPlanRow } from "./view/locate-plan-step";
+import { pickPlanGroup, pickPlanRow } from "./view/locate-plan-step";
 import { hasActiveTransfers, stageWorkspaceAttachment } from "./attachments/staging";
 import { dropAttachmentFile } from "./attachments/payload";
 import {
@@ -208,9 +209,9 @@ export function ExtremeCoreView() {
   const sideChatMemory = useSideChatMemory();
   const openSql = useSqlLauncher(database, workspaceId);
   const databaseProfile = database?.target?.profile;
-  const visibleMessages = useMemo(() => databaseProfile
+  const visibleMessages = useMemo(() => databaseOpen
     ? messages.map(message => databaseMessageView(message, databaseProfile))
-    : messages, [messages, databaseProfile, i18n.language]);
+    : messages, [messages, databaseOpen, databaseProfile, i18n.language]);
   const databaseContext = useMemo(() => ({ task: database, revision: databaseRevision }), [database, databaseRevision]);
   const railCollapsed = useExtremeStore((state) => state.railCollapsed);
   const [sidebarPreview, setSidebarPreview] = useState(false);
@@ -341,15 +342,14 @@ export function ExtremeCoreView() {
   /** 把排队中的文本立即作为补充要求发给当前正在运行的任务（Codex Steer）。 */
   const steerQueuedSend = async (item: QueuedSend) => {
     // 带附件的队列项不支持立即补充（steer 接口只接收纯文本，避免静默丢附件）。
-    if (item.attachments.length > 0) return;
+    if (item.attachments.length || item.picked.length || item.error) return;
     if (steeringQueueIdsRef.current.has(item.id)) return;
     const state = useExtremeStore.getState();
-    const runningTask = Object.values(state.tasks).find(
-      (task) =>
-        task.workspaceId === item.workspaceId &&
-        (task.status === "running" || task.status === "confirming"),
-    );
-    if (!runningTask) return;
+    const runningTask = workspaceTask(state.tasks, item.workspaceId);
+    if (!runningTask || state.workspaceId !== item.workspaceId ||
+        (item.serverId !== undefined && item.serverId !== state.serverId) ||
+        needsDecision(runningTask, state.messages, currentApprovals.length > 0) ||
+        !state.queuedSends.includes(item)) return;
     steeringQueueIdsRef.current.add(item.id);
     /*
      * 像正常发一条消息：**气泡立刻上去**，再从队列里移除；
@@ -358,28 +358,12 @@ export function ExtremeCoreView() {
     const bubbleId = `msg-${crypto.randomUUID()}`;
     pushMessageTo(item.workspaceId, { id: bubbleId, role: "user", text: item.text, contextCards: item.contextCards });
     dropSend(item.id);
-    // 立刻占位「正在处理」：后端要等当前命令跑完才会消费这条补充。
-    const pendingReplyId = openPendingReply(runningTask.id, item.workspaceId);
     try {
-      const accepted = await opsApi.aiAgentSteer(runningTask.id, steerText(item.text, item.contextCards));
-      signalOperation(item.workspaceId, accepted ? "added" : "sendFailed");
-      if (accepted) acknowledgePendingReply(runningTask.id, item.workspaceId, pendingReplyId);
-      if (!accepted) {
-        const reason = t("这条任务已经结束：请重新发送。");
-        removeMessageIn(item.workspaceId, pendingReplyId);
-        patchMessageIn(item.workspaceId, bubbleId, { deliveryError: reason });
-        if (useExtremeStore.getState().workspaceId === item.workspaceId) {
-          setNotice(reason);
-        }
-      }
-    } catch (cause) {
-      const reason = toAppError(cause).message;
-      signalOperation(item.workspaceId, "sendFailed");
-      removeMessageIn(item.workspaceId, pendingReplyId);
-      patchMessageIn(item.workspaceId, bubbleId, { deliveryError: reason });
-      if (useExtremeStore.getState().workspaceId === item.workspaceId) {
-        setNotice(reason);
-      }
+      await deliverSteer({
+        owner: item.workspaceId, taskId: runningTask.id, bubbleId,
+        payload: steerText(item.text, item.contextCards), declined: t("请检查当前任务状态后重发。"),
+        openPendingReply, acknowledgePendingReply, removeMessageIn, patchMessageIn,
+      });
     } finally {
       steeringQueueIdsRef.current.delete(item.id);
     }
@@ -697,17 +681,15 @@ export function ExtremeCoreView() {
   useEffect(() => {
     if (!executing) setPlanStopping(false);
   }, [executing]);
-  /**
-   * 有歧义的日志来源（Docker 的 nginx 与 systemd 的 nginx 同时存在）。
-   *
-   * 只问一句；用户回答里点到哪个就开哪个，点不清就再问一次。
-   *
-   * **带归属**：候选是 A 问出来的，B 里的一句短回复（"1" / "n"）不能被当成
-   * 在回答 A —— 同一台服务器上的两条对话共用连接，光看 `sessionId` 分不出。
-   */
-  const [logChoices, setLogChoices] = useState<
-    { scope: RequestScope; choices: LogSource[] } | null
-  >(null);
+  // Only selecting a source explicitly opens it. Typed numbers remain chat.
+  const [logOptions, setLogOptions] = useState<Record<string, { scope: RequestScope; choices: LogSource[] }>>({});
+  const logChoices = workspaceId ? logOptions[workspaceId] : undefined;
+  const dismissLogChoices = () => setLogOptions(all => {
+    if (!workspaceId) return all;
+    const next = { ...all };
+    delete next[workspaceId];
+    return next;
+  });
   /**
    * 异步探测（日志来源 / 面板目标）的归属号：只有发起它的那条对话、那次连接
    * 还在前台时，结果才允许落界面。
@@ -1043,29 +1025,6 @@ export function ExtremeCoreView() {
   ]);
 
 
-  /**
-   * 聊天动作的执行入口。
-   *
-   * 执行器（上传 / 生成计划 / 跑计划）都定义在 `ask` 之后，`const` 不提升，
-   * 直接在 `ask` 里引用会撞 TDZ。用 ref 把它们挂上来：`ask` 拿到的永远是
-   * **当前**这一轮的实现，也顺带避免把这些函数塞进依赖数组。
-   *
-   * 每个执行器都**必须**接收发起时的归属快照（`scope`）：后台继续跑的时候，
-   * 附件、连接、计划都从快照取，而不是从"现在前台是谁"取。
-   */
-  const execRef = useRef<{
-    /**
-     * 每个执行器都返回**给模型的回执**（真实结果，不是"已请求"）。
-     *
-     * 回执由 `feedToolReport` 交给模型；用户看到的是任务下面的「执行结果」。
-     * `paused` = 归属失效（断连 / 换服务器 / 计划过期），动作链到此为止。
-     */
-    upload: (scope: ActionScope, taskId?: string) => Promise<ActionResult>;
-    plan: (scope: ActionScope, service?: string, originMessageId?: string) => Promise<ActionResult>;
-    start: (scope: ActionScope, taskId?: string) => Promise<ActionResult>;
-    /** 把长驻监听命令写进右侧真实终端。 */
-    terminal: (scope: ActionScope, command: string) => Promise<ActionResult>;
-  } | null>(null);
   /** 进行中请求的取消令牌（`ai_chat_cancel` 用它让后端断开）。 */
   const taskIdRef = useRef<string | null>(null);
   /** 每条任务启动时锁定的模型 / 强度 / 预算；续跑与后台切换都只认它。 */
@@ -1074,7 +1033,7 @@ export function ExtremeCoreView() {
    * **用户明确确认过**的计划（按 taskId）。
    *
    * 模型输出 `[[start]]` 只是"它建议开始"，不是用户同意：这条链必须用过一次
-   * 用户的表态（说「开始吧」/ 点确认）才放行，否则等于让模型自己按执行键。
+   * 用户点击这版计划的确认按钮才放行，否则等于让模型自己按执行键。
    * 计划重新生成时清掉旧记录。
    */
   const userConfirmedPlansRef = useRef<Set<string>>(new Set());
@@ -1128,6 +1087,7 @@ export function ExtremeCoreView() {
     streamFilters,
     textBuffers,
     applyTerminalSnapshot,
+    restoreLiveRun,
     saveAgentTask,
     openPendingReply,
     acknowledgePendingReply,
@@ -1380,13 +1340,7 @@ export function ExtremeCoreView() {
    */
   const scrollCollapsedPlanGroup = useCallback(
     (container: ParentNode, taskId: string, planStepId: string) => {
-      const collapsedGroup = Array.from(
-        container.querySelectorAll<HTMLElement>("[data-step-group][data-task-id]"),
-      ).find((group) => {
-        if (group.getAttribute("data-task-id") !== taskId) return false;
-        const ids = group.querySelector("[data-plan-steps]")?.getAttribute("data-plan-steps")?.split(/\s+/) ?? [];
-        return ids.includes(planStepId);
-      });
+      const collapsedGroup = pickPlanGroup(container, taskId, planStepId);
       if (collapsedGroup) {
         stickToBottom.current = false;
         collapsedGroup.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -1543,7 +1497,7 @@ export function ExtremeCoreView() {
   /**
    * 计划步骤定位：按 `taskId + 步骤 id` 精确命中聊天里的那条命令。
    *
-   * 目标可能在**收起的命令组**里 —— 先让所有组展开（`store.stepReveal`），
+   * 目标可能在收起的命令组里，先展开对应步骤最近的组（`store.stepReveal`），
    * 等节点真正挂载后再滚动；定位期间暂停自动贴底，避免流式输出把视图拉走。
    */
   const locateStep = useCallback(
@@ -1639,7 +1593,7 @@ export function ExtremeCoreView() {
     const failed = cards
       .filter(
         (card) =>
-          (card.status === "failed" || card.status === "cancelled") && card.originMessageId,
+          (card.status === "failed" || card.status === "cancelled" || card.status === "interrupted") && card.originMessageId,
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)[0];
     const message = failed?.originMessageId
@@ -1667,7 +1621,6 @@ export function ExtremeCoreView() {
    * **用户发送入口**：`Sender` 提交的文本、回车、重试都走这里。
    *
    * 只有它会 push 用户气泡、清空草稿、落会话标题、跑意图路由。工具执行完把
-   * 结果交给模型走 `feedToolReport`（见下），**不要**用字符串再调这里。
    *
    * **直接用调用方给的文本**，不再「先 setDraft 再延迟读 state」—— 那条路径
    * 里 `ask()` 读到的可能还是上一轮的草稿，会把旧内容发出去。
@@ -1702,30 +1655,14 @@ export function ExtremeCoreView() {
        * 结果**归发起的对话**：还在前台就直接开；不在前台就记下来，切回去
        * 再开 —— 既不打开另一条对话的右栏，也不把已经查到的结果丢掉。
        */
-      const now = useExtremeStore.getState();
-      const current = tracker.accept(request, {
-        workspaceId: now.workspaceId,
-        sessionId: now.sessionId,
-      });
+      if (!tracker.accept(request, { workspaceId: workspaceAt, sessionId: sessionAt })) return { opened: false };
       const candidates = scan ? parseCandidates(scan.stdout) : [];
       const { pick, choices } = pickLogSource(candidates, text);
-      if (pick) {
-        const panelRequest: PanelRequest = { tab: "logs", source: pick, sessionId: sessionAt };
-        if (current) {
-          openPanel(panelRequest);
-          return { opened: true };
-        }
-        pendingPanelRef.current!.set(workspaceAt, { ...panelRequest, scope: request });
-        return { opened: false, deferred: true };
-      }
-      if (choices.length > 1) {
-        // 候选连同归属一起存：只有发起它的那条对话能回答。
-        setLogChoices({ scope: request, choices });
-        return { opened: false, question: ambiguityQuestion(choices) };
-      }
+      const items = pick ? [pick] : choices;
+      if (items.length) setLogOptions(all => ({ ...all, [workspaceAt]: { scope: request, choices: items } }));
       return { opened: false };
     },
-    [openPanel],
+    [],
   );
 
   /**
@@ -1837,9 +1774,8 @@ export function ExtremeCoreView() {
    */
   const {
     generatePlan,
-    runPlan,
+    confirmDeployment,
     uploadToServer,
-    probeServices,
     planUpdate,
   } = useDeployActions({
     t,
@@ -1862,8 +1798,8 @@ export function ExtremeCoreView() {
     upsertReport,
     openPaneTab,
     planTaskIdRef,
-    stopTasksRef,
     userConfirmedPlansRef,
+    stopTasksRef,
     remoteRoot,
     setRemoteRoot,
     sessionId,
@@ -1929,8 +1865,6 @@ export function ExtremeCoreView() {
     approval,
     currentApprovals,
     sendWhileRunning,
-    logChoices,
-    setLogChoices,
     messages,
     tasks,
     queuedSends,
@@ -1955,7 +1889,6 @@ export function ExtremeCoreView() {
     serverId,
     sessionId,
     staleTask,
-    currentScope,
     setDraft,
     getDraftVersion,
     restoreDraftIfUntouched,
@@ -1986,10 +1919,6 @@ export function ExtremeCoreView() {
     patchMessageIn,
     removeMessageIn,
     dropClosedApprovals,
-    decideApprovalById,
-    openPanel,
-    generatePlan,
-    runPlan,
     queueSend,
     dropSend,
     failSend,
@@ -1997,6 +1926,7 @@ export function ExtremeCoreView() {
     applyTerminalSnapshot,
     selectionFromStore,
     resolveRetrySource,
+    resumeTask: (task) => resumeTask(task),
     retryNoteFor,
     openLogFromIntent,
     openPanelFromAction,
@@ -2006,10 +1936,7 @@ export function ExtremeCoreView() {
     stagingWorkspacesRef,
     onAttachmentSendState: updateAttachmentSendState,
     askSeqRef,
-    scopeTracker,
     planTaskIdRef,
-    stopTasksRef,
-    userConfirmedPlansRef,
     runMetaRef,
     streamingReplies,
     streamFilters,
@@ -2018,7 +1945,6 @@ export function ExtremeCoreView() {
     acknowledgePendingReply,
     agentStepsRef,
     agentCwdRef,
-    execRef,
     scopeWorld,
     stickToBottom,
     getActiveTaskId: () => activeTask?.id ?? null,
@@ -2066,42 +1992,18 @@ export function ExtremeCoreView() {
           }
           return;
         }
-        if (applyTerminalSnapshot(snapshot)) return;
         const state = useExtremeStore.getState();
         const existing = state.tasks[taskId];
-        if (!existing || (existing.status !== "running" && existing.status !== "confirming")) return;
-        const steps = snapshot.steps?.length ? snapshot.steps : agentStepsRef.current.get(taskId) ?? [];
-        agentStepsRef.current.set(taskId, steps);
-        const card = cardFromAgent({
-          taskId,
-          server: snapshot.server || existing?.server || "",
-          sessionId: snapshot.sessionId || existing?.sessionId || "",
-          workspaceId: existing?.workspaceId ?? state.workspaceId,
-          serverId: existing?.serverId ?? state.serverId,
-          originMessageId: existing?.originMessageId,
-          goal: existing?.goal ?? "",
-          steps,
-          status: snapshot.status,
-          error: snapshot.status === "failed" ? snapshot.error : undefined,
-          cwd: snapshot.cwd,
-          outcome: snapshot.outcome ?? null,
-          existing,
-          t,
-        });
-        upsertTask(card);
-        saveAgentTask(card, true);
-        setStaleTask((current) => (current === taskId ? null : current));
-        if (existing?.workspaceId === state.workspaceId) {
-          setAsking(true);
-          taskIdRef.current = taskId;
-        }
+        if (state.workspaceId !== taskWorkspace || snapshot.taskId !== taskId ||
+            !existing || (existing.status !== "running" && existing.status !== "confirming")) return;
+        if (!applyTerminalSnapshot(snapshot)) restoreLiveRun(snapshot);
       } catch (cause) {
         if (useExtremeStore.getState().workspaceId === taskWorkspace) {
           setNotice(toAppError(cause).message);
         }
       }
     },
-    [applyTerminalSnapshot, saveAgentTask, selectionFromStore, setNotice, t, upsertTask],
+    [applyTerminalSnapshot, restoreLiveRun, setNotice, t],
   );
 
   /**
@@ -2137,7 +2039,10 @@ export function ExtremeCoreView() {
         const serverMismatch = Boolean(
           targetServerId && after.serverId && after.serverId !== targetServerId,
         );
-        if (!after.sessionId || serverMismatch) {
+        const connected = !serverMismatch && after.sessionId &&
+          await opsApi.sshStatus(after.sessionId).catch(() => false);
+        if (useExtremeStore.getState().workspaceId !== existingWs.id) return null;
+        if (!connected) {
           const resolveId = targetServerId ?? after.serverId;
           const targetServer = resolveId
             ? domainServers.find((srv) => srv.id === resolveId)
@@ -2158,7 +2063,7 @@ export function ExtremeCoreView() {
           if (!ok) return null;
           after = useExtremeStore.getState();
         }
-        if (!after.sessionId || !after.workspaceId) {
+        if (!after.sessionId || after.workspaceId !== existingWs.id) {
           setNotice(t("服务器未连接：重新连接后才能恢复任务。"));
           return null;
         }
@@ -2206,7 +2111,7 @@ export function ExtremeCoreView() {
         useExtremeStore.getState().addWorkspace([]);
       }
       const ready = useExtremeStore.getState();
-      if (!ready.workspaceId || !ready.sessionId) {
+      if (!ready.workspaceId || !ready.sessionId || ready.serverId !== targetServerId) {
         setNotice(t("服务器未连接：重新连接后才能恢复任务。"));
         return null;
       }
@@ -2227,41 +2132,68 @@ export function ExtremeCoreView() {
    * 回到原对话（或原对话已删时在原服务器新开对话）并校验目标服务器连接，
    * 再用对应会话与模型设置重新启动。
    */
-  const resumeTask = useCallback(
+  const automations = useAutomations();
+  const { capture: captureGitGrant, form: gitGrantForm } = useGitGrantRequest(workspaceId, serverId);
+  const resumeInProgress = useRef(new Set<string>());
+  const runResume = useCallback(
     async (task: TaskCardModel, extraInstruction?: string) => {
       const target = await prepareTaskConversation(task);
       if (!target) return;
       const workspaceAtRequest = target.workspaceId;
-      if (inFlightRef.current.has(workspaceAtRequest)) {
+      const current = useExtremeStore.getState();
+      if (current.workspaceId !== workspaceAtRequest || current.sessionId !== target.sessionId) return;
+      if (inFlightRef.current.has(workspaceAtRequest) || Object.values(current.tasks).some((card) =>
+        card.workspaceId === workspaceAtRequest && (card.status === "running" || card.status === "confirming"))) {
         setNotice(t("任务仍在执行：等它结束或点「停止」后再恢复。"));
         return;
       }
+      const original = current.tasks[task.id] ?? task;
+      if (!canResumeFromCheckpoint(original) || (original.serverId && original.serverId !== target.serverId)) return;
       const trimmedExtra = extraInstruction?.trim() || "";
-      if (trimmedExtra) {
+      // A persisted "interrupted" checkpoint can still have a live Rust handle.
+      // Check before appending messages, changing the stream target or rerunning tools.
+      const readRun = async () => {
+        const snapshot = await opsApi.aiAgentSnapshot(task.id).catch(() => null);
+        const state = useExtremeStore.getState();
+        if (state.workspaceId !== workspaceAtRequest || state.sessionId !== target.sessionId ||
+            state.serverId !== target.serverId || (snapshot && snapshot.taskId !== task.id)) return "changed";
+        return snapshot;
+      };
+      const live = await readRun();
+      if (live === "changed") return;
+      const checked = useExtremeStore.getState();
+      if (inFlightRef.current.has(workspaceAtRequest) || checked.tasks[task.id] !== current.tasks[task.id]) return;
+      if (live && (live.status === "running" || live.status === "waiting")) {
+        if (!restoreLiveRun(live)) {
+          setNotice(t("任务仍在执行：等它结束或点「停止」后再恢复。"));
+        } else if (trimmedExtra) {
+          setNotice(t("已接回正在运行的任务，补充内容尚未发送。"));
+        }
+        return;
+      }
+      if (live?.status === "success") {
+        applyTerminalSnapshot(live);
+        return;
+      }
+      if (useExtremeStore.getState().workspaceId === workspaceAtRequest &&
+          captureGitGrant([task.goal, trimmedExtra].filter(Boolean).join("\n"), task.originMessageId)) return;
+      if (useExtremeStore.getState().workspaceId === workspaceAtRequest &&
+          automations.capture([task.goal, trimmedExtra].filter(Boolean).join("\n"), [], () => {}, { replay: true })) return;
+      const extraMessageId = trimmedExtra ? `msg-${crypto.randomUUID()}` : undefined;
+      if (extraMessageId) {
         pushMessageTo(workspaceAtRequest, {
-          id: `msg-${crypto.randomUUID()}`,
+          id: extraMessageId,
           role: "user",
           text: trimmedExtra,
         });
       }
-      pushMessageTo(workspaceAtRequest, {
-        id: `msg-${crypto.randomUUID()}`,
-        role: "assistant",
-        local: true,
-        text: trimmedExtra
-          ? t("从检查点继续（含补充需求）：先只读核对已完成的步骤，再继续未完成的部分。")
-          : t("从检查点继续：先只读核对已完成的步骤，再继续未完成的部分。"),
-      });
+      setAskError(null);
+      setRetryMessage(null);
       setAsking(true);
       taskIdRef.current = task.id;
       inFlightRef.current.add(workspaceAtRequest);
-      const startedAt = Date.now();
-      const finished = waitForAgentRun(task.id, {
-        since: startedAt,
-        onSnapshot: (snap) => {
-          if (snap.context) setTaskUsage(snap.taskId, snap.context);
-        },
-      });
+      let replyId: string | undefined;
+      let accepted = false;
       try {
         // 这条任务启动时锁过设置就沿用；没有则用当前 workspace 的设置。
         const selection = taskSelectionsRef.current.get(task.id) ?? selectionFromStore();
@@ -2275,11 +2207,7 @@ export function ExtremeCoreView() {
         /*
          * 恢复已建立的计划及旧任务的计划门控；思考强度仍沿用任务自己的设置。
          */
-        const stateNow = useExtremeStore.getState();
-        const taskMessages = [
-          ...stateNow.workspaces.flatMap((entry) => entry.messages),
-          ...stateNow.messages,
-        ];
+        const taskMessages = current.messages;
         const knownPlan = planForTask(taskMessages, task.id);
         const planRequired =
           Boolean(knownPlan) ||
@@ -2296,7 +2224,24 @@ export function ExtremeCoreView() {
               : t("MCP 连接读取失败：{{error}}", { error: mcpState.message }),
           );
         }
-        await opsApi.aiAgentResume({
+        const ready = useExtremeStore.getState();
+        if (ready.workspaceId !== workspaceAtRequest || ready.sessionId !== target.sessionId ||
+            ready.serverId !== target.serverId) return;
+        // Resume reuses the task ID. Bind a fresh reply and reopen only the in-memory
+        // task before IPC so early events cannot hit the previous terminal reply.
+        upsertTask({
+          ...original, workspaceId: workspaceAtRequest, serverId: target.serverId,
+          sessionId: target.sessionId, status: "running", runtimePhase: "model_requesting",
+          outcome: null, result: "", updatedAt: Date.now(),
+        });
+        replyId = openPendingReply(task.id, workspaceAtRequest, "activate");
+        const finished = waitForAgentRun(task.id, {
+          since: Date.now(),
+          onSnapshot: (snap) => {
+            if (snap.context) setTaskUsage(snap.taskId, snap.context);
+          },
+        });
+        const initial = await opsApi.aiAgentResume({
           taskId: task.id,
           // 重连后的会话：记录里的那个 session 只用于关联。
           sessionId: target.sessionId,
@@ -2339,27 +2284,68 @@ export function ExtremeCoreView() {
           enabledBuiltins: mcpState.builtins,
           extraInstruction: trimmedExtra || null,
         });
-        const snapshot = await finished;
+        accepted = true;
+        for (const previous of taskMessages) {
+          if (previous.taskId === task.id && previous.interrupted === "failed") {
+            patchMessageIn(workspaceAtRequest, previous.id, { interrupted: null, interruptReason: null });
+          }
+        }
+        // Reopened history may have no in-memory steps. Preserve events received
+        // during IPC while restoring the backend's normalized checkpoint.
+        if (initial.steps?.length) {
+          const byIndex = new Map(initial.steps.map((step) => [step.index, step]));
+          for (const step of agentStepsRef.current.get(task.id) ?? []) {
+            if (!byIndex.has(step.index)) byIndex.set(step.index, step);
+          }
+          agentStepsRef.current.set(task.id, [...byIndex.values()].sort((a, b) => a.index - b.index));
+        }
+        const snapshot = ["success", "failed", "cancelled"].includes(initial.status) ? initial : await finished;
         if (!snapshot) {
           // 事件丢了不代表任务失败：标成待核对，不假装完成。
           setStaleTask(task.id);
           return;
         }
-        setTaskUsage(task.id, snapshot.context ?? null);
+        applyTerminalSnapshot(snapshot, true);
+        if (snapshot.context) setTaskUsage(task.id, snapshot.context);
       } catch (cause) {
-        setNotice(toAppError(cause).message);
+        if (replyId && !accepted) {
+          // The run may have started elsewhere between our check and agent_resume.
+          const concurrent = await readRun();
+          removeMessageIn(workspaceAtRequest, replyId);
+          if (concurrent && concurrent !== "changed" && restoreLiveRun(concurrent)) {
+            if (extraMessageId) {
+              removeMessageIn(workspaceAtRequest, extraMessageId);
+              setNotice(t("已接回正在运行的任务，补充内容尚未发送。"));
+            }
+            return;
+          }
+          upsertTask(original);
+        }
+        setNotice(modelErrorLabel(toAppError(cause).message, t));
       } finally {
-        forgetAgentWait(task.id);
+        if (replyId) {
+          streamingReplies.current.delete(task.id);
+          streamFilters.current.delete(task.id);
+          textBuffers.current.delete(task.id);
+          forgetAgentWait(task.id);
+        }
         inFlightRef.current.delete(workspaceAtRequest);
         setRunEpoch((value) => value + 1);
-        if (useExtremeStore.getState().workspaceId === workspaceAtRequest) setAsking(false);
-        if (taskIdRef.current === task.id) taskIdRef.current = null;
+        const latest = useExtremeStore.getState();
+        const status = latest.tasks[task.id]?.status;
+        if (taskIdRef.current === task.id && status !== "running" && status !== "confirming") {
+          if (latest.workspaceId === workspaceAtRequest) setAsking(false);
+          taskIdRef.current = null;
+        }
       }
     },
     [
-      effectiveProvider,
+      openPendingReply, patchMessageIn, removeMessageIn, upsertTask, applyTerminalSnapshot, restoreLiveRun,
+      streamingReplies, streamFilters, textBuffers,
       permission,
       prepareTaskConversation,
+      automations,
+      captureGitGrant,
       providers,
       pushMessageTo,
       setNotice,
@@ -2370,6 +2356,18 @@ export function ExtremeCoreView() {
   );
 
 
+
+  const resumeTask = useCallback(async (task: TaskCardModel, extraInstruction?: string) => {
+    if (resumeInProgress.current.has(task.id)) return;
+    resumeInProgress.current.add(task.id);
+    try {
+      await runResume(task, extraInstruction);
+    } catch (cause) {
+      setNotice(modelErrorLabel(toAppError(cause).message, t));
+    } finally {
+      resumeInProgress.current.delete(task.id);
+    }
+  }, [runResume, setNotice, t]);
 
   const doneCount = plan?.filter((step) => step.state === "success").length ?? 0;
   const failedStep = plan?.find((step) => step.state === "failed") ?? null;
@@ -2406,61 +2404,15 @@ export function ExtremeCoreView() {
     );
   }, [messages, tasks, database, databaseRevision]);
 
-  /**
-   * 右上角计划卡：只认**当前对话最近一版**计划。
-   *
-   * 计划写在消息片段里（跟着这一轮落盘），所以切换会话各看各的；后台任务
-   * 更新不会把另一条对话的卡顶掉。
-   */
-  const planCard = useMemo(() => {
-    const found = latestPlan(messages);
-    if (!found) return null;
-    const status = sessionTasks[found.taskId]?.status;
-    // 如果这份计划所属的任务已经结束（已停止 / 已中断 / 完成 / 失败），且用户在这之后
-    // 又发起了新的对话轮次，就不把旧任务的任务列表继续挂在输入框上方。
-    const ended = !status || (status !== "running" && status !== "confirming");
-    if (ended) {
-      const planMsgIndex = messages.findIndex((msg) =>
-        msg.parts?.some((part) => part.kind === "plan" && part.taskId === found.taskId),
-      );
-      if (
-        planMsgIndex >= 0 &&
-        messages.slice(planMsgIndex + 1).some((msg) => msg.role === "user")
-      ) {
-        return null;
-      }
-    }
-    const linkedTask = sessionTasks[found.taskId];
-    const syncedPlan = syncPlanWithSteps(found.plan, linkedTask?.steps, ended);
-    return syncedPlan === found.plan ? found : { ...found, plan: syncedPlan };
-  }, [messages, sessionTasks]);
-
-  /**
-   * **当前这条对话**有没有在跑的任务。
-   *
-   * 用它决定输入区显示「发送」还是「停止」：A 在后台跑时，切到 B 的输入区
-   * 必须是可用的，不能跟着 A 一起转圈。
-   */
-  const workspaceRunning = useMemo(
-    () =>
-      Object.values(tasks).some(
-        (task) =>
-          task.workspaceId === workspaceId &&
-          (task.status === "running" || task.status === "confirming"),
-      ),
-    [tasks, workspaceId],
+  const { planCard, activeTaskId, activeTask } = useMemo(
+    () => turnPresentation(messages, sessionTasks), [messages, sessionTasks],
   );
-
-  /** 当前对话里最新的一次执行：状态机、过程区、停止按钮都以它为准。 */
-  const activeTaskId = useMemo(() => {
-    const ids = messages
-      .map((message) => message.taskId)
-      .filter((id): id is string => Boolean(id));
-    return ids.length > 0 ? ids[ids.length - 1] : null;
-  }, [messages]);
-  const activeTask = activeTaskId ? sessionTasks[activeTaskId] : undefined;
-  const chatAsking = databaseOpen ? Boolean(database?.chatting && !database.proposal) : asking;
+  const workspaceRunning = useMemo(() => Boolean(workspaceTask(tasks, workspaceId)), [tasks, workspaceId]);
+  const chatAsking = databaseOpen ? Boolean(database?.chatting && !database.proposal) :
+    asking || turnInProgress(activeTask);
   const chatRunning = databaseOpen ? Boolean(database?.busy) : asking || executing || workspaceRunning;
+  const decisionPending = databaseOpen ? Boolean(database?.proposal) :
+    needsDecision(activeTask, messages, currentApprovals.length > 0);
   const outputSelectionNonceRef = useRef(0);
   const [outputSelection, setOutputSelection] = useState<CommandOutputTarget | null>(null);
   useEffect(() => {
@@ -2876,7 +2828,6 @@ export function ExtremeCoreView() {
    * 「删除对话」和「停止任务」是两件事 —— 正在跑或等确认时删掉记录，用户就
    * 再也看不到进度与输出，任务却还在服务器上跑。
    */
-  const automations = useAutomations();
   const automationOpen = mainView === "automations";
   const securityOpen = mainView === "security";
   const chatVisible = active && !databaseOpen && !mainView && !historyOpen;
@@ -3054,6 +3005,11 @@ export function ExtremeCoreView() {
         return;
       }
 
+      if (card && canResumeFromCheckpoint(card)) {
+        await resumeTask(card);
+        return;
+      }
+      if (captureGitGrant(source.text, source.id) || automations.capture(source.text, [], () => {}, { replay: true })) return;
       retryingWorkspaces.current.add(owner);
       setRetryingWorkspace(owner);
       setRetryMessage(source);
@@ -3109,7 +3065,7 @@ export function ExtremeCoreView() {
         setRetryingWorkspace((current) => current === owner ? null : current);
       }
     },
-    [ask, patchMessageIn, setNotice, t],
+    [ask, automations, captureGitGrant, patchMessageIn, resumeTask, t],
   );
 
   const retryInterrupted = useCallback(
@@ -3362,116 +3318,19 @@ export function ExtremeCoreView() {
    * `useEffect` 会突然多执行几个，React 直接报
    * `Rendered more hooks than during the previous render`。
    */
-  /*
-   * 把执行器挂给 `ask`。放在这里是因为上传、生成计划、跑计划都已定义完毕；
-   * 每次渲染重新赋值，`ask` 里拿到的就是最新的闭包。
-   */
-  execRef.current = {
-    upload: async (scope, taskId) => uploadToServer(scope, taskId),
-    plan: async (scope, service, originMessageId) => {
-      if (service) {
-        /*
-         * 指定了服务就**先探测再匹配**：候选只存在于这一轮渲染的 state 里，
-         * 模型发起 `[[plan:x]]` 时通常还没探测过。探测走**发起时那条连接**。
-         */
-        const list =
-          scope.candidates && scope.candidates.length > 0
-            ? scope.candidates
-            : await probeServices(scope);
-        const chosen = list.find((item) => item.name === service);
-        if (!chosen) {
-          return {
-            receipt: t("没有找到容器 {{name}}：先说清要更新哪个服务，我再列一遍在跑的容器。", {
-              name: service,
-            }),
-          };
-        }
-        // 卡片挂在**那条回复**下面：模型发起的就是任务来源，不另造一条用户消息。
-        planUpdate(scope, chosen, originMessageId);
-        return {
-          receipt: t("已生成 {{name}} 的更新计划（备份 → 解压 → 替换 → 重启 → 验证）。", {
-            name: chosen.name,
-          }),
-        };
-      }
-      /*
-       * 没有来源消息时补一条**本机提示**，绝不能补用户消息：那等于凭空多出一
-       * 条"用户说过"的蓝色气泡，还会清掉草稿、改会话标题。
-       */
-      let origin = originMessageId;
-      if (!origin) {
-        const notice: ExtremeMessage = {
-          id: `msg-${crypto.randomUUID()}`,
-          role: "assistant",
-          local: true,
-          text: t("已按你的要求生成部署计划。"),
-        };
-        pushMessageTo(scope.workspaceId, notice);
-        origin = notice.id;
-      }
-      await generatePlan(scope, { originMessageId: origin });
-      return { receipt: t("已生成部署计划。") };
-    },
-    terminal: async (scope, command) => {
-      const blocked = scopeBlocked(scope);
-      if (blocked) {
-        pauseAction(scope, blocked);
-        return { receipt: t("这一步已暂停：{{reason}}", { reason: blocked }), paused: true };
-      }
-      /*
-       * 面板收着时 `ManualTerminal` 还没挂载、PTY 也不存在，直接发命令会失败。
-       * 先建好通道，用户看到的是命令自己跑起来，而不是"你先手动打开终端"。
-       */
-      if (scopeIsForeground(scope)) openPaneTab("terminal", "manual");
-      const ready = await ensureManualShell(scope.workspaceId, scope.sessionId);
-      const sent = ready && await manualShellSend(scope.workspaceId, command, scope.sessionId);
-      if (!sent) {
-        return {
-          receipt: t("右侧真实终端打不开：这条会话的终端通道没有起来，重连服务器再试。"),
-        };
-      }
-      const tail = await manualShellTail(scope.workspaceId, 40);
-      return {
-        receipt: t("已在右侧真实终端开始监听：{{command}}\n最近输出：\n{{tail}}", {
-          command,
-          tail: tail || t("（暂时没有输出，日志一有内容就会出现在终端里）"),
-        }),
-      };
-    },
-    start: async (scope, taskId) => {
-      const steps = scope.plan ?? [];
-      if (steps.length === 0) return { receipt: t("还没有可执行的计划，先说明要做什么。") };
-      const planTask = scope.planTaskId;
-      /*
-       * **模型只能"建议开始"**：`[[start]]` 不是用户的同意。没有用户表态就
-       * 直接执行，等于让模型自己按了执行键 —— 这里把话退回给模型，让它去请
-       * 用户回复「开始吧」。
-       */
-      if (!planTask || !userConfirmedPlansRef.current.has(planTask)) {
-        return {
-          receipt: t(
-            "计划还没有得到用户确认：请用一句话请用户回复「开始吧」，不要假设已经执行。",
-          ),
-        };
-      }
-      await runPlan(planTask, scope);
-      /*
-       * 回执按**执行完的真实状态**拼：任务卡与「执行结果」用的是同一份数据，
-       * 模型看到的就是用户看到的。
-       */
-      const done = steps.map((step) => ({ ...step }));
-      const report = runReport(t, done);
-      if (taskId) upsertReport(taskId, report);
-      return {
-        receipt: report.detail
-          ? `${t(report.title)}\n${report.detail}`
-          : t(report.title),
-        // 归属在跑的过程中断了：`runPlan` 已把原因写回原对话。
-        paused: scopeBlocked(scope) !== null,
-      };
-    },
-  };
-
+  const workActions = useWorkActions(providers, mcpCapabilities, target => {
+    switch (target.page) {
+      case "history": setHistoryOpen(true); break;
+      case "search": setChatSearchOpen(true); break;
+      case "pane": openPaneTab(target.tool); break;
+      case "automations": openContentPage("automations"); break;
+      case "security":
+        securityCenter.select(null);
+        securityCenter.setTab(target.tab);
+        openContentPage("security");
+        break;
+    }
+  });
   const taskTools = useTaskTools({
     visible: active && !databaseOpen && !mainView,
     busy: asking || executing || workspaceRunning || currentApprovals.length > 0 ||
@@ -3488,7 +3347,7 @@ export function ExtremeCoreView() {
     /* 主题提在根节点：气泡、输入、附件、弹窗共用同一套深色 token。 */
     <ConfigProvider theme={antdThemeFor(dark)}>
     <DatabaseContext.Provider value={databaseContext}>
-    <AutomationChatContext.Provider value={automations}>
+    <AutomationChatContext.Provider value={{ ...automations, setDraft }}>
     <div
       className="extreme-core absolute inset-0 z-20 flex flex-col overflow-hidden text-fg"
       /*
@@ -3594,6 +3453,8 @@ export function ExtremeCoreView() {
         </div>
         <div className="extreme-core-workspace relative m-2 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[12px] bg-content">
           <TaskSidebar
+            chatAction={workActions.sidebar}
+            onChatActionHandled={() => workActions.setSidebar(undefined)}
             entries={workspaceEntries}
             currentId={workspaceId}
             currentTitle={currentWorkspaceTitle}
@@ -3889,13 +3750,14 @@ export function ExtremeCoreView() {
             }}
             locateStep={locateStep}
             plan={plan}
+            onConfirmDeployment={plan && permission !== "readonly" && !chatRunning && !decisionPending &&
+              sessionId && planSession === sessionId ? () => void confirmDeployment(plan) : undefined}
             panelOpen={panelOpen}
             setPanelOpen={setPanelOpen}
             executing={executing}
             doneCount={doneCount}
             currentStep={currentStep}
             failedStep={failedStep}
-            notice={notice}
             setNotice={setNotice}
             workspaceId={workspaceId}
             planCard={planCard}
@@ -3928,11 +3790,29 @@ export function ExtremeCoreView() {
             activeTask={activeTask}
             forceStop={forceStop}
             staleTask={staleTask}
+            previousSession={Boolean(staleTask && sessionId && tasks[staleTask]?.sessionId &&
+              tasks[staleTask].sessionId !== sessionId)}
             stopPending={stopPending}
             statusLine={statusLine}
             recheckTask={recheckTask}
             executing={executing}
           />
+
+          {!databaseOpen && logChoices && scopeTracker.current?.accept(logChoices.scope, { workspaceId, sessionId }) && (
+            <div className="extreme-core-column mx-auto flex max-h-28 w-full flex-wrap items-center gap-2 overflow-auto px-4 py-2 text-12 text-fg-muted">
+              {t("选择日志来源")}
+              {logChoices.choices.map(source => (
+                <button key={describeSource(source)} type="button"
+                  className="max-w-full truncate rounded-md bg-surface-2 px-2 py-1 hover:bg-surface-hover"
+                  onClick={() => {
+                    if (!scopeTracker.current?.accept(logChoices.scope, useExtremeStore.getState())) return;
+                    openPanel({ tab: "logs", source, sessionId: logChoices.scope.sessionId });
+                    dismissLogChoices();
+                  }}>{describeSource(source)}</button>
+              ))}
+              <button type="button" className="ml-auto hover:text-fg" onClick={dismissLogChoices}>{t("取消")}</button>
+            </div>
+          )}
 
           <ComposerDockTray
             workspaceId={workspaceId}
@@ -3956,7 +3836,7 @@ export function ExtremeCoreView() {
               }
             }}
             onRetry={retrySend}
-            onSteerNow={database ? (database.canSteer ? item => database.changeQueue(item.id, "steer") : undefined) : item => void steerQueuedSend(item)}
+            onSteerNow={decisionPending ? undefined : database ? (database.canSteer ? item => database.changeQueue(item.id, "steer") : undefined) : item => void steerQueuedSend(item)}
             changedFilesCount={workspaceChangedFilesCount}
             changedFiles={workspaceChangedFiles}
             onSelectChangedFile={(taskId, changeId) => openChanges(taskId, changeId)}
@@ -3975,6 +3855,7 @@ export function ExtremeCoreView() {
             }}>{t("关闭")}</button>
           </div>}
           {database && <DatabaseApproval task={database} />}
+          {workActions.review}
           <ComposerPanel
             databasePermissions={databaseOpen ? <DatabasePermissions key={workspaceId} task={database}/> : undefined}
             extraCommands={databaseOpen ? [
@@ -4022,8 +3903,23 @@ export function ExtremeCoreView() {
             }}
             onPasteText={handlePasteText}
             onSend={(text, selection, modeOverride) => {
+              const routeLocally = !decisionPending && !chatRunning;
+              if (routeLocally && captureGitGrant(text)) {
+                workActions.dismissReview();
+                setDraft("");
+                return;
+              }
+              if (routeLocally && wantsWatch(text)) workActions.dismissReview();
+              else if (routeLocally && workActions.capture(text)) {
+                setDraft("");
+                return;
+              }
               if (databaseOpen) {
                 if (!workspaceId || database?.owner !== workspaceId) return;
+                if (automationRequest(text, [], new Date())?.patch.kind === "deploy") {
+                  setNotice(t("请切换到目标服务器对话，在自动化任务中安排发布。"));
+                  return;
+                }
                 const context = [
                   ...currentTextCards.map(card => card.text),
                   ...(chatPrefs.context === "picked" ? chatPrefs.picked.map(item => item.detail) : []),
@@ -4050,7 +3946,7 @@ export function ExtremeCoreView() {
               const pasted = (textCardsByWorkspace[ownerKey] ?? []).filter((card) => card.kind === "paste");
               const requestText = [text, ...pasted.map((card) => card.text)].filter(Boolean).join("\n");
               const typed = !pastedDrafts.current.has(ownerKey) && !currentTextCards.length && !composerAttachments.length;
-              if (typed && wantsWatch(text)) {
+              if (routeLocally && typed && wantsWatch(text)) {
                 const current = useExtremeStore.getState();
                 const owner = current.workspaceId ?? current.ensureWorkspace();
                 securityCenter.show(requestText, () => {
@@ -4074,14 +3970,20 @@ export function ExtremeCoreView() {
                 return;
               }
               // Pasted context may contain examples or logs with a schedule, not a new instruction.
-              if (!pasted.length && automations.capture(text, composerAttachments, (owner) => {
+              const isDeployRequest = pasted.length > 0 && (scriptRoute(text) === "ask" || automationRequest(text, composerAttachments)?.patch.kind === "deploy" ||
+                Boolean(text.trim() && messages[messages.length - 1]?.automation));
+              const page = pasted.length === 1 && /^\s*<(?:!doctype\s+html|html\b|body\b)/i.test(pasted[0].text) ? pasted[0].text : undefined;
+              if (routeLocally && (!pasted.length || isDeployRequest) && automations.capture(text, composerAttachments, (owner) => {
                 const current = useExtremeStore.getState();
                 if (current.workspaceId === owner && current.draft === draft) setDraft("");
                 else if (current.workspaceId !== owner && current.workspaces.find((w) => w.id === owner)?.draft === draft) {
                   setDraftTextFor(owner, "");
                 }
                 clearSelectedAttachmentsFor(owner, composerAttachments.map((item) => item.id));
-              })) return;
+                if (page) setTextCardsByWorkspace(prev => ({
+                  ...prev, [ownerKey]: (prev[ownerKey] ?? []).filter(card => card.id !== pasted[0].id),
+                }));
+              }, { page })) return;
               const seq = (sendSeqRef.current += 1);
               sendingByWorkspaceRef.current.set(ownerKey, seq);
               updateAttachmentSendState(ownerKey, null);
@@ -4119,6 +4021,7 @@ export function ExtremeCoreView() {
             }}
             hasContext={hasContext}
             contextUsage={contextUsage}
+            databaseHistory={databaseOpen ? messages : undefined}
             attachmentNames={activeTaskAttachmentNames}
             planSteps={planCard?.plan.steps.filter((step) => !step.superseded).length ?? 0}
             selectedAttachments={composerAttachments.map((item) => item.path ?? item.name)}
@@ -4183,7 +4086,8 @@ export function ExtremeCoreView() {
             onProviderChange={setProviderId}
             modelSettings={modelSettings}
             onModelSettingChange={setModelSetting}
-            running={chatRunning}
+            running={chatRunning || decisionPending}
+            decisionPending={decisionPending}
             sendWhileRunning={sendWhileRunning}
             onSendWhileRunningChange={setSendWhileRunning}
             maxRows={welcome ? Math.min(6, composerMaxRows) : composerMaxRows}
@@ -4248,6 +4152,9 @@ export function ExtremeCoreView() {
               if (job) automations.show(job);
             }}
             onNew={() => openContentPage("new-task")} />}
+          {gitGrantForm}
+          {workActions.panel && <WorkEditor panel={workActions.panel} setPanel={workActions.setPanel} mcp={mcpCapabilities}
+            onRestore={(backup, original) => setDraft(t("请把备份 {{backup}} 还原到 {{original}}，先核对目标文件和当前版本。", {backup,original}))} />}
           {automations.editing && <AutomationEditor key={automations.editing.original?.id ?? "new"}
             initial={automations.editing} controller={automations} />}
           {mainView === "permissions" && (

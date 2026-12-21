@@ -24,11 +24,15 @@ import { selectedWebsite } from "./browser-address";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { formatSize } from "@/lib/format";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
+import { replayProse } from "./chat-actions";
 import { AgentActivity, isAgentActivity } from "./AgentActivity";
 import { commandPresentation, genericCommandTitle, workModeCopy } from "./command-presentation";
 import type { Translate } from "./agent-steps";
-import { CompletedWork, WaitDuration } from "./view/LiveRunProgress";
+import { WaitDuration } from "./view/LiveRunProgress";
+import { ChatStatusMark } from "./view/ChatStatusMark";
+import { compactTimeline, type TurnBlock } from "./phase-groups";
 import { AgentStepRow, AgentStepRun, type AgentStepItem } from "./AgentStepRow";
+import { continuesStage } from "./step-progress";
 import { chatTime } from "./format-time";
 import { QuestionCard } from "./QuestionCard";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
@@ -39,11 +43,7 @@ import { stripDuplicateServiceTables } from "./service-list-dedup";
 import {
   hasStepParts,
   isPendingSteer,
-  type MessageNotePart,
   type MessagePart,
-  type MessageQuestionPart,
-  type MessageServiceListPart,
-  type MessageTextPart,
 } from "./message-parts";
 import type { AgentPlan, ServiceListItem } from "@/api/types/agent";
 import { splitStableBlocks, splitStreamingMarkdown } from "./stream-markdown";
@@ -56,8 +56,10 @@ import type { ApprovalEntry } from "./view/types";
 import { TaskCardView } from "./TaskCardView";
 import { isTerminal } from "./task";
 import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
+import { hasInsufficientBalance, modelErrorLabel } from "./reply-recovery";
 import {
   hasVisibleProse,
+  nextPlannedAction,
   resolveTurnWaitLabel,
   stripInternalPlanChatter,
   summarizeUnfinishedPlan,
@@ -329,15 +331,12 @@ const MemoTaskCardView = memo(TaskCardView);
 
 /* ---------------- 一轮回复里的有序片段 ---------------- */
 
-type TurnBlock =
-  | { kind: "text"; part: MessageTextPart }
-  | { kind: "note"; part: MessageNotePart }
-  | { kind: "question"; part: MessageQuestionPart }
-  | { kind: "database-card"; part: import("./database-turn").DatabasePart }
-  | { kind: "service-list"; part: MessageServiceListPart }
-  | { kind: "steps"; items: AgentStepItem[]; closed?: boolean }
-  /** 平台内部纠错：命令没有执行，收纳成一条可展开的记录。 */
-  | { kind: "internal"; items: AgentStepItem[] };
+function childBatch(row: AgentStepItem) {
+  if (row.part.groupId?.startsWith("children-")) return row.part.groupId;
+  if (row.step?.sourceTool === "child_agent" || row.step?.sourceTool === "parallel_readonly_agents") {
+    return row.part.groupId ?? "children";
+  }
+}
 
 /**
  * 把片段切成「正文块」与「相邻步骤组」：中间隔着正文就不再合并。
@@ -353,6 +352,8 @@ function turnBlocks(
   verbose = false,
 ): TurnBlock[] {
   const blocks: TurnBlock[] = [];
+  const notes = new Map<string, string>();
+  const lastPlanGroup = new Map<string, AgentStepItem>();
   const stepsByTask = new Map<string, Map<string, TaskCardModel["steps"][number]>>();
   for (const part of parts) {
     if (part.kind === "tool-batch-end") {
@@ -363,15 +364,20 @@ function turnBlocks(
     if (part.kind === "text") {
       // 私有推理、纯空白增量与非详细模式下被过滤的内部计划播报都不算正文，不进入可见块。
       if (!hasVisibleProse(part.text, { verbose, phase: part.phase })) continue;
-      const text = verbose ? part.text : stripInternalPlanChatter(part.text);
+      const prose = replayProse(part.text);
+      const text = verbose ? prose : stripInternalPlanChatter(prose);
+      if (!text.trim()) continue;
       blocks.push({ kind: "text", part: text === part.text ? part : { ...part, text } });
       continue;
     }
     // 计划是卡片数据，不占聊天正文的位置。
     if (part.kind === "plan") continue;
     if (part.kind === "note") {
-      // 非详细模式下执行前说明不渲染，直接跳过以免拆散相邻操作组并触发反复收起/展开。
-      if (!verbose) continue;
+      // Bind the explanation to its group without splitting adjacent operations.
+      if (!verbose) {
+        notes.set(part.groupId, part.text);
+        continue;
+      }
       blocks.push({ kind: "note", part });
       continue;
     }
@@ -395,14 +401,19 @@ function turnBlocks(
     const step = taskSteps.get(`agent-${part.stepIndex}`) ?? part.databaseStep;
     const approval = approvalByStep.get(`${part.taskId}:${part.stepIndex}`);
     const previous = blocks[blocks.length - 1];
-    const item: AgentStepItem = { part, step, approval };
+    // A restored snapshot can carry the stage IDs before the message is backfilled.
+    const groupId = part.groupId || step?.groupId;
+    const planStepId = part.planStepId || step?.planStepId;
+    const item: AgentStepItem = {
+      part: { ...part, groupId, planStepId }, step, approval, note: groupId ? notes.get(groupId) : undefined,
+    };
     // 历史消息的 label 可能早于步骤的用途说明，不能让旧标题盖过后到的说明。
     if (genericCommandTitle(part.label) || genericCommandTitle(step?.title)) {
       const copy = commandPresentation(step?.title || part.label, step?.detail, t);
       const pending = approval?.approval;
       const action = pending && commandPresentation(pending.summary, pending.impact, t);
       const title = action?.hasPurpose ? action.title : copy.title;
-      if (title && genericCommandTitle(part.label)) item.part = { ...part, label: title };
+      if (title && genericCommandTitle(part.label)) item.part.label = title;
       if (step && copy.hasPurpose) item.step = { ...step, title: copy.title, detail: copy.detail };
     }
     /*
@@ -417,16 +428,32 @@ function turnBlocks(
       else blocks.push({ kind: "internal", items: [item] });
       continue;
     }
-    const childGroup = part.groupId?.startsWith("children-") ? part.groupId : undefined;
-    const previousGroup = previous?.kind === "steps" ? previous.items[0]?.part.groupId : undefined;
-    const previousChildGroup = previousGroup?.startsWith("children-") ? previousGroup : undefined;
-    const first = previous?.kind === "steps" ? previous.items[0].part : undefined;
-    const sameStage = Boolean(part.planStepId && first?.planStepId === part.planStepId);
-    const canMergeContinuous = !first?.planStepId && !part.planStepId && childGroup === previousChildGroup;
-    if (previous?.kind === "steps" && !previous.closed && first?.taskId === part.taskId && (sameStage || canMergeContinuous)) {
+    // A batch boundary ends the live indicator. It needn't create another heading
+    // for the next tool in the same stage. Keep the recorded boundaries for detail mode.
+    const first = previous?.kind === "steps" ? previous.items[0] : undefined;
+    const child = childBatch(item);
+    // The dispatcher carries the plan ID. Its child receipts share the batch
+    // ID but may have no plan ID, especially when restoring a snapshot.
+    const sameDispatch = child?.startsWith("children-") && first && childBatch(first) === child;
+    if (previous?.kind === "steps" && first && first.part.taskId === part.taskId &&
+        (child ? sameDispatch || first.part.planStepId === planStepId : continuesStage(previous.items, item)) &&
+        !first.part.databaseStep && !part.databaseStep &&
+        childBatch(first) === child && (!previous.closed || (!verbose && !child))) {
       previous.items.push(item);
       previous.closed = false;
     } else {
+      // A note describes the initial group only. Reusing it for a later
+      // verification would label that check as the earlier change.
+      if (groupId) notes.delete(groupId);
+      if (planStepId) {
+        const key = JSON.stringify([part.taskId, planStepId]);
+        const prior = lastPlanGroup.get(key);
+        if (prior) {
+          prior.hasLaterGroup = true;
+          item.continuation = true;
+        }
+        lastPlanGroup.set(key, item);
+      }
       blocks.push({ kind: "steps", items: [item] });
     }
   }
@@ -472,7 +499,7 @@ function stepIsActive(item: AgentStepItem): boolean {
  * * 有步骤在跑 / 等确认 → 步骤行自己就是提示，不再加字；
  * * 整批操作完成、模型还没开始写 → 在时间线末尾单独提示下一阶段，正文一出就撤掉提示。
  */
-function ReplyLoader({ label, task }: { label: string; task?: TaskCardModel }) {
+function ReplyLoader({ label, task, thinking }: { label: string; task?: TaskCardModel; thinking: boolean }) {
   const { t } = useTranslation();
   // 压缩与请求事件可能在同一帧到达。只让这行文案短暂过渡，绝不延迟请求或正文。
   const started = task?.runtimePhase === "model_requesting" ? task.compactionStartedAt : undefined;
@@ -485,12 +512,15 @@ function ReplyLoader({ label, task }: { label: string; task?: TaskCardModel }) {
   const compacting = task?.runtimePhase === "compacting" ||
     (started && finished !== started && Date.now() < started + 850);
   const text = compacting ? t("正在压缩上下文") : label;
+  if (thinking && !compacting) {
+    return <span className="extreme-text-sweep">{text}</span>;
+  }
   return (
     <span className="extreme-live-line">
+      <ChatStatusMark />
       <span key={text} className="extreme-core-turn-stage-enter">
-        <span className="extreme-live-text extreme-text-sweep">{text}</span>
+        <span className="extreme-live-text">{text}</span>
       </span>
-      {!/(…|\.\.\.)$/.test(text) && <span className="extreme-wait-dots" aria-hidden="true"><i /><i /><i /></span>}
     </span>
   );
 }
@@ -546,7 +576,8 @@ function TurnTimeline({
   const verbose = useExtremeSettingsStore((state) => state.toolDetails) === "expanded";
   const taskFor = (id: string) => stepTask?.id === id ? stepTask : additionalTasks?.[id];
   const { task: database } = useContext(DatabaseContext);
-  const blocks = turnBlocks(parts, taskFor, approvalByStep, t, verbose);
+  const stages = turnBlocks(parts, taskFor, approvalByStep, t, verbose);
+  const blocks = verbose ? stages : compactTimeline(stages, plan, t);
   const turnServiceLists = blocks
     .filter((block): block is Extract<typeof block, { kind: "service-list" }> => block.kind === "service-list")
     .map((block) => block.part.list);
@@ -588,12 +619,13 @@ function TurnTimeline({
     runtimePhase !== "model_requesting" &&
     runtimePhase !== "queued";
   const hasVisibleSteps = blocks.some((block) => block.kind === "steps");
-  const waitLabelKey = resolveTurnWaitLabel({
+  const phase = resolveTurnWaitLabel({
     allowWait,
     streaming,
     taskEnded: stepTaskEnded,
     hasActiveStep: active,
     hasOpenStepBatch,
+    betweenTools: hasOpenStepBatch && !last.items.some(item => item.step?.state === "pending"),
     waitingQuestion,
     isRevealingText,
     isStreamingText,
@@ -606,18 +638,26 @@ function TurnTimeline({
   // 用会话 + 运行 ID + 当前文本段 ID 隔离等待计时器：
   // 切换对话 / 开始新文本段立即隔离重置，同一运行内阶段交接（如准备执行 → 整理结果）保持连续不闪断。
   const stageOwnerKey = `${workspaceId ?? "none"}:${stepTask?.id ?? messageId}:${lastTextPartId ?? "none"}`;
-  // 相邻命令之间的短暂停顿不代表模型已发起新请求。
-  const betweenSteps = hasOpenStepBatch && allowWait && streaming && !active && !stepTaskEnded &&
-    !waitingQuestion && !isRevealingText && !last.items.some(item => item.step?.state === "pending");
-  const phase = betweenSteps
-    ? runtimePhase === "compacting" ? "正在压缩上下文"
-      : runtimePhase === "model_requesting" ? "思考中" : runtimePhase === "queued" ? "等待执行…" : "正在处理…"
-    : waitLabelKey;
   const stageVisible = useDelayedFlag(Boolean(phase), 200, stageOwnerKey);
   const stageLabel = stageVisible && phase && !(uncertainTaskId && uncertainTaskId === stepTask?.id)
     ? t(phase) : undefined;
+  const latestRun = last?.kind === "steps" ? last : undefined;
+  const sections = latestRun?.sections;
+  const latestSection = sections?.[sections.length - 1] ?? latestRun?.items;
+  const latestTaskId = latestRun?.items[0]?.part.taskId;
+  const upcoming = streaming && allowWait && !stepTaskEnded && !waitingQuestion &&
+    latestTaskId && latestTaskId === stepTask?.id && latestTaskId !== uncertainTaskId &&
+    plan?.taskId === latestTaskId && runtimePhase !== "compacting" && runtimePhase !== "queued" &&
+    runtimePhase !== "waiting" && !latestRun?.items.some(row => row.step?.state === "waiting" ||
+      (row.approval && !row.approval.closed))
+    ? nextPlannedAction(plan.value, latestSection?.[0].part.planStepId) : undefined;
+  const nextLabel = upcoming && (active || stageLabel) ? t("下一步 · {{title}}", { title: upcoming }) : undefined;
+  const liveRun = streaming && allowWait && !stepTaskEnded && !waitingQuestion && !verbose &&
+    latestRun && latestTaskId !== uncertainTaskId && !latestRun.items[0].part.databaseStep &&
+    latestSection && !childBatch(latestSection[0]) && !latestRun.items.some(row => row.step?.state === "waiting" ||
+      (row.approval && !row.approval.closed)) ? latestRun : undefined;
 
-  const nodes = blocks.map((block) => {
+  const nodes = blocks.map((block, index) => {
     if (block.kind === "text") {
       const isLast = block === last;
       const content =
@@ -741,10 +781,16 @@ function TurnTimeline({
       <AgentStepRun
         key={block.items[0].part.id}
         items={block.items}
+        sections={block.sections}
+        objective={block.objective}
+        planSteps={plan?.taskId === first.taskId ? plan.value.steps : undefined}
+        afterProse={blocks[index - 1]?.kind === "text"}
+        nextLabel={block === last && active ? nextLabel : undefined}
         taskId={first.taskId}
         goal={operationTask?.goal}
         server={operationTask?.server}
-        planStep={planStep}
+        planStep={block.sections ? undefined : planStep}
+        liveTail={block === liveRun}
         taskEnded={operationEnded}
         uncertain={uncertainTaskId === first.taskId}
         batchInProgress={streaming && block === last && !block.closed}
@@ -758,32 +804,20 @@ function TurnTimeline({
       />
     );
   });
-  const visibleSteps = stepTask?.steps.filter((s) => s.category !== "internal" && s.sourceTool !== "parallel_readonly_agents") ?? [];
-  const collapse = !streaming && !verbose && stepTask?.status === "done" &&
-    visibleSteps.length >= 4 && visibleSteps.every((s) => s.state === "success" && !s.stale) &&
-    last?.kind === "text" && hasVisibleProse(last.part.text, { verbose, phase: last.part.phase }) &&
-    blocks.some((b) => b.kind === "steps") &&
-    blocks.every((b) => b.kind === "text" || b.kind === "note" || b.kind === "internal" ||
-      (b.kind === "steps" && b.items.every((i) => i.part.taskId === stepTask.id && !i.approval)));
+  // Keep the keyed stage nodes in place when the final answer arrives.
   return (
-    <div className="extreme-core-turn" data-live={streaming ? "true" : undefined}>
-      {collapse && stepTask ? (
-        <>
-          <CompletedWork taskId={stepTask.id} elapsed={stepTask.updatedAt - stepTask.createdAt}
-            count={visibleSteps.length} agents={visibleSteps.filter((s) => s.sourceTool === "child_agent").length}>
-            {nodes.slice(0, -1)}
-          </CompletedWork>
-          {nodes[nodes.length - 1]}
-        </>
-      ) : nodes}
+    <div className="extreme-core-turn" data-live={streaming ? "true" : undefined}
+      data-reserve-stage={liveRun && !stageLabel && !(nextLabel && active) ? "true" : undefined}>
+      {nodes}
       {stageLabel && (
         <div
-          className="extreme-core-reply-wait extreme-core-turn-stage"
+          className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
           role="status"
           data-testid="extreme-turn-wait"
         >
-          <ReplyLoader label={stageLabel} task={stepTask} />
-          <WaitDuration key={stageOwnerKey} reason={phase === "思考中" ? t("等待模型返回") : t("等待进度更新")} />
+          <ReplyLoader label={nextLabel ?? stageLabel}
+            thinking={phase === "正在思考" && !nextLabel} task={stepTask} />
+          <WaitDuration key={stageOwnerKey} reason={phase === "正在思考" ? t("等待模型返回") : t("等待进度更新")} />
         </div>
       )}
     </div>
@@ -1063,6 +1097,7 @@ const MessageRow = memo(function MessageRow({
   const mine = message.role === "user";
   const stopped = !mine && message.interrupted === "cancelled";
   const interruptReason = stopped ? null : message.interruptReason;
+  const roundLimit = interruptReason?.match(/^(?:这次任务已经尝试了\s*|This task ran )(\d+)(?:\s*轮，仍未得出结论| rounds without reaching a conclusion)/i)?.[1];
   const inlineUserText = mine && Boolean(message.contextCards?.some(isInlineTextContext));
   const messageBody = inlineUserText ? messageWithInlineText(message) : message.text;
   const otherContextCards = message.contextCards?.filter((card) => !isInlineTextContext(card));
@@ -1183,6 +1218,10 @@ const MessageRow = memo(function MessageRow({
   );
   const canResumeUnfinished = Boolean(
     unfinishedPlan && effectiveTask && onResumeTask && canResumeFromCheckpoint(effectiveTask),
+  );
+  const resumeInterrupted = Boolean(
+    !mine && !stopped && message.interrupted && effectiveTask && onResumeTask &&
+      canResumeFromCheckpoint(effectiveTask),
   );
   const canRetryUnfinished = Boolean(
     unfinishedPlan &&
@@ -1315,6 +1354,7 @@ const MessageRow = memo(function MessageRow({
       {waiting ? (
         passiveWait && allowWait ? (
           <p className="extreme-core-reply-wait text-12 text-fg-muted" role="status">
+            <ChatStatusMark status={message.steerPhase === "waiting" ? "pending" : "running"} />
             {steerWaitLabel}
           </p>
         ) : thinking ? (
@@ -1325,18 +1365,23 @@ const MessageRow = memo(function MessageRow({
           >
             <ReplyLoader
               task={effectiveTask}
+              thinking={!awaitingReply && initialWaitLabelKey === "正在思考"}
               label={
                 awaitingReply
                   ? message.steerPhase === "applied"
                     ? t("已应用，正在处理…")
                     : steerWaitLabel
-                  : t(initialWaitLabelKey ?? "思考中")
+                  : t(initialWaitLabelKey ?? "正在思考")
               }
             />
             {!awaitingReply && <WaitDuration key={message.id}
-              reason={initialWaitLabelKey === "思考中" ? t("等待模型返回") : t("等待进度更新")} />}
+              reason={initialWaitLabelKey === "正在思考" ? t("等待模型返回") : t("等待进度更新")} />}
           </div>
         ) : null
+      ) : !mine && message.local && message.automation ? (
+        <div id={`extreme-message-${message.id}`} className="w-full min-w-0">
+          <AutomationChatCard message={message} />
+        </div>
       ) : stoppedWithoutBody ? null : mine &&
         !messageBody.trim() &&
         (sentFiles.length > 0 || (message.contextCards?.length ?? 0) > 0) ? null : (
@@ -1392,7 +1437,6 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
       )}
-      {!mine && message.local && message.automation && <AutomationChatCard message={message} />}
       {/*
        * 回复中断：正文保留在上面，这里只补一行**状态与重试入口**。
        *
@@ -1418,10 +1462,16 @@ const MessageRow = memo(function MessageRow({
           className="flex max-w-[min(100%,36rem)] flex-wrap items-center justify-center gap-x-2 gap-y-1 self-center rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-center text-11 text-warning"
         >
           <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
-            {t("回复中断")}
-            {interruptReason ? `：${interruptReason}` : ""}
+            {roundLimit ? t("已达到 {{n}} 轮执行上限。请核对已有结果，再决定是否继续。", { n: roundLimit })
+              : hasInsufficientBalance(interruptReason)
+                ? t("模型账户余额不足，请充值后重试。")
+                : t("回复中断")}
+            {unfinishedPlan && " · " + t("还有 {{count}} 步未完成", { count: unfinishedPlan.count })}
           </span>
-          {onRetryMessage && (
+          {resumeInterrupted && effectiveTask && onResumeTask ? (
+            <button type="button" className="shrink-0 underline underline-offset-2 hover:text-fg"
+              onClick={() => onResumeTask(effectiveTask)}>{roundLimit ? t("从检查点继续") : t("重试")}</button>
+          ) : onRetryMessage && (
             <button
               type="button"
               className="shrink-0 underline underline-offset-2 hover:text-fg"
@@ -1432,7 +1482,7 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
       )}
-      {!mine && unfinishedPlan && (
+      {!mine && (!message.interrupted || stopped) && unfinishedPlan && (
         <div
           data-testid="extreme-plan-incomplete"
           className="flex max-w-[min(100%,36rem)] flex-wrap items-center justify-center gap-x-2 gap-y-1 self-center rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-center text-11 text-warning"
@@ -1442,7 +1492,7 @@ const MessageRow = memo(function MessageRow({
             {unfinishedPlan.reason &&
             unfinishedPlan.reason !== interruptReason?.trim() &&
             !(stopped && isStopPlaceholder(unfinishedPlan.reason))
-              ? `：${unfinishedPlan.reason}`
+              ? `：${modelErrorLabel(unfinishedPlan.reason, t)}`
               : ""}
           </span>
           {canResumeUnfinished && effectiveTask && onResumeTask && (
@@ -1566,7 +1616,7 @@ const MessageRow = memo(function MessageRow({
                * 入口，不用「正在分析请求」再抢一个阶段提示。
                */
               hideSteps={inlineSteps || (streaming && task.steps.length === 0)}
-              hideResume={canResumeUnfinished}
+              hideResume={canResumeUnfinished || resumeInterrupted}
               onPreview={onPreview}
               onOpenTarget={onOpenWorkspaceTarget}
               onResume={onResumeTask}
@@ -1936,13 +1986,13 @@ export const MessageList = memo(function MessageList({
                   sessionId={sessionId}
                   onPreview={preview}
                   onOpenWorkspaceTarget={openTarget}
-                  onResumeTask={resumeTask}
+                  onResumeTask={onResumeTask ? resumeTask : undefined}
                   onOpenChanges={openChanges}
                   onDecideApproval={decideApproval}
                   onOpenOutput={onOpenOutput ? openOutput : undefined}
                   onQuote={quote}
                   onEdit={edit}
-                  onRetryMessage={retry}
+                  onRetryMessage={onRetryMessage ? retry : undefined}
                   onResendMessage={resend}
                   onRestoreMessageToDraft={onRestoreMessageToDraft ? restoreToDraft : undefined}
                   onOpenServiceDetail={openServiceDetail}

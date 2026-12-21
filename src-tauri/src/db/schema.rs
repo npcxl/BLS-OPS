@@ -70,7 +70,7 @@ impl AppDb {
 /// v35 安全值守、事件时间线、邮件发件箱和采集器变更记录。
 /// 这个常量还决定 `init()` 要不要在迁移前自动备份旧库 —— 落后于真实迁移步数
 /// 时，v18 的库会**跳过**那次备份直接升上来。
-pub const SCHEMA_VERSION: u32 = 36;
+pub const SCHEMA_VERSION: u32 = 38;
 
 /// Project and deployment tables (P3-2.2, P3-2.3).
 ///
@@ -697,7 +697,8 @@ CREATE TABLE IF NOT EXISTS ai_providers (
     timeout_seconds INTEGER NOT NULL DEFAULT 30,
     max_output_tokens INTEGER NOT NULL DEFAULT 1200,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    model_catalog TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_providers_default
@@ -1498,6 +1499,29 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(include_str!("notification_channels.sql"))?;
         conn.pragma_update(None, "user_version", 36u32)?;
     }
+    if version < 37 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS git_grants (
+                id TEXT PRIMARY KEY NOT NULL,
+                server_id TEXT NOT NULL,
+                repository TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                UNIQUE(server_id,repository)
+            );",
+        )?;
+        conn.pragma_update(None, "user_version", 37u32)?;
+    }
+    if version < 38 {
+        let has_providers: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_providers')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_providers {
+            add_column(conn, "ai_providers", "model_catalog", "TEXT")?;
+        }
+        conn.pragma_update(None, "user_version", 38u32)?;
+    }
     Ok(())
 }
 
@@ -1558,6 +1582,24 @@ fn backfill_engine_options(conn: &Connection) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn v38_model_catalog_preserves_provider_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ai_providers(id TEXT PRIMARY KEY, model TEXT NOT NULL);
+             INSERT INTO ai_providers VALUES ('saved', 'old-model');
+             PRAGMA user_version=37;",
+        ).unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let model: String = conn.query_row(
+            "SELECT model FROM ai_providers WHERE id='saved' AND model_catalog IS NULL",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(model, "old-model");
+    }
+
     #[test]
     fn memory_title_migration_preserves_existing_rows() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

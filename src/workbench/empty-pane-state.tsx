@@ -8,12 +8,12 @@ export function EmptyPaneState({ paneId }: { paneId: string }) {
   const { t } = useTranslation();
   const openTab = useWorkbenchStore((s) => s.openTab);
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-4 bg-surface-1">
-      <div className="flex flex-col items-center gap-1.5">
-        <div className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-surface-1 text-fg-subtle">
-          <SquareTerminal size={18} strokeWidth={1.75} />
+    <div className="flex h-full flex-col items-center justify-center gap-4 bg-content">
+      <div className="flex flex-col items-center gap-2">
+        <div className="flex h-9 w-9 items-center justify-center rounded-card bg-surface-3 text-fg-subtle">
+          <SquareTerminal size={17} strokeWidth={1.75} />
         </div>
-        <p className="text-13 text-fg-muted">{t("No open editors")}</p>
+        <p className="text-12 font-medium text-fg-muted">{t("No open editors")}</p>
       </div>
       <div className="flex items-center gap-1.5">
         <Button

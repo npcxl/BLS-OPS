@@ -219,7 +219,7 @@ export function settledCount(tally: StepTally): number {
 }
 
 /**
- * 收起时那串真实分布，例如「2 项成功 · 1 项失败 · 3 项未执行」。
+ * 展开详情时的真实分布，例如「2 项成功 · 1 项失败 · 3 项未执行」。
  *
  * 顺序固定：成功 → 失败 → 未执行 → 待核实。为 0 的项不出现；全为 0 时为空。
  */
@@ -227,6 +227,13 @@ export function distributionLabels(tally: StepTally, t: Translate): string[] {
   return [
     tally.success > 0 ? t("{{count}} 项成功", { count: tally.success }) : "",
     tally.failed > 0 ? t("{{count}} 项失败", { count: tally.failed }) : "",
+    ...attentionLabels(tally, t),
+  ].filter(Boolean);
+}
+
+/** 收起阶段时仍需区分未执行和结果未知，避免误以为操作已经生效。 */
+export function attentionLabels(tally: StepTally, t: Translate): string[] {
+  return [
     tally.unexecuted > 0 ? t("{{count}} 项未执行", { count: tally.unexecuted }) : "",
     tally.unverified > 0 ? t("{{count}} 项结果待核实", { count: tally.unverified }) : "",
   ].filter(Boolean);

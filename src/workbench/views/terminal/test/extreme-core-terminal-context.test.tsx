@@ -107,7 +107,7 @@ async function flush(times = 4) {
 /** 一次请求里所有消息正文拼起来。 */
 function payload(run: ReturnType<typeof vi.spyOn>, call: number): string {
   return run.mock.calls[call][0].messages
-    .map((item: { content: string }) => item.content)
+    .flatMap((item: { content: string; context?: string }) => [item.content, item.context])
     .join("\n");
 }
 

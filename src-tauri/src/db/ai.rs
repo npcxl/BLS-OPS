@@ -9,6 +9,7 @@
 //! 3. **任务表不存提示词原文与答复原文**：只存状态、耗时、次数与脱敏错误。
 
 use anyhow::Result;
+use crate::deployment::ai::ModelCatalog;
 use rusqlite::{params, Connection};
 
 use crate::deployment::ai::model::{AiProviderConfig, AiProviderKind, AiReviewTask, AiTaskStatus};
@@ -44,6 +45,10 @@ fn json_list<T: serde::de::DeserializeOwned>(value: Option<String>) -> Option<Ve
 
 fn provider_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiProviderConfig> {
     Ok(AiProviderConfig {
+        catalog: row.get::<_, Option<String>>("model_catalog")?
+            .and_then(|raw| serde_json::from_str::<ModelCatalog>(&raw).ok())
+            .filter(|catalog| !catalog.ids.is_empty())
+            .map(std::sync::Arc::new),
         id: row.get("id")?,
         name: row.get("name")?,
         provider_kind: kind_from_text(&row.get::<_, String>("provider_kind")?),
@@ -117,7 +122,31 @@ pub fn provider_for(conn: &Connection, id: Option<&str>) -> Result<Option<AiProv
     }
 }
 
+/// A response for an edited or removed connection cannot replace its directory.
+pub(crate) fn save_model_catalog(
+    conn: &Connection,
+    config: &AiProviderConfig,
+    catalog: &ModelCatalog,
+) -> Result<()> {
+    anyhow::ensure!(!catalog.ids.is_empty(), "模型列表为空");
+    let changed = conn.execute(
+        "UPDATE ai_providers SET model_catalog = ?1
+         WHERE id = ?2 AND base_url = ?3 AND updated_at = ?4",
+        params![serde_json::to_string(catalog)?, config.id, config.base_url, config.updated_at],
+    )?;
+    anyhow::ensure!(changed == 1, "模型连接已变更，请重新获取列表");
+    Ok(())
+}
+
 pub fn upsert_provider(conn: &Connection, config: &AiProviderConfig) -> Result<()> {
+    save_provider_config(conn, config, false)
+}
+
+pub(crate) fn save_provider_config(
+    conn: &Connection,
+    config: &AiProviderConfig,
+    new_key: bool,
+) -> Result<()> {
     conn.execute(
         r#"
         INSERT INTO ai_providers (
@@ -126,6 +155,8 @@ pub fn upsert_provider(conn: &Connection, config: &AiProviderConfig) -> Result<(
             context_window, context_budgets, reasoning_efforts
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
         ON CONFLICT(id) DO UPDATE SET
+            model_catalog=CASE WHEN ?17 OR base_url != excluded.base_url
+                OR api_key_ref IS NOT excluded.api_key_ref THEN NULL ELSE model_catalog END,
             name=excluded.name,
             provider_kind=excluded.provider_kind,
             base_url=excluded.base_url,
@@ -164,6 +195,7 @@ pub fn upsert_provider(conn: &Connection, config: &AiProviderConfig) -> Result<(
                 .reasoning_efforts
                 .as_ref()
                 .map(|value| serde_json::to_string(value).unwrap_or_default()),
+            new_key,
         ],
     )?;
     Ok(())
@@ -306,6 +338,46 @@ mod tests {
         config.base_url = "https://api.example.com/v1".to_string();
         config.model = "model-a".to_string();
         config
+    }
+
+    #[test]
+    fn saved_model_catalog_follows_the_connection_and_rejects_late_writes() {
+        let conn = test_db();
+        let mut first = provider("catalog-a", "A");
+        let second = provider("catalog-b", "B");
+        upsert_provider(&conn, &first).unwrap();
+        upsert_provider(&conn, &second).unwrap();
+        let catalog: ModelCatalog = serde_json::from_value(serde_json::json!({
+            "ids": ["remote-b", "remote-a"], "fetched_at": 12,
+            "info": { "remote-a": { "window": 32768, "reasoning": true } }
+        })).unwrap();
+        save_model_catalog(&conn, &first, &catalog).unwrap();
+        let read = || get_provider(&conn, "catalog-a").unwrap().unwrap();
+        assert_eq!(read().catalog.as_deref(), Some(&catalog));
+        assert!(get_provider(&conn, &second.id).unwrap().unwrap().catalog.is_none());
+        let selected = read().for_model(Some("remote-a")).unwrap();
+        let view = crate::deployment::ai::model::AiProviderView::from_config(&selected, true);
+        assert_eq!(view.model_ids, catalog.ids);
+        assert_eq!(view.context_window, 32768);
+        assert_eq!(view.updated_at, first.updated_at);
+        let mut empty = catalog.clone();
+        empty.ids.clear();
+        assert!(save_model_catalog(&conn, &first, &empty).is_err());
+        first.name = "renamed".into();
+        first.updated_at += 1;
+        upsert_provider(&conn, &first).unwrap();
+        assert_eq!(read().catalog.as_deref(), Some(&catalog));
+        let old = first.clone();
+        first.updated_at += 1;
+        save_provider_config(&conn, &first, true).unwrap();
+        assert!(read().catalog.is_none());
+        assert!(save_model_catalog(&conn, &old, &catalog).is_err());
+        save_model_catalog(&conn, &first, &catalog).unwrap();
+        first.base_url = "https://another.example/v1".into();
+        upsert_provider(&conn, &first).unwrap();
+        assert!(read().catalog.is_none());
+        delete_provider(&conn, &first.id).unwrap();
+        assert!(save_model_catalog(&conn, &first, &catalog).is_err());
     }
 
     #[test]

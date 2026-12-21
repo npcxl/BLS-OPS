@@ -79,7 +79,15 @@ export function tabIcon(tab: WorkspaceTab): TabIcon {
 /**
  * Per-pane tab strip — spec §10, §12.
  */
-export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
+export function WorkspaceTabs({
+  pane,
+  focused = true,
+  split = false,
+}: {
+  pane: WorkbenchPane;
+  focused?: boolean;
+  split?: boolean;
+}) {
   const { t } = useTranslation();
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const closeTab = useWorkbenchStore((s) => s.closeTab);
@@ -179,12 +187,19 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
     ]);
 
   return (
-    <div className="flex h-[var(--page-toolbar-height)] shrink-0 items-center gap-1.5 border-b border-line-strong/45 bg-transparent px-[var(--page-inline)]">
+    <div
+      className={cn(
+        "flex h-[var(--page-toolbar-height)] shrink-0 items-center gap-1.5 border-b border-line px-[var(--page-inline)] transition-colors",
+        split && !focused ? "bg-fg/[0.02]" : "bg-transparent",
+      )}
+    >
       <div
         ref={tabStripRef}
+        role="tablist"
+        aria-label={t("Workspace tabs")}
         onWheel={onWheel}
         onPointerDown={onPointerDown}
-        className="flex min-w-0 flex-1 cursor-grab items-center gap-1 overflow-x-auto overscroll-x-contain active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {pane.tabs.map((tab) => {
           const active = tab.id === pane.activeTabId;
@@ -207,9 +222,11 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
               tabIndex={active ? 0 : -1}
               title={tab.subtitle ? `${label} · ${tab.subtitle}` : label}
               className={cn(
-                "group relative flex h-[26px] max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-11 select-none outline-none transition-colors duration-150",
+                "group relative flex h-[26px] max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-control px-2.5 text-11 select-none outline-none transition-colors duration-150",
                 active
-                  ? "bg-fg/[0.09] font-medium text-fg"
+                  ? split && !focused
+                    ? "bg-fg/[0.055] font-medium text-fg-muted"
+                    : "bg-fg/[0.09] font-medium text-fg"
                   : "text-fg-muted hover:bg-fg/[0.055] hover:text-fg",
               )}
               onClick={() => setActiveTab(pane.id, tab.id)}
@@ -236,7 +253,7 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
               {dbProfile ? (
                 <DbEngineIcon engine={dbProfile.engine} connected size={13} />
               ) : (
-                <Icon size={11} className="shrink-0 opacity-80" />
+                <Icon size={13} className="shrink-0 opacity-80" />
               )}
               <span className="truncate">{label}</span>
               {tab.dirty && (
@@ -251,7 +268,7 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
                 type="button"
                 aria-label={t("Close {{title}}", { title: label })}
                 className={cn(
-                  "ml-0.5 shrink-0 rounded-[4px] p-0.5 text-fg-subtle hover:bg-fg/10 hover:text-fg",
+                  "ml-0.5 shrink-0 rounded-badge p-0.5 text-fg-subtle transition-colors hover:bg-fg/10 hover:text-fg focus-visible:opacity-100",
                   active ? "opacity-70 group-hover:opacity-100" : "opacity-0 group-hover:opacity-100",
                 )}
                 onClick={(e) => {
@@ -268,7 +285,8 @@ export function WorkspaceTabs({ pane }: { pane: WorkbenchPane }) {
       <button
         type="button"
         aria-label={t("New terminal tab")}
-        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] text-fg-subtle hover:bg-tab-hover hover:text-fg"
+        title={t("New terminal tab")}
+        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-control text-fg-subtle transition-colors hover:bg-fg/[0.08] hover:text-fg"
         onClick={() => openTab({ id: crypto.randomUUID(), type: "terminal", title: t("New Terminal") })}
       >
         <Plus size={14} />

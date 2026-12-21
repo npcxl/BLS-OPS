@@ -36,7 +36,7 @@ function ResizeHandle({
       aria-valuenow={width}
       tabIndex={0}
       className={cn(
-        "page-resizer absolute right-0 top-0 z-40 flex h-full w-[5px] cursor-col-resize items-center justify-center",
+        "group/resizer page-resizer absolute right-0 top-0 z-40 flex h-full w-[5px] cursor-col-resize items-center justify-center transition-colors",
         dragging ? "bg-accent/25" : "hover:bg-accent/15",
       )}
       onMouseDown={onResizeStart}
@@ -51,7 +51,13 @@ function ResizeHandle({
         }
       }}
     >
-      <GripVertical size={12} className="text-fg-subtle" />
+      <GripVertical
+        size={12}
+        className={cn(
+          "text-fg-subtle transition-opacity",
+          dragging ? "opacity-90" : "opacity-0 group-hover/resizer:opacity-80 group-focus-visible/resizer:opacity-100",
+        )}
+      />
     </div>
   );
 }

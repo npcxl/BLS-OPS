@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   Columns2,
   Eraser,
@@ -36,7 +37,7 @@ export interface TerminalToolbarProps {
  * 与终端画布上的**右键菜单是同一组动作**（见 `use-terminal-menu.ts`），
  * 这里只负责把它们画成一排图标。
  */
-export function TerminalToolbar({
+export const TerminalToolbar = memo(function TerminalToolbar({
   phase,
   historyOpen,
   filesOpen,
@@ -53,7 +54,7 @@ export function TerminalToolbar({
   const { t } = useTranslation();
 
   return (
-    <PageToolbar className="border-b border-line-strong/45">
+    <PageToolbar className="border-b border-line">
       <ToolbarIcon label={t("Split Vertically")} icon={Columns2} onClick={() => onSplit("horizontal")} />
       <ToolbarIcon label={t("Split Horizontally")} icon={Rows2} onClick={() => onSplit("vertical")} />
       <ToolbarIcon label={t("Clear Screen")} icon={Eraser} onClick={onClear} />
@@ -88,4 +89,4 @@ export function TerminalToolbar({
 
     </PageToolbar>
   );
-}
+});

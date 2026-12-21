@@ -9,12 +9,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import type { AgentPlan } from "@/api/types/agent";
-import type { ExtremeMessage } from "@/stores/extreme-store";
+import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
+import { pickPlanRow } from "../view/locate-plan-step";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import type { DeployStep } from "../deploy-plan";
 import { finishToolBatch, type MessagePart } from "../message-parts";
 import { MessageList } from "../MessageList";
 import { cardFromRecord, type TaskCardModel } from "../task-view";
+import { hasInsufficientBalance, latestCheckpoint, modelErrorLabel } from "../reply-recovery";
 import { hasVisibleProse, resolveTurnWaitLabel } from "../turn-wait-state";
 
 const cleanups: Array<() => void> = [];
@@ -74,6 +76,31 @@ function makeTask(
   };
 }
 
+it("继续只关联当前服务器当前对话最近的未完成任务", () => {
+  const task = makeTask([makeStep()], { status: "interrupted", serverId: "server-a" });
+  const reply: ExtremeMessage = { id: "reply", role: "assistant", text: "", taskId: task.id };
+  const state = { workspaceId: "ws-1", serverId: "server-a", messages: [reply], tasks: { [task.id]: task } };
+  expect(latestCheckpoint("继续我未完成任务", state)).toBe(task);
+  expect(latestCheckpoint("继续未完成的任务", state)).toBe(task);
+  expect(latestCheckpoint("继续执行这个按钮是什么意思", state)).toBeUndefined();
+  expect(latestCheckpoint("继续", { ...state, workspaceId: "ws-2" })).toBeUndefined();
+  expect(latestCheckpoint("继续", { ...state, serverId: "server-b" })).toBeUndefined();
+  expect(latestCheckpoint("继续", { ...state, messages: [reply, { ...reply, taskId: "new-task" }] })).toBeUndefined();
+  expect(latestCheckpoint("继续", { ...state, tasks: { [task.id]: { ...task, status: "done" } } })).toBeUndefined();
+});
+
+it("只在明确余额不足时提示充值，通用限流和网络错误不暴露接口", () => {
+  const t = (key: string) => key;
+  for (const message of ["余额不足", "insufficient_balance", "Your credit balance is too low"]) {
+    expect(modelErrorLabel(message, t)).toContain("余额不足");
+  }
+  for (const message of ["HTTP 429", "HTTP 403", "HTTP 402", "error sending request for url (https://example.invalid)"]) {
+    expect(modelErrorLabel(message, t)).toBe("回复中断");
+  }
+  expect(hasInsufficientBalance("insufficient_quota")).toBe(false);
+  expect(modelErrorLabel("SSH 会话已断开", t)).toBe("SSH 会话已断开");
+});
+
 function makePlan(state: "pending" | "running" | "done" = "pending"): AgentPlan {
   return {
     understanding: "检查容器与端口",
@@ -92,6 +119,7 @@ async function mountMessages(props: {
   workspaceId?: string;
   tasks?: Record<string, TaskCardModel>;
   onOpenOutput?: (taskId: string, stepId?: string) => void;
+  onResumeTask?: (task: TaskCardModel) => void;
 }) {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -111,6 +139,218 @@ async function mountMessages(props: {
     },
   };
 }
+
+it("正文下只显示一条实时摘要，重复编辑去重，新的说明开启下一段", async () => {
+  const steps = [
+    ...["/a", "/b", "/a"].map(remotePath => makeStep({ sourceTool: "write_file", remotePath, risk: "write" })),
+    ...Array.from({ length: 15 }, () => makeStep()),
+    makeStep({ state: "running" }),
+  ].map((step, i) => ({ ...step, id: "agent-" + i, groupId: "batch-" + Math.floor(i / 3) }));
+  const parts: MessagePart[] = [{ kind: "text", id: "start", text: "先更新配置，再验证。" }];
+  steps.forEach((_, i) => {
+    if (i === 18) parts.push({ kind: "text", id: "next", text: "正在验证。" });
+    parts.push({ kind: "step", id: "s" + i, stepIndex: i, taskId: "task-1" });
+  });
+  const { holder } = await mountMessages({
+    asking: true, tasks: { "task-1": makeTask(steps) },
+    messages: [{ id: "m", role: "assistant", taskId: "task-1", text: "", parts }],
+  });
+  const summaries = holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head");
+  expect(summaries).toHaveLength(2);
+  expect(summaries[0].textContent).toContain("编辑了 2 个文件 · 执行了 15 条命令");
+  expect(summaries[1].textContent).toContain("正在执行 1 条命令");
+  expect(holder.querySelector("[data-step-part]")).toBeNull();
+  await act(async () => summaries[0].click());
+  expect(holder.querySelectorAll(".extreme-activity-sections .extreme-core-step-group-head").length).toBeGreaterThan(1);
+  expect(summaries[1].getAttribute("aria-expanded")).toBe("false");
+});
+
+it("连续三批复用一行，保留失败，详细模式可查看原始批次", async () => {
+  vi.useFakeTimers();
+  const command = "ls -la /srv/site/current /srv/site/backups /srv/site/releases";
+  const steps = [makeStep(), makeStep({ id: "agent-1", state: "failed", exitCode: 1 }),
+    makeStep({ id: "agent-2", title: command, command, state: "running" })];
+  const parts = steps.flatMap((step, stepIndex) => {
+    const part: MessagePart = { kind: "step", id: "part-" + stepIndex, taskId: "task-1", stepIndex, label: step.title };
+    return stepIndex === 2 ? [part] : finishToolBatch([part], "task-1");
+  });
+  const message: ExtremeMessage = { id: "many", role: "assistant", taskId: "task-1", text: "", parts };
+  const {holder, rerender} = await mountMessages({asking: true, messages: [message], tasks: {"task-1": makeTask(steps)}});
+  const heads = () => holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head");
+  expect(heads()).toHaveLength(1);
+  expect(heads()[0].textContent).not.toMatch(/项失败|项成功/);
+  expect(heads()[0].querySelector(".thought-line__glyph")).toBeTruthy();
+  expect(heads()[0].textContent).toContain("正在执行 3 条命令");
+  const caption = heads()[0].querySelector(".thought-line__text")!;
+  expect(heads()[0].textContent).not.toContain("/srv/site");
+  await rerender({ asking: true, messages: [{ ...message, parts: finishToolBatch(parts, "task-1") }],
+    tasks: { "task-1": makeTask([...steps.slice(0, 2), { ...steps[2], state: "success" }], { runtimePhase: "model_requesting" }) } });
+  await act(async () => { vi.advanceTimersByTime(250); });
+  expect(heads()[0].querySelector(".thought-line__text")).toBe(caption);
+  expect(heads()[0].title).not.toMatch(/项失败|项成功/);
+  const thinking = holder.querySelector('[data-testid="extreme-turn-wait"]');
+  expect(thinking?.querySelector(".extreme-text-sweep")?.textContent).toBe("正在思考");
+  expect(thinking?.querySelector(".ll-run, .status-mark, svg")).toBeNull();
+  await act(async () => heads()[0].click());
+  expect(heads()[0].textContent).toContain("2 项成功");
+  expect(heads()[0].textContent).toContain("1 项失败");
+  expect(holder.querySelectorAll("[data-step-part]")).toHaveLength(3);
+  expect(holder.textContent).toContain("列出目录内容 · ls");
+  expect(holder.textContent).not.toContain(command);
+  await act(async () => holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-head")[2].click());
+  expect(holder.textContent).toContain(command);
+  await act(async () => { useExtremeSettingsStore.setState({ toolDetails: "expanded" }); });
+  expect(heads()).toHaveLength(3);
+});
+
+it("历史 58 次操作共用一个组时，保留全部 52 次成功和 6 次失败，不重复首条说明", async () => {
+  const steps = Array.from({ length: 58 }, (_, i) => makeStep({
+    id: "agent-" + i, groupId: "legacy", title: "检查文件 " + i,
+    ...(i >= 52 ? { state: "failed" as const, exitCode: 1 } : {}),
+  }));
+  const props = (count: number) => {
+    const parts: MessagePart[] = [{ kind: "note", id: "n", groupId: "legacy", text: "查看前端目录" }];
+    for (let i = 0; i < count; i++) {
+      parts.push(...finishToolBatch([{ kind: "step", id: "s" + i, stepIndex: i, taskId: "task-1" }], "task-1"));
+    }
+    return {
+      asking: count < 58, tasks: { "task-1": makeTask(steps.slice(0, count), { status: count < 58 ? "running" : "done" }) },
+      messages: [{ id: "m", role: "assistant" as const, taskId: "task-1", text: "", parts }],
+    };
+  };
+  const { holder, rerender } = await mountMessages(props(8));
+  const heads = () => Array.from(holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head"));
+  const initial = heads()[0];
+  await act(async () => initial.click());
+  await rerender(props(58));
+  expect(heads()[0]).toBe(initial);
+  expect(initial.getAttribute("aria-expanded")).toBe("true");
+  expect(initial.textContent).toContain("执行了 58 条命令");
+  expect(initial.textContent).toContain("52 项成功");
+  expect(initial.textContent).toContain("6 项失败");
+  const sections = heads().slice(1);
+  expect(sections.map(h => h.dataset.stepIndices?.split(" ").length)).toEqual([8, 8, 8, 8, 8, 8, 8, 2]);
+  expect(sections.filter(h => h.textContent?.includes("查看前端目录"))).toEqual([sections[0]]);
+  expect(sections[0].getAttribute("aria-expanded")).toBe("true");
+  expect(sections[1].textContent).toContain("检查文件 8");
+  for (const head of sections.slice(1)) {
+    expect(head.textContent).not.toMatch(/项失败|项成功/);
+    expect(head.querySelector(".thought-line__glyph")).toBeNull();
+  }
+  await act(async () => { sections.slice(1).forEach(h => h.click()); });
+  expect(sections[6].textContent).toContain("4 项失败");
+  expect(sections[7].textContent).toContain("2 项失败");
+  expect(Array.from(holder.querySelectorAll("[data-step-part]"), row => row.getAttribute("data-step-part")))
+    .toEqual(steps.map((_, i) => "s" + i));
+});
+
+it("未登记计划也按后台组分开，同一计划下区分查询、修改与复核", async () => {
+  const steps = ["目录", "脚本", "部署", "更新配置", "复核", "检查日志"].map((title, i) => makeStep({
+    id: "agent-" + i, title, groupId: ["a", "b", "c", "c", "c", "d"][i],
+    planStepId: i >= 2 ? "p1" : undefined, risk: i === 3 ? "write" : "read",
+  }));
+  const parts: MessagePart[] = [{ kind: "plan", id: "plan", taskId: "task-1", plan: makePlan("running") }];
+  steps.forEach((_, i) => {
+    if (i === 5) parts.push({ kind: "note", id: "n", groupId: "d", text: "核对发布后的日志" });
+    parts.push({ kind: "step", id: "s" + i, stepIndex: i, taskId: "task-1" });
+  });
+  const { holder } = await mountMessages({
+    asking: true, tasks: { "task-1": makeTask(steps) },
+    messages: [{ id: "m", role: "assistant", taskId: "task-1", text: "", parts }],
+  });
+  const parent = holder.querySelector<HTMLButtonElement>("[data-activity-summary] .extreme-core-step-group-head")!;
+  expect(parent.textContent).toContain("执行了 6 条命令");
+  await act(async () => parent.click());
+  expect(Array.from(holder.querySelectorAll(".extreme-activity-sections .extreme-core-step-group-title"), el => el.textContent))
+    .toEqual(["目录", "脚本", "检查容器状态", "更新配置", "复核", "核对发布后的日志"]);
+  const heads = holder.querySelectorAll<HTMLButtonElement>(".extreme-activity-sections .extreme-core-step-group-head");
+  await act(async () => heads[2].click());
+  expect(pickPlanRow(holder, "task-1", "p1")).toBeNull();
+  const { workspaceId, stepReveal } = useExtremeStore.getState();
+  try {
+    await act(async () => { useExtremeStore.setState({
+      workspaceId: "ws-1", stepReveal: { workspaceId: "ws-1", taskId: "task-1", planStepId: "p1" },
+    }); });
+    expect(pickPlanRow(holder, "task-1", "p1")?.dataset.stepPart).toBe("s5");
+    expect(Array.from(heads, h => h.getAttribute("aria-expanded"))).toEqual(["false", "false", "true", "false", "false", "true"]);
+  } finally {
+    await act(async () => { useExtremeStore.setState({ workspaceId, stepReveal }); });
+  }
+});
+
+it("同一阶段计时跨命令累积，手动展开不受新输出影响，切换阶段独立计时", async () => {
+  vi.useFakeTimers();
+  const parts: MessagePart[] = [
+    { kind: "plan", id: "plan", taskId: "task-1", plan: makePlan("running") },
+    { kind: "step", id: "a", taskId: "task-1", stepIndex: 0 },
+  ];
+  const props = (steps: DeployStep[]) => ({
+    messages: [{ id: "m", role: "assistant" as const, taskId: "task-1", text: "", parts: [...parts] }],
+    asking: true, tasks: { "task-1": makeTask(steps) },
+  });
+  const a = makeStep({ planStepId: "p1", state: "running", elapsedMs: undefined });
+  const { holder, rerender } = await mountMessages(props([a]));
+  const head = holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+  const timer = () => head.querySelector(".extreme-core-step-group-duration")?.textContent;
+  await act(async () => { vi.advanceTimersByTime(3000); head.click(); });
+  expect(timer()).toBe("3 秒");
+  const row = holder.querySelector<HTMLButtonElement>(".extreme-core-step-head")!;
+  await act(async () => row.click());
+  const done = { ...a, state: "success" as const, elapsedMs: 3000 };
+  const b = makeStep({ id: "agent-1", planStepId: "p1", state: "running", elapsedMs: undefined, title: "检查日志" });
+  parts.push({ kind: "step", id: "b", taskId: "task-1", stepIndex: 1 });
+  await rerender(props([done, b]));
+  await act(async () => { vi.advanceTimersByTime(2000); });
+  expect(timer()).toBe("5 秒");
+  expect(holder.querySelector(".extreme-core-step-head")).toBe(row);
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+  expect(head.textContent).not.toContain("检查日志");
+  parts.push({ kind: "step", id: "c", taskId: "task-1", stepIndex: 2, planStepId: "p2" });
+  await rerender(props([done, { ...b, state: "success", elapsedMs: 2000 },
+    makeStep({ id: "agent-2", title: "核对端口", state: "running", elapsedMs: undefined })]));
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  const heads = holder.querySelectorAll(".extreme-activity-sections .extreme-core-step-group-head");
+  expect(heads).toHaveLength(2);
+  expect(heads[0].querySelector(".extreme-core-step-group-duration")?.textContent).toBe("5 秒");
+  expect(holder.querySelector(".extreme-core-step-head")?.getAttribute("aria-expanded")).toBe("true");
+  expect(heads[1].getAttribute("aria-expanded")).toBe("false");
+  expect(heads[1].textContent).toContain("1 秒");
+});
+
+it("并行调度只有父步骤带计划编号时，仍共用一行且保留各自的定位入口", async () => {
+  const steps = [makeStep({ sourceTool: "parallel_readonly_agents", planStepId: "p1", elapsedMs: 4000 }),
+    ...["磁盘", "端口"].map((title, index) => makeStep({
+      id: "agent-" + (index + 1), title, sourceTool: "child_agent", elapsedMs: 3200,
+      childRun: { id: "run" + index, goal: title, dependsOn: [], model: "m", revision: 0, unapplied: false, activity: [] },
+    }))].map(step => ({ ...step, groupId: "children-0" }));
+  const parts: MessagePart[] = steps.map((_, stepIndex) => ({
+    kind: "step", id: "s" + stepIndex, taskId: "task-1", stepIndex,
+  }));
+  const { holder } = await mountMessages({
+    messages: [{ id: "m", role: "assistant", taskId: "task-1", text: "", parts }],
+    asking: false, tasks: { "task-1": makeTask(steps, { status: "done" }) }, onOpenOutput: vi.fn(),
+  });
+  const heads = holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head");
+  expect(heads).toHaveLength(1);
+  expect(heads[0].textContent).toContain("2 个子任务");
+  expect(heads[0].textContent).toContain("4 秒");
+  await act(async () => heads[0].click());
+  expect(holder.querySelector('[data-plan-step="p1"]')?.getAttribute("data-step-index")).toBe("0");
+  expect(holder.querySelector('[data-step-index="2"]')?.textContent).toContain("端口");
+});
+
+it("达到执行轮数上限后提供检查点，保留命令详情且不重复显示", async () => {
+  const task = makeTask([makeStep()], { status: "failed" });
+  const onResumeTask = vi.fn();
+  const {holder} = await mountMessages({asking: false, tasks: { "task-1": task }, onResumeTask,
+    messages: [{id: "interrupted", role: "assistant", text: "", taskId: "task-1", interrupted: "failed",
+      interruptReason: "这次任务已经尝试了 60 轮，仍未得出结论，先停在这里（停在「docker ps」）"}]});
+  const status = holder.querySelector('[data-testid="extreme-message-interrupted"]')!;
+  expect(status.textContent).toContain("60 轮执行上限");
+  expect(status.textContent).not.toContain("docker ps");
+  await act(async () => status.querySelector("button")!.click());
+  expect(onResumeTask).toHaveBeenCalledWith(task);
+});
 
 function reportText(task: TaskCardModel) {
   const holder = document.createElement("div");
@@ -132,9 +372,11 @@ describe("对话中的检查依据和验证结果", () => {
     }];
     const props = { asking: true, messages, workspaceId: "ws-1", onOpenOutput };
     const { holder, rerender } = await mountMessages({ ...props, tasks: { "task-1": makeTask([step]) } });
-    expect(holder.textContent).not.toContain("思考中");
+    expect(holder.textContent).not.toContain("正在思考");
     expect(holder.textContent).not.toContain("最近检查");
     await act(async () => { vi.advanceTimersByTime(220); });
+    expect(holder.textContent).not.toContain("最近检查");
+    await act(async () => holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!.click());
     expect(holder.textContent).toContain("最近检查 · 应用连接数据库超时");
     expect(holder.textContent).not.toContain("下面是完整日志");
     const evidence = [...holder.querySelectorAll("button")].find((button) => button.textContent === "查看依据");
@@ -300,8 +542,8 @@ describe("turn-wait-state 状态交接纯函数", () => {
       latestPartKind: "text",
       runtimePhase: "model_requesting",
     } as const;
-    expect(resolveTurnWaitLabel({ ...phase, hasSteps: true })).toBe("思考中");
-    expect(resolveTurnWaitLabel({ ...phase, hasSteps: false })).toBe("思考中");
+    expect(resolveTurnWaitLabel({ ...phase, hasSteps: true })).toBe("正在思考");
+    expect(resolveTurnWaitLabel({ ...phase, hasSteps: false })).toBe("正在思考");
     expect(resolveTurnWaitLabel({ ...phase, hasSteps: true, taskEnded: true })).toBeNull();
   });
 
@@ -381,12 +623,14 @@ describe("流式正文与等待提示统一交接验收", () => {
     const { holder, rerender } = await mountMessages(props);
     await act(async () => { vi.advanceTimersByTime(220); });
     const loader = holder.querySelector('[data-testid="extreme-thinking"]');
-    expect(loader?.textContent).toBe("思考中");
+    expect(loader?.textContent).toBe("正在思考");
+    expect(loader?.querySelector(".extreme-text-sweep")?.textContent).toBe("正在思考");
+    expect(loader?.querySelector(".ll-run, .status-mark, svg")).toBeNull();
     const task = makeTask([], { runtimePhase: "model_requesting" });
     await rerender({ ...props, messages: [{ ...message, taskId: task.id }], tasks: { [task.id]: task } });
     expect(holder.querySelector('[data-testid="extreme-thinking"]')).toBe(loader);
     await rerender({ ...props, messages: [{ ...message, taskId: task.id, text: "检查完成" }], tasks: { [task.id]: { ...task, runtimePhase: null } } });
-    expect(holder.textContent).not.toContain("思考中");
+    expect(holder.textContent).not.toContain("正在思考");
   });
 
   it("已结束或中断的补充不会继续显示正在处理", async () => {
@@ -435,8 +679,8 @@ describe("流式正文与等待提示统一交接验收", () => {
     await act(async () => { vi.advanceTimersByTime(220); });
     const head = holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
     const stage = holder.querySelector('[data-testid="extreme-turn-wait"]');
-    expect(stage?.textContent).toBe("思考中");
-    expect(head.textContent).not.toContain("思考中");
+    expect(stage?.textContent).toBe("正在思考");
+    expect(head.textContent).not.toContain("正在思考");
     expect(head.parentElement?.nextElementSibling).toBe(stage);
     await act(async () => head.click());
     expect(head.parentElement?.nextElementSibling).toBe(stage);
@@ -456,7 +700,7 @@ describe("流式正文与等待提示统一交接验收", () => {
       messages: [{ id: "m1", role: "assistant", taskId: "task-1", text: "", parts: closedParts }],
     });
 
-    // 批次结束的瞬间不闪现“思考中”，稳定后在步骤下方独立显示。
+    // 批次结束的瞬间不闪现“正在思考”，稳定后在步骤下方独立显示。
     expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
     expect(holder.textContent).not.toContain("正在整理结果");
     await act(async () => {
@@ -466,8 +710,8 @@ describe("流式正文与等待提示统一交接验收", () => {
 
     const waiting = holder.querySelector('[data-testid="extreme-turn-wait"]');
     expect(waiting?.previousElementSibling?.classList.contains("extreme-core-step-group")).toBe(true);
-    expect(waiting?.querySelector(".extreme-text-sweep")).toBeTruthy();
-    expect(waiting?.querySelectorAll(".extreme-wait-dots i")).toHaveLength(3);
+    expect(waiting?.querySelector('.status-mark[data-status="running"]')).toBeTruthy();
+    expect(waiting?.querySelector(".ll-run")).toBeNull();
     expect(waiting?.closest("button")).toBeNull();
 
     // 2) 先来空白/被过滤内部话术：不算正文开始，仍保持「正在整理结果」
@@ -496,14 +740,14 @@ describe("流式正文与等待提示统一交接验收", () => {
     });
     expect(holder.textContent).toContain("结");
     expect(holder.textContent).not.toContain("正在整理结果");
-    expect(holder.textContent).not.toContain("思考中");
+    expect(holder.textContent).not.toContain("正在思考");
 
     // 4) 中途停顿 1 秒（1000ms）：不靠静默计时重新挂出提示
     await act(async () => {
       vi.advanceTimersByTime(1000);
     });
     expect(holder.textContent).not.toContain("正在整理结果");
-    expect(holder.textContent).not.toContain("思考中");
+    expect(holder.textContent).not.toContain("正在思考");
     expect(holder.textContent).not.toContain("正在处理");
 
     // 5) 继续出字并完成
@@ -531,7 +775,7 @@ describe("流式正文与等待提示统一交接验收", () => {
     });
     expect(holder.textContent).toContain("未发现异常重启");
     expect(holder.textContent).not.toContain("正在整理结果");
-    expect(holder.textContent).not.toContain("思考中");
+    expect(holder.textContent).not.toContain("正在思考");
   });
 
   it("验收 2：先说一句进度 → 新一轮明确等待阶段 → 工具启动同帧撤掉提示", async () => {
@@ -598,7 +842,7 @@ describe("流式正文与等待提示统一交接验收", () => {
     expect(holder.querySelector(".extreme-core-step-group-head")).toBeTruthy();
   });
 
-  it("等首段正文时私有推理与被过滤内部标记保持「思考中」，切换对话隔离计时状态", async () => {
+  it("等首段正文时私有推理与被过滤内部标记保持「正在思考」，切换对话隔离计时状态", async () => {
     vi.useFakeTimers();
     const { holder, rerender } = await mountMessages({
       workspaceId: "ws-a",
@@ -619,28 +863,58 @@ describe("流式正文与等待提示统一交接验收", () => {
     await act(async () => {
       vi.advanceTimersByTime(220);
     });
-    expect(holder.textContent).toContain("思考中");
+    expect(holder.textContent).toContain("正在思考");
 
-    // 切到另一条对话 ws-b：计时器复位，不会把旧对话已经到点的「思考中」直接带过去
+    // 切到另一条对话 ws-b：计时器复位，不会把旧对话已经到点的「正在思考」直接带过去
     await rerender({
       workspaceId: "ws-b",
       asking: true,
       messages: [{ id: "m-init", role: "assistant", text: "" }],
     });
-    expect(holder.textContent).not.toContain("思考中");
+    expect(holder.textContent).not.toContain("正在思考");
 
-    // 新对话真正等满 200ms 才出现「思考中」，且首字到达同帧撤掉
+    // 新对话真正等满 200ms 才出现「正在思考」，且首字到达同帧撤掉
     await act(async () => {
       vi.advanceTimersByTime(220);
     });
-    expect(holder.textContent).toContain("思考中");
+    expect(holder.textContent).toContain("正在思考");
 
     await rerender({
       workspaceId: "ws-b",
       asking: true,
       messages: [{ id: "m-init", role: "assistant", text: "好" }],
     });
-    expect(holder.textContent).not.toContain("思考中");
+    expect(holder.textContent).not.toContain("正在思考");
     expect(holder.textContent).toContain("好");
   });
+});
+
+it("52 次操作只展示三个主目标，工具批次和重试留在内部", async () => {
+  const phases = ["核对现场环境", "发布前端资源", "验证线上版本"];
+  const plan = makePlan("running");
+  plan.steps = phases.flatMap((phase, i) => [0, 1].map(j => ({ ...plan.steps[0], phase, id: "p" + (2 * i + j) })));
+  const steps = Array.from({ length: 52 }, (_, i) => makeStep({
+    id: "agent-" + i, planStepId: "p" + Math.floor(i / 9), groupId: "g" + Math.floor(i / 3),
+    state: i === 51 ? "running" : i === 5 ? "failed" : "success",
+  }));
+  const parts: MessagePart[] = [{ kind: "plan", taskId: "task-1", id: "plan", plan }];
+  steps.forEach((_, i) => parts.push({ kind: "step", taskId: "task-1", stepIndex: i, id: "s" + i }));
+  const { holder } = await mountMessages({
+    asking: true, tasks: { "task-1": makeTask(steps) },
+    messages: [{ id: "m", role: "assistant", taskId: "task-1", text: "", parts }],
+  });
+  expect(Array.from(holder.querySelectorAll(".extreme-core-step-group-title"), el => el.textContent)).toEqual(phases);
+  expect(holder.querySelector("[data-step-part]")).toBeNull();
+});
+
+it("历史消息仅回放部署结果，保留用户原文和代码示例", async () => {
+  const { holder } = await mountMessages({ asking: false, tasks: {}, messages: [
+    { id: "u", role: "user", text: "解释 [[start]]" },
+    { id: "a", role: "assistant", text: "已完成\n[[upload]]\n[[plan:api]]\n[[start]]\n`[[plan:example]]`" },
+  ] });
+  const prose = holder.querySelector('[data-role="assistant"]')?.textContent;
+  expect(prose).toContain("已完成");
+  expect(prose).toContain("[[plan:example]]");
+  expect(prose).not.toMatch(/\[\[(?:plan:api|start|upload)\]\]/);
+  expect(holder.textContent).toContain("解释 [[start]]");
 });

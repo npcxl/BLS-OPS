@@ -461,7 +461,6 @@ export function Chat10kDemo() {
           doneCount={0}
           currentStep={null}
           failedStep={null}
-          notice={null}
           setNotice={NOOP}
           workspaceId={workspaceId}
           windowControllerRef={windowControllerRef}

@@ -2,7 +2,6 @@
  * 一次提问的**完整生命周期**：归属快照 → 意图路由 → 调后端 → 动作链 → 收尾。
  *
  * 这是整个超能视图里唯一会 push 用户气泡、清草稿、发起 `agent_start` 的地方。
- * 工具执行完把回执交给模型走 `feedToolReport`（不再伪装成"用户又发了一句"）。
  *
  * 所有异步步骤只认发起时的 `ActionScope`：切对话 / 换服务器都不会把 A 的
  * 请求落到 B 上；只有"动界面"的部分才按前台判断。
@@ -48,7 +47,7 @@ function backupSnapshot() {
 }
 import { forgetAgentWait, waitForAgentRun } from "../agent-run";
 import { parseActions, type StreamFilter } from "../chat-actions";
-import { isLogIntent, matchChoice } from "../log-discovery";
+import { isLogIntent } from "../log-discovery";
 import { manualShellTail } from "../manual-shell";
 import {
   effortParam,
@@ -62,8 +61,7 @@ import { PICKED_KIND_LABEL, latestTaskCwd, steerText, shouldAttachTerminalTail, 
 import { learnRecovery, recallRecovery, recoveryKey } from "../recovery-memory";
 import { signalOperation } from "../operation-feedback";
 import { explicitMemory } from "../memory-intent";
-import { approvalIntent, isRetryIntent, isStopIntent, routeIntent } from "../intent";
-import type { LogSource } from "@/api/types/panel";
+import { isRetryIntent } from "../intent";
 import type { CheckItem } from "../checks";
 import type { DeployStep } from "../deploy-plan";
 import type { PermissionMode } from "../permissions";
@@ -76,24 +74,18 @@ import {
   type StagedVerification,
 } from "../attachments/staging";
 import { attachmentSource } from "../attachments/payload";
-import type { RequestScope, ScopeTracker } from "../request-scope";
 import type { ServiceCandidate } from "../update-plan";
-import { contextsOfTasks } from "../task-bridge";
-import { cardFromRecord, type TaskCardModel } from "../task-view";
+import { workspaceTask } from "./turn-state";
+import { deliverSteer } from "../composer/steer-delivery";
+import { needsDecision, runningSendMode } from "../composer/send-policy";
+import { canResumeFromCheckpoint, cardFromRecord, type TaskCardModel } from "../task-view";
+import { latestCheckpoint, modelErrorLabel } from "../reply-recovery";
 import { builtinsForTurn } from "../security-audit";
-import { explainApproval } from "./helpers";
+import { scriptRoute } from "../automation/request";
 import { buildMessages } from "./prompt";
-import type { ActionResult, ApprovalEntry } from "./types";
+import type { ApprovalEntry } from "./types";
 
 type Store = ReturnType<typeof useExtremeStore.getState>;
-
-/** `ask` 能调用的执行器集合（上传 / 计划 / 执行 / 终端）。 */
-export interface AgentExecutors {
-  upload: (scope: ActionScope, taskId?: string) => Promise<ActionResult>;
-  plan: (scope: ActionScope, service?: string, originMessageId?: string) => Promise<ActionResult>;
-  start: (scope: ActionScope, taskId?: string) => Promise<ActionResult>;
-  terminal: (scope: ActionScope, command: string) => Promise<ActionResult>;
-}
 
 export interface AskDeps {
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -108,8 +100,6 @@ export interface AskDeps {
   /** 当前对话全部未关闭的待审批项（用于判断自然语言审批是否存在歧义）。 */
   currentApprovals?: ApprovalEntry[];
   sendWhileRunning: "steer" | "queue";
-  logChoices: { scope: RequestScope; choices: LogSource[] } | null;
-  setLogChoices: Dispatch<SetStateAction<{ scope: RequestScope; choices: LogSource[] } | null>>;
   messages: ExtremeMessage[];
   tasks: Record<string, TaskCardModel>;
   queuedSends: QueuedSend[];
@@ -145,7 +135,6 @@ export interface AskDeps {
   /** 事件丢失 / 快照超时的那条任务（停止入口会优先指向它）。 */
   staleTask: string | null;
   /** 按钮入口的归属快照（重试部署计划时用）。 */
-  currentScope: () => ActionScope;
   setDraft: (value: string) => void;
   /** 按对话读取草稿编辑版本号，用于异步失败时确认草稿自提交后未被改动。 */
   getDraftVersion?: (workspaceId: string) => number;
@@ -181,10 +170,6 @@ export interface AskDeps {
   patchMessageIn: Store["patchMessageIn"];
   removeMessageIn: Store["removeMessageIn"];
   dropClosedApprovals: () => void;
-  decideApprovalById: (allow: boolean, callId: string, taskId: string) => Promise<void>;
-  openPanel: Store["openPanel"];
-  generatePlan: (scope: ActionScope, input: { originMessageId: string; taskId?: string }) => Promise<void>;
-  runPlan: (targetId?: string, scope?: ActionScope) => Promise<void>;
   queueSend: Store["queueSend"];
   dropSend: Store["dropSend"];
   failSend: Store["failSend"];
@@ -192,6 +177,7 @@ export interface AskDeps {
   applyTerminalSnapshot: (snapshot: import("@/api/types/agent").AgentSnapshot, notify?: boolean) => boolean;
   selectionFromStore: () => ModelSelection;
   resolveRetrySource: () => { message: ExtremeMessage; card?: TaskCardModel } | null;
+  resumeTask?: (task: TaskCardModel) => Promise<void>;
   retryNoteFor: (card?: TaskCardModel) => string;
   openLogFromIntent: (
     text: string,
@@ -206,10 +192,7 @@ export interface AskDeps {
   stagingWorkspacesRef?: MutableRefObject<Set<string>>;
   onAttachmentSendState?: (workspaceId: string, state: AttachmentSendState | null) => void;
   askSeqRef: MutableRefObject<Record<string, number>>;
-  scopeTracker: MutableRefObject<ScopeTracker | null>;
   planTaskIdRef: MutableRefObject<string | null>;
-  stopTasksRef: MutableRefObject<Set<string>>;
-  userConfirmedPlansRef: MutableRefObject<Set<string>>;
   runMetaRef: MutableRefObject<{
     taskId: string;
     context: string;
@@ -228,7 +211,6 @@ export interface AskDeps {
   acknowledgePendingReply: (taskId: string, ownerId: string, replyId: string) => void;
   agentStepsRef: MutableRefObject<Map<string, AgentStep[]>>;
   agentCwdRef: MutableRefObject<string | null>;
-  execRef: MutableRefObject<AgentExecutors | null>;
   scopeWorld: () => ScopeWorld;
   stickToBottom: MutableRefObject<boolean>;
   /** 停止按钮指向的那条任务：取消入口在渲染后才知道，用 getter 取。 */
@@ -247,8 +229,6 @@ export function useAsk(deps: AskDeps) {
     approval,
     currentApprovals,
     sendWhileRunning,
-    logChoices,
-    setLogChoices,
     tasks,
     queuedSends,
     connections,
@@ -270,7 +250,6 @@ export function useAsk(deps: AskDeps) {
     serverId,
     sessionId,
     staleTask,
-    currentScope,
     setDraft,
     getDraftVersion,
     restoreDraftIfUntouched,
@@ -297,10 +276,6 @@ export function useAsk(deps: AskDeps) {
     patchMessageIn,
     removeMessageIn,
     dropClosedApprovals,
-    decideApprovalById,
-    openPanel,
-    generatePlan,
-    runPlan,
     queueSend,
     dropSend,
     failSend,
@@ -308,6 +283,7 @@ export function useAsk(deps: AskDeps) {
     applyTerminalSnapshot,
     selectionFromStore,
     resolveRetrySource,
+    resumeTask,
     retryNoteFor,
     openLogFromIntent,
     openPanelFromAction,
@@ -317,10 +293,7 @@ export function useAsk(deps: AskDeps) {
     stagingWorkspacesRef,
     onAttachmentSendState,
     askSeqRef,
-    scopeTracker,
     planTaskIdRef,
-    stopTasksRef,
-    userConfirmedPlansRef,
     runMetaRef,
     streamingReplies,
     streamFilters,
@@ -329,7 +302,6 @@ export function useAsk(deps: AskDeps) {
     acknowledgePendingReply,
     agentStepsRef,
     agentCwdRef,
-    execRef,
     scopeWorld,
     stickToBottom,
     getActiveTaskId,
@@ -410,6 +382,7 @@ export function useAsk(deps: AskDeps) {
       if (!id) return false;
     }
     const text = (typeof input === "string" ? input : input?.text ?? draft).trim();
+    const scriptOnly = scriptRoute(text) === "code";
     const pickedForSend = options?.preserveComposer ? [] : chatPrefs.picked;
     const contextCardsForSend: MessageContextCard[] = queued
       ? (queued.contextCards ?? [])
@@ -516,14 +489,9 @@ export function useAsk(deps: AskDeps) {
       : retryUndelivered || options?.preserveComposer
         ? []
         : composerAttachments;
-    const runningTask = Object.values(stateBefore.tasks).find(
-      (task) =>
-        task.workspaceId === askWorkspace &&
-        (task.status === "running" || task.status === "confirming"),
-    );
+    const runningTask = workspaceTask(stateBefore.tasks, askWorkspace);
     const runningHere = Boolean(runningTask);
     const busy = depth === 0 && (inFlightRef.current.has(askWorkspace) || runningHere);
-    const effectiveSendMode = options?.sendMode ?? sendWhileRunning;
     const openApprovals = (
       currentApprovals ??
       (approval
@@ -531,7 +499,10 @@ export function useAsk(deps: AskDeps) {
         : [])
     ).filter((entry) => !entry.closed);
     const hasPendingApproval = openApprovals.length > 0;
-    const primaryApproval = openApprovals[0]?.approval ?? approval;
+    const waitingForDecision = needsDecision(runningTask,
+      stateBefore.workspaceId === askWorkspace ? stateBefore.messages : entryBefore?.messages ?? [], hasPendingApproval);
+    const effectiveSendMode = runningSendMode(options?.sendMode ?? sendWhileRunning, waitingForDecision,
+      attachmentsForThisSend.length > 0 || pickedForSend.length > 0);
     const workspaceActive = busy || executing || hasPendingApproval;
     if (options?.readOnlyCheck && (workspaceActive || asking || workspaceAtRequest !== stateBefore.workspaceId ||
       !options.preserveComposer || stateBefore.sessionId !== sessionAtRequest)) return false;
@@ -554,9 +525,6 @@ export function useAsk(deps: AskDeps) {
     };
     const setNoticeHere = (message: string | null) => {
       if (isForeground()) setNotice(message);
-    };
-    const setAskErrorHere = (message: string | null) => {
-      if (isForeground()) setAskError(message);
     };
     /**
      * 把这句话按**入队那一刻**的选择存进当前对话的队列。
@@ -623,53 +591,14 @@ export function useAsk(deps: AskDeps) {
       const submitSeq = (askSeqRef.current[askWorkspace] ?? 0) + 1;
       askSeqRef.current[askWorkspace] = submitSeq;
       const isCurrentSubmit = () => askSeqRef.current[askWorkspace] === submitSeq;
-      // 立刻占位：不等后端 `steer_applied`，先让用户看到「正在处理」。
-      const pendingReplyId = openPendingReply(targetTaskId, askWorkspace);
-      try {
-        const accepted = await opsApi.aiAgentSteer(targetTaskId, steerPayload);
-        if (!accepted) {
-          const reason = t("这条任务已经结束：请重新发送。");
-          removeMessageIn(askWorkspace, pendingReplyId);
-          patchMessageIn(askWorkspace, bubble.id, { deliveryError: reason });
-          if (expectedDraftVersion !== null && isCurrentSubmit()) {
-            restoreDraftIfUntouched?.(
-              askWorkspace,
-              expectedDraftVersion,
-              text,
-              bubble.attachmentIds,
-            );
-          }
-          if (isCurrentSubmit()) {
-            signalOperation(askWorkspace, "sendFailed");
-            setNoticeHere(reason);
-          }
-          return true;
-        }
-        patchMessageIn(askWorkspace, bubble.id, { deliveryError: null });
-        acknowledgePendingReply(targetTaskId, askWorkspace, pendingReplyId);
-        if (isCurrentSubmit()) signalOperation(askWorkspace, "added");
-        options?.onAccepted?.();
-      } catch (cause) {
-        const reason = toAppError(cause).message;
-        removeMessageIn(askWorkspace, pendingReplyId);
-        // 失败状态永远留在原对话的原消息上。
-        patchMessageIn(askWorkspace, bubble.id, { deliveryError: reason });
-        if (expectedDraftVersion !== null && isCurrentSubmit()) {
-          if (restoreDraftIfUntouched) {
-            restoreDraftIfUntouched(
-              askWorkspace,
-              expectedDraftVersion,
-              text,
-              bubble.attachmentIds,
-            );
-          } else if (isForeground()) {
-            setDraft(text);
-          }
-        }
-        if (isCurrentSubmit()) {
-          signalOperation(askWorkspace, "sendFailed");
-          setAskErrorHere(reason);
-        }
+      const delivered = await deliverSteer({
+        owner: askWorkspace, taskId: targetTaskId, bubbleId: bubble.id, payload: steerPayload,
+        declined: t("请检查当前任务状态后重发。"), isCurrent: isCurrentSubmit,
+        openPendingReply, acknowledgePendingReply, removeMessageIn, patchMessageIn,
+      });
+      if (!delivered && expectedDraftVersion !== null && isCurrentSubmit()) {
+        if (restoreDraftIfUntouched) restoreDraftIfUntouched(askWorkspace, expectedDraftVersion, text, bubble.attachmentIds);
+        else if (isForeground()) setDraft(text);
       }
       return true;
     };
@@ -686,135 +615,43 @@ export function useAsk(deps: AskDeps) {
         enqueueHere();
         return true;
       }
-      const steerTargetId = primaryApproval?.taskId ?? runningTask?.id;
+      const steerTargetId = runningTask?.id;
       if (steerTargetId) {
         return submitSteer(steerTargetId, retryUndelivered);
       }
     }
     const hasExplicitTextCards = Boolean(options?.textCards?.length);
-    if (interactive && !hasExplicitTextCards && executing && isStopIntent(text)) {
-      pushUserMessage(text);
-      const currentPlanTask =
-        planTaskIdRef.current ?? useExtremeStore.getState().planTaskId;
-      if (currentPlanTask) stopTasksRef.current.add(currentPlanTask);
-      pushMessage({
-        id: `msg-${crypto.randomUUID()}`,
-        role: "assistant",
-        local: true,
-        text: t("正在停止。当前步骤结束后不会运行后续步骤。"),
-      });
-      return true;
-    }
-    /*
-     * 执行中回「停」：Agent 循环在 Rust 侧，必须**通知后端**停下来
-     * （当前命令跑完再停）；只清界面状态等于让它继续在服务器上跑。
-     */
-    if (interactive && !hasExplicitTextCards && asking && isStopIntent(text)) {
-      pushUserMessage(text);
-      void cancelAsk();
-      return true;
-    }
-    /*
-     * **有待确认的写操作**：用户这句话可能是在表态，而不是在提新任务。
-     *
-     * 自然语言审批只作用于当前对话内**唯一**可关联的待审批操作；存在多条待审批
-     * 时存在歧义，明确提示用户直接点击对应审批卡。
-     */
-    if (interactive && hasPendingApproval && primaryApproval) {
-      // 发送附件属于下一轮，不能把随附件的正文误判为对此操作的审批。
-      if (attachmentsForThisSend.length > 0) {
-        enqueueHere();
-        return true;
-      }
-      const decision = hasExplicitTextCards ? undefined : approvalIntent(text);
-      if (decision) {
-        if (openApprovals.length > 1) {
-          setNoticeHere(
-            t("当前对话有 {{count}} 项待审批操作，请直接点击对应审批卡表态。", {
-              count: openApprovals.length,
-            }),
-          );
-          return false;
-        }
-        const sole = openApprovals[0];
-        if (sole && sole.phase === "sending") {
-          setNoticeHere(t("审批决定正在提交：请稍候。"));
-          return false;
-        }
-        pushUserMessage(text);
-        if (decision === "explain") {
-          pushMessage({
-            id: `msg-${crypto.randomUUID()}`,
-            role: "assistant",
-            local: true,
-            text: explainApproval(primaryApproval, t),
-          });
-          return true;
-        }
-        await decideApprovalById(
-          decision === "allow",
-          primaryApproval.callId,
-          primaryApproval.taskId,
-        );
-        return true;
-      }
-      /*
-       * 不是表态、而是在补充条件：**就地撤回**这条待确认操作，把要求交给
-       * 正在跑的任务重新评估。用户只需要说一遍，不必先拒绝再重发。
-       */
-      return submitSteer(primaryApproval.taskId);
-    }
-    /*
-     * 上一条在问"要看哪个日志"：用户这句话点到哪个候选就开哪个。
-     *
-     * 候选**只属于问出它的那条对话**：同一台服务器上的两条对话共用连接，
-     * B 里一句 "1" / "n" 不能被当成在回答 A。不是自己那条就完全不碰，
-     * 让这句话照常走问答。
-     */
-    if (interactive && !hasExplicitTextCards && logChoices) {
-      const here = useExtremeStore.getState();
-      const tracker = scopeTracker.current!;
-      const mine = tracker.accept(logChoices.scope, {
-        workspaceId: here.workspaceId,
-        sessionId: here.sessionId,
-      });
-      const chosen = mine ? matchChoice(text, logChoices.choices) : null;
-      if (chosen) {
-        pushUserMessage(text);
-        setLogChoices(null);
-        openPanel({ tab: "logs", source: chosen, sessionId: logChoices.scope.sessionId });
-        return true;
-      }
-    }
     /*
      * 「重试」：先认出这句话指哪一次失败，再决定要不要真起一次运行。
      *
      * 无论是否受理，用户说的这句话都**立刻上屏并清空输入框** —— 之前这条路径
      * 直接 `ask(旧消息)`，界面上什么都不出现，看起来像"没发出去"。
      */
-    if (interactive && !hasExplicitTextCards && isRetryIntent(text)) {
+    const canRouteRetry = interactive && !workspaceActive && !hasExplicitTextCards && !attachmentsForThisSend.length;
+    const checkpoint = canRouteRetry && resumeTask && !busy && !executing && !hasPendingApproval
+      ? latestCheckpoint(text, stateBefore)
+      : undefined;
+    if (canRouteRetry && (checkpoint || isRetryIntent(text))) {
       // 部署任务在跑也算"仍在执行"：重试会和它抢同一台机器。
       if (busy || executing) {
         // 不受理就不重复显示这句话（第一条已经上屏了），只说明为什么没动。
         setNotice(t("任务仍在执行：等它结束或点「停止」后再重试。"));
         return true;
       }
+      const source = checkpoint ? null : resolveRetrySource();
+      const resume = checkpoint ?? (source?.card && canResumeFromCheckpoint(source.card) ? source.card : undefined);
       const bubble = pushUserMessage(text);
       // 这条"重试"已经受理：发送锁可以放开，重复回车交给下面的 busy 分支说明。
       options?.onAccepted?.();
+      if (resume && resumeTask) {
+        await resumeTask(resume);
+        return true;
+      }
       inFlightRef.current.add(askWorkspace);
       try {
-        const source = resolveRetrySource();
         if (source) {
           // 用**原请求**的消息重放：目标与上下文不变，也不再显示原提问。
           await ask(source.message, depth + 1, { of: source.card, bubble });
-          return true;
-        }
-        // 没有失败的 Agent 任务：退回"上一次部署计划失败"的那条路。
-        if (!executing && planTaskIdRef.current && plan?.some((step) => step.state === "failed")) {
-          // 「重试」是用户自己下的指令，等价于确认了这一版计划。
-          userConfirmedPlansRef.current.add(planTaskIdRef.current);
-          await runPlan(planTaskIdRef.current, currentScope());
           return true;
         }
         pushMessage({
@@ -828,13 +665,6 @@ export function useAsk(deps: AskDeps) {
       }
       return true;
     }
-    /*
-     * 已经有任务在跑：不新开一条，而是作为**补充要求**交给正在跑的任务。
-     *
-     * 后端在下一步开始前把它交给模型；正在等确认的那一步会先撤回，避免用户
-     * 说了"只查容器里的"、旧写操作却照样执行。任务刚好结束（拿不到任务）时
-     * 明确让用户重发，不静默吞掉。
-     */
     if (interactive && busy) {
       if (!runningTask) {
         if (stagingWorkspacesRef?.current.has(askWorkspace)) {
@@ -979,7 +809,7 @@ export function useAsk(deps: AskDeps) {
       useExtremeStore.getState().queuedSends.some((item) => item.id === queued.id);
     if (!queueStillPresent()) return false;
     if (needsStage.length > 0) {
-      if (permission === "readonly") {
+      if (permission === "readonly" || scriptOnly) {
         report(t("只读模式下无法暂存附件。请调整权限或取消勾选。"));
         return false;
       }
@@ -1133,7 +963,7 @@ export function useAsk(deps: AskDeps) {
       sessionId: sessionAtRequest,
       requestId,
       home: preflight?.home ?? null,
-      permission: options?.readOnlyCheck ? "readonly" : permission,
+      permission: options?.readOnlyCheck || scriptOnly ? "readonly" : permission,
       preflight,
       envChecks,
       attachments: options?.readOnlyCheck ? [] : attachmentsAtRequest,
@@ -1157,7 +987,7 @@ export function useAsk(deps: AskDeps) {
      * `ensureWorkspace()`，所以 workspaceId 是真实任务，而不是 no-workspace。
      * 列表正在加载时等待；读取失败就提示，不能静默发送空的 enabledMcpTools。
      */
-    const mcpAtRequest = getMcpSelection
+    const mcpAtRequest = getMcpSelection && !scriptOnly
       ? await getMcpSelection({
           workspaceId: workspaceAtRequest,
           serverId: scopeAtRequest.serverId ?? null,
@@ -1172,7 +1002,7 @@ export function useAsk(deps: AskDeps) {
       setNoticeHere(message);
       return false;
     }
-    const turnBuiltins = builtinsForTurn(
+    const turnBuiltins = scriptOnly ? [] : builtinsForTurn(
       mcpAtRequest?.status === "ready" ? mcpAtRequest.builtins : undefined,
       text,
     );
@@ -1182,61 +1012,11 @@ export function useAsk(deps: AskDeps) {
     const ownerMessages = stateBefore.workspaceId === workspaceAtRequest
       ? stateBefore.messages
       : entryBefore?.messages ?? [];
-    /*
-     * **先路由，再决定要不要请求模型**。
-     *
-     * 「开始吧 / 继续」这类短句不是提问，而是在推进已有任务：唯一可继续的 →
-     * 直接执行，或原地生成它缺的那版计划；多个候选 → 让用户指明，绝不新起
-     * 任务；其余情况照旧走问答。只在用户**新发**消息时路由（排队派发也算）。
-     */
+    // 异步准备材料后再核对任务归属，防止跨会话执行检查。
     if (options?.readOnlyCheck) {
       const current = useExtremeStore.getState();
       if (current.workspaceId !== workspaceAtRequest || current.sessionId !== sessionAtRequest ||
           current.serverId !== scopeAtRequest.serverId || inFlightRef.current.has(workspaceAtRequest)) return false;
-    }
-    if (isNew && !options?.readOnlyCheck) {
-      const taskIds = new Set(ownerMessages.map((message) => message.taskId));
-      const visibleTasks = Object.fromEntries(
-        Object.entries(stateBefore.tasks).filter(([id]) => taskIds.has(id)),
-      );
-      const route = routeIntent(text, contextsOfTasks(visibleTasks, sessionAtRequest));
-      if (route.kind !== "chat") {
-        const message = withSnapshot({
-          id: `msg-${crypto.randomUUID()}`,
-          role: "user" as const,
-          text,
-        });
-        pushMessageTo(workspaceAtRequest, message);
-        if (interactive && depth === 0) signalOperation(workspaceAtRequest, "sent");
-        options?.onAccepted?.();
-        if (consumeDraft) consumeComposer();
-        if (foregroundHere()) {
-          setAskError(null);
-          setRetryMessage(null);
-        }
-        if (route.kind === "choose") {
-          const cards = useExtremeStore.getState().tasks;
-          const list = route.taskIds.map((id) => cards[id]?.title ?? id).join("、");
-          pushMessageTo(workspaceAtRequest, {
-            id: `msg-${crypto.randomUUID()}`,
-            role: "assistant",
-            local: true,
-            text: t("有 {{n}} 个任务可以继续：{{list}}。请指明要继续哪一个。", {
-              n: route.taskIds.length,
-              list,
-            }),
-          });
-          return true;
-        }
-        if (route.action === "run") {
-          // 用户说了「开始吧」= 明确确认这版计划，执行入口才放行。
-          userConfirmedPlansRef.current.add(route.taskId);
-          await runPlan(route.taskId, scopeAtRequest);
-        } else {
-          await generatePlan(scopeAtRequest, { originMessageId: message.id, taskId: route.taskId });
-        }
-        return true;
-      }
     }
     const userMessage: ExtremeMessage =
       typeof input === "string" || !input
@@ -1294,17 +1074,14 @@ export function useAsk(deps: AskDeps) {
      * 后端此时可能已经结束了上一轮循环，新循环从这份计划继续；没有它，
      * MAX 模式下模型会被要求重新提交计划，已完成的步骤看起来像没做。
      */
-    const taskMessages = options?.taskId
-      ? [
-          ...useExtremeStore.getState().workspaces.flatMap((entry) => entry.messages),
-          ...ownerMessages,
-        ]
-      : [];
-    const knownPlan = options?.taskId ? planForTask(taskMessages, options.taskId) : null;
+    // A request can stop after planning, before the first tool checkpoint exists.
+    // The new run still needs the previous plan, scoped to this conversation.
+    const planSourceId = options?.taskId ?? retry?.of?.id;
+    const knownPlan = planSourceId ? planForTask(ownerMessages, planSourceId) : null;
     // 已建立计划的任务续跑时继续使用原计划；思考强度不决定是否建立计划。
     const planRequired =
       Boolean(knownPlan) ||
-      taskMessages.some((message) => message.taskId === options?.taskId && message.planRequired);
+      Boolean(planSourceId && ownerMessages.some((message) => message.taskId === planSourceId && message.planRequired));
     /** 这次运行仍然有效（没有被同一对话里更新的一次请求取代）。 */
     const stillCurrent = () => requestId === askSeqRef.current[workspaceAtRequest];
     /** 这次运行既有效、又正好在前台（只有这时才允许动界面）。 */
@@ -1471,18 +1248,16 @@ export function useAsk(deps: AskDeps) {
         return settings.memoryEnabled && settings.recoveryMemoryEnabled;
       };
       const recovery = recoveryEnabled() ? recallRecovery(memories, recoveryId, scopeAtRequest.serverId) : undefined;
-      if (recovery && !historyWarning) setNoticeHere(t("已参考这台服务器上次成功的操作方法。"));
       const messages = buildMessages(promptMessage, scopeAtRequest, ownerMessages, {
         recovery,
         locale: i18n.resolvedLanguage ?? i18n.language,
+        terminalTail: terminalTailBlock(terminalTail, (i18n.resolvedLanguage ?? i18n.language).startsWith("en")),
         historicalTasks,
         memories,
         memoryStatus,
         historyWarning,
         builtins: turnBuiltins,
       });
-      const tailBlock = terminalTailBlock(terminalTail);
-      if (tailBlock) messages.unshift({ role: "system", content: tailBlock });
       /*
        * 模型 / 强度 / 预算**全部来自点击发送时的快照**：这里已经经过了
        * 终端输出等 await，绝不能再读 store（那时可能已经切到 B 或改了模型）。
@@ -1536,7 +1311,7 @@ export function useAsk(deps: AskDeps) {
         ...backupSnapshot(),
         enabledMcpTools: options?.readOnlyCheck ? [] : mcp?.tools ?? [],
         // 后端根据本轮技能过滤工具。
-        ...(mcp ? { enabledBuiltins: turnBuiltins } : {}),
+        ...(mcp || scriptOnly ? { enabledBuiltins: turnBuiltins } : {}),
         // 续跑同一个 taskId：后端从已知累计继续加，不把之前几轮清零。
         carryUsage: useExtremeStore.getState().taskUsage[taskId]?.cumulative ?? null,
       });
@@ -1583,11 +1358,7 @@ export function useAsk(deps: AskDeps) {
        */
       const visibleHere = belongsHere();
       const reply = { content: snapshot.content, model: snapshot.model, tools: [] };
-      /*
-       * **解析动作标记**：模型不再让用户"去点某个按钮"，而是在回复里说明
-       * 打算做什么，并用 `[[upload]]` / `[[plan:x]]` / `[[start]]` 请求执行。
-       * 标记从正文里删掉，用户只看到人话。
-       */
+      // 历史模型仍可能返回旧标记。只清理显示，执行一律经过后端工具协议。
       const { clean, actions } = parseActions(reply.content);
       if (recoveryId && scopeAtRequest.serverId && recoveryEnabled() && !actions.length && !memoryStatus) {
         const learned = learnRecovery(recoveryId, scopeAtRequest.serverId, snapshot, agentStepsRef.current.get(taskId) ?? []);
@@ -1637,26 +1408,8 @@ export function useAsk(deps: AskDeps) {
         !text.startsWith("【") &&
         isLogIntent(text)
       ) {
-        /*
-         * 模型没给面板动作，但用户的话明确是在要日志：**自己去服务器上找**，
-         * 找到唯一来源就打开，多个就只问一句。
-         */
-        const resolved = await openLogFromIntent(text, workspaceAtRequest, sessionAtRequest);
-        if (resolved.question) {
-          pushMessageTo(workspaceAtRequest, {
-            id: `msg-${crypto.randomUUID()}`,
-            role: "assistant",
-            local: true,
-            text: resolved.question,
-          });
-        } else if (resolved.opened) {
-          pushMessageTo(workspaceAtRequest, {
-            id: `msg-${crypto.randomUUID()}`,
-            role: "assistant",
-            local: true,
-            text: t("已打开日志面板，聊天不受影响。"),
-          });
-        }
+        // 仅提供来源选项，用户明确选择后才切换面板。
+        await openLogFromIntent(text, workspaceAtRequest, sessionAtRequest);
       }
       patchMessageIn(workspaceAtRequest, currentReplyId(), {
         text: stripPanelAction(clean),
@@ -1665,42 +1418,6 @@ export function useAsk(deps: AskDeps) {
       });
       if (visibleHere) setModel(reply.model);
 
-      /*
-       * 动作链最多两跳：执行 → 把**真实回执**交给模型 → 它继续说明或收尾。
-       *
-       * 回执走 `feedToolReport`，而不是 `ask("...")`：后者是"用户又发了一句"，
-       * 会 push 一条用户气泡、清空草稿、把会话标题改成回执 —— 那正是之前的
-       * bug（工具结果被渲染成蓝色气泡）。
-       *
-       * 执行器只认 `scopeAtRequest`（附件 / 连接 / 计划都是发起时的）：
-       * A 切到后台也继续跑，不会拿 B 的状态去替 A 上传。
-       */
-      if (!options?.readOnlyCheck && actions.length > 0 && depth < 2) {
-        const receipts: string[] = [];
-        for (const action of actions) {
-          const runner = execRef.current;
-          if (!runner) break;
-          let result: ActionResult;
-          if (action.kind === "upload") {
-            result = await runner.upload(scopeAtRequest, taskId);
-          } else if (action.kind === "plan") {
-            // 用这条回复的 id 当来源：任务卡就挂在这段答复下面。
-            result = await runner.plan(scopeAtRequest, action.service, currentReplyId());
-          } else if (action.kind === "start") {
-            result = await runner.start(scopeAtRequest, taskId);
-          } else {
-            result = await runner.terminal(scopeAtRequest, action.command);
-          }
-          receipts.push(result.receipt);
-          // 归属失效：这一步已暂停并把原因写回原对话，后面的动作不能抢跑。
-          if (result.paused) break;
-        }
-        const real = receipts.filter((line) => line.trim().length > 0);
-        if (real.length > 0) {
-          // 用**实际返回**作为下一轮输入，模型据此继续或收尾。
-          await feedToolReport(scopeAtRequest, userMessage, real.join("\n"), depth + 1, taskId);
-        }
-      }
       return true;
     } catch (cause) {
       const error = toAppError(cause);
@@ -1713,7 +1430,7 @@ export function useAsk(deps: AskDeps) {
         const failed: TaskCardModel = {
           ...current,
           status: "failed",
-          result: error.message,
+          result: modelErrorLabel(error.message, t),
           updatedAt: Date.now(),
         };
         upsertTask(failed);
@@ -1726,7 +1443,7 @@ export function useAsk(deps: AskDeps) {
        * 它留在控制台 / 诊断里，需要排查时再看。
        */
       if (error.detail) console.warn("[extreme] ask failed:", error.detail);
-      const reason = error.message;
+      const reason = modelErrorLabel(error.message, t);
       /*
        * **只移除空占位**。
        *
@@ -1747,7 +1464,7 @@ export function useAsk(deps: AskDeps) {
        * 删掉它等于把"跑过什么"从对话里抹掉。
        */
       const hasRun = Boolean(reply?.parts?.some((part) => part.kind === "step"));
-      const hasVisibleReply = Boolean(reply?.text.trim() || hasRun);
+      const hasVisibleReply = Boolean(reply?.text.trim() || hasRun || reply?.parts?.some((part) => part.kind === "plan"));
       if (reply && hasVisibleReply) {
         patchMessageIn(workspaceAtRequest, replyId, {
           interrupted: "failed",
@@ -1816,13 +1533,9 @@ export function useAsk(deps: AskDeps) {
     for (const owner of owners) {
       const item = nextSend(state.queuedSends, owner);
       if (!item || dispatchingRef.current.has(item.id)) continue;
-      const busy = Object.values(state.tasks).some(
-        (task) =>
-          task.workspaceId === owner &&
-          (task.status === "running" ||
-            task.status === "confirming" ||
-            task.status === "waiting"),
-      );
+      const busy = workspaceTask(state.tasks, owner) || (state.workspaceId === owner
+        ? state.executing || currentApprovals?.some(entry => !entry.closed) || Boolean(approval && !currentApprovals)
+        : state.workspaces.find(item => item.id === owner)?.context?.executing);
       // 跑着的对话先等它自己结束；`inFlightRef` 覆盖"ask 在飞但卡片还没落"的窗口。
       if (busy || inFlightRef.current.has(owner)) continue;
       if (state.workspaceId === owner && asking) continue;
@@ -1852,31 +1565,7 @@ export function useAsk(deps: AskDeps) {
         }
       })();
     }
-  }, [active, asking, queuedSends, runEpoch, tasks, connections, dropSend, failSend, t]);
-
-  /**
-   * **工具执行结果 → 模型**（独立入口，和"用户发消息"分开）。
-   *
-   * 只把回执接在同一轮请求后面，让模型继续处理：不 push 用户气泡、不动草稿、
-   * 不改会话标题、不跑意图路由。传**消息对象**而不是字符串，`ask` 里"新消息"
-   * 分支（push / 清草稿 / 标题）自然不会命中。
-   *
-   * `scope` 保证续跑仍然落在**发起它的那条对话与连接**上（A 在后台也一样）。
-   */
-  const feedToolReport = async (
-    scope: ActionScope,
-    source: ExtremeMessage,
-    report: string,
-    depth: number,
-    taskId: string,
-  ): Promise<void> => {
-    if (!report.trim()) return;
-    // 复用同一个 taskId：回执、卡片、操作链都还是那一件事。
-    await ask({ ...source, toolReport: report }, depth, undefined, {
-      taskId,
-      workspaceId: scope.workspaceId,
-    });
-  };
+  }, [active, asking, executing, currentApprovals, approval, queuedSends, runEpoch, tasks, connections, dropSend, failSend, t]);
 
   /**
    * 停止：**通知后端中断**，不只是让界面结束等待。

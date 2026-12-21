@@ -1,0 +1,141 @@
+/* React Bits Context Meter · LICENSE.txt */
+.context-meter {
+  --cm-ink: rgb(var(--fg));
+  --cm-muted: rgb(var(--fg-muted));
+  --cm-empty: rgb(var(--fg) / 0.14);
+  --cm-inner: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.context-meter--compact {
+  --cm-empty: rgb(var(--fg) / 0.26);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.context-meter__dial {
+  display: grid;
+  position: relative;
+  place-items: center;
+  flex-shrink: 0;
+  width: 66px;
+  height: 66px;
+  color: var(--cm-ink);
+}
+.context-meter__dial[data-compact] {
+  width: 20px;
+  height: 20px;
+}
+.context-meter__percent {
+  position: absolute;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.context-meter__reading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 8px;
+  min-height: 78px;
+}
+.context-meter__name {
+  font-weight: 550;
+  font-size: 13px;
+  color: var(--cm-ink);
+}
+.context-meter__sub {
+  font-size: 11px;
+  line-height: 16px;
+  margin-top: 2px;
+  color: var(--cm-muted);
+  overflow-wrap: anywhere;
+}
+.context-meter__list {
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--cm-inner);
+  background: rgb(var(--fg) / 0.035);
+}
+.context-meter[data-over] :is(.context-meter__percent, .context-meter__remaining) {
+  color: rgb(var(--danger));
+}
+.context-meter__row {
+  box-sizing: border-box;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  border: 0;
+  margin: 0;
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px;
+  min-width: 0;
+  height: 29px;
+  border-radius: max(3px, calc(var(--cm-inner) - 5px));
+  color: inherit;
+  background: transparent;
+  letter-spacing: -0.01em;
+  font-size: 12px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .context-meter__row {
+    transition: background 160ms ease;
+  }
+}
+.context-meter__row[data-active] {
+  background: color-mix(in srgb, var(--cm-ink) 7%, transparent);
+}
+.context-meter__row:focus-visible {
+  outline: 2px solid color-mix(in srgb, currentColor 40%, transparent);
+  outline-offset: 1px;
+}
+.context-meter__swatch {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+.context-meter__item {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.context-meter__bar {
+  display: flex;
+  width: 22%;
+  height: 5px;
+  border-radius: 5px;
+  background: var(--cm-empty);
+  overflow: hidden;
+}
+.context-meter__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.context-meter__count {
+  min-width: 52px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+.context-meter__remaining {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 5px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--cm-muted);
+}

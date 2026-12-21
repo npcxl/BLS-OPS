@@ -27,6 +27,7 @@ import { signalOperation } from "../operation-feedback";
 import { notifyTaskOutcome } from "@/desktop-notification/task";
 import { cardFromAgent, normalizeRuntimePhase, stepTitle, stepsForEvent } from "../agent-steps";
 import { settleTerminalSteps } from "../task-view";
+import { useRestoredRun } from "./use-restored-run";
 import { attachAgentEvents } from "./agent-events";
 import { notifyAgentFinished, snapshotFromEvent } from "../agent-run";
 import {
@@ -44,7 +45,6 @@ import {
   upsertQuestion,
   upsertServiceListPart,
   upsertStep,
-  type MessagePart,
 } from "../message-parts";
 import { shouldBackfillPrefix, stoppedReplyPatch, terminalReplyText } from "../reply-authority";
 import {
@@ -1233,6 +1233,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
     [flushStreams, workspaceId],
   );
 
+  const trackRestoredRun = useRestoredRun(active, workspaceId, sessionId, applyTerminalSnapshot, setStaleTask);
+
   /**
    * 重进 / 重开 WebView 后把任务接回来。
    *
@@ -1242,17 +1244,141 @@ export function useAgentStream(deps: AgentStreamDeps) {
    * * 等确认 → 把确认条原样画回来（`callId` 就在快照里）；
    * * 已结束 → 补上结论并写好气泡。
    */
-  const reattachRef = useRef<{ workspaceId: string | null; ids: Set<string> }>({
-    workspaceId: null,
+  const restoreLiveRun = useCallback(function restore(snapshot: AgentSnapshot): boolean {
+    const { taskId } = snapshot;
+    const latest = useExtremeStore.getState();
+    const sessionAtFetch = latest.sessionId;
+    const existing = latest.tasks[taskId];
+    const owner = latest.messages.find(message => message.taskId === taskId);
+    if (!latest.workspaceId || !sessionAtFetch || !owner ||
+        (existing?.workspaceId && existing.workspaceId !== latest.workspaceId) ||
+        (existing?.serverId && existing.serverId !== latest.serverId) ||
+        (snapshot.status !== "running" && snapshot.status !== "waiting")) return false;
+
+    // A reconnect changes the SSH session, not the identity of a running agent.
+    // Keep its original session and do not apply its cwd to the new connection.
+    const detached = Boolean(snapshot.sessionId && snapshot.sessionId !== sessionAtFetch);
+    setTaskUsage(snapshot.taskId, snapshot.context ?? null);
+
+    const steps = snapshot.steps?.length ? snapshot.steps : agentStepsRef.current.get(taskId) ?? [];
+    agentStepsRef.current.set(taskId, steps);
+    const card = cardFromAgent({
+      taskId,
+      server: snapshot.server || latest.server || "",
+      sessionId: snapshot.sessionId || sessionAtFetch,
+      // 接回来的任务属于**当前这条对话**（消息就在它里面）。
+      workspaceId: latest.workspaceId,
+      serverId: latest.serverId,
+      originMessageId: existing?.originMessageId ?? owner?.id,
+      // 卡片标题只有"服务器 · 自动化"时，用户不知道在跑什么：优先用
+      // 快照里的目标，其次用发起这条任务的那句原话。
+      goal: existing?.goal || snapshot.context?.goal || owner?.text.trim() || "",
+      steps,
+      status: snapshot.status,
+      cwd: snapshot.cwd,
+      outcome: snapshot.outcome ?? null,
+      runtimePhase: snapshot.runtimePhase ?? null,
+      existing,
+      t,
+    });
+    upsertTask(card);
+    if (!detached && snapshot.cwd) agentCwdRef.current = snapshot.cwd;
+
+    setAsking(true);
+    taskIdRef.current = taskId;
+    setStaleTask(current => detached ? taskId : current === taskId ? null : current);
+    trackRestoredRun(snapshot, restore);
+
+    const reply = replyAfter(latest.messages, undefined, taskId);
+    if (reply) {
+      // A resumed task can have several replies sharing the same ID. Only
+      // restore missing steps on the latest one, never replay the checkpoint.
+      const seen = new Set(latest.messages.flatMap(message => message.parts?.flatMap(part =>
+        part.kind === "step" && part.taskId === taskId ? [part.stepIndex] : []) ?? []));
+      let parts = partsOf(reply);
+      if (snapshot.plan) parts = upsertPlanPart(parts, { taskId, plan: snapshot.plan });
+      for (const step of steps) {
+        if (seen.has(step.index)) continue;
+        parts = upsertStep(parts, {
+          taskId, stepIndex: step.index, label: stepTitle(step, t), internal: step.category === "internal",
+          planStepId: step.planStepId, groupId: step.groupId,
+        });
+      }
+      const prefix = visibleStream(snapshot.content ?? "");
+      if (shouldBackfillPrefix(prefix, trailingText(parts))) {
+        parts = replaceTrailingText(parts, prefix);
+        textBuffers.current.delete(taskId);
+        streamFilters.current.delete(taskId);
+      }
+      patchMessage(reply.id, {
+        taskId, parts, text: partsText(parts), model: snapshot.model || reply.model,
+        interrupted: null, interruptReason: null,
+      });
+    }
+    const pending = snapshot.pendingApproval;
+    if (pending) {
+      setApprovalEntry({
+        taskId,
+        callId: pending.callId,
+        stepIndex: pending.stepIndex,
+        tool: pending.tool,
+        server: snapshot.server || latest.server || "",
+        path: pending.path ?? null,
+        risk: pending.risk,
+        command: pending.command,
+        script: pending.script ?? null,
+        summary: pending.summary ?? null,
+        impact: pending.impact ?? null,
+        backupPath: pending.backupPath ?? null,
+        rollback: pending.rollback ?? null,
+        changeId: pending.changeId ?? null,
+        cwd: pending.cwd || snapshot.cwd,
+        deadline: pending.deadline,
+      });
+    }
+    // 问题卡也按快照恢复；草稿在选择时已经写进 parts，不会被这里覆盖。
+    if (snapshot.pendingQuestion) {
+      const target = reply;
+      if (target?.role === "assistant") {
+        const state = useExtremeStore.getState();
+        const message = state.messages.find((item) => item.id === target.id);
+        if (message) {
+          let parts = upsertQuestion(partsOf(message), snapshot.pendingQuestion);
+          const card = parts.find(
+            (item) =>
+              item.kind === "question" &&
+              item.question.questionId === snapshot.pendingQuestion!.questionId,
+          );
+          // 上次停在"提交中"但任务仍在等待：说明提交没送达，恢复成可重试。
+          if (card?.kind === "question" && card.status === "submitting") {
+            parts = updateQuestionPart(parts, card.question.questionId, {
+              status: "pending",
+              error: null,
+            });
+          }
+          if (parts !== message.parts) {
+            state.patchMessage(target.id, { parts });
+          }
+        }
+      }
+    }
+    return true;
+  }, [patchMessage, setApprovalEntry, setAsking, setStaleTask, setTaskUsage, t, trackRestoredRun, upsertTask]);
+
+  const reattachRef = useRef<{ workspaceId: string | null; sessionId: string | null; ids: Set<string> }>({
+    workspaceId: null, sessionId: null,
     ids: new Set(),
   });
   useEffect(() => {
-    if (!active || !sessionId) return;
+    if (!active || !sessionId) {
+      reattachRef.current.ids.clear();
+      return;
+    }
     const state = useExtremeStore.getState();
     const sessionAtFetch = sessionId;
     // 换会话要重新对一遍：上一台接过的任务不在这一台的候选里，也不该被跳过。
-    if (reattachRef.current.workspaceId !== state.workspaceId) {
-      reattachRef.current = { workspaceId: state.workspaceId, ids: new Set() };
+    if (reattachRef.current.workspaceId !== state.workspaceId || reattachRef.current.sessionId !== sessionId) {
+      reattachRef.current = { workspaceId: state.workspaceId, sessionId, ids: new Set() };
     }
     const reattached = reattachRef.current.ids;
     const taskIds = Array.from(
@@ -1266,13 +1392,12 @@ export function useAgentStream(deps: AgentStreamDeps) {
        * 启动瞬间的快照可能还没带上这次连接（`sessionId` 为空 / 是旧的），
        * 拿它判"连接已更换"会把正在跑的任务误标成已中断，后续增量全被丢掉。
        */
-      if (taskIdRef.current === taskId || inFlightRef.current.has(state.workspaceId ?? "")) {
-        reattached.add(taskId);
+      if (inFlightRef.current.has(state.workspaceId ?? "")) {
         continue;
       }
       const known = state.tasks[taskId];
       // 这次会话里已经跑完的卡不必再问；还在跑的要问（可能已推进了）。
-      if (known && known.status !== "running" && known.status !== "confirming") {
+      if (known && known.status !== "running" && known.status !== "confirming" && known.status !== "interrupted") {
         reattached.add(taskId);
         continue;
       }
@@ -1282,6 +1407,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
           const snapshot = await opsApi.aiAgentSnapshot(taskId);
           const latest = useExtremeStore.getState();
           if (latest.sessionId !== sessionAtFetch || latest.workspaceId !== state.workspaceId) return;
+          if (snapshot && snapshot.taskId !== taskId) return;
+          if (inFlightRef.current.has(latest.workspaceId ?? "")) return;
           const existing = latest.tasks[taskId];
           // 等快照时实时事件可能已结束任务，旧进度不能再次打开停止按钮或审批卡。
           if (existing?.status === "done" || existing?.status === "failed" || existing?.status === "cancelled") return;
@@ -1315,9 +1442,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
             reattached.delete(taskId);
             return;
           }
-          if (snapshot.sessionId && snapshot.sessionId !== sessionAtFetch) {
-            // 运行绑在另一条 SSH 连接上：当前会话不可能继续它。
-            markInterrupted(t("连接已经更换，这次运行不会继续；需要时可「继续执行」。"));
+          if (snapshot.status === "running" || snapshot.status === "waiting") {
+            restoreLiveRun(snapshot);
             return;
           }
           setTaskUsage(snapshot.taskId, snapshot.context ?? null);
@@ -1345,7 +1471,9 @@ export function useAgentStream(deps: AgentStreamDeps) {
             t,
           });
           upsertTask(card);
-          if (snapshot.cwd) agentCwdRef.current = snapshot.cwd;
+          if (snapshot.cwd && (!snapshot.sessionId || snapshot.sessionId === sessionAtFetch)) {
+            agentCwdRef.current = snapshot.cwd;
+          }
 
           const terminal =
             snapshot.status === "success" ||
@@ -1405,125 +1533,6 @@ export function useAgentStream(deps: AgentStreamDeps) {
             return;
           }
 
-          // 还在跑：恢复「停止」按钮；目录只记下来，等结束再跟随。
-          setAsking(true);
-          taskIdRef.current = taskId;
-          /*
-           * **流式中途重进**：气泡里只有重进后收到的增量，缺重进前流出的
-           * 前半段。snapshot.content 是权威前缀 —— 回填它并丢掉旧过滤器，
-           * 后续增量会由 queueTextDelta 重建过滤器接在它后面；终态还会用
-           * 全文再覆盖一次兜底。气泡已经比快照更新（竞态）时不动它。
-           */
-          {
-            const at = owner ? latest.messages.indexOf(owner) : -1;
-            const reply = replyAfter(latest.messages, at, taskId);
-            const prefix = visibleStream(snapshot.content ?? "");
-            if (reply?.role === "assistant" && reply.parts?.length) {
-              /*
-               * 已有顺序信息：只回填**最后一段**正文（当前这一轮），
-               * 前面几轮的正文与命令保持原位。
-               */
-              const current = trailingText(reply.parts);
-              const withPlan = snapshot.plan
-                ? upsertPlanPart(reply.parts, { taskId, plan: snapshot.plan })
-                : reply.parts;
-              if (shouldBackfillPrefix(prefix, current)) {
-                const parts = replaceTrailingText(withPlan, prefix);
-                patchMessage(reply.id, {
-                  parts,
-                  text: partsText(parts),
-                  model: snapshot.model || reply.model,
-                });
-                textBuffers.current.delete(taskId);
-                streamFilters.current.delete(taskId);
-              } else if (withPlan !== reply.parts) {
-                patchMessage(reply.id, { parts: withPlan });
-              }
-            } else if (reply?.role === "assistant" && shouldBackfillPrefix(prefix, reply.text)) {
-              patchMessage(reply.id, { text: prefix, model: snapshot.model || reply.model });
-              textBuffers.current.delete(taskId);
-              streamFilters.current.delete(taskId);
-            } else if (reply?.role === "assistant" && !reply.parts?.length && !reply.text.trim() && steps.length > 0) {
-              /*
-               * 老气泡没有顺序信息、也还没有任何正文（应用重启后接回正在跑的
-               * 任务）：按快照里的步骤顺序重建内联行，后续增量接在它们后面。
-               * 已经有正文的旧记录不猜顺序，仍按整块折叠卡呈现。
-               */
-              let parts: MessagePart[] = [];
-              if (snapshot.plan) {
-                parts = upsertPlanPart(parts, { taskId, plan: snapshot.plan });
-              }
-              for (const step of steps) {
-                parts = upsertStep(parts, {
-                  taskId,
-                  stepIndex: step.index,
-                  label: stepTitle(step, t),
-                  internal: step.category === "internal",
-                  planStepId: step.planStepId,
-                  groupId: step.groupId,
-                });
-              }
-              /*
-               * 顺手把 taskId 挪到回复上：任务卡从此挂在这一轮回复下面，
-               * 用户提问那条不再重复一张折叠卡。
-               */
-              if (parts.length) patchMessage(reply.id, { parts, taskId });
-            }
-          }
-          /*
-           * 只恢复**真实仍在等确认**的那一条。
-           *
-           * 历史里已经处理完 / 已超时的审批 `pendingApproval` 为空，不会在这里
-           * 被重新挂回来，也就不会在窗口收起时补发通知。
-           */
-          const pending = snapshot.pendingApproval;
-          if (pending) {
-            setApprovalEntry({
-              taskId,
-              callId: pending.callId,
-              stepIndex: pending.stepIndex,
-              tool: pending.tool,
-              server: snapshot.server || latest.server || "",
-              path: pending.path ?? null,
-              risk: pending.risk,
-              command: pending.command,
-              script: pending.script ?? null,
-              summary: pending.summary ?? null,
-              impact: pending.impact ?? null,
-              backupPath: pending.backupPath ?? null,
-              rollback: pending.rollback ?? null,
-              changeId: pending.changeId ?? null,
-              cwd: pending.cwd || snapshot.cwd,
-              deadline: pending.deadline,
-            });
-          }
-          // 问题卡也按快照恢复；草稿在选择时已经写进 parts，不会被这里覆盖。
-          if (snapshot.pendingQuestion) {
-            const at = owner ? latest.messages.indexOf(owner) : -1;
-            const target = replyAfter(latest.messages, at, taskId);
-            if (target?.role === "assistant") {
-              const state = useExtremeStore.getState();
-              const message = state.messages.find((item) => item.id === target.id);
-              if (message) {
-                let parts = upsertQuestion(partsOf(message), snapshot.pendingQuestion);
-                const card = parts.find(
-                  (item) =>
-                    item.kind === "question" &&
-                    item.question.questionId === snapshot.pendingQuestion!.questionId,
-                );
-                // 上次停在"提交中"但任务仍在等待：说明提交没送达，恢复成可重试。
-                if (card?.kind === "question" && card.status === "submitting") {
-                  parts = updateQuestionPart(parts, card.question.questionId, {
-                    status: "pending",
-                    error: null,
-                  });
-                }
-                if (parts !== message.parts) {
-                  state.patchMessage(target.id, { parts });
-                }
-              }
-            }
-          }
         } catch {
           /*
            * 查不到（没有这条运行 / 后端重启过）或这次查询失败：从"已接过"里
@@ -1540,6 +1549,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
     streamFilters,
     textBuffers,
     applyTerminalSnapshot,
+    restoreLiveRun,
     saveAgentTask,
     flushTaskNow,
     openPendingReply,

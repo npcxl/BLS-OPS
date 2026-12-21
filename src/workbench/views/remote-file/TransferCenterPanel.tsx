@@ -149,40 +149,48 @@ export function TransferCenterPanel({
   }, [tasks, scope, sessionId]);
 
   const activeEntries = useMemo(() => groupTransferEntries(active), [active]);
-  const finishedEntries = useMemo(() => groupTransferEntries(finished), [finished]);
+  // 折叠状态下跳过已完成列表的排序与分组，减少每 250ms 进度推送的 CPU 消耗。
+  const finishedEntries = useMemo(
+    () => (showFinished ? groupTransferEntries(finished) : []),
+    [finished, showFinished],
+  );
   const showServer = scope === "all";
   const empty = loaded && total === 0;
+
+  const renderTaskRow = (task: TransferTask) => (
+    <TransferTaskRow
+      key={task.id}
+      task={task}
+      sample={samples[task.id]}
+      server={showServer ? serverName(task.session_id) : null}
+      busy={Boolean(pending[task.id])}
+      cancelRequested={Boolean(cancelRequested[task.id])}
+      actionError={actionErrors[task.id]}
+      expanded={Boolean(expanded[task.id])}
+      onToggle={() => toggle(task.id)}
+      onCancel={() => void cancel(task.id)}
+      onRetry={() => void retry(task.id)}
+    />
+  );
 
   const renderEntry = (entry: TransferEntry) => {
     if (entry.kind === "batch") {
       const id = `batch:${entry.id}`;
+      const isExpanded = Boolean(expanded[id]);
       return (
         <TransferBatchRow
           key={id}
           tasks={entry.tasks}
           samples={samples}
           server={showServer ? serverName(entry.tasks[0]?.session_id ?? "") : null}
-          expanded={Boolean(expanded[id])}
+          expanded={isExpanded}
           onToggle={() => toggle(id)}
-        />
+        >
+          {isExpanded ? entry.tasks.map(renderTaskRow) : null}
+        </TransferBatchRow>
       );
     }
-    const { task } = entry;
-    return (
-      <TransferTaskRow
-        key={task.id}
-        task={task}
-        sample={samples[task.id]}
-        server={showServer ? serverName(task.session_id) : null}
-        busy={Boolean(pending[task.id])}
-        cancelRequested={Boolean(cancelRequested[task.id])}
-        actionError={actionErrors[task.id]}
-        expanded={Boolean(expanded[task.id])}
-        onToggle={() => toggle(task.id)}
-        onCancel={() => void cancel(task.id)}
-        onRetry={() => void retry(task.id)}
-      />
-    );
+    return renderTaskRow(entry.task);
   };
 
   return (
@@ -190,10 +198,10 @@ export function TransferCenterPanel({
       aria-label={t("Transfers")}
       className="flex max-h-[46%] min-h-[132px] shrink-0 flex-col border-t border-line bg-surface-1"
     >
-      <header className="flex h-8 shrink-0 items-center gap-1.5 px-2">
+      <header className="flex h-8 shrink-0 items-center gap-1.5 px-2.5">
         <ArrowUpDown size={12} className="shrink-0 text-fg-muted" />
         <span className="shrink-0 text-11 font-medium text-fg">{t("Transfers")}</span>
-        <span className="shrink-0 text-10 text-fg-subtle">
+        <span className="shrink-0 text-10 tabular-nums text-fg-subtle">
           {active.length > 0 ? t("{{count}} active", { count: active.length }) : t("Idle")}
         </span>
         {loading && <Loader2 size={10} className="shrink-0 animate-spin text-fg-subtle" />}
@@ -202,7 +210,7 @@ export function TransferCenterPanel({
           <div
             role="tablist"
             aria-label={t("Transfer scope")}
-            className="flex items-center rounded-[6px] bg-surface-2 p-0.5 text-10"
+            className="flex items-center rounded-control bg-fg/[0.055] p-0.5 text-10"
           >
             {(
               [
@@ -217,9 +225,9 @@ export function TransferCenterPanel({
                 aria-selected={scope === value}
                 onClick={() => setScope(value)}
                 className={cn(
-                  "rounded-[4px] px-1.5 py-0.5 transition-colors",
+                  "cursor-pointer rounded-badge px-1.5 py-0.5 transition-colors",
                   scope === value
-                    ? "bg-surface-1 text-fg shadow-sm"
+                    ? "bg-content font-medium text-fg shadow-xs"
                     : "text-fg-subtle hover:text-fg",
                 )}
               >
@@ -232,14 +240,14 @@ export function TransferCenterPanel({
             aria-label={t("Close")}
             title={t("Close")}
             onClick={onClose}
-            className="rounded-[4px] p-0.5 text-fg-subtle hover:bg-surface-hover hover:text-fg"
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-control text-fg-subtle transition-colors hover:bg-fg/[0.08] hover:text-fg"
           >
             <X size={12} />
           </button>
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-1">
+      <div className="page-scroll ops-scroll min-h-0 flex-1 pb-1">
         {/* 加载失败：保留已显示的任务，只在上方给出可重试的错误条。 */}
         {error ? (
           <ErrorState
@@ -262,8 +270,8 @@ export function TransferCenterPanel({
           <p className="px-3 py-3 text-11 text-fg-subtle">{t("No transfers yet.")}</p>
         )}
 
-        {/* 轻分隔：不用卡片边框，靠行间距与 1px 分隔线分组。 */}
-        <div className="divide-y divide-line/40">{activeEntries.map(renderEntry)}</div>
+        {/* 轻分隔：不用卡片边框，靠行间距与发丝分隔线分组。 */}
+        <div className="divide-y divide-line">{activeEntries.map(renderEntry)}</div>
 
         {finished.length > 0 && (
           <button
@@ -271,8 +279,8 @@ export function TransferCenterPanel({
             aria-expanded={showFinished}
             onClick={() => setShowFinished((value) => !value)}
             className={cn(
-              "flex w-full items-center gap-1 px-2 py-1 text-10 text-fg-subtle hover:text-fg",
-              active.length > 0 && "mt-1 border-t border-line/70",
+              "flex w-full cursor-pointer items-center gap-1 px-2.5 py-1 text-10 text-fg-subtle transition-colors hover:text-fg",
+              active.length > 0 && "mt-1 border-t border-line",
             )}
           >
             <ChevronDown
@@ -285,7 +293,7 @@ export function TransferCenterPanel({
         )}
 
         {showFinished && (
-          <div className="divide-y divide-line/40">{finishedEntries.map(renderEntry)}</div>
+          <div className="divide-y divide-line">{finishedEntries.map(renderEntry)}</div>
         )}
       </div>
 

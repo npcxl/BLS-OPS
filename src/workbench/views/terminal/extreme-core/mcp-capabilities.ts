@@ -120,10 +120,10 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
   {
     id: "git",
     name: "Git",
-    summary: "查看版本、工作区和提交差异",
-    detail: "先确认仓库、分支和未提交变更，比较指定版本并保留本地改动。",
+    summary: "检查工作区，使用已授权的 Git 仓库",
+    detail: "先核对仓库、分支和未提交改动。私有仓库可在「设置 → Git 密钥」中授权。",
     guidanceEn:
-      "Confirm repository, branch and local changes before comparing revisions. Preserve uncommitted work.",
+      "Check the repository, branch and local edits first. Authorize private repositories in Settings → Git keys.",
   },
   {
     id: "release",

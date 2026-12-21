@@ -1,5 +1,4 @@
 import { commandPresentation } from "../command-presentation";
-import { prepareApprovalMotion } from "../approval-motion";
 import { signalOperation } from "../operation-feedback";
 /**
  * 审批的**表态入口**与桌面通知。
@@ -69,8 +68,6 @@ export function useApprovalActions(deps: ApprovalActionsDeps) {
       const ownerId =
         useExtremeStore.getState().tasks[taskId]?.workspaceId ?? useExtremeStore.getState().workspaceId;
       if (!ownerId) return;
-      const animate = useExtremeStore.getState().workspaceId === ownerId
-        ? prepareApprovalMotion(key, allow) : undefined;
       updateApprovalEntry(key, { phase: "sending", failure: null });
       try {
         const accepted = await opsApi.aiAgentApprove(taskId, callId, allow);
@@ -105,7 +102,6 @@ export function useApprovalActions(deps: ApprovalActionsDeps) {
           closed: true,
           failure: null,
         });
-        if (useExtremeStore.getState().workspaceId === ownerId) animate?.();
       } catch (cause) {
         /*
          * **请求没送到后端**：这一步仍在等确认。保留按钮，把原因写在条上，

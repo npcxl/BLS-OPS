@@ -666,7 +666,7 @@ export function MonitorDashboard({
             </div>
 
             {showDetails && (
-              <div className="overflow-hidden rounded-[12px] bg-fg/[0.03]">
+              <div className="overflow-hidden rounded-card bg-fg/[0.03]">
                 <PageTabs
                   value={detail}
                   onChange={setDetail}

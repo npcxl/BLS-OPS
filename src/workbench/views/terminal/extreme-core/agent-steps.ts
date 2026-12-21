@@ -15,6 +15,7 @@ import type {
 import { commandPresentation } from "./command-presentation";
 import type { DeployStep, StepState } from "./deploy-plan";
 import { kindOfGoal, settleTerminalSteps, titleOf, type TaskCardModel } from "./task-view";
+import { modelErrorLabel } from "./reply-recovery";
 import { isTerminal, type TaskKind, type TaskStatus } from "./task";
 
 export type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -510,7 +511,7 @@ export function agentSummary(
     case "failed": {
       // 这里只承担"第一层摘要"：完整原因在展开的步骤详情里，不把整段错误铺进卡片。
       const reason = error?.trim();
-      if (reason) return truncate(reason, 240);
+      if (reason) return truncate(modelErrorLabel(reason, t), 240);
       return failed
         ? t("第 {{n}} 步失败：{{detail}}", {
             n: failed.index + 1,

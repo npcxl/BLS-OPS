@@ -9,7 +9,9 @@ import { opsApi, toErrorMessage } from "@/api/ops-api";
 import { freeSources, freeSourceFor, useFreeIds, useFreeModels } from "@/stores/free-models";
 import { FreeBadge } from "./free-model-catalog";
 import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
-import { cachedModels, catalogKey, queryingModels, savedModels } from "@/stores/ai-model-catalog";
+import {
+  cachedModels, catalogKey, freshModels, queryingModels, savedModels, useCatalogRevision, type ModelCatalog,
+} from "@/stores/ai-model-catalog";
 import type { ProviderChoice } from "./views/terminal/extreme-core/model-choice";
 
 import { AiBrand } from "./ai-brand";
@@ -17,6 +19,8 @@ import { ModelCategories, remainingPresets, type ModelCategory } from "./ai-mode
 import { matchesProvider, presetFor, setupFor, type ProviderSetup } from "./ai-provider-presets";
 
 type Source = {
+  updatedAt?: number;
+  catalog?: ModelCatalog;
   id?: string | null;
   baseUrl: string;
   apiKey?: string;
@@ -27,10 +31,14 @@ type Source = {
 const refreshDelay = 1_200;
 type ProviderSelection = { id: string; trigger?: "hover" | "select" };
 
-function useModelList({ id, baseUrl, apiKey, allowInsecureHttp, saved }: Source, selection?: ProviderSelection) {
+function useModelList(
+  { id, baseUrl, apiKey, allowInsecureHttp, saved, updatedAt, catalog }: Source, selection?: ProviderSelection,
+) {
   const { t } = useTranslation();
   const version = useAiProvidersVersion();
-  const key = id && apiKey === undefined ? catalogKey(id, baseUrl, version) : "";
+  const savedConnection = apiKey === undefined || (!apiKey.trim() && updatedAt !== undefined);
+  const key = id && savedConnection ? catalogKey(id, baseUrl, updatedAt ?? version) : "";
+  const stored = useCatalogRevision(() => key ? cachedModels(key, catalog) : undefined);
   const [remote, setRemote] = useState<string[]>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -41,7 +49,7 @@ function useModelList({ id, baseUrl, apiKey, allowInsecureHttp, saved }: Source,
     setLoading(false);
     setError("");
     return () => { serial.current++; };
-  }, [id, baseUrl, apiKey, allowInsecureHttp, version]);
+  }, [key, id, baseUrl, apiKey, allowInsecureHttp]);
 
   const refresh = useCallback(async () => {
     clearTimeout(timer.current);
@@ -54,7 +62,7 @@ function useModelList({ id, baseUrl, apiKey, allowInsecureHttp, saved }: Source,
       });
       if (token !== serial.current) return;
       if (!ids.length) throw new Error("empty");
-      setRemote(ids);
+      if (!key) setRemote(ids);
     } catch (cause) {
       if (token !== serial.current) return;
       const code = toErrorMessage(cause);
@@ -73,13 +81,16 @@ function useModelList({ id, baseUrl, apiKey, allowInsecureHttp, saved }: Source,
       void refresh();
       return;
     }
-    timer.current = setTimeout(refresh, refreshDelay);
+    if (freshModels(key, catalog)) return;
+    timer.current = setTimeout(() => {
+      if (!freshModels(key, catalog)) void refresh();
+    }, refreshDelay);
     return () => clearTimeout(timer.current);
-  }, [selection, key, id, baseUrl, refresh]);
+  }, [selection, key, id, baseUrl, refresh, catalog]);
 
-  const fetched = remote ?? cachedModels(key);
+  const fetched = key ? stored : remote;
   const freeIds = useFreeIds(baseUrl);
-  const models = [...new Set([saved, ...freeIds, ...(fetched ?? presetFor(baseUrl)?.models ?? [])].filter((v): v is string => !!v))];
+  const models = fetched ?? [...new Set([saved, ...freeIds, ...(presetFor(baseUrl)?.models ?? [])].filter((v): v is string => !!v))];
   const disabled = loading || !baseUrl.trim() || !(id || apiKey?.trim());
   const form = apiKey !== undefined;
   const hint = disabled && !loading
@@ -97,7 +108,8 @@ function useModelList({ id, baseUrl, apiKey, allowInsecureHttp, saved }: Source,
       </span>
     </Tooltip>
   );
-  const message = error || (fetched ? t("接口返回 {{n}} 个模型，部分型号可能不支持对话", { n: fetched.length }) : "");
+  const message = error && fetched ? t("刷新失败，已保留上次获取的 {{n}} 个模型", { n: fetched.length })
+    : error || (fetched ? t("接口返回 {{n}} 个模型，部分型号可能不支持对话", { n: fetched.length }) : "");
   return { models, refreshButton, message, fetched, freeIds, error };
 }
 
@@ -137,7 +149,8 @@ export function ModelField(props: Source & {
 
 /** Connections are real saved IDs, presets are templates, and the free
  * catalog can only use IDs verified on the exact endpoint. */
-type MenuConnection = Pick<ProviderChoice, "id" | "model" | "name" | "configuredModel" | "baseUrl"> & {
+type MenuConnection = Pick<ProviderChoice, "id" | "model" | "name" | "configuredModel" | "baseUrl" | "catalog"> & {
+  updatedAt?: number;
   setup?: ProviderSetup["source"];
   available?: string[];
 };
@@ -184,8 +197,12 @@ export function ChatModelMenu({ providers: saved, active, onPick, onSetup }: {
       }
     }
   }
-  const providers = rows.filter((p) => matchesProvider(p.name, p.baseUrl, query) ||
-    p.model.toLowerCase().includes(query.trim().toLowerCase()));
+  const version = useAiProvidersVersion();
+  const providers = query.trim() ? rows.filter((p) => {
+    const ids = p.available ?? cachedModels(catalogKey(p.id, p.baseUrl ?? "", p.updatedAt ?? version), p.catalog);
+    return matchesProvider(p.name, p.baseUrl, query, ids) ||
+      (!ids && p.model.toLowerCase().includes(query.trim().toLowerCase()));
+  }) : rows;
   const provider = providers.find((p) => p.id === id) ??
     providers.find((p) => p.id === active?.id) ?? providers[0];
   const loading = Object.values(catalogs).some((c) => c.status === "loading");
@@ -346,10 +363,11 @@ function ChatModels({ provider, active, onSelect, back, selection }: {
   const saved = provider.configuredModel ?? provider.model;
   const { models, refreshButton, message, fetched, freeIds } = useModelList({
     id: provider.setup ? undefined : provider.id, baseUrl: provider.baseUrl ?? "", saved,
+    updatedAt: provider.updatedAt, catalog: provider.catalog,
   }, selection);
   const deepSeek = presetFor(provider.baseUrl ?? "")?.id === "deepseek";
   const query = search.trim();
-  const choices = provider.available ?? [...new Set([provider.model, ...models])].filter(
+  const choices = provider.available ?? fetched ?? [...new Set([provider.model, ...models])].filter(
     (name) => !freeIds.includes(name) || name === saved || name === provider.model,
   );
   const catalogOnly = !!provider.setup || !!provider.available;
@@ -375,7 +393,7 @@ function ChatModels({ provider, active, onSelect, back, selection }: {
             else if (!catalogOnly && !matches.length) onSelect(query);
           }
         }} />
-      {message && <p role="status" className="mb-1 px-1 text-11 text-fg-subtle">{message}</p>}
+      {!catalogOnly && message && <p role="status" className="mb-1 px-1 text-11 text-fg-subtle">{message}</p>}
       <div role="listbox" aria-label={t("选择具体模型")} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {matches.map((name) => {
           const selected = active?.id === provider.id && active.model === name;
@@ -388,7 +406,7 @@ function ChatModels({ provider, active, onSelect, back, selection }: {
               {freeIds.includes(name) ? <FreeBadge /> : <span className="shrink-0 text-10 text-fg-subtle">
                 {deepSeek && name === "deepseek-v4-flash" ? t("旧别名")
                   : name === saved ? (provider.setup ? t("推荐") : t("配置默认"))
-                  : provider.setup || fetched?.includes(name) ? "" : name === provider.model ? t("当前") : t("预设")}
+                  : provider.setup || fetched ? "" : name === provider.model ? t("当前") : t("预设")}
               </span>}
               {selected && <Check size={13} />}
             </button>

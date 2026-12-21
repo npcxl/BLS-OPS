@@ -237,6 +237,8 @@ export interface ExtremeAttachment {
    * 和 `state`（读取状态）分开：读取成功不代表传上去了，传上去也不代表部署过。
    */
   uploadState?: "local" | "uploading" | "uploaded" | "deployed" | "cleaned";
+  /** Packages prepared in the automation editor are staged only on explicit submission. */
+  manualUpload?: boolean;
   /** 由平台创建、可按附件 ID 清理的远程副本。 */
   staged?: boolean;
   /** 暂存副本已清理（部署后的线上文件仍在，不能当成"附件没了"）。 */

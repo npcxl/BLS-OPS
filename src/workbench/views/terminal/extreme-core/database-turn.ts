@@ -1,9 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { opsApi } from "@/api/ops-api";
+import type { ContextUsage } from "@/api/types/agent";
 import type { DatabaseGrant, DbDatabase, DbTable, DbTableDetail } from "@/api/types/database";
 import { i18n } from "@/i18n";
 import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
 import { parseAction, splitDatabaseReply, streamedProse, type Action, type Target } from "./database-actions";
+import { completedDatabaseUsage, databaseBudget, databaseUsage } from "./database-context-usage";
 import type { TaskCardModel } from "./task-view";
 import { signalOperation } from "./operation-feedback";
 import type { DeployStep } from "./deploy-plan";
@@ -30,11 +32,15 @@ export interface DatabasePart {
 
 // Older replies sometimes saved a tool request as prose. Render a draft
 // only. No approval, result or execution is inferred from old model text.
-export function databaseMessageView(message: ExtremeMessage, profile: Target["profile"]): ExtremeMessage {
-  if (message.role !== "assistant" || message.local || !message.text.includes('"tool"')) return message;
+export function databaseMessageView(message: ExtremeMessage, profile?: Target["profile"]): ExtremeMessage {
+  if (message.role !== "assistant" || message.local) return message;
+  const protocol = /"tool"|[<＜]|\bDATABASE_RESULT\s*[:：]/i;
+  if (!protocol.test(message.text) && !message.parts?.some(p => p.kind === "text" && protocol.test(p.text))) return message;
   const render = (text: string) => {
-    const { prose, tool, ambiguous } = splitDatabaseReply(text);
-    if (!tool || ambiguous) return text;
+    const { prose, tool, ambiguous, unsupported, resultEcho } = splitDatabaseReply(text);
+    if (resultEcho) return prose || i18n.t("这条回复只包含查询结果摘要，无法据此确认操作是否执行。");
+    if (unsupported) return [prose, i18n.t("这一步未执行，未获得新的查询结果。")].filter(Boolean).join("\n\n");
+    if (!profile || !tool || ambiguous) return text;
     const action = parseAction(tool, profile);
     if (action?.tool !== "sql") return text;
     const fence = "~".repeat((action.sql.match(/~+/g) ?? []).reduce((max, run) => Math.max(max, run.length + 1), 3));
@@ -130,6 +136,7 @@ export class DatabaseTurn {
   private started = 0;
   private current?: MessageStepPart;
   private model?: string;
+  private usage?: ContextUsage;
 
   private readonly createdAt = Date.now();
   private requesting = false;
@@ -145,7 +152,7 @@ export class DatabaseTurn {
       steps: this.parts.flatMap(part => part.kind === "step" && part.databaseStep ? [part.databaseStep] : []) };
   }
 
-  constructor(readonly owner: string, readonly text: string) {
+  constructor(readonly owner: string, readonly text: string, private readonly budget = databaseBudget()) {
     const store = useExtremeStore.getState();
     store.pushMessageTo(owner, { id: crypto.randomUUID(), role: "user", text });
     signalOperation(owner, "sent");
@@ -170,6 +177,7 @@ export class DatabaseTurn {
 
   start(action: Action, target: Target) {
     const stepIndex = this.index++;
+    if (this.usage) this.recordUsage({ ...this.usage, toolCalls: this.index });
     this.started = Date.now();
     const label = actionTitle(action);
     this.current = { kind: "step", taskId: this.id, id: stepPartId(this.id, stepIndex), stepIndex, label,
@@ -242,6 +250,19 @@ export class DatabaseTurn {
     signalOperation(this.owner, interrupted === "cancelled" ? "stopped" : interrupted ?? (this.index ? "done" : "replied"));
   }
 
+  private recordUsage(usage: ContextUsage) {
+    this.usage = usage;
+    useExtremeStore.getState().setTaskUsage(this.id, usage);
+  }
+
+  finishResultEcho(readOnly: boolean) {
+    const message = this.index
+      ? "模型只返回了结果摘要，请查看本轮数据库操作记录。"
+      : readOnly ? "当前任务为只读，本轮未执行数据库操作。"
+      : "模型只返回了历史结果摘要，本轮未执行数据库操作。";
+    this.finish(i18n.t(message));
+  }
+
   async request(messages: Parameters<typeof opsApi.aiChatStream>[0],
     selection: Parameters<typeof opsApi.aiChatStream>[2], signal: AbortSignal) {
     this.requesting = true;
@@ -271,9 +292,12 @@ export class DatabaseTurn {
     try {
       signal.throwIfAborted();
       signal.addEventListener("abort", cancel);
+      const usage = databaseUsage(messages, this.budget, this.index, this.usage?.cumulative);
+      this.recordUsage(usage);
       const reply = await opsApi.aiChatStream(messages, id, selection);
       signal.throwIfAborted();
       this.model = reply.model;
+      this.recordUsage(completedDatabaseUsage(usage, reply));
       return reply.content;
     } finally {
       this.requesting = false;

@@ -3,16 +3,13 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowUp,
   Check,
-  CheckCircle2,
   ChevronDown,
   ExternalLink,
   FileDiff,
   Info,
-  Minus,
   Pencil,
   Trash2,
   X,
-  XCircle,
 } from "@/components/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { AgentPlan, AgentPlanStep } from "@/api/types/agent";
@@ -21,6 +18,9 @@ import { queuePreview, type QueuedSend } from "./send-queue";
 import { isTerminal, type TaskStatus } from "./task";
 import { planStageLabel } from "./run-state";
 import { ExtremeIconButton } from "./ExtremeIconButton";
+import { PlanStepMark } from "./view/ChatStatusMark";
+import { PlanOutline, planOutline } from "./view/PlanOutline";
+import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { FileKindIcon } from "./FileKindIcon";
 
 export type ComposerDockTab = "plan" | "queue" | "changes";
@@ -75,63 +75,6 @@ export function resetComposerDockMemory() {
       if (key?.startsWith(PLAN_COLLAPSED_PREFIX)) localStorage.removeItem(key);
     }
   } catch { /* Storage may be unavailable. */ }
-}
-
-/** Antigravity 风格 8 瓣轻盈旋转加载图标。 */
-function StarburstSpinner({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="14"
-      height="14"
-      aria-hidden="true"
-      className={cn("motion-safe:animate-[spin_1.4s_linear_infinite]", className)}
-    >
-      {[0, 45, 90, 135, 180, 225, 270, 315].map((deg, idx) => (
-        <line
-          key={deg}
-          x1="8"
-          y1="2.2"
-          x2="8"
-          y2="4.9"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          opacity={0.3 + ((idx + 1) / 8) * 0.7}
-          transform={`rotate(${deg} 8 8)`}
-        />
-      ))}
-    </svg>
-  );
-}
-
-function StepStatusIcon({ step, taskEnded }: { step: AgentPlanStep; taskEnded: boolean }) {
-  if (
-    taskEnded &&
-    (step.state === "running" || step.state === "verifying" || step.state === "waiting")
-  ) {
-    return <span className="size-2 rounded-full bg-warning" aria-hidden="true" />;
-  }
-  switch (step.state) {
-    case "done":
-      return <CheckCircle2 size={14} className="text-success/90" />;
-    case "running":
-      return <StarburstSpinner className="text-accent" />;
-    case "verifying":
-    case "waiting":
-      return <span className="size-2 rounded-full bg-warning" aria-hidden="true" />;
-    case "failed":
-      return <XCircle size={14} className="text-danger" />;
-    case "skipped":
-      return <Minus size={14} className="text-fg-subtle" />;
-    default:
-      return (
-        <span
-          className="size-3.5 rounded-full border border-fg-subtle/45"
-          aria-hidden="true"
-        />
-      );
-  }
 }
 
 function currentAttentionStep(steps: AgentPlanStep[]): AgentPlanStep | undefined {
@@ -206,10 +149,8 @@ export function ComposerDockTray({
     () => (planCard ? planCard.plan.steps.filter((step) => !step.superseded) : []),
     [planCard],
   );
-  const historySteps = useMemo(
-    () => (planCard ? planCard.plan.steps.filter((step) => step.superseded) : []),
-    [planCard],
-  );
+  const outline = useMemo(() => planCard && planOutline(planCard.plan), [planCard]);
+  const showDetails = useExtremeSettingsStore(s => s.toolDetails === "expanded");
 
   const hasPlan = Boolean(planCard && activeSteps.length > 0);
   const hasQueue = queueItems.length > 0;
@@ -224,7 +165,7 @@ export function ComposerDockTray({
   const defaultPlanExpanded = (taskId: string) => {
     const known = taskId ? savedPlanCollapsed(taskId) : undefined;
     if (known !== undefined) return !known;
-    return Boolean(planTaskStatus && !isTerminal(planTaskStatus));
+    return showDetails && Boolean(planTaskStatus && !isTerminal(planTaskStatus));
   };
 
   const [activeTab, setActiveTab] = useState<ComposerDockTab>(() =>
@@ -379,7 +320,7 @@ export function ComposerDockTray({
   useEffect(() => {
     if (!hasPlan || hasQueue || activeTab !== "plan" || savedPlanCollapsed(planTaskId) !== undefined) return;
     setExpanded(defaultPlanExpanded(planTaskId));
-  }, [planTaskId, planTaskStatus, hasPlan, hasQueue, activeTab]);
+  }, [planTaskId, planTaskStatus, hasPlan, hasQueue, activeTab, showDetails]);
 
   const prevQueueLenForScrollRef = useRef(queueItems.length);
   const activeStepId = currentAttentionStep(activeSteps)?.id ?? null;
@@ -394,7 +335,7 @@ export function ComposerDockTray({
     if (!expanded || !hasPlan || !activeStepId || planUserScrolledRef.current) return;
     const list = planListRef.current;
     if (!list || list.scrollHeight <= list.clientHeight + 1) return;
-    const item = Array.from(list.children).find(
+    const item = Array.from(list.querySelectorAll("[data-step-id]")).find(
       (child): child is HTMLElement =>
         child instanceof HTMLElement && child.dataset.stepId === activeStepId,
     );
@@ -454,8 +395,8 @@ export function ComposerDockTray({
     operationCounts.set(step.planStepId, (operationCounts.get(step.planStepId) ?? 0) + 1);
   }
   const operationCount = [...operationCounts.values()].reduce((sum, n) => sum + n, 0);
-  const doneCount = activeSteps.filter((step) => step.state === "done").length;
-  const totalCount = activeSteps.length;
+  const doneCount = outline?.done ?? 0;
+  const totalCount = outline?.groups.length ?? 0;
   const skippedCount = activeSteps.filter((step) => step.state === "skipped").length;
   const taskEnded = planTaskStatus ? isTerminal(planTaskStatus) : true;
   const attentionStep = currentAttentionStep(activeSteps);
@@ -597,7 +538,7 @@ export function ComposerDockTray({
         data-testid="composer-dock-tray"
         data-active-tab={effectiveTab ?? "none"}
       >
-        {showBody && effectiveTab === "plan" && planCard && (
+        {showBody && effectiveTab === "plan" && planCard && outline && (
           <div
             className="border-b border-line/45"
             role="region"
@@ -614,7 +555,9 @@ export function ComposerDockTray({
               }}
               className="max-h-[216px] space-y-0.5 overflow-y-auto px-2.5 py-2"
             >
-              {activeSteps.map((step) => {
+              <PlanOutline key={planCard.taskId} outline={outline} summary={planCard.plan.summary}
+                currentId={activeStepId} onFocus={id => onFocusStep?.(planCard.taskId, id)}>
+              {(step) => {
                 const isRunning =
                   !taskEnded && (step.state === "running" || step.state === "verifying");
                 const isCurrent = attentionStep?.id === step.id && isRunning;
@@ -630,7 +573,7 @@ export function ComposerDockTray({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-100 hover:bg-fg/[0.045] focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       <span className="grid size-4 shrink-0 place-items-center">
-                        <StepStatusIcon step={step} taskEnded={taskEnded} />
+                        <PlanStepMark step={step} taskEnded={taskEnded} />
                       </span>
                       <span
                         className={cn(
@@ -655,27 +598,8 @@ export function ComposerDockTray({
                     </button>
                   </li>
                 );
-              })}
-
-              {historySteps.map((step) => {
-                const label = step.title || step.action || step.id;
-                return (
-                  <li key={`hist-${step.id}`}>
-                    <button
-                      type="button"
-                      onClick={() => onFocusStep?.(planCard.taskId, step.id)}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-fg-subtle transition-colors duration-100 hover:bg-fg/[0.035]"
-                    >
-                      <span className="grid size-4 shrink-0 place-items-center">
-                        <Minus size={12} className="text-fg-subtle" />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-12 leading-4">
-                        {t("历史 · {{title}}", { title: label })}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
+              }}
+              </PlanOutline>
             </ul>
           </div>
         )}
@@ -799,7 +723,7 @@ export function ComposerDockTray({
                               onClick={() => onMoveUp(item.id)}
                             />
                           )}
-                          {running && !item.error && item.attachments.length === 0 && onSteerNow && (
+                          {running && !item.error && item.attachments.length === 0 && item.picked.length === 0 && onSteerNow && (
                             /* 队列项右侧的唯一"发送"入口：点了才把这条补充给正在跑的任务。 */
                             <button
                               type="button"
@@ -936,11 +860,12 @@ export function ComposerDockTray({
                   !(showBody && effectiveTab === "plan") && "rotate-180",
                 )}
               />
-              <span>{t("计划步骤")}</span>
+              <span>{outline?.grouped ? t("主计划") : t("计划步骤")}</span>
               <span className="tabular-nums text-fg-subtle">
                 {doneCount}/{totalCount}
               </span>
-              {(operationCount > 0 || childCount > 0) && (
+              {outline?.grouped && <span className="shrink-0 text-11 text-fg-subtle">{t("{{n}} 个子步骤", { n: activeSteps.length })}</span>}
+              {expanded && (operationCount > 0 || childCount > 0) && (
                 <span className="max-w-[34cqi] truncate text-11 tabular-nums text-fg-subtle">
                   {[operationCount ? t("{{n}} 次调用", { n: operationCount }) : "",
                     childCount ? t("{{n}} 个子任务", { n: childCount }) : ""].filter(Boolean).join(" · ")}

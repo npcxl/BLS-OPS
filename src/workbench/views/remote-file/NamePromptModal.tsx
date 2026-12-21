@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
-import { ErrorText, Field, Modal, fieldClass } from "@/components/ui/modal";
+import { Input } from "@/components/ui/input";
+import { Field, Modal } from "@/components/ui/modal";
 import { useSubmit } from "@/hooks/use-submit";
 import type { NameDialog } from "./utils";
 
@@ -38,7 +39,8 @@ export function NamePromptModal({
   return (
     <Modal
       open
-      width={380}
+      size="sm"
+      busy={submit.pending}
       title={t(dialog.title)}
       onClose={onClose}
       footer={
@@ -58,19 +60,19 @@ export function NamePromptModal({
       }
     >
       <div className="flex flex-col gap-2.5">
-        <Field label={t(dialog.label)}>
-          <input
+        <Field label={t(dialog.label)} error={validationError ?? undefined}>
+          <Input
             autoFocus
-            className={fieldClass}
             value={value}
             spellCheck={false}
+            invalid={Boolean(validationError)}
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !validationError) void confirm();
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter" && trimmed && !validationError) void confirm();
             }}
           />
         </Field>
-        {validationError && <ErrorText>{validationError}</ErrorText>}
         {submit.error ? <ErrorState error={submit.error} compact /> : null}
       </div>
     </Modal>

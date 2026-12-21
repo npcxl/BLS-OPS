@@ -8,8 +8,8 @@
 .workbench-home .home-hero-copy { min-width:0; }
 .workbench-home .home-hero .page-title { margin:0; font-size:42px; line-height:1.2; font-weight:500; letter-spacing:-1.8px; }
 .workbench-home .home-hero .page-description { margin-top:14px; font-size:14px; line-height:1.8; color:rgb(var(--fg-muted)); }
-.workbench-home .home-hero-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:24px; }
-.workbench-home .home-hero-actions > button { min-height:34px; padding-inline:16px; border-radius:6px; font-size:12px; box-shadow:none; }
+.workbench-home .home-hero-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:24px; }
+.workbench-home .home-hero-actions > button { min-height:28px; padding-inline:14px; border-radius:var(--radius-control); font-size:12px; box-shadow:none; }
 .workbench-home .page-section-title { font-size:14px; font-weight:500; color:rgb(var(--fg)); letter-spacing:0; }
 .workbench-home .page-section { gap:14px; }
 .workbench-home .home-overview { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-block:1px solid var(--hairline); }
@@ -34,7 +34,7 @@
 .workbench-home .home-recent-icon { display:flex; align-items:center; flex-shrink:0; color:rgb(var(--fg-muted)); }
 .workbench-home .home-recent-count { margin-left:auto; font-size:11px; font-variant-numeric:tabular-nums; color:rgb(var(--fg-subtle)); }
 .workbench-home .home-recent-list { min-width:0; }
-.workbench-home .home-recent-row { position:relative; display:flex; align-items:center; gap:14px; width:100%; padding:15px 10px; text-align:left; border-radius:4px; transition:background .15s; }
+.workbench-home .home-recent-row { position:relative; display:flex; align-items:center; gap:14px; width:100%; padding:15px 10px; text-align:left; border-radius:var(--radius-control); transition:background .15s; }
 .workbench-home .home-recent-row + .home-recent-row { border-top:1px solid var(--hairline); }
 .workbench-home .home-recent-row:hover { background:rgb(var(--surface-hover)/.5); }
 .workbench-home .home-recent-row-copy { flex:1; min-width:0; display:grid; grid-template-columns:minmax(100px,.7fr) minmax(0,1.3fr); align-items:center; gap:14px; }

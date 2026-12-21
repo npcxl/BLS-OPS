@@ -406,16 +406,19 @@ export function useDirSizeWatchdog(args: {
 
 /** Panel-local upload notice with auto-dismiss timing. */
 export function useAutoDismiss(value: string | null, clear: () => void, ms: number) {
+  const clearRef = useRef(clear);
+  clearRef.current = clear;
   useEffect(() => {
     if (!value) return;
-    const timer = window.setTimeout(clear, ms);
+    const timer = window.setTimeout(() => clearRef.current(), ms);
     return () => window.clearTimeout(timer);
-  }, [value, clear, ms]);
+  }, [value, ms]);
 }
 
 /** Non-blocking notice (used for unsupported types) — auto-dismisses. */
 export function useTransientNotice(): [string | null, (message: string | null) => void] {
   const [notice, setNotice] = useState<string | null>(null);
-  useAutoDismiss(notice, () => setNotice(null), 4000);
+  const clear = useCallback(() => setNotice(null), []);
+  useAutoDismiss(notice, clear, 4000);
   return [notice, setNotice];
 }

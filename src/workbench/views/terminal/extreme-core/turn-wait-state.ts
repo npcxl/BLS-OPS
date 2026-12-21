@@ -6,7 +6,7 @@
  *    - 后端已确认排队 (`queued`) → 「等待执行…」
  *    - 已收到计划且后端正在请求模型决定下一步 (`model_requesting`) → 「正在准备执行…」
  *    - 仅能确认本轮仍在处理（含已收到计划但未确认模型请求 / 排队） → 「正在处理…」
- *    - 无计划时，明确请求模型决定下一步 → 「思考中」；已完成计划 → 「正在整理结果」
+ *    - 无计划时，明确请求模型决定下一步 → 「正在思考」；已完成计划 → 「正在整理结果」
  * 2. 同一轮任何时刻最多一个等待提示：已有运行中/待确认步骤、开放中的工具批次或待回答提问时一律撤掉。
  * 3. 计划登记属于内部过程，默认从正文省略，但保留有用的进度说明（如「我先并行检查服务状态和错误日志。」）。
  */
@@ -17,7 +17,7 @@ import type { TaskCardModel } from "./task-view";
 
 export type TurnWaitLabelKey =
   | "正在压缩上下文"
-  | "思考中"
+  | "正在思考"
   | "正在准备执行…"
   | "正在处理…"
   | "等待执行…"
@@ -30,6 +30,7 @@ export interface TurnWaitInput {
   hasActiveStep: boolean;
   /** 最后一个步骤组批次尚未收到 `tool_batch_finished`：此时步骤行自身承担执行中反馈，不重复出 loader。 */
   hasOpenStepBatch: boolean;
+  betweenTools?: boolean;
   waitingQuestion: boolean;
   /** 前端分批渐显缓冲仍在吐字期间：保持正文状态，不切回等待提示。 */
   isRevealingText?: boolean;
@@ -73,14 +74,31 @@ export function hasPendingPlanSteps(plan?: AgentPlan | null): boolean {
   return plan.steps.some((step) => !step.superseded && PENDING_PLAN_STATES.has(step.state));
 }
 
+/** Only preview a pending successor of the displayed stage in the latest plan. */
+export function nextPlannedAction(plan: AgentPlan, currentId?: string): string | undefined {
+  if (!currentId) return;
+  const steps = plan.steps.filter(step => !step.superseded);
+  const index = steps.findIndex(step => step.id === currentId);
+  if (index < 0 || !["running", "verifying", "done"].includes(steps[index].state)) return;
+  // A parallel stage or outstanding decision does not establish a sequential next step.
+  if (steps.some((step, i) => i !== index && ["running", "verifying", "waiting"].includes(step.state))) return;
+  const next = steps.slice(index + 1).find(step => step.state === "pending");
+  return next?.title.trim() || undefined;
+}
+
 /** 计算本轮回复唯一有效的等待提示文案键；返回 `null` 表示当前不应显示等待 loader。 */
+function betweenToolWait(runtimePhase?: string | null): TurnWaitLabelKey {
+  if (runtimePhase === "compacting") return "正在压缩上下文";
+  if (runtimePhase === "model_requesting") return "正在思考";
+  return runtimePhase === "queued" ? "等待执行…" : "正在处理…";
+}
+
 export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | null {
   if (
     !input.allowWait ||
     !input.streaming ||
     input.taskEnded ||
     input.hasActiveStep ||
-    input.hasOpenStepBatch ||
     input.waitingQuestion ||
     input.isRevealingText ||
     input.isStreamingText
@@ -88,6 +106,7 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
     return null;
   }
 
+  if (input.hasOpenStepBatch) return input.betweenTools ? betweenToolWait(input.runtimePhase) : null;
   if (input.runtimePhase === "compacting") return "正在压缩上下文";
   const pendingPlan = hasPendingPlanSteps(input.plan);
 
@@ -99,7 +118,7 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
     if (pendingPlan) {
       return input.runtimePhase === "model_requesting" ? "正在准备执行…" : "正在处理…";
     }
-    return "思考中";
+    return "正在思考";
   }
 
   if (pendingPlan) {
@@ -108,7 +127,7 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
 
   // 已结束一批工具不代表不会再调用工具。下一次模型请求在没有明确计划时保持思考态。
   if (input.runtimePhase === "model_requesting" && !input.plan?.steps.length) {
-    return "思考中";
+    return "正在思考";
   }
 
   // 无待执行计划且末尾是正文：
@@ -116,12 +135,12 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
   // - 只有收到新一轮明确的模型请求阶段事件（runtimePhase === "model_requesting"）才在旧正文下方展示下一阶段等待提示。
   if (input.latestPartKind === "text") {
     if (input.runtimePhase !== "model_requesting") return null;
-    return input.hasSteps ? "正在整理结果" : "思考中";
+    return input.hasSteps ? "正在整理结果" : "正在思考";
   }
 
   // A service card can arrive after the batch boundary, before the closing reply.
   if (input.latestPartKind === "service-list" && input.runtimePhase === "model_requesting") {
-    return input.hasSteps ? "正在整理结果" : "思考中";
+    return input.hasSteps ? "正在整理结果" : "正在思考";
   }
 
   if (input.latestPartKind === "tool-batch-end") {

@@ -33,10 +33,12 @@ describe("自动化时间与任务识别",()=>{
     expect(job?.patch).toMatchObject({kind:"deploy",source:"git",target:"/opt/app/dist",repo:"https://example.org/demo.git"});
   });
   it.each([
-    "帮我建立一个 html文件 来测试自动化任务发布的  建立好了后 给我路径",
     "帮我建立一个 html文件 来测试自动化任务发布的  建立好了后 给我路径 然后就给我发送自动化任务了？",
-    "帮我做一个用来测试定时发布的网页",
-    "帮我创建一个自动化任务发布的测试文件",
+    "只生成一个 HTML，不要发布",
+    "用服务器的 cron 在明天五点定时发布 HTML",
+    "写一个 html 文件给我路径",
+    "请解释自动化发布",
+    "分析这段话：“创建 HTML 自动化发布”",
     "帮我测试一下每天五点巡检的自动化任务",
     "定时任务的执行记录在哪里看",
     "帮我看看自动化任务的发布记录",
@@ -46,12 +48,16 @@ describe("自动化时间与任务识别",()=>{
     "先不要创建自动化任务，明天下午五点发布可以吗",
     "分析这段话：“每天五点巡检服务器”",
     "Explain how to schedule a deployment tomorrow",
-    "Write an HTML file to test scheduled deployments",
-  ])("讨论、引用或准备素材交给正常对话 %s", text => {
+  ])("讨论、引用或仅准备素材交给正常对话 %s", text => {
     expect(automationRequest(text, [], now)).toBeNull();
   });
   it.each([
     ["帮我创建一个自动化任务", "check"],
+    ["帮我做一个用来测试定时发布的网页", "deploy"],
+    ["帮我创建一个自动化任务发布的测试文件", "deploy"],
+    ["Write an HTML file to test scheduled deployments", "deploy"],
+    ["创建一个Html文本 让其当作自动化发布", "deploy"],
+    ["不要用 cron，创建 HTML 用来自动化发布", "deploy"],
     ["帮我设置定时巡检服务器", "check"],
     ["定时发布到 /opt/demo/dist", "deploy"],
     ["帮我明天五点发布到 /opt/demo/dist", "deploy"],

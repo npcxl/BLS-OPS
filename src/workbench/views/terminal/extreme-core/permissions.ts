@@ -118,8 +118,7 @@ export function parseBackups(stdout: string): BackupEntry[] {
 /**
  * 权限模式的说明文案（界面上直接在开关旁边展示）。
  *
- * 只读：查询直接执行，写 / 改 / 删确认一次；完全权限：写入、修改与删除
- * 直接执行（含 sudo），但"只查询"的请求仍然只做只读操作。
+ * 只读拒绝变更，按需确认逐项审批，完全访问直接执行明确的日常变更。
  */
 export const PERMISSION_HINT: Record<PermissionMode, string> = {
   readonly:
@@ -127,5 +126,5 @@ export const PERMISSION_HINT: Record<PermissionMode, string> = {
   ask:
     "按需确认：查询直接执行；命令确实要写文件、改配置、改服务或删数据时，逐条请你确认。sudo 需确认。",
   full:
-    "完全访问：你明确要求的写入、修改与删除（含 sudo、服务重启）直接执行；严重操作（改 SSH / 防火墙 / 磁盘 / 删系统目录等）仍会确认。备份按权限页的策略执行，备份文件带 .bls-bak. 标记。",
+    "完全访问下，明确要求的普通写入、编辑和偏好修改直接执行。删除系统目录等严重操作、受保护路径、敏感授权及影响不明的操作仍需确认。备份按权限设置执行，文件名含 .bls-bak. 标记。",
 };

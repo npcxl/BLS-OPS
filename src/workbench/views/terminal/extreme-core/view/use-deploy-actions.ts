@@ -171,7 +171,7 @@ export function useDeployActions(deps: DeployDeps) {
       upsertReport(planned.taskId, planReport(t, { result: built.result, ready }));
       // 新计划（或重算过的计划）一律视为"未确认"：上一次的同意不能顺延。
       userConfirmedPlansRef.current.delete(planned.taskId);
-      // 快照跟着更新：同一轮里的 `[[start]]` 要用这版计划。
+      // 显式确认时只允许使用同一连接上的这版计划。
       scope.plan = ready ? built.steps : null;
       scope.planSession = ready ? planned.sessionId : null;
       scope.planTaskId = planned.taskId;
@@ -233,7 +233,7 @@ export function useDeployActions(deps: DeployDeps) {
         return;
       }
       /*
-       * 同一个任务再来一次（「开始吧」/ 卡片上的「重新检查」）时沿用**原来那条**
+       * 在卡片上重新检查同一个任务时沿用**原来那条**
        * 消息：卡片的归属不变，不会在两句消息下面各渲染一次。
        */
       const existing = input.taskId
@@ -619,7 +619,7 @@ export function useDeployActions(deps: DeployDeps) {
    * 仍写回这张卡与历史，但不会再改另一台上的计划、通知与执行标记。
    */
   const runPlan = async (targetId?: string, scopeIn?: ActionScope) => {
-    /** 归属与数据全部来自快照（`[[start]]` 接力时可能已经在后台）。 */
+    /** 执行始终绑定点击确认时的连接和计划。 */
     const scope = scopeIn ?? currentScope();
     const planAtStart = scope.plan;
     const sessionAtStart = scope.sessionId;
@@ -658,7 +658,7 @@ export function useDeployActions(deps: DeployDeps) {
      */
     const approved = targetId ? userConfirmedPlansRef.current.has(targetId) : false;
     if (!approved) {
-      notify(t("这一步还没得到你的确认：回复「开始吧」我再执行。"));
+      notify(t("请在部署计划中确认执行。"));
       return;
     }
     /*
@@ -1097,7 +1097,6 @@ export function useDeployActions(deps: DeployDeps) {
       }
       scope.candidates = services;
       if (scopeIsForeground(scope)) setCandidates(services);
-      // 返回结果：聊天里的 `[[plan]]` 要立刻拿到候选，不能等下一次渲染的 state。
       return services;
     } catch (cause) {
       if (scopeIsForeground(scope)) {
@@ -1166,18 +1165,27 @@ export function useDeployActions(deps: DeployDeps) {
     [commitPlan, pushUserMessageTo, scopeIsForeground, t],
   );
 
-  /**
-   * 输入区 / 首屏的「生成计划」：先落一条用户消息，任务才有明确的来源。
-   *
-   * 没有附件时只回一句人话，不发通知条 —— 界面上不该有"点某个按钮"的指路
-   * 文案，用户看到的是缺什么。
-   */
+  // Only the visible legacy deployment can be confirmed. Recheck identity after a workspace switch.
+  const confirmDeployment = async (displayed: DeployStep[]) => {
+    const scope = currentScope();
+    const state = useExtremeStore.getState();
+    const id = scope.planTaskId;
+    if (!id || scope.permission === "readonly" || !scope.sessionId || scope.planSession !== scope.sessionId ||
+        state.plan !== displayed || scope.plan !== displayed || state.planTaskId !== id ||
+        state.executing || !scopeIsForeground(scope) || userConfirmedPlansRef.current.has(id)) return;
+    userConfirmedPlansRef.current.add(id);
+    try {
+      await runPlan(id, scope);
+    } finally {
+      userConfirmedPlansRef.current.delete(id);
+    }
+  };
 
   return {
     commitPlan,
     generatePlan,
     runStep,
-    runPlan,
+    confirmDeployment,
     uploadToServer,
     probeServices,
     planUpdate,

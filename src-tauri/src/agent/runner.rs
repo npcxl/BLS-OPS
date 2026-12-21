@@ -10,6 +10,7 @@
 mod compaction;
 pub(super) mod inventory;
 mod investigation;
+mod stages;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -329,6 +330,15 @@ pub(crate) type IoFuture<'a, T> =
 /// "拒绝后绝不执行 / 取消停在当前命令 / 轮数上限"这些**循环行为**能被真正断言，
 /// 而不是只靠编译通过。
 pub(crate) trait AgentIo: Send + Sync {
+    fn git<'a>(
+        &'a self,
+        _session: &'a str,
+        _id: &'a str,
+        _op: &'a crate::git_access::Operation,
+        _timeout: Duration,
+    ) -> IoFuture<'a, Result<ExecOutput, String>> {
+        Box::pin(async { Err("Git access unavailable".into()) })
+    }
     fn child_model(&self, _input: &AgentInput) -> Result<Option<ChildModel>, String> {
         Ok(None)
     }
@@ -800,6 +810,29 @@ pub(crate) struct ChildModel {
 }
 
 impl AgentIo for LiveIo<'_> {
+    fn git<'a>(
+        &'a self,
+        session: &'a str,
+        id: &'a str,
+        op: &'a crate::git_access::Operation,
+        timeout: Duration,
+    ) -> IoFuture<'a, Result<ExecOutput, String>> {
+        Box::pin(async move {
+            match crate::git_access::execute(self.state, id, session, op, timeout).await {
+                Ok(output) => Ok(output),
+                // An SSH interruption has an uncertain outcome. All other errors
+                // occurred before dispatch, during credential or session checks.
+                Err(code) if code == "git_transport" => Ok(ExecOutput {
+                    stdout: String::new(),
+                    stderr: ui(self.lang, "Git 连接中断或超时，先核对仓库状态", "Git timed out or disconnected. Check repository state first."),
+                    exit_code: None,
+                    truncated: false,
+                }),
+                Err(code) if code == "git_vault" => Err(ui(self.lang, "请在「设置 → Git 密钥」中更新仓库授权", "Update the repository grant in Settings → Git keys.")),
+                Err(_) => Err(ui(self.lang, "Git 授权已失效或服务器连接不匹配，请核对「设置 → Git 密钥」中的授权和 SSH 连接", "Check the grant in Settings → Git keys and reconnect to the authorized SSH account.")),
+            }
+        })
+    }
     fn child_model(&self, input: &AgentInput) -> Result<Option<ChildModel>, String> {
         let Some(id) = input
             .child_provider_id
@@ -1072,7 +1105,7 @@ pub async fn spawn_agent(
         if let Ok(operations) = super::operations::list_task_operations(&conn, &input.task_id) {
             if let Some(notice) = super::recovery::notice(&operations, lang) {
                 input.messages.push(AgentTurn {
-                    role: "user".to_string(),
+                    role: "system".to_string(),
                     content: notice,
                 });
             }
@@ -1952,7 +1985,14 @@ fn last_human_text(messages: &[AgentTurn]) -> Option<&str> {
     messages
         .iter()
         .rev()
-        .find(|turn| turn.role == "user" && !turn.content.trim_start().starts_with('【'))
+        .find(|turn| {
+            turn.role == "user"
+                && !turn.content.trim_start().starts_with("【执行结果】")
+                && !turn
+                    .content
+                    .trim_start()
+                    .starts_with("【Execution result】")
+        })
         .map(|turn| turn.content.as_str())
 }
 
@@ -2080,121 +2120,8 @@ fn operation_signature(planned: &PlannedTool, cwd: &str) -> String {
     format!("{}\u{1}{}", planned.call.name, planned.display.trim())
 }
 
-/// 合并系统消息并补充工具说明与任务范围。推理强度由模型请求参数控制。
-fn conversation(input: &AgentInput, query_only: bool) -> Vec<Value> {
-    let lang = Lang::from_locale(input.locale.as_deref());
-    // 回复语言是独立偏好：界面可以是英文，但用户要求用中文回答。
-    let reply_lang = match input.reply_language.as_deref() {
-        Some(value) if value.eq_ignore_ascii_case("en") => Lang::En,
-        Some(value) if value.eq_ignore_ascii_case("zh") => Lang::Zh,
-        _ => lang,
-    };
-    let mut system = String::new();
-    let mut turns: Vec<Value> = Vec::new();
-    for turn in &input.messages {
-        if turn.role == "system" {
-            system.push_str(&turn.content);
-            system.push('\n');
-        } else if turn.role == "user" || turn.role == "assistant" {
-            turns.push(json!({ "role": turn.role, "content": turn.content }));
-        }
-    }
-    /*
-     * 语言跟着界面走：英文界面下这三行也必须是英文，否则模型会把
-     * "当前任务目录"当成本地约定，整段回答继续用中文。
-     */
-    let head = match lang {
-        Lang::Zh => format!(
-            "\n当前任务目录：{}\n服务器：{}\n当前时间：{}\n",
-            input.cwd,
-            input.server,
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-        ),
-        Lang::En => format!(
-            "\nTask directory: {}\nServer: {}\nCurrent time: {}\n",
-            input.cwd,
-            input.server,
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-        ),
-    };
-    system.push_str(&head);
-    system.push_str(tool_prompt(lang));
-    system.push('\n');
-    if !input.child_run {
-        let server_list = if input.servers.is_empty() {
-            match lang {
-                Lang::Zh => "当前服务器（没有其他已授权且连通的会话）".to_string(),
-                Lang::En => "the current server (no other authorized live session)".to_string(),
-            }
-        } else {
-            input
-                .servers
-                .iter()
-                .map(|server| {
-                    if server.server_id.trim().is_empty() {
-                        format!("{} (current session)", server.server_name)
-                    } else {
-                        format!("{} (id: {})", server.server_name, server.server_id)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("; ")
-        };
-        system.push_str(&match lang {
-            Lang::Zh => format!(
-                "首次执行前根据用户目标判断是否需要子代理，用户不必提到并行。多项互不依赖且分别需要取证的调查，优先调用 parallel_readonly_agents，一次分派 2 至 6 项。\
-                 例如整体稳定性排查，可分别查运行与重启历史、内核与 OOM、服务与日志。简单查询直接执行；依赖某项结果才能确定目标时，先完成前置检查。\
-                 计划模式下，将并行调查登记为一个 probe 步骤，把该步骤 id 传给 parallel_readonly_agents 的 step；子任务分别描述证据要求。\
-                 子任务默认在当前服务器；要检查其他机器时，server 必须是下列**已授权且当前连通**的精确 id 或唯一名称，不能凭名字猜测或编造：{server_list}。\
-                 用户没有明确目标、或出现同名服务器时，先用 ask_user 问清，不要自行选择一个。不同服务器可以在总并发预算内并行，同一服务器仍受并发上限限制。\
-                 子任务只能使用本轮启用的只读 MCP 工具，不能写入或询问用户；需要写入或使用不可用的 MCP 工具时，让它返回 WRITE_REQUEST，由你按原有确认流程执行。\
-                 请依据各子任务的真实证据汇总，不要假装未验证的步骤已完成。文本工具协议示例：<tool name=\"parallel_readonly_agents\">{{\"tasks\":[{{\"title\":\"检查磁盘\",\"goal\":\"检查磁盘使用量\"}},{{\"title\":\"检查服务\",\"goal\":\"检查运行中的服务\",\"server\":\"<id>\"}}]}}</tool>。计划模式还须提供 step；用户明确要求重新检查时对相应子任务设 recheck=true。\n"
-            ),
-            Lang::En => format!(
-                "Before executing, decide from the user's goal whether to delegate; the user need not ask for parallelism. Prefer a single parallel_readonly_agents call for 2–6 independent investigations that each need evidence. \
-                 For an overall stability check, divide uptime and reboot history, kernel and OOM events, and service and log checks as appropriate. Run simple queries directly and resolve prerequisites first when the next target depends on their result. \
-                 In plan mode, register the parallel investigations as one probe step, pass its ID as step, and specify the evidence needed from each child. \
-                 Children default to the current server; to inspect another machine, `server` must be an exact id or unique name from this **authorized and currently connected** list — never guess or invent one: {server_list}. \
-                 If the user did not name explicit targets, or names are ambiguous, use ask_user first; do not pick one yourself. Different servers may run in parallel within the total budget; the same server still obeys its concurrency limit. \
-                 Children may use enabled read-only MCP tools, but cannot write or ask questions. If a write or an unavailable MCP tool is needed, have the child return a WRITE_REQUEST and run it through the normal approval flow yourself. \
-                 Summarize actual evidence and do not claim unverified work is complete. In the text tool protocol use <tool name=\"parallel_readonly_agents\">{{\"tasks\":[{{\"title\":\"Disk\",\"goal\":\"Check disk usage\"}},{{\"title\":\"Services\",\"goal\":\"Check running services\",\"server\":\"<id>\"}}]}}</tool>. In plan mode include step; set recheck=true when the user explicitly asks to check again.\n"
-            ),
-        });
-    }
-    system.push('\n');
-    // 执行前说明：MAX 与普通模式都适用（先说什么、验证什么）。
-    system.push_str(preamble_guidance(lang));
-    system.push('\n');
-    if input.plan_required {
-        system.push_str(plan_guidance(lang));
-        system.push('\n');
-    } else if !input.child_run {
-        system.push_str(match lang {
-            Lang::Zh => "\n【按需计划】根据任务复杂度自主决定是否调用 submit_plan。闲聊、简单回答或单次查询直接处理，不要创建单步计划；多阶段、存在依赖、较高风险或需要跟踪进度的工作应先提交计划。提交计划后，每次工具调用按工具定义填写计划步骤字段；MCP 的原始参数不能替代计划字段。计划不授予执行权限。\n",
-            Lang::En => "\n[Plan when useful] Decide whether to call submit_plan based on task complexity. Answer conversation, simple requests and single checks directly without a one-step plan. Create a plan for multi-stage, dependent, higher-risk or progress-tracking work. After creating a plan, provide the plan step using the field specified by each tool schema; MCP's own arguments are separate. A plan grants no execution permission.\n",
-        });
-    }
-    if let Some(plan) = input.carry_plan.as_ref() {
-        system.push_str(&plan_status_block(plan, lang));
-    }
-    system.push_str(intent_guidance(lang));
-    if query_only {
-        system.push_str(match lang {
-            Lang::Zh => {
-                "\n【本次任务范围：只查询】只允许只读工具与只读命令；写 / 改 / 删会被执行器直接拦下，不要尝试。\n"
-            }
-            Lang::En => {
-                "\n[Task scope: query only] Only read-only tools and read-only commands are allowed; any write / edit / delete is blocked by the executor. Do not attempt it.\n"
-            }
-        });
-    }
-    // 放最后：模型对末尾指令最敏感，前面的中英混杂材料不能把回复语言带偏。
-    system.push('\n');
-    system.push_str(reply_language_rule(reply_lang));
-    let mut out = vec![json!({ "role": "system", "content": system })];
-    out.extend(turns);
-    out
-}
+mod conversation;
+use conversation::conversation;
 
 /// 一条步骤的可读标签（证据列表用）。
 fn step_label(step: &AgentStep) -> String {
@@ -2222,6 +2149,10 @@ fn step_label(step: &AgentStep) -> String {
 /// 写入没有可确定的目标（例如 `bash deploy.sh`）时一律不匹配：影响范围不明，
 /// 不能凭一次随便的只读检查就宣布完成。
 fn evidence_matches(write: &AgentStep, check: &AgentStep) -> bool {
+    if write.tool == "git_repository" && write.command.starts_with("Git push ") {
+        return check.tool == "git_repository"
+            && crate::git_access::push_verified(&write.command, &check.command, &check.stdout);
+    }
     if let Some(path) = write.path.as_deref() {
         if check.path.as_deref() == Some(path) {
             return true;
@@ -2301,7 +2232,9 @@ pub(crate) fn evaluate_outcome(
     }
 
     if let Some(unknown) = steps.iter().rev().find(|step| {
-        step.stale && step.tool == "run_shell" && step.category == Some(StepCategory::Executed)
+        step.stale
+            && matches!(step.tool.as_str(), "run_shell" | "git_repository")
+            && step.category == Some(StepCategory::Executed)
     }) {
         evidence.push(step_label(unknown));
         return Some(AgentOutcome::partial(
@@ -2911,6 +2844,22 @@ pub(crate) async fn run_loop(
     // 范围在**这次运行开始时**定下来：同一次运行里不随模型换说法漂移。
     let query_only = is_query_only(&input.messages);
     let mut conversation = conversation(input, query_only);
+    let git_grants = if builtin_tool_allowed("git_repository", input.enabled_builtins.as_deref()) {
+        crate::git_access::available(input)
+    } else {
+        Vec::new()
+    };
+    if !git_grants.is_empty() {
+        if let Some(system) = conversation.first_mut().filter(|m| m["role"] == "system") {
+            if let Some(text) = system["content"].as_str() {
+                let guidance = match Lang::from_locale(input.locale.as_deref()) {
+                    Lang::Zh => "授权仓库使用 git_repository，按工具定义选择仓库，不索取或输出凭据。克隆和拉取后在目标目录只读核对 HEAD。仅在用户明确要求后推送，之后用 branches 核对远端分支和提交。",
+                    Lang::En => "Use git_repository for authorized repositories in the tool schema. Never request or print credentials. Check HEAD in the target after clone or pull. Only push on explicit request, then verify the remote branch and commit with branches.",
+                };
+                system["content"] = json!(format!("{text}\n{guidance}"));
+            }
+        }
+    }
     // 已表态的操作：true = 允许过，false = 拒绝过；两种都不再第二次弹确认。
     let mut decided_ops: HashMap<String, bool> = HashMap::new();
     /// 已经因为"看不懂"被打回给模型的命令（同一条只打回一次，第二次交用户）。
@@ -2937,8 +2886,7 @@ pub(crate) async fn run_loop(
     // Track service IDs discovered by each plan step in this run. A displayed
     // card only completes the step when its entries came from that step.
     let mut plan_service_ids: HashMap<(u32, String), HashSet<String>> = HashMap::new();
-    // 普通模式下的"操作组"：模型没写说明、连续几轮直接调命令时共用一句说明。
-    let mut group_open: Option<String> = None;
+    let mut stages = stages::Stages::default();
     // 已经有过说明（模型自己写的或执行器补的）的操作组。
     let mut noted_groups: HashSet<String> = HashSet::new();
     /*
@@ -3005,6 +2953,7 @@ pub(crate) async fn run_loop(
          * 必须按新要求走。事件让其它窗口 / 重进后的界面也知道这条已生效。
          */
         for text in handle.take_steers() {
+            stages.boundary();
             latest_request = text.clone();
             inventory = inventory::Inventory::default();
             /*
@@ -3055,8 +3004,12 @@ pub(crate) async fn run_loop(
             input.plan_required || !input.child_run,
             lang,
         );
+        let plan_active = input.plan_required || plan.is_some();
         if let Some(items) = schemas.as_array_mut() {
-            if !input.plan_required && !input.child_run {
+            if !git_grants.is_empty() {
+                items.push(crate::git_access::schema(&git_grants, plan_active));
+            }
+            if !plan_active && !input.child_run {
                 for tool in items.iter_mut() {
                     let function = &mut tool["function"];
                     if input.mcp_tools.iter().any(|binding| {
@@ -3091,7 +3044,7 @@ pub(crate) async fn run_loop(
                 if input.plan_required || !input.child_run {
                     parameters["properties"]["step"] =
                         json!({"type":"string","description":"Existing plan step ID"});
-                    if input.plan_required {
+                    if plan_active {
                         parameters["required"]
                             .as_array_mut()
                             .unwrap()
@@ -3126,10 +3079,12 @@ pub(crate) async fn run_loop(
             }
         } else {
             // 等整批工具回执和用户补充就绪后再压缩，包括 MCP 工具定义的输入成本。
+            let review = (!input.child_run && stages.take_review()).then(|| stages::review(lang));
             let (request, report, breakdown) = compactor.prepare(
                 &mut conversation,
                 &schemas,
                 handle.current_plan().as_ref(),
+                review,
                 || {
                     handle.update(|snapshot| snapshot.runtime_phase = Some("compacting".into()));
                     let mut event = AgentEvent::new(&input.task_id, "context_compacting");
@@ -3337,7 +3292,7 @@ pub(crate) async fn run_loop(
         let visible_text = visible_reply_text(&reply.content, native);
         // 模型自己写了执行前说明：这是一组的开头，后续工具沿用这句说明。
         if !visible_text.is_empty() {
-            group_open = None;
+            stages.boundary();
         }
         let mut tool_messages: Vec<Value> = Vec::new();
         let mut deferred = investigation::PendingDispatch::default();
@@ -3781,6 +3736,20 @@ pub(crate) async fn run_loop(
                     }
                 };
                 let mut receiver = handle.wait_answer(&question.question_id);
+                if handle.has_steers() {
+                    handle.forget_answer(&question.question_id);
+                    tool_messages.push(tool_error_message(
+                        &raw.id,
+                        raw.native,
+                        &raw.name,
+                        &ui(
+                            lang,
+                            "用户已补充要求，请重新评估问题。",
+                            "Reassess the question after the user's update.",
+                        ),
+                    ));
+                    continue;
+                }
                 handle.update(|snapshot| {
                     snapshot.pending_question = Some(question.clone());
                     snapshot.status = "waiting".to_string();
@@ -4029,6 +3998,7 @@ pub(crate) async fn run_loop(
                 delegated_children += resolved.len();
                 let dispatch_started = Instant::now();
                 let group_id = format!("children-{index}");
+                stages.boundary();
                 handle.patch_step(index, |step| {
                     step.summary = Some(ui(lang, "并行检查", "Parallel investigation"));
                     step.group_id = Some(group_id.clone());
@@ -4176,17 +4146,6 @@ pub(crate) async fn run_loop(
                 }
                 continue;
             }
-            /*
-             * 操作组：计划模式按计划步骤分组（同一步的多条命令共用一句说明）；
-             * 普通模式按"连续工具轮次"分组，模型写了正文就另起一组。
-             */
-            let group_id = match plan_step_id.as_deref() {
-                Some(id) => format!("p-{id}"),
-                None => group_open
-                    .get_or_insert_with(|| format!("g-{}-{round}", input.task_id))
-                    .clone(),
-            };
-
             // sudo 默认禁用：连命令都不构造，直接告诉模型与用户。
             let sudo = args
                 .get("command")
@@ -4330,6 +4289,25 @@ pub(crate) async fn run_loop(
             };
 
             // 写 / 危险：先挂起，用户点了才发命令。
+            let git_call = if planned.call.name == "git_repository" && planned.mcp.is_none() {
+                let authorized = crate::git_access::Operation::parse(&planned.call.args, lang)
+                    .ok()
+                    .and_then(|op| {
+                        git_grants
+                            .iter()
+                            .find(|g| op.authorized(g))
+                            .map(|g| (g, op))
+                    });
+                if authorized.is_none() {
+                    let reason = ui(lang, "当前服务器未授权此仓库或操作，请检查「设置 → Git 密钥」", "Repository or operation not authorized for this server. Check Settings → Git keys.");
+                    fail_step_denied(io, handle, index, &reason, "permission");
+                    tool_messages.push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
+                    continue;
+                }
+                authorized
+            } else {
+                None
+            };
             let risk = planned.call.risk;
             /*
              * 事件里给的是**用户可读**的那条命令（`planned.display`）；真正的
@@ -4587,6 +4565,8 @@ pub(crate) async fn run_loop(
                 continue;
             }
 
+            // Only operations that reach the real execution/approval path advance a stage.
+            let group_id = stages.record(plan_step_id.as_deref(), risk, index);
             handle.patch_step(index, |step| {
                 step.state = if read_only_blocked {
                     "failed".to_string()
@@ -4872,6 +4852,43 @@ pub(crate) async fn run_loop(
                     } else {
                         crate::db::AppDb::now() + (effective_approval_secs as i64) * 1000
                     };
+                    // Register before emitting. An earlier accepted steer invalidates
+                    // this proposal before it can be offered, never after.
+                    let receiver = handle.wait_approval(&call_id);
+                    if handle.has_steers() {
+                        handle.forget_approval(&call_id);
+                        let reason = "用户补充了新要求，这一步已撤回；\
+                            按新要求重新评估后再决定要不要做。"
+                            .to_string();
+                        skip_step(io, handle, &input.task_id, index, &reason, "withdrawn");
+                        if let Some(id) = &change_id {
+                            io.changes().update(id, |record| {
+                                record.status = "withdrawn".to_string();
+                                // 保留预览：撤回也要能看到当时准备改什么（但绝不执行）。
+                                record.note = Some(ui(
+                                    lang,
+                                    "按新的要求撤回，这一步没有执行",
+                                    "Withdrawn per the new requirement; this step did not run",
+                                ));
+                            });
+                            if let Some(summary) = io.changes().get(id) {
+                                emit_change(io, &input.task_id, summary);
+                            }
+                        }
+                        tool_messages
+                            .push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
+                        let mut event = AgentEvent::new(&input.task_id, "approval_withdrawn");
+                        event.call_id = Some(call_id.clone());
+                        event.step_index = Some(index);
+                        event.message = Some(ui(
+                            lang,
+                            "已收到新的要求，撤回了这条待确认操作。",
+                            "New requirement received; the pending operation was withdrawn.",
+                        ));
+                        io.emit(event);
+                        skip_this = true;
+                        break;
+                    }
                     let pending_change = change_id.clone();
                     handle.update(|snapshot| {
                         // 快照里的状态也要是"在等确认"，否则重进会显示成"执行中"。
@@ -4911,63 +4928,13 @@ pub(crate) async fn run_loop(
                     event.deadline = Some(deadline);
                     io.emit(event);
 
-                    /*
-                     * 指令可能在"登记等待"之前就到了：那时 `push_steer` 看不到
-                     * pending，不会撤回。这里补一次，避免白等到超时。
-                     */
-                    if handle.has_steers() {
-                        handle.withdraw_pending_approval();
-                    }
-
-                    let decision = wait_approval(handle, &call_id, deadline).await;
-                    // 用户已表态（或取消 / 超时）：快照里不该再挂着它。
+                    let decision = wait_approval(handle, &call_id, deadline, receiver).await;
                     handle.update(|snapshot| {
                         snapshot.pending_approval = None;
                         if snapshot.status == "waiting" {
                             snapshot.status = "running".to_string();
                         }
                     });
-                    /*
-                     * 补充要求撤回的确认：不能当成"用户拒绝过这个操作"。
-                     * 差别在于：拒绝要永久记住（换写法也不再问），撤回只是按新要求
-                     * 重新评估，下一步还可能做同样的事。
-                     *
-                     * 放在 match 之前：即使用户刚好先点了「允许」，只要撤回标记已
-                     * 落上，这一步也不会执行 —— 新要求优先。
-                     */
-                    if handle.take_withdrawn(&call_id) {
-                        let reason = "用户补充了新要求，这一步已撤回；\
-                            按新要求重新评估后再决定要不要做。"
-                            .to_string();
-                        skip_step(io, handle, &input.task_id, index, &reason, "withdrawn");
-                        if let Some(id) = &change_id {
-                            io.changes().update(id, |record| {
-                                record.status = "withdrawn".to_string();
-                                // 保留预览：撤回也要能看到当时准备改什么（但绝不执行）。
-                                record.note = Some(ui(
-                                    lang,
-                                    "按新的要求撤回，这一步没有执行",
-                                    "Withdrawn per the new requirement; this step did not run",
-                                ));
-                            });
-                            if let Some(summary) = io.changes().get(id) {
-                                emit_change(io, &input.task_id, summary);
-                            }
-                        }
-                        tool_messages
-                            .push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
-                        let mut event = AgentEvent::new(&input.task_id, "approval_withdrawn");
-                        event.call_id = Some(call_id.clone());
-                        event.step_index = Some(index);
-                        event.message = Some(ui(
-                            lang,
-                            "已收到新的要求，撤回了这条待确认操作。",
-                            "New requirement received; the pending operation was withdrawn.",
-                        ));
-                        io.emit(event);
-                        skip_this = true;
-                        break;
-                    }
                     match decision {
                         Decision::Allow => {
                             decided_ops.insert(op_signature.clone(), true);
@@ -5329,7 +5296,26 @@ pub(crate) async fn run_loop(
              * 时界面不会一直白着）。转发上限 256 KB —— 再多的部分由结束事件的
              * 完整输出兜底，不拿事件通道去搬几兆。
              */
-            let output = if let Some(mut binding) = planned.mcp.clone() {
+            let output = if let Some((grant, op)) = git_call {
+                match io.git(&input.session_id, &grant.id, &op, timeout).await {
+                    Ok(output) => Ok(output),
+                    Err(reason) => {
+                        super::operation_trace::finish_write(
+                            db,
+                            operation_trace,
+                            false,
+                            true,
+                            None,
+                            &reason,
+                            crate::db::AppDb::now(),
+                        );
+                        fail_step_denied(io, handle, index, &reason, "permission");
+                        tool_messages
+                            .push(tool_error_message(&raw.id, raw.native, &raw.name, &reason));
+                        continue;
+                    }
+                }
+            } else if let Some(mut binding) = planned.mcp.clone() {
                 /*
                  * 执行前复查（TOCTOU）：服务被停用 / 工具被取消启用 / 授权撤销 /
                  * 只读声明变化后，本轮剩余调用立即禁止。
@@ -5558,6 +5544,8 @@ pub(crate) async fn run_loop(
             // 进入步骤快照（会落历史、进导出）前统一脱敏：密钥值 + 私钥块。
             let (stored_stdout, _) = sanitize(&stdout);
             let (stored_stderr, _) = sanitize(&stderr);
+            let unconfirmed = matches!(planned.call.name.as_str(), "run_shell" | "git_repository")
+                && exit_code.is_none();
             handle.patch_step(index, |step| {
                 step.state = if ok { "success" } else { "failed" }.to_string();
                 // 工具真的跑过：成功 / 失败由 state 与退出码说明，类别不再是内部纠错。
@@ -5565,7 +5553,7 @@ pub(crate) async fn run_loop(
                 step.stdout = stored_stdout.clone();
                 step.stderr = stored_stderr.clone();
                 step.exit_code = exit_code;
-                step.stale = planned.call.name == "run_shell" && exit_code.is_none();
+                step.stale = unconfirmed;
                 step.cwd = cwd.clone();
                 step.truncated = truncated;
                 if backup.is_some() {
@@ -5615,7 +5603,7 @@ pub(crate) async fn run_loop(
              * 探测成功不能完成写入步骤；写入成功停在 `verifying`，等这一步要求
              * 的只读核对真的跑过一次才算完成。
              */
-            let next_state = if planned.call.name == "run_shell" && exit_code.is_none() {
+            let next_state = if unconfirmed {
                 Some("verifying")
             } else {
                 let snapshot = handle.snapshot();
@@ -5649,7 +5637,10 @@ pub(crate) async fn run_loop(
             }
             if ok
                 && risk == ToolRisk::Read
-                && matches!(planned.call.name.as_str(), "run_shell" | "read_file")
+                && matches!(
+                    planned.call.name.as_str(),
+                    "run_shell" | "read_file" | "git_repository"
+                )
             {
                 if let (Some(probe), Some(action)) = (
                     plan_step_id.as_deref(),
@@ -5675,7 +5666,16 @@ pub(crate) async fn run_loop(
                         .is_some_and(|step| {
                             step.state == "success"
                                 && !step.stale
-                                && matches!(step.tool.as_str(), "run_shell" | "write_file")
+                                && if step.tool == "git_repository" {
+                                    snapshot
+                                        .steps
+                                        .iter()
+                                        .find(|s| s.index == index)
+                                        .is_some_and(|probe| evidence_matches(step, probe))
+                                } else {
+                                    planned.call.name != "git_repository"
+                                        && matches!(step.tool.as_str(), "run_shell" | "write_file")
+                                }
                         });
                     if checks_pending_action && successful_write {
                         let evidence = if plan_evidence.trim().is_empty() {
@@ -5999,8 +5999,12 @@ fn question_answer_text(question: &PendingQuestion, answer: &QuestionAnswer) -> 
     )
 }
 
-async fn wait_approval(handle: &AgentHandle, call_id: &str, deadline: i64) -> Decision {
-    let receiver = handle.wait_approval(call_id);
+async fn wait_approval(
+    handle: &AgentHandle,
+    call_id: &str,
+    deadline: i64,
+    receiver: tokio::sync::oneshot::Receiver<bool>,
+) -> Decision {
     if deadline <= 0 {
         return tokio::select! {
             _ = handle.cancel().cancelled() => {
@@ -6369,19 +6373,21 @@ fn plan_ack_text(plan: &AgentPlan, lang: Lang) -> String {
     let ids = plan
         .steps
         .iter()
+        .filter(|step| !step.superseded)
         .map(|step| step.id.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect::<Vec<_>>();
+    let count = ids.len();
+    let ids = ids.join(", ");
     let mut ack = match lang {
         Lang::Zh => format!(
             "计划已登记（rev {}，{} 步）：{ids}。现在按步骤执行：每个工具调用都必须带 \"step\": \"<步骤 id>\"。",
             plan.revision,
-            plan.steps.len()
+            count
         ),
         Lang::En => format!(
             "Plan recorded (rev {}, {} steps): {ids}. Execute per step from now on: every tool call must include \"step\": \"<step id>\".",
             plan.revision,
-            plan.steps.len()
+            count
         ),
     };
     ack.push_str(match lang {

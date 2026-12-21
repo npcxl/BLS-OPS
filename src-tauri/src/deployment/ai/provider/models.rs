@@ -89,10 +89,13 @@ impl OpenAiCompatibleAdvisor {
         Ok(self.directory().await?.ids)
     }
 
-    pub(crate) async fn list_saved_models(&self) -> Result<Vec<String>, AiProviderError> {
+    pub(crate) async fn list_saved_models(&self) -> Result<catalog::ModelCatalog, AiProviderError> {
         let directory = self.directory().await?;
-        catalog::remember(&self.config, directory.info);
-        Ok(directory.ids)
+        Ok(catalog::ModelCatalog {
+            ids: directory.ids,
+            info: directory.info,
+            fetched_at: crate::db::AppDb::now(),
+        })
     }
 
     async fn directory(&self) -> Result<Directory, AiProviderError> {

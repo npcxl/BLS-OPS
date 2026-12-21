@@ -23,8 +23,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function show(reply: ExtremeMessage) {
-  await act(async () => root.render(<MessageList asking={false} messages={[reply]} />));
+async function show(reply: ExtremeMessage, onRetryMessage?: (message: ExtremeMessage) => void) {
+  await act(async () => root.render(<MessageList asking={false} messages={[reply]} onRetryMessage={onRetryMessage} />));
 }
 
 it("停止事件与空快照先后到达时只保留一条状态，隐藏空回复的操作栏", async () => {
@@ -64,11 +64,18 @@ it("停止时保留已经生成的正文和命令，仍可复制引用", async (
   expect(holder.querySelector('[aria-label="引用"]')).toBeTruthy();
 });
 
-it("正常服务状态和实际失败保留原有文案", async () => {
+it("正常服务状态保留原文，中断显示单一重试入口并回传原消息", async () => {
   await show({ ...empty, text: "已停止。" });
   expect(holder.querySelector('[data-interrupted]')).toBeNull();
   expect(holder.textContent).toContain("已停止。");
-  await show({ ...empty, text: "已读取部分内容", interrupted: "failed", interruptReason: "连接中断" });
-  expect(holder.textContent).toContain("连接中断");
-  expect(holder.textContent).toContain("重试");
+  const retry = vi.fn();
+  const failed: ExtremeMessage = { ...empty, text: "已读取部分内容", interrupted: "failed", interruptReason: "连接中断" };
+  await show(failed, retry);
+  expect(holder.textContent).toContain("回复中断");
+  expect(holder.textContent).not.toContain("连接中断");
+  const buttons = holder.querySelectorAll<HTMLButtonElement>('[data-interrupted="failed"] button');
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].textContent).toBe("重试");
+  await act(async () => buttons[0].click());
+  expect(retry).toHaveBeenCalledWith(failed);
 });

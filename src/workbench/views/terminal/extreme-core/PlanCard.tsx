@@ -8,7 +8,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronUp, ListTodo, Loader2, Minus, XCircle } from "@/components/icons";
+import { ChevronUp, ListTodo, Minus } from "@/components/icons";
+import { PlanStepMark } from "./view/ChatStatusMark";
 import BranchedMenu, { type BranchedMenuItem } from "@/components/reactbits/BranchedMenu";
 import type { AgentPlan, AgentPlanStep } from "@/api/types/agent";
 import { cn } from "@/lib/cn";
@@ -44,27 +45,6 @@ const collapsedByTask = new Map<string, boolean>();
 function clip(value: string, limit = 26): string {
   const text = value.trim();
   return text.length <= limit ? text : `${text.slice(0, limit)}…`;
-}
-
-function stepIcon(step: AgentPlanStep, taskEnded: boolean) {
-  if (taskEnded && (step.state === "running" || step.state === "verifying" || step.state === "waiting")) {
-    return <span className="size-1.5 rounded-full bg-warning" />;
-  }
-  switch (step.state) {
-    case "done":
-      return <Check size={12} className="text-success" />;
-    case "running":
-    case "verifying":
-      return <Loader2 size={12} className="animate-spin text-accent" />;
-    case "waiting":
-      return <span className="size-1.5 rounded-full bg-warning" />;
-    case "failed":
-      return <XCircle size={12} className="text-danger" />;
-    case "skipped":
-      return <Minus size={12} className="text-fg-subtle" />;
-    default:
-      return <span className="size-1.5 rounded-full bg-fg-subtle/40" />;
-  }
 }
 
 /** 当前需要关注的步骤：运行 / 验证 / 等确认 > 失败 > 第一条未完成。 */
@@ -160,7 +140,7 @@ export function PlanCard({
           ...plan.steps.map((step) => ({
             value: step.id,
             label: clip(step.title || step.action || step.id),
-            icon: stepIcon(step, taskEnded),
+            icon: <PlanStepMark step={step} taskEnded={taskEnded} />,
           })),
           // 修订时被替换的步骤：保留可追溯，但不参与计数。
           ...historySteps.map((step) => ({

@@ -39,10 +39,10 @@ export function TrashDialog({
 
   const load = useCallback(async () => {
     clear();
+    setEntries(null);
     try {
       setEntries(await opsApi.trashList(sessionId));
     } catch (cause) {
-      setEntries([]);
       fail(cause, () => void load());
     }
   }, [sessionId, clear, fail]);
@@ -97,12 +97,12 @@ export function TrashDialog({
   return (
     <Modal
       open={open}
-      width={560}
+      size="md"
       title={t("Recycle bin")}
       onClose={onClose}
       footer={
         <>
-          <span className="mr-auto text-11 text-fg-subtle">
+          <span className="mr-auto text-11 tabular-nums text-fg-subtle">
             {t("{{count}} items", { count: entries?.length ?? 0 })}
           </span>
           <Button
@@ -119,21 +119,21 @@ export function TrashDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col">
         {error ? <ErrorState error={error} compact onRetry={retry} /> : null}
-        {entries === null && (
+        {entries === null && !error && (
           <div className="flex items-center gap-2 py-6 text-11 text-fg-subtle">
             <Loader2 size={13} className="animate-spin" />
             {t("Reading…")}
           </div>
         )}
-        {entries !== null && entries.length === 0 && (
+        {!error && entries !== null && entries.length === 0 && (
           <p className="py-6 text-11 text-fg-subtle">{t("The recycle bin is empty.")}</p>
         )}
         {entries?.map((entry) => (
           <div
             key={entry.id}
-            className="flex items-center gap-2 rounded-[8px] border border-line px-3 py-1.5"
+            className="page-list-row items-center gap-2 rounded-control"
           >
             <div className="min-w-0 flex-1">
               <div className="truncate text-11 text-fg" title={entry.original_path}>
@@ -143,7 +143,7 @@ export function TrashDialog({
                 {entry.original_path}
               </div>
             </div>
-            <span className="shrink-0 text-10 text-fg-subtle">
+            <span className="shrink-0 text-10 tabular-nums text-fg-subtle">
               {new Date(entry.deleted_at).toLocaleString()}
             </span>
             <Button

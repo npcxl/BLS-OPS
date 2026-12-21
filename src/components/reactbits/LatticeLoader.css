@@ -1,0 +1,14 @@
+/* React Bits Lattice Loader · LICENSE.txt */
+@keyframes lattice-on { 0%, 100% { opacity: var(--ll-idle); } 18%, 42% { opacity: var(--ll-peak); } 62% { opacity: var(--ll-idle); } }
+@keyframes lattice-on-45 { 0%, 100% { opacity: var(--ll-idle); } 13%, 31% { opacity: var(--ll-peak); } 45% { opacity: var(--ll-idle); } }
+@keyframes lattice-on-35 { 0%, 100% { opacity: var(--ll-idle); } 10%, 24% { opacity: var(--ll-peak); } 35% { opacity: var(--ll-idle); } }
+@keyframes lattice-on-25 { 0%, 100% { opacity: var(--ll-idle); } 7%, 17% { opacity: var(--ll-peak); } 25% { opacity: var(--ll-idle); } }
+
+[data-motion="reduced"] .ll-run > span { animation: none; opacity: 0.75; }
+[data-motion="reduced"] .ll-run > [data-hole] { opacity: 0.15; }
+@media (prefers-reduced-motion: reduce) {
+  .ll-run > span { animation: none; opacity: 0.75; }
+  .ll-run > [data-hole] { opacity: 0.15; }
+  .ll-mark { transform: none !important; }
+  .ll-text { filter: none !important; }
+}

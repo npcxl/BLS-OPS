@@ -758,7 +758,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         return;
       }
       e.preventDefault();
-      send(busy && (e.altKey || mod));
+      send(busy && e.altKey);
     }
   };
 
@@ -1073,6 +1073,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
               type="button"
               className="inline-flex h-7 flex-none cursor-pointer touch-manipulation items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-11 font-medium outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_70%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)] data-[max]:[color:var(--pb-spark)]! "
               ref={effortButtonRef}
+              data-prompt-effort=""
+              title={level}
               aria-label={t('Choose effort')}
               aria-expanded={effortOpen}
               data-on={effortOpen ? '' : undefined}

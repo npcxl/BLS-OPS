@@ -16,6 +16,7 @@ export interface ProviderChoice {
   name: string;
   baseUrl?: string;
   configuredModel?: string;
+  catalog?: import("@/stores/ai-model-catalog").ModelCatalog;
   model: string;
   isDefault: boolean;
   updatedAt: number;

@@ -12,7 +12,7 @@ import { useExtremeStore } from "@/stores/extreme-store";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { TaskSteps } from "./TaskSteps";
 import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
-import { deployStepOutcome, distributionLabels, tallyOutcomes } from "./step-state";
+import { attentionLabels, deployStepOutcome, distributionLabels, tallyOutcomes } from "./step-state";
 import { durationText } from "./format-time";
 
 export function isAgentActivity(task: TaskCardModel) {
@@ -159,24 +159,9 @@ export function AgentActivity({
    */
   if (hideSteps) {
     const canResume = Boolean(!hideResume && onResume && canResumeFromCheckpoint(task));
-    const canChanges = Boolean(onOpenChanges && hasFileWrites(task) && settled(task));
     return (
       <>
         {onPreview && <TaskFiles task={task} onPreview={onPreview} />}
-        {canChanges && onOpenChanges && (
-          <div className="px-1">
-            <Button
-              variant="ghost"
-              size="xs"
-              className="gap-1 text-accent"
-              title={t("打开右栏的文件变更：服务器实际回读的差异")}
-              onClick={() => onOpenChanges(task)}
-            >
-              <FileDiff size={12} />
-              {t("查看实际变更")}
-            </Button>
-          </div>
-        )}
         {canResume && onResume && (
           <div className="px-1">
             <Button
@@ -227,7 +212,7 @@ export function AgentActivity({
     task.steps.filter((s) => s.sourceTool !== "parallel_readonly_agents" || !childGroups.has(s.groupId))
       .map((step) => deployStepOutcome(step, { ended: settled(task) })),
   );
-  const distribution = distributionLabels(tally, t).join(" · ");
+  const distribution = (expanded ? distributionLabels : attentionLabels)(tally, t).join(" · ");
   return (
     <>
       <Think
@@ -265,7 +250,7 @@ export function AgentActivity({
           {onPreview && <TaskFiles task={task} onPreview={onPreview} />}
         </div>
       </Think>
-      {onResume && canResumeFromCheckpoint(task) && (
+      {!hideResume && onResume && canResumeFromCheckpoint(task) && (
         <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-11">
           <Button variant="ghost" size="xs" className="gap-1 text-accent" onClick={() => onResume(task)}>
             {t("继续执行")}

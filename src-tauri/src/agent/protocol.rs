@@ -121,6 +121,11 @@ fn pending_state() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct PlanStep {
     pub id: String,
+    /// Non-executable parent objective. Only leaf IDs accept tool receipts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_for: Option<String>,
     pub title: String,
     /// 预期动作：要看什么 / 要改什么。
     pub action: String,
@@ -215,7 +220,14 @@ impl AgentPlan {
             .steps
             .iter()
             .filter(|step| !step.superseded)
-            .map(|step| format!("- {} [{}] {}", step.id, step.state, step.title))
+            .map(|step| {
+                let parent = if step.phase.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} / ", step.phase)
+                };
+                format!("- {} [{}] {parent}{}", step.id, step.state, step.title)
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let summary = if self.summary.trim().is_empty() {
@@ -244,6 +256,10 @@ pub struct PlanDraft {
 #[serde(rename_all = "camelCase")]
 pub struct PlanStepDraft {
     pub id: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default, alias = "fallback_for")]
+    pub fallback_for: Option<String>,
     pub title: String,
     pub action: String,
     pub verify: String,
@@ -298,6 +314,7 @@ pub fn merge_plan(
     }
     let mut seen: Vec<String> = Vec::new();
     let mut steps: Vec<PlanStep> = Vec::new();
+    let mut replaced = Vec::new();
     for item in &draft.steps {
         let id = item.id.trim().to_string();
         if !valid_plan_id(&id) {
@@ -316,6 +333,55 @@ pub fn merge_plan(
             return Err(format!("步骤「{id}」必须同时有 title / action / verify"));
         }
         let previous = current.and_then(|plan| plan.step(&id));
+        if current.is_some_and(|plan| {
+            plan.steps
+                .iter()
+                .any(|s| s.fallback_for.as_ref() == Some(&id))
+        }) {
+            return Err(format!("步骤 {id} 已被替代，请使用当前计划中的 id"));
+        }
+        let mut phase = clip_chars(&item.phase, 80);
+        let mut fallback_for = None;
+        if let Some(old) = previous {
+            if !old.phase.is_empty() {
+                phase = old.phase.clone();
+            }
+            fallback_for = old.fallback_for.clone();
+        }
+        if let Some(source) = item
+            .fallback_for
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if previous.is_some() {
+                if fallback_for.as_deref() != Some(source) {
+                    return Err("替代方案需要新的步骤 id".into());
+                }
+            } else {
+                let old = current
+                    .and_then(|plan| plan.step(source))
+                    .filter(|old| old.state == "failed")
+                    .ok_or_else(|| {
+                        format!("fallbackFor 必须指向本计划中实际失败的步骤：{source}")
+                    })?;
+                if current.is_some_and(|plan| plan.steps.iter().any(|s| s.id == id))
+                    || replaced.contains(&old.id)
+                {
+                    return Err("请为失败步骤提供一个新的替代方案，使用唯一 id".into());
+                }
+                if old.kind == "action" && item.kind.trim() != "action" {
+                    return Err("替代写入仍须执行并验证写入，不能用查询代替".into());
+                }
+                phase = if old.phase.is_empty() {
+                    old.title.clone()
+                } else {
+                    old.phase.clone()
+                };
+                fallback_for = Some(old.id.clone());
+                replaced.push(old.id.clone());
+            }
+        }
         let kind = match item.kind.trim().to_ascii_lowercase().as_str() {
             "probe" | "action" | "answer" => item.kind.trim().to_ascii_lowercase(),
             _ => previous.map(|step| step.kind.clone()).unwrap_or_default(),
@@ -324,6 +390,8 @@ pub fn merge_plan(
             .filter(|step| step.action == action && step.verify == verify && step.kind == kind);
         steps.push(PlanStep {
             id,
+            phase,
+            fallback_for,
             title,
             action,
             verify,
@@ -338,6 +406,32 @@ pub fn merge_plan(
     }
     // 修订时不再重提、但已经跑完的步骤：保留记录，不假装它没发生过。
     if let Some(plan) = current {
+        if !replaced.is_empty() {
+            // A recovery is local to its goal. Preserve sibling order, progress
+            // and evidence even if the model sent only the replacement.
+            let mut next = Vec::new();
+            for old in plan.steps.iter().filter(|s| !s.superseded) {
+                if replaced.contains(&old.id) {
+                    steps.retain(|s| s.id != old.id);
+                    let index = steps
+                        .iter()
+                        .position(|s| s.fallback_for.as_ref() == Some(&old.id))
+                        .ok_or("替代步骤不能相互引用")?;
+                    next.push(steps.remove(index));
+                    seen.retain(|id| id != &old.id);
+                } else if let Some(index) = steps.iter().position(|s| s.id == old.id) {
+                    next.push(steps.remove(index));
+                } else {
+                    seen.push(old.id.clone());
+                    next.push(old.clone());
+                }
+            }
+            next.append(&mut steps);
+            if next.len() > MAX_PLAN_STEPS {
+                return Err(format!("计划最多 {MAX_PLAN_STEPS} 步"));
+            }
+            steps = next;
+        }
         for step in &plan.steps {
             if seen.iter().any(|id| id == &step.id) {
                 continue;
@@ -356,10 +450,25 @@ pub fn merge_plan(
         .filter(|item| !item.is_empty())
         .take(8)
         .collect::<Vec<_>>();
+    let prior = current.filter(|_| !replaced.is_empty());
+    let keep = |s: &str, old: Option<&str>| {
+        if s.trim().is_empty() {
+            old.unwrap_or_default().to_string()
+        } else {
+            clip_chars(s, 500)
+        }
+    };
     Ok(AgentPlan {
-        understanding: clip_chars(&draft.understanding, 500),
-        summary: clip_chars(&draft.summary, 500),
-        prerequisites,
+        understanding: keep(
+            &draft.understanding,
+            prior.map(|p| p.understanding.as_str()),
+        ),
+        summary: keep(&draft.summary, prior.map(|p| p.summary.as_str())),
+        prerequisites: if prerequisites.is_empty() {
+            prior.map(|p| p.prerequisites.clone()).unwrap_or_default()
+        } else {
+            prerequisites
+        },
         steps,
         revision: current.map(|plan| plan.revision).unwrap_or(0) + 1,
         created_at: current
@@ -1476,89 +1585,8 @@ Rules:
    - Present discovered services via `show_service_list` (`{"type":"service-list.v1","title":"...","serviceIds":[...],"services":[...]}`): pass verified `serviceIds` from `discover_services` and/or generic `services` verified via general tools (`name`, `kind`, `status`, `summary`, `target`, `configPaths`, `ports`, `evidence`); the backend verifies targets and config file existence. Never invent commands, URLs, approval states, or permissions. Once cards succeed, do not repeat the same services as a Markdown table — only add analysis, risks, or unverified caveats; use Markdown tables normally for general comparisons.
 "#
 }
-
-/// 用户可见表达规则：**对用户说什么、说多少**只有这一份。
-///
-/// 这里不决定权限、不改风险分级、不重复工具协议；工具协议说明"怎么执行"，
-/// 这一段说明"哪些内容进对话、哪些留在操作记录里"。风险与影响的确认要求
-/// 属于权限策略，仍由工具协议与执行器保证。
-pub fn preamble_guidance(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => {
-            r#"
-【用户表达规则】这条只管"对用户说什么"，不改变权限与执行逻辑。
-1. 围绕用户的目标、实际进度、需要他决定的事和最终结果说话。简单查询直接给结论和必要证据；长任务开始时一句话，之后只在阶段变化、遇到阻碍、需要用户决定或长时间没有反馈时简短更新。
-2. 平台实现细节默认不进对话：工具协议与参数格式、intent 之类的内部分类、taskId / runId / callId / stepIndex、计划登记与快照更新、轮次编号，都不要写给用户。平台把命令退回给你调整（声明冲突 / 用途不明确 / 参数不合法）属于内部过程：自己改好再试，不要播报"平台识别错了""我换种写法""参数不符合格式"。
-3. 命令真的发到服务器并失败时，说明具体原因（权限不足 / 路径不存在 / 服务名不对 / 端口占用…）。可以安全自动恢复时，简短说明正在调整并在恢复后给结果；不需要为每一次尝试写一段正文。
-4. 失败影响结果、已经发生服务器变更、需要用户处理或决定时，必须如实说明：哪一步没成功、有没有已经改动服务器、用户现在能做什么。结果不确定时写"尚不能确认"，不要自动说成功或失败。
-5. `submit_plan` 是内部控制工具：不要播报"登记计划""计划已注册""更新计划"，也不要复述计划面板里的步骤；实际操作前可以简短说明接下来做什么。
-6. 结论只能来自工具结果：没有验证过的不要说"全部正常"，没有实际执行的不要说"已执行"。正式执行的重要变更仍按权限策略展示影响与确认。
-7. 服务名、容器名、域名、路径、HTTP 状态码、命令、配置项与原始报错可能是用户判断结果所必需的技术事实，保留原文；需要翻译的只是解释部分。
-8. 不要每次回复都固定附加"下一步建议"；同一个风险只说明一次；同一个问题不要反复追问用户。
-9. 纯聊天直接回答，不要为了凑格式加一句说明；说明要具体到这次在看什么，不要写「我将开始处理」这类空话。
-10. 正文、计划、步骤摘要、审批用途和预期影响中，提及本应用一律称「Work 模式」，不要称「平台」。例如「在 Work 模式下，自动备份用 cmp 比较目录时失败了」。不改写命令、路径、日志、原始报错或第三方产品名称。
-"#
-        }
-        Lang::En => {
-            r#"
-[User-facing expression] This governs what the user reads — it does not change permissions or execution.
-1. Speak to the user's goal, real progress, the decisions they must make, and the final result. A simple query gets the conclusion and the evidence it needs; a long task gets one opening sentence, then a short update only on a phase change, a blocker, a decision, or a long silence.
-2. Keep platform internals out of the conversation: tool protocol and argument formats, internal classifications such as intent, taskId / runId / callId / stepIndex, plan registration and snapshot updates, round counters. When the platform hands a command back for adjustment (declared intent conflicts, unknown purpose, invalid arguments), fix it and retry — never narrate "the platform misclassified it", "I will rephrase", or "arguments do not match the format".
-3. When a command really reached the server and failed, state the concrete cause (missing permission, path not found, wrong service name, port already in use...). If it recovers safely, briefly say you are adjusting and report the outcome; do not write a paragraph for every attempt.
-4. When a failure affects the result, a server change already happened, or the user must act or decide, say so plainly: which step did not succeed, whether the server was changed, what the user can do now. If the outcome is unknown, say it cannot be confirmed yet — never present it as success or failure.
-5. `submit_plan` is an internal control tool: do not announce registering, updating or revising a plan, and do not repeat the steps shown in the plan panel. A short sentence about the actual action is still useful.
-6. Conclusions come only from tool output: never claim "all normal" without verification, never claim "executed" for something that did not run. Important changes still show their impact and confirmation per the permission policy.
-7. Service names, container names, domains, paths, HTTP status codes, commands, config keys and raw errors are often the facts the user needs to judge the result — keep them as-is; only the explanation needs translating.
-8. Do not end every reply with a "next step" suggestion; state a given risk once; never ask the same question twice.
-9. Pure chat answers directly — no filler to match a format; be specific about what you are checking instead of "I will start processing".
-10. In replies, plans, step summaries and approval descriptions, refer to this app as "Work mode", never "the platform". Preserve literal commands, paths, logs, errors and third-party names.
-"#
-        }
-    }
-}
-
-/// MAX 强制计划：先提交计划，再执行；工具调用必须归到某一步。
-pub fn plan_guidance(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => {
-            r#"
-【计划执行：本轮已开启】这一轮须按已有或已要求的计划推进。
-1. 第一次调用工具前，必须先调用 `submit_plan` 提交计划；在此之前任何工具调用都不会执行（会收到「请先提交计划」）。唯一例外是 `ask_user`：需要用户拍板时可以先提问，拿到回答后再提交计划。
-2. 每步要有 `id` / `title` / `action` / `verify`：id 只能含字母、数字与 - _ . :；action 写要做什么；verify 写怎样算完成。
-3. 工具调用必须按其参数定义填写计划步骤 id：内置工具用 `step`，MCP 用其参数定义中的平台计划字段；缺了或写错都不会下发。不要覆盖 MCP 本身的 `step` 参数。
-4. 简单查询可以只有一步；纯聊天可以列一步 `kind: "answer"` 的计划（如「直接回答」），然后直接回答。
-5. 需要先了解服务器时，把「检查当前服务和目录」这类只读探查写成第一步（`kind: "probe"`）；拿到结果后再用 `submit_plan` 充实计划。
-6. 发现前提变化时，先用 `submit_plan` 更新计划，再执行新增步骤；已完成的步骤会保留。
-7. `submit_plan` 只是登记计划，**不是**申请执行权限：不额外弹确认，也不改变现有写入审批策略。
-8. 用户目标不明确（缺目标路径 / 域名 / 期望结果）时，先用 `ask_user` 问清楚，不要猜着写计划；提问本身不占计划步骤。
-9. 写入后用该动作的 step 执行只读验收。若另列了验收步骤，给真正核对该改动的 `run_shell` 或 `read_file` 调用同时传 `"step":"<验收步骤 id>"` 和 `"verifies":"<被验收的动作步骤 id>"`。等核对通过才能说验收完成；命令应在不满足 verify 条件时失败。
-
-文本协议（接口不支持原生工具时）：
-<tool name="submit_plan">{"understanding":"…","summary":"…","prerequisites":["…"],"steps":[{"id":"s1","title":"检查配置","action":"读取 /etc/nginx/nginx.conf","verify":"能确定站点目录","kind":"probe"}]}</tool>
-<tool name="run_shell">{"command":"nginx -T","step":"s1"}</tool>
-"#
-        }
-        Lang::En => {
-            r#"
-[Plan execution: enabled for this turn] Follow the existing or explicitly required plan for this turn.
-1. Call `submit_plan` before any other tool. Until then every tool call is rejected without touching the server ("submit a plan first"). The only exception is `ask_user`: ask the user first when a decision is needed, then submit the plan.
-2. Each step needs `id` / `title` / `action` / `verify`: ids may contain letters, digits and - _ . :; action says what to do; verify says how completion is proven.
-3. Include the plan step ID using the tool's schema: built-in tools use `step`, while MCP tools use their platform plan field. Never overwrite an MCP tool's own `step` argument. Missing or unknown plan steps are not executed.
-4. A simple query may have a single step; pure chat may use a one-step `kind: "answer"` plan and then answer.
-5. When you first need to understand the server, make a read-only probe such as "check the current services and directories" step 1 with `kind: "probe"`; after seeing the result, submit an updated plan.
-6. When a premise changes, update the plan with `submit_plan` first, then execute the new steps; completed steps are preserved.
-7. `submit_plan` only records the plan — it is **not** an execution request: it adds no confirmation and does not change the existing write-approval policy.
-8. If the goal is unclear (missing target path / domain / expected result), use `ask_user` first instead of guessing a plan; asking is not a plan step.
-9. Use the action's own step for its read-only acceptance check. If the plan has a separate check step, attach `"step":"<check step id>"` and `"verifies":"<action step id>"` to the `run_shell` or `read_file` call that actually verifies the change. Report verification only after it passes; ensure the command fails when the verify condition is unmet.
-
-Text protocol (when the API has no native tools):
-<tool name="submit_plan">{"understanding":"…","summary":"…","prerequisites":["…"],"steps":[{"id":"s1","title":"Inspect config","action":"read /etc/nginx/nginx.conf","verify":"the site root is known","kind":"probe"}]}</tool>
-<tool name="run_shell">{"command":"nginx -T","step":"s1"}</tool>
-"#
-        }
-    }
-}
-
+mod guidance;
+pub use guidance::{plan_guidance, preamble_guidance};
 /// 当前计划状态（拼进系统提示词，让模型看到真实进度而不是自己记的）。
 pub fn plan_status_block(plan: &AgentPlan, lang: Lang) -> String {
     match lang {

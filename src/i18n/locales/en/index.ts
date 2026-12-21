@@ -13,6 +13,7 @@ import databaseUi from "./databaseUi";
 import databaseWorkspace from "./databaseWorkspace";
 import dbEngines from "./dbEngines";
 import extreme from "./extreme";
+import gitGrants from "./git-grants";
 import security from "./security";
 import redis from "./redis";
 import terminal from "./terminal";
@@ -27,6 +28,7 @@ export default {
   ...databaseErrors,
   ...dbEngines,
   ...extreme,
+  ...gitGrants,
   ...security,
   ...redis,
   ...terminal,

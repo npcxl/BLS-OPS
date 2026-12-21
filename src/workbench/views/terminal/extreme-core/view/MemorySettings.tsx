@@ -19,7 +19,7 @@ const MEMORY_CATEGORIES: readonly SettingsNavItem<MemoryCategory>[] = [
   { id: "settings", title: "记忆设置", icon: Settings },
 ];
 
-export function MemorySettings() {
+export function MemorySettings({ initialContent }: { initialContent?: string } = {}) {
   const { t } = useTranslation();
   const [category, setCategory] = useState<MemoryCategory>("saved");
   const memoryEnabled = useExtremeSettingsStore((state) => state.memoryEnabled);
@@ -27,8 +27,8 @@ export function MemorySettings() {
   const servers = useDomainStore((state) => state.servers);
   const updateSettings = useExtremeSettingsStore((state) => state.update);
   const [items, setItems] = useState<ExtremeMemory[]>([]);
-  const [formOpen, setFormOpen] = useState(false);
-  const [text, setText] = useState("");
+  const [formOpen, setFormOpen] = useState(initialContent !== undefined);
+  const [text, setText] = useState(initialContent ?? "");
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const [title, setTitle] = useState("");
   const [editing, setEditing] = useState<ExtremeMemory | null>(null);

@@ -8,9 +8,10 @@
  *
  * 只放**已经接到执行链路**的选项；模型/连接类仍走原有保存与测试流程。
  */
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Cpu, History, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
+import { Cpu, GitLogoIcon, History, Inbox, ListTodo, Monitor, Quote } from "@/components/icons";
+import { GitKeySettings } from "@/workbench/GitKeySettings";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
@@ -70,6 +71,7 @@ import {
 
 const CATEGORIES: readonly SettingsNavItem<ExtremeSettingsCategory>[] = [
   { id: "models", title: "模型与供应商", icon: Cpu },
+  { id: "keys", title: "Git 密钥", icon: GitLogoIcon },
   { id: "conversation", title: "对话与上下文", icon: Quote },
   { id: "execution", title: "执行与计划", icon: ListTodo },
   { id: "notifications", title: "通知", icon: Inbox },
@@ -178,10 +180,14 @@ function formatArchiveSize(bytes: number): string {
 }
 
 export function ExtremeSettingsPage({
+  initialForm,
+  providerHint,
   onManagePermissions,
   onManageMcp,
 }: {
   onManagePermissions: () => void;
+  initialForm?: "model" | "export" | "import";
+  providerHint?: string;
   onManageMcp: () => void;
 }) {
   const { t } = useTranslation();
@@ -210,8 +216,8 @@ export function ExtremeSettingsPage({
     preview: ExtremeChatImportPreview;
   } | null>(null);
   /** 会话选择在独立弹窗中完成。 */
-  const [exportPickerOpen, setExportPickerOpen] = useState(false);
-  const [exportSelected, setExportSelected] = useState<string[]>([]);
+  const [exportPickerOpen, setExportPickerOpen] = useState(initialForm === "export" && workspaceCount > 0);
+  const [exportSelected, setExportSelected] = useState<string[]>(initialForm === "export" && workspaceId ? [workspaceId] : []);
   const [exportServerMode, setExportServerMode] = useState<"included" | "assign">("included");
   const [importAssignments, setImportAssignments] = useState<Record<string, string>>({});
   const [importOptions, setImportOptions] = useState<ExtremeChatImportOptionDraft>(() => ({
@@ -366,6 +372,13 @@ export function ExtremeSettingsPage({
     }
   }, [t]);
 
+  const requestedImport = useRef(false);
+  useEffect(() => {
+    if (initialForm !== "import" || requestedImport.current) return;
+    requestedImport.current = true;
+    void handlePickImportArchive();
+  }, [initialForm, handlePickImportArchive]);
+
   const handleConfirmImport = useCallback(async () => {
     if (!pendingImport) return;
     setArchiveBusy("import");
@@ -418,8 +431,9 @@ export function ExtremeSettingsPage({
     >
       <div className="flex flex-col gap-3">
         <div hidden={category !== "models"}>
-          <AiProviderSettings />
+          <AiProviderSettings initialCreate={initialForm === "model"} providerHint={providerHint} />
         </div>
+        {category === "keys" && <GitKeySettings />}
 
         <Section
           hidden={category !== "conversation"}
@@ -706,6 +720,7 @@ export function ExtremeSettingsPage({
           {child && (
             <Row label={t("子代理型号")}>
               <ModelField key={child.id} id={child.id} baseUrl={child.baseUrl ?? ""}
+                updatedAt={child.updatedAt} catalog={child.catalog}
                 saved={child.model} value={settings.childModel || child.model}
                 onChange={(childModel) => settings.update({ childModel: childModel === child.model ? "" : childModel })} />
             </Row>

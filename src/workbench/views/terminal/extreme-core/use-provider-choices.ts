@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { opsApi, type AiProviderView } from "@/api/ops-api";
 import { useAiProvidersVersion } from "@/stores/ai-providers-sync";
-import { catalogKey, cachedModels, savedModels, useCatalogRevision } from "@/stores/ai-model-catalog";
+import { catalogKey, freshModels, providerCatalog, savedModels, useCatalogRevision } from "@/stores/ai-model-catalog";
 import { effectiveProvider, normalizeEfforts, type ProviderChoice } from "./model-choice";
 
 function choice(item: AiProviderView): ProviderChoice {
@@ -13,6 +13,7 @@ function choice(item: AiProviderView): ProviderChoice {
     configuredModel: item.model,
     isDefault: item.is_default,
     updatedAt: item.updated_at,
+    catalog: providerCatalog(item),
     contextWindow: item.context_window ?? 0,
     budgets: item.context_budgets ?? [],
     efforts: normalizeEfforts(item.reasoning_efforts),
@@ -42,16 +43,18 @@ export function useProviderChoices(active = true, providerId?: string | null, mo
   const current = effectiveProvider(providers, providerId ?? null);
   const lookupId = current?.id;
   const lookupUrl = current?.baseUrl;
+  const updatedAt = current?.updatedAt;
+  const stored = current?.catalog;
   const discover = providerId !== undefined && current?.canDiscover;
   useEffect(() => {
     if (!active || !discover || !lookupId || !lookupUrl) return;
-    const key = catalogKey(lookupId, lookupUrl, version);
-    if (cachedModels(key)) return;
+    const key = catalogKey(lookupId, lookupUrl, updatedAt ?? version);
+    if (freshModels(key, stored)) return;
     const timer = setTimeout(() => {
-      if (!cachedModels(key)) void savedModels(key, lookupId).catch(() => {});
+      if (!freshModels(key, stored)) void savedModels(key, lookupId).catch(() => {});
     }, 1200);
     return () => clearTimeout(timer);
-  }, [active, discover, lookupId, lookupUrl, version, selected]);
+  }, [active, discover, lookupId, lookupUrl, updatedAt, stored, version, selected]);
   useEffect(() => {
     if (!active || !base || !selected) return;
     let live = true;

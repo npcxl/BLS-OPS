@@ -18,7 +18,7 @@ const deleteMock = vi.fn();
 const setDefaultMock = vi.fn();
 const testMock = vi.fn();
 const testDraftMock = vi.fn();
-const modelsMock = vi.fn();
+const modelsMock = vi.fn().mockResolvedValue([]);
 
 vi.mock("@/api/ops-api", () => ({
   toErrorMessage: (cause: unknown) => String(cause),
@@ -155,6 +155,7 @@ describe("设置页 AI 模型", () => {
       await tick();
     });
 
+    expect(modelsMock).toHaveBeenCalledExactlyOnceWith({ id: "p1" });
     expect(saveMock).toHaveBeenCalledWith(
       expect.objectContaining({
         id: null,

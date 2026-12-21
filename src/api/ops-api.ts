@@ -8,6 +8,7 @@
  * when adding types.
  */
 import { invoke } from "@tauri-apps/api/core";
+import type { GitGrant, GitGrantDraft } from "./types/git-grants";
 import { Channel } from "@tauri-apps/api/core";
 import type { ExtremeMemory, ExtremeTaskFilter, ExtremeTaskRecord } from "@/api/types/extreme";
 import type {
@@ -571,6 +572,10 @@ export const opsApi = {
     invoke<void>("tray_set_labels", { show, quit }),
 
   listServers: () => invoke<ServerRecord[]>("server_list"),
+  listGitGrants: () => invoke<GitGrant[]>("git_grant_list"),
+  saveGitGrant: (draft: GitGrantDraft) => invoke<void>("git_grant_save", { draft }),
+  deleteGitGrant: (id: string) => invoke<void>("git_grant_delete", { id }),
+  testGitGrant: (id: string) => invoke<void>("git_grant_test", { id }),
   getServer: (id: string) => invoke<ServerRecord | null>("server_get", { id }),
   saveServer: (server: ServerRecord) => invoke<ServerRecord>("server_save", { server }),
   deleteServer: (id: string) => invoke<CascadeResult>("server_delete", { id }),

@@ -21,7 +21,6 @@ export interface DeployPlanPanelProps {
   doneCount: number;
   currentStep?: DeployStep;
   failedStep?: DeployStep;
-  notice: string | null;
   /** 点某一步：在聊天里定位对应的命令（按 taskId + 步骤 id）。 */
   onLocateStep?: (stepId: string) => void;
   /** 执行中：置位停止标记，当前步骤跑完即停。 */
@@ -29,6 +28,7 @@ export interface DeployPlanPanelProps {
   /** 待确认 / 继续：派发执行。 */
 
   /** 回滚命令已复制到剪贴板（页面负责提示）。 */
+  onConfirm?: () => void;
   onRollbackCopied?: () => void;
 }
 
@@ -46,8 +46,8 @@ export function DeployPlanPanel({
   doneCount,
   currentStep,
   failedStep,
-  notice,
   onLocateStep,
+  onConfirm,
   onRollbackCopied,
 }: DeployPlanPanelProps) {
   const { t } = useTranslation();
@@ -125,12 +125,8 @@ export function DeployPlanPanel({
         </div>
       )}
 
-      {/*
-       * **没有任务按钮**：执行、继续、停止全部从聊天进入（用户说「开始吧」
-       * 或「停」）。面板只负责展示状态与结果。
-       */}
-      {notice && (
-        <div className="border-t border-line px-2.5 py-1.5 text-11 text-fg-muted">{notice}</div>
+      {open && onConfirm && !executing && !failedStep && doneCount === 0 && (
+        <button type="button" className="m-2 rounded-md bg-fg px-3 py-1.5 text-12 text-surface-1" onClick={onConfirm}>{t("确认执行部署")}</button>
       )}
     </section>
   );

@@ -247,9 +247,10 @@ it("A 等探测时切到服务器 B：A 的上传只用 A 的连接与附件，B
     expect(state.paneView).toBe(paneBefore);
     expect(state.panelTarget).toBeNull();
 
-    // 续跑（把回执交给模型）仍然走 A 的连接。
-    expect(run.mock.calls.length).toBeGreaterThan(1);
-    expect(run.mock.calls[1][0].sessionId).toBe(sessionA);
+    // 上传在发送前完成，旧标记不能再触发第二次上传或请求。
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][0].sessionId).toBe(sessionA);
+    expect(finish).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -383,7 +384,7 @@ it("A 连排两条、B 排一条：三条都在各自对话里按顺序发送，
     expect(a2.messages[a2.messages.length - 1].content).toContain("A 第二条");
     expect(a2.providerId).toBe("pa");
     expect(
-      a2.messages.map((message: { content: string }) => message.content).join("\n"),
+      a2.messages.flatMap((message: { content: string; context?: string }) => [message.content, message.context]).join("\n"),
     ).toContain("queued.txt");
 
     await emitAgent({ taskId: a2.taskId, kind: "finished", content: "A2 完成" });
@@ -530,7 +531,7 @@ it("A 与 B 同时待审批：收起后分别处理，拒绝 A 不影响 B，恢
   }
 });
 
-it("流式输出一半后失败：切到 B 再回来，正文、原因与重试入口都在", async () => {
+it("流式输出一半后失败：切到 B 再回来，正文与重试入口都在，隐藏连接细节", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot({ status: "running" }));
   vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ status: "running" }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -555,17 +556,17 @@ it("流式输出一半后失败：切到 B 再回来，正文、原因与重试�
     await emitAgent({ taskId, kind: "failed", message: "连接中断", content: "" });
     await flush(2);
 
-    // 已输出的正文保留，并标出「回复中断 + 原因」。
+    // 已输出的正文保留，只提示一次中断。
     const marker = holder.querySelector('[data-testid="extreme-message-interrupted"]');
     expect(marker).not.toBeNull();
     expect(marker?.textContent).toContain("回复中断");
-    expect(marker?.textContent).toContain("连接中断");
+    expect(marker?.textContent).not.toContain("连接中断");
     expect(holder.textContent).toContain("前半段已经写好了。");
     expect(
       Array.from(marker!.querySelectorAll("button")).some((button) => button.textContent === "重试"),
     ).toBe(true);
 
-    // 切到 B 再切回 A：仍然能看到同一段正文、同一句原因、同一个重试入口。
+    // 切回 A 后保持一致。
     await act(async () => {
       useExtremeStore.getState().addWorkspace([]);
     });
@@ -578,7 +579,8 @@ it("流式输出一半后失败：切到 B 再回来，正文、原因与重试�
     expect(holder.textContent).toContain("前半段已经写好了。");
     const again = holder.querySelector('[data-testid="extreme-message-interrupted"]');
     expect(again).not.toBeNull();
-    expect(again?.textContent).toContain("连接中断");
+    expect(again?.textContent).toContain("回复中断");
+    expect(again?.textContent).not.toContain("连接中断");
     expect(
       Array.from(again!.querySelectorAll("button")).some((button) => button.textContent === "重试"),
     ).toBe(true);

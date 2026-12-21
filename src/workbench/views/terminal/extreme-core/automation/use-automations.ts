@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { automationApi, type Automation, type AutomationSpec } from "@/api/work-automation";
+import type { RewriteReview } from "@/components/reactbits/rewrite-diff";
 import { i18n } from "@/i18n";
 import { effectivePermission, useExtremePermissionsStore } from "@/stores/extreme-permissions-store";
 import { useExtremeStore, type ExtremeAttachment } from "@/stores/extreme-store";
 import { stageWorkspaceAttachment, verifyStagedAttachment } from "../attachments/staging";
 import { conversationRequest, hasSecret, type ConversationCard } from "./conversation";
+import { automationRequest } from "./request";
+import { htmlPackage, localPackage } from "./html-package";
 
 export function statusLabel(status: Automation["status"]) {
   const labels = {
@@ -57,7 +60,7 @@ async function bindFile(spec: AutomationSpec) {
   return { ...spec, path: staged.stagedPath, sha256: verified.sha256, fileName: file.name };
 }
 
-export type EditJob = { spec: AutomationSpec; dueAt: number; original?: Automation };
+export type EditJob = { spec: AutomationSpec; dueAt: number; original?: Automation; html?: string };
 
 export function useAutomations() {
   const [jobs, setJobs] = useState<Automation[]>([]);
@@ -67,6 +70,7 @@ export function useAutomations() {
   const request = useRef(0);
   const inflight = useRef(new Set<string>());
   const [cards, setCards] = useState<Record<string, ConversationCard>>({});
+  const savingDrafts = useRef(new Set<string>());
   const refresh = useCallback(async () => {
     const token = ++request.current;
     try {
@@ -129,12 +133,77 @@ export function useAutomations() {
     post(job.spec, i18n.t("自动化任务") + " · " + job.spec.title, "assistant", { jobId: job.id });
   }
 
-  function capture(text: string, attachments: ExtremeAttachment[], accepted: (owner: string) => void) {
+  // Keep the reviewed draft in the same preview used by the next chat turn.
+  // Neither a review decision nor undo may write the saved job.
+  function reviewText(card: ConversationCard, field: "title" | "prompt", value: string, review: RewriteReview) {
+    const { preview } = card;
+    const original = preview?.original;
+    if (!preview || !original || card.saving) return;
+    const { workspaceId: owner, serverId } = preview.spec;
+    const state = useExtremeStore.getState();
+    if (state.workspaceId !== owner || state.serverId !== serverId ||
+        state.messages[state.messages.length - 1]?.id !== card.messageId) return;
+    setCards(prev => prev[owner] !== card ? prev : {
+      ...prev,
+      [owner]: {
+        ...card,
+        reviews: { ...card.reviews, [field]: review },
+        preview: { ...preview, spec: { ...preview.spec, [field]: value } },
+      },
+    });
+  }
+
+  async function saveChatDraft(card: ConversationCard) {
+    const preview = card.preview;
+    if (!preview || (preview.original && preview.original.status !== "draft")) return;
+    const { workspaceId: owner, serverId } = preview.spec;
+    if (savingDrafts.current.has(owner)) return;
+    savingDrafts.current.add(owner);
+    const patchCard = (value: Partial<ConversationCard>) => setCards(prev =>
+      prev[owner]?.messageId === card.messageId ? { ...prev, [owner]: { ...card, ...value } } : prev);
+    patchCard({ saving: true, saveError: undefined });
+    try {
+      let spec = preview.spec;
+      if (preview.html && !preview.reference && !spec.attachmentId) {
+        if (new TextEncoder().encode(preview.html).length > 8_388_608 || !/<(?:html|body)\b/i.test(preview.html)) {
+          throw new Error(i18n.t("请输入包含 html 或 body 标签且不超过 8 MB 的页面。"));
+        }
+        spec = { ...spec, ...await localPackage(owner, serverId, htmlPackage(preview.html)), output: "." };
+      }
+      // No staging, SSH, scheduling or mutation of live jobs on a chat draft.
+      const job = await automationApi.save(spec, preview.dueAt, false, policy(spec), preview.original);
+      if (!job?.id || job.status !== "draft" || job.spec.workspaceId !== owner || job.spec.serverId !== serverId ||
+          (preview.original && (job.id !== preview.original.id || job.revision <= preview.original.revision))) {
+        throw new Error(i18n.t("未收到有效草稿回执，请查看自动化任务列表。"));
+      }
+      ++request.current;
+      setJobs(rows => [job, ...rows.filter(row => row.id !== job.id)]);
+      patchCard({ saving: false, saveError: undefined, preview: { ...preview, spec: job.spec, dueAt: job.dueAt, original: job, action: undefined } });
+      useExtremeStore.getState().patchMessageIn(owner, card.messageId, {
+        automation: { jobId: job.id }, text: [i18n.t("草稿已保存"), job.spec.title].join(" · "),
+      });
+      void refresh();
+    } catch (cause) {
+      patchCard({ saving: false, saveError: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      savingDrafts.current.delete(owner);
+    }
+  }
+
+  function capture(text: string, attachments: ExtremeAttachment[], accepted: (owner: string) => void,
+    options?: { replay?: boolean; page?: string }) {
     const store = useExtremeStore.getState();
     const scope = { workspaceId: store.workspaceId ?? "", serverId: store.serverId ?? "", locale: i18n.language };
-    const intent = conversationRequest(text, attachments, scope, jobs, store.messages, cards[scope.workspaceId]);
+    if (savingDrafts.current.has(scope.workspaceId)) {
+      store.setNotice(i18n.t("正在保存自动化草稿，请稍候。"));
+      return true;
+    }
+    const replayFresh = options?.replay && automationRequest(text, [])?.patch.kind === "deploy";
+    const intent = conversationRequest(text, attachments, scope, jobs, replayFresh ? [] : store.messages,
+      cards[scope.workspaceId], new Date(), options?.page);
     if (!intent) return false;
-    if (hasSecret(text)) {
+    if (options?.replay && !intent.methodQuestion && intent.preview?.spec.kind !== "deploy") return false;
+    if (hasSecret(text) || (options?.page && hasSecret(options.page))) {
       store.setNotice(i18n.t("请移除密钥后再创建自动化任务"));
       return true;
     }
@@ -146,6 +215,7 @@ export function useAutomations() {
     scope.workspaceId = owner;
     const preview = intent.preview;
     if (preview) {
+      if (replayFresh) preview.dueAt = 0;
       if (!preview.original) preview.spec = { ...preview.spec, workspaceId: owner };
       const last = store.messages[store.messages.length - 1];
       const task = last?.role === "assistant" && last.taskId ? store.tasks[last.taskId] : undefined;
@@ -157,10 +227,34 @@ export function useAutomations() {
       }
     }
     post(scope, text, "user");
-    const summary = preview ? [i18n.t("自动化任务预览"), preview.spec.title, i18n.t("尚未提交")].join(" · ")
+    const summary = intent.methodQuestion ? i18n.t("你想用 Work 自动化任务，还是只生成 Shell 脚本？")
+      : preview ? [i18n.t(preview.spec.kind === "deploy" ? "静态站点发布" : "只读巡检"), i18n.t("尚未提交")].join(" · ")
       : i18n.t("请选择当前对话中的自动化任务");
-    const messageId = post(scope, summary, "assistant", {});
-    if (messageId) setCards(prev => ({ ...prev, [owner]: { ...intent, messageId } }));
+    const messageId = post(scope, summary, "assistant", { jobId: preview?.original?.id });
+    if (messageId) {
+      const card: ConversationCard = { preview, choices: intent.choices, messageId, unresolved: intent.unresolved, methodQuestion: intent.methodQuestion };
+      const prior = cards[owner];
+      const previous = prior?.preview;
+      // A follow-up time or notification edit must preserve the review, but
+      // never move it to another message chain, job revision or replacement text.
+      if (prior?.reviews && prior.messageId === store.messages[store.messages.length - 1]?.id &&
+          previous?.original && preview?.original && previous.original.id === preview.original.id &&
+          previous.original.revision === preview.original.revision && previous.spec.kind === preview.spec.kind) {
+        card.reviews = {};
+        for (const field of ["title", "prompt"] as const) {
+          if (previous.spec[field] === preview.spec[field]) card.reviews[field] = prior.reviews[field];
+        }
+      }
+      setCards(prev => ({ ...prev, [owner]: card }));
+      if (intent.persist && !options?.replay) void saveChatDraft(card);
+      // A chat confirmation opens the same review as the card. Only the editor
+      // may stage files, acknowledge directory replacement and persist a schedule.
+      if (!options?.replay && !intent.persist && intent.review && preview && preview.spec.workspaceId === owner && preview.spec.serverId === scope.serverId &&
+          preview.original?.status !== "running") {
+        edit({ spec: preview.spec, dueAt: preview.dueAt, original: preview.original,
+          html: preview.reference ? undefined : preview.html });
+      }
+    }
     accepted(owner);
     return true;
   }
@@ -195,7 +289,7 @@ export function useAutomations() {
     await refresh();
   }
 
-  return { jobs, cards, show, error, refresh, editing, edit, save, capture, change, selected, select };
+  return { jobs, cards, show, error, refresh, editing, edit, save, saveChatDraft, reviewText, capture, change, selected, select };
 }
 
 export type AutomationController = ReturnType<typeof useAutomations>;

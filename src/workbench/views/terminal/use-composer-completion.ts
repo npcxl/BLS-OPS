@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { resolveCompletions } from "./completion/registry";
-import type { CompletionContext, CompletionItem } from "./completion/types";
+import { providerFor, resolveCompletions, sharedDefaultProviders } from "./completion/registry";
+import type { CompletionContext, CompletionItem, ParsedLine } from "./completion/types";
 import { parseLine } from "./completion/path-input";
 import { COMMAND_NAMES, commandMatchScore } from "./completion/providers/command";
 import type { NginxEnvironment } from "@/api/types/environment";
@@ -41,8 +41,8 @@ export interface ComposerCompletionInput {
   history: string[];
 }
 
-/** 远程补全的防抖：本地候选已经先显示了，这里只影响目录/服务/容器。 */
-const REMOTE_DEBOUNCE_MS = 40;
+/** 远程补全的防抖：本地候选已经先显示了，远程 IPC 留足输入间隔避免每次按键都打后端。 */
+const REMOTE_DEBOUNCE_MS = 120;
 const MAX_HISTORY_ITEMS = 5;
 const MAX_LOCAL_COMMANDS = 8;
 
@@ -97,9 +97,10 @@ export function rankByUsage(
   items: ComposerItem[],
   history: string[],
   command: string | null,
+  precomputed?: ReturnType<typeof usageStats>,
 ): ComposerItem[] {
-  if (history.length === 0) return items;
-  const { counts, recency } = usageStats(history);
+  if (history.length === 0 || items.length <= 1) return items;
+  const { counts, recency } = precomputed ?? usageStats(history);
   const keyOf = (item: ComposerItem): string => {
     // 子命令（`docker ` 之后的 logs）用「命令 + 子命令」作为键。
     const isSubcommand =
@@ -148,8 +149,12 @@ export function rankByHistory(items: ComposerItem[], history: string[]): Compose
  * 这是"输入即出首选"的关键：不发 IPC、不等防抖，`doc` 的这次渲染里就有
  * `docker`。只接管命令词位置（带 `/` 的是路径，交给远程目录提供器）。
  */
-export function localCommandItems(text: string, caret: number): ComposerItem[] {
-  const parsed = parseLine(text, caret);
+export function localCommandItems(
+  text: string,
+  caret: number,
+  parsedInput?: ParsedLine,
+): ComposerItem[] {
+  const parsed = parsedInput ?? parseLine(text, caret);
   if (parsed.index !== 0) return [];
   const head = parsed.prefix.trim();
   if (!head || head.includes("/")) return [];
@@ -247,8 +252,12 @@ const SUBCOMMANDS: Record<string, { name: string; about: string }[]> = {
  * 只在"命令 + 第一个参数位"生效（`index === 1`），再往后是容器名/镜像名，
  * 那些必须走远程 provider。
  */
-export function localSubcommandItems(text: string, caret: number): ComposerItem[] {
-  const parsed = parseLine(text, caret);
+export function localSubcommandItems(
+  text: string,
+  caret: number,
+  parsedInput?: ParsedLine,
+): ComposerItem[] {
+  const parsed = parsedInput ?? parseLine(text, caret);
   if (parsed.index !== 1 || parsed.tokens.length === 0 || parsed.tokens.length > 1) return [];
   const command = parsed.tokens[0]?.value?.trim().toLowerCase() ?? "";
   const table = SUBCOMMANDS[command];
@@ -287,8 +296,13 @@ export function localSubcommandItems(text: string, caret: number): ComposerItem[
  * **只在输入框整行只有一个命令词时**提供：历史是整条命令，插进参数中间
  * （`docker logs ng|inx --tail 100`）会把后面的参数一起覆盖掉。
  */
-export function historyItems(text: string, caret: number, history: string[]): ComposerItem[] {
-  const parsed = parseLine(text, caret);
+export function historyItems(
+  text: string,
+  caret: number,
+  history: string[],
+  parsedInput?: ParsedLine,
+): ComposerItem[] {
+  const parsed = parsedInput ?? parseLine(text, caret);
   if (parsed.index !== 0 || parsed.tokens.length > 1) return [];
   const head = parsed.prefix.trim();
   if (!head) return [];
@@ -357,30 +371,62 @@ export function useComposerCompletion({
   const [loading, setLoading] = useState(false);
   const seqRef = useRef(0);
 
-  /** 当前命令行的首词：把子命令的使用记录挂到「命令 + 子命令」名下。 */
-  const command = useMemo(
-    () => parseLine(text, caret).tokens[0]?.value?.trim().toLowerCase() ?? null,
-    [caret, text],
+  /** 单次按键只解析一次命令行，复用于命令名、子命令、历史与提供器判定。 */
+  const parsed = useMemo(
+    () => (enabled ? parseLine(text, caret) : null),
+    [caret, enabled, text],
   );
+
+  /** 当前命令行的首词：把子命令的使用记录挂到「命令 + 子命令」名下。 */
+  const command = parsed?.tokens[0]?.value?.trim().toLowerCase() ?? null;
+
+  /** 历史使用频次只随 history 变化重算一次，避免每次按键重复拆词统计。 */
+  const historyStats = useMemo(() => usageStats(history), [history]);
+  const historyStatsRef = useRef(historyStats);
+  historyStatsRef.current = historyStats;
 
   /**
    * 本地候选：**同步**计算，输入那一刻就有。
    *
    * 顺序：历史（最贴合这台机器）→ 子命令（`docker ` 立刻出 ps/logs）→ 命令名。
    */
-  const immediate = useMemo(() => {
-    if (!enabled) return [];
-    const subcommands = rankByUsage(localSubcommandItems(text, caret), history, command);
-    const commands = rankByUsage(localCommandItems(text, caret), history, command);
-    return mergeUnique(historyItems(text, caret, history), [...subcommands, ...commands]);
-  }, [caret, command, enabled, history, text]);
+  const { immediate, hasLocalCommandMatch } = useMemo(() => {
+    if (!enabled || !parsed) {
+      return { immediate: [] as ComposerItem[], hasLocalCommandMatch: false };
+    }
+    const subcommands = rankByUsage(
+      localSubcommandItems(text, caret, parsed),
+      history,
+      command,
+      historyStats,
+    );
+    const localCommands = localCommandItems(text, caret, parsed);
+    const commands = rankByUsage(localCommands, history, command, historyStats);
+    return {
+      immediate: mergeUnique(historyItems(text, caret, history, parsed), [
+        ...subcommands,
+        ...commands,
+      ]),
+      hasLocalCommandMatch: localCommands.length > 0,
+    };
+  }, [caret, command, enabled, history, historyStats, parsed, text]);
 
   useEffect(() => {
-    if (!enabled) {
-      setRemote(null);
-      setLoading(false);
+    if (!enabled || !parsed) {
+      setRemote((current) => (current === null ? current : null));
+      setLoading((current) => (current ? false : current));
       return;
     }
+
+    // 快速短路：没有对应提供器，或仅命中纯内存命令表且本地已匹配时，
+    // 跳过 120ms 定时器与多余的 loading/remote 状态重渲染。
+    const provider = providerFor(parsed, sharedDefaultProviders());
+    if (!provider || (provider.id === "command" && hasLocalCommandMatch)) {
+      seqRef.current += 1;
+      setLoading((current) => (current ? false : current));
+      return;
+    }
+
     const seq = (seqRef.current += 1);
     const request: ComposerSnapshot = { text, caret, sessionId };
     const context: CompletionContext = {
@@ -391,8 +437,9 @@ export function useComposerCompletion({
       home,
       environment,
     };
-    setLoading(true);
     const timer = window.setTimeout(() => {
+      if (seq !== seqRef.current) return;
+      setLoading((current) => (current ? current : true));
       void resolveCompletions(context)
         .then((result) => {
           // 迟到的响应：用户又敲了字 / 换了服务器 → 整批丢弃。
@@ -402,6 +449,7 @@ export function useComposerCompletion({
               result.items.filter((item) => !item.disabled),
               history,
               command,
+              historyStatsRef.current,
             ),
             snapshot: request,
           });
@@ -415,7 +463,19 @@ export function useComposerCompletion({
     }, REMOTE_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [caret, cwd, enabled, environment, history, home, sessionId, text]);
+  }, [
+    caret,
+    command,
+    cwd,
+    enabled,
+    environment,
+    hasLocalCommandMatch,
+    history,
+    home,
+    parsed,
+    sessionId,
+    text,
+  ]);
 
   /*
    * 主动补全（Tab）：**跳过防抖**，按当前输入立刻请求一次。
@@ -441,11 +501,22 @@ export function useComposerCompletion({
 
   const completeNow = useCallback(async (): Promise<ComposerItem[]> => {
     const state = inputRef.current;
+    const parsedNow = parseLine(state.text, state.caret);
     const local = mergeUnique(
-      historyItems(state.text, state.caret, state.history),
+      historyItems(state.text, state.caret, state.history, parsedNow),
       [
-        ...rankByUsage(localSubcommandItems(state.text, state.caret), state.history, null),
-        ...rankByUsage(localCommandItems(state.text, state.caret), state.history, null),
+        ...rankByUsage(
+          localSubcommandItems(state.text, state.caret, parsedNow),
+          state.history,
+          null,
+          historyStatsRef.current,
+        ),
+        ...rankByUsage(
+          localCommandItems(state.text, state.caret, parsedNow),
+          state.history,
+          null,
+          historyStatsRef.current,
+        ),
       ],
     );
     if (!state.enabled) return local;
@@ -473,7 +544,7 @@ export function useComposerCompletion({
         });
       activeRef.current.set(key, pending);
     }
-    const remote = await pending;
+    const remoteItems = await pending;
     const now = inputRef.current;
     if (
       now.text === snapshot.text &&
@@ -482,20 +553,27 @@ export function useComposerCompletion({
     ) {
       setRemote({
         items: rankByUsage(
-          remote,
+          remoteItems,
           now.history,
           parseLine(now.text, now.caret).tokens[0]?.value?.trim().toLowerCase() ?? null,
+          historyStatsRef.current,
         ),
         snapshot,
       });
     }
-    return mergeUnique(remote, local);
+    return mergeUnique(remoteItems, local);
   }, []);
 
-  const current: ComposerSnapshot = { text, caret, sessionId };
+  const current = useMemo<ComposerSnapshot>(
+    () => ({ text, caret, sessionId }),
+    [caret, sessionId, text],
+  );
   // 远程结果只在快照仍然匹配时参与合并，否则退回本地候选（绝不显示旧内容）。
   const remoteUsable = remote !== null && snapshotMatches(remote.snapshot, current);
-  const items = remoteUsable ? mergeUnique(remote.items, immediate) : immediate;
+  const items = useMemo(
+    () => (remoteUsable ? mergeUnique(remote.items, immediate) : immediate),
+    [immediate, remote, remoteUsable],
+  );
 
   return {
     items,

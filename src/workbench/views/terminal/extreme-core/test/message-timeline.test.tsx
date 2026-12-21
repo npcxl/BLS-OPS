@@ -143,7 +143,9 @@ it("子代理中途失败但存在证据时，与完全失败分开计数", asyn
     })),
   });
   try {
-    const group = view.holder.querySelector(".extreme-core-step-group-head")!;
+    const group = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    expect(group.textContent).not.toMatch(/项失败|部分结果/);
+    await act(async () => group.click());
     expect(group.textContent).toContain("2 项有部分结果");
     expect(group.textContent).toContain("1 项失败");
     expect(group.textContent).not.toContain("3 项失败");
@@ -375,8 +377,8 @@ it("counts a successful and a blocked operation separately in the group header",
   try {
     const group = view.holder.querySelector(".extreme-core-step-group-head");
     expect(group?.textContent).toContain("1 项未执行");
-    expect(group?.textContent).toContain("1 项成功");
     await act(async () => (group as HTMLButtonElement).click());
+    expect(group?.textContent).toContain("1 项成功");
     expect(view.holder.textContent).toContain("已完成");
     expect(view.holder.textContent).toContain("未执行");
   } finally {
@@ -407,9 +409,11 @@ it("shows parallel wall time and keeps child diagnostics behind the individual s
   });
   try {
     const group = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
-    expect(group.textContent).toContain("2 个子任务 · 1 项成功 · 1 项失败");
+    expect(group.textContent).toContain("2 个子任务");
+    expect(group.textContent).not.toMatch(/项成功|项失败/);
     expect(group.querySelector(".extreme-core-step-duration")?.textContent).toBe("5 秒");
     await act(async () => group.click());
+    expect(group.textContent).toContain("2 个子任务 · 1 项成功 · 1 项失败");
     expect(view.holder.textContent).not.toContain("internal child details");
     const child = view.holder.querySelector<HTMLButtonElement>('[data-step-index="2"] .extreme-core-step-head')!;
     await act(async () => child.click());
@@ -439,7 +443,7 @@ it("整批结束后显示正在整理结果，正文开始后收起提示", asyn
     steps: [stepOf({ state: "running" })],
   });
   try {
-    expect(view.holder.textContent).toContain("执行中");
+    expect(view.holder.textContent).toContain("正在执行 1 条命令");
     expect(view.holder.textContent).not.toContain("正在整理结果");
 
     // 命令结束、模型还没开始写：只留一行轻量提示。
@@ -588,7 +592,7 @@ it("摘要收起时仍直接显示等待确认的操作", async () => {
   } finally { await view.cleanup(); }
 });
 
-it("收起四项操作时完整显示三种技能，按首次调用去重，长输出仍然折叠", async () => {
+it("技能跟随对应的小步骤，收起阶段时不挤占标题和计时", async () => {
   const language = i18n.language;
   const previous = useExtremeSettingsStore.getState().toolDetails;
   await i18n.changeLanguage("zh-CN");
@@ -606,18 +610,21 @@ it("收起四项操作时完整显示三种技能，按首次调用去重，长�
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 240)); });
     const head = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
     expect(head.getAttribute("aria-expanded")).toBe("false");
-    expect(head.textContent).toContain("本批操作");
-    expect(head.textContent).toContain("4 项成功");
+    expect(head.textContent).toContain("执行了 2 条命令 · 读取文件 2 次");
+    expect(head.title).toContain("检查 Nginx 配置");
+    expect(head.textContent).not.toContain("项成功");
     expect(head.textContent).not.toContain("正在整理结果");
     expect(head.parentElement?.nextElementSibling?.textContent).toBe("正在整理结果");
-    const names = head.querySelectorAll('[data-summary="true"] [data-testid="step-skill"]');
-    expect(Array.from(names, (node) => node.textContent)).toEqual(["远程文件", "Nginx / 站点排查", "数据库排查"]);
-    expect(head.textContent).not.toContain("+2");
+    expect(head.querySelector('[data-testid="step-skill"]')).toBeNull();
     expect(view.holder.querySelector("[data-step-part]")).toBeNull();
     await act(async () => head.click());
+    expect(head.textContent).toContain("4 项成功");
     expect(view.holder.querySelectorAll("[data-step-part]")).toHaveLength(4);
+    const names = view.holder.querySelectorAll('[data-step-part] [data-testid="step-skill"]');
+    expect(Array.from(names, (node) => node.textContent)).toEqual(["远程文件", "Nginx / 站点排查", "数据库排查", "远程文件"]);
+    expect(view.holder.querySelector(".extreme-core-step-code")).toBeNull();
     await act(async () => head.click());
-    expect(head.querySelectorAll('[data-testid="step-skill"]')).toHaveLength(3);
+    expect(view.holder.querySelector('[data-testid="step-skill"]')).toBeNull();
   } finally {
     await view.cleanup();
     useExtremeSettingsStore.setState({ toolDetails: previous });
@@ -625,7 +632,7 @@ it("收起四项操作时完整显示三种技能，按首次调用去重，长�
   }
 });
 
-it("每次工具批次结束后固定计数，后续批次单独显示，不预估总次数", async () => {
+it("同一阶段的相邻批次在原行交接，保留累计结果，不预估总次数", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
@@ -638,11 +645,11 @@ it("每次工具批次结束后固定计数，后续批次单独显示，不预�
   const view = await render([message], { asking: true, steps });
   try {
     const head = () => view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
-    // 执行中默认保持单行不跳动展开，标题直接展示当前运行步骤与进度。
+    // 没有计划和说明时用操作名称概括阶段，后续命令不抢占标题。
     expect(head().getAttribute("aria-expanded")).toBe("false");
     expect(head().textContent).toContain("检查服务");
     expect(head().textContent).not.toMatch(/\d+\/\d+/);
-    expect(head().textContent).toContain("1 项成功");
+    expect(head().textContent).not.toContain("项成功");
     expect(view.holder.querySelector('[data-step-part="s0"]')).toBeNull();
     const finishedSteps = [steps[0], { ...steps[1], state: "success" as const }];
     await view.rerender(<MessageList messages={[message]} asking tasks={{ "task-1": taskOf(finishedSteps) }} />);
@@ -657,24 +664,24 @@ it("每次工具批次结束后固定计数，后续批次单独显示，不预�
     await view.rerender(<MessageList messages={[{ ...message, parts: closedParts }]} asking tasks={{ "task-1": taskOf(finishedSteps) }} />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
     expect(head().getAttribute("aria-expanded")).toBe("false");
-    expect(head().textContent).toContain("本批操作");
-    expect(head().textContent).toContain("2 项成功");
+    expect(head().textContent).toContain("查看容器 · 检查服务");
+    expect(head().textContent).not.toContain("项成功");
     expect(view.holder.textContent).toContain("正在整理结果");
 
-    // 批次之间没有正文也保留上一批的最终统计。
+    // 工具批次只影响等待状态，连续执行时原行复用，按真实结果统计。
     const resumed = { ...message, parts: [...closedParts, {
       kind: "step" as const, id: "s2", taskId: "task-1", stepIndex: 2, label: "检查端口",
     }] };
     const runningNext = [...finishedSteps, stepOf({ id: "agent-2", state: "running", title: "检查端口" })];
     await view.rerender(<MessageList messages={[resumed]} asking tasks={{ "task-1": taskOf(runningNext) }} />);
     const batches = view.holder.querySelectorAll(".extreme-core-step-group-head");
-    expect(batches).toHaveLength(2);
-    expect(batches[0].textContent).toContain("2 项成功");
-    expect(batches[1].textContent).toContain("检查端口");
-    expect(batches[1].textContent).not.toMatch(/\d+\/\d+/);
-    expect(batches[1].querySelector(".extreme-busy-terminal .cursor-line")).toBeTruthy();
-    expect(batches[1].querySelector(".extreme-core-step-group-title.extreme-text-sweep")).toBeTruthy();
-    expect(batches[1].textContent).not.toContain("2 项操作");
+    expect(batches).toHaveLength(1);
+    expect(batches[0].textContent).not.toContain("项成功");
+    expect(batches[0].textContent).not.toContain("检查端口");
+    expect(batches[0].textContent).not.toMatch(/\d+\/\d+/);
+    expect(batches[0].matches(".thought-line[data-working]")).toBe(true);
+    expect(batches[0].querySelector(".thought-line__text")?.textContent).toBe("查看容器 · 检查服务");
+    expect(batches[0].textContent).not.toContain("2 项操作");
     expect(view.holder.textContent).not.toContain("正在整理结果");
 
     // 中间夹着正文说明时，前后仍按时间线自然分成两组，均保持单行默认收起。
@@ -702,7 +709,60 @@ it("每次工具批次结束后固定计数，后续批次单独显示，不预�
   }
 });
 
-it("同一计划步骤的不同批次可独立展开并定位到右栏", async () => {
+it("连续命令沿用操作说明和同一行，短间隔不闪回统计，展开保留原命令", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  const note = "核对发布目录和站点配置";
+  const command = "ls -la /opt/app/dist/*.html";
+  const step = stepOf({ title: command, command, sourceTool: "run_shell", state: "running", risk: "read" });
+  const parts: MessagePart[] = [
+    { kind: "note", id: "n", groupId: "g", text: note },
+    { kind: "step", id: "s", groupId: "g", stepIndex: 0, taskId: "task-1" },
+  ];
+  const message: ExtremeMessage = { id: "m", taskId: "task-1", role: "assistant", text: "", parts };
+  const view = await render([message], { asking: true, steps: [step] });
+  try {
+    const heading = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    const purpose = heading.querySelector(".thought-line__text");
+    expect(purpose?.textContent).toBe(note);
+    expect(heading.textContent).not.toContain("列出目录内容");
+    expect(heading.textContent).not.toContain("/opt");
+    const caption = heading.querySelector(".extreme-step-caption");
+    const completed = { ...step, state: "success" as const };
+    const closed = finishToolBatch(parts, "task-1");
+    await view.rerender(<MessageList asking messages={[{ ...message, parts: closed }]}
+      tasks={{ "task-1": taskOf([completed]) }} />);
+    expect(heading.querySelector(".extreme-step-caption")).toBe(caption);
+    expect(heading.textContent).not.toContain("已完成");
+    expect(heading.closest(".extreme-core-turn")?.hasAttribute("data-reserve-stage")).toBe(true);
+    const find = "find /opt/app -type f";
+    const next = { ...step, id: "agent-1", command: find, title: find };
+    const resumed: MessagePart[] = [...closed, { kind: "step", id: "s2", stepIndex: 1, taskId: "task-1", groupId: "g" }];
+    await view.rerender(<MessageList asking messages={[{ ...message, parts: resumed }]}
+      tasks={{ "task-1": taskOf([completed, next]) }} />);
+    expect(heading.querySelector(".thought-line__text")).toBe(purpose);
+    expect(view.holder.querySelector(".extreme-core-step-group-head")).toBe(heading);
+    expect(heading.querySelector(".extreme-step-caption")).toBe(caption);
+    expect(heading.textContent).not.toContain("按条件查找文件");
+    await act(async () => heading.click());
+    expect(heading.textContent).toContain("1 项成功");
+    expect(view.holder.textContent).toContain("列出目录内容");
+    expect(view.holder.textContent).toContain("按条件查找文件");
+    expect(view.holder.textContent).not.toContain(command);
+    const buttons = view.holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-head");
+    await act(async () => buttons[0].click());
+    expect(view.holder.textContent).toContain(command);
+    expect(view.holder.textContent).not.toContain(find);
+    await act(async () => buttons[1].click());
+    expect(view.holder.textContent).toContain(find);
+    expect(view.holder.textContent?.split(note)).toHaveLength(2);
+  } finally {
+    await view.cleanup();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("同一计划阶段跨批次合并后，仍能按原步骤定位右侧输出", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   const openOutput = vi.fn();
@@ -716,10 +776,11 @@ it("同一计划步骤的不同批次可独立展开并定位到右栏", async (
   const message: ExtremeMessage = { id: "stage", role: "assistant", taskId: "task-1", text: "", parts: [plan, ...finishToolBatch([first], "task-1"), second] };
   const view = await render([message], { asking: true, steps, onOpenOutput: openOutput });
   try {
-    expect(view.holder.querySelectorAll("[data-step-group]")).toHaveLength(2);
-    const heading = view.holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head")[1];
+    expect(view.holder.querySelectorAll("[data-step-group]")).toHaveLength(1);
+    const heading = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    expect(heading.getAttribute("data-step-indices")).toBe("0 1");
     expect(heading.textContent).toContain("确认生效配置");
-    expect(heading.querySelector(".extreme-core-step-group-title")?.textContent).toBe("读取配置");
+    expect(heading.querySelector(".extreme-core-step-group-title")?.textContent).toBe("确认生效配置");
     expect(heading.getAttribute("aria-expanded")).toBe("false");
     await act(async () => heading.click());
     expect(heading.getAttribute("aria-expanded")).toBe("true");
@@ -745,31 +806,39 @@ it("同一计划步骤的不同批次可独立展开并定位到右栏", async (
   }
 });
 
-it("成功长任务只收起执行过程，最终回复仍可见；有失败则保留展开入口", async () => {
+it("长任务结束和最终答复到达时保留手动打开的阶段和命令，失败仍显示", async () => {
   const steps = Array.from({ length: 4 }, (_, n) => stepOf({ id: "agent-" + n }));
   const parts: MessagePart[] = steps.map((s, stepIndex) => ({
     kind: "step", id: "s-" + stepIndex, taskId: "task-1", stepIndex, label: s.title,
   }));
   parts.push({ kind: "text", id: "answer", text: "检查完成" });
   const message: ExtremeMessage = { id: "long", role: "assistant", taskId: "task-1", text: "检查完成", parts };
-  const view = await render([message], { steps });
+  const view = await render([{ ...message, parts: parts.slice(0, -1) }], { steps, asking: true });
   try {
+    const head = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+    await act(async () => head.click());
+    const row = view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-head")!;
+    await act(async () => row.click());
     const task = { ...taskOf(steps), status: "done" as const, updatedAt: 12000 };
     await view.rerender(<MessageList messages={[message]} asking={false} tasks={{ "task-1": task }} />);
-    const details = view.holder.querySelector("details");
-    expect(details?.open).toBe(false);
-    expect(details?.textContent).not.toContain("检查完成");
+    expect(view.holder.querySelector(".extreme-core-step-group-head")).toBe(head);
+    expect(view.holder.querySelector(".extreme-core-step-head")).toBe(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
     expect(view.holder.textContent).toContain("检查完成");
+    await act(async () => head.click());
+    expect(view.holder.textContent).not.toContain("syntax is ok");
+    await act(async () => head.click());
+    expect(view.holder.textContent).toContain("syntax is ok");
     await view.rerender(<MessageList messages={[message]} asking={false} tasks={{
       "task-1": { ...task, steps: [{ ...steps[0], state: "failed" }, ...steps.slice(1)] },
     }} />);
-    expect(view.holder.querySelector("details")).toBeNull();
+    expect(head.textContent).toContain(i18n.t("{{count}} 项失败", { count: 1 }));
   } finally {
     await view.cleanup();
   }
 });
 
-it("折叠状态下展示子代理真实进度，点击直接定位右栏", async () => {
+it("子代理默认显示进度，展开查看各子任务并定位右栏", async () => {
   const open = vi.fn();
   const steps = ["磁盘", "内存"].map((title, i) => stepOf({
     title, id: "agent-" + i, state: "running", sourceTool: "child_agent", groupId: "children",
@@ -781,6 +850,8 @@ it("折叠状态下展示子代理真实进度，点击直接定位右栏", asyn
   const view = await render([{ id: "children", role: "assistant", taskId: "task-1", text: "", parts }],
     { asking: true, steps, onOpenOutput: open });
   try {
+    expect(view.holder.querySelector(".extreme-core-step-group ul")).toBeNull();
+    await act(async () => view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!.click());
     const buttons = view.holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group ul button");
     expect(buttons).toHaveLength(2);
     expect(view.holder.querySelector(".extreme-core-step-summary-meta")?.textContent).toContain("0/2");
@@ -814,7 +885,7 @@ it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈�
     expect(head().textContent).toContain("2 个子任务执行中");
     expect(head().textContent).toContain("0/3");
 
-    // 两个子任务很快失败，立即显示下一步和累计失败数。
+    // 两个子任务很快失败，收起时只更新已结束数量。
     const step2Steps = [
       { ...initialSteps[0], state: "failed" as const },
       { ...initialSteps[1], state: "failed" as const },
@@ -822,7 +893,7 @@ it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈�
     ];
     await view.rerender(<MessageList messages={[message]} asking tasks={{ "task-1": taskOf(step2Steps) }} />);
     expect(head().textContent).not.toContain("Docker 容器状态与重启记录");
-    expect(head().textContent).toContain("2 项失败");
+    expect(head().textContent).not.toContain("项失败");
     expect(head().querySelector(".extreme-core-step-summary-meta")?.classList.contains("sr-only")).toBe(false);
     expect(head().textContent).toContain("2/3");
     expect(head().textContent).not.toContain("待执行");
@@ -841,6 +912,8 @@ it("多子任务按 1→2→3 追踪当前步骤，快速切换时直接反馈�
       />,
     );
     expect(head().textContent).toContain("3 个子任务");
+    expect(head().textContent).not.toMatch(/项失败|项成功/);
+    await act(async () => head().click());
     expect(head().textContent).toContain("2 项失败");
     expect(head().textContent).toContain("1 项成功");
   } finally {
@@ -965,7 +1038,8 @@ it("命令影响未确定时展示 AI 用途，保留原文和风险，终端动
     const ended = { ...taskOf([{ ...step, state: "success" as const, detail: "写入" }]), status: "done" as const };
     await view.rerender(<MessageList messages={[message]} asking={false} tasks={{ "task-1": ended }} />);
     expect(view.holder.querySelector(".extreme-busy-terminal, .extreme-text-sweep")).toBeNull();
-    expect(view.holder.textContent).toContain(title);
+    expect(view.holder.textContent).toContain(command);
+    expect(view.holder.textContent).not.toContain(title);
   } finally {
     await view.cleanup();
     useExtremeSettingsStore.setState({ toolDetails: previous });

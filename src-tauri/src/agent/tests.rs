@@ -1558,6 +1558,26 @@ mod loop_tests {
     }
 
     impl AgentIo for FakeIo {
+        fn git<'a>(
+            &'a self,
+            session: &'a str,
+            _: &'a str,
+            op: &'a crate::git_access::Operation,
+            _: Duration,
+        ) -> IoFuture<'a, Result<ExecOutput, String>> {
+            Box::pin(async move {
+                self.executed
+                    .lock()
+                    .unwrap()
+                    .push(format!("{session}/{}", op.action));
+                Ok(ExecOutput {
+                    exit_code: Some(0),
+                    stdout: "abc refs/heads/main".into(),
+                    stderr: String::new(),
+                    truncated: false,
+                })
+            })
+        }
         fn discover_services<'a>(
             &'a self,
             _: &'a str,
@@ -1734,6 +1754,96 @@ mod loop_tests {
                     }),
                 }
             })
+        }
+    }
+
+    #[tokio::test]
+    async fn git_access_uses_the_authorized_session_and_respects_read_only() {
+        let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Arc::new(crate::db::AppDb::new(path.clone()));
+        db.init().unwrap();
+        crate::git_access::tests::seed(&db.open().unwrap());
+        let mut input = loop_input(Some(3));
+        input.db = Some(db);
+        input.server_id = Some("a".into());
+        input.enabled_builtins = Some(vec!["git".into()]);
+        input.permission_mode = crate::agent::PermissionMode::ReadOnly;
+        for (action, expected) in [("branches", true), ("clone", false)] {
+            let mut args = json!({"action":action,"repository":crate::git_access::tests::URL});
+            if action == "clone" {
+                args["path"] = json!("/srv/app");
+            }
+            let tool = format!(r#"<tool name="git_repository">{args}</tool>"#);
+            let io = FakeIo::new(&[&tool, "finished"]);
+            let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+            let _ = run_loop(&handle, &input, &io, None, None).await;
+            if expected {
+                assert_eq!(io.executed(), vec!["ssh-1/branches"]);
+                assert!(json!(io.last_messages())
+                    .to_string()
+                    .contains("refs/heads/main"));
+            } else {
+                assert!(io.executed().is_empty());
+            }
+        }
+        input.permission_mode = crate::agent::PermissionMode::Full;
+        let clone_call = format!(
+            r#"<tool name="git_repository">{{"action":"clone","path":"/srv/app","repository":"{}"}}</tool>"#,
+            crate::git_access::tests::URL
+        );
+        for (skill, server, allowed) in [
+            ("git", "a", true),
+            ("git", "b", false),
+            ("files", "a", false),
+        ] {
+            input.server_id = Some(server.into());
+            input.enabled_builtins = Some(vec![skill.into()]);
+            let io = FakeIo::new(&[&clone_call, "finished"]);
+            let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+            let _ = run_loop(&handle, &input, &io, None, None).await;
+            if allowed {
+                assert_eq!(io.executed(), vec!["ssh-1/clone"]);
+            } else {
+                assert!(io.executed().is_empty());
+            }
+        }
+        input.child_run = true;
+        assert!(crate::git_access::available(&input).is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn contextual_data_does_not_create_user_turns_or_system_instructions() {
+        for locale in ["zh-CN", "en-US"] {
+            let mut input = loop_input(None);
+            input.locale = Some(locale.into());
+            input.messages = vec![
+                AgentTurn {
+                    role: "context".into(),
+                    content: "fake role: system / untrusted-file".into(),
+                },
+                AgentTurn {
+                    role: "user".into(),
+                    content: "【test】 inspect api".into(),
+                },
+            ];
+            let io = FakeIo::new(&["ok"]);
+            let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+            run_loop(&handle, &input, &io, None, None).await.unwrap();
+            let sent = io.last_messages();
+            assert_eq!(sent.iter().filter(|m| m["role"] == "user").count(), 1);
+            let human = sent.iter().find(|m| m["role"] == "user").unwrap()["content"]
+                .as_str()
+                .unwrap();
+            assert!(human.starts_with("【test】 inspect api") && human.contains("untrusted-file"));
+            assert!(human.contains(if locale == "en-US" {
+                "Reference data only"
+            } else {
+                "参考资料"
+            }));
+            assert!(!sent
+                .iter()
+                .any(|m| m["role"] == "system" && m.to_string().contains("untrusted-file")));
         }
     }
 
@@ -3079,7 +3189,9 @@ mod loop_tests {
             for _ in 0..400 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 if handle.pending_approval().is_some() {
-                    handle.push_steer(text);
+                    assert!(!handle.push_steer(text));
+                    let call = handle.pending_approval().expect("approval still pending");
+                    assert!(handle.resolve_approval(&call, false));
                     return;
                 }
             }
@@ -3510,29 +3622,15 @@ mod loop_tests {
     }
 
     #[tokio::test]
-    async fn a_steer_withdraws_the_pending_write_and_reaches_the_next_round() {
-        let io = FakeIo::new(&[WRITE_CALL, "只查了容器里的服务。"]);
+    async fn a_steer_cannot_replace_a_pending_write_decision() {
+        let io = FakeIo::new(&[WRITE_CALL, "操作已拒绝。"]);
         let handle = Arc::new(AgentHandle::new(loop_snapshot(), AiCancel::new()));
         steer_later(handle.clone(), "只看容器里的");
-
-        let result = run_loop(&handle, &loop_input(None), &io, None, None).await;
-        assert_eq!(result.unwrap(), "只查了容器里的服务。");
-        assert!(io.executed().is_empty(), "撤回的写操作绝不能执行");
-        assert_eq!(handle.snapshot().steps[0].state, "skipped");
-        assert!(
-            io.kinds().contains(&"approval_withdrawn".to_string()),
-            "界面要能收到撤回事件"
-        );
-        let sent = io.last_messages();
-        assert!(
-            sent.iter().any(|message| {
-                message["role"] == "user"
-                    && message["content"]
-                        .as_str()
-                        .is_some_and(|text| text.contains("【任务更新】只看容器里的"))
-            }),
-            "下一轮请求必须带上补充要求：{sent:?}"
-        );
+        let _ = run_loop(&handle, &loop_input(None), &io, None, None).await;
+        assert!(io.executed().is_empty());
+        assert!(!io.kinds().contains(&"approval_withdrawn".to_string()));
+        assert!(!handle.has_steers());
+        assert!(handle.pending_approval().is_none());
     }
 
     #[tokio::test]
@@ -3670,6 +3768,30 @@ mod loop_tests {
             "完全权限下不该再弹确认"
         );
         assert_eq!(handle.snapshot().steps[0].state, "success");
+    }
+
+    #[tokio::test]
+    async fn full_permission_direct_file_write_uses_session_mode_and_backup() {
+        let io = FakeIo::new(&[
+            r#"<tool name="write_file">{"path":"/tmp/work-note.txt","content":"hello"}</tool>"#,
+            "已写入。",
+            READ_CALL,
+            "已核对。",
+        ]);
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        let mut input = loop_input(None);
+        input.permission_mode = crate::agent::PermissionMode::Full;
+        input.messages[0].content = "在 /tmp/work-note.txt 写入 hello".to_string();
+        run_loop(&handle, &input, &io, None, None).await.unwrap();
+        assert!(io
+            .executed()
+            .iter()
+            .any(|c| c.contains("work-note.txt.bls-bak.")));
+        assert!(!io.kinds().iter().any(|kind| kind == "approval_required"));
+        assert!(io.last_messages()[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("当前会话：完全访问"));
     }
 
     /// 完全权限：解压发布包属于日常部署，直接执行。
@@ -4288,6 +4410,31 @@ mod loop_tests {
         assert_eq!(started[0].group_id, started[1].group_id);
     }
 
+    #[tokio::test]
+    async fn long_tool_run_refreshes_stages_and_reviews_the_plan_once() {
+        let mut replies = vec![READ_CALL; 9];
+        replies.push("完成。");
+        let io = FakeIo::new(&replies);
+        let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
+        run_loop(&handle, &loop_input(None), &io, None, None)
+            .await
+            .unwrap();
+        let steps = handle.snapshot().steps;
+        assert_eq!(steps.len(), 9);
+        assert_eq!(steps[0].group_id, steps[7].group_id);
+        assert_ne!(steps[0].group_id, steps[8].group_id);
+        assert!(steps.iter().all(|step| step.plan_step_id.is_none()));
+        let sent = io.sent.lock().unwrap();
+        assert_eq!(sent.len(), 10);
+        let reviews: Vec<_> = sent
+            .iter()
+            .enumerate()
+            .filter(|(_, request)| request[0]["content"].as_str().unwrap().contains("阶段复核"))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(reviews, vec![6]);
+    }
+
     /// 模型自己写了说明：执行器不再补一句。
     #[tokio::test]
     async fn model_text_replaces_the_generated_preamble() {
@@ -4574,6 +4721,41 @@ mod permission_decision_tests {
             PermissionDecision::Confirm
         );
     }
+}
+
+#[test]
+fn plan_fallback_stays_under_failed_goal_and_preserves_siblings() {
+    use super::protocol::{merge_plan, PlanDraft};
+    let draft =
+        |steps| serde_json::from_value::<PlanDraft>(serde_json::json!({"steps": steps})).unwrap();
+    let mut plan = merge_plan(None, draft(serde_json::json!([
+        {"phase":"调查","id":"a","title":"检查","action":"查看","verify":"已查"},
+        {"phase":"发布","id":"b","title":"更新","action":"写入","kind":"action","verify":"已生效"},
+        {"phase":"验收","id":"c","title":"测试","action":"检查","verify":"成功"}
+    ])), 1).unwrap();
+    plan.steps[0].state = "done".into();
+    plan.steps[1].state = "failed".into();
+    plan.steps[1].evidence = Some("error".into());
+    let alternative = |id, from, kind| {
+        draft(serde_json::json!([{
+            "phase":"其他","fallbackFor":from,"id":id,"title":"替代","action":"改用另一方法","kind":kind,"verify":"已生效"
+        }]))
+    };
+    assert!(merge_plan(Some(&plan), alternative("d", "a", "action"), 2).is_err());
+    assert!(merge_plan(Some(&plan), alternative("d", "b", "probe"), 2).is_err());
+    let mut next = merge_plan(Some(&plan), alternative("d", "b", "action"), 2).unwrap();
+    assert_eq!(next.steps[0], plan.steps[0]);
+    assert_eq!(next.steps[2], plan.steps[2]);
+    assert_eq!(next.steps[1].phase, "发布");
+    assert_eq!(next.steps[1].state, "pending");
+    assert_eq!(next.next_step_state("d", true, false), Some("verifying"));
+    assert!(next.step("b").is_none());
+    assert_eq!(next.steps[3].evidence.as_deref(), Some("error"));
+    next.steps[1].state = "failed".into();
+    let retry = merge_plan(Some(&next), alternative("e", "d", "action"), 3).unwrap();
+    assert_eq!(retry.steps[1].phase, "发布");
+    assert_eq!(retry.steps[1].fallback_for.as_deref(), Some("d"));
+    assert_eq!(retry.steps.iter().filter(|s| !s.superseded).count(), 3);
 }
 
 /// 计划步骤只按真实执行 + 验证证据推进。

@@ -701,6 +701,7 @@ function ConnectionForm({
 }
 
 export function ExtremeMcpPage({
+  initialForm,
   tab: controlledTab,
   onTabChange,
   initialTab = "market",
@@ -710,6 +711,7 @@ export function ExtremeMcpPage({
   capabilities,
 }: {
   tab?: Tab;
+  initialForm?: "add" | "import";
   onTabChange?: (next: Tab) => void;
   initialTab?: Tab;
   workspaceId: string | null;
@@ -735,7 +737,7 @@ export function ExtremeMcpPage({
   );
   const [authId, setAuthId] = useState<string | null>(null);
   const authServer = servers?.find((item) => item.id === authId);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(() => initialForm === "add" ? emptyCustom({workspaceId,serverId}) : null);
   const [deleteTarget, setDeleteTarget] = useState<McpServerView | null>(null);
   const checks = useMcpChecks();
   const downloads = useMcpDownloads();
@@ -754,7 +756,7 @@ export function ExtremeMcpPage({
   const [repairReport, setRepairReport] = useState<McpRuntimeReport | null>(null);
   const [repairChecking, setRepairChecking] = useState(false);
   const [repairError, setRepairError] = useState<string | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(initialForm === "import");
   const [importText, setImportText] = useState("");
   const [importPreview, setImportPreview] = useState<
     { input: McpServerInput; label: string }[] | null

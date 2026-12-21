@@ -98,7 +98,7 @@ it("首次轻量展开；手动收起后计划更新不重新弹开；点步骤�
       root.render(<PlanCard taskId="task-1" plan={endedPlan} taskStatus="done" onFocusStep={onFocus} />);
     });
     expect(holder.textContent).toContain("任务已结束，部分步骤状态待核对");
-    expect(holder.querySelector(".animate-spin")).toBeNull();
+    expect(holder.querySelector('.status-mark[data-status="running"]')).toBeNull();
     endedPlan.steps[1].state = "skipped";
     await act(async () => {
       root.render(<PlanCard taskId="task-1" plan={{ ...endedPlan, steps: [...endedPlan.steps] }} taskStatus="done" onFocusStep={onFocus} />);

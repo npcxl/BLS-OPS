@@ -46,8 +46,7 @@ export interface CheckItem {
 }
 
 /** 状态 → 一行（跟随界面语言）。 */
-export function statusLabel(status: CheckStatus): string {
-  const en = isEnglish();
+export function statusLabel(status: CheckStatus, en = isEnglish()): string {
   switch (status) {
     case "passed":
       return en ? "verified" : "已验证";
@@ -92,14 +91,13 @@ export function summarizeChecks(items: CheckItem[]): {
 }
 
 /** 渲染成给模型看的一段（只写事实与结论，不给流程）。 */
-export function renderChecks(items: CheckItem[]): string {
+export function renderChecks(items: CheckItem[], en = isEnglish()): string {
   if (items.length === 0) return "";
-  const en = isEnglish();
   const lines = items.map((item) => {
     const label = en ? i18n.t(item.label, { defaultValue: item.label }) : item.label;
     const head = en
-      ? `- ${label} (${item.target}): ${statusLabel(item.status)}`
-      : `- ${item.label}（${item.target}）：${statusLabel(item.status)}`;
+      ? `- ${label} (${item.target}): ${statusLabel(item.status, en)}`
+      : `- ${item.label}（${item.target}）：${statusLabel(item.status, en)}`;
     const evidence = item.evidence ? (en ? ` — ${item.evidence}` : ` —— ${item.evidence}`) : "";
     const blocked = item.blockedBy ? (en ? `; needs: ${item.blockedBy}` : `；需要：${item.blockedBy}`) : "";
     return `${head}${evidence}${blocked}`;

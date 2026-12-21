@@ -66,6 +66,8 @@ impl AiProviderKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AiProviderConfig {
+    #[serde(skip)]
+    pub(crate) catalog: Option<std::sync::Arc<super::catalog::ModelCatalog>>,
     pub id: String,
     pub name: String,
     pub provider_kind: AiProviderKind,
@@ -98,6 +100,7 @@ impl AiProviderConfig {
     /// 新建一份配置（默认值就是"保守且可用"）。
     pub fn new(id: impl Into<String>, name: impl Into<String>, now: i64) -> Self {
         Self {
+            catalog: None,
             id: id.into(),
             name: name.into(),
             provider_kind: AiProviderKind::OpenAiCompatible,
@@ -212,6 +215,10 @@ impl Default for AiRequestBudget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AiProviderView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_fetched_at: Option<i64>,
     pub id: String,
     pub name: String,
     pub provider_kind: AiProviderKind,
@@ -260,6 +267,8 @@ impl AiProviderView {
         let limits = super::catalog::limits(config, catalog.clone());
         let capability = super::capability::resolve_capability(&config.model, limits.as_ref());
         Self {
+            model_ids: config.catalog.as_ref().map(|c| c.ids.clone()).unwrap_or_default(),
+            catalog_fetched_at: config.catalog.as_ref().map(|c| c.fetched_at),
             id: config.id.clone(),
             name: config.name.clone(),
             provider_kind: config.provider_kind,

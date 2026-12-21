@@ -8,8 +8,15 @@ import { TabContent } from "./TabContent";
 import { EmptyPaneState } from "./empty-pane-state";
 
 /** Recursive split-pane renderer — spec §13, §14. */
-export function WorkbenchPane({ pane }: { pane: WorkbenchPaneModel }) {
+export function WorkbenchPane({
+  pane,
+  split = false,
+}: {
+  pane: WorkbenchPaneModel;
+  split?: boolean;
+}) {
   const focusPane = useWorkbenchStore((s) => s.focusPane);
+  const focusedPaneId = useWorkbenchStore((s) => s.focusedPaneId);
 
   if (!isLeafPane(pane)) {
     const vertical = pane.direction === "vertical";
@@ -26,16 +33,18 @@ export function WorkbenchPane({ pane }: { pane: WorkbenchPaneModel }) {
                 )}
               />
             )}
-            <WorkbenchPane pane={child} />
+            <WorkbenchPane pane={child} split />
           </Fragment>
         ))}
       </div>
     );
   }
 
+  const isFocused = !split || focusedPaneId === pane.id;
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-1" onMouseDown={() => focusPane(pane.id)}>
-      <WorkspaceTabs pane={pane} />
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-content" onMouseDown={() => focusPane(pane.id)}>
+      <WorkspaceTabs pane={pane} focused={isFocused} split={split} />
       <div className="relative min-h-0 flex-1">
         {/* No active tab also covers "the selection was cleared because the
             user switched to a module with nothing open" — otherwise the pane

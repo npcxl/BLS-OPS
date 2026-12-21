@@ -1,14 +1,17 @@
-import { UsageSource } from "./view/UsageSource";
+import { ContextUsageButton } from "./view/ContextUsageButton";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Attachment01Icon } from "@hugeicons/core-free-icons";
-import { Loader2, CornerDownLeft, Lock, Settings, ShieldCheck, Unplug } from "@/components/icons";
+import { CornerDownLeft, Lock, Settings, ShieldCheck, Unplug } from "@/components/icons";
+import { ChatStatusMark } from "./view/ChatStatusMark";
 import { cn } from "@/lib/cn";
 import { altKeyLabel, modKeyLabel } from "@/lib/platform";
+import { runningSendMode } from "./composer/send-policy";
 import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ContextUsage } from "@/api/types/agent";
-import type { ModelSetting } from "@/stores/extreme-store";
+import type { ExtremeMessage, ModelSetting } from "@/stores/extreme-store";
+import { databaseHistoryPreview } from "./database-context-usage";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import PromptBar, {
   type PromptBarCommand,
@@ -30,7 +33,6 @@ import {
   contextOptions,
   effortTiers,
   effectiveProvider,
-  formatTokens,
   matchBudget,
   modelKey,
   normalizeEffortChoice,
@@ -78,8 +80,9 @@ export interface ComposerPanelProps {
   onNewWorkspace?: () => void;
   /** 当前对话是否有可清空内容。 */
   hasContext?: boolean;
-  /** 最近一轮请求的上下文用量（Rust 裁剪后的估算）。 */
+  /** 最近一轮请求的上下文用量。数据库旧记录仅预览可用的历史。 */
   contextUsage?: ContextUsage | null;
+  databaseHistory?: readonly ExtremeMessage[];
   /** 本任务实际带入的附件名（用量面板里的材料构成）。 */
   attachmentNames?: string[];
   /** 本任务计划步骤数（用量面板里的材料构成）。 */
@@ -130,6 +133,7 @@ export interface ComposerPanelProps {
    * 执行中发送方式：补充给当前任务（下一步生效）/ 完成后排队。
    * 只影响"下一条消息"，不改变正在跑的这一步。
    */
+  decisionPending?: boolean;
   sendWhileRunning: "steer" | "queue";
   onSendWhileRunningChange: (mode: "steer" | "queue") => void;
   /** 正文最多几行（约聊天区三分之一），超出后在输入框内部滚动。 */
@@ -212,96 +216,10 @@ function PermissionSelect({
 }
 
 /**
- * 「上下文」入口：范围（会话 / 仅本条 / 自选）与模型声明的上下文档位。
- *
- * 两个维度各用一个统一 `Select`；模型与思考强度仍然在 Prompt Bar 自己的
- * 菜单里（它们与输入框绑定，不在这里拆开）。
- */
-function ContextSelects({
-  contextMode,
-  onContextModeChange,
-  contextWindow,
-  budget,
-  budgets,
-  onBudgetChange,
-  running,
-}: {
-  contextMode: ContextMode;
-  onContextModeChange: (mode: ContextMode) => void;
-  contextWindow: number;
-  budget: number | null;
-  budgets: number[];
-  onBudgetChange: (budget: number | null) => void;
-  running: boolean;
-}) {
-  const { t } = useTranslation();
-  const runningHint = running
-    ? t("下一条消息生效；正在跑的任务沿用启动时的模型与设置。")
-    : undefined;
-  const windowHint = contextWindow > 0
-    ? t("上下文窗口 {{tokens}} Token，输入预算为回复和工具调用预留空间。", { tokens: contextWindow.toLocaleString() })
-    : t("服务商未返回上下文上限，使用保守的输入预算。可在高级设置中手动指定。");
-  const autoLabel = contextWindow > 0 ? t("自动") + " · " + formatTokens(contextWindow) : t("自动");
-
-  return (
-    <>
-      <Select
-        variant="menu"
-        className="shrink-0"
-        menuMinWidth={248}
-        ariaLabel={t("上下文范围")}
-        title={runningHint ?? t("上下文范围")}
-        value={contextMode}
-        onChange={(value) => onContextModeChange(value as ContextMode)}
-        options={[
-          {
-            value: "session",
-            label: t("当前会话"),
-            description: t("携带本对话历史、工具结果与附件"),
-          },
-          {
-            value: "only",
-            label: t("仅本条"),
-            description: t("忽略历史消息，只发送本条内容"),
-          },
-          {
-            value: "picked",
-            label: t("自选"),
-            description: t("仅携带你在右侧勾选的参考材料"),
-          },
-        ]}
-      />
-      {budgets.length > 0 ? (
-        <Select
-          variant="menu"
-          className="shrink-0"
-          ariaLabel={t("上下文长度")}
-          menuMinWidth={254}
-          title={runningHint ?? windowHint}
-          value={budget === null ? "auto" : String(budget)}
-          onChange={(value) => onBudgetChange(value === "auto" ? null : Number(value))}
-          options={[
-            { value: "auto", label: autoLabel, description: windowHint },
-            ...budgets.map((value) => ({ value: String(value), label: formatTokens(value) })),
-          ]}
-        />
-      ) : (
-        <span
-          className="shrink-0 px-1 text-10 text-fg-subtle"
-          title={windowHint}
-        >
-          {autoLabel}
-        </span>
-      )}
-    </>
-  );
-}
-
-/**
  * 超能的输入区：**官方 React Bits Prompt Bar 直接作为输入框**。
  *
  * 组件自己负责正文、@ 引用、/ 命令、模型、思考强度、附件与发送/停止；
- * 项目特有的「上下文范围 / 预算 / 权限」放在输入框下方一行。
+ * 上下文范围和预算统一从用量圆环进入，权限保留在输入框下方。
  *
  * - 颜色全部由 token 传入（`--surface-1` / `--fg` / `--surface-2` / `--ai`），
  *   亮暗主题自动跟随，不用官方那套深色默认皮肤；
@@ -324,6 +242,7 @@ export function ComposerPanel({
   onNewWorkspace,
   hasContext = false,
   contextUsage,
+  databaseHistory,
   attachmentNames = [],
   planSteps = 0,
   selectedAttachments,
@@ -354,6 +273,7 @@ export function ComposerPanel({
   modelSettings,
   onModelSettingChange,
   running,
+  decisionPending = false,
   sendWhileRunning,
   onSendWhileRunningChange,
   maxRows,
@@ -364,8 +284,6 @@ export function ComposerPanel({
   onManageMcp,
 }: ComposerPanelProps) {
   const { t } = useTranslation();
-  const usageAnchorRef = useRef<HTMLButtonElement | null>(null);
-  const [usageOpen, setUsageOpen] = useState(false);
   const sendModeAnchorRef = useRef<HTMLButtonElement | null>(null);
   const [sendModeOpen, setSendModeOpen] = useState(false);
   const provider = effectiveProvider(providers, providerId);
@@ -379,21 +297,13 @@ export function ComposerPanel({
   const primarySendKey = sendShortcut === "mod-enter" ? `${modKey}+Enter` : "Enter";
   const altSendKey =
     sendShortcut === "mod-enter" ? `${altKey}+${modKey}+Enter` : `${altKey}+Enter`;
-  const attachmentsForceQueue = running && selectedAttachments.length > 0;
-  const effectiveSendWhileRunning: "steer" | "queue" = attachmentsForceQueue
-    ? "queue"
-    : sendWhileRunning;
-  const busySendHint = attachmentsForceQueue
-    ? t("有附件，将在本轮完成后发送")
-    : sendWhileRunning === "steer"
-      ? t("{{primary}} 补充给当前任务 · {{alt}} 加入队列", {
-          primary: primarySendKey,
-          alt: altSendKey,
-        })
-      : t("{{primary}} 加入队列 · {{alt}} 立即补充", {
-          primary: primarySendKey,
-          alt: altSendKey,
-        });
+  const attachmentsForceQueue = running && (selectedAttachments.length > 0 || picked.length > 0);
+  const effectiveSendWhileRunning = runningSendMode(sendWhileRunning, decisionPending, attachmentsForceQueue);
+  const queueOnly = decisionPending || attachmentsForceQueue;
+  const busySendHint = decisionPending ? t("请先处理对话中的确认或提问，新消息将排队")
+    : attachmentsForceQueue ? t("有附件，将在本轮完成后发送")
+    : sendWhileRunning === "steer" ? t("补充给当前任务")
+    : t("{{primary}} 加入队列 · {{alt}} 立即补充", { primary: primarySendKey, alt: altSendKey });
   const setting = provider
     ? modelSettings[modelKey(provider.id, provider.model, provider.configuredModel)] ?? {
         effort: defaultEffortChoice,
@@ -431,51 +341,9 @@ export function ComposerPanel({
 
   const budgets = provider ? contextOptions(provider.budgets) : [];
   const budget = setting?.budget ? matchBudget(setting.budget, budgets) : null;
-  const usage = contextUsage && contextUsage.budget > 0 ? contextUsage : null;
-  // 支持滚动压缩的任务按当前请求占用显示。旧快照保留其原始口径。
-  const compaction = usage?.compaction;
-  const taskTokens = usage ? usage.report.beforeTokens : 0;
-  const sentTokens = usage ? usage.report.afterTokens : 0;
-  const trimmed = Boolean(
-    usage &&
-      (sentTokens < taskTokens ||
-        usage.report.slimmed > 0 ||
-        usage.report.folded > 0 ||
-        usage.report.droppedUnits > 0),
-  );
-  const usagePercent = usage ? ((compaction ? sentTokens : taskTokens) / usage.budget) * 100 : 0;
-  const usageTone = !usage
-    ? undefined
-    : usagePercent >= 92
-      ? "rgb(var(--danger))"
-      : usagePercent >= 75 || (trimmed && !compaction)
-        ? "rgb(var(--warning))"
-        : undefined;
-  const breakdownTotal = usage
-    ? Math.max(1, usage.breakdown.system + usage.breakdown.history + usage.breakdown.tools)
-    : 1;
-  const systemShare = usage ? Math.round((usage.breakdown.system / breakdownTotal) * 100) : 0;
-  const historyShare = usage ? Math.round((usage.breakdown.history / breakdownTotal) * 100) : 0;
-  const toolsShare = usage ? Math.max(0, 100 - systemShare - historyShare) : 0;
-  const usageSummary = usage
-    ? compaction
-      ? t("当前上下文约 {{used}} / {{budget}} Token（{{percent}}%）", {
-          used: sentTokens.toLocaleString(), budget: usage.budget.toLocaleString(), percent: usagePercent.toFixed(1),
-        })
-      : trimmed
-      ? t("任务对话 {{used}} / {{budget}} token（已占 {{percent}}%）；本轮实际发送 {{sent}}", {
-          used: taskTokens.toLocaleString(),
-          budget: usage.budget.toLocaleString(),
-          percent: usagePercent.toFixed(1),
-          sent: sentTokens.toLocaleString(),
-        })
-      : t("任务对话 {{used}} / {{budget}} token（已占 {{percent}}%）", {
-          used: taskTokens.toLocaleString(),
-          budget: usage.budget.toLocaleString(),
-          percent: usagePercent.toFixed(1),
-        })
-    : t(running ? "正在计算上下文用量…" : "暂无上下文用量");
-
+  const usage = useMemo(() => contextUsage ?? (
+    databaseHistory && !busy && contextMode !== "only" ? databaseHistoryPreview(databaseHistory, budget) : undefined
+  ), [contextUsage, databaseHistory, busy, contextMode, budget]);
   const sources = useMemo<PromptBarSource[]>(
     () => databasePermissions ? extraSources ?? [] : [
       {
@@ -570,17 +438,12 @@ export function ComposerPanel({
   const handleSend = (text: string) => {
     // 未连接时不受理（按钮已禁用，这里是回车等路径的最后防线）。
     if (!connected || waitingForUpload) return;
-    onSend(text, buildSelection(), attachmentsForceQueue ? "queue" : undefined);
+    onSend(text, buildSelection(), running ? effectiveSendWhileRunning : undefined);
   };
 
   const handleAltSend = (text: string, _detail: PromptBarSendDetail) => {
     if (!connected || waitingForUpload) return;
-    if (attachmentsForceQueue) {
-      onSend(text, buildSelection(), "queue");
-      return;
-    }
-    const alt: "steer" | "queue" = sendWhileRunning === "steer" ? "queue" : "steer";
-    onSend(text, buildSelection(), alt);
+    onSend(text, buildSelection(), runningSendMode(sendWhileRunning, decisionPending, attachmentsForceQueue, true));
   };
 
   const emptyPickedWarning =
@@ -650,7 +513,7 @@ export function ComposerPanel({
         )}
         {reconnectStatus && (
           <div className="mb-1 flex items-center gap-2 rounded-xl border border-accent/15 bg-accent/[0.06] px-3 py-2 text-12 text-accent">
-            <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true"/>
+            <ChatStatusMark />
             <span role="status" className="min-w-0 flex-1 break-words">{reconnectStatus}</span>
             {busy && <button type="button" className="shrink-0 rounded-md px-2 py-1 text-11 text-fg-muted hover:bg-fg/5" onClick={onCancel}>{t("停止任务")}</button>}
             {onCancelReconnect && <button type="button" className="shrink-0 rounded-md border border-accent/20 px-2 py-1 text-11 hover:bg-accent/10" onClick={onCancelReconnect}>
@@ -745,11 +608,13 @@ export function ComposerPanel({
                 >
                   <button
                     ref={sendModeAnchorRef}
+                    data-send-mode={effectiveSendWhileRunning}
                     type="button"
                     aria-label={t("执行中发送方式")}
                     aria-expanded={sendModeOpen}
                     aria-haspopup="menu"
-                    onClick={() => setSendModeOpen((value) => !value)}
+                    aria-disabled={queueOnly}
+                    onClick={() => !queueOnly && setSendModeOpen((value) => !value)}
                     className={cn(
                       "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-11 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent",
                       effectiveSendWhileRunning === "steer"
@@ -762,34 +627,24 @@ export function ComposerPanel({
                   </button>
                 </Tooltip>
               )}
-            <Tooltip label={usageOpen ? t("本任务上下文与用量") : usageSummary} side="top">
-              <button
-                ref={usageAnchorRef}
-                type="button"
-                aria-label={t("上下文用量")}
-                aria-expanded={usageOpen}
-                aria-haspopup="menu"
-                onClick={() => setUsageOpen((value) => !value)}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-1.5 text-11 tabular-nums text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-                /* 接近或超过预算 / 已发生裁剪时给清晰视觉提醒。 */
-                style={usageTone ? { color: usageTone } : undefined}
-              >
-                <span
-                  aria-hidden="true"
-                  className="grid size-3.5 shrink-0 place-items-center rounded-full"
-                  style={{
-                    background: `conic-gradient(currentColor ${Math.min(100, Math.max(0, usagePercent))}%, rgb(var(--line-strong)) 0)`,
-                  }}
-                >
-                  <span className="size-2.5 rounded-full bg-surface-1" />
-                </span>
-                {usage && (
-                  <span className="text-10 font-medium leading-none">
-                    {Math.round(usagePercent)}%
-                  </span>
-                )}
-              </button>
-            </Tooltip>
+              <ContextUsageButton
+                contextUsage={usage}
+                budget={budget}
+                budgets={budgets}
+                contextWindow={provider?.contextWindow ?? 0}
+                onBudgetChange={(next) => {
+                  if (provider) onModelSettingChange(modelKey(provider.id, provider.model, provider.configuredModel), { budget: next });
+                }}
+                running={running}
+                busy={busy}
+                attachmentNames={attachmentNames}
+                planSteps={planSteps}
+                contextMode={contextMode}
+                onContextModeChange={onContextModeChange}
+                onNewWorkspace={onNewWorkspace}
+                onClearContext={onClearContext}
+                hasContext={hasContext}
+              />
             </>
           }
           background="rgb(var(--surface-1))"
@@ -805,195 +660,8 @@ export function ComposerPanel({
         </fieldset>
 
         <div className="extreme-core-composer-meta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pt-1">
-          <ContextSelects
-            contextWindow={provider?.contextWindow ?? 0}
-            contextMode={contextMode}
-            onContextModeChange={onContextModeChange}
-            budget={budget}
-            budgets={budgets}
-            onBudgetChange={(next) => {
-              if (provider) onModelSettingChange(modelKey(provider.id, provider.model, provider.configuredModel), { budget: next });
-            }}
-            running={running}
-          />
           <ComposerMenu
-            open={usageOpen}
-            onClose={() => setUsageOpen(false)}
-            anchor={usageAnchorRef.current}
-            label={t("本任务上下文与用量")}
-            opaque
-          >
-            <div className="px-2 pb-1 pt-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-11 text-fg-muted">{usageSummary}</p>
-                {(trimmed || !!compaction?.count) && (
-                  <span className="shrink-0 rounded-full bg-fg/[.06] px-1.5 py-0.5 text-10 font-medium text-fg-muted">
-                    {t("已压缩")}
-                  </span>
-                )}
-              </div>
-              {usage && (
-                <div
-                  className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-3"
-                  aria-hidden="true"
-                >
-                  <span
-                    className="h-full bg-fg-subtle/60"
-                    style={{ width: `${Math.min(100, (usage.breakdown.system / usage.budget) * 100)}%` }}
-                  />
-                  <span
-                    className="h-full bg-accent/80"
-                    style={{ width: `${Math.min(100, (usage.breakdown.history / usage.budget) * 100)}%` }}
-                  />
-                  <span
-                    className="h-full bg-warning/80"
-                    style={{ width: `${Math.min(100, (usage.breakdown.tools / usage.budget) * 100)}%` }}
-                  />
-                </div>
-              )}
-            </div>
-            {contextUsage && (
-              <div className="space-y-2 px-2 py-1.5 text-11">
-                <div>
-                  <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
-                    {t("用户目标")}
-                  </p>
-                  <p className="mt-0.5 line-clamp-2 text-12 text-fg">
-                    {contextUsage.goal || t("未记录")}
-                  </p>
-                </div>
-
-                <div className="border-t border-line/60 pt-1.5">
-                  <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
-                    {t("本次材料")}
-                  </p>
-                  <ul className="mt-1 space-y-0.5 text-fg-muted">
-                    <li className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="size-1.5 rounded-full bg-fg-subtle/60" aria-hidden="true" />
-                        {t("系统提示 {{tokens}}", { tokens: formatTokens(contextUsage.breakdown.system) })}
-                      </span>
-                      <span className="text-10 tabular-nums text-fg-subtle">{systemShare}%</span>
-                    </li>
-                    <li className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="size-1.5 rounded-full bg-accent/80" aria-hidden="true" />
-                        {t("会话历史 {{tokens}}", { tokens: formatTokens(contextUsage.breakdown.history) })}
-                      </span>
-                      <span className="text-10 tabular-nums text-fg-subtle">{historyShare}%</span>
-                    </li>
-                    <li className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="size-1.5 rounded-full bg-warning/80" aria-hidden="true" />
-                        {t("工具调用与结果 {{tokens}}", { tokens: formatTokens(contextUsage.breakdown.tools) })}
-                      </span>
-                      <span className="text-10 tabular-nums text-fg-subtle">{toolsShare}%</span>
-                    </li>
-                    <li>
-                      {t("附件 {{n}} 个（内容已计入历史）", { n: attachmentNames.length })}
-                      {attachmentNames.length > 0 && (
-                        <span className="block truncate text-10 text-fg-subtle">
-                          {attachmentNames.join("、")}
-                        </span>
-                      )}
-                    </li>
-                    <li>{t("计划步骤 {{n}} 步", { n: planSteps })}</li>
-                    <li>{t("工具调用 {{n}} 次", { n: contextUsage.toolCalls })}</li>
-                  </ul>
-                </div>
-
-                <div className="border-t border-line/60 pt-1.5">
-                  <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
-                    {compaction ? t("自动压缩") : t("上下文裁剪")}
-                  </p>
-                  {compaction ? (
-                    <div className="mt-1 space-y-1 text-fg-muted">
-                      {compaction.count > 0 && (
-                        <p>{t("已压缩 {{n}} 次，最近一次约 {{before}} → {{after}} Token", {
-                          n: compaction.count,
-                          before: compaction.lastBefore.toLocaleString(),
-                          after: compaction.lastAfter.toLocaleString(),
-                        })}</p>
-                      )}
-                      <p>{t("下次达到约 {{tokens}} Token 时检查是否需要压缩。", {
-                        tokens: compaction.trigger.toLocaleString(),
-                      })}</p>
-                      <p className="text-10 text-fg-subtle">{t("仅整理发给模型的历史和工具结果，原始对话保留。")}</p>
-                      {contextUsage.report.droppedUnits > 0 && <p className="text-warning">
-                        {t("本轮受输入预算限制，另有 {{n}} 组历史未发送。", { n: contextUsage.report.droppedUnits })}
-                      </p>}
-                    </div>
-                  ) : <><p className="mt-1 text-fg-muted">
-                    {t("L1 瘦身 {{slimmed}} 条 · L2 折叠 {{folded}} 单元 · L3 丢弃 {{dropped}} 单元", {
-                      slimmed: contextUsage.report.slimmed,
-                      folded: contextUsage.report.folded,
-                      dropped: contextUsage.report.droppedUnits,
-                    })}
-                  </p>
-                  <p className="mt-0.5 text-fg-subtle">
-                    {t("任务对话 {{before}} → 本轮实际发送 {{after}}", {
-                      before: formatTokens(contextUsage.report.beforeTokens),
-                      after: formatTokens(contextUsage.report.afterTokens),
-                    })}
-                  </p></>}
-                </div>
-
-                <div className="border-t border-line/60 pt-1.5">
-                  <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
-                    {t("本任务累计")} · <UsageSource usage={contextUsage.cumulative} />
-                  </p>
-                  <p className="mt-1 text-fg-muted">
-                    {t("{{requests}} 次请求 · 输入 {{input}} · 输出 {{output}}", {
-                      requests: contextUsage.cumulative.requests,
-                      input: formatTokens(contextUsage.cumulative.inputTokens),
-                      output: formatTokens(contextUsage.cumulative.outputTokens),
-                    })}
-                  </p>
-                  <p className="mt-1 text-10 leading-4 text-fg-subtle">
-                    {t("同一段历史会在多次请求里重复计入，所以累计与「当前上下文」不是一回事。")}
-                  </p>
-                </div>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-line/60 px-2 pb-1.5 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onContextModeChange(contextMode === "only" ? "session" : "only");
-                  setUsageOpen(false);
-                }}
-                className="rounded-md bg-surface-2 px-2 py-1 text-11 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
-              >
-                {contextMode === "only" ? t("恢复当前会话上下文") : t("仅带本条发送")}
-              </button>
-              {onNewWorkspace && !busy && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUsageOpen(false);
-                    onNewWorkspace();
-                  }}
-                  className="rounded-md bg-surface-2 px-2 py-1 text-11 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
-                >
-                  {t("新开干净上下文")}
-                </button>
-              )}
-              {onClearContext && hasContext && !busy && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUsageOpen(false);
-                    onClearContext();
-                  }}
-                  className="rounded-md bg-surface-2 px-2 py-1 text-11 text-fg-muted transition-colors hover:bg-surface-hover hover:text-danger"
-                >
-                  {t("清空对话")}
-                </button>
-              )}
-            </div>
-          </ComposerMenu>
-          <ComposerMenu
-            open={sendModeOpen}
+            open={sendModeOpen && !queueOnly && running}
             onClose={() => setSendModeOpen(false)}
             anchor={sendModeAnchorRef.current}
             label={t("执行中发送方式")}

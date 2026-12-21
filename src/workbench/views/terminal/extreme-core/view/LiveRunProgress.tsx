@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronRight, Circle, CircleAlert, Loader2 } from "lucide-react";
+import { ChevronRight, CircleAlert } from "lucide-react";
+import { ChatStatusMark } from "./ChatStatusMark";
 import { partialChild } from "../step-state";
 import type { DeployStep } from "../deploy-plan";
-import { useExtremeStore } from "@/stores/extreme-store";
+import type { MessageStepPart } from "../message-parts";
 import { durationText } from "../format-time";
 
 // Measure only the interval observed by this mounted row. Never estimate an ETA.
@@ -24,15 +25,19 @@ export function WaitDuration({ reason }: { reason: string }) {
   );
 }
 
-export function LiveChildren({ steps, onOpen }: { steps: DeployStep[]; onOpen: (id: string) => void }) {
+export function LiveChildren({ steps, parts, onOpen }: {
+  steps: DeployStep[];
+  parts?: MessageStepPart[];
+  onOpen: (id: string) => void;
+}) {
   const { t } = useTranslation();
   return (
     <ul className="my-1 ml-2 space-y-0.5 border-l border-line pl-2" aria-label={t("子代理进度")}>
-      {steps.map((step) => {
-        const running = step.state === "running";
+      {steps.map((step, index) => {
+        const part = parts?.[index];
+        const running = step.state === "running" && !step.stale;
         const success = step.state === "success" && !step.stale;
         const failed = step.state === "failed";
-        const Icon = running ? Loader2 : success ? Check : failed ? CircleAlert : Circle;
         const activity = step.childRun?.activity;
         const current = activity?.find((item) => item.state === "running");
         const label = step.stale ? t("结果待核实") : running ? current?.title || current?.tool || t("执行中")
@@ -40,10 +45,13 @@ export function LiveChildren({ steps, onOpen }: { steps: DeployStep[]; onOpen: (
           : step.childDependsOn?.some((id) => steps.some((s) => s.childId === id && s.state !== "success"))
             ? t("等待前置检查") : t("等待执行…");
         return (
-          <li key={step.id}>
+          <li key={step.id} data-step-part={part?.id} data-task-id={part?.taskId}
+            data-plan-step={part?.planStepId} data-step-index={part?.stepIndex} data-state={step.state}>
             <button type="button" onClick={() => onOpen(step.id)}
               className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-12 hover:bg-fg/5 focus-visible:outline-accent">
-              <Icon size={12} className={running ? "shrink-0 text-accent motion-safe:animate-spin" : partialChild(step) ? "shrink-0 text-warning" : failed ? "shrink-0 text-danger" : success ? "shrink-0 text-success" : "shrink-0 text-fg-subtle"} />
+              {step.stale || partialChild(step) ? <CircleAlert size={14} className="shrink-0 text-warning" /> :
+                <ChatStatusMark size={15} status={running ? "running" : failed ? "failed" : success ? "done" :
+                  step.state === "skipped" ? "cancelled" : "pending"} />}
               <span className="min-w-0 flex-1 truncate" title={step.title}>{step.title}</span>
               {step.server && <span className="max-w-[20%] truncate text-11 text-fg-subtle">{step.server}</span>}
               <span className="max-w-[40%] truncate text-11 text-fg-muted" title={label}>{label}</span>
@@ -56,29 +64,29 @@ export function LiveChildren({ steps, onOpen }: { steps: DeployStep[]; onOpen: (
   );
 }
 
-/** Collapse routine work only when a final answer is present. Keep every
- * underlying step mounted so the timeline and right panel can still locate it. */
-export function CompletedWork({ taskId, elapsed, count, agents, children }: {
-  taskId: string;
-  elapsed: number;
-  count: number;
-  agents: number;
-  children: ReactNode;
-}) {
+// Time the active stage locally across command handoffs. Pause outside execution.
+// Receipts supply a floor on restore, where we didn't observe the earlier work.
+export function StageDuration({ elapsedMs, running }: { elapsedMs: number; running: boolean }) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLDetailsElement>(null);
-  const target = useExtremeStore((s) => s.stepReveal);
+  const [observed, setObserved] = useState(0);
+  const measured = useRef(0);
   useLayoutEffect(() => {
-    if (target?.taskId === taskId && ref.current) ref.current.open = true;
-  }, [target, taskId]);
+    if (!running) return;
+    const started = Date.now();
+    const base = Math.max(elapsedMs, measured.current);
+    const read = () => base + Math.max(0, Date.now() - started);
+    setObserved(base);
+    const timer = window.setInterval(() => setObserved(read()), 1000);
+    return () => {
+      measured.current = read();
+      window.clearInterval(timer);
+    };
+  }, [running, elapsedMs]);
+  const elapsed = Math.max(elapsedMs, observed);
+  if (!elapsed) return null;
   return (
-    <details ref={ref} className="my-1 min-w-0 text-fg-muted">
-      <summary className="cursor-pointer py-1 text-12 hover:text-fg">
-        {elapsed > 0 && <>{t("用时 {{duration}}", { duration: durationText(elapsed, t) })} · </>}
-        {t("{{n}} 项操作", { n: count })}
-        {agents > 0 && <> · {t("{{n}} 个子任务", { n: agents })}</>}
-      </summary>
-      <div className="extreme-core-turn text-fg">{children}</div>
-    </details>
+    <span className="extreme-core-step-duration extreme-core-step-group-duration" aria-live="off">
+      {durationText(elapsed, t)}
+    </span>
   );
 }

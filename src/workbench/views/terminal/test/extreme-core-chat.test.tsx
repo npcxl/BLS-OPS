@@ -5,10 +5,14 @@ import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import { automationApi, type Automation } from "@/api/work-automation";
 import { emptySpec } from "../extreme-core/automation/request";
+import { attachmentFile } from "../extreme-core/attachments/payload";
+import * as staging from "../extreme-core/attachments/staging";
+import { strFromU8, unzipSync } from "fflate";
 import type { AgentEvent, AgentSnapshot, AgentStep } from "@/api/types/agent";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { emptyServer, useDomainStore } from "@/stores/domain-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { useExtremePermissionsStore } from "@/stores/extreme-permissions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { AppTopBar } from "@/workbench/AppTopBar";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
@@ -303,7 +307,7 @@ it("同一服务器上命令失败后改法成功，下一次请求在执行前�
       await submit(holder, "帮我查一下 atlas-worker 状态");
       await flushAgent();
       const next = run.mock.calls[enabled ? 1 : 2][0];
-      expect(next.messages.some((m) => m.content.includes("service <…> status"))).toBe(enabled);
+      expect(next.messages.some((m) => m.context?.includes("service <…> status"))).toBe(enabled);
       await emitAgent({ taskId: next.taskId, kind: "finished", content: "已检查" });
       await flushAgent();
     }
@@ -379,7 +383,100 @@ it("暂停和恢复走应用内确认，旧版本的确认不再可用", async (
   }
 });
 
-it("准备自动化发布测试文件走模型，后续对话预览、修改、保存并删除同一草稿", async () => {
+it("自动化任务发布 → 提交吧保留 HTML 和十五分钟时间，草稿确认目录后才进入调度", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const rows: Automation[] = [];
+  const list = vi.spyOn(automationApi, "list").mockImplementation(async () => [...rows]);
+  const stage = vi.spyOn(staging, "stageWorkspaceAttachment").mockImplementation(async ({attachment}) =>
+    ({ ...attachment, stagedPath: "/tmp/test-staging/index.html.zip" }));
+  const verify = vi.spyOn(staging, "verifyStagedAttachment").mockResolvedValue({ok: true, integrity: "verified", sha256: "a".repeat(64)});
+  const save = vi.spyOn(automationApi, "save").mockImplementation(async (spec, dueAt, schedule, _, original) => {
+    rows[0] = { id: "release", spec, dueAt, revision: (original?.revision ?? 0) + 1,
+      status: schedule ? "scheduled" : "draft", result: "", updatedAt: Date.now() };
+    return rows[0];
+  });
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const before = useExtremeStore.getState();
+  const click = async (label: string) => {
+    const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === label);
+    expect(button, label).toBeTruthy();
+    await act(async () => button!.click());
+  };
+  channels.clear();
+  useExtremeStore.getState().enter("server-release", "demo", "session-release", "demo");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    const start = Date.now();
+    await submit(holder, "帮我创建一个 HTML 测试页面，加入自动化任务，15分钟后发布。发布前检查页面完整性，验证通过后再替换，失败则保留原版本。");
+    await flushAgent();
+    const latest = Date.now();
+    expect(rows[0]?.status).toBe("draft");
+    expect(save.mock.calls[0][2]).toBe(false);
+    const history = useExtremeStore.getState().messages;
+    expect(history[history.length - 1]?.automation?.jobId).toBe("release");
+    await submit(holder, "自动化任务还是 Shell 脚本，确认发布");
+    expect(holder.textContent).toContain("你想用 Work 自动化任务，还是只生成 Shell 脚本？");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    await click("使用 Work 自动化任务");
+    expect(holder.querySelector('section[aria-label="自动化任务预览"]')?.textContent).toContain("index.html");
+    await submit(holder, "确认发布 目录你随便弄一个即可，域名放到test.xlcig.cn");
+    await flushAgent();
+    expect(rows[0].spec).toMatchObject({ title: "发布 test.xlcig.cn", target: "", health: "" });
+    expect(holder.textContent).toContain("请回复 test.xlcig.cn 对应的站点目录");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await submit(holder, "我讲的创建自动化任务 而不是你写的这个脚本啊");
+    expect(run).not.toHaveBeenCalled();
+    await submit(holder, "自动化任务发布");
+    const cards = holder.querySelectorAll('section[aria-label="自动化任务预览"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("index.html");
+    expect(cards[0].textContent).toContain("待设置目录");
+    await submit(holder, "提交吧");
+    const dialog = () => document.querySelector('[role="dialog"]');
+    expect(dialog()?.textContent).toContain("请填写要替换的站点目录");
+    expect(dialog()?.querySelector("textarea")?.value).toContain("自动化发布测试");
+    expect(stage).not.toHaveBeenCalled();
+    expect(save.mock.calls.every(call => !call[2])).toBe(true);
+    await click("取消");
+    await submit(holder, "/opt/test-site/dist");
+    await submit(holder, "确认提交");
+    expect(dialog()?.textContent).toContain("/opt/test-site/dist");
+    await click("确认并定时发布");
+    expect(save.mock.calls.every(call => !call[2])).toBe(true);
+    const checkbox = Array.from(dialog()!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+      .find(input => input.closest("label")?.textContent?.includes("替换整个目录"))!;
+    await act(async () => checkbox.click());
+    await click("确认并定时发布");
+    const scheduled = save.mock.calls.filter(call => call[2]);
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0][4]?.id).toBe("release");
+    expect(scheduled[0][0]).toMatchObject({ kind: "deploy", serverId: "server-release",
+      target: "/opt/test-site/dist", fileName: "index.html.zip" });
+    expect(scheduled[0][1]).toBeGreaterThanOrEqual(start + 900_000);
+    expect(scheduled[0][1]).toBeLessThanOrEqual(latest + 900_000);
+    await submit(holder, "提交吧");
+    expect(save.mock.calls.filter(call => call[2])).toHaveLength(1);
+    expect(stage).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(before);
+    for (const mock of [run, stage, verify, save, list]) mock.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("自动化发布测试文件先澄清，通过对话预览、修改、保存并删除同一草稿", async () => {
+  const stage = vi.spyOn(staging, "stageWorkspaceAttachment");
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
   const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async taskId =>
     snapshot({ taskId, content: "可以准备测试页面。" }));
@@ -405,8 +502,8 @@ it("准备自动化发布测试文件走模型，后续对话预览、修改、�
     await submit(holder, text);
     await flushAgent();
     expect(save).not.toHaveBeenCalled();
-    expect(run).toHaveBeenCalledTimes(1);
-    expect(run.mock.calls[0][0].messages.some(m => m.content.includes("建立好了后 给我路径"))).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    expect(holder.textContent).toContain("要用自动化任务发布，还是只准备文件？");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     const card = () => holder.querySelector<HTMLElement>('section[aria-label="自动化任务预览"]')!;
     const click = async (label: string) => {
@@ -426,12 +523,19 @@ it("准备自动化发布测试文件走模型，后续对话预览、修改、�
     expect(card().textContent).toContain("/opt/demo/dist");
     await click("编辑并确认");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("确认并定时发布");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("使用测试页");
     await click("取消");
     expect(save).not.toHaveBeenCalled();
     await click("编辑并确认");
+    await click("使用测试页");
     await click("保存草稿");
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save.mock.calls[0][0]).toMatchObject({ kind: "deploy", title: "发布 test.example.cn", target: "/opt/demo/dist", repo: "", health: "" });
+    expect(save.mock.calls[0][0]).toMatchObject({ kind: "deploy", title: "发布 test.example.cn", target: "/opt/demo/dist", repo: "", health: "", fileName: "index.html.zip" });
+    const file = attachmentFile(save.mock.calls[0][0].attachmentId)!;
+    const zip = unzipSync(new Uint8Array(await file.arrayBuffer()));
+    expect(Object.keys(zip)).toEqual(["index.html"]);
+    expect(strFromU8(zip["index.html"])).toContain("自动化发布测试");
+    expect(stage).not.toHaveBeenCalled();
     expect(save.mock.calls[0][1]).toBeGreaterThanOrEqual(start + 600_000);
     expect(save.mock.calls[0][1]).toBeLessThanOrEqual(Date.now() + 600_000);
     expect(save.mock.calls[0][2]).toBe(false);
@@ -448,20 +552,20 @@ it("准备自动化发布测试文件走模型，后续对话预览、修改、�
     await click("确认删除任务");
     expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "draft", revision: 2 }), "delete");
     expect(holder.textContent).toContain("自动化任务已删除");
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
-    for (const mock of [run, snap, save, execute, change, list]) mock.mockRestore();
+    for (const mock of [run, snap, save, execute, change, list, stage]) mock.mockRestore();
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);
   }
 });
 
-it("查看所有服务：批次分开，批内连续命令同一行交接，反馈和输出不串任务", async () => {
+it("查看所有服务：连续批次同一行交接，反馈和输出不串任务", async () => {
   let finish!: (value: AgentSnapshot) => void;
   const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(
     () => new Promise<AgentSnapshot>((resolve) => {
@@ -483,7 +587,7 @@ it("查看所有服务：批次分开，批内连续命令同一行交接，反�
     await submit(holder, "查看所有服务");
     expect(run.mock.calls[0][0].messages.some((turn) =>
       turn.role === "system" && turn.content.includes("parallel_readonly_agents"),
-    )).toBe(true);
+    )).toBe(false);
     expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("已发送");
     const taskId = run.mock.calls[0][0].taskId;
 
@@ -568,15 +672,16 @@ it("查看所有服务：批次分开，批内连续命令同一行交接，反�
     });
     expect(holder.querySelector(".extreme-core-step-group-head")).toBe(groupHead);
     const groups = holder.querySelectorAll<HTMLButtonElement>(".extreme-core-step-group-head");
-    expect(groups).toHaveLength(2);
-    expect(groupHead!.textContent).toContain("uname -a");
-    const currentBatch = groups[1];
-    expect(currentBatch.textContent).toContain("查看进程");
+    expect(groups).toHaveLength(1);
+    expect(groupHead!.textContent).not.toContain("项成功");
+    const currentBatch = groups[0];
+    expect(currentBatch.textContent).toContain("正在执行 2 条命令");
+    expect(currentBatch.title).toContain("查看进程");
     expect(currentBatch.getAttribute("data-live-line")).toBe("true");
     expect(holder.querySelector(".extreme-core-elapsed")).toBeNull();
     expect(holder.textContent).not.toContain("已完成 0");
     expect(holder.textContent).not.toContain("最近检查");
-    expect(currentBatch.querySelector('[data-testid="step-skill"]')?.textContent).toBe("应用诊断");
+    expect(currentBatch.querySelector('[data-testid="step-skill"]')).toBeNull();
     const title = currentBatch.querySelector(".extreme-core-step-group-title");
     const output = "atlas-worker\n".repeat(800);
     await emitAgent({ taskId, kind: "tool_output", stepIndex: 1, stdout: output });
@@ -586,28 +691,38 @@ it("查看所有服务：批次分开，批内连续命令同一行交接，反�
       taskId, kind: "tool_started", stepIndex: 2, tool: "run_shell",
       skillId: "inspect", summary: "核对监听端口", command: "ss -lnt", risk: "read", state: "running",
     });
-    expect(currentBatch.querySelector(".extreme-core-step-group-title")?.textContent).toBe("核对监听端口");
-    expect(currentBatch.textContent).not.toContain("查看进程");
-    expect(currentBatch.querySelector('[data-testid="step-skill"]')?.textContent).toBe("服务器巡检");
+    expect(currentBatch.querySelector(".extreme-core-step-group-title")).toBe(title);
+    expect(currentBatch.textContent).toContain("正在执行 3 条命令");
+    expect(currentBatch.textContent).not.toContain("核对监听端口");
     await emitAgent({ taskId, kind: "tool_finished", stepIndex: 2, state: "failed", exitCode: 1, stderr: "port check unavailable" });
     await emitAgent({ taskId, kind: "tool_batch_finished" });
-    expect(currentBatch.textContent).toContain("1 项成功");
-    expect(currentBatch.textContent).toContain("1 项失败");
+    expect(currentBatch.getAttribute("data-step-indices")).toBe("0 1 2");
+    expect(currentBatch.textContent).not.toMatch(/项成功|项失败/);
+    expect(currentBatch.title).not.toMatch(/项成功|项失败/);
+    expect(currentBatch.querySelector(".thought-line__glyph")).toBeTruthy();
+    expect(currentBatch.textContent).toContain("执行了 3 条命令");
     expect(currentBatch.textContent).not.toContain("执行中");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
     expect(currentBatch.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
     expect(currentBatch.parentElement?.nextElementSibling?.textContent).toContain("正在整理结果");
     const group = currentBatch.parentElement!;
+    expect(group.textContent).not.toContain("atlas-worker");
+    await act(async () => currentBatch.click());
     expect(group.querySelector('[role="status"]:not([data-testid])')?.textContent).toBe("最近检查 · atlas-worker");
     expect(group.textContent?.match(/atlas-worker/g)).toHaveLength(1);
-    await act(async () => currentBatch.click());
     const rows = group.querySelectorAll("[data-step-part]");
-    expect(Array.from(rows, row => row.getAttribute("data-state"))).toEqual(["success", "failed"]);
-    expect(Array.from(rows, row => row.querySelector('[data-testid="step-skill"]')?.textContent)).toEqual(["应用诊断", "服务器巡检"]);
-    expect(group.textContent).not.toContain("atlas-worker");
-    await act(async () => rows[0].querySelector<HTMLButtonElement>(".extreme-core-step-head")!.click());
-    expect(rows[0].textContent).toContain("atlas-worker");
+    expect(Array.from(rows, row => row.getAttribute("data-state"))).toEqual(["success", "success", "failed"]);
+    expect(rows[0].textContent).toContain("uname -a");
+    expect(Array.from(rows, row => row.querySelector('[data-testid="step-skill"]')?.textContent)).toEqual(["命令执行", "应用诊断", "服务器巡检"]);
+    expect(rows[2].textContent).toContain("核对监听端口");
+    expect(rows[2].textContent).not.toContain("port check unavailable");
+    await act(async () => rows[2].querySelector<HTMLButtonElement>(".extreme-core-step-head")!.click());
+    expect(rows[2].textContent).toContain("port check unavailable");
     expect(rows[1].textContent).not.toContain("atlas-worker");
+    await act(async () => rows[1].querySelector<HTMLButtonElement>(".extreme-core-step-head")!.click());
+    expect(rows[0].textContent).not.toContain("atlas-worker");
+    expect(rows[1].textContent).toContain("atlas-worker");
+    expect(rows[2].textContent).not.toContain("atlas-worker");
     expect(useExtremeStore.getState().tasks[taskId].steps[1].stdout).toBe(output);
 
     // 收尾：让等待中的请求结束，避免留下轮询定时器。
@@ -626,7 +741,8 @@ it("查看所有服务：批次分开，批内连续命令同一行交接，反�
     expect(holder.textContent).not.toContain("操作记录与报告");
     expect(holder.querySelector('[data-testid="operation-feedback"]')?.textContent).toBe("待核实");
     expect(currentBatch.textContent).toContain("1 项失败");
-    expect(groupHead!.textContent).not.toContain("失败");
+    expect(groupHead).toBe(currentBatch);
+    expect(groupHead!.textContent).toContain("2 项成功");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -935,11 +1051,11 @@ it("补充发送失败：占位气泡收回，旧回复继续按原顺序输出"
 
     // 后端拒绝（任务已结束）：占位回复被收回，用户气泡标出失败并可重新发送。
     expect(holder.querySelectorAll('[data-role="assistant"]').length).toBe(assistantsBefore);
-    expect(holder.textContent).toContain("这条任务已经结束");
+    expect(holder.textContent).toContain("请检查当前任务状态后重发");
     const userBubble = Array.from(holder.querySelectorAll('[data-role="user"]')).find((node) =>
       node.textContent?.includes("只看容器里的"),
     );
-    expect(userBubble?.textContent).toContain("重新发送");
+    expect(userBubble?.textContent).toContain("重试");
 
     // 旧的流目标没有被切走：后续正文仍然写回原回复。
     await emitAgent({ taskId, kind: "text_delta", content: "失败后继续输出" });
@@ -1728,6 +1844,72 @@ it("重进时接回运行中的任务：进度、待确认都能恢复", async (
   }
 });
 
+it.each(["重进", "继续执行", "更换连接", "并发恢复"])("%s 时按实际快照接回检查点，保留进度并恢复停止入口", async (scenario) => {
+  const previous = useExtremeStore.getState();
+  const taskId = "task-checkpoint-live";
+  const sessionId = "ssh-new";
+  const live = snapshot({
+    taskId, status: "running", sessionId: scenario === "更换连接" ? "ssh-old" : sessionId,
+    runtimePhase: "model_requesting",
+    steps: [agentStep(), agentStep({ index: 1, callId: "second", command: "pwd" })],
+  });
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(live);
+  const ssh = vi.spyOn(opsApi, "sshStatus").mockResolvedValue(true);
+  const resume = vi.spyOn(opsApi, "aiAgentResume").mockRejectedValue(new Error("这条任务还在执行"));
+  const click = scenario === "继续执行" || scenario === "并发恢复";
+  if (click) snap.mockResolvedValueOnce(null);
+  if (scenario === "并发恢复") snap.mockResolvedValueOnce(null);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const language = i18n.language;
+  const state = useExtremeStore.getState;
+  try {
+    channels.clear();
+    await i18n.changeLanguage("zh-CN");
+    useExtremeStore.setState({ tasks: {}, workspaces: [], workspaceId: null });
+    state().enter("srv-recover", "server", sessionId);
+    const workspaceId = state().ensureWorkspace()!;
+    state().pushMessage({ id: "original", role: "user", text: "检查目录", taskId });
+    state().pushMessage({ id: "recovered", role: "assistant", text: "", taskId,
+      parts: [{ kind: "step", id: "first", taskId, stepIndex: 0 }] });
+    state().upsertTask({
+      id: taskId, workspaceId, serverId: "srv-recover", server: "server", sessionId, source: "agent",
+      kind: "probe", title: "检查目录", goal: "检查目录", status: "interrupted", result: "",
+      createdAt: 1, updatedAt: 2, artifacts: [],
+      steps: [{ id: "agent-0", kind: "tool", title: "检查", detail: "", sourceTool: "run_shell", state: "success" }],
+    });
+    await act(async () => root.render(<ExtremeCoreView />));
+    await flushAgent();
+    const button = () => [...holder.querySelectorAll("button")].find(item => item.textContent?.trim() === "继续执行");
+    if (click) {
+      expect(button()).toBeTruthy();
+      await act(async () => button()!.click());
+      await flushAgent();
+    }
+    expect(resume).toHaveBeenCalledTimes(scenario === "并发恢复" ? 1 : 0);
+    expect(state().tasks[taskId].status).toBe("running");
+    expect(button()).toBeUndefined();
+    expect(holder.querySelector('button[aria-label="停止"]')).toBeTruthy();
+    expect(holder.textContent).not.toContain("这条任务还在执行");
+    expect(state().messages.filter(m => m.role === "assistant")).toHaveLength(1);
+    expect(state().messages.find(m => m.id === "recovered")?.parts?.filter(p => p.kind === "step")).toHaveLength(2);
+    if (scenario === "更换连接") expect(holder.textContent).toContain("任务仍在原连接上运行");
+    await emitAgent({ taskId, kind: "finished", content: "目录已核对" });
+    await flushAgent();
+    expect(state().tasks[taskId].status).toBe("done");
+    expect(holder.querySelector('button[aria-label="停止"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(previous);
+    snap.mockRestore(); resume.mockRestore(); ssh.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
 it("重进时实时完成早于旧快照返回，卡片不会重新变成执行中", async () => {
   const taskId = "task-reattach-race";
   const sessionId = "extreme-reattach-race";
@@ -1802,8 +1984,10 @@ it("重进时发现任务已结束：补上结论与卡片", async () => {
     expect(useExtremeStore.getState().messages.find((message) => message.id === "m-reply")?.text).toContain("机器正常");
     expect(useExtremeStore.getState().messages.find((message) => message.id === "m-later-reply")?.text).toBe("后来问题的回答");
     expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("处理过程");
-    // 计数说的是真实结果，不再暴露"工具调用"这类内部说法。
-    expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("1 项成功");
+    const activity = holder.querySelector<HTMLButtonElement>(".extreme-core-agent-activity-toggle")!;
+    expect(activity.textContent).toContain("1 个操作");
+    await act(async () => activity.click());
+    expect(activity.textContent).toContain("1 项成功");
     expect(holder.textContent).not.toContain("工具调用 ·");
   } finally {
     await act(async () => root.unmount());
@@ -1964,6 +2148,83 @@ it("点击错误条的重试会先恢复断开的 SSH，再用新会话提交原
     run.mockRestore();
     connect.mockRestore();
     status.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("中断只显示一个重试入口，点击及输入继续都沿用原计划并接收提前到达的事件", async () => {
+  const previous = useExtremeStore.getState();
+  const language = i18n.language;
+  const sessionId = "resume-session";
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockImplementation(async ({ taskId }) =>
+    snapshot({ taskId, sessionId, status: "running" }));
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async (taskId) =>
+    snapshot({ taskId, sessionId, status: "running" }));
+  const ssh = vi.spyOn(opsApi, "sshStatus").mockResolvedValue(true);
+  const plan = {
+    understanding: "检查自定义服务", summary: "核对后汇总", prerequisites: [],
+    revision: 1, createdAt: 1, updatedAt: 1,
+    steps: [
+      { id: "s1", title: "读取状态", action: "读取", verify: "已读取", kind: "probe", state: "done" },
+      { id: "s2", title: "检查运行目录", action: "核对", verify: "已核对", kind: "probe", state: "pending" },
+    ],
+  };
+  const resume = vi.spyOn(opsApi, "aiAgentResume")
+    .mockImplementationOnce(async ({ taskId }) => {
+      channels.emit("agent-event", { taskId, kind: "tool_started", stepIndex: 1, callId: "next",
+        planStepId: "s2", tool: "run_shell", command: "pwd", risk: "read", state: "running" });
+      return snapshot({ taskId, sessionId, status: "running", steps: [agentStep({ planStepId: "s1" })] });
+    })
+    .mockImplementationOnce(async ({ taskId }) => snapshot({ taskId, sessionId, content: "已核对运行目录",
+      plan: { ...plan, updatedAt: 3, steps: plan.steps.map((step) => ({ ...step, state: "done" })) } }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  try {
+    channels.clear();
+    await i18n.changeLanguage("zh-CN");
+    useExtremeStore.setState({ tasks: {}, workspaces: [], workspaceId: null });
+    useExtremeStore.getState().enter("srv-resume", "server", sessionId);
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "检查自定义服务");
+    const taskId = run.mock.calls[0][0].taskId;
+    await emitAgent({ taskId, kind: "plan_updated", plan });
+    await emitAgent({ taskId, kind: "tool_started", stepIndex: 0, callId: "call-0-0",
+      planStepId: "s1", tool: "run_shell", command: "uname -a", risk: "read", state: "success" });
+    await emitAgent({ taskId, kind: "failed", message: "无法连接到模型服务：error sending request for url (https://test.invalid)" });
+    await flushAgent();
+    const retry = () => holder.querySelector<HTMLButtonElement>('[data-testid="extreme-message-interrupted"] button')!;
+    expect(retry().textContent).toBe("重试");
+    expect(holder.textContent).not.toContain("test.invalid");
+    expect(holder.textContent).toContain("还有 1 步未完成");
+    expect(holder.querySelector('[data-testid="extreme-plan-incomplete"]')).toBeNull();
+    snap.mockResolvedValueOnce(snapshot({ taskId, sessionId, status: "failed" }));
+    await act(async () => { retry().click(); retry().click(); });
+    await flushAgent();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume.mock.calls[0][0]).toMatchObject({ taskId, sessionId, serverId: "srv-resume", planRequired: true, plan });
+    expect(useExtremeStore.getState().tasks[taskId].status).toBe("running");
+    expect(useExtremeStore.getState().tasks[taskId].steps).toHaveLength(2);
+    await emitAgent({ taskId, kind: "failed", message: "HTTP 402: Insufficient Balance" });
+    await flushAgent();
+    expect(holder.textContent).toContain("余额不足");
+    expect(holder.querySelectorAll('[data-testid="extreme-message-interrupted"]')).toHaveLength(1);
+    snap.mockResolvedValueOnce(snapshot({ taskId, sessionId, status: "failed" }));
+    await submit(holder, "继续我未完成任务");
+    await flushAgent();
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(useExtremeStore.getState().tasks[taskId].status).toBe("done");
+    expect(holder.textContent).toContain("已核对运行目录");
+    expect(holder.textContent).not.toContain("从检查点继续：");
+    expect(holder.querySelector('[data-testid="extreme-message-interrupted"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(previous);
+    run.mockRestore(); snap.mockRestore(); resume.mockRestore(); ssh.mockRestore();
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);
@@ -3177,12 +3438,12 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     );
     expect(useExtremeStore.getState().chatPrefs.providerId).toBe("p1");
 
-    // 「上下文」范围与档位各是一个统一 Select（与 Prompt Bar 同一套面板）。
-    const budgetButton = composer.querySelector<HTMLButtonElement>('button[aria-label="上下文长度"]')!;
+    // 仅从上下文圆环管理范围与长度。
+    const budgetButton = composer.querySelector<HTMLButtonElement>('button[aria-label="上下文用量"]')!;
     await act(async () => budgetButton.click());
-    const budgetMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="上下文长度"]')!;
+    const budgetMenu = document.querySelector<HTMLElement>('[role="group"][aria-label="上下文长度"]')!;
     const budgetOption = (label: string) =>
-      Array.from(budgetMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')).find((node) =>
+      Array.from(budgetMenu.querySelectorAll<HTMLButtonElement>('button')).find((node) =>
         node.textContent?.includes(label),
       )!;
     await act(async () => budgetOption("600K").click());
@@ -3830,7 +4091,7 @@ it("气泡下有复制 / 引用 / 编辑，编辑与引用把文本送回输入�
 
 /* ---------------- MAX 强制计划 / 执行前说明 ---------------- */
 
-it("MAX：任务列表显示计划，说明在命令上方；同组重复事件只留一条说明", async () => {
+it("MAX：任务列表与阶段标题一致，点击计划定位，同组重复事件只留一行", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
   const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot());
   const providers = vi.spyOn(opsApi, "aiProviderList").mockResolvedValue([
@@ -3929,13 +4190,14 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
     const text = holder.textContent ?? "";
     expect(text).toContain("计划步骤");
     expect(text).toContain("检查 Nginx 配置");
-    /*
-     * 执行前说明是模型的中间叙述，默认不上屏：正文只留真实命令与结果。
-     * 需要看模型原话时在设置里把「工具详情」改成默认展开。
-     */
-    expect(text).not.toContain("先看看站点配置指向哪个目录。");
+    const explanation = holder.querySelector(".extreme-core-step-group-title");
+    expect(explanation?.textContent).toBe("检查 Nginx 配置");
+    expect(holder.querySelector(".extreme-core-step-group")?.textContent).not.toContain("先看看站点配置指向哪个目录。");
 
     // 点计划卡里的步骤：定位到聊天里对应的命令行（滚动 + 短暂高亮）。
+    const tab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
+    expect(tab.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => tab.click());
     const planStep = holder.querySelector<HTMLButtonElement>('li[data-step-id="s1"] > button');
     expect(planStep).toBeTruthy();
     await act(async () => planStep!.click());
@@ -3945,7 +4207,7 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
         holder.querySelector('[data-plan-step="s1"]'),
     ).toBeTruthy();
 
-    // 同一组的下一条命令：说明仍只存在于数据里，正文不重复铺开。
+    // 同一组的下一条命令沿用原说明，不重复挂载。
     await emitAgent({
       taskId,
       kind: "tool_started",
@@ -3960,7 +4222,8 @@ it("MAX：任务列表显示计划，说明在命令上方；同组重复事件�
       groupId: "p-s1",
     });
     await flushAgent();
-    expect(holder.textContent ?? "").not.toContain("先看看站点配置指向哪个目录。");
+    expect(holder.querySelector(".extreme-core-step-group-title")).toBe(explanation);
+    expect(holder.querySelectorAll(".extreme-core-step-group-title")).toHaveLength(1);
 
     // 真实事件推进计划步骤：计划卡上的完成数跟着变，位置不跳。
     await emitAgent({ taskId, kind: "plan_updated", plan: planOf("done") });
@@ -4051,6 +4314,233 @@ it("结束事件先到、工具结果晚到时保留终态并修正步骤", asyn
     useExtremeStore.getState().exit();
     run.mockRestore();
     snap.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("完全访问直接保存明确的偏好和记忆，权限变更和不明确的指令仍交给用户核对", async () => {
+  const before = useExtremeStore.getState();
+  const prefs = useExtremeSettingsStore.getState();
+  const permissions = useExtremePermissionsStore.getState();
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const list = vi.spyOn(opsApi, "extremeMemoryList").mockResolvedValue([]);
+  const save = vi.spyOn(opsApi, "extremeMemorySave").mockResolvedValue(undefined);
+  channels.clear();
+  useExtremeSettingsStore.getState().update({ autoReconnect: true, maxRounds: 40 });
+  useExtremeStore.getState().enter("direct", "direct", "session-direct", "test");
+  const owner = useExtremeStore.getState().ensureWorkspace()!;
+  permissions.setWorkspaceMode(owner, "full");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "帮我关闭自动重连，把最大执行轮数改成60轮");
+    expect(useExtremeSettingsStore.getState()).toMatchObject({ autoReconnect: false, maxRounds: 60 });
+    expect(holder.textContent).toContain("已应用设置");
+    expect(holder.textContent).not.toContain("确认 Work 设置");
+    await submit(holder, "添加记忆：部署前核对当前分支");
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "部署前核对当前分支" }));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await submit(holder, "把最大轮数设置为13轮");
+    expect(holder.textContent).toContain("确认 Work 设置");
+    expect(useExtremeSettingsStore.getState().maxRounds).toBe(60);
+    await submit(holder, "取消");
+    await submit(holder, "关闭删除前备份");
+    expect(holder.textContent).toContain("确认 Work 设置");
+    expect(useExtremePermissionsStore.getState().backup).toEqual(permissions.backup);
+    await submit(holder, "取消");
+    await act(async () => permissions.setWorkspaceMode(owner, "ask"));
+    await submit(holder, "打开自动重连");
+    expect(holder.textContent).toContain("确认 Work 设置");
+    expect(useExtremeSettingsStore.getState().autoReconnect).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    permissions.resetWorkspaceMode(owner);
+    useExtremeStore.setState(before);
+    useExtremeSettingsStore.getState().update(prefs);
+    useExtremePermissionsStore.setState(permissions);
+    for (const mock of [run, list, save]) mock.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("Work 对话修改本机设置时先预览并确认，取消和跨任务不写入", async () => {
+  const before = useExtremeStore.getState();
+  const initial = useExtremeSettingsStore.getState();
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  useExtremeSettingsStore.getState().update({ autoReconnect:true, maxRounds:40 });
+  channels.clear();
+  useExtremeStore.getState().enter("local-test-a", "a", "session-test-a", "a");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "帮我关闭自动重连，把最大执行轮数改成60轮");
+    expect(holder.textContent).toContain("确认 Work 设置");
+    expect(useExtremeSettingsStore.getState().autoReconnect).toBe(true);
+    await submit(holder,"确认修改");
+    expect(useExtremeSettingsStore.getState()).toMatchObject({autoReconnect:false,maxRounds:60});
+    await submit(holder, "打开自动重连");
+    await submit(holder, "取消");
+    expect(useExtremeSettingsStore.getState().autoReconnect).toBe(false);
+    await submit(holder, "查看最大执行轮数");
+    expect(holder.textContent).toContain("60 轮");
+    await submit(holder, "把当前会话改名为 DemoABC");
+    await submit(holder, "确认");
+    expect(useExtremeStore.getState().workspaces.find(w=>w.id===useExtremeStore.getState().workspaceId)?.title).toBe("DemoABC");
+    await submit(holder, "开启自动重连");
+    await act(async () => useExtremeStore.getState().enter("local-test-b", "b", "session-test-b", "b"));
+    expect(holder.textContent).not.toContain("确认 Work 设置");
+    expect(useExtremeSettingsStore.getState().autoReconnect).toBe(false);
+    await submit(holder,"打开权限设置");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("执行权限");
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(before);
+    useExtremeSettingsStore.getState().update(initial);
+    run.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("在对话中选择内容并保存记忆，记忆正文中的配置要求不会被执行", async () => {
+  const before = useExtremeStore.getState();
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const list = vi.spyOn(opsApi, "extremeMemoryList").mockResolvedValue([]);
+  const save = vi.spyOn(opsApi, "extremeMemorySave").mockResolvedValue(undefined);
+  channels.clear();
+  useExtremeStore.getState().enter("memory-test", "a", "session-memory", "a");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "/设置");
+    expect(holder.textContent).toContain("你想修改哪项 Work 设置");
+    await submit(holder, "自动重连");
+    expect(holder.textContent).toContain("确认 Work 设置");
+    await submit(holder, "取消");
+    const content = "关闭自动重连之前，先核对时间 12:00。";
+    await submit(holder, "添加一条记忆：" + content);
+    const input = document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea');
+    expect(input?.value).toBe(content);
+    expect(save).not.toHaveBeenCalled();
+    const form = input!.closest('[role="dialog"]')!;
+    const add = [...form.querySelectorAll<HTMLButtonElement>("button")]
+      .find(el => el.textContent?.trim() === "添加记忆");
+    expect(add).toBeDefined();
+    await act(async () => add!.click());
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ content, source: "user", scope: "global" }));
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(before);
+    run.mockRestore();
+    list.mockRestore();
+    save.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("把这个密钥添加到设置的 Git 密钥时核对仓库和远端路径，不发给服务器代理", async () => {
+  const before = useExtremeStore.getState();
+  const previousServers = useDomainStore.getState().servers;
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const save = vi.spyOn(opsApi, "saveGitGrant").mockResolvedValue(undefined);
+  const test = vi.spyOn(opsApi, "testGitGrant").mockResolvedValue(undefined);
+  const path = "/home/ops/.ssh/id_ed25519";
+  const repo = "git@git.example.org:team/web.git";
+  const serverId = "server-grant-chat";
+  channels.clear();
+  useDomainStore.setState({ servers: [{ ...emptyServer(), id: serverId, name: "demo", host: "host", username: "ops" }] });
+  useExtremeStore.getState().enter(serverId, "demo", "grant-session", "host");
+  useExtremeStore.getState().pushMessage({ id: "git-prev", role: "assistant",
+    text: "私钥 " + path + "，公钥 " + path + ".pub，仓库 " + repo + "。" });
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "帮我把这个密钥添加到设置的git密钥里面。");
+    const form = document.querySelector<HTMLFormElement>("#git-grant-form")!;
+    expect(form).toBeTruthy();
+    expect(form.querySelector('input[type="password"]')).toBeNull();
+    expect([...form.querySelectorAll("input")].map(i => i.value)).toEqual(expect.arrayContaining([path, repo]));
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(save).toHaveBeenCalledExactlyOnceWith({ id: undefined, serverId, repository: repo, sshKeyPath: path, username: "git", allowPush: false });
+    expect(holder.textContent).toContain("Git 授权已保存");
+    expect(test).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(before);
+    useDomainStore.setState({ servers: previousServers });
+    for (const mock of [run, save, test]) mock.mockRestore();
+    vi.unstubAllGlobals();
+    channels.clear();
+    await i18n.changeLanguage(language);
+  }
+});
+
+it("自动化意图不清时先询问，选择只生成 Shell 脚本后本轮不提供操作工具", async () => {
+  const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot({ content: "脚本内容" }));
+  const save = vi.spyOn(automationApi, "save");
+  const list = vi.spyOn(automationApi, "list").mockResolvedValue([]);
+  const language = i18n.language;
+  const before = useExtremeStore.getState();
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  channels.clear();
+  useExtremeStore.getState().enter("script-server", "demo", "script-session", "demo");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "创建一个自动化任务脚本，15分钟后发布 HTML");
+    const select = [...holder.querySelectorAll("button")].find(b => b.textContent === "只生成 Shell 脚本");
+    expect(select).toBeTruthy();
+    await act(async () => select!.click());
+    const draft = holder.querySelector("textarea")!.value;
+    expect(draft).toContain("只生成 Shell 脚本代码");
+    expect(run).not.toHaveBeenCalled();
+    await submit(holder, draft);
+    await flushAgent();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][0]).toMatchObject({
+      permissionMode: "readonly", enabledBuiltins: [], enabledMcpTools: [], allowSudo: false,
+    });
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(before);
+    for (const mock of [run, snap, save, list]) mock.mockRestore();
     vi.unstubAllGlobals();
     channels.clear();
     await i18n.changeLanguage(language);

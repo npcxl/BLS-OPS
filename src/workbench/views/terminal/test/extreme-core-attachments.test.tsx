@@ -250,7 +250,7 @@ it("远程附件：选中 → 发送后气泡留文件、请求带路径；同�
     await submit(holder, "看一下这个配置");
     await flush();
     expect(run).toHaveBeenCalledTimes(1);
-    const first = run.mock.calls[0][0].messages.map((item) => item.content).join("\n");
+    const first = run.mock.calls[0][0].messages.flatMap(item => [item.content, item.context]).join("\n");
     expect(first).toContain(PATH);
 
     // 气泡上仍是这个文件；勾选已经消费掉（输入框不再挂着它）。
@@ -269,7 +269,7 @@ it("远程附件：选中 → 发送后气泡留文件、请求带路径；同�
     await submit(holder, "再看一遍");
     await flush();
     expect(run).toHaveBeenCalledTimes(2);
-    const second = run.mock.calls[1][0].messages.map((item) => item.content).join("\n");
+    const second = run.mock.calls[1][0].messages.flatMap(item => [item.content, item.context]).join("\n");
     expect(second).toContain(PATH);
   } finally {
     await act(async () => root.unmount());

@@ -43,6 +43,8 @@ pub(crate) const MONITOR_CHANNELS: usize = 2;
 /// never block input, resize or keepalive on another. The registry below is
 /// only ever held long enough to look a session up.
 pub(crate) struct SshSession {
+    // Identity of the actual final SSH hop, independent of editable server records.
+    pub(crate) endpoint: (String, u16, String, String),
     pub(crate) handle: client::Handle<ClientHandler>,
     pub(crate) monitor_slots: tokio::sync::Semaphore,
     pub(crate) serial_monitor: AtomicBool,
@@ -123,7 +125,18 @@ impl SshSession {
     /// returning. The whole call is bounded by `timeout` and is cancelled the
     /// moment the session is disconnected.
     pub(crate) async fn exec(&self, command: &str, timeout: Duration) -> Result<ExecOutput> {
-        self.exec_inner(command, timeout, None, false).await
+        self.exec_inner(command, timeout, None, false, None).await
+    }
+
+    /// Non-PTY, no live output forwarding. Private input never enters shell arguments.
+    pub(crate) async fn exec_private(
+        &self,
+        command: &str,
+        timeout: Duration,
+        input: Vec<u8>,
+    ) -> Result<ExecOutput> {
+        self.exec_inner(command, timeout, None, false, Some(input))
+            .await
     }
 
     pub(crate) async fn exec_monitor(
@@ -131,7 +144,7 @@ impl SshSession {
         command: &str,
         timeout: Duration,
     ) -> Result<ExecOutput> {
-        self.exec_inner(command, timeout, None, true).await
+        self.exec_inner(command, timeout, None, true, None).await
     }
 
     /// 与 [`Self::exec`] 相同，但把读到的每一段**实时**送给 `sink`。
@@ -144,7 +157,8 @@ impl SshSession {
         timeout: Duration,
         sink: tokio::sync::mpsc::UnboundedSender<ExecChunk>,
     ) -> Result<ExecOutput> {
-        self.exec_inner(command, timeout, Some(sink), false).await
+        self.exec_inner(command, timeout, Some(sink), false, None)
+            .await
     }
 
     async fn exec_inner(
@@ -153,6 +167,7 @@ impl SshSession {
         timeout: Duration,
         sink: Option<tokio::sync::mpsc::UnboundedSender<ExecChunk>>,
         monitor: bool,
+        private_input: Option<Vec<u8>>,
     ) -> Result<ExecOutput> {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut closed = self.closed.subscribe();
@@ -234,6 +249,10 @@ impl SshSession {
             )
             .await??;
 
+            if let Some(input) = private_input {
+                timed(channel.data_bytes(input), deadline, &mut closed, timeout).await??;
+                timed(channel.eof(), deadline, &mut closed, timeout).await??;
+            }
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let mut exit_code = None;

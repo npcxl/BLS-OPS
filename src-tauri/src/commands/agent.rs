@@ -4,8 +4,7 @@
 //! * `agent_start`    —— 启动多轮循环，**立刻返回初始快照**（循环在后台跑）；
 //! * `agent_snapshot` —— 前端重进 / 轮询时恢复卡片与当前进度；
 //! * `agent_approve`  —— 对挂起中的写 / 危险操作表态（不点就永远不执行）；
-//! * `agent_steer`    —— 运行中补一句要求：下一步开始前交给模型；正在等确认的
-//!   那一步先撤回，按新要求重新评估；
+//! * `agent_steer` —— 在安全边界补充要求，已挂起的审批和提问只接受明确决定。
 //! * `agent_cancel`   —— 置停止标记（当前命令跑完才停，语义同 `ai_chat_cancel`）。
 //!
 //! 这里不做业务判断：校验、命令构造、风险与上限都在 `crate::agent` 里，
@@ -33,6 +32,8 @@ use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
 pub struct AgentTurnInput {
+    #[serde(default)]
+    pub context: Option<String>,
     pub role: String,
     pub content: String,
 }
@@ -210,9 +211,23 @@ pub async fn agent_start(
         messages: request
             .messages
             .into_iter()
-            .map(|turn| AgentTurn {
-                role: turn.role,
-                content: turn.content,
+            .flat_map(|turn| {
+                let mut turns = Vec::new();
+                if turn.role == "user" {
+                    if let Some(data) = turn.context.filter(|data| !data.trim().is_empty()) {
+                        turns.push(AgentTurn {
+                            role: "context".into(),
+                            content: data,
+                        });
+                    }
+                }
+                if matches!(turn.role.as_str(), "system" | "user" | "assistant") {
+                    turns.push(AgentTurn {
+                        role: turn.role,
+                        content: turn.content,
+                    });
+                }
+                turns
             })
             .collect(),
         reasoning_effort: request.reasoning_effort,
@@ -351,6 +366,7 @@ fn checkpoint_steps(plan_json: &str) -> Vec<AgentStep> {
                     "run_shell".to_string()
                 },
                 skill_id: item["skillId"].as_str().map(str::to_string),
+                plan_step_id: item["planStepId"].as_str().map(str::to_string),
                 path: item["remotePath"].as_str().map(str::to_string),
                 risk: item["risk"].as_str().unwrap_or("read").to_string(),
                 state: if interrupted {
@@ -420,20 +436,27 @@ fn resume_step_line(step: &AgentStep) -> String {
     } else {
         step.tool.clone()
     };
-    text.chars().take(100).collect()
+    let label: String = text.chars().take(100).collect();
+    match step.plan_step_id.as_deref() {
+        Some(id) => format!("[{id}] {label}"),
+        None => label,
+    }
 }
 
 /// 给模型的检查点说明：做了什么、断在哪、恢复时必须先核对。
 fn resume_brief(record: &ExtremeTaskRecord, steps: &[AgentStep], cwd: &str, lang: Lang) -> String {
     let total = steps.len();
-    let done = steps
-        .iter()
-        .filter(|step| matches!(step.state.as_str(), "success" | "skipped"))
-        .count();
+    let done = steps.iter().filter(|step| step.state == "success").count();
     let point = steps
-        .iter()
-        .find(|step| matches!(step.state.as_str(), "failed" | "running" | "waiting"))
-        .map(|step| format!("#{} {}", step.index + 1, resume_step_line(step)))
+        .last()
+        .map(|step| {
+            format!(
+                "#{} [{}] {}",
+                step.index + 1,
+                step.state,
+                resume_step_line(step)
+            )
+        })
         .unwrap_or_else(|| match lang {
             Lang::Zh => "最后一步之后".to_string(),
             Lang::En => "after the last step".to_string(),
@@ -458,9 +481,9 @@ fn resume_brief(record: &ExtremeTaskRecord, steps: &[AgentStep], cwd: &str, lang
              Recent steps (newest first):\n{}\nInterruption point: {}\n\n\
              Resume rules:\n\
              1. First use **read-only commands only** to check whether the completed steps are still in effect (file content / service state / port); never redo a step that already took effect;\n\
-             2. Continue from the first unfinished or failed step;\n\
+             2. Follow the original plan from the first unresolved goal. An earlier failed attempt may already have been resolved. If all goals are verified, finish the reply;\n\
              3. If the check shows a step did not actually take effect, run it again and say so in the conclusion;\n\
-             4. One operation may have been waiting for confirmation when it stopped: it **did not run**; re-propose it if needed and wait for approval;\n\
+             4. Verify uncertain outcomes before any change. Never reuse an earlier approval or retry a denied operation without fresh permission;\n\
              5. After completing or changing anything, run a read-only verification; if it cannot be verified, say so explicitly.",
             record.goal,
             record.server,
@@ -477,9 +500,9 @@ fn resume_brief(record: &ExtremeTaskRecord, steps: &[AgentStep], cwd: &str, lang
          最近步骤（从新到旧）：\n{}\n中断点：{}\n\n\
          恢复规则：\n\
          1. 先**只用只读命令**核对已完成步骤是否仍然生效（文件内容 / 服务状态 / 端口），不要重做已经生效的步骤；\n\
-         2. 从第一条未完成或失败的步骤继续；\n\
+         2. 按原计划从首个尚未达成的目标继续。早先失败的尝试可能已被后续操作解决。目标均已验证时直接补完答复；\n\
          3. 如果核对发现某一步其实没有生效，再执行它，并在结论里说明；\n\
-         4. 中断时可能有一条操作正在等你确认：它**没有执行**，需要就重新提出并等确认；\n\
+         4. 结果不明的操作先核实再变更，不得沿用旧审批，已拒绝的操作未经重新授权不得重试；\n\
          5. 完成或修改后必须做一次只读验证；无法验证就明确说未验证。",
         record.goal,
         record.server,
@@ -555,6 +578,27 @@ pub async fn agent_resume(
                 ),
             )
         })?;
+    if let Some(expected) = record.server_id.as_deref().filter(|id| !id.is_empty()) {
+        let connected_server = state.db.open().ok().and_then(|conn| {
+            conn.query_row(
+                "SELECT server_id FROM ssh_sessions WHERE id = ?1",
+                [&request.session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        });
+        if request.server_id.as_deref() != Some(expected)
+            || connected_server.as_deref() != Some(expected)
+        {
+            return Err(OpsError::new(
+                "ssh",
+                ui(
+                    "无法确认当前连接属于原任务的服务器，请重新连接后重试。",
+                    "Cannot verify the original task's server. Reconnect before retrying.",
+                ),
+            ));
+        }
+    }
     if record.status == "success" {
         return Err(OpsError::new(
             "ai",
@@ -997,6 +1041,7 @@ mod tests {
             {
                 "kind": "tool",
                 "title": "重启 nginx",
+                "planStepId": "s1",
                 "command": "systemctl restart nginx",
                 "risk": "write",
                 "state": "success",
@@ -1020,6 +1065,8 @@ mod tests {
         assert_eq!(steps.len(), 2, "部署步骤不混进 Agent 恢复");
         assert_eq!(steps[0].state, "success");
         assert_eq!(steps[0].command, "systemctl restart nginx");
+        assert_eq!(steps[0].plan_step_id.as_deref(), Some("s1"));
+        assert!(super::resume_step_line(&steps[0]).starts_with("[s1] "));
         assert_eq!(steps[1].tool, "write_file");
         // 中断时还在 running：标成失败并写清"可能已生效，先核对"。
         assert_eq!(steps[1].state, "failed");

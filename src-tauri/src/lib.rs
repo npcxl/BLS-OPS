@@ -44,6 +44,7 @@ mod extreme_chat_archive_servers;
 mod extreme_chat_archive_tests;
 /// journald log querying (P3-1.2).
 pub mod journal;
+mod git_access;
 mod keyring;
 /// MCP 服务管理 + 最小客户端（stdio / HTTP JSON-RPC）。
 pub mod mcp;
@@ -312,6 +313,10 @@ pub fn run() {
             // credentials — note: there is deliberately no way to read a secret
             // back into the WebView.
             commands::credential_list,
+            commands::git_grant_list,
+            commands::git_grant_save,
+            commands::git_grant_delete,
+            commands::git_grant_test,
             commands::credential_save,
             commands::credential_delete,
             // 私钥文件导入：受限读取（大小 + 私钥格式），只返回内容、不落库。

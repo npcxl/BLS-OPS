@@ -116,7 +116,7 @@ function attachments(): ExtremeAttachment[] {
   }));
 }
 
-it("上传结果挂在操作链下面，不再变成用户气泡，模型拿到真实回执并继续", async () => {
+it("先暂存附件，传递核实的路径，旧上传标记不触发重复传输", async () => {
   // `aiAgentRun` 只负责"启动"：真正结束由 `finished` 事件驱动。
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
   const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(snapshot());
@@ -155,7 +155,7 @@ it("上传结果挂在操作链下面，不再变成用户气泡，模型拿到�
     await submit(holder, "把这三个文件传到服务器上");
 
     const taskId = run.mock.calls[0][0].taskId;
-    // 模型先回一句人话 + 请求上传，随后由平台执行、把回执交给它继续。
+    // 兼容仍输出旧标记的模型。
     await emitAgent({
       taskId,
       kind: "finished",
@@ -173,32 +173,14 @@ it("上传结果挂在操作链下面，不再变成用户气泡，模型拿到�
     // 动作标记本身也不该留在气泡里。
     expect(holder.textContent).not.toContain("[[upload]]");
 
-    // 2) 操作链下面只有一行上传结果，目录可点。
     expect(write).toHaveBeenCalledTimes(3);
-    // 自动暂存已经传过：这次 [[upload]] 只核验并复用，不再重传。
-    expect(holder.textContent).toContain("复用 3 个");
-    expect(holder.querySelectorAll(".extreme-core-report")).toHaveLength(1);
-    const path = holder.querySelector(".extreme-core-report-path");
-    expect(path?.textContent).toContain("/.bls-ops/staging/");
-
-    // 3) 模型拿到了真实回执，并且续跑仍挂在同一个 taskId 上。
-    expect(run).toHaveBeenCalledTimes(2);
-    const followUp = run.mock.calls[1][0];
-    expect(followUp.taskId).toBe(taskId);
-    expect(
-      followUp.messages.some((message: { content: string }) =>
-        message.content.includes("复用 3 个"),
-      ),
-    ).toBe(true);
-    await emitAgent({ taskId, kind: "text_delta", content: "正在检查上传结果。[[up" });
-    const replies = useExtremeStore.getState().messages.filter((message) => message.role === "assistant");
-    expect(replies[0]?.text).toBe("先把文件传上去，我接着分析目录结构。");
-    expect(replies[1]?.text).toBe("正在检查上传结果。");
-    await emitAgent({ taskId, kind: "text_delta", content: 'load]]\n<tool name="run_shell">{"command":"ls"}' });
-    expect(holder.textContent).not.toContain('{"command":"ls"}');
-    await emitAgent({ taskId, kind: "finished", content: "上传后的文件已检查。", model: "test-model" });
-    expect(ssh).toHaveBeenCalled();
-    expect(snap).toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenCalledTimes(1);
+    const turns = run.mock.calls[0][0].messages;
+    const user = turns[turns.length - 1];
+    expect(user.content).toBe("把这三个文件传到服务器上");
+    expect(user.context).toContain("/.bls-ops/staging/");
+    expect(holder.textContent).toContain("先把文件传上去");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -224,9 +206,9 @@ it("上传失败：步骤自己写清原因，用户正在输入的草稿不动"
     }
     return { stdout: "no", stderr: "", exit_code: 0, truncated: false };
   });
-  const write = vi
-    .spyOn(opsApi, "sftpWriteChunk")
-    .mockRejectedValue(new Error("Permission denied"));
+  let rejectWrite!: (error: Error) => void;
+  const write = vi.spyOn(opsApi, "sftpWriteChunk").mockImplementation(() =>
+    new Promise<number>((_, reject) => { rejectWrite = reject; }));
   const finish = vi.spyOn(opsApi, "sftpStageFinish").mockResolvedValue(undefined);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
@@ -240,7 +222,8 @@ it("上传失败：步骤自己写清原因，用户正在输入的草稿不动"
   try {
     await act(async () => root.render(<ExtremeCoreView />));
     await submit(holder, "把这三个文件传到服务器上");
-    const taskId = run.mock.calls[0][0].taskId;
+    await flush();
+    expect(write).toHaveBeenCalled();
 
     // 用户已经在写下一句话了，上传失败不能把它清掉。
     const textarea = holder.querySelector("textarea")!;
@@ -252,27 +235,13 @@ it("上传失败：步骤自己写清原因，用户正在输入的草稿不动"
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
-    await emitAgent({
-      taskId,
-      kind: "finished",
-      content: "先上传。\n[[upload]]",
-      model: "test-model",
-    });
+    await act(async () => rejectWrite(new Error("Permission denied")));
     await flush();
-
-    expect(holder.querySelectorAll(".extreme-core-report")).toHaveLength(1);
     expect(holder.textContent).toContain("上传失败");
     expect(holder.textContent).toContain("Permission denied");
     expect(textarea.value).toBe("写了一半的话");
-
-    // 回执照样交给模型：它知道文件没上去，可以换方案。
-    expect(run).toHaveBeenCalledTimes(2);
-    const followUp = run.mock.calls[1][0];
-    expect(
-      followUp.messages.some((message: { content: string }) =>
-        message.content.includes("Permission denied"),
-      ),
-    ).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -391,14 +360,8 @@ it("模型输出 [[start]] 不能替用户按下执行键", async () => {
     // 计划步骤一条都没执行。
     const executed = ssh.mock.calls.map((call) => String(call[1]));
     expect(executed.some((command) => command.includes("docker compose up"))).toBe(false);
-    // 模型收到的是"请用户确认"，不是"已执行"。
-    expect(run).toHaveBeenCalledTimes(2);
-    const followUp = run.mock.calls[1][0];
-    expect(
-      followUp.messages.some((message: { content: string }) =>
-        message.content.includes("计划还没有得到用户确认"),
-      ),
-    ).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(holder.textContent).not.toContain("[[start]]");
   } finally {
     await act(async () => root.unmount());
     holder.remove();

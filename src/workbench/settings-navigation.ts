@@ -2,9 +2,10 @@ import { create } from "zustand";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { SettingsCategory } from "./settings-context-sidebar";
 
-export type SettingsPageCategory = SettingsCategory | "release-notes";
+export type SettingsPageCategory = SettingsCategory | "release-notes" | "keys";
 export type ExtremeSettingsCategory =
   | "models"
+  | "keys"
   | "conversation"
   | "execution"
   | "notifications"

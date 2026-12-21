@@ -85,6 +85,7 @@ pub async fn ai_provider_models(
     } else {
         None
     };
+    let saved = existing.is_some() && api_key.as_deref().unwrap_or_default().trim().is_empty();
     let mut config =
         existing.unwrap_or_else(|| AiProviderConfig::new("draft", "draft", AppDb::now()));
     let key = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
@@ -108,17 +109,17 @@ pub async fn ai_provider_models(
         None => return Err(invalid("请先填写 API Key")),
     };
     // 编辑草稿不能覆盖已保存连接的目录，即使地址相同也可能正在试用另一把密钥。
-    let saved = base_url.is_none() && api_key.is_none();
     // 目录请求不依赖模型名。占位值仅用于通过通用客户端的构造校验。
     config.model = "catalog".into();
     let client =
-        OpenAiCompatibleAdvisor::new(config, key).map_err(|e| invalid(e.user_message()))?;
-    let result = if saved {
-        client.list_saved_models().await
-    } else {
-        client.list_models().await
-    };
-    result.map_err(|e| OpsError::new("io", e.code()))
+        OpenAiCompatibleAdvisor::new(config.clone(), key).map_err(|e| invalid(e.user_message()))?;
+    if !saved {
+        return client.list_models().await.map_err(|e| OpsError::new("io", e.code()));
+    }
+    let catalog = client.list_saved_models().await.map_err(|e| OpsError::new("io", e.code()))?;
+    let conn = state.db.open().map_err(store_error)?;
+    db::save_model_catalog(&conn, &config, &catalog).map_err(store_error)?;
+    Ok(catalog.ids)
 }
 
 /// 保存（新建或更新）。
@@ -191,6 +192,7 @@ pub async fn ai_provider_save(
             ..existing
         },
         None => AiProviderConfig {
+            catalog: None,
             id: id.clone(),
             name: request.name.clone(),
             provider_kind: request.provider_kind,
@@ -231,7 +233,8 @@ pub async fn ai_provider_save(
     if !config.enabled {
         config.is_default = false;
     }
-    db::upsert_provider(&conn, &config).map_err(store_error)?;
+    let new_key = request.api_key.as_deref().is_some_and(|key| !key.trim().is_empty());
+    db::save_provider_config(&conn, &config, new_key).map_err(store_error)?;
     if config.is_default {
         db::set_default_provider(&conn, &config.id).map_err(store_error)?;
     }
@@ -246,7 +249,8 @@ pub async fn ai_provider_save(
             config.provider_kind.as_str()
         ),
     );
-    Ok(view(&config))
+    let saved = db::get_provider(&conn, &id).map_err(store_error)?;
+    Ok(view(saved.as_ref().unwrap_or(&config)))
 }
 
 /// 删除。`delete_secret` 由用户在界面上显式决定（默认不删，避免误伤）。
@@ -377,6 +381,7 @@ pub async fn ai_provider_test_draft(
 
     let now = AppDb::now();
     let config = AiProviderConfig {
+        catalog: None,
         id: request
             .id
             .clone()

@@ -17,8 +17,41 @@ use keyring::Entry;
 #[cfg(not(target_os = "macos"))]
 const SERVICE: &str = "ops-workbench";
 
-#[cfg(not(target_os = "macos"))]
+// Git grants have their own access checks. Generic credential references (for
+// example deployment secrets) must not be able to resolve, replace or delete one.
+fn check_general_account(id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !id.trim().to_ascii_lowercase().starts_with("git-grant:"),
+        "Reserved credential"
+    );
+    Ok(())
+}
+
 pub fn save_secret(secret_id: &str, secret: &str) -> Result<String> {
+    check_general_account(secret_id)?;
+    save_entry(secret_id, secret)
+}
+
+pub fn read_secret(secret_id: &str) -> Result<String> {
+    check_general_account(secret_id)?;
+    read_entry(secret_id)
+}
+
+pub fn delete_secret(secret_id: &str) -> Result<()> {
+    check_general_account(secret_id)?;
+    delete_entry(secret_id)
+}
+
+pub(crate) fn save_git_secret(id: &str, secret: &str) -> Result<String> {
+    save_entry(&format!("git-grant:{id}"), secret)
+}
+
+pub(crate) fn read_git_secret(id: &str) -> Result<String> {
+    read_entry(&format!("git-grant:{id}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn save_entry(secret_id: &str, secret: &str) -> Result<String> {
     let entry = Entry::new(SERVICE, secret_id).map_err(|error| anyhow!(error.to_string()))?;
     entry
         .set_password(secret)
@@ -27,7 +60,7 @@ pub fn save_secret(secret_id: &str, secret: &str) -> Result<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn read_secret(secret_id: &str) -> Result<String> {
+fn read_entry(secret_id: &str) -> Result<String> {
     let entry = Entry::new(SERVICE, secret_id).map_err(|error| anyhow!(error.to_string()))?;
     entry
         .get_password()
@@ -35,7 +68,7 @@ pub fn read_secret(secret_id: &str) -> Result<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn delete_secret(secret_id: &str) -> Result<()> {
+fn delete_entry(secret_id: &str) -> Result<()> {
     let entry = Entry::new(SERVICE, secret_id).map_err(|error| anyhow!(error.to_string()))?;
     entry
         .delete_credential()
@@ -44,19 +77,31 @@ pub fn delete_secret(secret_id: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn save_secret(secret_id: &str, secret: &str) -> Result<String> {
+fn save_entry(secret_id: &str, secret: &str) -> Result<String> {
     local_vault::global_save(secret_id, secret)?;
     Ok(secret_id.to_string())
 }
 
 #[cfg(target_os = "macos")]
-pub fn read_secret(secret_id: &str) -> Result<String> {
+fn read_entry(secret_id: &str) -> Result<String> {
     local_vault::global_read(secret_id)
 }
 
 #[cfg(target_os = "macos")]
-pub fn delete_secret(secret_id: &str) -> Result<()> {
+fn delete_entry(secret_id: &str) -> Result<()> {
     local_vault::global_delete(secret_id)
+}
+
+// A restored database may refer to a key that isn't on this device.
+pub(crate) fn delete_git_secret(id: &str) -> Result<()> {
+    let account = format!("git-grant:{id}");
+    #[cfg(target_os = "macos")]
+    return delete_entry(&account);
+    #[cfg(not(target_os = "macos"))]
+    match Entry::new(SERVICE, &account)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(anyhow!(error.to_string())),
+    }
 }
 
 /// 应用私有目录加密凭据库（macOS 运行时使用；全平台编译以便在任意系统上运行单测）。

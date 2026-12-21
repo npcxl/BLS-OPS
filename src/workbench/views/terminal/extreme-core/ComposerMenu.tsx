@@ -36,6 +36,8 @@ export function ComposerMenu({
   label,
   opaque = false,
   placement = "top",
+  align = "start",
+  focusOnOpen = false,
   children,
 }: {
   open: boolean;
@@ -46,6 +48,9 @@ export function ComposerMenu({
   opaque?: boolean;
   /** 默认向上展开（输入框在窗口底部）；左栏筛选等顶部入口用 `bottom`。 */
   placement?: "top" | "bottom";
+  align?: "start" | "end";
+  /** Keyboard activation should make the portal's controls reachable without traversing the window. */
+  focusOnOpen?: boolean;
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -57,7 +62,8 @@ export function ComposerMenu({
       const rect = anchor?.getBoundingClientRect();
       if (!rect) return;
       const width = Math.min(MENU_WIDTH, window.innerWidth - EDGE * 2);
-      const left = Math.max(EDGE, Math.min(rect.left, window.innerWidth - width - EDGE));
+      const start = align === "end" ? rect.right - width : rect.left;
+      const left = Math.max(EDGE, Math.min(start, window.innerWidth - width - EDGE));
       if (placement === "bottom") {
         const top = rect.bottom + GAP;
         setPosition({
@@ -83,7 +89,14 @@ export function ComposerMenu({
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [open, anchor, placement]);
+  }, [open, anchor, placement, align]);
+
+  const visible = open && Boolean(position);
+  useLayoutEffect(() => {
+    if (visible && focusOnOpen) {
+      panelRef.current?.focus({ preventScroll: true });
+    }
+  }, [visible, focusOnOpen]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -95,6 +108,7 @@ export function ComposerMenu({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
+      if (panelRef.current?.contains(document.activeElement)) anchor?.focus({ preventScroll: true });
       onClose();
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -110,6 +124,8 @@ export function ComposerMenu({
   return createPortal(
     <div
       ref={panelRef}
+      tabIndex={focusOnOpen ? -1 : undefined}
+      onClick={event => event.stopPropagation()}
       role="menu"
       aria-label={label}
       className="page-overlay-surface overlay-enter fixed overflow-y-auto rounded-xl border border-line/70 p-1.5 backdrop-blur-md"

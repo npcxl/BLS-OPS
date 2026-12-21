@@ -98,6 +98,7 @@ function ToggleRow({
 }
 
 export function ExtremePermissionsPage({
+  initialCategory,
   workspaceId,
   workspaceTitle,
   serverId,
@@ -106,6 +107,7 @@ export function ExtremePermissionsPage({
   onRestoreBackup,
 }: {
   workspaceId: string | null;
+  initialCategory?: PermissionsCategory;
   workspaceTitle?: string;
   serverId: string | null;
   serverName?: string;
@@ -114,7 +116,7 @@ export function ExtremePermissionsPage({
   onRestoreBackup: (backupPath: string, originalPath: string) => void;
 }) {
   const { t } = useTranslation();
-  const [category, setCategory] = useState<PermissionsCategory>("execution");
+  const [category, setCategory] = useState<PermissionsCategory>(initialCategory ?? "execution");
   const defaultMode = useExtremePermissionsStore((state) => state.defaultMode);
   const byServer = useExtremePermissionsStore((state) => state.byServer);
   const byWorkspace = useExtremePermissionsStore((state) => state.byWorkspace);

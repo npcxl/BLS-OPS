@@ -3,9 +3,9 @@ use super::capability::{CapabilityOverride, MIN_INPUT_TOKENS};
 use super::model::AiProviderConfig;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ModelInfo {
     pub window: Option<u32>,
     max_input: Option<u32>,
@@ -14,17 +14,12 @@ pub(super) struct ModelInfo {
     efforts: Option<Vec<String>>,
 }
 
-type Catalog = HashMap<String, ModelInfo>;
-
-struct SavedCatalog {
-    base_url: String,
-    updated_at: i64,
-    models: Catalog,
-}
-
-fn catalogs() -> &'static Mutex<HashMap<String, SavedCatalog>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, SavedCatalog>>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+// Only sanitized IDs and allowlisted capabilities go into SQLite.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ModelCatalog {
+    pub ids: Vec<String>,
+    pub fetched_at: i64,
+    pub(super) info: HashMap<String, ModelInfo>,
 }
 
 fn window(value: &Value) -> Option<u32> {
@@ -142,43 +137,8 @@ pub(super) fn metadata(item: &Value) -> Option<ModelInfo> {
     })
 }
 
-pub(super) fn remember(config: &AiProviderConfig, models: Catalog) {
-    if let Ok(mut cache) = catalogs().lock() {
-        if cache
-            .get(&config.id)
-            .is_some_and(|old| old.updated_at > config.updated_at)
-        {
-            return;
-        }
-        if models.is_empty() {
-            cache.remove(&config.id);
-            return;
-        }
-        if cache.len() >= 32 && !cache.contains_key(&config.id) {
-            if let Some(id) = cache.keys().next().cloned() {
-                cache.remove(&id);
-            }
-        }
-        cache.insert(
-            config.id.clone(),
-            SavedCatalog {
-                base_url: config.base_url.trim_end_matches('/').to_owned(),
-                updated_at: config.updated_at,
-                models,
-            },
-        );
-    }
-}
-
 pub(super) fn discovered(config: &AiProviderConfig) -> Option<ModelInfo> {
-    let cache = catalogs().lock().ok()?;
-    let entry = cache.get(&config.id)?;
-    if entry.updated_at != config.updated_at
-        || entry.base_url != config.base_url.trim_end_matches('/')
-    {
-        return None;
-    }
-    entry.models.get(&config.model).cloned()
+    config.catalog.as_ref()?.info.get(&config.model).cloned()
 }
 
 /// 百炼的兼容目录可能只有 ID。原生目录返回 model_info，始终复用同一 HTTPS 主机。

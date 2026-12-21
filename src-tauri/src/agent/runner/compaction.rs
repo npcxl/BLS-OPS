@@ -53,6 +53,7 @@ impl Compactor {
         messages: &mut Vec<Value>,
         schemas: &Value,
         plan: Option<&AgentPlan>,
+        turn_guidance: Option<&str>,
         on_start: impl FnOnce(),
     ) -> (Vec<Value>, PruneReport, ContextBreakdown) {
         let schema_tokens = estimate_tokens(schemas);
@@ -128,6 +129,14 @@ impl Compactor {
 
         // 仅请求副本接受最后的硬上限裁剪。下轮仍有原始最新证据，不会把摘要再摘要。
         let mut request = messages.clone();
+        // Only the outgoing request gets this guidance, inside its token budget.
+        if let Some(hint) = turn_guidance {
+            if let Some(system) = request.first_mut().filter(|msg| msg["role"] == "system") {
+                if let Some(text) = system["content"].as_str() {
+                    system["content"] = json!(format!("{text}\n{hint}"));
+                }
+            }
+        }
         if !recap.is_null() {
             request.insert(1, recap);
         }

@@ -1,0 +1,43 @@
+/* React Bits Thought Line · LICENSE.txt */
+@keyframes thought-line-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes thought-line-shimmer { to { background-position: -125% 0; } }
+
+.thought-line__timer {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.thought-line__timer:empty { display: none; }
+.thought-line__timer:not(:empty) {
+  padding-inline: .48em;
+  border-radius: .5em;
+  background: rgb(var(--fg) / .055);
+}
+.thought-line__chevron {
+  display: inline-flex;
+  flex: none;
+  opacity: .65;
+  transition: transform 200ms cubic-bezier(.23,1,.32,1);
+}
+.thought-line[aria-expanded="true"] .thought-line__chevron { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .thought-line[data-working][data-shimmer] .thought-line__text {
+    background: linear-gradient(100deg, color-mix(in srgb, currentColor 68%, transparent) 30%, currentColor 50%, color-mix(in srgb, currentColor 68%, transparent) 70%);
+    background-size: 250% 100%;
+    background-position: 125% 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: thought-line-shimmer var(--tl-shimmer) linear infinite;
+  }
+  .thought-line[data-working][data-shimmer] .thought-line__glyph {
+    animation: thought-line-pulse 1.6s cubic-bezier(.77,0,.175,1) infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thought-line__chevron { transition: none; }
+}
+[data-motion="reduced"] .thought-line__chevron { transition: none; }

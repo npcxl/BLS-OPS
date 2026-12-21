@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { History, Loader2, Save } from "@/components/icons";
 import CodeMirror from "@uiw/react-codemirror";
@@ -16,6 +16,8 @@ import {
   type RemoteFileVersion,
 } from "@/api/ops-api";
 import type { EditorLanguage } from "@/lib/file-kind";
+import { formatSize } from "@/lib/format";
+import { isMacOS } from "@/lib/platform";
 import { editorCursorTheme, useEditorTheme } from "@/lib/cm-theme";
 import { opsSearch } from "@/lib/cm-search";
 import { useActivityTicket } from "@/stores/activity-store";
@@ -25,13 +27,18 @@ import { comboFromKey } from "@/stores/shortcut-store";
 
 /**
  * 编辑器里的保存 / 查找是**固定键位**，不进可自定义的绑定表。
- *
- * 保存：服务器表单、表数据、表设计三处都用写死的 Ctrl+S，只让文件编辑器可改
- * 会出现"设置里关掉了，别处照样保存"；查找：CodeMirror 的 `searchKeymap`
- * 兜着 Mod-F，关掉绑定也拦不住原生面板。
  */
 const SAVE_COMBO = "ctrl+s";
 const FIND_COMBO = "ctrl+f";
+
+/**
+ * 固定引用的 basicSetup：内联对象字面量会导致 `@uiw/react-codemirror` 在每次
+ * 按键（`onChange` 触发重渲染）时重建并重新配置全部 CodeMirror 扩展，造成明显输入卡顿。
+ */
+const EDITOR_BASIC_SETUP = {
+  foldGutter: true,
+  highlightActiveLine: true,
+} as const;
 
 /**
  * Read/edit modal for remote text files (phase 2 of the file panel).
@@ -89,10 +96,15 @@ export default function FileEditorModal({
   /** 有未保存修改时关闭：先确认，绝不静默丢掉编辑器里的内容。 */
   const [discardOpen, setDiscardOpen] = useState(false);
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const theme = useEditorTheme();
   const viewRef = useRef<EditorView | null>(null);
   // 巡检模式：可以看、可以搜，但不能写回。
   const inspection = useInspectionMode();
+  const handleCreateEditor = useCallback((view: EditorView) => {
+    viewRef.current = view;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,7 +113,7 @@ export default function FileEditorModal({
         const result = await opsApi.sftpReadFile(sessionId, path);
         if (cancelled) return;
         if (result.binary) {
-          fail(t("This is a binary file and cannot be opened as text."));
+          fail(tRef.current("This is a binary file and cannot be opened as text."));
           return;
         }
         setContent(result.content ?? "");
@@ -113,9 +125,11 @@ export default function FileEditorModal({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, path, t]);
+    // 刻意不依赖 `t`：切换界面语言绝不能重新拉取文件覆盖未保存的编辑内容。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, path]);
 
-  const { syntax, picker } = useFileSyntax(path || name, content ?? "", language);
+  const { syntax, picker } = useFileSyntax(path || name, baseline?.text ?? content ?? "", language);
   const extensions = useMemo(() => [opsSearch(), editorCursorTheme, ...syntax], [syntax]);
 
   /**
@@ -250,7 +264,8 @@ export default function FileEditorModal({
   return (
     <Modal
       open
-      width={860}
+      busy={saving}
+      size="xl"
       title={name}
       description={path}
       onClose={() => {
@@ -260,8 +275,8 @@ export default function FileEditorModal({
       }}
       footer={
         <>
-          <span className="shrink-0 text-11 text-fg-subtle">
-            {baseline && `${(baseline.version.size / 1024).toFixed(1)} KB`}
+          <span className="shrink-0 text-11 tabular-nums text-fg-subtle">
+            {baseline && formatSize(baseline.version.size)}
             <span role="status">
               {dirty ? ` · ${t("Unsaved")}` : baseline?.saved && !saving && !error && !conflict && (
                 <span className="text-success"> · {t("Saved")}</span>
@@ -288,7 +303,11 @@ export default function FileEditorModal({
             onClick={() => void save()}
           >
             <Save size={13} />
-            {saving ? t("Saving") : t("Save (Ctrl+S)")}
+            {saving
+              ? t("Saving")
+              : isMacOS()
+                ? t("Save (Ctrl+S)").replace("Ctrl+S", "⌘S")
+                : t("Save (Ctrl+S)")}
           </Button>
         </>
       }
@@ -309,7 +328,7 @@ export default function FileEditorModal({
         {notice && <p className="text-11 leading-relaxed text-success">{notice}</p>}
         {content !== null && (
           <div
-            className="relative overflow-hidden rounded-[6px] border border-line"
+            className="relative overflow-hidden rounded-control border border-line"
             onKeyDown={(event) => {
               if (comboFromKey(event) === SAVE_COMBO) {
                 event.preventDefault();
@@ -331,10 +350,10 @@ export default function FileEditorModal({
               height="52vh"
               theme={theme}
               extensions={extensions}
-              basicSetup={{ foldGutter: true, highlightActiveLine: true }}
-              onCreateEditor={(view) => {
-                viewRef.current = view;
-              }}
+              basicSetup={EDITOR_BASIC_SETUP}
+              editable={!inspection}
+              readOnly={inspection}
+              onCreateEditor={handleCreateEditor}
               onChange={setContent}
             />
             {searchOpen && (
@@ -347,7 +366,7 @@ export default function FileEditorModal({
       {/* 冲突：文件在打开之后被改过。三条路都给用户，绝不替用户决定覆盖。 */}
       <Modal
         open={conflict !== null}
-        width={520}
+        size="md"
         title={t("This file changed on the server")}
         onClose={() => setConflict(null)}
       >
@@ -356,16 +375,14 @@ export default function FileEditorModal({
             {t("You opened this file earlier, but it has been modified since. Saving now would overwrite those changes.")}
           </p>
           {conflict?.current ? (
-            <div className="rounded-[8px] border border-line bg-surface-2/60 px-3 py-2 text-11 text-fg-muted">
-              {t("Current version: {{size}} KB · modified {{time}}", {
-                size: (conflict.current.size / 1024).toFixed(1),
-                time: conflict.current.modified_at
-                  ? new Date(conflict.current.modified_at * 1000).toLocaleString()
-                  : t("Unknown time"),
-              })}
+            <div className="rounded-control border border-line bg-surface-2/60 px-3 py-2 text-11 tabular-nums text-fg-muted">
+              {formatSize(conflict.current.size)} ·{" "}
+              {conflict.current.modified_at
+                ? new Date(conflict.current.modified_at * 1000).toLocaleString()
+                : t("Unknown time")}
             </div>
           ) : (
-            <p className="rounded-[8px] border border-warning/30 bg-warning/10 px-3 py-2 text-11 text-warning">
+            <p className="rounded-control border border-warning/30 bg-warning/10 px-3 py-2 text-11 text-warning">
               {t("The file no longer exists on the server.")}
             </p>
           )}
@@ -391,11 +408,11 @@ export default function FileEditorModal({
       {/* 本机历史：每次覆盖前自动留存，保留最近若干份。 */}
       <Modal
         open={historyOpen}
-        width={480}
+        size="sm"
         title={t("Version history")}
         onClose={() => setHistoryOpen(false)}
       >
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col">
           {historyError ? <ErrorState error={historyError} compact onRetry={retryHistory} /> : null}
           {historyBusy && history === null && (
             <div className="flex items-center gap-2 py-6 text-11 text-fg-subtle">
@@ -411,11 +428,11 @@ export default function FileEditorModal({
           {history?.map((entry) => (
             <div
               key={entry.id}
-              className="flex items-center justify-between gap-2 rounded-[8px] border border-line px-3 py-1.5"
+              className="page-list-row items-center justify-between gap-2 rounded-control"
             >
-              <span className="text-11 text-fg">{new Date(entry.saved_at).toLocaleString()}</span>
-              <span className="text-11 text-fg-subtle">
-                {t("{{size}} KB", { size: (entry.size / 1024).toFixed(1) })}
+              <span className="text-11 tabular-nums text-fg">{new Date(entry.saved_at).toLocaleString()}</span>
+              <span className="text-11 tabular-nums text-fg-subtle">
+                {formatSize(entry.size)}
               </span>
               <Button
                 variant="secondary"

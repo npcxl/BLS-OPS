@@ -8,6 +8,7 @@ import { QueryStopped, QueryUnknown, type QueryWatch } from "./database-query-wa
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { bounded, CatalogReadError, describeError, execute, grantLabel, instructions, parseAction, splitDatabaseReply, requiredGrant, type Action, type Target } from "./database-actions";
+import { databaseBudget, databaseHistory } from "./database-context-usage";
 import { syncProfileName } from "./DatabaseTask";
 import { actionTitle, databaseCard, DatabaseTurn, type DatabaseCard } from "./database-turn";
 import { signalOperation } from "./operation-feedback";
@@ -16,7 +17,6 @@ import type { ModelSelection } from "./model-choice";
 import type { ExtremeWorkspace } from "./workspace-history";
 
 type Selection = Pick<ModelSelection, "providerId" | "model"> & Partial<ModelSelection>;
-type Turn = { role: "user" | "assistant" | "system"; content: string };
 type Proposal = { id: string; turnId?: string; deadline: number; text: string; kind: DatabaseGrant; resolve: (ok: boolean, confirmation?: string) => void };
 type Request = { text: string; selection: Selection; context: string; only: boolean; analysisOnly?: boolean };
 // Context scope ("only") and permission to dispatch tools are independent.
@@ -739,25 +739,10 @@ export class DatabaseConversation {
     const signal = controller.signal;
     const saved = state().workspaces.find(w => w.id === this.owner)?.messages ?? [];
     let analysis = !!request.analysisOnly || analysisOnly(request.text + "\n" + request.context);
-    const turns: Turn[] = [];
-    let remaining = (request.selection.contextBudget ?? 16000) * 2 - request.text.length - request.context.length;
-    if (!request.only) {
-      for (const m of saved.slice().reverse()) {
-        if (m.local) continue;
-        const summaries = m.parts?.flatMap(part => part.kind === "database-card"
-          ? [{ kind: part.card.kind, database: part.card.database, table: part.card.table,
-            returned: part.card.count, affected: part.card.affected, truncated: part.card.truncated,
-            names: part.card.rows.slice(0, 30).map(row => row.name) }] : []);
-        const narrative = m.role === "assistant" ? splitDatabaseReply(m.text).prose : m.text;
-        const content = summaries?.length ? [narrative, "DATABASE_RESULT: " + JSON.stringify(summaries)].join("\n") : narrative;
-        if (!content) continue;
-        remaining -= content.length;
-        if (remaining < 0) break;
-        turns.unshift({ role: m.role, content });
-      }
-    }
+    const budget = databaseBudget(request.selection.contextBudget);
+    const turns = request.only ? [] : databaseHistory(saved, budget * 2 - request.text.length - request.context.length);
     turns.push({ role: "user", content: [request.text, request.context].filter(Boolean).join("\n") });
-    const turn = this.turn = new DatabaseTurn(this.owner, request.text);
+    const turn = this.turn = new DatabaseTurn(this.owner, request.text, budget);
     const failedReads = new Set<string>();
     let invalidReplies = 0;
     this.error = "";
@@ -771,24 +756,31 @@ export class DatabaseConversation {
           : instructions(target, this.grants, this.index) },
           ...turns], request.selection, signal);
         this.acceptingInput = false;
-        turns.push({ role: "assistant", content });
+        const reply = splitDatabaseReply(content);
+        // Keep the earlier verified results, but don't teach the next round
+        // to reproduce a provider's serialized call (including its arguments).
+        turns.push({ role: "assistant", content: reply.unsupported ? "[Invalid tool request]" : content });
         if (this.steering.length) {
           analysis ||= this.restrictSteering;
           turn.resumeAfterInput();
           turns.push({ role: "user", content: this.steering.splice(0).join("\n") });
           continue;
         }
-        const reply = splitDatabaseReply(content);
         const action = reply.ambiguous ? null : parseAction(reply.tool || content, target.profile);
-        if (analysis && action) {
+        if (analysis && (action || reply.unsupported)) {
           turn.finish(this.connectionNotice || t("仅分析，本轮未调用数据库工具。"));
+          return;
+        }
+        if (reply.resultEcho) {
+          // No retries on echoed data. A retry could repeat a completed operation.
+          turn.finishResultEcho(target.profile.read_only || this.grants.every(g => g === "read" || g === "listen"));
           return;
         }
         if (action && this.target !== target) { turn.finish(this.connectionNotice || t("请先连接数据库")); return; }
         if (!action) {
-          if (reply.tool) {
-            if (++invalidReplies > 2) throw new Error(t("数据库操作参数无效，未执行"));
-            turns.push({ role: "user", content: "DATABASE_RESULT: No action ran. If an operation was intended and requested, return exactly ONE valid tool object alone. Otherwise reply in prose without tool JSON." });
+          if (reply.tool || reply.unsupported) {
+            if (++invalidReplies > 2) throw new Error(t("无法识别下一步数据库操作，该步骤未执行。"));
+            turns.push({ role: "user", content: "DATABASE_RESULT: Only the last request was rejected for invalid format. Do not repeat completed actions. If another operation is needed, reply with exactly ONE plain JSON object from the tool list. No tags or markup. Otherwise summarize the verified results in prose." });
             continue;
           }
           turn.finish(content);

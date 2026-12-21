@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { TerminalCommandField } from "./TerminalCommandField";
@@ -36,6 +36,8 @@ function commonPrefixOf(list: ComposerItem[]): string {
   return prefix.replace(/\s+$/, "");
 }
 
+/** 每页条数：界面上的序号 1-6 与数字键一一对应。 */
+const PAGE_SIZE = 6;
 
 /**
  * 终端输入条 —— 对话式输入 + **横向候选栏**（微软输入法式）。
@@ -43,12 +45,12 @@ function commonPrefixOf(list: ComposerItem[]): string {
  * 三条关键约束（2026-11-13 用户裁决）：
  * 1. **本地先出**：命令名与当前服务器历史同步计算，`doc` 在本次渲染里就有
  *    `docker`；目录/服务/容器异步补进来，不阻塞首选。
- * 2. **同一份列表**：界面只画前 5 条，键盘 ↑↓ 与 Tab 也只在**这 5 条**里走，
+ * 2. **同一份列表**：界面只画当前页（最多 6 条），键盘 ↑↓ 与 Tab 也只在这几条里走，
  *    不会选中屏幕上根本看不见的候选。
  * 3. **贴着光标**：位置来自输入框报的**光标线段下端点**（视口坐标），
- *    候选栏用 `position: fixed` 独立定位，不受输入框宽度影响。
+ *    候选栏用 `position: fixed` + 命令式 `transform` 定位，不在逐键输入时触发额外重渲染。
  */
-export function TerminalComposer({
+export const TerminalComposer = memo(function TerminalComposer({
   sessionId,
   cwd,
   home,
@@ -93,8 +95,8 @@ export function TerminalComposer({
     expiresAt: number;
   } | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
-  /** 光标线段下端点的**视口坐标**。 */
-  const [caretPos, setCaretPos] = useState<{ x: number; y: number } | null>(null);
+  /** 光标线段下端点的**视口坐标**（存 ref 命令式定位，不触发 React 重渲染）。 */
+  const caretPosRef = useRef<{ x: number; y: number } | null>(null);
   /**
    * **选中的候选用稳定 ID 记录**（`source:label`），不用下标。
    *
@@ -102,7 +104,6 @@ export function TerminalComposer({
    * 屏幕高亮、编号、Tab 填入全部由它派生，三者永远一致。
    */
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  /** 原生 input 的选区：有选区时 Ctrl+C 复制，而不是清草稿。 */
   /**
    * Ctrl+Space 主动打开。
    *
@@ -117,7 +118,7 @@ export function TerminalComposer({
   const snapshotRef = useRef({ text, caret, sessionId });
   snapshotRef.current = { text, caret, sessionId };
   const barRef = useRef<HTMLDivElement>(null);
-  const [barPos, setBarPos] = useState<{ left: number; top: number } | null>(null);
+  const lastBarTransformRef = useRef<string>("");
   const blocked = disabled || interactive;
 
   const { items, usable, completeNow } = useComposerCompletion({
@@ -137,8 +138,6 @@ export function TerminalComposer({
     [],
   );
 
-  /** 每页条数：界面上的序号 1-6 与数字键一一对应。 */
-  const PAGE_SIZE = 6;
   const [page, setPage] = useState(0);
   const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
 
@@ -148,27 +147,17 @@ export function TerminalComposer({
   }, [pageCount]);
 
   /**
-   * **屏幕上真正画出来的那几条**（当前页）。
-   *
-   * 渲染、键盘 ↑↓、数字 1-6、Tab 全部只看这一份切片；第 0 页还会把用户
-   * 已选定那条**提回列表**，避免异步结果插到前面把高亮项挤出去。
+   * **屏幕槽位**（ref 同步维护，消除旧版 `useEffect -> setSlots` 的额外重渲染）：
+   * 远程结果回来重新排序时编号不换人，用户改输入或翻页时清空重排。
    */
-  /**
-   * **屏幕槽位**：编号 → 候选 id。
-   *
-   * 远程结果回来重新排序时编号不能换人 —— 编号 2 必须还是用户刚才看到的
-   * 第 2 条（否则"按 2 填入看到的那条"就失效）。这里记住每个槽位的 id，
-   * 重排后按 id 找回，找不到才用新候选补位。
-   */
-  const [slots, setSlots] = useState<string[]>([]);
+  const slotsRef = useRef<string[]>([]);
 
-  useEffect(() => {
-    // 翻页直接按顺序切片，不维护槽位（回第 0 页时再重建）。
-    if (page > 0) return;
+  const visible = useMemo(() => {
+    if (page > 0) return items.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
     const byId = new Map(items.map((item) => [idOf(item), item]));
     const next: ComposerItem[] = [];
     const used = new Set<string>();
-    for (const id of slots) {
+    for (const id of slotsRef.current) {
       const item = byId.get(id);
       if (item && !used.has(id)) {
         next.push(item);
@@ -182,19 +171,9 @@ export function TerminalComposer({
       next.push(item);
       used.add(id);
     }
-    const nextIds = next.slice(0, PAGE_SIZE).map(idOf);
-    // 只有真的变了才写回，避免 effect ↔ state 来回触发。
-    if (nextIds.join("|") !== slots.join("|")) setSlots(nextIds);
-  }, [idOf, items, page, slots]);
-
-  const visible = useMemo(() => {
-    if (page > 0) return items.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
-    const byId = new Map(items.map((item) => [idOf(item), item]));
-    const ordered = slots
-      .map((id) => byId.get(id))
-      .filter((item): item is ComposerItem => Boolean(item));
-    return ordered.length > 0 ? ordered.slice(0, PAGE_SIZE) : items.slice(0, PAGE_SIZE);
-  }, [idOf, items, page, slots]);
+    slotsRef.current = next.map(idOf);
+    return next;
+  }, [idOf, items, page]);
 
   /**
    * 当前高亮项：**由 `selectedId` 在可见列表里反查下标**。
@@ -211,13 +190,6 @@ export function TerminalComposer({
 
   /*
    * **按实际编辑位置判断空格**：光标前一个字符是空格就算"刚敲了空格"。
-   *
-   * 只看 `text.endsWith(" ")` 漏掉了"在命令中间插入空格"——`dock|er` 中间
-   * 插一个空格后，行尾仍是 `r`，于是旧候选还挂着、Tab 还能选中。现在行尾和
-   * 中间一视同仁：只插入空格，候选与灰字收起，补全自带尾随空格同理。
-   *
-   * 要继续看候选：接着输入下一个词（`l` → `logs`），或 **Ctrl+Space** 主动
-   * 打开（`autoAllowed` 放行）。
    */
   const justAfterSpace = caret > 0 && text[caret - 1] === " ";
   const autoAllowed = !justAfterSpace || forceOpen;
@@ -226,20 +198,52 @@ export function TerminalComposer({
     usable &&
     !barHidden &&
     !composing &&
-    caretPos !== null &&
     visible.length > 0 &&
     autoAllowed;
 
-  // 光标位置不变时复用状态，避免候选栏重复定位。
-  const updateCaretPos = useCallback((next: { x: number; y: number } | null) => {
-    setCaretPos((current) => {
-      if (!next) return null;
-      if (current && Math.abs(current.x - next.x) < 0.5 && Math.abs(current.y - next.y) < 0.5) {
-        return current;
-      }
-      return next;
-    });
+  /**
+   * 候选栏命令式定位：贴光标下沿 7px；右边界向左收，底部不足翻上方。
+   * 直接写入 `transform`（合成层位移）和 `visibility`，零 React 重渲染。
+   */
+  const repositionBar = useCallback(() => {
+    const bar = barRef.current;
+    const point = caretPosRef.current;
+    if (!bar || !point) return;
+    const { width, height } = bar.getBoundingClientRect();
+    const left = Math.round(Math.max(8, Math.min(point.x, window.innerWidth - width - 8)));
+    const below = point.y + 7;
+    const top = Math.round(
+      below + height <= window.innerHeight - 8
+        ? below
+        : Math.max(8, point.y - height - 7),
+    );
+    const transform = `translate3d(${left}px, ${top}px, 0)`;
+    if (lastBarTransformRef.current !== transform) {
+      lastBarTransformRef.current = transform;
+      bar.style.transform = transform;
+    }
+    if (bar.style.visibility !== "visible") {
+      bar.style.visibility = "visible";
+    }
   }, []);
+
+  // 光标位置更新直接驱动 DOM 定位，不经过 React state。
+  const updateCaretPos = useCallback(
+    (next: { x: number; y: number } | null) => {
+      const prev = caretPosRef.current;
+      if (
+        prev &&
+        next &&
+        Math.abs(prev.x - next.x) < 0.5 &&
+        Math.abs(prev.y - next.y) < 0.5
+      ) {
+        return;
+      }
+      caretPosRef.current = next;
+      if (next) repositionBar();
+    },
+    [repositionBar],
+  );
 
   /*
    * 窄窗口：键盘选到右侧候选时把它滚进可视区（候选栏本身可横向滚动）。
@@ -250,45 +254,30 @@ export function TerminalComposer({
     node?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active, barVisible, page]);
 
-  /**
-   * 候选栏定位：贴光标下沿 7px；右边界向左收，底部不足翻上方。
-   *
-   * 用 `position: fixed` + 视口尺寸判断，**完全独立于输入框宽度** —— 输入框
-   * 再窄，候选栏也能按自己的实际宽度找位置，不会被裁掉。
-   */
   useLayoutEffect(() => {
+    if (!barVisible) {
+      lastBarTransformRef.current = "";
+      return;
+    }
+    repositionBar();
+  }, [barVisible, repositionBar, visible]);
+
+  useEffect(() => {
+    if (!barVisible) return;
     const bar = barRef.current;
-    if (!bar || !caretPos) return;
-    const position = () => {
-      const { width, height } = bar.getBoundingClientRect();
-      const left = Math.max(8, Math.min(caretPos.x, window.innerWidth - width - 8));
-      const below = caretPos.y + 7;
-      const top = below + height <= window.innerHeight - 8
-        ? below
-        : Math.max(8, caretPos.y - height - 7);
-      setBarPos(current => current?.left === left && current.top === top ? current : { left, top });
-    };
-    position();
-    const observer = new ResizeObserver(position);
+    if (!bar) return;
+    const observer = new ResizeObserver(repositionBar);
     observer.observe(bar);
-    window.addEventListener("resize", position);
+    window.addEventListener("resize", repositionBar);
     return () => {
       observer.disconnect();
-      window.removeEventListener("resize", position);
+      window.removeEventListener("resize", repositionBar);
     };
-  }, [barVisible, caretPos]);
+  }, [barVisible, repositionBar]);
 
   /** 行内 ghost：首选里还没输入的部分（候选栏可见时不画，避免重复）。 */
   const ghost = useMemo(() => {
     const first = visible[0];
-    /*
-     * 不画灰字的四种情况：
-     * - 候选栏正显示（重复提示）；
-     * - 候选与当前输入不匹配 / 已过期；
-     * - 空格之后（那是"上一轮"的提示，先让用户看到自己打的空格）；
-     * - **用户按 Esc 主动收起**（`barHidden`）—— 灰字也必须一起消失，
-     *   否则 Tab 仍会把它当成"可接受的候选"填进去。
-     */
     if (
       !usable ||
       barVisible ||
@@ -305,16 +294,13 @@ export function TerminalComposer({
     if (!typed) return insert;
     if (!insert.startsWith(typed)) return "";
     return insert.slice(typed.length);
-  }, [barVisible, caret, text, usable, visible]);
+  }, [autoAllowed, barHidden, barVisible, caret, justAfterSpace, text, usable, visible]);
 
   /**
    * **唯一"可接受"状态**：候选栏或灰字真的显示在屏幕上。
-   *
-   * Tab 只看这个值 —— 空格后候选被收起（`autoAllowed=false`），即使 `items`
-   * 里还有上一轮结果、`usable` 仍为 true，也**不能**被 Tab 选中；此时按键被
-   * 吞掉（草稿一字不动，焦点也不跳）。
    */
   const canAccept = barVisible || ghost !== "";
+  const needsCaretMeasure = barVisible || ghost !== "";
 
   const resetCaret = useCallback((index: number) => {
     caretNonce.current += 1;
@@ -327,6 +313,7 @@ export function TerminalComposer({
     (item: ComposerItem): string | null => {
       if (!usable || blocked || composing) return null;
       const next = replaceSegment(text, item.replaceRange, item.insertText);
+      slotsRef.current = [];
       setText(next.text);
       resetCaret(next.caret);
       // 填入后光标停在插入内容之后（`resetCaret`），选中态清掉。
@@ -344,9 +331,6 @@ export function TerminalComposer({
 
   /**
    * **唯一的选择入口**：鼠标点击、↑↓ + Tab、数字 1-6 全部走这里。
-   *
-   * 用稳定 ID 回到**当前列表**里取最新版本再填入 —— 点击瞬间候选可能刚被
-   * 异步结果刷新过，直接填手上这份旧对象会写进过期文本。
    */
   const applySelection = useCallback(
     (target: ComposerItem): string | null => {
@@ -359,6 +343,7 @@ export function TerminalComposer({
   const submit = useCallback(() => {
     const command = text.trim();
     if (!command || blocked) return;
+    slotsRef.current = [];
     onSubmit(command);
     setText("");
     setCaret(0);
@@ -373,12 +358,14 @@ export function TerminalComposer({
       const next = historyCursor + delta;
       if (next < -1) return;
       if (next >= history.length) {
+        slotsRef.current = [];
         setHistoryCursor(-1);
         setText(draftBeforeHistory.current);
         resetCaret(draftBeforeHistory.current.length);
         return;
       }
       if (historyCursor === -1 && delta === 1) draftBeforeHistory.current = text;
+      slotsRef.current = [];
       setHistoryCursor(next);
       const value = history[next] ?? "";
       setText(value);
@@ -387,9 +374,56 @@ export function TerminalComposer({
     [history, historyCursor, resetCaret, text],
   );
 
+  const handleBeforeInput = useCallback((event: InputEvent) => {
+    const suppressed = suppressedInputRef.current;
+    if (!suppressed) return;
+    if (performance.now() > suppressed.expiresAt) {
+      suppressedInputRef.current = null;
+      return;
+    }
+    if (event.data && suppressed.chars.includes(event.data)) {
+      event.preventDefault();
+    }
+  }, []);
+
+  const handleFieldChange = useCallback((next: string) => {
+    const suppressed = suppressedInputRef.current;
+    if (suppressed) {
+      const alive = performance.now() <= suppressed.expiresAt;
+      suppressedInputRef.current = null;
+      if (alive) {
+        const isEcho = suppressed.chars.some(
+          (ch) =>
+            next ===
+              suppressed.prevText.slice(0, suppressed.prevCaret) +
+                ch +
+                suppressed.prevText.slice(suppressed.prevCaret) ||
+            next === suppressed.prevText + ch ||
+            next === suppressed.nextText + ch,
+        );
+        if (isEcho) return;
+      }
+    }
+    slotsRef.current = [];
+    setText(next);
+    // 输入变了：选中项、槽位与页码都作废，候选集重新编号。
+    setSelectedId(null);
+    setPage(0);
+    setForceOpen(false);
+    const currentCaret = snapshotRef.current.caret;
+    const insertedSpace = next.endsWith(" ") || next[currentCaret] === " ";
+    if (!insertedSpace) setBarHidden(false);
+    setHistoryCursor(-1);
+  }, []);
+
+  const handleComposingChange = useCallback((next: boolean) => {
+    composingRef.current = next;
+    setComposing(next);
+  }, []);
+
   return (
     <div
-      className="shrink-0 border-t border-line-strong/45 bg-surface-1 px-3 pb-2 pt-2.5"
+      className="shrink-0 border-t border-line/70 bg-surface-1 px-3 pb-2 pt-2.5"
       onFocusCapture={(event) => {
         if (event.target instanceof HTMLTextAreaElement) setInputFocused(true);
       }}
@@ -591,7 +625,7 @@ export function TerminalComposer({
             });
             // 换页 = 换一批编号，槽位与选中一起作废。
             setSelectedId(null);
-            setSlots([]);
+            slotsRef.current = [];
             return;
           }
         }
@@ -605,23 +639,20 @@ export function TerminalComposer({
       )}
 
       {/*
-       * 横向候选栏：`fixed` + 视口坐标定位，不占布局、不受输入框宽度裁切。
-       * 每条两行：命令名 + 说明（历史候选标「历史」），末尾「Tab 补全」。
+       * 横向候选栏：`fixed` + 合成层 `transform` 定位，不占布局、不受输入框宽度裁切，
+       * 也不触发 backdrop-blur 逐键重绘。
        */}
       {barVisible && createPortal(
         <div
           ref={barRef}
           style={{
-            left: barPos?.left ?? -9999,
-            top: barPos?.top ?? -9999,
+            left: 0,
+            top: 0,
             maxWidth: "calc(100vw - 16px)",
-            visibility: barPos ? "visible" : "hidden",
+            visibility: "hidden",
+            willChange: "transform",
           }}
-          /*
-           * `max-w` + `overflow-x-auto`：窄窗口下候选栏**不会伸出屏幕**；
-           * 条数多、文字长时改为横向滚动，而不是把最右边那条裁掉看不见。
-           */
-          className="fixed z-50 flex max-w-[calc(100vw-16px)] items-stretch gap-0.5 overflow-x-auto rounded-[10px] border border-line bg-surface-1 px-1 py-1 shadow-[0_4px_14px_rgb(15_23_42/0.16)] [scrollbar-width:none]"
+          className="fixed z-50 flex max-w-[calc(100vw-16px)] items-stretch gap-0.5 overflow-x-auto rounded-card border border-hairline-strong bg-overlay p-1 shadow-[var(--glass-menu-shadow)] [scrollbar-width:none]"
         >
           {visible.map((item, index) => (
             <button
@@ -630,12 +661,6 @@ export function TerminalComposer({
               type="button"
               tabIndex={-1}
               data-active={index === active}
-              /*
-               * **mousedown 而不是 click**：候选栏会随输入/异步结果重渲染，
-               * 元素在 mouseup 前被换掉时 click 根本不触发 —— 这就是"能看到
-               * 候选但点不中"的根因。mousedown 先 preventDefault 保住输入框
-               * 焦点，再直接走统一选择入口，不依赖 click 是否落到同一个节点上。
-               */
               onMouseDown={(event) => {
                 event.preventDefault();
                 applySelection(item);
@@ -645,21 +670,23 @@ export function TerminalComposer({
               }}
               title={item.insertText}
               className={cn(
-                "flex min-w-0 max-w-[200px] flex-col items-start rounded-[6px] px-1.5 py-0.5 text-left",
-                index === active ? "bg-accent/12" : "hover:bg-surface-hover",
+                "flex min-w-0 max-w-[200px] cursor-pointer flex-col items-start rounded-control px-2 py-1 text-left transition-colors",
+                index === active
+                  ? "bg-fg/[0.09] text-fg"
+                  : "hover:bg-fg/[0.05]",
               )}
             >
               <span className="flex max-w-full items-center gap-1">
                 {/* 序号与数字键一一对应：按 1 就选这一条。 */}
-                <span className="shrink-0 text-9 tabular-nums text-fg-subtle">{index + 1}</span>
+                <span className="shrink-0 text-10 tabular-nums text-fg-subtle">{index + 1}</span>
                 <span className="truncate font-mono text-11 text-fg">{item.label}</span>
               </span>
-              <span className="max-w-full truncate pl-3 text-9 text-fg-subtle">
+              <span className="max-w-full truncate pl-3 text-10 text-fg-subtle">
                 {item.fromHistory ? t("history") : t(item.detail)}
               </span>
             </button>
           ))}
-          <span className="shrink-0 self-center whitespace-nowrap px-1 text-9 text-fg-subtle">
+          <span className="shrink-0 self-center whitespace-nowrap px-1.5 text-10 text-fg-subtle">
             {pageCount > 1 ? `${page + 1}/${pageCount} · ` : ""}
             {t("Tab to fill")}
           </span>
@@ -670,62 +697,15 @@ export function TerminalComposer({
       <div className="relative">
         <TerminalCommandField
           value={text}
-          onBeforeInput={(event) => {
-            const suppressed = suppressedInputRef.current;
-            if (!suppressed) return;
-            if (performance.now() > suppressed.expiresAt) {
-              suppressedInputRef.current = null;
-              return;
-            }
-            if (event.data && suppressed.chars.includes(event.data)) {
-              event.preventDefault();
-            }
-          }}
-          onChange={(next) => {
-            const suppressed = suppressedInputRef.current;
-            if (suppressed) {
-              const alive = performance.now() <= suppressed.expiresAt;
-              suppressedInputRef.current = null;
-              if (alive) {
-                const isEcho = suppressed.chars.some(
-                  (ch) =>
-                    next ===
-                      suppressed.prevText.slice(0, suppressed.prevCaret) +
-                        ch +
-                        suppressed.prevText.slice(suppressed.prevCaret) ||
-                    next === suppressed.prevText + ch ||
-                    next === suppressed.nextText + ch,
-                );
-                if (isEcho) return;
-              }
-            }
-            setText(next);
-            // 输入变了：选中项、槽位与页码都作废，候选集重新编号。
-            setSelectedId(null);
-            setSlots([]);
-            setPage(0);
-            setForceOpen(false);
-            /*
-             * 空格**不重开**候选：Esc 收起之后按空格保持收起，补全自己加的
-             * 尾随空格也一样（"等用户继续输入或主动打开候选"）。其它字符
-             * 一按就恢复自动提示。
-             *
-             * 两种位置都要识别：行尾追加（`docker `，endsWith 命中）和命令
-             * 中间插入（`dock er`，行尾不是空格，但插入点后一位是空格）。
-             */
-            const insertedSpace = next.endsWith(" ") || next[caret] === " ";
-            if (!insertedSpace) setBarHidden(false);
-            setHistoryCursor(-1);
-          }}
+          onBeforeInput={handleBeforeInput}
+          onChange={handleFieldChange}
           onSubmit={submit}
           onCaretChange={setCaret}
           onCaretPosition={updateCaretPos}
-          onComposingChange={(next) => {
-            composingRef.current = next;
-            setComposing(next);
-          }}
+          onComposingChange={handleComposingChange}
           caretRequest={caretRequest}
           ghost={ghost}
+          measureCaret={needsCaretMeasure}
           placeholder={
             disabled
               ? t("Not connected")
@@ -740,8 +720,8 @@ export function TerminalComposer({
         />
       </div>
 
-      <div className="mt-1 flex items-center justify-between px-3 text-9 text-fg-subtle">
-        <span>
+      <div className="mt-1.5 flex items-center justify-between px-1.5 text-10 text-fg-subtle">
+        <span className="truncate">
           {barVisible
             ? t("1-6 pick · = / - page · Tab to fill · Esc to close")
             : t("Tab to complete · Enter to run · Shift+Enter for a new line")}
@@ -750,11 +730,11 @@ export function TerminalComposer({
           type="button"
           disabled={blocked}
           onClick={onInterrupt}
-          className="rounded px-1 text-fg-subtle transition-colors hover:bg-danger/10 hover:text-danger disabled:pointer-events-none disabled:opacity-40"
+          className="shrink-0 cursor-pointer rounded-badge px-1.5 py-0.5 text-10 text-fg-subtle transition-colors hover:bg-danger/10 hover:text-danger disabled:pointer-events-none disabled:opacity-40"
         >
           {t("Interrupt")}
         </button>
       </div>
     </div>
   );
-}
+});

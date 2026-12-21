@@ -50,6 +50,147 @@ afterEach(() => {
 });
 
 describe("database chat", () => {
+  const echo = 'DATABASE_RESULT: [{"kind":"scan","database":"0","returned":1,"names":["private:key"],"data":{"tool":"databases"}}]';
+
+  it("keeps raw result echoes out of deltas, historical text and future assistant messages", async () => {
+    const intro = "已扫描。";
+    for (let n = 1; n <= echo.length; n++) {
+      expect(streamedProse(intro + "\n" + echo.slice(0, n))).toBe(intro);
+    }
+    expect(splitDatabaseReply(intro + "\n~~~json\n" + echo)).toMatchObject({
+      prose: intro, tool: "", ambiguous: true, resultEcho: true,
+    });
+    const old = { id: "old", role: "assistant" as const, text: echo,
+      parts: [{ kind: "text" as const, id: "p", text: echo }] };
+    const view = databaseMessageView(old);
+    expect(view.text).toContain("无法据此确认");
+    expect(JSON.stringify(view)).not.toContain("private:key");
+    expect(databaseMessageView({ ...old, text: "" }).text).toBe(view.text);
+    expect(databaseMessageView({ ...old, role: "user" }).text).toBe(echo);
+    expect(old.parts[0].text).toBe(echo);
+    vi.mocked(db.databases).mockClear(); // The initial connection lists databases.
+    useExtremeStore.getState().pushMessageTo(task.owner, old);
+    const ai = vi.spyOn(opsApi, "aiChatStream").mockResolvedValue({ model: "test", content: echo });
+    task.send({ text: "继续", selection, only: false, context: "" });
+    await vi.waitFor(() => expect(task.busy).toBe(false));
+    expect(ai).toHaveBeenCalledOnce();
+    expect(JSON.stringify(ai.mock.calls[0][0])).not.toContain("private:key");
+    expect(db.databases).not.toHaveBeenCalled();
+    const reply = useExtremeStore.getState().messages.slice(-1)[0];
+    expect(reply.text).toContain("当前任务为只读，本轮未执行数据库操作");
+    expect(JSON.stringify(reply)).not.toContain("DATABASE_RESULT");
+  });
+
+  it("accounts for the sent Redis prompt and preserves verified cards without repeating a scan", async () => {
+    const redis = { ...profile, engine: "redis" as const };
+    task.target = { profile: redis, session: null };
+    vi.mocked(db.getProfile).mockResolvedValue(redis);
+    const scan = vi.spyOn(db, "redisScan").mockResolvedValue({
+      keys: [{ key: "private:key", kind: "hash", ttl_ms: 500 }], cursor: 0, dbsize: 1,
+    });
+    const ai = vi.spyOn(opsApi, "aiChatStream")
+      .mockResolvedValueOnce({ model: "test", content: '{"tool":"scan","index":0}' })
+      .mockResolvedValueOnce({ model: "test", content: echo })
+      .mockResolvedValue({ model: "test", content: "当前只读。" });
+    task.send({ text: "检查 private:key", selection: { ...selection, contextBudget: 1000000 }, only: false, context: "" });
+    await vi.waitFor(() => expect(task.busy).toBe(false));
+    expect(scan).toHaveBeenCalledOnce();
+    expect(ai).toHaveBeenCalledTimes(2);
+    const reply = useExtremeStore.getState().messages.slice(-1)[0];
+    expect(reply.text).toContain("查看本轮数据库操作记录");
+    expect(reply.parts?.filter(p => p.kind === "database-card")).toHaveLength(1);
+    expect(reply.text).not.toContain("private:key");
+    const usage = useExtremeStore.getState().taskUsage[reply.taskId!];
+    expect(usage).toMatchObject({ source: "database", budget: 1000000, toolCalls: 1,
+      cumulative: { requests: 2, byModel: [{ model: "test", requests: 2, estimated: true }] } });
+    expect(usage.used).toBe(usage.breakdown.history + usage.breakdown.system + usage.breakdown.tools);
+    expect(usage.breakdown.tools).toBeGreaterThan(0);
+    expect(usage.cumulative.inputTokens).toBeGreaterThan(usage.used);
+    expect(usage.cumulative.outputTokens).toBeGreaterThan(0);
+    expect(JSON.stringify(usage)).not.toContain("private:key");
+    task.send({ text: "能否删除", selection, only: false, context: "" });
+    await vi.waitFor(() => expect(task.busy).toBe(false));
+    const history = ai.mock.calls[2][0];
+    expect(history.some(m => m.role === "user" && m.content.startsWith("DATABASE_RESULT:") && m.content.includes('"historical":true'))).toBe(true);
+    expect(history.some(m => m.role === "assistant" && m.content.includes("DATABASE_RESULT:"))).toBe(false);
+    const next = useExtremeStore.getState().messages.slice(-1)[0];
+    expect(useExtremeStore.getState().taskUsage[next.taskId!].cumulative.requests).toBe(1);
+    expect(scan).toHaveBeenCalledOnce();
+  });
+
+  const nativeCall = '<｜｜DSML｜｜calls><｜｜DSML｜｜invoke name="tool" string="true">key</｜｜DSML｜｜parameter>' +
+    '<｜｜DSML｜｜parameter name="index" string="false">0</｜｜DSML｜｜parameter>' +
+    '<｜｜DSML｜｜parameter name="key" string="true">rate:api/**</｜｜DSML｜｜parameter></｜｜DSML｜｜calls>';
+
+  it("never streams even a partial provider tag and leaves normal comparisons alone", () => {
+    const intro = "已扫描。";
+    for (const call of [nativeCall, nativeCall.replace(/｜/g, "|"), "< | DSML | function_calls>"]) {
+      for (let n = 1; n <= call.length; n++) {
+        expect(streamedProse(intro + call.slice(0, n))).toBe(intro);
+      }
+    }
+    expect(streamedProse("TTL < 100，查看 <key>")).toBe("TTL < 100，查看 <key>");
+    expect(splitDatabaseReply("检查结果\n```xml\n" + nativeCall + "\n```").prose).toBe("检查结果");
+  });
+
+  it("recovers a Redis lookup after a scan without replaying the scan or leaking the malformed request", async () => {
+    const redis = { ...profile, engine: "redis" as const };
+    task.target = { profile: redis, session: null };
+    vi.mocked(db.getProfile).mockResolvedValue(redis);
+    const scan = vi.spyOn(db, "redisScan").mockResolvedValue({
+      keys: [{ key: "cart:1", kind: "hash", ttl_ms: 500 }], cursor: 0, dbsize: 1,
+    });
+    const info = vi.spyOn(db, "redisKeyInfo").mockResolvedValue({
+      key: "cart:1", kind: "hash", ttl_ms: 400, memory_bytes: 123,
+    });
+    const ai = vi.spyOn(opsApi, "aiChatStream")
+      .mockResolvedValueOnce({ content: '{"tool":"scan","index":0}', model: "test" })
+      .mockResolvedValueOnce({ content: nativeCall, model: "test" })
+      .mockResolvedValueOnce({ content: '{"tool":"key","index":0,"key":"cart:1"}', model: "test" })
+      .mockResolvedValueOnce({ content: "已核对键类型。", model: "test" });
+    task.send({ text: "查看购物车键", selection, only: false, context: "" });
+    await vi.waitFor(() => expect(task.busy).toBe(false));
+    expect(scan).toHaveBeenCalledOnce();
+    expect(info).toHaveBeenCalledOnce();
+    expect(info).toHaveBeenCalledWith("a", 0, "cart:1");
+    const retry = JSON.stringify(ai.mock.calls[2][0]);
+    expect(retry).toContain("cart:1");
+    expect(retry).not.toContain("rate:api");
+    const reply = useExtremeStore.getState().messages.slice(-1)[0];
+    expect(reply.text).toBe("已核对键类型。");
+    expect(reply.parts?.flatMap(p => p.kind === "database-card" ? [p.card.kind] : [])).toEqual(["scan", "key"]);
+    expect(JSON.stringify(reply)).not.toContain("DSML");
+  });
+
+  it("rejects mixed calls, stops after bounded corrections and never runs embedded SQL", async () => {
+    const ai = vi.spyOn(opsApi, "aiChatStream").mockResolvedValue({ content: nativeCall + "\n" + sql, model: "test" });
+    task.send({ text: "查表", selection, only: false, context: "" });
+    await vi.waitFor(() => expect(task.busy).toBe(false));
+    expect(ai).toHaveBeenCalledTimes(3);
+    expect(db.chatQueryKind).not.toHaveBeenCalled();
+    expect(db.chatQueryStart).not.toHaveBeenCalled();
+    const reply = useExtremeStore.getState().messages.slice(-1)[0];
+    expect(reply.interrupted).toBe("failed");
+    expect(reply.text).toContain("该步骤未执行");
+    expect(reply.text).not.toContain("DSML");
+  });
+
+  it("keeps history readable offline without mutating user text or returning old provider markup to the model", async () => {
+    const text = "已扫描。\n" + nativeCall;
+    const old = { id: "historical", text, role: "assistant" as const, parts: [{ kind: "text" as const, id: "1", text }] };
+    const view = databaseMessageView(old);
+    expect(view.text).toContain("已扫描。");
+    expect(view.text).toContain("这一步未执行");
+    expect(JSON.stringify(view)).not.toContain("DSML");
+    expect(old.parts[0].text).toBe(text);
+    expect(databaseMessageView({ ...old, role: "user" }).text).toBe(text);
+    useExtremeStore.getState().pushMessageTo(task.owner, old);
+    const ai = vi.spyOn(opsApi, "aiChatStream").mockResolvedValueOnce({ content: "好的", model: "test" });
+    task.send({ text: "继续", selection, only: false, context: "" });
+    await vi.waitFor(() => expect(task.busy).toBe(false));
+    expect(ai.mock.calls[0][0].filter(m => m.role === "assistant").map(m => m.content)).toEqual(["已扫描。"]);
+  });
+
   it("handles a DeepSeek explanation plus a trailing SQL tool without showing raw JSON or ending the turn", async () => {
     const statement = "SELECT table_schema, table_name, table_rows FROM information_schema.tables ORDER BY data_length DESC LIMIT 25";
     const tool = JSON.stringify({ tool: "sql", sql: statement });

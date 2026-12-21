@@ -122,6 +122,12 @@ impl SshSessionManager {
                 self.sessions.lock().await.insert(
                     session_id,
                     Arc::new(SshSession {
+                        endpoint: (
+                            target.host.clone(),
+                            target.port,
+                            target.username.clone(),
+                            host_key.fingerprint.clone(),
+                        ),
                         handle: connection.handle,
                         monitor_slots: tokio::sync::Semaphore::new(
                             super::session::MONITOR_CHANNELS,

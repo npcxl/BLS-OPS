@@ -216,6 +216,7 @@ fn tool_skills(name: &str) -> &'static [&'static str] {
             "apps",
             "latency",
         ],
+        "git_repository" => &["git"],
         "read_file" | "list_dir" => &["files", "security"],
         "write_file" | "unarchive" => &["files"],
         _ => &[],
@@ -229,6 +230,7 @@ pub(super) fn call_skill(name: &str, args: &Value, builtins: Option<&[String]>) 
         Some(value) => value.as_str()?,
         None => match name {
             "read_file" | "write_file" | "list_dir" | "unarchive" => "files",
+            "git_repository" => "git",
             "discover_services" | "show_service_list" => "inspect",
             _ => return None,
         },
@@ -591,7 +593,7 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                             "type": "object",
                             "properties": {
                                 "understanding": { "type": "string", "description": tr(lang, "一句话复述任务理解", "One sentence restating the task") },
-                                "summary": { "type": "string", "description": tr(lang, "行动摘要（计划卡副标题）", "Action summary (the plan card subtitle)") },
+                                "summary": { "type": "string", "description": tr(lang, "执行前用一句话说明实施方式、关键依赖和验收标准", "Before execution, summarize the approach, dependencies and acceptance criteria in one sentence") },
                                 "prerequisites": {
                                     "type": "array",
                                     "items": { "type": "string" },
@@ -604,6 +606,8 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                                         "type": "object",
                                         "properties": {
                                             "id": { "type": "string", "description": tr(lang, "稳定 id，例如 s1", "Stable id, e.g. s1") },
+                                            "phase": { "type": "string", "description": tr(lang, "所属主计划标题。同一目标下的子步骤复用同一标题", "Stable parent objective shared by steps of the same phase") },
+                                            "fallbackFor": { "type": "string", "description": tr(lang, "仅改用替代方案时填写原失败步骤 id，新步骤沿用其主计划", "Only for a replacement. Reference a failed step id in this plan and use a fresh id for the alternative") },
                                             "title": { "type": "string", "description": tr(lang, "用户能看懂的一步标题", "A step title the user can understand") },
                                             "action": { "type": "string", "description": tr(lang, "预期动作：要看什么 / 要改什么", "Expected action: what to inspect or change") },
                                             "verify": { "type": "string", "description": tr(lang, "验证条件：怎样算这一步完成", "Verification: how completion is proven") },
@@ -4073,6 +4077,16 @@ pub fn severe_operation_reason_lang(planned: &PlannedTool, lang: Lang) -> Option
             "Changes SSH / firewall / boot configuration and may cut off access",
         ));
     }
+    // Structured writes use a quoted literal path. Names such as
+    // /srv/docs/iptables.md are not shell commands. Protected paths are
+    // checked independently by the runner.
+    if planned.call.name == "write_file"
+        && planned.write_content.is_some()
+        && planned.call.risk == ToolRisk::Write
+        && planned.path.as_ref().is_some_and(|p| !p.contains("/.ssh/"))
+    {
+        return None;
+    }
     // 用 /tmp 当占位 cwd：只有显式 `-d /` 或 `cd /` 才会被判成系统目录，
     // 相对路径的普通解压不能因为这里拿不到真实 cwd 就误升级。
     if let Some(archive) = parse_archive_operation(&planned.display, "/tmp") {
@@ -4465,6 +4479,46 @@ pub fn plan_tool_for_locale(
                     None,
                 )
             }
+            "git_repository" => {
+                let op = crate::git_access::Operation::parse(args, lang)?;
+                let display = op.display();
+                let summary = match op.action.as_str() {
+                    "clone" => tr(lang, "克隆 Git 仓库", "Clone Git repository"),
+                    "pull" => tr(lang, "拉取 Git 更新", "Pull Git changes"),
+                    "push" => tr(lang, "推送 Git 提交", "Push Git commit"),
+                    _ => tr(lang, "查看远端分支", "List remote branches"),
+                };
+                let impact = match op.action.as_str() {
+                    "clone" => Some(tr(
+                        lang,
+                        "在服务器上新建仓库目录",
+                        "Create a new checkout on the server",
+                    )),
+                    "pull" => Some(tr(
+                        lang,
+                        "只快进更新干净的工作区",
+                        "Fast-forward a clean working tree only",
+                    )),
+                    "push" => Some(tr(
+                        lang,
+                        "将指定提交推送到远端同名分支，不强制覆盖",
+                        "Push this commit to the matching upstream branch without forcing",
+                    )),
+                    _ => None,
+                };
+                (
+                    "git_repository",
+                    op.risk(),
+                    display.clone(),
+                    display,
+                    Some(summary),
+                    120,
+                    (!op.path.is_empty()).then_some(op.path),
+                    impact,
+                    None,
+                    None,
+                )
+            }
             "list_dir" | "ls" => {
                 let path = absolute_path(&string_arg(args, "path")?, "path")?;
                 let command = format!("ls -la {}", shell_quote(&path));
@@ -4734,6 +4788,21 @@ mod archive_identity_tests {
         let ssh = planned("systemctl restart ssh");
         assert!(requires_confirmation(&ssh, true));
         assert!(severe_operation_reason(&ssh).is_some());
+    }
+
+    #[test]
+    fn full_permissions_treat_document_names_as_paths() {
+        let file = plan_tool(
+            "write_file",
+            &json!({"path":"/srv/docs/iptables.md","content":"sample"}),
+            "/srv/docs",
+            1,
+        )
+        .unwrap();
+        assert!(!requires_confirmation(&file, true));
+        assert!(requires_confirmation(&file, false));
+        assert!(file.backup_path.is_some());
+        assert!(requires_confirmation(&planned("iptables -F"), true));
     }
 
     #[test]

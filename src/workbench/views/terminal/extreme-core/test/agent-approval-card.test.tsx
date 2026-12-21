@@ -5,6 +5,13 @@ import { i18n } from "@/i18n";
 import type { AgentApproval } from "@/api/types/agent";
 import { explainApproval } from "../view/helpers";
 import { AgentApprovalCard } from "../AgentApprovalCard";
+import { workModeCopy } from "../command-presentation";
+
+it("旧审批只改自称，保留命令、路径和第三方名称", () => {
+  expect(workModeCopy("平台自动备份在目录上做 `cmp` 时失败")).toBe("在 Work 模式下，自动备份在目录上做 `cmp` 时失败");
+  const raw = "云平台已连接，`平台自动备份` /tmp/平台备份\n```sh\necho 平台自动备份\n```";
+  expect(workModeCopy(raw)).toBe(raw);
+});
 
 /**
  * P1 回归：确认卡必须显示**以后端 deadline 为准**的倒计时。
@@ -127,7 +134,7 @@ it("keeps the impact and decisions visible while folding the command and backup"
   const { holder, cleanup } = await renderCard(
     <AgentApprovalCard
       approval={approval({
-        risk: "danger",
+        risk: "write",
         summary: "更新站点配置",
         impact: "将覆盖站点配置",
         backupPath: "/srv/app/site.conf.bak",
@@ -190,6 +197,10 @@ it("审批、展开详情与追问均按 AI 的操作目的说明，保留写入
     expect(holder.querySelector("pre")?.textContent).toBe(command);
     expect(holder.textContent).not.toContain("无法判断");
     expect(button("拒绝执行")).toBeDefined();
+    for (const action of [button("拒绝执行"), button("允许本次")]) {
+      expect(action.classList.contains("transition-none")).toBe(true);
+      expect(action.className).not.toContain("scale-");
+    }
     expect(onDecide).not.toHaveBeenCalled();
     await act(async () => button("允许本次").click());
     expect(onDecide).toHaveBeenCalledExactlyOnceWith(true);

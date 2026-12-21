@@ -269,6 +269,7 @@ export function LogCenterView({ tab }: { tab: WorkspaceTab }) {
             />
           </span>
           <SearchField
+            size="xs"
             containerClassName="flex-1"
             value={search}
             onChange={setSearch}

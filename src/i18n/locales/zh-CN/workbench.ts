@@ -51,6 +51,7 @@ export default {
   "Split right": "向右分屏",
   "Split down": "向下分屏",
   "New terminal tab": "新建终端标签",
+  "Workspace tabs": "工作区标签",
   "New Terminal": "新建终端",
   Home: "首页",
   "Close {{title}}": "关闭 {{title}}",

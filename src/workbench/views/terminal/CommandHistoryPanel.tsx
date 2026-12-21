@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { SearchField } from "@/components/ui/input";
 import { opsApi } from "@/api/ops-api";
 
 /**
@@ -44,24 +45,23 @@ export function CommandHistoryPanel({
   }, [quickTarget, query, revision, serverId, sessionId]);
 
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-l border-line bg-surface-1">
-      <div className="flex h-7 shrink-0 items-center justify-between px-2.5 text-11 font-semibold tracking-[0.08em] text-fg-subtle uppercase">
-        {t("Command History")}
-        <span>{items.length}</span>
+    <aside className="flex w-56 shrink-0 flex-col border-l border-line bg-content">
+      <div className="page-panel-header border-b border-line px-2.5">
+        <span className="ops-eyebrow flex-1 truncate">{t("Command History")}</span>
+        <span className="text-10 tabular-nums text-fg-subtle">{items.length}</span>
       </div>
-      <div className="shrink-0 px-2.5 py-2">
-        <input
-          type="search"
+      <div className="shrink-0 border-b border-line px-2 py-1.5">
+        <SearchField
+          size="xs"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={setQuery}
           aria-label={t("Search command history")}
           placeholder={t("Search command history")}
-          className="w-full rounded border border-line bg-surface-2 px-2 py-1 text-11 text-fg"
         />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="page-scroll ops-scroll min-h-0 flex-1 p-1">
         {items.length === 0 ? (
-          <p className="px-2.5 py-2 text-11 text-fg-subtle">
+          <p className="px-2 py-2 text-11 text-fg-subtle">
             {t(query.trim() ? "No matching commands." : "Commands run in this terminal are recorded here")}
           </p>
         ) : (
@@ -70,7 +70,7 @@ export function CommandHistoryPanel({
               key={item.id}
               type="button"
               title={`${item.command}\n${new Date(item.timestamp).toLocaleString()}`}
-              className="block w-full truncate px-2.5 py-1 text-left text-11 text-fg-muted hover:bg-surface-hover hover:text-fg"
+              className="block w-full truncate rounded-control px-2 py-1.5 text-left font-mono text-11 text-fg-muted transition-colors hover:bg-fg/[0.06] hover:text-fg"
               onClick={() => onPick(item.command)}
             >
               {item.command}

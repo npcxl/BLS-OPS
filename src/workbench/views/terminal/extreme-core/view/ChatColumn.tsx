@@ -50,16 +50,16 @@ export interface ChatColumnProps {
   /** 计划步骤定位：滚到聊天里对应的那条命令。 */
   locateStep?: (stepId: string) => void;
   plan: DeployStep[] | null | undefined;
+  onConfirmDeployment?: () => void;
   panelOpen: boolean;
   setPanelOpen: (open: boolean) => void;
   executing: boolean;
   doneCount: number;
   currentStep: DeployStep | null | undefined;
   failedStep: DeployStep | null | undefined;
-  notice: string | null;
   setNotice: (text: string | null) => void;
   workspaceId: string | null;
-  /** 当前对话最近一版 MAX 计划（已迁移至输入框上方停靠托盘，保留字段兼容）。 */
+  /** 原生计划由托盘展示，旧部署面板只用于兼容。 */
   planCard?: { taskId: string; plan: AgentPlan } | null;
   /** 审批条目：画在对应步骤上（同一件事不再占输入框上方一条）。 */
   approvals?: Record<string, ApprovalEntry>;
@@ -103,13 +103,14 @@ export function ChatColumn({
   onOpenTerminal,
   locateStep,
   plan,
+  planCard,
+  onConfirmDeployment,
   panelOpen,
   setPanelOpen,
   executing,
   doneCount,
   currentStep,
   failedStep,
-  notice,
   setNotice,
   workspaceId,
   approvals,
@@ -175,7 +176,8 @@ export function ChatColumn({
               </ReplyTerminalContext.Provider>
 
               {/* 部署过程：面板只读步骤与状态，执行循环与取消标记留在页面。 */}
-              <DeployPlanPanel
+              {(!planCard || executing) && <DeployPlanPanel
+                onConfirm={onConfirmDeployment}
                 plan={plan ?? []}
                 open={panelOpen}
                 onToggle={() => setPanelOpen(!panelOpen)}
@@ -183,10 +185,9 @@ export function ChatColumn({
                 doneCount={doneCount}
                 currentStep={currentStep ?? undefined}
                 failedStep={failedStep ?? undefined}
-                notice={notice}
                 onRollbackCopied={() => setNotice(t("回滚命令已复制。"))}
                 onLocateStep={locateStep}
-              />
+              />}
             </div>
           </div>
           {/* 消息时间轴贴在聊天区域左缘，不受居中正文宽度影响。 */}

@@ -73,8 +73,8 @@ function CaptionButton({
       data-tauri-drag-region="false"
       onClick={onClick}
       className={cn(
-        "flex h-9 w-[44px] items-center justify-center text-fg-muted transition-colors",
-        danger ? "hover:bg-danger hover:text-white" : "hover:bg-surface-hover hover:text-fg",
+        "flex h-[var(--page-toolbar-height)] w-[44px] items-center justify-center text-fg-muted transition-colors",
+        danger ? "hover:bg-danger hover:text-white" : "hover:bg-fg/[0.08] hover:text-fg",
       )}
     >
       <Icon icon={icon} width={10} height={10} aria-hidden />

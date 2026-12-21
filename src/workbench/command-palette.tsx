@@ -121,11 +121,11 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
       onMouseDown={onClose}
     >
       <div
-        className="overlay-enter glass-panel-strong flex max-h-[calc(88vh-1rem)] w-full max-w-[720px] flex-col overflow-hidden rounded-xl border border-line-strong/45 bg-surface-1"
+        className="overlay-enter glass-panel-strong flex max-h-[calc(88vh-1rem)] w-full max-w-[720px] flex-col overflow-hidden rounded-panel border border-hairline-strong"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* 搜索栏与列表之间不画分隔线：靠列表项自身的圆角与间距分隔。 */}
-        <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3.5">
           <Search size={14} className="text-fg-subtle" />
           <input
             ref={inputRef}
@@ -134,13 +134,13 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
             placeholder={t("Search actions, servers, tasks…")}
             className="h-full flex-1 bg-transparent text-13 text-fg outline-none placeholder:text-fg-subtle"
           />
-          <span className="rounded-[8px] border border-line-strong bg-surface-2 px-2 py-1 text-11 text-fg-muted shadow-[inset_0_1px_0_rgb(255_255_255/0.45)]">
+          <span className="rounded-badge border border-line bg-fg/[0.045] px-2 py-0.5 text-10 font-medium text-fg-muted shadow-[var(--field-shadow)]">
             {isMacOS() ? "⌘K" : "Ctrl+K"}
           </span>
         </div>
 
         {/* 列表占满面板剩余高度并内部滚动；↑↓ 导航时当前项自动滚入视野。 */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div className="page-scroll ops-scroll min-h-0 flex-1 p-1.5">
           {filtered.length === 0 ? (
             <div className="px-3 py-8 text-center text-12 text-fg-muted">{t("No matching commands.")}</div>
           ) : (
@@ -151,10 +151,10 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
                 data-palette-item="true"
                 ref={index === activeIndex ? activeItemRef : undefined}
                 className={cn(
-                  "flex w-full items-center gap-3 rounded-[8px] px-3 py-2 text-left transition-colors",
+                  "flex w-full items-center gap-3 rounded-control px-3 py-2 text-left transition-colors",
                   index === activeIndex
-                    ? "bg-accent/10 text-fg"
-                    : "hover:bg-surface-hover/70",
+                    ? "bg-fg/[0.08] text-fg"
+                    : "hover:bg-fg/[0.045]",
                 )}
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => {
@@ -170,7 +170,7 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
                   </div>
                 </div>
                 {action.shortcut ? (
-                  <span className="shrink-0 rounded-control border border-line-strong bg-surface-1 px-2 py-1 text-11 text-fg-muted">
+                  <span className="shrink-0 rounded-badge border border-line bg-fg/[0.045] px-2 py-0.5 text-10 text-fg-muted">
                     {action.shortcut}
                   </span>
                 ) : (

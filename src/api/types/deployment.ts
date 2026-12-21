@@ -641,6 +641,8 @@ export type AiProviderKind = "openai_compatible";
 
 /** 前端可见的提供方 —— **密钥只有一个布尔值**。 */
 export interface AiProviderView {
+  model_ids?: string[];
+  catalog_fetched_at?: number;
   id: string;
   name: string;
   provider_kind: AiProviderKind;

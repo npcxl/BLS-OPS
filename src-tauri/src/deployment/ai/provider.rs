@@ -1240,6 +1240,13 @@ impl OpenAiCompatibleAdvisor {
     /// 把非 2xx 状态映射成**脱敏**的错误。
     fn status_error(&self, status: u16, body: &[u8], retry_after: Option<u64>) -> AiProviderError {
         let detail = sanitize_server_message(&String::from_utf8_lossy(body), &self.api_key);
+        // Some gateways report an exhausted balance as 429. Do not retry it as throttling.
+        if matches!(status, 400..=499) && explicit_balance_error(&detail) {
+            return AiProviderError::Http {
+                status,
+                detail: "余额不足".to_string(),
+            };
+        }
         match status {
             401 | 403 => AiProviderError::Auth(detail),
             429 => AiProviderError::RateLimited {
@@ -1248,6 +1255,21 @@ impl OpenAiCompatibleAdvisor {
             _ => AiProviderError::Http { status, detail },
         }
     }
+}
+
+fn explicit_balance_error(detail: &str) -> bool {
+    let text = detail.to_ascii_lowercase().replace(['_', '-'], " ");
+    [
+        "余额不足",
+        "余额已用完",
+        "insufficient balance",
+        "insufficient credit",
+        "insufficient funds",
+        "credit balance is too low",
+        "not enough credits",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
 }
 
 #[async_trait]
@@ -1660,6 +1682,14 @@ pub fn redact_for_tests(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balance_requires_an_explicit_provider_message() {
+        assert!(explicit_balance_error("账户余额不足"));
+        assert!(explicit_balance_error("Insufficient_Balance"));
+        assert!(!explicit_balance_error("insufficient_quota"));
+        assert!(!explicit_balance_error("HTTP 429 too many requests"));
+    }
 
     /// 整行中文解码：SSE 累积到换行后才解，汉字不会被切成两半。
     #[test]

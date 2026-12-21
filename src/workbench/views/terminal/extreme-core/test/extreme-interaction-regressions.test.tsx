@@ -17,11 +17,9 @@ import {
   type ExtremeAttachment,
   type ExtremeMessage,
 } from "@/stores/extreme-store";
-import type { ActionScope } from "../action-scope";
 import { ComposerPanel } from "../ComposerPanel";
 import { MessageList } from "../MessageList";
 import type { MessageWindowController } from "../use-message-window";
-import type { ScopeTracker } from "../request-scope";
 import type { TaskCardModel } from "../task-view";
 import { CommandOutput, type CommandOutputTarget } from "../view/CommandOutput";
 import type { ApprovalEntry } from "../view/types";
@@ -131,9 +129,7 @@ function createAskHarness(options: {
   sendWhileRunning: "steer" | "queue";
   approvals?: ApprovalEntry[];
   composerAttachments?: ExtremeAttachment[];
-  decideApprovalById?: (allow: boolean, callId: string, taskId: string) => Promise<void>;
 }) {
-  const decideApprovalById = options.decideApprovalById ?? vi.fn(async () => undefined);
   const onForegroundEnqueue = vi.fn();
   const clearSelectedAttachmentsFor = vi.fn();
   const draftVersions = new Map<string, number>();
@@ -157,17 +153,13 @@ function createAskHarness(options: {
     const taskIdRef = useRef<string | null>(null);
     const inFlightRef = useRef(new Set<string>());
     const askSeqRef = useRef<Record<string, number>>({});
-    const scopeTracker = useRef<ScopeTracker | null>(null);
     const planTaskIdRef = useRef<string | null>(null);
-    const stopTasksRef = useRef(new Set<string>());
-    const userConfirmedPlansRef = useRef(new Set<string>());
     const runMetaRef = useRef(null);
     const streamingReplies = useRef(new Map());
     const streamFilters = useRef(new Map());
     const textBuffers = useRef(new Map());
     const agentStepsRef = useRef(new Map());
     const agentCwdRef = useRef<string | null>(null);
-    const execRef = useRef(null);
     const stickToBottom = useRef(true);
 
     const pushUserMessageTo = (workspaceId: string, text: string): ExtremeMessage => {
@@ -198,8 +190,6 @@ function createAskHarness(options: {
       approval: options.approvals?.[0]?.approval ?? null,
       currentApprovals: options.approvals ?? [],
       sendWhileRunning: options.sendWhileRunning,
-      logChoices: null,
-      setLogChoices: vi.fn(),
       messages: state.messages,
       tasks: state.tasks,
       queuedSends: state.queuedSends,
@@ -222,13 +212,6 @@ function createAskHarness(options: {
       serverId: state.serverId,
       sessionId: state.sessionId,
       staleTask: null,
-      currentScope: () =>
-        ({
-          workspaceId: state.workspaceId ?? "",
-          serverId: state.serverId,
-          server: state.server ?? "",
-          sessionId: state.sessionId ?? "",
-        }) as unknown as ActionScope,
       setDraft: setDraftForCurrent,
       getDraftVersion: (wsId) => draftVersions.get(wsId) ?? 0,
       restoreDraftIfUntouched: (wsId, expectedVersion, text) => {
@@ -265,10 +248,6 @@ function createAskHarness(options: {
       patchMessageIn: state.patchMessageIn,
       removeMessageIn: state.removeMessageIn,
       dropClosedApprovals: vi.fn(),
-      decideApprovalById,
-      openPanel: state.openPanel,
-      generatePlan: vi.fn(async () => undefined),
-      runPlan: vi.fn(async () => undefined),
       queueSend: state.queueSend,
       dropSend: state.dropSend,
       failSend: state.failSend,
@@ -283,10 +262,7 @@ function createAskHarness(options: {
       taskIdRef,
       inFlightRef,
       askSeqRef,
-      scopeTracker,
       planTaskIdRef,
-      stopTasksRef,
-      userConfirmedPlansRef,
       runMetaRef,
       streamingReplies,
       streamFilters,
@@ -304,7 +280,6 @@ function createAskHarness(options: {
       acknowledgePendingReply: () => undefined,
       agentStepsRef,
       agentCwdRef,
-      execRef,
       scopeWorld: () => ({
         workspaceId: useExtremeStore.getState().workspaceId,
         sessionId: useExtremeStore.getState().sessionId,
@@ -321,7 +296,6 @@ function createAskHarness(options: {
     Harness,
     getAsk: () => askApi!.ask,
     getAskError: () => askErrorValue,
-    decideApprovalById,
     onForegroundEnqueue,
     clearSelectedAttachmentsFor,
     typeDraft: (text: string) => setDraftForCurrent(text),
@@ -379,11 +353,11 @@ describe("超能模式发送模式、草稿保护与历史定位回归", () => {
     expect(harness.clearSelectedAttachmentsFor).not.toHaveBeenCalled();
   });
 
-  it("场景 1：待审批时显式入队「允许」保留审批不执行；多审批自然语言存在歧义时拦截；带附件运行中提示并排队", async () => {
+  it("场景 1：待审批时显式入队「允许」保留审批不执行；多审批期间普通消息保留在队列；带附件运行中提示并排队", async () => {
     const approval1 = makeApproval({ callId: "call-1", stepIndex: 0 });
     const approval2 = makeApproval({ callId: "call-2", stepIndex: 1, command: "rm -rf /tmp/a" });
     const steerSpy = vi.spyOn(opsApi, "aiAgentSteer").mockResolvedValue(true);
-    const approveSpy = vi.fn(async () => undefined);
+    const approveSpy = vi.spyOn(opsApi, "aiAgentApprove");
 
     resetStoreWithWorkspaces([makeWorkspace("ws-a")], "ws-a", {
       "task-1": makeTask({ id: "task-1", workspaceId: "ws-a", status: "confirming" }),
@@ -400,7 +374,6 @@ describe("超能模式发送模式、草稿保护与历史定位回归", () => {
     const queueHarness = createAskHarness({
       sendWhileRunning: "queue",
       approvals: [approval1],
-      decideApprovalById: approveSpy,
     });
     await act(async () => root.render(<queueHarness.Harness />));
     await act(async () => {
@@ -417,18 +390,16 @@ describe("超能模式发送模式、草稿保护与历史定位回归", () => {
     const multiHarness = createAskHarness({
       sendWhileRunning: "steer",
       approvals: [approval1, approval2],
-      decideApprovalById: approveSpy,
     });
     await act(async () => root.render(<multiHarness.Harness />));
     let accepted = true;
     await act(async () => {
       accepted = await multiHarness.getAsk()("允许");
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe(true);
     expect(approveSpy).not.toHaveBeenCalled();
-    expect(useExtremeStore.getState().notice).toContain("2");
-    expect(useExtremeStore.getState().notice).toContain("审批卡");
-
+    expect(steerSpy).not.toHaveBeenCalled();
+    expect(useExtremeStore.getState().queuedSends).toHaveLength(2);
     // 1c) ComposerPanel 在运行中且携带附件时：发送前明确提示「有附件，将在本轮完成后发送」
     const onSend = vi.fn();
     await act(async () => {

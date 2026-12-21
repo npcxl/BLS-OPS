@@ -1,4 +1,5 @@
-'use client';
+/** React Bits · https://reactbits.dev/micro/thought-line · LICENSE.txt */
+import './ThoughtLine.css';
 
 import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { animate, useReducedMotion, type AnimationPlaybackControls } from 'motion/react';
@@ -6,7 +7,9 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { ArrowDown01Icon, SparklesIcon, Tick02Icon } from '@hugeicons/core-free-icons';
 export type ThoughtLineGlyph = 'sparkle' | 'dot' | 'none' | ReactNode;
 
-export interface ThoughtLineProps {
+export interface ThoughtLineProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  /** With aria-expanded, the timeline owns expansion and supplies rich rows and the actual task clock. */
+  timing?: ReactNode;
   label?: string;
   doneLabel?: string;
   renderLabel?: (text: string, working: boolean) => ReactNode;
@@ -44,12 +47,10 @@ const spoken = (ds: number) =>
     ? `${(ds / 10).toFixed(1)} seconds`
     : `${Math.floor(ds / 600)} minutes ${((ds % 600) / 10).toFixed(1)} seconds`;
 
-const STYLE = `
-@keyframes thought-line-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
-@keyframes thought-line-shimmer { to { background-position: -125% 0; } }
-`;
-
 const ThoughtLine: React.FC<ThoughtLineProps> = ({
+  timing,
+  children,
+  'aria-expanded': expanded,
   label = 'Thinking…',
   doneLabel = '',
   renderLabel,
@@ -72,12 +73,14 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
   showTimer = true,
   onSettle,
   className = '',
-  style
+  style,
+  ...buttonProps
 }) => {
+  const controlled = expanded != null;
   const reduce = useReducedMotion();
   const [autoSettled, setAutoSettled] = useState(false);
   const [open, setOpen] = useState(true);
-  const isWorking = working && !autoSettled;
+  const isWorking = working && (controlled || !autoSettled);
   const doneText = doneLabel || (showTimer ? 'Thought for' : 'Done thinking');
   const hasTrace = steps.length > 0;
   const depth = reduce ? Math.min(breathDepth, 0.2) : breathDepth;
@@ -98,12 +101,13 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
   const [announce, setAnnounce] = useState(label);
 
   useEffect(() => {
-    if (working) setAutoSettled(false);
-  }, [working]);
+    if (working && !controlled) setAutoSettled(false);
+  }, [working, controlled]);
   useEffect(() => {
+    if (controlled) return;
     if (isWorking) setOpen(true);
     else if (collapseOnSettle) setOpen(false);
-  }, [isWorking, collapseOnSettle]);
+  }, [isWorking, collapseOnSettle, controlled]);
 
   useEffect(() => {
     const glyphEl = glyphRef.current;
@@ -176,6 +180,7 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
     if (timerRef.current) timerRef.current.textContent = fmt(ds);
   };
   useLayoutEffect(() => {
+    if (controlled) return;
     if (elapsed != null) {
       paint(Math.round(elapsed * 10));
       return undefined;
@@ -189,7 +194,7 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
       if (settleAfter > 0 && ds >= Math.round(settleAfter * 10)) setAutoSettled(true);
     }, 100);
     return () => clearInterval(id);
-  }, [isWorking, elapsed, settleAfter]);
+  }, [isWorking, elapsed, settleAfter, controlled]);
 
   useLayoutEffect(() => {
     const t = timerRef.current;
@@ -215,6 +220,7 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
   }, [isWorking, label, doneText, fontSize, showTimer]);
 
   useEffect(() => {
+    if (controlled) return;
     if (isWorking) {
       setAnnounce(label);
       return;
@@ -222,7 +228,7 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
     setAnnounce(showTimer ? `${doneText} ${spoken(dsRef.current)}` : doneText);
     latest.current.onSettle?.(dsRef.current / 10);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isWorking]);
+  }, [isWorking, controlled]);
 
   const toggle = hasTrace && collapsible;
   const head = (
@@ -230,11 +236,12 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
       {glyph !== 'none' ? (
         <span
           ref={glyphRef}
-          className="mr-[0.2em] inline-flex h-[1.1em] w-[1.1em] flex-none [color:var(--tl-glyph)] [&>svg]:block [&>svg]:h-full [&>svg]:w-full"
+          className={controlled ? 'thought-line__glyph inline-flex shrink-0 items-center' :
+            'mr-[0.2em] inline-flex h-[1.1em] w-[1.1em] flex-none [color:var(--tl-glyph)] [&>svg]:block [&>svg]:h-full [&>svg]:w-full'}
           aria-hidden="true"
         >
           {glyph === 'sparkle' ? (
-            <HugeiconsIcon icon={SparklesIcon} size="100%" strokeWidth={2} />
+            <HugeiconsIcon icon={SparklesIcon} size={controlled ? 15 : "100%"} strokeWidth={2} />
           ) : glyph === 'dot' ? (
             <span className="m-auto h-[0.5em] w-[0.5em] rounded-full bg-current" />
           ) : (
@@ -242,29 +249,31 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
           )}
         </span>
       ) : null}
-      <span ref={stackRef} className="inline-grid" aria-hidden="true">
-        <span
-          ref={workRef}
-          className="w-max opacity-0 [grid-area:1/1] [filter:blur(var(--tl-blur))] [transition:opacity_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1),filter_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1)] data-[active]:opacity-100 data-[active]:[filter:blur(0)] motion-reduce:[filter:none]! motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
-          data-active={isWorking ? '' : undefined}
-        >
+      {controlled ? children : (
+        <span ref={stackRef} className="inline-grid" aria-hidden="true">
           <span
-            ref={breathRef}
-            className="inline-block group-data-[working]:data-[shimmer]:bg-clip-text group-data-[working]:data-[shimmer]:[background-image:linear-gradient(100deg,color-mix(in_srgb,var(--tl-color)_50%,transparent)_30%,var(--tl-color)_50%,color-mix(in_srgb,var(--tl-color)_50%,transparent)_70%)] group-data-[working]:data-[shimmer]:[background-size:250%_100%] group-data-[working]:data-[shimmer]:[background-position:125%_0] group-data-[working]:data-[shimmer]:[-webkit-text-fill-color:transparent] group-data-[working]:data-[shimmer]:[animation:thought-line-shimmer_var(--tl-shimmer)_linear_infinite]"
-            data-shimmer={sheen ? '' : undefined}
+            ref={workRef}
+            className="w-max opacity-0 [grid-area:1/1] [filter:blur(var(--tl-blur))] [transition:opacity_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1),filter_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1)] data-[active]:opacity-100 data-[active]:[filter:blur(0)] motion-reduce:[filter:none]! motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
+            data-active={isWorking ? '' : undefined}
           >
-            {renderLabel ? renderLabel(label, true) : label}
+            <span
+              ref={breathRef}
+              className="inline-block group-data-[working]:data-[shimmer]:bg-clip-text group-data-[working]:data-[shimmer]:[background-image:linear-gradient(100deg,color-mix(in_srgb,var(--tl-color)_50%,transparent)_30%,var(--tl-color)_50%,color-mix(in_srgb,var(--tl-color)_50%,transparent)_70%)] group-data-[working]:data-[shimmer]:[background-size:250%_100%] group-data-[working]:data-[shimmer]:[background-position:125%_0] group-data-[working]:data-[shimmer]:[-webkit-text-fill-color:transparent] group-data-[working]:data-[shimmer]:[animation:thought-line-shimmer_var(--tl-shimmer)_linear_infinite]"
+              data-shimmer={sheen ? '' : undefined}
+            >
+              {renderLabel ? renderLabel(label, true) : label}
+            </span>
+          </span>
+          <span
+            ref={doneRef}
+            className="w-max opacity-0 [grid-area:1/1] [filter:blur(var(--tl-blur))] [transition:opacity_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1),filter_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1)] data-[active]:[opacity:var(--tl-done)] data-[active]:[filter:blur(0)] motion-reduce:[filter:none]! motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
+            data-active={isWorking ? undefined : ''}
+          >
+            {renderLabel ? renderLabel(doneText, false) : doneText}
           </span>
         </span>
-        <span
-          ref={doneRef}
-          className="w-max opacity-0 [grid-area:1/1] [filter:blur(var(--tl-blur))] [transition:opacity_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1),filter_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1)] data-[active]:[opacity:var(--tl-done)] data-[active]:[filter:blur(0)] motion-reduce:[filter:none]! motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
-          data-active={isWorking ? undefined : ''}
-        >
-          {renderLabel ? renderLabel(doneText, false) : doneText}
-        </span>
-      </span>
-      {showTimer ? (
+      )}
+      {controlled ? <span className="thought-line__timer">{timing}</span> : showTimer ? (
         <span
           ref={timerRef}
           className="tabular-nums [opacity:var(--tl-timer)] [transition:opacity_var(--tl-settle)_ease,transform_var(--tl-settle)_cubic-bezier(0.77,0,0.175,1)] data-[done]:[opacity:var(--tl-done)] motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
@@ -276,18 +285,34 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
       ) : null}
       {collapsible ? (
         <span
-          className="ml-[0.1em] inline-flex opacity-0 [transition:opacity_200ms_ease,transform_200ms_cubic-bezier(0.23,1,0.32,1)] data-[on]:opacity-55 group-data-[open]:rotate-180"
+          className={controlled ? 'thought-line__chevron' :
+            'ml-[0.1em] inline-flex opacity-0 [transition:opacity_200ms_ease,transform_200ms_cubic-bezier(0.23,1,0.32,1)] data-[on]:opacity-55 group-data-[open]:rotate-180'}
           data-on={hasTrace ? '' : undefined}
           aria-hidden="true"
         >
           <HugeiconsIcon icon={ArrowDown01Icon} size="1em" strokeWidth={2.2} />
         </span>
       ) : null}
-      <span className="sr-only" role="status">
-        {announce}
-      </span>
+      {!controlled && <span className="sr-only" role="status">{announce}</span>}
     </>
   );
+
+  if (controlled) {
+    // Keep the same trigger mounted across tool receipts, plan navigation and approvals.
+    return (
+      <button
+        type="button"
+        {...buttonProps}
+        aria-expanded={expanded}
+        className={`thought-line ${className}`}
+        data-working={isWorking ? '' : undefined}
+        data-shimmer={sheen ? '' : undefined}
+        style={{ '--tl-shimmer': `${shimmerDuration}s`, ...style } as CSSProperties}
+      >
+        {head}
+      </button>
+    );
+  }
 
   return (
     <div
@@ -306,7 +331,6 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
         } as CSSProperties
       }
     >
-      <style>{STYLE}</style>
       {collapsible ? (
         <button
           type="button"

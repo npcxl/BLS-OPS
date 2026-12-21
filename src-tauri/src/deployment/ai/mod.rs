@@ -23,6 +23,7 @@
 
 pub mod capability;
 mod catalog;
+pub(crate) use catalog::ModelCatalog;
 pub mod model;
 pub mod provider;
 pub mod url;

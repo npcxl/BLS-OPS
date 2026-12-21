@@ -258,11 +258,12 @@ export function AgentApprovalCard({
               )}
             </div>
           </div>
-          <p className="mt-2.5 whitespace-pre-wrap break-words pl-8 text-12 leading-5 text-fg-muted">
-            {impact}
-          </p>
+          {impact !== summary && impact !== approval.path && (
+            <p className={cn("mt-1.5 whitespace-pre-wrap break-words pl-8 text-12 leading-5 text-fg-muted",
+              !expanded && !danger && approval.tool !== "database" && "line-clamp-2")}>{impact}</p>
+          )}
           {commandPreview}
-          {!commandPreview && copy.hasPurpose && !expanded && (
+          {!commandPreview && approval.tool !== "write_file" && danger && !expanded && (
             <pre className="ml-8 mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">
               {approval.command}
             </pre>
@@ -273,16 +274,6 @@ export function AgentApprovalCard({
               <span className="min-w-0 flex-1 truncate" title={approval.path}>
                 {approval.path}
               </span>
-              {approval.changeId && onOpenChanges && (
-                <button
-                  type="button"
-                  onClick={onOpenChanges}
-                  className="inline-flex shrink-0 items-center gap-1 font-sans text-11 text-accent hover:underline"
-                >
-                  <FileDiff size={12} />
-                  {t("查看变更")}
-                </button>
-              )}
             </div>
           )}
           {phase === "failed" && (
@@ -299,7 +290,7 @@ export function AgentApprovalCard({
             {goal?.trim() && (
               <p className="break-words text-fg-muted">{t("目标")}：{goal}</p>
             )}
-            {approval.path && (
+            {approval.path && approval.tool !== "write_file" && (
               <p className="break-all font-mono text-fg-muted">{approval.path}</p>
             )}
             {!commandPreview && <div className="flex items-start gap-1.5">
@@ -350,7 +341,7 @@ export function AgentApprovalCard({
               type="button"
               aria-expanded={expanded}
               aria-controls={expanded ? detailsId : undefined}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-11 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-11 text-fg-muted hover:bg-surface-hover hover:text-fg"
               onClick={() => setExpanded((value) => !value)}
             >
               {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -360,7 +351,7 @@ export function AgentApprovalCard({
               <button
                 type="button"
                 onClick={onOpenChanges}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-11 text-accent transition-colors hover:bg-accent/10"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-11 text-accent hover:bg-accent/10"
               >
                 <FileDiff size={12} />
                 {t("查看变更")}
@@ -373,7 +364,7 @@ export function AgentApprovalCard({
                 variant="ghost"
                 size="sm"
                 disabled={busy}
-                className="hover:bg-danger/10 hover:text-danger motion-safe:active:scale-95"
+                className="transition-none hover:bg-danger/10 hover:text-danger"
                 onClick={() => decide(false)}
               >
                 {busy && choice === false ? t("提交中…") : t("拒绝执行")}
@@ -382,11 +373,9 @@ export function AgentApprovalCard({
                 variant="ghost"
                 size="sm"
                 disabled={busy || allowDisabled}
-                className={
-                  danger
-                    ? "text-danger hover:bg-danger/12 hover:text-danger motion-safe:active:scale-95"
-                    : "text-accent hover:bg-accent/12 hover:text-accent motion-safe:active:scale-95"
-                }
+                className={cn("transition-none", danger
+                  ? "text-danger hover:bg-danger/12 hover:text-danger"
+                  : "text-accent hover:bg-accent/12 hover:text-accent")}
                 onClick={() => decide(true)}
               >
                 {busy && choice !== false ? t("提交中…") : t("允许本次")}

@@ -94,6 +94,8 @@ function initialOf(title: string): string {
  * 正在跑或等确认的对话先拦下，避免把用户回看进度的入口删掉。
  */
 function TaskSidebarInner({
+  chatAction,
+  onChatActionHandled,
   entries,
   currentId,
   currentTitle,
@@ -133,6 +135,8 @@ function TaskSidebarInner({
   onPreviewLeave,
 }: {
   entries: ExtremeWorkspace[];
+  chatAction?: import("./local-actions/WorkActions").SidebarAction;
+  onChatActionHandled?: () => void;
   currentId: string | null;
   /** 当前对话的标题（由页面算好传进来）。 */
   currentTitle: string;
@@ -432,6 +436,17 @@ function TaskSidebarInner({
     setBlocked(null);
     setConfirming(entry);
   };
+
+  useEffect(() => {
+    if (!chatAction) return;
+    onChatActionHandled?.();
+    if (!current || current.id !== chatAction.id) return;
+    if (chatAction.action === "delete") askDelete(current);
+    else if (chatAction.action === "clear") {
+      if (hasContext && onClearCurrent && !busy && !blockedIds?.has(current.id)) setClearing(true);
+      else if (busy || blockedIds?.has(current.id)) setBlocked(current.id);
+    } else if (pinnedIds.has(current.id) !== (chatAction.action === "pin")) togglePin(current.id);
+  }, [chatAction]);
 
   /**
    * 会话菜单。

@@ -34,38 +34,44 @@ function RenameRow({
     const input = inputRef.current;
     if (!input) return;
     input.focus();
-    // 与资源管理器一致：选中主干，扩展名留在选区外，直接输入就是改文件名。
-    const dot = initial.lastIndexOf(".");
+    // 与资源管理器一致：文件选中主干（保留扩展名），目录全选整个名称（v1.2.0 不截断）。
+    const dot = entry.kind === "directory" ? -1 : initial.lastIndexOf(".");
     input.setSelectionRange(0, dot > 0 ? dot : initial.length);
-  }, [initial]);
+  }, [entry.kind, initial]);
 
-  const commit = () => {
+  const commit = (fromBlur = false) => {
     if (!onSubmit(entry, draft)) {
-      // 名字不合法：留在编辑态，重新聚焦继续改（父层会给出原因）。
+      if (fromBlur) {
+        // 失焦时名字非法：直接取消退出编辑，避免强行抢焦点导致死循环。
+        onCancel();
+        return;
+      }
+      // Enter 提交时名字不合法：留在编辑态，重新聚焦继续改（父层会给出原因）。
       inputRef.current?.focus();
       inputRef.current?.select();
     }
   };
 
   return (
-    <div className="flex w-full items-center gap-2 bg-accent/15 px-3 py-1.5">
+    <div className="flex w-full items-center gap-2 rounded-control bg-fg/[0.09] px-2 py-1">
       <EntryIcon entry={entry} />
       <input
         ref={inputRef}
         value={draft}
         aria-label={t("Rename")}
-        className="h-[22px] min-w-0 flex-1 rounded-[4px] border border-accent bg-surface-1 px-1 text-12 text-fg outline-none"
+        className="h-6 min-w-0 flex-1 rounded-badge border border-line-strong bg-surface-1 px-1.5 text-12 text-fg outline-none focus:ring-2 focus:ring-focus/40"
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter") {
             event.preventDefault();
-            commit();
+            commit(false);
           } else if (event.key === "Escape") {
             event.preventDefault();
             onCancel();
           }
         }}
-        onBlur={commit}
+        onBlur={() => commit(true)}
       />
     </div>
   );
@@ -122,10 +128,14 @@ export const FileRow = memo(function FileRow({
   return (
     <button
       type="button"
+      role="option"
+      aria-selected={selected}
       data-kind={entry.kind}
       className={cn(
-        "group flex w-full items-center gap-2 px-3 py-1.5 text-left",
-        selected ? "bg-accent/15" : "hover:bg-surface-hover/70",
+        "group flex w-full cursor-pointer items-center gap-2 rounded-control px-2 py-1 text-left transition-colors duration-100",
+        selected
+          ? "bg-fg/[0.09] hover:bg-fg/[0.12]"
+          : "hover:bg-fg/[0.05]",
       )}
       onClick={() => onSelect(entry)}
       onDoubleClick={() => onOpen(entry)}
@@ -133,9 +143,9 @@ export const FileRow = memo(function FileRow({
        * 鼠标按下**不抢焦点**。
        *
        * `<button>` 获得焦点时浏览器会把元素滚进可视区：行只露出一半时点一下，
-       * 列表会"跳"一下，第二下双击就落到位移后的另一行上（用户反馈的
-       * 「选中后跳动、双击点到别的文件」）。这里阻止焦点转移，点击与双击照常；
-       * 键盘用户仍可用 Tab 聚焦（focus-visible 样式保留）。
+       * 列表会"跳"一下，第二下双击就落到位移后的另一行上。这里阻止按钮自动
+       * 聚焦，点击后由 `RemoteFileList` 调用 `focus({ preventScroll: true })`
+       * 将键盘焦点交回列表容器。
        */
       onMouseDown={(event) => event.preventDefault()}
       onContextMenu={(event) => onContextMenu(event, entry)}
@@ -144,15 +154,15 @@ export const FileRow = memo(function FileRow({
       <span className="min-w-0 flex-1">
         <span
           className={cn(
-            "block truncate text-12",
-            entry.kind === "directory" ? "text-fg" : "text-fg-muted",
+            "block truncate text-12 leading-[18px]",
+            entry.kind === "directory" ? "font-medium text-fg" : "text-fg-muted",
           )}
           title={entry.path}
         >
           {entry.name}
           {entry.kind === "symlink" && <span className="ml-1 text-fg-subtle">→</span>}
         </span>
-        <span className="block truncate text-10 text-fg-subtle">
+        <span className="block truncate text-10 leading-[14px] tabular-nums text-fg-subtle">
           {entry.kind === "directory"
             ? dirSizeSummary(dirSize)
             : `${fileSizeLabel(entry)} · ${formatTime(entry.modified_at)}`}
@@ -161,7 +171,7 @@ export const FileRow = memo(function FileRow({
       {entry.kind === "directory" && (
         <CornerDownLeft
           size={11}
-          className="shrink-0 text-fg-subtle opacity-0 group-hover:opacity-100"
+          className="shrink-0 text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100"
         />
       )}
     </button>

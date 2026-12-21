@@ -5,6 +5,7 @@ import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import { freeSourceFor, freeSources, useFreeModels } from "@/stores/free-models";
 import { ChatModelMenu } from "../ai-models";
+import { useProviderChoices } from "../views/terminal/extreme-core/use-provider-choices";
 import { AiProviderSettings, ConnectPreset } from "../settings-ai";
 
 const router = freeSources[0];
@@ -51,7 +52,7 @@ describe("已接入服务商自动刷新", () => {
   const second = { ...connection, id: "saved-b", model: "second" };
   const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
-  it("打开菜单和快速划过不请求，停留后拉取列表，点击同一项会重新计时", async () => {
+  it("快速划过不请求，停留后拉取，五分钟内不重复请求，过期后仍保留列表并防抖", async () => {
     vi.useFakeTimers();
     const fetch = vi.spyOn(opsApi, "aiProviderModels").mockResolvedValue(["new-model"]);
     await render(<ChatModelMenu providers={[first, second]} active={first} onPick={vi.fn()} />);
@@ -72,6 +73,11 @@ describe("已接入服务商自动刷新", () => {
     await advance(1200);
     expect(fetch).toHaveBeenCalledExactlyOnceWith({ id: second.id });
     expect(host.querySelector('[role="option"][title="new-model"]')).toBeTruthy();
+    expect(host.querySelector('[role="option"][title="second"]')).toBeNull();
+    await click('[data-provider="saved-b"]');
+    await advance(300_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[role="option"][title="new-model"]')).toBeTruthy();
     await click('[data-provider="saved-b"]');
     await advance(1000);
     await click('[data-provider="saved-b"]');
@@ -82,13 +88,83 @@ describe("已接入服务商自动刷新", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("Work 首次加载直接使用已存目录，搜索也只匹配接口返回的型号", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(opsApi, "aiProviderList").mockResolvedValue([{
+      id: "db-cold", enabled: true, name: "My connection", updated_at: 12, has_api_key: true,
+      base_url: "https://api.deepseek.com/v1", model: "deepseek-v4-pro",
+      model_ids: ["api-only"], catalog_fetched_at: Date.now(),
+    }] as never);
+    const fetch = vi.spyOn(opsApi, "aiProviderModels").mockResolvedValue([]);
+    function WorkMenu() {
+      const rows = useProviderChoices(true, "db-cold");
+      return rows.length ? <ChatModelMenu providers={rows} active={rows[0]} onPick={vi.fn()} /> : null;
+    }
+    await render(<WorkMenu />);
+    await click('[data-provider="db-cold"]');
+    await advance(2500);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(1);
+    expect(host.querySelector('[role="option"]')?.getAttribute("title")).toBe("api-only");
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="搜索服务商"]')!;
+    const search = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await search("deepseek-v4-pro");
+    expect(host.querySelector('[data-provider="db-cold"]')).toBeNull();
+    await search("api-only");
+    expect(host.querySelector('[data-provider="db-cold"]')).toBeTruthy();
+  });
+
+  it("数据库目录直接展示，刷新失败或空结果不回退到预设，成功后整体替换", async () => {
+    vi.useFakeTimers();
+    const provider = { ...connection, id: "db", baseUrl: "https://api.deepseek.com/v1",
+      configuredModel: "deepseek-v4-pro", model: "old-selection",
+      catalog: { ids: ["api-2", "api-1"], fetchedAt: Date.now() - 600_000 } };
+    const fetch = vi.spyOn(opsApi, "aiProviderModels").mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([]).mockResolvedValueOnce(["fresh-2", "fresh-1"]);
+    const pick = vi.fn();
+    await render(<ChatModelMenu providers={[provider]} active={provider} onPick={pick} />);
+    const options = () => [...host.querySelectorAll('[role="option"]')].map(item => item.getAttribute("title"));
+    expect(options()).toEqual(["api-2", "api-1"]);
+    await click('[data-provider="db"]');
+    await advance(1200);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("已保留上次获取的 2 个模型");
+    expect(options()).toEqual(["api-2", "api-1"]);
+    await click('[aria-label="获取模型列表"]');
+    expect(options()).toEqual(["api-2", "api-1"]);
+    await click('[aria-label="获取模型列表"]');
+    expect(options()).toEqual(["fresh-2", "fresh-1"]);
+    expect(pick).not.toHaveBeenCalled();
+    await click('[role="option"][title="fresh-1"]');
+    expect(pick).toHaveBeenCalledWith("db", "fresh-1");
+  });
+
+  it("重新打开时直接用刚入库的目录，服务商配置改变后不复用旧连接结果", async () => {
+    vi.useFakeTimers();
+    const provider = { ...connection, id: "persisted", catalog: { ids: ["persisted-id"], fetchedAt: Date.now() } };
+    const fetch = vi.spyOn(opsApi, "aiProviderModels").mockResolvedValue(["new-id"]);
+    const menu = (item: typeof connection) => <ChatModelMenu providers={[item]} active={item} onPick={vi.fn()} />;
+    await render(menu(provider));
+    await click('[data-provider="persisted"]');
+    await advance(2000);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="option"]')?.getAttribute("title")).toBe("persisted-id");
+    await click('[aria-label="获取模型列表"]');
+    expect(host.querySelector('[role="option"]')?.getAttribute("title")).toBe("new-id");
+    await act(async () => root!.render(menu({ ...connection, id: "persisted", updatedAt: 2 })));
+    expect(host.querySelector('[role="option"][title="new-id"]')).toBeNull();
+  });
+
   it("切换连接取消旧计时，手动刷新立即执行，在途请求合并且晚到结果不串到别的连接", async () => {
     vi.useFakeTimers();
     let resolve!: (ids: string[]) => void;
     const fetch = vi.spyOn(opsApi, "aiProviderModels")
       .mockImplementationOnce(() => new Promise((done) => { resolve = done; }))
       .mockRejectedValue(new Error("offline"));
-    await render(<ChatModelMenu providers={[first, second]} onPick={vi.fn()} />);
+    await render(<ChatModelMenu providers={[first, { ...second, updatedAt: 2 }]} onPick={vi.fn()} />);
     await click('[data-provider="saved-b"]');
     await advance(900);
     await click('[data-provider="saved-a"]');

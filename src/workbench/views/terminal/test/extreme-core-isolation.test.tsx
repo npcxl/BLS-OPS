@@ -158,22 +158,16 @@ it("A 查日志的探测结果不会打开 B 的右栏；切回 A 才看到结�
     expect(state.paneView).toBe("hidden");
     expect(state.panelTarget).toBeNull();
     // B 的对话里没有 A 的追问。
-    expect(holder.textContent).not.toContain("要看哪一个");
+    expect(holder.textContent).not.toContain("选择日志来源");
 
-    // 结果归 A：切回去能看到那条"要看哪一个"。
-    let restored = "";
-    await act(async () => {
-      restored = useExtremeStore.getState().workspaces.find((item) => item.id === wsA)?.messages
-        .map((message) => message.text)
-        .join("\n") ?? "";
-    });
-    expect(restored).toContain("要看哪一个");
+    // 候选是当前会话的显式按钮，不生成虚假的提问消息。
+    expect(state.workspaces.find(item => item.id === wsA)?.messages.some(m => m.text.includes("要看哪一个"))).toBe(false);
 
     await act(async () => {
       useExtremeStore.getState().openWorkspace(wsA);
       root.render(<ExtremeCoreView />);
     });
-    expect(holder.textContent).toContain("要看哪一个");
+    expect(holder.textContent).toContain("选择日志来源");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -213,7 +207,7 @@ it("B 里的短回复不会被当成在回答 A 的日志候选", async () => {
     await submit(holder, "看下 nginx 的日志");
     await flush();
     // A 现在在问"要看哪一个"。
-    expect(holder.textContent).toContain("要看哪一个");
+    expect(holder.textContent).toContain("选择日志来源");
 
     // 切到 B，回一句 "1"：不是 A 的候选，必须照常走问答。
     await act(async () => {

@@ -101,10 +101,11 @@ export function setupFor(preset: ProviderPreset, name: string, freeIds: string[]
   return { source, model };
 }
 
-export function matchesProvider(name: string, baseUrl: string | undefined, query: string) {
+export function matchesProvider(name: string, baseUrl: string | undefined, query: string, models?: string[]) {
   const needle = query.toLowerCase().trim();
   if (!needle) return true;
   const preset = presetFor(baseUrl);
-  return [name, baseUrl, preset?.id, preset?.name, preset?.keywords, ...preset?.models ?? []]
-    .some((s) => s?.toLowerCase().includes(needle));
+  return [name, baseUrl, preset?.id, preset?.name, preset?.keywords]
+    .some((s) => s?.toLowerCase().includes(needle)) ||
+    (models ?? preset?.models ?? []).some((id) => id.toLowerCase().includes(needle));
 }

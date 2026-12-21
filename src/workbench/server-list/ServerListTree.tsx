@@ -43,11 +43,21 @@ export function ServerListTree({
   const removeServer = useDomainStore((s) => s.deleteServer);
   const setSidebarCollapsed = useWorkbenchStore((s) => s.setSidebarCollapsed);
   /**
-   * 右边当前打开的那台机器。行上只认 `serverId`：同一个服务器开几个标签
-   * （终端 / 监控 / 服务）都算选中，切走就灭。
+   * 右边当前聚焦分屏里打开的那台机器。分屏后 `rootPane.tabs` 为空，必须递归找到
+   * `focusedPaneId`（或首个叶子分屏）的活动标签，否则分屏后侧栏高亮会消失。
    */
   const activeServerId = useWorkbenchStore((s) => {
-    const pane = s.rootPane;
+    const findLeaf = (pane: typeof s.rootPane): typeof s.rootPane | null => {
+      if (!pane.children?.length) return pane.id === s.focusedPaneId ? pane : null;
+      for (const child of pane.children) {
+        const hit = findLeaf(child);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const firstLeaf = (pane: typeof s.rootPane): typeof s.rootPane =>
+      pane.children?.length ? firstLeaf(pane.children[0]) : pane;
+    const pane = findLeaf(s.rootPane) ?? firstLeaf(s.rootPane);
     const active = pane.tabs.find((tab) => tab.id === pane.activeTabId);
     return active?.serverId ?? null;
   });
@@ -130,14 +140,14 @@ export function ServerListTree({
       data-server-list
       onContextMenu={backgroundMenu.onContextMenu(() => headerActions)}
     >
-      <div className="mt-1">
+      <div className="pt-1">
         <SectionTitle
           actions={
             <div className="flex items-center gap-0.5">
               <IconButton
                 icon={RefreshCw}
                 size="xs"
-                className="h-5 w-5 px-0"
+                className="h-6 w-6 px-0"
                 aria-label={t("Refresh servers")}
                 tip={t("Refresh servers")}
                 onClick={() => void load()}
@@ -145,7 +155,7 @@ export function ServerListTree({
               <IconButton
                 icon={ChevronsLeft}
                 size="xs"
-                className="h-5 w-5 px-0"
+                className="h-6 w-6 px-0"
                 aria-label={t("Collapse sidebar")}
                 tip={t("Collapse sidebar")}
                 onClick={() => setSidebarCollapsed(true)}
@@ -153,7 +163,7 @@ export function ServerListTree({
               <IconButton
                 icon={Plus}
                 size="xs"
-                className="h-5 px-1"
+                className="h-6 w-6 px-0"
                 aria-label={t("Add server")}
                 tip={t("Add server")}
                 onClick={openNewServerTab}
@@ -161,7 +171,7 @@ export function ServerListTree({
               <IconButton
                 icon={FolderPlus}
                 size="xs"
-                className="h-5 px-1"
+                className="h-6 w-6 px-0"
                 aria-label={t("New group")}
                 tip={t("New group")}
                 onClick={() => setCreatingGroup(true)}

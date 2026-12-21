@@ -48,10 +48,18 @@ export function defaultProviders(): CompletionProvider[] {
   ];
 }
 
+let sharedProviders: CompletionProvider[] | null = null;
+
+/** 共享的只读默认提供器实例，避免每次补全重复分配 8 个闭包对象。 */
+export function sharedDefaultProviders(): readonly CompletionProvider[] {
+  if (!sharedProviders) sharedProviders = defaultProviders();
+  return sharedProviders;
+}
+
 /** 按命令 + 光标位置挑出接管这次补全的提供器。 */
 export function providerFor(
   parsed: ParsedLine,
-  providers: CompletionProvider[],
+  providers: readonly CompletionProvider[],
 ): CompletionProvider | null {
   return providers.find((provider) => provider.matches(parsed)) ?? null;
 }
@@ -70,7 +78,7 @@ export async function resolveCompletions(
   ctx: CompletionContext,
   options: ResolveOptions = {},
 ): Promise<CompletionResult> {
-  const providers = options.providers ?? defaultProviders();
+  const providers = options.providers ?? sharedDefaultProviders();
   if (ctx.line.trim().length === 0) return empty("empty");
 
   const parsed = parseLine(ctx.line, ctx.cursor);

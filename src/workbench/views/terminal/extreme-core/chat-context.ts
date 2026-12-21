@@ -119,10 +119,10 @@ export function shouldAttachTerminalTail(mode: ContextMode, picked: PickedContex
 }
 
 /** 终端最近输出 → 提示词里的一段；`""` = 不带（没有输出）。 */
-export function terminalTailBlock(tail: string): string {
+export function terminalTailBlock(tail: string, en = isEnglish()): string {
   const text = tail.trim();
   if (!text) return "";
-  if (isEnglish()) {
+  if (en) {
     return (
       "Recent output of the user's real terminal on the right (possibly commands they just ran — for reference; " +
       `do not repeat commands that already ran):\n\`\`\`\n${text}\n\`\`\``
@@ -135,8 +135,7 @@ export function terminalTailBlock(tail: string): string {
 }
 
 /** 输出偏好 → 系统提示里的一句（`auto` 不加，保持现有行为）。 */
-export function outputInstruction(style: OutputStyle): string | null {
-  const en = isEnglish();
+export function outputInstruction(style: OutputStyle, en = isEnglish()): string | null {
   switch (style) {
     case "brief":
       return en
@@ -156,9 +155,8 @@ export function outputInstruction(style: OutputStyle): string | null {
 }
 
 /** 自选材料 → 提示词里的段落（空数组 = 没有段落）。 */
-export function pickedLines(items: PickedContext[]): string[] {
+export function pickedLines(items: PickedContext[], en = isEnglish()): string[] {
   if (items.length === 0) return [];
-  const en = isEnglish();
   const lines = [en ? "**Answer using only these materials** (context picked by the user):" : "**本次只依据这些材料**（用户勾选的上下文）："];
   for (const item of items) {
     const title = en ? PICKED_KIND_EN[item.kind] : PICKED_KIND_LABEL[item.kind];
@@ -175,8 +173,7 @@ export function pickedLines(items: PickedContext[]): string[] {
  * 只写**文件本身**的信息：路径、大小、文本/二进制、读取失败。不塞正文——
  * 正文在后面的段落里单独给，清单只负责"有哪些"。
  */
-export function renderManifest(attachments: ExtremeAttachment[]): string {
-  const en = isEnglish();
+export function renderManifest(attachments: ExtremeAttachment[], en = isEnglish()): string {
   return attachments
     .map((item) => {
       const name = item.path ?? item.name;
@@ -192,8 +189,8 @@ export function renderManifest(attachments: ExtremeAttachment[]): string {
 }
 
 /** 自选模式没有任何材料时，明确告诉模型"别猜"，而不是静默退回全量历史。 */
-export function missingPickedHint(): string {
-  return isEnglish()
+export function missingPickedHint(en = isEnglish()): string {
+  return en
     ? "(the user chose the \"picked\" context but selected no material: answer only this sentence, and do not assume anything about the server's state.)"
     : "（用户选择了「自选」上下文，但没有勾选任何材料：只回答这句话本身，不要假设服务器上的状态。）";
 }

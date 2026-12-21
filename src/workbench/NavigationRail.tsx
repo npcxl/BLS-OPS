@@ -1,5 +1,6 @@
 import type { MouseEventHandler, PointerEventHandler, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useIsDarkTheme } from "@/hooks/use-theme";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { NavModule } from "@/workbench/types";
 import { cn } from "@/lib/cn";
@@ -88,15 +89,15 @@ function RailButton({
       aria-current={active ? "page" : undefined}
       aria-expanded={expanded}
       className={cn(
-        "group relative flex h-10 w-10 items-center justify-center rounded-[10px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-accent",
-        // 悬停轻填充、激活再深一档：层次靠底色，不靠描边或高光。
+        "group relative flex h-10 w-10 items-center justify-center rounded-card outline-none transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+        // 悬停轻填充、激活对齐标签与下拉控件的 9% 阶梯，层级清晰。
         active
-          ? "bg-fg/[0.06] text-fg"
-          : "text-fg-subtle hover:bg-fg/[0.05] hover:text-fg",
+          ? "bg-fg/[0.09] text-fg"
+          : "text-fg-subtle hover:bg-fg/[0.055] hover:text-fg",
       )}
     >
       <Icon size={19} className="transition-transform duration-200 group-hover:scale-110" color="currentColor" />
-      {!hideTooltip && <span aria-hidden="true" className="pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-[8px] bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 shadow-lg transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
+      {!hideTooltip && <span aria-hidden="true" className="ops-tooltip pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-control border border-hairline-strong bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
         {label}
       </span>}
     </button>
@@ -179,6 +180,7 @@ export function PrimaryNavigationRail<T extends string>({
 export function NavigationRail() {
   const activeModule = useWorkbenchStore((s) => s.activeModule);
   const openModuleTab = useWorkbenchStore((s) => s.openModuleTab);
+  const isDark = useIsDarkTheme();
   const mac = isMacOS();
 
   return (
@@ -187,7 +189,7 @@ export function NavigationRail() {
       activeId={activeModule}
       label="Navigation"
       onSelect={openModuleTab}
-      footer={mac ? <BrandLogoMark animated={false} color="" isDark={false} /> : undefined}
+      footer={mac ? <BrandLogoMark animated={false} color="" isDark={isDark} /> : undefined}
     />
   );
 }

@@ -80,13 +80,13 @@ export function useAttachments({
   useEffect(() => {
     if (!workspaceId || !sessionId) return;
     if (permission === "readonly") {
-      if (attachments.some((item) => !item.inlineText && item.state === "ready" && !item.remotePath && !item.remoteError)) {
+      if (attachments.some((item) => !item.manualUpload && !item.inlineText && item.state === "ready" && !item.remotePath && !item.remoteError)) {
         const message = t("只读模式：附件只在本机读取，不会暂存到服务器。调整权限后才能上传。");
         if (useExtremeStore.getState().notice !== message) setNotice(message);
       }
       return;
     }
-    const next = attachments.find((item) => !item.inlineText && item.state === "ready" && !item.remotePath &&
+    const next = attachments.find((item) => !item.manualUpload && !item.inlineText && item.state === "ready" && !item.remotePath &&
       !item.remoteError && item.uploadState !== "uploading" && item.uploadState !== "cleaned" &&
       (attachmentSource(item) !== null));
     if (next && !attachments.some((item) => item.uploadState === "uploading")) {

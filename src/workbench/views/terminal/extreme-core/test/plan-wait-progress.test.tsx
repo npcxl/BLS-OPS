@@ -12,6 +12,7 @@ import { finishToolBatch, type MessagePart } from "../message-parts";
 import type { TaskCardModel } from "../task-view";
 import {
   resolveTurnWaitLabel,
+  nextPlannedAction,
   stripInternalPlanChatter,
   summarizeUnfinishedPlan,
 } from "../turn-wait-state";
@@ -311,8 +312,13 @@ describe("计划已生成但第一步未开始时的进度反馈与验收", () =
         );
       });
       expect(holder.querySelector('[data-testid="extreme-turn-wait"]')).toBeNull();
-      expect(holder.querySelector(".extreme-core-step-group-head")?.textContent).toContain("执行中");
+      expect(holder.querySelector(".extreme-core-step-group-head")?.textContent).toContain("正在执行 1 条命令");
 
+      const runningHead = holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!;
+      expect(runningHead.title).toContain("下一步 · 检查错误日志");
+      expect(holder.querySelector('[data-testid="planned-next-step"]')).toBeNull();
+      await act(async () => runningHead.click());
+      expect(holder.querySelector('[data-testid="planned-next-step"]')?.textContent).toBe("下一步 · 检查错误日志");
       // 确实启动了 2 个并行子任务：操作行显示实际运行的子任务数
       const withParallelChildren: ExtremeMessage = {
         ...baseMessage,
@@ -350,6 +356,16 @@ describe("计划已生成但第一步未开始时的进度反馈与验收", () =
       await act(async () => root.unmount());
       holder.remove();
     }
+  });
+
+  it("只显示当前阶段之后仍有效的计划，不推测并行、撤回或待确认的顺序", () => {
+    expect(nextPlannedAction(makePlan(["done", "pending"]), "s1")).toBe("检查错误日志");
+    expect(nextPlannedAction(makePlan(["running", "running"]), "s1")).toBeUndefined();
+    expect(nextPlannedAction(makePlan(["waiting", "pending"]), "s1")).toBeUndefined();
+    expect(nextPlannedAction(makePlan(["running", "pending"]), "old")).toBeUndefined();
+    const revised = makePlan(["running", "pending"]);
+    revised.steps[1].superseded = true;
+    expect(nextPlannedAction(revised, "s1")).toBeUndefined();
   });
 
   it("快速启动（<200ms）不闪现等待提示", async () => {
@@ -417,7 +433,7 @@ describe("计划已生成但第一步未开始时的进度反馈与验收", () =
     }
   });
 
-  it("两阶段空档显示「正在准备执行…」，全部步骤完成后再切换成「正在整理结果」", async () => {
+  it("两阶段空档显示下一步，全部步骤完成后再切换成「正在整理结果」", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("IntersectionObserver", undefined);
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -447,7 +463,7 @@ describe("计划已生成但第一步未开始时的进度反馈与验收", () =
       await act(async () => {
         vi.advanceTimersByTime(250);
       });
-      expect(holder.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toContain("正在准备执行…");
+      expect(holder.querySelector('[data-testid="extreme-turn-wait"]')?.textContent).toBe("下一步 · 检查错误日志");
       expect(holder.textContent).not.toContain("正在整理结果");
 
       // 两步全部完成后工具批次结束：切换为「正在整理结果」

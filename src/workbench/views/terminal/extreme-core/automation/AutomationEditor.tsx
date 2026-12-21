@@ -7,8 +7,10 @@ import { Input, Textarea } from "@/components/ui/input";
 import { Field, Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import { useExtremeStore } from "@/stores/extreme-store";
-import { readAttachment } from "../attachments";
+import { htmlPackage, localPackage, testPage } from "./html-package";
+import { siteFromText } from "./request";
 import { AutomationTimePicker, useLocalMinute } from "./AutomationTimePicker";
+import { ReviewableTaskField } from "./AutomationTextReview";
 import { ScheduleOptions } from "./ScheduleOptions";
 import type { AutomationController, EditJob } from "./use-automations";
 
@@ -17,8 +19,10 @@ export function AutomationEditor({ initial, controller }: {
 }) {
   const { t } = useTranslation();
   const [spec, setSpec] = useState(initial.spec);
+  const [inline, setInline] = useState(initial.html !== undefined);
+  const [html, setHtml] = useState(initial.html ?? "");
   const [time, setTime] = useState(initial.dueAt);
-  const now = useLocalMinute();
+  const now = useLocalMinute(time);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const workspaces = useExtremeStore((s) => s.workspaces);
@@ -33,11 +37,30 @@ export function AutomationEditor({ initial, controller }: {
     setSpec((prev) => ({ ...prev, ...values }));
   };
   const deploy = spec.kind === "deploy";
+  const singlePage = deploy && inline;
+  const missingSource = deploy && (singlePage ? !html.trim() : spec.source === "git" ? !spec.repo.trim() : !spec.attachmentId);
+  const missingTarget = deploy && !spec.target.trim();
+  const next = time && time <= now ? t("原定时间已过，请重新选择时间。")
+    : !time ? t("请选择将来的执行时间")
+    : missingTarget ? t("请填写要替换的站点目录，例如 /opt/demo/dist。")
+    : missingSource ? t("请补充发布内容") : "";
+  const packageFile = (file: File) => localPackage(spec.workspaceId, spec.serverId, file);
+  const site = deploy ? siteFromText(spec.prompt) : "";
   const save = async (schedule: boolean) => {
     setError("");
     setBusy(true);
     try {
-      await controller.save({ spec, dueAt: time, original: initial.original }, schedule);
+      let resolved = spec;
+      if (singlePage && html.trim() && (!spec.attachmentId || html !== initial.html || spec.attachmentId !== initial.spec.attachmentId)) {
+        if (!/<(?:html|body)\b/i.test(html) || new TextEncoder().encode(html).length > 8_388_608) {
+          throw new Error(t("请输入包含 html 或 body 标签且不超过 8 MB 的页面。"));
+        }
+        resolved = { ...spec, source: "file", output: ".", repo: "", ...await packageFile(htmlPackage(html)) };
+        // Reuse this exact attachment on retry if validation or staging fails.
+        setSpec(resolved);
+        setInline(false);
+      }
+      await controller.save({ spec: resolved, dueAt: time, original: initial.original }, schedule);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -49,10 +72,7 @@ export function AutomationEditor({ initial, controller }: {
     setBusy(true);
     setError("");
     try {
-      const entry = await readAttachment(file, { id: "att-" + crypto.randomUUID(), path: file.name, t });
-      if (entry.state !== "ready") throw new Error(entry.error ?? t("请重新上传部署包"));
-      useExtremeStore.getState().setAttachmentsIn(bound.id, (items) => [...items, entry]);
-      patch({ attachmentId: entry.id, fileName: entry.name, path: "", sha256: "" });
+      patch(await packageFile(file));
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -72,12 +92,13 @@ export function AutomationEditor({ initial, controller }: {
         <Button disabled={busy} variant="secondary" onClick={() => void save(false)}>
           {initial.original?.status === "scheduled" ? t("取消计划并存为草稿") : t("保存草稿")}
         </Button>
-        <Button disabled={busy || !bound || !(time > now) || !spec.title.trim() || (deploy && !confirmed)}
+        <Button disabled={busy || !bound || !(time > now) || !spec.title.trim() || missingTarget || missingSource || (deploy && !confirmed)}
           variant="primary" onClick={() => void save(true)}>
           {busy ? t("处理中") : deploy ? t("确认并定时发布") : t("确认并定时巡检")}
         </Button>
       </>}>
       <fieldset className="flex min-w-0 flex-col gap-3" disabled={busy}>
+        {initial.spec.prompt && deploy && next && <p role="status" className="rounded-lg bg-warning/10 px-3 py-2 text-12 text-warning">{next}</p>}
         <div className="grid grid-cols-2 gap-3 max-[510px]:grid-cols-1">
           <Field label={t("任务类型")}>
             <Select value={spec.kind} ariaLabel={t("任务类型")}
@@ -90,7 +111,10 @@ export function AutomationEditor({ initial, controller }: {
             setError("");
           }} />
         </div>
-        {textField("title", t("任务名称"), t("例如，更新官网前端"))}
+        <ReviewableTaskField field="title" original={initial.original?.spec.title} value={spec.title}
+          onChange={title => patch({ title })}>
+          {textField("title", t("任务名称"), t("例如，更新官网前端"))}
+        </ReviewableTaskField>
         <Field label={t("服务器与对话")}>
           <Select ariaLabel={t("服务器与对话")} value={bound?.id ?? ""} placeholder={t("请选择服务器对话")}
             options={workspaces.filter((w) => w.serverId).map((w) => ({
@@ -104,15 +128,40 @@ export function AutomationEditor({ initial, controller }: {
         {!bound && <p className="text-12 text-danger">{t("请先建立服务器对话，再选择执行目标。")}</p>}
         <ScheduleOptions spec={spec} time={time} patch={patch} creating={!initial.original} />
         {deploy ? <>
-          {spec.prompt && <p className="max-h-20 overflow-auto break-words rounded-lg bg-fg/[0.04] p-2 text-12 text-fg-muted">{spec.prompt}</p>}
+          {site && <p className="break-all text-12 text-fg-muted">{t("目标域名")} · {site} · {t("请核对站点目录，任务不会自动配置域名。")}</p>}
+          {spec.prompt && spec.prompt !== spec.title && <details className="text-12 text-fg-muted">
+            <summary className="cursor-pointer">{t("任务说明")}</summary>
+            <p className="max-h-20 overflow-auto break-words py-1">{spec.prompt}</p>
+          </details>}
+          <div className={inline ? "min-w-0" : "grid grid-cols-[minmax(0,1fr)_150px] gap-3 max-[480px]:grid-cols-1"}>
+            {textField("target", t("线上静态目录"), "/opt/my-app/dist")}
+            {!inline && textField("output", t("产物目录（相对路径）"), "dist")}
+          </div>
           <div className="flex gap-1 rounded-lg bg-fg/[0.045] p-1">
-            {(["file", "git"] as const).map((source) => (
-              <button type="button" key={source} aria-pressed={spec.source === source}
+            {(["file", "git", "html"] as const).map((source) => (
+              <button type="button" key={source} aria-pressed={(inline ? "html" : spec.source) === source}
                 className="flex-1 cursor-pointer rounded-md py-1.5 text-12 text-fg-muted aria-pressed:bg-content aria-pressed:text-fg aria-pressed:shadow-sm"
-                onClick={() => { patch({ source }); setConfirmed(false); }}>{source === "file" ? t("ZIP 部署包") : t("Git 仓库")}</button>
+                onClick={() => {
+                  setInline(source === "html");
+                  patch(source === "html"
+                    ? { source: "file", output: ".", repo: "", attachmentId: "", fileName: "", path: "", sha256: "" }
+                    : { source });
+                }}>{source === "html" ? t("HTML 单页") : source === "file" ? t("ZIP 部署包") : t("Git 仓库")}</button>
             ))}
           </div>
-          {spec.source === "git" ? (
+          {inline ? <>
+            <Field label="index.html">
+              <Textarea rows={5} className="font-mono" value={html} placeholder={t("粘贴完整 HTML，或使用测试页")}
+                onChange={(event) => { setHtml(event.target.value); setConfirmed(false); }} />
+            </Field>
+            <div className="flex flex-wrap items-center gap-2 text-12">
+              {!html.trim() && <Button size="xs" variant="secondary" onClick={() => {
+                setHtml(testPage(t("自动化发布测试")));
+                setConfirmed(false);
+              }}>{t("使用测试页")}</Button>}
+              <span className="text-warning">{t("仅包含 index.html，发布会替换整个目录。请使用独立的测试站点。")}</span>
+            </div>
+          </> : spec.source === "git" ? (
             <div className="grid grid-cols-[minmax(0,1fr)_128px] gap-3">
               {textField("repo", t("仓库地址"), "https://example.org/team/site.git")}
               {textField("gitRef", t("分支或标签"), "main")}
@@ -132,10 +181,6 @@ export function AutomationEditor({ initial, controller }: {
               </label>
             </div>
           )}
-          <div className="grid grid-cols-[minmax(0,1fr)_150px] gap-3">
-            {textField("target", t("线上静态目录"), "/opt/my-app/dist")}
-            {textField("output", t("产物目录（相对路径）"), "dist")}
-          </div>
           {textField("health", t("切换前后 HTTP 检查（可选）"), "http://127.0.0.1:8080/")}
           <div className="rounded-lg bg-fg/[0.035] p-3 text-12 leading-5 text-fg-muted">
             <div className="flex items-center gap-1.5 font-medium text-fg"><ShieldCheck size={15} />{t("验证通过后再替换")}</div>
@@ -148,10 +193,13 @@ export function AutomationEditor({ initial, controller }: {
             <span>{t("我确认仅按以上条件替换整个目录")} · {bound?.server} {spec.target || "…"}</span>
           </label>
         </> : (
-          <Field label={t("巡检内容")}>
-            <Textarea rows={4} value={spec.prompt} placeholder={t("检查磁盘占用、失败服务和最近的错误日志")}
-              onChange={(event) => patch({ prompt: event.target.value })} />
-          </Field>
+          <ReviewableTaskField field="prompt" original={initial.original?.spec.kind === "check" ? initial.original.spec.prompt : undefined}
+            value={spec.prompt} onChange={prompt => patch({ prompt })}>
+            <Field label={t("巡检内容")}>
+              <Textarea rows={4} value={spec.prompt} placeholder={t("检查磁盘占用、失败服务和最近的错误日志")}
+                onChange={(event) => patch({ prompt: event.target.value })} />
+            </Field>
+          </ReviewableTaskField>
         )}
         <p className="text-12 leading-5 text-fg-muted">
           {!deploy && t("使用默认 AI 模型，只读执行。")}

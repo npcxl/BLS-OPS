@@ -6,7 +6,7 @@
 //! 2. **审批握手**：写 / 危险操作挂起在这里等 `agent_approve`，命令本身还没
 //!    发出去 —— 用户不点，服务器就不会变。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -219,13 +219,6 @@ pub struct AgentHandle {
      * 同一条指令不会重复生效。
      */
     steers: Mutex<Vec<String>>,
-    /**
-     * 因补充指令而**撤回**的待确认调用（callId）。
-     *
-     * 撤回与「用户拒绝」在循环里必须区分：拒绝要记进 decided_ops（换写法也不再问），
-     * 撤回只是按新要求重新评估，不能把这一操作永久判死。
-     */
-    withdrawn: Mutex<HashSet<String>>,
     finished_at: Mutex<Option<Instant>>,
 }
 
@@ -238,7 +231,6 @@ impl AgentHandle {
             approvals: Mutex::new(HashMap::new()),
             answers: Mutex::new(HashMap::new()),
             steers: Mutex::new(Vec::new()),
-            withdrawn: Mutex::new(HashSet::new()),
             finished_at: Mutex::new(None),
         }
     }
@@ -390,12 +382,8 @@ impl AgentHandle {
         self.snapshot().pending_question
     }
 
-    /**
-     * 运行中收到一条补充指令。
-     *
-     * 如果这一步正在等确认，**先撤回**：用户刚说"只查容器里的"，再执行原来那条
-     * 写操作就是违背新要求。撤回后模型会带着这条指令重新评估（见 `take_withdrawn`）。
-     */
+    /// A steer cannot answer a question or supersede an open approval.
+    /// The runner registers its receiver before publishing a decision card.
     pub fn push_steer(&self, text: &str) -> bool {
         let text = text.trim();
         if text.is_empty() {
@@ -414,30 +402,21 @@ impl AgentHandle {
             .lock()
             .map(|slot| slot.is_some())
             .unwrap_or(true);
-        if finished {
+        if finished
+            || self.is_cancelled()
+            || self
+                .approvals
+                .lock()
+                .map_or(true, |pending| !pending.is_empty())
+            || self
+                .answers
+                .lock()
+                .map_or(true, |pending| !pending.is_empty())
+        {
             return false;
         }
         queue.push(text.to_string());
-        drop(queue);
-        self.withdraw_pending_approval();
         true
-    }
-
-    /**
-     * 撤回当前待确认操作（如果有）。
-     *
-     * 循环"登记等待"与"推送指令"之间有极小的窗口：登记前推来的指令看不到
-     * pending，就会一直等到超时。所以循环在真正 `wait_approval` 之前也会调
-     * 一次这里，两边都安全。
-     */
-    pub fn withdraw_pending_approval(&self) -> bool {
-        let Some(call_id) = self.pending_approval() else {
-            return false;
-        };
-        if let Ok(mut withdrawn) = self.withdrawn.lock() {
-            withdrawn.insert(call_id.clone());
-        }
-        self.resolve_approval(&call_id, false)
     }
 
     /// 取走全部待生效指令（取走即清空）。
@@ -453,14 +432,6 @@ impl AgentHandle {
         self.steers
             .lock()
             .map(|queue| !queue.is_empty())
-            .unwrap_or(false)
-    }
-
-    /// 这个调用是不是被补充指令撤回的（与用户主动拒绝区分）。
-    pub fn take_withdrawn(&self, call_id: &str) -> bool {
-        self.withdrawn
-            .lock()
-            .map(|mut set| set.remove(call_id))
             .unwrap_or(false)
     }
 
@@ -649,19 +620,19 @@ mod tests {
     }
 
     #[test]
-    fn steer_withdraws_a_pending_approval_and_is_taken_once() {
+    fn steer_preserves_pending_decisions() {
         let handle = AgentHandle::new(snapshot(), AiCancel::new());
         let mut receiver = handle.wait_approval("call-1");
-
-        handle.push_steer("只看容器里的");
-        // 撤回的是"这次待确认"，不是整个任务：接收端按拒绝收到 false。
+        assert!(!handle.push_steer("approve"));
+        assert_eq!(handle.pending_approval().as_deref(), Some("call-1"));
+        assert!(handle.resolve_approval("call-1", false));
         assert!(matches!(receiver.try_recv(), Ok(false)));
-        assert!(handle.take_withdrawn("call-1"));
-        assert_eq!(handle.take_steers(), vec!["只看容器里的".to_string()]);
-        // 取走后清空，不会重复生效；撤回标记也只消费一次。
+        let _answer = handle.wait_answer("question");
+        assert!(!handle.push_steer("1"));
         assert!(!handle.has_steers());
-        assert!(handle.take_steers().is_empty());
-        assert!(!handle.take_withdrawn("call-1"));
+        handle.forget_answer("question");
+        assert!(handle.push_steer("check the logs"));
+        assert_eq!(handle.take_steers(), ["check the logs"]);
     }
 
     #[test]

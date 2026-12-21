@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useExtremeStore } from "@/stores/extreme-store";
+import { ChatStatusMark } from "./view/ChatStatusMark";
 
 interface PendingAttachmentSend {
   phase: "uploading";
@@ -70,7 +71,10 @@ export function AttachmentSendStatus({
     <div className="mb-2 rounded-xl border border-line bg-surface-2/70 px-3 py-2">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0" role="status">
-          <div className="text-12 font-medium">{title}</div>
+          <div className="flex items-center gap-1.5 text-12 font-medium">
+            <ChatStatusMark progress={progress != null && progress < 100 ? progress / 100 : undefined} />
+            {title}
+          </div>
           <div className="text-11 text-fg-muted">{t("上传完成后将自动发送消息并开始任务。")}</div>
         </div>
         <div className="flex shrink-0 flex-wrap gap-1">

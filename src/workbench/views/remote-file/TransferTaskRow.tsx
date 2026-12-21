@@ -7,6 +7,7 @@
  * - 第二行：进度、已传 / 总大小、可用的实时速度；完整路径放 title 与展开区；
  * - 只有活动任务画进度条 —— 已结束的记录不该再动。
  */
+import { memo, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -134,7 +135,7 @@ export function TransferProgress({ task }: { task: TransferTask }) {
   );
 }
 
-export function TransferTaskRow({
+export const TransferTaskRow = memo(function TransferTaskRow({
   task,
   sample,
   server,
@@ -170,7 +171,7 @@ export function TransferTaskRow({
   const hasDetail = Boolean(task.error) || actionError !== undefined;
 
   return (
-    <div className="group px-2 py-1.5 hover:bg-surface-hover/60">
+    <div className="group px-2 py-1.5 transition-colors hover:bg-fg/[0.04]">
       <div className="flex items-center gap-1.5">
         {directionIcon(task.kind)}
         <span className="min-w-0 flex-1 truncate text-11 text-fg" title={task.name}>
@@ -193,7 +194,7 @@ export function TransferTaskRow({
               type="button"
               disabled={busy}
               onClick={onCancel}
-              className="shrink-0 rounded-[4px] px-1 py-0.5 text-10 text-fg-muted hover:bg-surface-active hover:text-fg disabled:cursor-default disabled:text-fg-subtle"
+              className="shrink-0 cursor-pointer rounded-badge px-1.5 py-0.5 text-10 text-fg-muted transition-colors hover:bg-fg/[0.08] hover:text-fg disabled:cursor-default disabled:text-fg-subtle"
             >
               {t("Cancel")}
             </button>
@@ -204,7 +205,7 @@ export function TransferTaskRow({
             disabled={busy}
             onClick={onRetry}
             className={cn(
-              "shrink-0 rounded-[4px] px-1 py-0.5 text-10",
+              "shrink-0 cursor-pointer rounded-badge px-1.5 py-0.5 text-10 transition-colors",
               busy ? "cursor-default text-fg-subtle" : "text-accent hover:bg-accent/12",
             )}
           >
@@ -222,7 +223,7 @@ export function TransferTaskRow({
             aria-expanded={expanded}
             aria-label={t("Details")}
             onClick={onToggle}
-            className="shrink-0 rounded-[4px] p-0.5 text-fg-subtle hover:bg-surface-active hover:text-fg"
+            className="shrink-0 cursor-pointer rounded-badge p-0.5 text-fg-subtle transition-colors hover:bg-fg/[0.08] hover:text-fg"
           >
             <ChevronDown
               size={10}
@@ -244,7 +245,7 @@ export function TransferTaskRow({
 
       {/* 失败原因默认收起：列表要紧凑，展开才看细节。 */}
       {expanded && (
-        <div className="mt-1 space-y-0.5 border-t border-line/60 pt-1 pl-[18px] text-10">
+        <div className="mt-1 space-y-0.5 border-t border-line pt-1 pl-[18px] text-10">
           <p className="break-all font-mono text-fg-subtle">
             {task.source} → {task.target}
           </p>
@@ -261,7 +262,7 @@ export function TransferTaskRow({
       )}
     </div>
   );
-}
+});
 
 function ActionError({ cause }: { cause: unknown }) {
   const message = cause instanceof Error ? cause.message : String(cause ?? "");
@@ -274,21 +275,22 @@ function ActionError({ cause }: { cause: unknown }) {
 
 /**
  * 大批次摘要：`已完成 8 / 12`，点开才看单个文件。
- *
- * 只有同一批次的任务数量达到阈值才折叠 —— 两三个文件直接列出来更好读。
  */
-export function TransferBatchRow({
+export const TransferBatchRow = memo(function TransferBatchRow({
   tasks,
   samples,
   server,
   expanded,
   onToggle,
+  children,
 }: {
   tasks: TransferTask[];
   samples: Record<string, TransferSample>;
   server?: string | null;
   expanded: boolean;
   onToggle: () => void;
+  /** 展开后渲染该批次内的单文件行。 */
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const total = tasks.length;
@@ -309,64 +311,71 @@ export function TransferBatchRow({
   const speed = tasks.reduce((sum, task) => sum + (samples[task.id]?.speed ?? 0), 0);
 
   return (
-    <div className="hover:bg-surface-hover/60">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left"
-      >
-        <ChevronDown
-          size={10}
-          className={cn("shrink-0 text-fg-subtle transition-transform", !expanded && "-rotate-90")}
-        />
-        {directionIcon(first?.kind ?? "upload")}
-        <span className="min-w-0 flex-1 truncate text-11 text-fg" title={folder}>
-          {t("{{count}} files", { count: total })}
-        </span>
-        {server && (
-          <span className="max-w-[82px] shrink-0 truncate text-10 text-fg-subtle" title={server}>
-            {server}
+    <div>
+      <div className="transition-colors hover:bg-fg/[0.04]">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex w-full cursor-pointer items-center gap-1.5 px-2 py-1.5 text-left"
+        >
+          <ChevronDown
+            size={10}
+            className={cn("shrink-0 text-fg-subtle transition-transform", !expanded && "-rotate-90")}
+          />
+          {directionIcon(first?.kind ?? "upload")}
+          <span className="min-w-0 flex-1 truncate text-11 text-fg" title={folder}>
+            {t("{{count}} files", { count: total })}
           </span>
-        )}
-        <span className="shrink-0 text-10 tabular-nums text-fg-muted">
-          {t("{{done}} of {{total}} done", { done, total })}
-        </span>
-        {failed > 0 && (
-          <span className="shrink-0 text-10 tabular-nums text-danger">
-            {t("{{count}} failed", { count: failed })}
-          </span>
-        )}
-      </button>
-      {active > 0 && (
-        <div className="pb-1 pl-[30px] pr-2">
-          <div
-            role="progressbar"
-            aria-label={t("Transferring")}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent ?? undefined}
-            className="h-[3px] overflow-hidden rounded-full bg-surface-2"
-          >
-            {percent === null ? (
-              <div className="ops-connect-sweep h-full w-1/3 rounded-full bg-accent" />
-            ) : (
-              <div
-                className="h-full rounded-full bg-accent transition-[width] duration-200"
-                style={{ width: `${percent}%` }}
-              />
-            )}
-          </div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-10 text-fg-subtle">
-            <span className="tabular-nums">
-              {percent === null
-                ? t("{{size}} transferred", { size: formatSize(transferred) })
-                : `${formatSize(transferred)} / ${formatSize(bytes)}`}
+          {server && (
+            <span className="max-w-[82px] shrink-0 truncate text-10 text-fg-subtle" title={server}>
+              {server}
             </span>
-            {speed > 0 && <span className="tabular-nums">· {formatSpeed(speed)}</span>}
+          )}
+          <span className="shrink-0 text-10 tabular-nums text-fg-muted">
+            {t("{{done}} of {{total}} done", { done, total })}
+          </span>
+          {failed > 0 && (
+            <span className="shrink-0 text-10 tabular-nums text-danger">
+              {t("{{count}} failed", { count: failed })}
+            </span>
+          )}
+        </button>
+        {active > 0 && (
+          <div className="pb-1 pl-[30px] pr-2">
+            <div
+              role="progressbar"
+              aria-label={t("Transferring")}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={percent ?? undefined}
+              className="h-[3px] overflow-hidden rounded-full bg-surface-2"
+            >
+              {percent === null ? (
+                <div className="ops-connect-sweep h-full w-1/3 rounded-full bg-accent" />
+              ) : (
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-200"
+                  style={{ width: `${percent}%` }}
+                />
+              )}
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-10 text-fg-subtle">
+              <span className="tabular-nums">
+                {percent === null
+                  ? t("{{size}} transferred", { size: formatSize(transferred) })
+                  : `${formatSize(transferred)} / ${formatSize(bytes)}`}
+              </span>
+              {speed > 0 && <span className="tabular-nums">· {formatSpeed(speed)}</span>}
+            </div>
           </div>
+        )}
+      </div>
+      {expanded && children && (
+        <div className="divide-y divide-line border-t border-line bg-fg/[0.02] pl-3">
+          {children}
         </div>
       )}
     </div>
   );
-}
+});

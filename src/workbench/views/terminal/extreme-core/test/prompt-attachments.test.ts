@@ -99,14 +99,14 @@ it("uses global memory across context modes and excludes legacy scoped records",
   ];
   const currentScope = scope([], null);
   const turns = buildMessages(current, currentScope, [current], { locale: "zh-CN", memories });
-  const text = turns.map((turn) => turn.content).join("\n");
+  const text = turns.flatMap((turn) => [turn.content, turn.context]).join("\n");
   expect(text).toContain("全局偏好");
   expect(text).not.toContain("当前服务器服务");
   expect(text).not.toContain("其他服务器秘密");
   expect(text).not.toContain("其他对话内容");
   expect(text).not.toContain("过期主机名");
   currentScope.prefs.context = "only";
-  expect(buildMessages(current, currentScope, [current], { locale: "zh-CN", memories }).map((turn) => turn.content).join("\n")).toContain("全局偏好");
+  expect(buildMessages(current, currentScope, [current], { locale: "zh-CN", memories }).flatMap((turn) => [turn.content, turn.context]).join("\n")).toContain("全局偏好");
 });
 
 describe("buildMessages：同名新旧包只认本次勾选", () => {
@@ -148,7 +148,7 @@ describe("buildMessages：同名新旧包只认本次勾选", () => {
     const messages = buildMessages(message, scope([oldPackage, newPackage], "att-new"), [message], {
       locale: "zh-CN",
     });
-    const system = messages.find((turn) => turn.role === "system")?.content ?? "";
+    const system = messages[messages.length - 1]?.context ?? "";
 
     // 本次勾选区只点名新包（并带确切服务器路径）。
     const chosen = system.slice(system.indexOf("本次发送指定的文件"));
@@ -187,11 +187,10 @@ describe("buildMessages：本条消息的附件", () => {
     );
 
     const user = messages.find((turn) => turn.role === "user" && turn.content.includes(message.text));
-    expect(user?.content).toContain("【本条消息附带的文件】");
-    expect(user?.content).toContain("pydistutils.cfg");
-    expect(user?.content).not.toContain("index.html");
+    expect(user?.content).toBe(message.text);
+    expect(user?.context).toContain("pydistutils.cfg");
 
-    const system = messages.find((turn) => turn.role === "system")?.content ?? "";
+    const system = messages[messages.length - 1]?.context ?? "";
     // 附件正文块里，本条消息的焦点文件排在第一（旧文件不会抢额度）。
     const blocks = system.slice(system.indexOf("用户上传的附件"));
     expect(blocks).toContain("--- pydistutils.cfg");
@@ -234,7 +233,7 @@ describe("buildMessages：本条消息的附件", () => {
       locale: "zh-CN",
     });
     const systemNow = turnsNow.find((turn) => turn.role === "system")?.content ?? "";
-    const userNow = turnsNow[turnsNow.length - 1]?.content ?? "";
+    const userNow = turnsNow[turnsNow.length - 1]?.context ?? "";
     expect(userNow).toContain("pasted-text.txt");
     expect(userNow).toContain("upstream timed out on 127.0.0.1:8091");
     expect(userNow).toContain("它们不是服务器上的文件");
@@ -260,15 +259,13 @@ describe("buildMessages：本条消息的附件", () => {
   });
 });
 
-it.each([
-  ["zh-CN", "核对 Nginx 生效配置、证书有效期和定时任务，演练前等我审批", "先用 parallel_readonly_agents 一次分派", "审批、可能产生副作用的演练、写入与最终验证由主任务负责", "简单查询直接处理"],
-  ["en-US", "Check legacy-daemon configuration, logs and schedule before a rehearsal. Ask me first.", "delegate them together via parallel_readonly_agents", "Keep approvals, rehearsals with side effects, writes and final verification with the parent", "Handle simple lookups directly"],
-])("混合任务按阶段判断并行机会，审批不交给子任务，用户原话不变 (%s)", (locale, text, delegate, approval, simple) => {
+it.each(["zh-CN", "en-US"])("仅发送一次用户原话，工具协议留给后端 (%s)", (locale) => {
+  const text = "Check legacy-daemon";
   const message: ExtremeMessage = { id: "mix", role: "user", text };
   const turns = buildMessages(message, { ...scope([], null), permission: "ask" }, [message], { locale });
   const system = turns.find((turn) => turn.role === "system")?.content;
-  expect(system).toContain(delegate);
-  expect(system).toContain(approval);
-  expect(system).toContain(simple);
-  expect(turns[turns.length - 1]).toEqual({ role: "user", content: text });
+  expect(system).not.toMatch(/parallel_readonly_agents|submit_plan|\[\[(?:start|plan|upload)/);
+  if (locale === "en-US") expect(system).not.toMatch(/[\u4e00-\u9fff]/);
+  expect(turns.map(turn => turn.role)).toEqual(["system", "user"]);
+  expect(turns[turns.length - 1]?.content).toBe(text);
 });

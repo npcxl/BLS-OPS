@@ -4,6 +4,7 @@
  * 全部由真实任务状态派生（`statusLine` / `currentApprovals` / `currentQueue`），
  * 这里只负责呈现与把动作转发回对应入口。
  */
+import { ApprovalJump } from "./ApprovalJump";
 import { commandPresentation } from "../command-presentation";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ export interface StatusStackProps {
   activeTask: TaskCardModel | undefined;
   forceStop: () => Promise<void>;
   staleTask: string | null;
+  previousSession?: boolean;
   stopPending: boolean;
   statusLine: string;
   recheckTask: (taskId: string) => Promise<void>;
@@ -56,6 +58,7 @@ export function StatusStack({
   activeTask,
   forceStop,
   staleTask,
+  previousSession,
   stopPending,
   statusLine,
   recheckTask,
@@ -113,7 +116,7 @@ export function StatusStack({
               const { summary, impact, path } = entry.approval;
               const action = commandPresentation(summary, impact, t).title || path;
               return (
-                <div key={key} className="extreme-core-approval-navigation">
+                <ApprovalJump key={key} approvalKey={key}>
                   <div className="extreme-core-column mx-auto flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-warning/20 bg-warning/[0.06] px-3 py-1 text-11">
                     <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2">
                       <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-warning" />
@@ -129,7 +132,7 @@ export function StatusStack({
                       {t("跳到待确认操作")}
                     </Button>
                   </div>
-                </div>
+                </ApprovalJump>
               );
             }
             return (
@@ -216,7 +219,8 @@ export function StatusStack({
                 className="mx-auto mb-1 flex w-full max-w-[var(--extreme-chat-max-w)] flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-11 text-warning"
               >
                 <span className="min-w-0 flex-1">
-                  {t("结果待核实：尚未收到服务器的执行结果。")}
+                  {previousSession ? t("任务仍在原连接上运行，可以等待或停止任务。") :
+                    t("结果待核实：尚未收到服务器的执行结果。")}
                 </span>
                 <Button size="xs" variant="ghost" onClick={() => void recheckTask(staleTask)}>
                   {t("重新核对")}

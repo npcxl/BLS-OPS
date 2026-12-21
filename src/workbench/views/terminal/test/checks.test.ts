@@ -28,7 +28,7 @@ const at = new Date(2026, 10, 16, 10, 0, 0).getTime();
 describe("五种结论", () => {
   it("每种都有面向用户的中文，且互不相同", () => {
     const labels = (["passed", "unmet", "denied", "unverified", "not-applicable"] as const).map(
-      statusLabel,
+      (status) => statusLabel(status),
     );
     expect(new Set(labels).size).toBe(5);
     expect(labels[0]).toBe("已验证");

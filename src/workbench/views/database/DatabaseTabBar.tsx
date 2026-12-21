@@ -126,7 +126,7 @@ export function DatabaseTabBar({
   return (
     <div
       className={cn(
-        "flex h-[var(--page-toolbar-height)] w-full min-w-0 max-w-full shrink-0 items-center gap-1 overflow-hidden border-b border-line-strong/45 bg-transparent px-[var(--page-inline)]",
+        "flex h-[var(--page-toolbar-height)] w-full min-w-0 max-w-full shrink-0 items-center gap-1 overflow-hidden border-b border-line bg-transparent px-[var(--page-inline)]",
       )}
     >
       <PaneTabBar

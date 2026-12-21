@@ -1,3 +1,10 @@
+/** The most recent group may still be collapsed while an older one is open. */
+export function pickPlanGroup(root: ParentNode, taskId: string, planStepId: string) {
+  return Array.from(root.querySelectorAll<HTMLElement>("[data-step-group][data-task-id]"))
+    .reverse().find(group => group.dataset.taskId === taskId &&
+      group.querySelector<HTMLElement>("[data-plan-steps]")?.dataset.planSteps?.split(/\s+/).includes(planStepId));
+}
+
 /**
  * 计划卡定位：在聊天滚动容器里按 **taskId + 计划步骤 id** 找目标命令。
  *
@@ -15,5 +22,9 @@ export function pickPlanRow(
   );
   if (list.length === 0) return null;
   const running = list.find((node) => node.dataset.state === "running");
-  return running ?? list[list.length - 1];
+  if (running) return running;
+  const latest = list[list.length - 1];
+  const group = pickPlanGroup(root, taskId, planStepId);
+  if (group && (group.dataset.expanded === "false" || !group.contains(latest))) return null;
+  return latest;
 }

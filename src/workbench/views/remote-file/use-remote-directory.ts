@@ -25,6 +25,7 @@ export function useRemoteDirectory(
   const translate = useRef(t);
   translate.current = t;
   const [listing, setListing] = useState<Listing>(empty);
+  const [refreshing, setRefreshing] = useState(false);
   const state = useRef({ current: empty, request: 0, navigating: false });
   const initialPathRef = useRef(initialPath);
   initialPathRef.current = initialPath;
@@ -36,9 +37,15 @@ export function useRemoteDirectory(
     if (!connected || (options.refresh && (live.navigating || path !== live.current.cwd))) return;
     const request = ++live.request;
     const active = () => state.current === live && live.request === request;
-    if (!options.refresh) {
+    if (options.refresh) {
+      setRefreshing(true);
+    } else {
       live.navigating = true;
-      setListing({ ...live.current, status: { state: "loading" } });
+      // 已有内容时保留旧列表并仅显示顶部轻加载状态，避免导航时整页闪白。
+      setListing((prev) =>
+        prev.cwd !== null ? prev : { ...live.current, status: { state: "loading" } },
+      );
+      if (live.current.cwd !== null) setRefreshing(true);
     }
     let target = path;
     try {
@@ -81,13 +88,19 @@ export function useRemoteDirectory(
         setListing({ ...empty, status: { state: "error", error: cause } });
       }
     } finally {
-      if (active()) live.navigating = false;
+      if (active()) {
+        live.navigating = false;
+        setRefreshing(false);
+      }
     }
   }, [connected, onListed, sessionId]);
 
   useEffect(() => {
     if (connected) void run(null);
-    else setListing({ ...empty, status: { state: "disconnected" } });
+    else {
+      setRefreshing(false);
+      setListing({ ...empty, status: { state: "disconnected" } });
+    }
     return () => { state.current = { current: empty, request: 0, navigating: false }; };
   }, [connected, run]);
 
@@ -107,5 +120,5 @@ export function useRemoteDirectory(
     }
   }, [refresh]);
 
-  return { ...listing, run, refresh, refreshChanged };
+  return { ...listing, refreshing, run, refresh, refreshChanged };
 }

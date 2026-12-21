@@ -68,6 +68,7 @@ export type IconProps = AnimatedIconProps;
 export type IconComponent = ComponentType<IconProps>;
 export type { AnimatedIconHandle } from "@/components/its-hover";
 export { BrandAiStudioIcon, BrandChromeIcon } from "@/components/its-hover";
+export { GitLogoIcon } from "./GitLogoIcon";
 
 /** itshover 没有对应图形的功能图标白名单。 */
 export * from "./lucide";

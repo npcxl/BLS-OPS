@@ -1426,7 +1426,7 @@ it("shows the latest request context and the task totals in the usage popover", 
     expect(useExtremeStore.getState().taskUsage[taskId]).toEqual(finalUsage);
     await act(async () => trigger!.click());
     const clickTool = async (label: string) => {
-      const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === label);
+      const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === label || b.getAttribute("aria-label") === label);
       expect(button, label).toBeTruthy();
       await act(async () => button!.click());
     };

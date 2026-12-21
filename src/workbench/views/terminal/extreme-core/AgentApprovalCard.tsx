@@ -230,7 +230,7 @@ export function AgentApprovalCard({
       aria-keyshortcuts="ArrowLeft ArrowRight Escape"
       onKeyDown={onCardKey}
       data-phase={phase}
-      className="shrink-0 px-4 pt-2 min-[1180px]:px-8"
+      className="shrink-0 px-4 pt-2 focus-visible:outline-2 focus-visible:outline-accent min-[1180px]:px-8"
     >
       <div
         className={cn(
@@ -291,12 +291,10 @@ export function AgentApprovalCard({
           )}
           {commandPreview}
           {previewShell && (
-            <button type="button" className="ml-8 mt-2 flex w-[calc(100%-2rem)] min-w-0 items-center gap-2 rounded-lg bg-surface-2/60 px-2.5 py-1.5 text-left text-11 text-fg-muted hover:bg-surface-hover hover:text-fg"
-              data-approval-command aria-expanded={false} aria-label={t("查看命令与影响")}
-              onClick={() => setExpanded(true)}>
-              <code dir="ltr" className="min-w-0 flex-1 truncate font-mono">{approval.command.trim().replace(/\r?\n/g, " ↵ ")}</code>
-              <ChevronRight size={12} className="shrink-0" />
-            </button>
+            <code dir="ltr" data-approval-command
+              className="ml-8 mt-2 block w-[calc(100%-2rem)] select-text truncate rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg-muted">
+              {approval.command.trim().replace(/\r?\n/g, " ↵ ")}
+            </code>
           )}
           {!commandPreview && approval.tool !== "write_file" && danger && !expanded && (
             <pre className="ml-8 mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">

@@ -81,8 +81,8 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     for (const tab of ["query", "objects", "history", "monitor", "connection"]) {
       expect(holder.querySelector('[data-testid="rail-pane-' + tab + '"]')?.getAttribute("aria-pressed")).toBe("false");
     }
-    const tools = Array.from(holder.querySelectorAll(".extreme-core-composer-meta button"))
-      .find(button => button.textContent === "任务工具") as HTMLButtonElement;
+    expect(holder.querySelector('.extreme-core-composer-meta [data-testid="sidebar-task-tools"]')).toBeNull();
+    const tools = holder.querySelector<HTMLButtonElement>('[data-testid="sidebar-task-tools"]')!;
     await act(async () => tools.click());
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("运维诊断");

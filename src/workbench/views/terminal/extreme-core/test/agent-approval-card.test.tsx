@@ -48,6 +48,42 @@ async function renderCard(node: React.ReactElement) {
   };
 }
 
+it("方向键只改变卡内焦点，Esc 回到输入框，危险操作保留完整命令", async () => {
+  const decide = vi.fn();
+  const command = "echo first\necho second";
+  const { holder, cleanup } = await renderCard(
+    <>
+      <AgentApprovalCard approval={approval({ command, risk: "danger" })} phase="pending" onDecide={decide} />
+      <div data-extreme-composer><textarea defaultValue="draft" /></div>
+    </>,
+  );
+  try {
+    const card = holder.querySelector<HTMLElement>("[data-approval-key]")!;
+    const [reject, allow] = card.querySelectorAll("[data-approval-actions] button");
+    const input = holder.querySelector("textarea")!;
+    const key = (value: string) => document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }),
+    );
+    expect(card.querySelector("pre")?.textContent).toBe(command);
+    expect(card.querySelector("[data-approval-command]")).toBeNull();
+    input.focus();
+    key("ArrowRight");
+    expect(document.activeElement).toBe(input);
+    card.focus();
+    key("ArrowRight");
+    expect(document.activeElement).toBe(allow);
+    key("ArrowLeft");
+    expect(document.activeElement).toBe(reject);
+    key("Escape");
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(decide).not.toHaveBeenCalled();
+  } finally {
+    await cleanup();
+  }
+});
+
 it("shows the backend deadline as a countdown, not a fresh 5 minutes", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
@@ -152,6 +188,7 @@ it("keeps the impact and decisions visible while folding the command and backup"
     expect(holder.textContent).toContain("将覆盖站点配置");
     expect(holder.textContent).not.toContain("发布静态站点");
     expect(holder.textContent).not.toContain("/srv/app/site.conf.bak");
+    expect(holder.querySelector("[data-approval-command]")?.textContent).toBe("systemctl restart nginx");
     expect(holder.querySelector("pre")).toBeNull();
     const details = button("查看命令与影响");
     expect(details).toBeDefined();
@@ -185,7 +222,7 @@ it("审批、展开详情与追问均按 AI 的操作目的说明，保留写入
   const button = (name: string) => [...holder.querySelectorAll("button")].find((node) => node.textContent === name)!;
   try {
     expect(holder.querySelector("[title]")?.getAttribute("title")).toBe(purpose);
-    expect(holder.querySelector("pre")?.textContent).toBe(command);
+    expect(holder.querySelector("[data-approval-command]")?.textContent).toBe(command);
     const explanation = explainApproval(item, (key, options) => i18n.t(key, options));
     for (const text of [holder.textContent, explanation]) {
       expect(text).toContain(purpose);

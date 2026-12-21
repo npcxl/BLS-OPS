@@ -311,6 +311,15 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       await act(async () => steerBtn.click());
       expect(onSteerNow).toHaveBeenCalledWith(q1);
 
+      const file = makeQueueItem("file", "检查附件");
+      file.attachments.push({ id: "a", name: "log.txt", size: 32 });
+      const picked = makeQueueItem("picked", "检查选定材料");
+      picked.picked.push({ kind: "path", id: "/app", label: "app", detail: "/app" });
+      await act(async () => root.render(<ComposerDockTray {...base} queueItems={[file, picked]} />));
+      expect(holder.querySelector('button[aria-label="立即补充给当前任务"]')).toBeNull();
+      expect(holder.querySelector('[data-queue-id="file"] [aria-label="有附件，将在本轮完成后发送"]')?.textContent).toBe("结束后发送");
+      expect(holder.querySelector('[data-queue-id="picked"] [aria-label="含引用材料，将在本轮完成后发送"]')?.textContent).toBe("结束后发送");
+
       // 队列全部派发清空后：队列 Tab 消失，自动回退到任务列表 Tab
       await act(async () => {
         root.render(<ComposerDockTray {...base} queueItems={[]} />);

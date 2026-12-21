@@ -73,12 +73,12 @@ export interface QueuedSend {
   error: string | null;
 }
 
-/** 一条新队列项（补默认 id / 时间 / 错误位）。 */
 // Inline quotes are serialized as text. File attachments and picked resources need a full turn.
 export function queueRequiresTurn(item: Pick<QueuedSend, "attachments" | "picked">): boolean {
   return item.attachments.length > 0 || item.picked.length > 0;
 }
 
+/** 一条新队列项（补默认 id / 时间 / 错误位）。 */
 export function queuedSend(
   input: Omit<QueuedSend, "id" | "createdAt" | "error"> & {
     id?: string;

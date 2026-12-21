@@ -165,14 +165,6 @@ describe("ChatColumn 10,000 条对话渲染、跳转与流式压测", () => {
             resendMessage={NOOP}
             openChanges={NOOP}
             onOpenOutput={NOOP}
-            plan={null}
-            panelOpen={false}
-            setPanelOpen={NOOP}
-            executing={false}
-            doneCount={0}
-            currentStep={null}
-            failedStep={null}
-            setNotice={NOOP}
             workspaceId="ws-10k"
             windowControllerRef={windowControllerRef}
           />,

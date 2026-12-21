@@ -454,14 +454,6 @@ export function Chat10kDemo() {
           resendMessage={NOOP}
           openChanges={NOOP}
           onOpenOutput={NOOP}
-          plan={null}
-          panelOpen={false}
-          setPanelOpen={NOOP}
-          executing={false}
-          doneCount={0}
-          currentStep={null}
-          failedStep={null}
-          setNotice={NOOP}
           workspaceId={workspaceId}
           windowControllerRef={windowControllerRef}
           onWindowStats={setWindowStats}

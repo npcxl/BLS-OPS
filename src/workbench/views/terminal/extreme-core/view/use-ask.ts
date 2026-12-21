@@ -47,7 +47,6 @@ function backupSnapshot() {
 }
 import { forgetAgentWait, waitForAgentRun } from "../agent-run";
 import { parseActions, type StreamFilter } from "../chat-actions";
-import { isLogIntent } from "../log-discovery";
 import { manualShellTail } from "../manual-shell";
 import {
   effortParam,
@@ -61,7 +60,6 @@ import { PICKED_KIND_LABEL, latestTaskCwd, steerText, shouldAttachTerminalTail, 
 import { learnRecovery, recallRecovery, recoveryKey } from "../recovery-memory";
 import { signalOperation } from "../operation-feedback";
 import { explicitMemory } from "../memory-intent";
-import { isRetryIntent } from "../intent";
 import type { CheckItem } from "../checks";
 import type { DeployStep } from "../deploy-plan";
 import type { PermissionMode } from "../permissions";
@@ -78,7 +76,7 @@ import type { ServiceCandidate } from "../update-plan";
 import { workspaceTask } from "./turn-state";
 import { deliverSteer } from "../composer/steer-delivery";
 import { needsDecision, runningSendMode } from "../composer/send-policy";
-import { canResumeFromCheckpoint, cardFromRecord, type TaskCardModel } from "../task-view";
+import { cardFromRecord, type TaskCardModel } from "../task-view";
 import { latestCheckpoint, modelErrorLabel } from "../reply-recovery";
 import { builtinsForTurn } from "../security-audit";
 import { scriptRoute } from "../automation/request";
@@ -163,8 +161,6 @@ export interface AskDeps {
   setRunEpoch: Dispatch<SetStateAction<number>>;
   setStoppingIds: Dispatch<SetStateAction<Set<string>>>;
   setStopOverdueId: Dispatch<SetStateAction<string | null>>;
-  pushMessage: Store["pushMessage"];
-  pushUserMessage: (text: string) => ExtremeMessage;
   pushMessageTo: Store["pushMessageTo"];
   patchMessage: Store["patchMessage"];
   patchMessageIn: Store["patchMessageIn"];
@@ -176,14 +172,8 @@ export interface AskDeps {
   saveAgentTask: (card: TaskCardModel, immediate: boolean) => void;
   applyTerminalSnapshot: (snapshot: import("@/api/types/agent").AgentSnapshot, notify?: boolean) => boolean;
   selectionFromStore: () => ModelSelection;
-  resolveRetrySource: () => { message: ExtremeMessage; card?: TaskCardModel } | null;
   resumeTask?: (task: TaskCardModel) => Promise<void>;
   retryNoteFor: (card?: TaskCardModel) => string;
-  openLogFromIntent: (
-    text: string,
-    workspaceAt: string,
-    sessionAt: string,
-  ) => Promise<{ opened: boolean; question?: string; deferred?: boolean }>;
   openPanelFromAction: (request: PanelRequest, workspaceAt: string, sessionAt: string) => Promise<string>;
   taskSelectionsRef: MutableRefObject<Map<string, ModelSelection>>;
   taskIdRef: MutableRefObject<string | null>;
@@ -270,8 +260,6 @@ export function useAsk(deps: AskDeps) {
     setRunEpoch,
     setStoppingIds,
     setStopOverdueId,
-    pushMessage,
-    pushUserMessage,
     pushMessageTo,
     patchMessageIn,
     removeMessageIn,
@@ -282,10 +270,8 @@ export function useAsk(deps: AskDeps) {
     saveAgentTask,
     applyTerminalSnapshot,
     selectionFromStore,
-    resolveRetrySource,
-    resumeTask,
     retryNoteFor,
-    openLogFromIntent,
+    resumeTask,
     openPanelFromAction,
     taskSelectionsRef,
     taskIdRef,
@@ -503,7 +489,7 @@ export function useAsk(deps: AskDeps) {
       stateBefore.workspaceId === askWorkspace ? stateBefore.messages : entryBefore?.messages ?? [], hasPendingApproval);
     const effectiveSendMode = runningSendMode(options?.sendMode ?? sendWhileRunning, waitingForDecision,
       attachmentsForThisSend.length > 0 || pickedForSend.length > 0);
-    const workspaceActive = busy || executing || hasPendingApproval;
+    const workspaceActive = busy || executing || waitingForDecision;
     if (options?.readOnlyCheck && (workspaceActive || asking || workspaceAtRequest !== stateBefore.workspaceId ||
       !options.preserveComposer || stateBefore.sessionId !== sessionAtRequest)) return false;
     const isForeground = () => useExtremeStore.getState().workspaceId === askWorkspace;
@@ -620,50 +606,18 @@ export function useAsk(deps: AskDeps) {
         return submitSteer(steerTargetId, retryUndelivered);
       }
     }
-    const hasExplicitTextCards = Boolean(options?.textCards?.length);
-    /*
-     * 「重试」：先认出这句话指哪一次失败，再决定要不要真起一次运行。
-     *
-     * 无论是否受理，用户说的这句话都**立刻上屏并清空输入框** —— 之前这条路径
-     * 直接 `ask(旧消息)`，界面上什么都不出现，看起来像"没发出去"。
-     */
-    const canRouteRetry = interactive && !workspaceActive && !hasExplicitTextCards && !attachmentsForThisSend.length;
-    const checkpoint = canRouteRetry && resumeTask && !busy && !executing && !hasPendingApproval
-      ? latestCheckpoint(text, stateBefore)
-      : undefined;
-    if (canRouteRetry && (checkpoint || isRetryIntent(text))) {
-      // 部署任务在跑也算"仍在执行"：重试会和它抢同一台机器。
-      if (busy || executing) {
-        // 不受理就不重复显示这句话（第一条已经上屏了），只说明为什么没动。
-        setNotice(t("任务仍在执行：等它结束或点「停止」后再重试。"));
+    // 仅明确要求继续未完成任务时复用检查点。短回复、排队和携带上下文的消息原样发送。
+    if (interactive && resumeTask && !workspaceActive && !asking && !retryUndelivered &&
+        !options?.preserveComposer && isForeground() && !attachmentsForThisSend.length && !contextCardsForSend.length) {
+      const checkpoint = latestCheckpoint(text, stateBefore);
+      if (checkpoint) {
+        pushMessageTo(askWorkspace, { id: "msg-" + crypto.randomUUID(), role: "user", text });
+        stickToBottom.current = true;
+        consumeComposer();
+        options?.onAccepted?.();
+        await resumeTask(checkpoint);
         return true;
       }
-      const source = checkpoint ? null : resolveRetrySource();
-      const resume = checkpoint ?? (source?.card && canResumeFromCheckpoint(source.card) ? source.card : undefined);
-      const bubble = pushUserMessage(text);
-      // 这条"重试"已经受理：发送锁可以放开，重复回车交给下面的 busy 分支说明。
-      options?.onAccepted?.();
-      if (resume && resumeTask) {
-        await resumeTask(resume);
-        return true;
-      }
-      inFlightRef.current.add(askWorkspace);
-      try {
-        if (source) {
-          // 用**原请求**的消息重放：目标与上下文不变，也不再显示原提问。
-          await ask(source.message, depth + 1, { of: source.card, bubble });
-          return true;
-        }
-        pushMessage({
-          id: `msg-${crypto.randomUUID()}`,
-          role: "assistant",
-          local: true,
-          text: t("没有可重试的失败任务。"),
-        });
-      } finally {
-        inFlightRef.current.delete(askWorkspace);
-      }
-      return true;
     }
     if (interactive && busy) {
       if (!runningTask) {
@@ -706,7 +660,13 @@ export function useAsk(deps: AskDeps) {
          * 「完成后发送」或带附件：进这条对话的队列，等它空闲后按顺序发。
          * 入队时已锁定模型 / 附件 / 范围，之后改选不影响这一条。
          */
-        if (effectiveSendMode === "queue" || attachmentsForThisSend.length > 0) {
+        // The card can arrive while the steer preflight is in flight.
+        const latest = useExtremeStore.getState();
+        const latestMessages = latest.workspaceId === askWorkspace ? latest.messages
+          : latest.workspaces.find(entry => entry.id === askWorkspace)?.messages ?? [];
+        if (effectiveSendMode === "queue" || attachmentsForThisSend.length > 0 ||
+            alive?.status === "waiting" || alive?.pendingApproval || alive?.pendingQuestion ||
+            needsDecision(latest.tasks[runningTask.id], latestMessages, false)) {
           enqueueHere();
           return true;
         }
@@ -805,8 +765,9 @@ export function useAsk(deps: AskDeps) {
         !(item.inlineText && typeof item.text === "string") &&
         (!item.remotePath || verified.get(item.id)?.ok === false),
     );
+    // Preflight can outlive an edit, cancellation or change in FIFO order.
     const queueStillPresent = () => !queued ||
-      useExtremeStore.getState().queuedSends.some((item) => item.id === queued.id);
+      nextSend(useExtremeStore.getState().queuedSends, queued.workspaceId) === queued;
     if (!queueStillPresent()) return false;
     if (needsStage.length > 0) {
       if (permission === "readonly" || scriptOnly) {
@@ -993,6 +954,7 @@ export function useAsk(deps: AskDeps) {
           serverId: scopeAtRequest.serverId ?? null,
         })
       : null;
+    if (!queueStillPresent()) return false;
     if (mcpAtRequest && mcpAtRequest.status !== "ready") {
       const message =
         mcpAtRequest.status === "loading"
@@ -1401,15 +1363,6 @@ export function useAsk(deps: AskDeps) {
             text: notice,
           });
         }
-      } else if (
-        stillCurrent() &&
-        isNew && !options?.readOnlyCheck &&
-        depth === 0 &&
-        !text.startsWith("【") &&
-        isLogIntent(text)
-      ) {
-        // 仅提供来源选项，用户明确选择后才切换面板。
-        await openLogFromIntent(text, workspaceAtRequest, sessionAtRequest);
       }
       patchMessageIn(workspaceAtRequest, currentReplyId(), {
         text: stripPanelAction(clean),
@@ -1554,12 +1507,12 @@ export function useAsk(deps: AskDeps) {
            * 静默丢掉等于用户排的那句话凭空消失。
            */
           const remaining = useExtremeStore.getState().queuedSends.find((entry) => entry.id === item.id);
-          if (remaining && !remaining.error) {
+          if (remaining === item && !remaining.error && nextSend(useExtremeStore.getState().queuedSends, owner) === item) {
             failSend(item.id, t("这条消息没有发出：检查连接后可以重试。"));
           }
         } finally {
           dispatchingRef.current.delete(item.id);
-          if (!accepted && !useExtremeStore.getState().queuedSends.some((entry) => entry.id === item.id)) {
+          if (!accepted && nextSend(useExtremeStore.getState().queuedSends, owner) !== item) {
             setRunEpoch((value) => value + 1);
           }
         }

@@ -402,6 +402,50 @@ it("服务器范围内搜索和清除筛选，区分空服务器与尚未创建�
 
 const coverage = () => document.querySelector('[aria-label="采集覆盖"]')?.textContent;
 
+it("正常新日志没有触发事件也算有效，重试只采集筛选内的缺口，按实际新样本恢复", async () => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  watches = [
+    watch("normal", "alpha", { issue: "", lastLogAt: now, lastEvent: 0 }),
+    watch("quiet", "alpha", { issue: "", lastLogAt: now - 91_000, revision: "r1", lastAttempt: now - 5000 }),
+    watch("running", "alpha", { issue: "", collecting: true, revision: "r2" }),
+    watch("ssh", "alpha", { revision: "r3" }),
+    watch("paused", "alpha", { enabled: 0, revision: "r4" }),
+    watch("other", "beta", { issue: "", revision: "r5" }),
+  ];
+  const retry = vi.spyOn(securityApi, "retryWatch").mockImplementation(async () => { watches[1].lastAttempt = 0; });
+  await open();
+  await click("选择服务器");
+  await click("alpha · alpha.test");
+  expect(coverage()).toContain("有效采集 1");
+  expect(coverage()).toContain("采集覆盖 1/4");
+  await click("覆盖不足 3");
+  await click("重试采集 1");
+  expect(retry).toHaveBeenCalledExactlyOnceWith("quiet", "r1");
+  expect(button("重试采集 1")).toBeUndefined();
+  expect(coverage()).toContain("覆盖不足 3");
+  expect(opsApi.sshConnectMonitor).not.toHaveBeenCalled();
+  Object.assign(watches[1], { lastAttempt: now + 10, lastRead: now + 20, lastLogAt: now + 20 });
+  await advance(7100);
+  expect(coverage()).toContain("有效采集 2");
+  expect(coverage()).toContain("采集覆盖 2/4");
+  expect(coverage()).toContain("覆盖不足 2");
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
+it("空读仍保留缺口，重试提交失败可以再次提交", async () => {
+  watches = [watch("quiet", "alpha", { issue: "", revision: "r" })];
+  const retry = vi.spyOn(securityApi, "retryWatch").mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce();
+  await open();
+  await click("覆盖不足 1");
+  await click("重试采集 1");
+  expect(document.body.textContent).toContain("1 项未能提交");
+  await click("重试采集 1");
+  expect(retry).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toContain("已恢复覆盖 0 项");
+  expect(coverage()).toContain("覆盖不足 1");
+});
+
 it("交接摘要复用双主机覆盖统计和缺口计数，仅复制汇总，不触发连接或操作", async () => {
   vi.useFakeTimers();
   try {

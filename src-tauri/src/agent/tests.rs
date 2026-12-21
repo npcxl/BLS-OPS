@@ -1310,7 +1310,7 @@ mod thinking_tests {
         assert!(!ToolRisk::Read.needs_approval());
         assert!(ToolRisk::Write.needs_approval(), "低档下写操作仍要确认");
         assert!(ToolRisk::Danger.needs_approval(), "低档下危险操作仍要确认");
-        assert_eq!(MAX_ROUNDS, 40, "档位不放大轮数上限");
+        assert_eq!(MAX_ROUNDS, 0, "思考档位不改变默认不限轮数的设置");
     }
 }
 

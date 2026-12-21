@@ -162,15 +162,6 @@ function createAskHarness(options: {
     const agentCwdRef = useRef<string | null>(null);
     const stickToBottom = useRef(true);
 
-    const pushUserMessageTo = (workspaceId: string, text: string): ExtremeMessage => {
-      const msg: ExtremeMessage = { id: `msg-${Math.random().toString(36).slice(2)}`, role: "user", text };
-      useExtremeStore.getState().pushMessageTo(workspaceId, msg);
-      if (useExtremeStore.getState().workspaceId === workspaceId) {
-        setDraftForCurrent("");
-      }
-      return msg;
-    };
-
     askApi = useAsk({
       t: (key, opts) => {
         if (!opts) return key;
@@ -241,8 +232,6 @@ function createAskHarness(options: {
       setRunEpoch: vi.fn(),
       setStoppingIds: vi.fn(),
       setStopOverdueId: vi.fn(),
-      pushMessage: state.pushMessage,
-      pushUserMessage: (text) => pushUserMessageTo(useExtremeStore.getState().workspaceId ?? "", text),
       pushMessageTo: state.pushMessageTo,
       patchMessage: state.patchMessage,
       patchMessageIn: state.patchMessageIn,
@@ -254,9 +243,7 @@ function createAskHarness(options: {
       saveAgentTask: vi.fn(),
       applyTerminalSnapshot: vi.fn(() => false),
       selectionFromStore: () => ({ providerId: "p1", model: "m1", effort: "auto", contextBudget: null }),
-      resolveRetrySource: () => null,
       retryNoteFor: () => "",
-      openLogFromIntent: vi.fn(async () => ({ opened: false })),
       openPanelFromAction: vi.fn(async () => ""),
       taskSelectionsRef,
       taskIdRef,
@@ -435,6 +422,7 @@ describe("超能模式发送模式、草稿保护与历史定位回归", () => {
         />,
       );
     });
+    expect(holder.querySelector("[data-send-mode]")).toBeNull();
     expect(holder.querySelector('[data-testid="extreme-attachments-queue-hint"]')?.textContent).toContain(
       "有附件，将在本轮完成后发送",
     );

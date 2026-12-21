@@ -232,6 +232,7 @@ def poll(path, source, cursor, once=False):
         groups = {}
         counters = {} if once or gap else cursor.get("counters", {})
         invalid = 0
+        processed = 0
         waf_ready = cursor.get("wafReady", False) and cursor.get("inode") == inode and not gap
         stop = min(size, file.tell() + 262144)
         while file.tell() < stop:
@@ -252,6 +253,8 @@ def poll(path, source, cursor, once=False):
             except (ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError):
                 invalid += 1
                 continue
+            if line.strip():
+                processed += 1
             for entry in (extra, event):
                 if not entry:
                     continue
@@ -270,7 +273,7 @@ def poll(path, source, cursor, once=False):
         position = dict(inode=inode, offset=file.tell(), counters=counters)
         if source == "waf":
             position["wafReady"] = bool(waf_ready)
-        return dict(cursor=position, events=list(groups.values()),
+        return dict(cursor=position, events=list(groups.values()), processed=processed,
                     gap=gap, invalid=invalid, behind=file.tell() < size, mtime=int(info.st_mtime))
 
 

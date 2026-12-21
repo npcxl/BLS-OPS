@@ -33,14 +33,16 @@ export function TaskToolsButton({ expanded, count = 0, onClick }: {
   return (
     <button
       type="button"
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-12 text-fg-muted hover:bg-fg/5 hover:text-fg"
+      className="relative grid size-8 shrink-0 place-items-center rounded-lg text-fg-muted hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-fg/10"
+      aria-label={l("任务工具", "Task tools")}
+      title={l("任务工具", "Task tools")}
+      data-testid="sidebar-task-tools"
       aria-haspopup="dialog"
       aria-expanded={expanded}
       onClick={onClick}
     >
-      <Workflow size={14} aria-hidden="true" />
-      {l("任务工具", "Task tools")}
-      {!!count && <span className="rounded-full bg-fg/[0.07] px-1.5 tabular-nums">{count}</span>}
+      <Workflow size={16} aria-hidden="true" />
+      {!!count && <span className="absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-fg px-1 text-10 leading-[14px] text-surface-1">{count}</span>}
     </button>
   );
 }
@@ -55,10 +57,8 @@ export function TaskToolsPanel({ tools }: { tools: TaskTools }) {
     ["history", l("版本与分支", "Versions and branches"), History],
     ["usage", l("模型用量", "Usage"), Activity],
   ] as const;
-  const jobs = tools.jobs.filter((j) => j.state === "armed" || j.state === "missed" || j.state === "failed");
   return (
     <>
-      <TaskToolsButton expanded={!!panel} count={jobs.length} onClick={() => open(jobs.length ? "library" : "tasks")}/>
       {panel && (
         <Modal open title={l("任务工具", "Task tools")} size="xl" onClose={close}>
           <div className="sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-surface-1 pb-2"

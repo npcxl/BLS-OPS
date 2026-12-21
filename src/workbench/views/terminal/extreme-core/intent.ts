@@ -30,23 +30,6 @@ export function isStopIntent(text: string): boolean {
   );
 }
 
-/**
- * 「重试」类短句：`重试` / `再试一次` / `刚才那步再跑一下`。
- *
- * 只认**整句**且限长（≤24 字）：像「重试按钮为什么没反应」这种提问不能被当成
- * 重试去重新起一个任务。
- */
-const RETRY_PATTERNS = [
-  /^(重试|再试|重新试|重跑|再跑|再来一次|retry|try\s*again)(一下|一次|一遍)?[。.!！~～]*$/i,
-  /^(刚才|上一步|上条|那一步|那步|这步|这个)?[^，。！？]{0,6}(再|重新)(跑|试|执行)(一下|一次)?[。.!！]*$/,
-];
-
-export function isRetryIntent(text: string): boolean {
-  const value = text.trim();
-  if (value.length === 0 || value.length > 24) return false;
-  return RETRY_PATTERNS.some((pattern) => pattern.test(value));
-}
-
 /** 有待确认的写操作时，用户这句话是在表态还是提问。 */
 export type ApprovalIntent = "allow" | "deny" | "explain";
 

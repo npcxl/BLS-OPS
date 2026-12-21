@@ -113,7 +113,7 @@ export interface ExtremeMessage {
   /** 本机生成的事实性提示，不伪装成模型回答。 */
   local?: boolean;
   /** 本地自动化卡片只记录任务标识，未确认的编辑留在当前视图。 */
-  automation?: { jobId?: string };
+  automation?: { jobId?: string; status?: import("@/api/work-automation").Automation["status"] };
   /** 这条消息发起的任务：卡片渲染在消息下面，与历史共用同一个 taskId。 */
   taskId?: string;
   /**
@@ -840,6 +840,7 @@ export interface ExtremeState {
   /** 清掉错误，允许重新派发。 */
   retrySend: (id: string) => void;
   /** 原地编辑队列消息正文，保留其排队位置与附件快照。 */
+  setQueueDraft: (id: string, draft?: string) => void;
   updateSendText: (id: string, text: string) => void;
 
   /**
@@ -873,8 +874,6 @@ export interface ExtremeState {
   notice: string | null;
   /** 实际使用的模型名。 */
   model: string | null;
-  /** 任务条（计划）是否展开。 */
-  panelOpen: boolean;
   rightTab: ExtremeRightTab | null;
   /**
    * 服务器命令面板的当前标签与目标。
@@ -1124,7 +1123,6 @@ export interface ExtremeState {
   updatePlan: (updater: (current: DeployStep[]) => DeployStep[]) => void;
   setNotice: (notice: string | null) => void;
   setModel: (model: string | null) => void;
-  setPanelOpen: (open: boolean) => void;
   setRightTab: (tab: ExtremeRightTab | null) => void;
   setExecuting: (executing: boolean) => void;
   /** 草稿：同时写镜像与当前 workspace（切走再回来要还原）。 */
@@ -1415,7 +1413,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   planTaskId: null,
   notice: null,
   model: null,
-  panelOpen: true,
   rightTab: null,
   panelTab: "status",
   panelTarget: null,
@@ -2186,6 +2183,9 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
   failSend: (id, reason) =>
     set((state) => ({ queuedSends: markSendError(state.queuedSends, id, reason) })),
   retrySend: (id) => set((state) => ({ queuedSends: clearSendError(state.queuedSends, id) })),
+  setQueueDraft: (id, editDraft) => set(state => ({
+    queuedSends: state.queuedSends.map(item => item.id === id ? { ...item, editDraft } : item),
+  })),
   updateSendText: (id, text) =>
     set((state) => ({ queuedSends: updateSendText(state.queuedSends, id, text) })),
   patchWorkspaceContext: (workspaceId, patch) =>
@@ -2211,7 +2211,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         executing: patch.executing === undefined ? state.executing : patch.executing,
       };
     }),
-  setPanelOpen: (panelOpen) => set({ panelOpen }),
   setRightTab: (rightTab) => set({ rightTab }),
   openPanel: (request) =>
     set((state) => {
@@ -2278,7 +2277,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
           : state.terminalPaneByWorkspace,
         panelTab: request.tab === "files" ? "status" : request.tab,
         panelTarget: request,
-        panelOpen: true,
       };
     }),
   setPanelTab: (panelTab) => set({ panelTab }),
@@ -2323,7 +2321,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         // 旧入口仍在读这两个标记，保持一致。
         rightTab: "panel" as const,
         panelShown: true,
-        panelOpen: true,
       };
     }),
   setPaneTab: (tab, replace) =>
@@ -2485,7 +2482,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         paneMru: mru,
         rightTab: "panel" as const,
         panelShown: true,
-        panelOpen: true,
       };
     }),
   updateServiceItemInWorkspace: (workspaceId, updated) =>
@@ -2575,7 +2571,6 @@ export const useExtremeStore = create<ExtremeState>()((set, get) => ({
         // `rightTab` / `panelShown` 是旧入口仍在读的两个标记，保持一致。
         rightTab: view === "hidden" ? null : "panel",
         panelShown: view !== "hidden",
-        panelOpen: true,
       };
     });
   },

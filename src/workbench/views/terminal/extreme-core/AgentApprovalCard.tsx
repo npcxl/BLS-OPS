@@ -1,5 +1,6 @@
+import { focusComposerEnd } from "./view/helpers";
 import { commandPresentation } from "./command-presentation";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Copy, FileDiff, ShieldAlert } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -125,6 +126,29 @@ export function AgentApprovalCard({
   const noTimeout = approval.deadline === 0;
   const remaining = useRemainingSeconds(approval.deadline, approval.callId, pending && !noTimeout);
 
+  const previewShell = !commandPreview && !danger && !expanded &&
+    (approval.tool === "run_shell" || approval.tool === "shell") && approval.command.trim();
+  // No window listener. Only an explicitly focused control can make a decision.
+  const onCardKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+        !event.currentTarget.contains(event.target as Node)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      focusComposerEnd();
+      return;
+    }
+    if (busy || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const target = event.target as HTMLElement;
+    if (target !== event.currentTarget && !target.closest("[data-approval-actions]")) return;
+    const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-approval-actions] button:not(:disabled)");
+    if (!buttons.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    buttons[event.key === "ArrowLeft" ? 0 : buttons.length - 1].focus();
+  };
+
   const copy = approval.tool === "database"
     ? { title: approval.summary, detail: approval.impact, hasPurpose: true }
     : commandPresentation(approval.summary, approval.impact, t);
@@ -201,7 +225,10 @@ export function AgentApprovalCard({
       data-approval-task={approval.taskId}
       /* 精确定位到**这一条**审批：同一任务的多条审批也要能各自滚到位。 */
       data-approval-key={`${approval.taskId}:${approval.callId}`}
-      tabIndex={-1}
+      tabIndex={0}
+      aria-label={summary}
+      aria-keyshortcuts="ArrowLeft ArrowRight Escape"
+      onKeyDown={onCardKey}
       data-phase={phase}
       className="shrink-0 px-4 pt-2 min-[1180px]:px-8"
     >
@@ -263,12 +290,20 @@ export function AgentApprovalCard({
               !expanded && !danger && approval.tool !== "database" && "line-clamp-2")}>{impact}</p>
           )}
           {commandPreview}
+          {previewShell && (
+            <button type="button" className="ml-8 mt-2 flex w-[calc(100%-2rem)] min-w-0 items-center gap-2 rounded-lg bg-surface-2/60 px-2.5 py-1.5 text-left text-11 text-fg-muted hover:bg-surface-hover hover:text-fg"
+              data-approval-command aria-expanded={false} aria-label={t("查看命令与影响")}
+              onClick={() => setExpanded(true)}>
+              <code dir="ltr" className="min-w-0 flex-1 truncate font-mono">{approval.command.trim().replace(/\r?\n/g, " ↵ ")}</code>
+              <ChevronRight size={12} className="shrink-0" />
+            </button>
+          )}
           {!commandPreview && approval.tool !== "write_file" && danger && !expanded && (
             <pre className="ml-8 mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">
               {approval.command}
             </pre>
           )}
-          {/* 写文件在首屏仅展示目标路径与 Diff 入口；原始 shell 命令保持收在详情里。 */}
+          {/* 写文件只展示目标路径与 Diff，危险操作保留完整命令。 */}
           {approval.tool === "write_file" && approval.path && (
             <div className="ml-8 mt-2 flex items-center gap-2 rounded-lg border border-line/55 bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">
               <span className="min-w-0 flex-1 truncate" title={approval.path}>
@@ -359,7 +394,7 @@ export function AgentApprovalCard({
             )}
           </div>
           {pending && (
-            <div className="ml-auto flex items-center gap-1.5">
+            <div data-approval-actions className="ml-auto flex items-center gap-1.5">
               <Button
                 variant="ghost"
                 size="sm"

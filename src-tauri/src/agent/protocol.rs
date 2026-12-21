@@ -22,8 +22,8 @@ pub const MAX_COMMAND_SECONDS: u64 = 10 * 60;
 /// 单个任务的总时间上限（30 分钟）。
 pub const MAX_TOTAL_SECONDS: u64 = 30 * 60;
 
-/// 单个任务的轮数上限。
-pub const MAX_ROUNDS: u32 = 40;
+/// 默认不按轮数停止。显式传入正数时按该任务的预算执行。
+pub const MAX_ROUNDS: u32 = 0;
 
 /// 等待用户确认写/危险操作的上限。
 pub const APPROVAL_SECONDS: u64 = 5 * 60;

@@ -494,6 +494,7 @@ export interface AgentStartRequest {
   enabledMcpTools?: string[];
   /** 本轮勾选的内置技能；不传 = 旧客户端，全部放行。 */
   enabledBuiltins?: string[];
+  /** 0 或省略表示不按轮数停止，正数为本次执行的轮数预算。 */
   maxRounds?: number;
   /** 单条命令超时（秒）。 */
   commandTimeoutSeconds?: number;
@@ -534,6 +535,7 @@ export interface AgentResumeRequest {
   backupRetentionDays?: number;
   enabledMcpTools?: string[];
   enabledBuiltins?: string[];
+  /** 0 或省略表示不按轮数停止，正数为本次执行的轮数预算。 */
   maxRounds?: number;
   commandTimeoutSeconds?: number;
   approvalTimeoutSeconds?: number;

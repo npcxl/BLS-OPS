@@ -53,6 +53,8 @@ pub struct AppState {
     pub redis: RedisManager,
     /// 用户通过系统保存对话框明确选过的导出目标；前端不能自行传任意路径。
     pub export_paths: Arc<Mutex<HashSet<String>>>,
+    /// Manual and scheduled retries share the same live poll per watch.
+    pub watch_polls: Arc<Mutex<HashSet<String>>>,
 }
 
 impl AppState {
@@ -76,6 +78,7 @@ impl AppState {
             database: DatabaseManager::default(),
             redis: RedisManager::default(),
             export_paths: Arc::new(Mutex::new(HashSet::new())),
+            watch_polls: Arc::default(),
         }
     }
 }

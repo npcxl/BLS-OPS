@@ -11,8 +11,7 @@ import { ExtremeCoreView } from "../extreme-core/ExtremeCoreView";
 /**
  * 同一台服务器上的两条对话**共用一条 SSH 连接**。
  *
- * 这组用例钉住验收路径：A 在查日志 → 用户切到 B 继续打字 → A 的结果只回到 A
- * （不打开 B 的右栏、也不吃掉 B 的这句话）→ 切回 A 才看到结果。
+ * 日志请求走正常对话；切换会话后不弹出独立候选条，也不拦截数字回复。
  */
 
 const win = vi.hoisted(() => ({
@@ -99,10 +98,7 @@ async function flush(times = 4) {
   }
 }
 
-/** 扫描输出：两个同分候选 → 触发"要看哪一个"的歧义问题。 */
-const TWO_SOURCES = "##files\n/var/log/nginx/access.log\n/var/log/nginx/error.log\n";
-
-it("A 查日志的探测结果不会打开 B 的右栏；切回 A 才看到结果", async () => {
+it("询问日志不会额外探测服务器，切换对话也不会弹出来源条", async () => {
   const run = vi.spyOn(opsApi, "aiAgentRun").mockResolvedValue(snapshot());
   const snap = vi
     .spyOn(opsApi, "aiAgentSnapshot")
@@ -110,14 +106,7 @@ it("A 查日志的探测结果不会打开 B 的右栏；切回 A 才看到结�
       ...snapshot({ taskId }),
       updatedAt: Date.now() + 1000,
     }));
-  // 探测挂起：测试自己决定什么时候"服务器回话"。
-  let release: ((value: { stdout: string; stderr: string; exit_code: number }) => void) | null = null;
-  const exec = vi.spyOn(opsApi, "sshExec").mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        release = resolve as never;
-      }) as never,
-  );
+  const exec = vi.spyOn(opsApi, "sshExec").mockResolvedValue({ stdout: "", stderr: "", exit_code: 0 } as never);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -129,11 +118,10 @@ it("A 查日志的探测结果不会打开 B 的右栏；切回 A 才看到结�
   try {
     await act(async () => root.render(<ExtremeCoreView />));
 
-    // A：问一句要日志 → 运行结束 → 去服务器上扫来源（探测挂起）。
     await submit(holder, "看下 nginx 的日志");
     await flush();
     expect(run).toHaveBeenCalledTimes(1);
-    expect(exec).toHaveBeenCalled();
+    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("##files"))).toBe(false);
 
     // 用户切到 B（新建一条对话）。
     await act(async () => {
@@ -144,12 +132,6 @@ it("A 查日志的探测结果不会打开 B 的右栏；切回 A 才看到结�
     });
     const wsB = useExtremeStore.getState().workspaceId!;
     expect(wsB).not.toBe(wsA);
-    await flush();
-
-    // A 的探测现在才回来：两个同分候选 → 应该只在 A 里问"要看哪一个"。
-    await act(async () => {
-      release?.({ stdout: TWO_SOURCES, stderr: "", exit_code: 0 });
-    });
     await flush();
 
     const state = useExtremeStore.getState();
@@ -167,7 +149,7 @@ it("A 查日志的探测结果不会打开 B 的右栏；切回 A 才看到结�
       useExtremeStore.getState().openWorkspace(wsA);
       root.render(<ExtremeCoreView />);
     });
-    expect(holder.textContent).toContain("选择日志来源");
+    expect(holder.textContent).not.toContain("选择日志来源");
   } finally {
     await act(async () => root.unmount());
     holder.remove();
@@ -190,7 +172,7 @@ it("B 里的短回复不会被当成在回答 A 的日志候选", async () => {
       updatedAt: Date.now() + 1000,
     }));
   const exec = vi.spyOn(opsApi, "sshExec").mockResolvedValue({
-    stdout: TWO_SOURCES,
+    stdout: "",
     stderr: "",
     exit_code: 0,
   } as never);
@@ -206,8 +188,8 @@ it("B 里的短回复不会被当成在回答 A 的日志候选", async () => {
     await act(async () => root.render(<ExtremeCoreView />));
     await submit(holder, "看下 nginx 的日志");
     await flush();
-    // A 现在在问"要看哪一个"。
-    expect(holder.textContent).toContain("选择日志来源");
+    // 日志请求不会留下任何待选数字。
+    expect(holder.textContent).not.toContain("选择日志来源");
 
     // 切到 B，回一句 "1"：不是 A 的候选，必须照常走问答。
     await act(async () => {

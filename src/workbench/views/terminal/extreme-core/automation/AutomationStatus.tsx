@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Automation } from "@/api/work-automation";
 import {
-  Activity, Ban, Check, CircleHelp, Clock, History, LoaderCircle, Pause, Pencil, Upload, XCircle,
+  Ban, CalendarClock, Check, CircleHelp, HardDrive, History, ListTodo, LoaderCircle, Pause, Pencil, Upload, XCircle,
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { statusLabel } from "./use-automations";
@@ -17,17 +17,27 @@ export function scheduleTime(time: number, locale: string) {
   });
 }
 
-export function AutomationKindIcon({ kind, size = 18 }: { kind: Automation["spec"]["kind"]; size?: number }) {
-  const Icon = kind === "deploy" ? Upload : Activity;
+export function AutomationKindIcon({ spec, size = 18 }: { spec: Automation["spec"]; size?: number }) {
+  const { kind, title } = spec;
+  const disk = /磁盘|硬盘|磁碟|硬碟|磁区|磁區|\b(?:disk|drive|filesystem|storage)\b/i.test(title);
+  const Icon = kind === "deploy" ? Upload : disk ? HardDrive : ListTodo;
   return <span aria-hidden="true" className="inline-flex shrink-0 items-center" data-automation-kind={kind}>
     <Icon size={size} />
   </span>;
 }
 
 const statusIcons = {
-  draft: Pencil, scheduled: Clock, running: LoaderCircle, paused: Pause, blocked: Ban,
+  draft: Pencil, scheduled: CalendarClock, running: LoaderCircle, paused: Pause, blocked: Ban,
   missed: History, unknown: CircleHelp, success: Check, failed: XCircle,
 };
+
+export function AutomationEventIcon({ status }: { status?: Automation["status"] }) {
+  const Icon = (status && statusIcons[status]) || History;
+  return <Icon size={14} aria-hidden="true" className={cn("shrink-0",
+    status === "success" && "text-success",
+    (status === "failed" || status === "blocked") && "text-danger",
+    (status === "missed" || status === "unknown") && "text-warning")} />;
+}
 
 export function AutomationStatus({ job, now }: { job: Automation; now: number }) {
   const { t } = useTranslation();

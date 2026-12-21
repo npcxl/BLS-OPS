@@ -380,6 +380,17 @@ export interface AgentStepItem {
   approval?: ApprovalEntry;
 }
 
+// Count parallel work once, even inside a collapsed multi-section objective.
+function groupElapsed(group: AgentStepItem[]) {
+  let serial = 0, parallel = 0;
+  const dispatch = group.find(item => item.step?.sourceTool === "parallel_readonly_agents");
+  for (const { step } of group) {
+    if (step?.sourceTool === "child_agent") parallel = Math.max(parallel, step.elapsedMs ?? 0);
+    else if (step !== dispatch?.step) serial += step?.elapsedMs ?? 0;
+  }
+  return serial + (dispatch?.step?.elapsedMs || parallel);
+}
+
 const ACTIVE = new Set(["running", "waiting", "approved"]);
 
 const activityIcons = {
@@ -518,9 +529,9 @@ export function AgentStepRun({
   const action = (item: AgentStepItem) => compactStepTitle(
     localizedTitle(item.part.label || item.step?.title || t("工具调用")), item.step, t,
   );
-  const note = first.step?.sourceTool && !first.part.databaseStep && !planStep?.superseded
+  const note = !afterProse && first.step?.sourceTool && !first.part.databaseStep && !planStep?.superseded
     ? progressNote(first.note, first.step) : undefined;
-  const stage = (!items[0].continuation && planStep?.title.trim()) || note;
+  const stage = (!items[0].continuation && (!afterProse || objective || nested) && planStep?.title.trim()) || note;
   const purpose = childGroup ? [stage, t("{{n}} 个子任务", { n: children.length })].filter(Boolean).join(" · ")
     : stage || (unexecuted === totalCount && totalCount > 1 ? t("本批操作")
       : [...new Set(countedRows.slice(0, 2).map(action))].join(" · ") || action(first));
@@ -531,7 +542,8 @@ export function AgentStepRun({
   const heading = !waiting && !approved && !nested ? objective : undefined;
   const title = heading || summary?.label || purpose;
   const runningChildren = children.filter(row => row.outcome === "running").length;
-  const status = waiting ? t("等待你的确认") : approved ? t("已批准")
+  const inlineDecision = waiting && waitingRows.every(row => (row.approval && onDecide) || row.part.databaseStep);
+  const status = waiting ? (inlineDecision ? "" : t("等待你的确认")) : approved ? t("已批准")
     : hasLiveChildren && runningChildren ? t("{{n}} 个子任务执行中", { n: runningChildren })
     : running ? t("执行中") : "";
   // A failed attempt can be retried. Show its result in the details only.
@@ -553,16 +565,14 @@ export function AgentStepRun({
   ].filter(Boolean).join(" · ");
 
   const dispatch = rows.find(row => row.step?.sourceTool === "parallel_readonly_agents");
-  // Parallel wall time is reported once by the dispatcher. Avoid summing
-  // overlapping child durations, even on records missing a dispatch receipt.
-  const elapsedMs = childGroup
-    ? dispatch ? dispatch.step?.elapsedMs ?? 0 : children.reduce((max, row) => Math.max(max, row.step?.elapsedMs ?? 0), 0)
-    : rows.reduce((sum, row) => sum + (row.step?.elapsedMs ?? 0), 0);
+  const elapsedMs = sections
+    ? sections.reduce((total, group) => total + groupElapsed(group), 0)
+    : groupElapsed(items);
   const working = executing && !waiting && !uncertain && !approved;
   const quiet = !expanded && (working || liveTail) && !childGroup && !waiting && !approved &&
     !unverified && !unexecuted && !planStep?.superseded;
   const dispatchTarget = expanded && childGroup && !defaultExpanded ? dispatch?.part : undefined;
-  const glyph = waiting || unverified || planStep?.state === "verifying"
+  const glyph = (waiting && !inlineDecision) || unverified || planStep?.state === "verifying"
     ? <TriangleAlert size={14} className="text-warning" />
     : compact && summary ? activityIcons[summary.icon] : "none";
   const finding = expanded && showLatestFinding && !running && !uncertain && !waiting
@@ -599,17 +609,18 @@ export function AgentStepRun({
       className="extreme-core-step-group"
       data-step-group={items.length}
       data-activity-summary={compact || undefined}
+      data-objective={heading ? "true" : undefined}
       data-section-count={sections?.length}
       data-expanded={expanded}
       data-live-tail={liveTail || undefined}
       data-state={waiting ? "waiting" : executing ? "running" : undefined}
       data-task-id={taskId}
     >
-      <ThoughtLine
-        working={working}
+      {!(inlineDecision && waitingRows.length === rows.length) && <ThoughtLine
+        working={working && !(expanded && sections)}
         shimmer={!reduced}
         glyph={glyph}
-        timing={sections ? null : <StageDuration elapsedMs={elapsedMs} running={working && running} />}
+        timing={<StageDuration elapsedMs={elapsedMs} running={working && running} />}
         className="extreme-core-step-group-head"
         data-task-id={dispatchTarget?.taskId}
         data-step-index={dispatchTarget?.stepIndex}
@@ -627,8 +638,8 @@ export function AgentStepRun({
         <span className="extreme-step-caption">
           <span className="extreme-core-step-group-title thought-line__text">{title}</span>
         </span>
-        {meta && <span className={quiet ? "sr-only" : "extreme-core-step-summary-meta"} title={meta}> · {meta}</span>}
-      </ThoughtLine>
+        {meta && <span className={quiet || (heading && !expanded && !waiting && !unverified && !unexecuted && !approved && !planStep?.superseded) ? "sr-only" : "extreme-core-step-summary-meta"} title={meta}> · {meta}</span>}
+      </ThoughtLine>}
       {/* Requests requiring a decision must never be gated by a disclosure. */}
       {waiting ? renderRows(expanded ? detailRows : waitingRows) : (
         <StageDisclosure open={expanded}>

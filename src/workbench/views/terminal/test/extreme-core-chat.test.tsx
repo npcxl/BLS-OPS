@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { opsApi } from "@/api/ops-api";
 import { automationApi, type Automation } from "@/api/work-automation";
+import { securityApi } from "@/api/security-center";
 import { emptySpec } from "../extreme-core/automation/request";
 import { attachmentFile } from "../extreme-core/attachments/payload";
 import * as staging from "../extreme-core/attachments/staging";
@@ -322,6 +323,39 @@ it("同一服务器上命令失败后改法成功，下一次请求在执行前�
   }
 });
 
+it("对话重试安全值守覆盖不足只重采当前服务器的缺口", async () => {
+  const store = useExtremeStore.getState;
+  const language = i18n.language;
+  await i18n.changeLanguage("zh-CN");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  store().enter("watch-server", "server", "watch-session", "demo");
+  store().ensureWorkspace();
+  const row = { id: "missing", revision: "r", serverId: "watch-server", enabled: 1, ai: 0, mail: 0,
+    source: "access" as const, threshold: 20, path: "/var/log/access.log", lastRead: 0, lastEvent: 0, issue: "" };
+  const snapshot = vi.spyOn(securityApi, "snapshot").mockResolvedValue({
+    watches: [row, { ...row, id: "other", serverId: "other" }, { ...row, id: "paused", enabled: 0 }],
+    incidents: [], history: [], model: null, mail: null,
+  });
+  const retry = vi.spyOn(securityApi, "retryWatch").mockResolvedValue();
+  const agent = vi.spyOn(opsApi, "aiAgentRun");
+  try {
+    await act(async () => root.render(<ExtremeCoreView />));
+    await submit(holder, "重试安全值守覆盖不足的任务");
+    expect(retry).toHaveBeenCalledExactlyOnceWith("missing", "r");
+    expect(holder.textContent).toContain("已提交 1 项重试");
+    expect(agent).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    store().exit();
+    for (const spy of [snapshot, retry, agent]) spy.mockRestore();
+    vi.unstubAllGlobals();
+    await i18n.changeLanguage(language);
+  }
+});
+
 it("暂停和恢复走应用内确认，旧版本的确认不再可用", async () => {
   const store = useExtremeStore.getState;
   const language = i18n.language;
@@ -370,6 +404,10 @@ it("暂停和恢复走应用内确认，旧版本的确认不再可用", async (
     expect(save.mock.calls[0][4]).toMatchObject({ id: job.id, revision: 3 });
     expect(job.dueAt).toBeGreaterThan(Date.now() + 1_740_000);
     expect(holder.textContent).toContain("已计划");
+    expect(btn("编辑并确认")).toBeUndefined();
+    await act(async () => btn("任务详情")!.click());
+    expect(holder.querySelector("h1")?.textContent).toContain("检查站点");
+    expect(save).toHaveBeenCalledTimes(1);
     expect(run).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   } finally {
@@ -1131,6 +1169,7 @@ it("等待确认时带附件的补充走队列，不会只把文字发给当前�
     await emitAgent({ ...approval, kind: "tool_started" });
     await emitAgent({ ...approval });
 
+    expect(holder.querySelector("[data-send-mode]")).toBeNull();
     // 待确认期间输入带附件的补充：按普通运行分支的规则进队列，不能只发文字。
     await submit(holder, "先看看这个文件");
     await flushAgent();
@@ -1983,8 +2022,8 @@ it("重进时发现任务已结束：补上结论与卡片", async () => {
     expect(holder.textContent).toContain("机器正常，nginx 在跑。");
     expect(useExtremeStore.getState().messages.find((message) => message.id === "m-reply")?.text).toContain("机器正常");
     expect(useExtremeStore.getState().messages.find((message) => message.id === "m-later-reply")?.text).toBe("后来问题的回答");
-    expect(holder.querySelector("[data-agent-activity]")?.textContent).toContain("处理过程");
-    const activity = holder.querySelector<HTMLButtonElement>(".extreme-core-agent-activity-toggle")!;
+    expect(holder.querySelector("[data-turn-receipt]")?.textContent).toContain("处理过程");
+    const activity = holder.querySelector<HTMLButtonElement>("[data-turn-receipt] button")!;
     expect(activity.textContent).toContain("1 个操作");
     await act(async () => activity.click());
     expect(activity.textContent).toContain("1 项成功");
@@ -2231,7 +2270,7 @@ it("中断只显示一个重试入口，点击及输入继续都沿用原计划�
   }
 });
 
-it("重试：这句话自己上屏、清空输入框，并用原问题重跑", async () => {
+it.each(["重试", "再试一次", "retry"])("输入 %s 原样发送，不重放旧请求", async (text) => {
   let finishSecond!: (value: AgentSnapshot) => void;
   const run = vi
     .spyOn(opsApi, "aiAgentRun")
@@ -2262,28 +2301,27 @@ it("重试：这句话自己上屏、清空输入框，并用原问题重跑", a
     ).toHaveLength(1);
     expect(holder.textContent).toContain("模型超时");
 
-    await submit(holder, "重试");
+    await submit(holder, text);
     await flushAgent();
 
     const users = useExtremeStore.getState().messages.filter((message) => message.role === "user");
     // 「重试」自己上屏；原提问不再重复出现一条。
     expect(users).toHaveLength(2);
-    expect(users[1].text).toBe("重试");
+    expect(users[1].text).toBe(text);
     // 输入框清空。
     expect(holder.querySelector("textarea")!.value).toBe("");
-    // 第二次确实发起了，而且发的是**原问题**、目标还是这台会话。
+    // 新消息保留当前会话，原文作为新一轮请求。
     expect(run).toHaveBeenCalledTimes(2);
     const second = run.mock.calls[1][0];
     const sent = second.messages;
-    expect(sent[sent.length - 1]).toMatchObject({ role: "user", content: "看看这台机器" });
+    expect(sent[sent.length - 1]).toMatchObject({ role: "user", content: text });
     expect(second.sessionId).toBe(sessionId);
     expect(second.server).toBe("server");
-    // 重试卡挂在「重试」这条消息上，并写明在重试哪一步。
     const retryTaskId = users[1].taskId;
     expect(retryTaskId).toBeTruthy();
     const retrying = useExtremeStore.getState().tasks[retryTaskId!];
     expect(retrying?.status).toBe("running");
-    expect(retrying?.result).toContain("正在重试");
+    expect(retrying?.result).not.toContain("正在重试");
 
     // 收尾：让第二次运行正常结束，复位 in-flight 标记。
     const taskId = second.taskId;
@@ -2512,7 +2550,9 @@ it("重试只重跑当前对话的失败任务，不会去重跑另一台服务�
     await flushAgent();
     expect(run).toHaveBeenCalledTimes(2);
 
-    await submit(holder, "重试");
+    const retry = Array.from(holder.querySelectorAll("button")).find(button => button.textContent?.trim() === "重试");
+    expect(retry).toBeTruthy();
+    await act(async () => retry!.click());
     await flushAgent();
 
     // 第三次请求发的是 **B 的问题**，不是 A 的。

@@ -180,10 +180,6 @@ export function useDeployActions(deps: DeployDeps) {
         useExtremeStore.setState({ planTaskId: planned.taskId });
         setPlan(ready ? built.steps : null);
         setPlanSession(ready ? planned.sessionId : null);
-        if (ready) {
-          // 计划就是右栏「计划」标签的内容：生成后直接展开给人看。
-          openPaneTab("plan");
-        }
       } else {
         // 后台生成：写回它自己那条，切回来就能看到这版计划。
         patchWorkspaceContext(scope.workspaceId, {
@@ -205,7 +201,6 @@ export function useDeployActions(deps: DeployDeps) {
       }
     },
     [
-      openPaneTab,
       patchMessageIn,
       patchWorkspaceContext,
       pushMessageTo,
@@ -1172,7 +1167,8 @@ export function useDeployActions(deps: DeployDeps) {
     const id = scope.planTaskId;
     if (!id || scope.permission === "readonly" || !scope.sessionId || scope.planSession !== scope.sessionId ||
         state.plan !== displayed || scope.plan !== displayed || state.planTaskId !== id ||
-        state.executing || !scopeIsForeground(scope) || userConfirmedPlansRef.current.has(id)) return;
+        state.tasks[id]?.status !== "confirming" || state.tasks[id]?.workspaceId !== scope.workspaceId ||
+        state.tasks[id]?.sessionId !== scope.sessionId || state.executing || !scopeIsForeground(scope) || userConfirmedPlansRef.current.has(id)) return;
     userConfirmedPlansRef.current.add(id);
     try {
       await runPlan(id, scope);

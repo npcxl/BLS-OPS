@@ -11,13 +11,11 @@ import { cn } from "@/lib/cn";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
 import { MessageList } from "../MessageList";
 import { ReplyTerminalContext } from "../ReplyCodeBlock";
-import { DeployPlanPanel } from "../DeployPlanPanel";
 import { MessageTimeline } from "../MessageTimeline";
 import type { MessageWindowController, MessageWindowStats } from "../use-message-window";
-import type { DeployStep } from "../deploy-plan";
 import type { TaskArtifact, TaskCardModel } from "../task-view";
 import type { WorkspaceTarget } from "../RemoteWorkspacePanel";
-import type { AgentPlan, ServiceListItem } from "@/api/types/agent";
+import type { ServiceListItem } from "@/api/types/agent";
 import type { ApprovalEntry } from "./types";
 
 export interface ChatColumnProps {
@@ -47,20 +45,8 @@ export interface ChatColumnProps {
   openChanges: (taskId: string, changeId?: string) => void;
   onOpenOutput: (taskId: string, stepId?: string) => void;
   onOpenTerminal?: () => void;
-  /** 计划步骤定位：滚到聊天里对应的那条命令。 */
-  locateStep?: (stepId: string) => void;
-  plan: DeployStep[] | null | undefined;
-  onConfirmDeployment?: () => void;
-  panelOpen: boolean;
-  setPanelOpen: (open: boolean) => void;
-  executing: boolean;
-  doneCount: number;
-  currentStep: DeployStep | null | undefined;
-  failedStep: DeployStep | null | undefined;
-  setNotice: (text: string | null) => void;
   workspaceId: string | null;
-  /** 原生计划由托盘展示，旧部署面板只用于兼容。 */
-  planCard?: { taskId: string; plan: AgentPlan } | null;
+  dockTaskId?: string;
   /** 审批条目：画在对应步骤上（同一件事不再占输入框上方一条）。 */
   approvals?: Record<string, ApprovalEntry>;
   /** 审批表态（与 MessageList 的公开签名一致）。 */
@@ -101,17 +87,7 @@ export function ChatColumn({
   openChanges,
   onOpenOutput,
   onOpenTerminal,
-  locateStep,
-  plan,
-  planCard,
-  onConfirmDeployment,
-  panelOpen,
-  setPanelOpen,
-  executing,
-  doneCount,
-  currentStep,
-  failedStep,
-  setNotice,
+  dockTaskId,
   workspaceId,
   approvals,
   onDecideApproval,
@@ -142,52 +118,38 @@ export function ChatColumn({
             )}
           >
             <div className="extreme-core-column mx-auto w-full">
-
               <ReplyTerminalContext.Provider value={onOpenTerminal}>
-              <MessageList
-              messages={messages}
-              asking={asking}
-              activeTaskId={activeTaskId}
-              suppressWait={suppressWait}
-              uncertainTaskId={uncertainTaskId}
-              workspaceId={workspaceId}
-              scrollRef={scrollRef}
-              stickRef={stickToBottom}
-              windowControllerRef={windowControllerRef}
-              onWindowStats={onWindowStats}
-              attachments={attachments}
-              tasks={sessionTasks}
-              approvals={approvals}
-              onDecideApproval={onDecideApproval}
-              onPreview={openArtifact}
-              sessionId={sessionId ?? undefined}
-              onOpenWorkspaceTarget={openWorkspaceTarget}
-              onResumeTask={(task) => void resumeTask(task)}
-              onOpenChanges={(task, changeId) => openChanges(task.id, changeId)}
-              onOpenOutput={onOpenOutput}
-              onQuote={quoteMessage}
-              onEdit={editMessage}
-              onRetryMessage={retryInterrupted}
-              onResendMessage={resendMessage}
-              onRestoreMessageToDraft={restoreMessageToDraft}
-              onOpenServiceDetail={onOpenServiceDetail}
-              onAskServiceIntent={onAskServiceIntent}
-            />
+                <MessageList
+                  messages={messages}
+                  dockTaskId={dockTaskId}
+                  asking={asking}
+                  activeTaskId={activeTaskId}
+                  suppressWait={suppressWait}
+                  uncertainTaskId={uncertainTaskId}
+                  workspaceId={workspaceId}
+                  scrollRef={scrollRef}
+                  stickRef={stickToBottom}
+                  windowControllerRef={windowControllerRef}
+                  onWindowStats={onWindowStats}
+                  attachments={attachments}
+                  tasks={sessionTasks}
+                  approvals={approvals}
+                  onDecideApproval={onDecideApproval}
+                  onPreview={openArtifact}
+                  sessionId={sessionId ?? undefined}
+                  onOpenWorkspaceTarget={openWorkspaceTarget}
+                  onResumeTask={(task) => void resumeTask(task)}
+                  onOpenChanges={(task, changeId) => openChanges(task.id, changeId)}
+                  onOpenOutput={onOpenOutput}
+                  onQuote={quoteMessage}
+                  onEdit={editMessage}
+                  onRetryMessage={retryInterrupted}
+                  onResendMessage={resendMessage}
+                  onRestoreMessageToDraft={restoreMessageToDraft}
+                  onOpenServiceDetail={onOpenServiceDetail}
+                  onAskServiceIntent={onAskServiceIntent}
+                />
               </ReplyTerminalContext.Provider>
-
-              {/* 部署过程：面板只读步骤与状态，执行循环与取消标记留在页面。 */}
-              {(!planCard || executing) && <DeployPlanPanel
-                onConfirm={onConfirmDeployment}
-                plan={plan ?? []}
-                open={panelOpen}
-                onToggle={() => setPanelOpen(!panelOpen)}
-                executing={executing}
-                doneCount={doneCount}
-                currentStep={currentStep ?? undefined}
-                failedStep={failedStep ?? undefined}
-                onRollbackCopied={() => setNotice(t("回滚命令已复制。"))}
-                onLocateStep={locateStep}
-              />}
             </div>
           </div>
           {/* 消息时间轴贴在聊天区域左缘，不受居中正文宽度影响。 */}

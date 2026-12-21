@@ -2,7 +2,6 @@ import { useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Database, X, ShieldCheck, RefreshCw, Maximize2, ChevronsLeft, Activity, FileCode2 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { TaskToolsButton } from "./view/TaskToolsPanel";
 import { useOpsLanguage } from "./view/ops-language";
 import { DatabaseBrand } from "./DatabaseBrand";
 import { DatabaseContext } from "./database-context";
@@ -57,8 +56,8 @@ export function DatabasePermissions({ task }: { task?: DatabaseConversation }) {
           </label>)}
         <p className="text-11 text-fg-muted">{t("请使用最小权限账号。语句检查无法识别所有触发器和函数的副作用。")}</p>
       </div>
-    </Modal>}
-  </>;
+    </Modal>
+  );
 }
 
 export function DatabaseStatus({ task, toggle, welcome = false, paneShown }: {
@@ -67,7 +66,7 @@ export function DatabaseStatus({ task, toggle, welcome = false, paneShown }: {
   const { t } = useTranslation();
   return <div className={"flex min-w-0 max-w-full shrink-0 items-center text-12 text-fg-muted " +
     (welcome ? "justify-center gap-1" : "gap-2 px-4 py-2")}>
-    {!welcome && (task ? <DatabaseBrand task={task} size={19} showName/> : <Database size={14}/>)}
+    {task ? <DatabaseBrand task={task} size={welcome ? 15 : 19} showName/> : !welcome && <Database size={14}/>}
     {!welcome && task?.database && <button type="button" className="min-w-0 truncate rounded-md px-2 py-1 hover:bg-fg/[0.06]"
       title={t(task.redis ? "浏览键" : "浏览库表")} onClick={() => task.openPane("objects")}>/ {task.database}</button>}
     {task?.connecting && <span role="status">{t("正在连接…")}</span>}
@@ -82,15 +81,11 @@ export function DatabaseStatus({ task, toggle, welcome = false, paneShown }: {
 }
 
 /** 数据库沿用任务工具入口，只显示当前连接可用的操作。 */
-export function DatabaseTaskTools({ task, welcome }: { task: DatabaseConversation; welcome: boolean }) {
+export function DatabaseTaskTools({ task, close }: { task: DatabaseConversation; close: () => void }) {
   const { t } = useTranslation();
   const l = useOpsLanguage();
-  const [open, setOpen] = useState(false);
-  const close = () => setOpen(false);
-  return <>
-    {welcome && <DatabaseBrand task={task} size={15} showName/>}
-    <TaskToolsButton expanded={open} onClick={() => setOpen(true)}/>
-    {open && <Modal open title={l("任务工具", "Task tools")} width={540} onClose={close}>
+  return (
+    <Modal open title={l("任务工具", "Task tools")} width={540} onClose={close}>
       <div className="space-y-3 text-12">
         <div className="flex flex-wrap items-center gap-1">
           {databaseTabs(task.redis).map(({ id, shortcut, icon: Icon }) =>

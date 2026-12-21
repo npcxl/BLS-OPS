@@ -16,6 +16,7 @@ export {
   Ban,
   Bell,
   Bot,
+  CalendarClock,
   CaseSensitive,
   Check,
   CircleDashed,

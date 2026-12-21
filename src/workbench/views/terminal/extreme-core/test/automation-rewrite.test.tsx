@@ -19,18 +19,20 @@ const state = useExtremeStore.getState;
 const before = state();
 const previousMotion = useExtremeSettingsStore.getState().motion;
 const language = i18n.language;
+const openTask = vi.fn();
 
 function Preview() {
   control = useAutomations();
   const messages = useExtremeStore(s => s.messages);
   const message = messages[messages.length - 1];
-  return <AutomationChatContext.Provider value={{ ...control, setDraft: vi.fn() }}>
+  return <AutomationChatContext.Provider value={{ ...control, setDraft: vi.fn(), openTask }}>
     {message && <AutomationChatCard message={message} />}
     {control.editing && <AutomationEditor initial={control.editing} controller={control} />}
   </AutomationChatContext.Provider>;
 }
 
 beforeEach(async () => {
+  openTask.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await i18n.changeLanguage("zh-CN");
   useExtremeSettingsStore.setState({ motion: "reduced" });
@@ -71,6 +73,45 @@ async function click(label: string, parent: ParentNode = document) {
 const editor = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const review = () => holder.querySelector<HTMLElement>('.rewrite-diff[aria-label="巡检内容"]')!;
 const draft = () => control.cards[state().workspaceId!].preview!.spec;
+
+it("查看中的计划随调度状态更新，执行中不显示确认入口", async () => {
+  await say("查看自动化任务「日常巡检」");
+  expect(holder.textContent).toContain("已计划");
+  job = { ...job, status: "running", revision: job.revision + 1 };
+  await act(async () => control.refresh());
+  expect(holder.textContent).toContain("执行中");
+  expect(holder.querySelector('[class*="animate-spin"]')).toBeTruthy();
+  expect(holder.textContent).not.toContain("编辑并确认");
+  await click("任务详情");
+  expect(openTask).toHaveBeenCalledExactlyOnceWith(job.id);
+  expect(automationApi.save).not.toHaveBeenCalled();
+});
+
+it("已排期的回执和查看请求直接进原任务，明确改期才需要确认", async () => {
+  job.spec.title = "磁盘检查";
+  await act(async () => control.show(job));
+  expect(holder.textContent).toContain("已计划");
+  expect(holder.textContent).not.toContain("编辑并确认");
+  expect(holder.querySelector('[data-automation-kind="check"] .lucide-hard-drive')).toBeTruthy();
+  expect(holder.querySelector(".lucide-calendar-clock")).toBeTruthy();
+  await click("任务详情");
+  expect(openTask).toHaveBeenCalledExactlyOnceWith(job.id);
+  expect(editor()).toBeNull();
+  await say("查看自动化任务「磁盘检查」");
+  const { messages } = state();
+  expect(messages[messages.length - 1].text).toContain("已计划");
+  expect(holder.textContent).not.toContain("编辑并确认");
+  await say("提交吧");
+  expect(editor()).toBeNull();
+  expect(holder.textContent).not.toContain("编辑并确认");
+  await say("改成 30 分钟后");
+  expect(holder.textContent).toContain("待确认");
+  expect(holder.textContent).toContain("确认更改前，原计划仍然有效");
+  await click("编辑并确认");
+  expect(control.editing?.original?.id).toBe(job.id);
+  expect(automationApi.save).not.toHaveBeenCalled();
+  expect(automationApi.run).not.toHaveBeenCalled();
+});
 
 it("核对巡检内容时可逐处接受、拒绝和撤销，点编辑或回复提交都使用同一草稿", async () => {
   const next = "检查网络，汇总服务日志，核对端口。";

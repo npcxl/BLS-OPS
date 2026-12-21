@@ -1,10 +1,13 @@
 import type { ExtremeMessage } from "@/stores/extreme-store";
+import { isTerminal } from "../task";
 import { latestPlan } from "../message-parts";
 import type { TaskCardModel } from "../task-view";
 import { syncPlanWithSteps } from "./command-output-model";
 
 export function turnInProgress(task?: TaskCardModel) {
-  return task?.status === "running" || task?.status === "confirming" || task?.status === "waiting";
+  // A saved deployment awaiting an explicit click has no live agent to steer.
+  if (task?.kind === "deploy" && !task.source && (task.status === "confirming" || task.status === "waiting")) return false;
+  return Boolean(task && !isTerminal(task.status));
 }
 
 export function workspaceTask(tasks: Record<string, TaskCardModel>, owner: string | null) {

@@ -216,7 +216,7 @@ describe("计划已生成但第一步未开始时的进度反馈与验收", () =
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    useExtremeSettingsStore.setState({ toolDetails: "collapsed", planCard: "expand" });
+    useExtremeSettingsStore.setState({ toolDetails: "collapsed", planCard: "collapsed" });
   });
 
   it("先输出说明 → 计划 0/2 → 等待 20 秒 → 第一条命令启动与并行子任务交接", async () => {

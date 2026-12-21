@@ -25,7 +25,8 @@ import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { formatSize } from "@/lib/format";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
 import { replayProse } from "./chat-actions";
-import { AgentActivity, isAgentActivity } from "./AgentActivity";
+import { SendFailure } from "./composer/SendFailure";
+import { TurnReceipt } from "./TurnReceipt";
 import { commandPresentation, genericCommandTitle, workModeCopy } from "./command-presentation";
 import type { Translate } from "./agent-steps";
 import { WaitDuration } from "./view/LiveRunProgress";
@@ -53,7 +54,6 @@ import { isStopPlaceholder, stoppedReplyPatch } from "./reply-authority";
 import { syncPlanWithSteps } from "./view/command-output-model";
 import { EC } from "./theme";
 import type { ApprovalEntry } from "./view/types";
-import { TaskCardView } from "./TaskCardView";
 import { isTerminal } from "./task";
 import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
 import { hasInsufficientBalance, modelErrorLabel } from "./reply-recovery";
@@ -325,10 +325,6 @@ const MarkdownBody = memo(function MarkdownBody({
   );
 });
 
-/** 任务卡与执行活动也是"历史"，没必要跟着每个 token 重算。 */
-const MemoAgentActivity = memo(AgentActivity);
-const MemoTaskCardView = memo(TaskCardView);
-
 /* ---------------- 一轮回复里的有序片段 ---------------- */
 
 function childBatch(row: AgentStepItem) {
@@ -363,8 +359,8 @@ function turnBlocks(
     }
     if (part.kind === "text") {
       // 私有推理、纯空白增量与非详细模式下被过滤的内部计划播报都不算正文，不进入可见块。
-      if (!hasVisibleProse(part.text, { verbose, phase: part.phase })) continue;
       const prose = replayProse(part.text);
+      if (!hasVisibleProse(prose, { verbose, phase: part.phase })) continue;
       const text = verbose ? prose : stripInternalPlanChatter(prose);
       if (!text.trim()) continue;
       blocks.push({ kind: "text", part: text === part.text ? part : { ...part, text } });
@@ -528,6 +524,8 @@ function ReplyLoader({ label, task, thinking }: { label: string; task?: TaskCard
 function TurnTimeline({
   workspaceId,
   messageId,
+  initial = false,
+  pendingLabel,
   parts,
   streaming,
   allowWait,
@@ -548,6 +546,8 @@ function TurnTimeline({
 }: {
   workspaceId?: string | null;
   messageId: string;
+  initial?: boolean;
+  pendingLabel?: string;
   parts: MessagePart[];
   streaming: boolean;
   allowWait: boolean;
@@ -605,7 +605,7 @@ function TurnTimeline({
   const latestPart = [...parts].reverse().find((part) => {
     if (part.kind === "note" && !verbose) return false;
     if (part.kind === "text") {
-      return hasVisibleProse(part.text, { verbose, phase: part.phase });
+      return hasVisibleProse(replayProse(part.text), { verbose, phase: part.phase });
     }
     return true;
   });
@@ -635,9 +635,8 @@ function TurnTimeline({
     latestPartKind,
     runtimePhase,
   });
-  // 用会话 + 运行 ID + 当前文本段 ID 隔离等待计时器：
-  // 切换对话 / 开始新文本段立即隔离重置，同一运行内阶段交接（如准备执行 → 整理结果）保持连续不闪断。
-  const stageOwnerKey = `${workspaceId ?? "none"}:${stepTask?.id ?? messageId}:${lastTextPartId ?? "none"}`;
+  // The message exists before the task ID. Keep the same indicator through that handoff.
+  const stageOwnerKey = [workspaceId, messageId, lastTextPartId].join(":");
   const stageVisible = useDelayedFlag(Boolean(phase), 200, stageOwnerKey);
   const stageLabel = stageVisible && phase && !(uncertainTaskId && uncertainTaskId === stepTask?.id)
     ? t(phase) : undefined;
@@ -807,17 +806,18 @@ function TurnTimeline({
   // Keep the keyed stage nodes in place when the final answer arrives.
   return (
     <div className="extreme-core-turn" data-live={streaming ? "true" : undefined}
-      data-reserve-stage={liveRun && !stageLabel && !(nextLabel && active) ? "true" : undefined}>
+      data-reserve-stage={liveRun && !stageLabel ? "true" : undefined}>
       {nodes}
       {stageLabel && (
         <div
           className="extreme-core-reply-wait extreme-core-turn-stage extreme-core-turn-stage-enter"
           role="status"
-          data-testid="extreme-turn-wait"
+          data-testid={initial ? "extreme-thinking" : "extreme-turn-wait"}
         >
-          <ReplyLoader label={nextLabel ?? stageLabel}
-            thinking={phase === "正在思考" && !nextLabel} task={stepTask} />
-          <WaitDuration key={stageOwnerKey} reason={phase === "正在思考" ? t("等待模型返回") : t("等待进度更新")} />
+          <ReplyLoader label={pendingLabel ?? nextLabel ?? stageLabel}
+            thinking={phase === "正在思考" && !pendingLabel && !nextLabel} task={stepTask} />
+          {!pendingLabel && <WaitDuration key={stageOwnerKey}
+            reason={phase === "正在思考" ? t("等待模型返回") : t("等待进度更新")} />}
         </div>
       )}
     </div>
@@ -1029,6 +1029,8 @@ const MessageRow = memo(function MessageRow({
   additionalTasks,
   plan,
   isPlanOwner = false,
+  dockOwnsTask = false,
+  hasInlineHistory = false,
   approvalByStep,
   sessionId,
   onPreview,
@@ -1060,6 +1062,8 @@ const MessageRow = memo(function MessageRow({
   plan?: { taskId: string; value: AgentPlan };
   /** 仅由归属该任务的那条助手消息承接计划未执行收束提示，避免同一任务重复展示。 */
   isPlanOwner?: boolean;
+  dockOwnsTask?: boolean;
+  hasInlineHistory?: boolean;
   /** `<taskId>:<stepIndex>` → 这一步挂起 / 已表态的审批。 */
   approvalByStep: Map<string, ApprovalEntry>;
   sessionId?: string;
@@ -1133,9 +1137,9 @@ const MessageRow = memo(function MessageRow({
     ? timeline.some(
         (part) =>
           part.kind === "text" &&
-          hasVisibleProse(part.text, { verbose, phase: part.phase }),
+          hasVisibleProse(replayProse(part.text), { verbose, phase: part.phase }),
       )
-    : hasVisibleProse(message.text, { verbose });
+    : hasVisibleProse(mine ? message.text : replayProse(message.text), { verbose });
   const hasSteps = timeline?.some((part) => part.kind === "step" && !part.internal) ?? false;
   const hasQuestion = timeline ? timeline.some((part) => part.kind === "question") : false;
   // 切回仍在运行的对话时，首屏已有的卡片按历史内容直接显示。
@@ -1163,37 +1167,16 @@ const MessageRow = memo(function MessageRow({
     !message.interrupted && !effectiveTaskEnded && (awaitingReply ||
     (!mine && streaming && !visibleText && !hasSteps && !hasQuestion && !hasServiceList));
   const stoppedWithoutBody = stopped && !visibleText && !hasSteps && !hasQuestion && !hasServiceList;
-  const activityShowsStop = task?.status === "cancelled" && isAgentActivity(task) && !inlineSteps && task.steps.length > 0;
-  /** 本条回复曾在本会话里实时等待首字：首段气泡出现时给一次柔和渐入（历史回放不触发）。 */
-  const seenLiveWaitRef = useRef(waiting);
-  if (waiting) seenLiveWaitRef.current = true;
   /** 本条回复在本会话里处于实时尾部回合（流式或等待过）：用于识别「正在整理结果 → 终态正文一把到达」并柔和放出。 */
   const liveTurnRef = useRef(isLast && (streaming || waiting));
   if (isLast && (streaming || waiting)) liveTurnRef.current = true;
   const revealFresh = isLast && liveTurnRef.current;
-  /** 首段回复的等待：200ms 后才出加载提示，正文/工具一开始就收起。 */
   const passiveWait = awaitingReply && (!streaming || isPendingSteer(message.steerPhase));
   const steerWaitLabel = message.steerPhase === "submitting" ? t("正在提交补充…")
     : message.steerPhase === "waiting" ? t("已补充给当前任务，等待当前步骤结束…")
     : t("正在处理…");
-  const initialWaitLabelKey = resolveTurnWaitLabel({
-    allowWait,
-    streaming: streaming || awaitingReply,
-    taskEnded: effectiveTaskEnded,
-    hasActiveStep: false,
-    hasOpenStepBatch: false,
-    waitingQuestion: false,
-    hasVisibleContent: false,
-    plan: plan?.value,
-    latestPartKind: null,
-    runtimePhase: effectiveTask?.runtimePhase ?? null,
-  });
-  const thinking = useDelayedFlag(
-    // The reply is mounted before the server assigns a task ID. Keep the same timer.
-    waiting && allowWait && !passiveWait && Boolean(initialWaitLabelKey || awaitingReply),
-    200,
-    `${workspaceId ?? "none"}:${message.id}`,
-  );
+  const pendingLabel = !awaitingReply ? undefined : message.steerPhase === "applied"
+    ? t("已应用，正在处理…") : steerWaitLabel;
   const unfinishedPlan = useMemo(
     () =>
       !mine && isPlanOwner && plan
@@ -1351,33 +1334,13 @@ const MessageRow = memo(function MessageRow({
           ))}
         </div>
       )}
-      {waiting ? (
-        passiveWait && allowWait ? (
+      {waiting && passiveWait ? (
+        allowWait && (
           <p className="extreme-core-reply-wait text-12 text-fg-muted" role="status">
             <ChatStatusMark status={message.steerPhase === "waiting" ? "pending" : "running"} />
             {steerWaitLabel}
           </p>
-        ) : thinking ? (
-          <div
-            className="extreme-core-reply-wait extreme-core-turn-stage"
-            role="status"
-            data-testid="extreme-thinking"
-          >
-            <ReplyLoader
-              task={effectiveTask}
-              thinking={!awaitingReply && initialWaitLabelKey === "正在思考"}
-              label={
-                awaitingReply
-                  ? message.steerPhase === "applied"
-                    ? t("已应用，正在处理…")
-                    : steerWaitLabel
-                  : t(initialWaitLabelKey ?? "正在思考")
-              }
-            />
-            {!awaitingReply && <WaitDuration key={message.id}
-              reason={initialWaitLabelKey === "正在思考" ? t("等待模型返回") : t("等待进度更新")} />}
-          </div>
-        ) : null
+        )
       ) : !mine && message.local && message.automation ? (
         <div id={`extreme-message-${message.id}`} className="w-full min-w-0">
           <AutomationChatCard message={message} />
@@ -1390,7 +1353,6 @@ const MessageRow = memo(function MessageRow({
           className={cn(
             "extreme-core-message min-w-0",
             mine ? "extreme-core-message-user" : message.local ? "extreme-core-message-notice" : "extreme-core-message-reply",
-            !mine && !message.local && seenLiveWaitRef.current && "extreme-core-reply-enter",
             wideUserMessage && "extreme-core-message-user-wide",
           )}
         >
@@ -1404,17 +1366,19 @@ const MessageRow = memo(function MessageRow({
                 <UserMessageLinks text={messageBody} onOpen={onOpenWorkspaceTarget} />
               </span>
             )
-          ) : assistantParts ? (
+          ) : assistantParts || waiting ? (
             <TurnTimeline
               workspaceId={workspaceId}
               messageId={message.id}
-              parts={assistantParts}
-              streaming={streaming}
+              parts={assistantParts ?? []}
+              initial={waiting}
+              pendingLabel={pendingLabel}
+              streaming={streaming || awaitingReply}
               allowWait={allowWait}
               uncertainTaskId={uncertainTaskId}
               revealFresh={revealFresh}
               initialServiceLists={initialServiceLists}
-              stepTask={stepTask}
+              stepTask={effectiveTask}
               approvalByStep={approvalByStep}
               sessionId={sessionId}
               onOpen={onOpenWorkspaceTarget}
@@ -1443,7 +1407,7 @@ const MessageRow = memo(function MessageRow({
        * 用户可能已经看完一大半内容，把气泡删掉等于"回答凭空消失"；切走再
        * 回来这一行也还在（它写在消息上，不是临时状态）。
        */}
-      {stopped && !activityShowsStop && (
+      {stopped && (
         <div
           id={stoppedWithoutBody ? `extreme-message-${message.id}` : undefined}
           role="status"
@@ -1517,34 +1481,11 @@ const MessageRow = memo(function MessageRow({
       )}
       {/* 自己那句没送到后端：正文还在，旁边给出重试与恢复到输入框入口（不静默丢弃）。 */}
       {mine && message.deliveryError && (
-        <div
-          data-testid="extreme-message-undelivered"
-          className="flex max-w-[78%] flex-wrap items-center gap-2 rounded-md border border-danger/40 bg-danger/10 px-2 py-1 text-11 text-danger"
-        >
-          <span className="min-w-0">
-            {t("没有送达")}：{message.deliveryError}
-          </span>
-          {onResendMessage && (
-            <button
-              type="button"
-              data-testid="extreme-message-retry-send"
-              className="shrink-0 underline underline-offset-2 hover:text-fg"
-              onClick={() => onResendMessage(message)}
-            >
-              {t("重试")}
-            </button>
-          )}
-          {onRestoreMessageToDraft && (
-            <button
-              type="button"
-              data-testid="extreme-message-restore-draft"
-              className="shrink-0 underline underline-offset-2 hover:text-fg"
-              onClick={() => onRestoreMessageToDraft(inlineUserText ? { ...message, text: messageBody } : message)}
-            >
-              {t("恢复到输入框")}
-            </button>
-          )}
-        </div>
+        <SendFailure reason={message.deliveryError}
+          onRetry={onResendMessage && (() => onResendMessage(message))}
+          onRestore={onRestoreMessageToDraft && (() =>
+            onRestoreMessageToDraft(inlineUserText ? { ...message, text: messageBody } : message))}
+        />
       )}
       {/* Codex 式轻尾栏：用户消息悬停才显操作与时间；回复操作在左、模型与时间轻置右侧。 */}
       {!waiting && !stoppedWithoutBody && (author || time || canAct) && (
@@ -1602,36 +1543,15 @@ const MessageRow = memo(function MessageRow({
         </div>
       )}
       {task && (
-        isAgentActivity(task)
-          ? (
-            /*
-             * 有内联顺序时步骤已经画在正文之间：这里只保留产物、执行结果与
-             * 「查看实际变更 / 继续执行」这些入口，不再重复一份步骤列表。
-             */
-            <MemoAgentActivity
-              task={task}
-              /*
-               * 有内联步骤 = 步骤已经画在正文之间，不再重复整块折叠卡。
-               * 正在等第一句话（还没有步骤）时也只留产物 / 执行结果这类
-               * 入口，不用「正在分析请求」再抢一个阶段提示。
-               */
-              hideSteps={inlineSteps || (streaming && task.steps.length === 0)}
-              hideResume={canResumeUnfinished || resumeInterrupted}
-              onPreview={onPreview}
-              onOpenTarget={onOpenWorkspaceTarget}
-              onResume={onResumeTask}
-              onOpenChanges={onOpenChanges}
-            />
-          )
-          : (
-            <div className="w-full max-w-[560px]">
-              <MemoTaskCardView
-                task={task}
-                onPreview={onPreview}
-                onResume={onResumeTask}
-              />
-            </div>
-          )
+        <TurnReceipt
+          key={task.id}
+          task={task}
+          inDock={dockOwnsTask}
+          hideSteps={inlineSteps || hasInlineHistory || (streaming && task.steps.length === 0)}
+          onPreview={onPreview}
+          onOpenTarget={onOpenWorkspaceTarget}
+          onResume={canResumeUnfinished || resumeInterrupted ? undefined : onResumeTask}
+        />
       )}
     </div>
   );
@@ -1651,6 +1571,7 @@ export const MessageList = memo(function MessageList({
   messages,
   asking,
   activeTaskId,
+  dockTaskId,
   suppressWait = false,
   uncertainTaskId,
   workspaceId,
@@ -1679,6 +1600,7 @@ export const MessageList = memo(function MessageList({
   messages: ExtremeMessage[];
   asking: boolean;
   activeTaskId?: string;
+  dockTaskId?: string;
   suppressWait?: boolean;
   uncertainTaskId?: string;
   /** 当前对话 ID：用于切换对话时重置窗口化测量缓存与预加载状态。 */
@@ -1857,10 +1779,11 @@ export const MessageList = memo(function MessageList({
     messages: ExtremeMessage[];
     turns: MessageTurn[];
     linked: Set<string>;
+    priorInlineTasks: Set<string>;
     owner: Map<string, string>;
   } | null>(null);
 
-  const { linked, owner, turns } = useMemo(() => {
+  const { linked, owner, turns, priorInlineTasks } = useMemo(() => {
     const prev = turnsCacheRef.current;
     const nextTurns = groupMessagesIntoTurns(messages, prev);
     // 流式快路径：仅最后一条消息正文变化且 taskId 未变时直接复用 linked / owner，避免每帧扫 10,000 条。
@@ -1874,6 +1797,7 @@ export const MessageList = memo(function MessageList({
     ) {
       const result = {
         linked: prev.linked,
+        priorInlineTasks: prev.priorInlineTasks,
         owner: prev.owner,
         turns: nextTurns,
       };
@@ -1881,9 +1805,16 @@ export const MessageList = memo(function MessageList({
       return result;
     }
     const linkedIds = new Set<string>();
+    const priorInlineTasks = new Set<string>();
     const ownerMap = new Map<string, string>();
     for (let i = 0; i < messages.length; i += 1) {
       const message = messages[i];
+      // 老记录可能只有 step 片段带任务 ID，且关联消息与步骤分属不同气泡。
+      if (i < messages.length - 1 && message.role === "assistant") {
+        for (const part of message.parts ?? []) {
+          if (part.kind === "step") priorInlineTasks.add(part.taskId);
+        }
+      }
       if (!message.taskId) continue;
       linkedIds.add(message.taskId);
       const current = ownerMap.get(message.taskId);
@@ -1891,12 +1822,18 @@ export const MessageList = memo(function MessageList({
     }
     const result = {
       linked: linkedIds,
+      priorInlineTasks,
       owner: ownerMap,
       turns: nextTurns,
     };
     turnsCacheRef.current = { messages, ...result };
     return result;
   }, [messages]);
+  // 最后一条可持续流式追加步骤，单独计算以保留历史缓存。
+  const tail = messages[messages.length - 1];
+  const tailInlineTasks = useMemo(() => new Set(tail?.role === "assistant"
+    ? tail.parts?.flatMap(part => part.kind === "step" ? [part.taskId] : []) : []), [tail]);
+  const alreadyInline = (id: string) => priorInlineTasks.has(id) || tailInlineTasks.has(id);
   /** 没有对应消息的任务（例如直接由按钮发起）统一排在对话末尾。 */
   const orphans = useMemo(
     () => Object.values(tasks).filter((task) => !linked.has(task.id)),
@@ -1974,6 +1911,8 @@ export const MessageList = memo(function MessageList({
                   uncertainTaskId={uncertainTaskId === message.taskId || operationTaskIds?.has(uncertainTaskId ?? "") ? uncertainTaskId : undefined}
                   isLast={index === messages.length - 1}
                   task={task}
+                  dockOwnsTask={Boolean(task && task.id === dockTaskId)}
+                  hasInlineHistory={Boolean(task && alreadyInline(task.id))}
                   stepTask={stepTask}
                   additionalTasks={operationTaskIds && operationTaskIds.size > 1 ? tasks : undefined}
                   plan={stepTaskId ? plansByTask.get(stepTaskId) : undefined}
@@ -2009,27 +1948,10 @@ export const MessageList = memo(function MessageList({
             style={{ height: bottomSpacerPx, flexShrink: 0 }}
           />
         )}
-        {atTail &&
-          orphans.map((task) =>
-            isAgentActivity(task) ? (
-              <MemoAgentActivity
-                key={task.id}
-                task={task}
-                onPreview={preview}
-                onOpenTarget={openTarget}
-                onResume={resumeTask}
-                onOpenChanges={openChanges}
-              />
-            ) : (
-              <div key={task.id} className="max-w-[560px]">
-                <MemoTaskCardView
-                  task={task}
-                  onPreview={preview}
-                  onResume={resumeTask}
-                />
-              </div>
-            ),
-          )}
+        {atTail && orphans.map(task => (
+          <TurnReceipt key={task.id} task={task} inDock={task.id === dockTaskId} hideSteps={alreadyInline(task.id)}
+            onPreview={preview} onOpenTarget={openTarget} onResume={onResumeTask ? resumeTask : undefined} />
+        ))}
       </div>
     </>
   );

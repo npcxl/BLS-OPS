@@ -22,17 +22,20 @@ export function isLogIntent(text: string): boolean {
  * 一条只读扫描命令，输出三段带标记的候选：
  * Docker 容器 / 运行中的 systemd 服务 / 常见日志文件。
  */
-export function discoveryCommand(): string {
-  return [
+export function discoveryCommand(extraSourcesOnly = false): string {
+  const standard = [
     "echo '##docker'",
     "command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | head -30",
     "echo '##units'",
     "systemctl list-units --type=service --state=running --no-legend 2>/dev/null | awk '{print $1}' | head -40",
+  ];
+  const extra = [
     "echo '##files'",
     "ls -1 /var/log/nginx/*.log /var/log/apache2/*.log /var/log/httpd/*.log /var/log/*.log 2>/dev/null | head -40",
     "echo '##k8s'",
     "command -v kubectl >/dev/null 2>&1 && kubectl get pods --no-headers 2>/dev/null | awk '{print $1}' | head -30",
-  ].join("; ");
+  ];
+  return (extraSourcesOnly ? extra : [...standard, ...extra]).join("; ");
 }
 
 /** 解析扫描结果 → 候选来源（顺序：Docker → systemd → 文件 → K8s）。 */

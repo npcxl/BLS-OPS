@@ -1,5 +1,5 @@
 import { ContextUsageButton } from "./view/ContextUsageButton";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Attachment01Icon } from "@hugeicons/core-free-icons";
 import { CornerDownLeft, Lock, Settings, ShieldCheck, Unplug } from "@/components/icons";
@@ -51,7 +51,6 @@ export interface ComposerPanelProps {
   databasePermissions?: React.ReactNode;
   extraCommands?: PromptBarCommand[];
   extraSources?: PromptBarSource[];
-  taskTools?: React.ReactNode;
   /** 草稿：唯一来源是页面，这里只读写。 */
   draft: string;
   attachmentSendState?: AttachmentSendState;
@@ -227,7 +226,7 @@ function PermissionSelect({
  * - 选中的模型 / 强度在**发送时**落到 store，`ask` 读最新值发请求。
  */
 export function ComposerPanel({
-  databasePermissions, extraCommands, extraSources, taskTools,
+  databasePermissions, extraCommands, extraSources,
   draft,
   attachmentSendState,
   onDismissAttachmentSend,
@@ -300,6 +299,9 @@ export function ComposerPanel({
   const attachmentsForceQueue = running && (selectedAttachments.length > 0 || picked.length > 0);
   const effectiveSendWhileRunning = runningSendMode(sendWhileRunning, decisionPending, attachmentsForceQueue);
   const queueOnly = decisionPending || attachmentsForceQueue;
+  useEffect(() => {
+    if (queueOnly || !running) setSendModeOpen(false);
+  }, [queueOnly, running]);
   const busySendHint = decisionPending ? t("请先处理对话中的确认或提问，新消息将排队")
     : attachmentsForceQueue ? t("有附件，将在本轮完成后发送")
     : sendWhileRunning === "steer" ? t("补充给当前任务")
@@ -364,7 +366,6 @@ export function ComposerPanel({
       ...(databasePermissions ? [] : [
       { key: "inspect", name: t("巡检这台服务器，给出结论"), description: t("CPU、内存、磁盘与关键服务") },
       { key: "logs", name: t("排查最近的错误日志"), description: t("定位报错并说明原因") },
-      { key: "deploy", name: t("生成更新部署计划"), description: t("只生成计划，不执行") },
       ]),
       ...(onOpenChangesPane
         ? [
@@ -601,7 +602,7 @@ export function ComposerPanel({
           feedback={suspended ? null : <OperationFeedback />}
           trailing={
             <>
-              {running && (
+              {running && !queueOnly && (
                 <Tooltip
                   label={busySendHint}
                   side="top"
@@ -613,8 +614,7 @@ export function ComposerPanel({
                     aria-label={t("执行中发送方式")}
                     aria-expanded={sendModeOpen}
                     aria-haspopup="menu"
-                    aria-disabled={queueOnly}
-                    onClick={() => !queueOnly && setSendModeOpen((value) => !value)}
+                    onClick={() => setSendModeOpen(value => !value)}
                     className={cn(
                       "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-11 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent",
                       effectiveSendWhileRunning === "steer"
@@ -668,9 +668,7 @@ export function ComposerPanel({
             opaque
           >
             <p className="px-2 pb-1 pt-1.5 text-10 text-fg-subtle">
-              {attachmentsForceQueue
-                ? t("有附件，将在本轮完成后发送")
-                : t("任务执行中，新消息怎么处理")}
+              {t("任务执行中，新消息怎么处理")}
             </p>
             {(["steer", "queue"] as const).map((mode) => (
               <button
@@ -718,7 +716,6 @@ export function ComposerPanel({
               onManage={() => onManageMcp?.()}
             />
           )}
-          {taskTools}
           {attachmentsForceQueue && (
             <span
               role="status"

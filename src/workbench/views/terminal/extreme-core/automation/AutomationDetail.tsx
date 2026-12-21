@@ -55,7 +55,7 @@ export function AutomationDetail({ job, now, pending, edit, onChat, onPause, onD
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-13 text-fg-muted">
         <span role="status"><AutomationStatus job={job} now={now} /></span>
         <span className="inline-flex items-center gap-1.5">
-          <AutomationKindIcon kind={spec.kind} size={15} />
+          <AutomationKindIcon spec={spec} size={15} />
           {deploy ? t("静态站点发布") : t("只读巡检")}
         </span>
         <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">

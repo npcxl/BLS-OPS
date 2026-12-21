@@ -33,20 +33,18 @@ import {
   enterExtremeWithSession,
   raiseHostKeyChallenge,
 } from "./enter-extreme";
-import FilePreviewModal from "@/workbench/views/preview/FilePreviewModal";
+import { ConversationOverlays } from "./view/ConversationOverlays";
 import { ReconnectFocus } from "./view/ReconnectFocus";
 import { useWorkReconnect } from "./view/use-work-reconnect";
 import { ChatSelection } from "./view/ChatSelection";
 import { ComposerPanel } from "./ComposerPanel";
 import { useTaskTools } from "./view/use-task-tools";
-import { TaskToolsPanel } from "./view/TaskToolsPanel";
+import { TaskToolsPanel, TaskToolsButton } from "./view/TaskToolsPanel";
 import type { AttachmentSendState } from "./AttachmentSendStatus";
-import { WorkspacePanel } from "./WorkspacePanel";
-import { WorkspaceSideChat, useSideChatMemory } from "./WorkspaceSideChat";
-import { WorkspaceDocker } from "./WorkspaceDocker";
-import { WorkspaceSql, useSqlLauncher } from "./WorkspaceSql";
+import { ConversationWorkspace } from "./view/ConversationWorkspace";
+import { useSideChatMemory } from "./WorkspaceSideChat";
+import { useSqlLauncher } from "./WorkspaceSql";
 import { WorkspaceMonitor } from "./WorkspaceMonitor";
-import { ManualTerminal } from "./ManualTerminal";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ChevronLeft } from "@/components/icons";
 import {
@@ -59,14 +57,6 @@ import {
   probeSucceeded,
   type PanelRequest,
 } from "./panel-target";
-import {
-  describeSource,
-  discoveryCommand,
-  parseCandidates,
-  pickLogSource,
-} from "./log-discovery";
-import type { LogSource } from "@/api/types/panel";
-
 /** 新建会话时的默认输入偏好。 */
 const DEFAULT_CHAT_PREFS = {
   context: "session" as const,
@@ -74,10 +64,6 @@ const DEFAULT_CHAT_PREFS = {
   picked: [],
   providerId: null,
 };
-import { TaskHistoryPanel } from "./TaskHistoryPanel";
-import { ChatSearch } from "./ChatSearch";
-import { BrowserPane } from "./BrowserPane";
-import { LogsPane } from "./LogsPane";
 import { activeLogFor, useLogStreamStore } from "./log-stream-store";
 import { blockedWorkspaces, canResumeFromCheckpoint, type TaskCardModel } from "./task-view";
 import { modelErrorLabel } from "./reply-recovery";
@@ -92,12 +78,12 @@ import { TaskSidebar } from "./TaskSidebar";
 import { AutomationEditor, AutomationPage } from "./automation/AutomationPage";
 import { AutomationChatContext } from "./automation/AutomationChatCard";
 import { useAutomations } from "./automation/use-automations";
-import { automationRequest, scriptRoute } from "./automation/request";
+import { useComposerDispatch } from "./view/use-composer-dispatch";
 import { useGitGrantRequest } from "./use-git-grant-request";
 import { useWorkActions } from "./local-actions/WorkActions";
 import { WorkEditor } from "./local-actions/WorkEditor";
 import { SecurityPage } from "./security/SecurityPage";
-import { dateText, label as securityLabel, useSecurityCenter, wantsWatch } from "./security/use-security";
+import { dateText, label as securityLabel, useSecurityCenter } from "./security/use-security";
 import { databaseMessageView } from "./database-turn";
 import { DatabaseContext } from "./database-context";
 import { useDatabaseConversations } from "./database-conversation";
@@ -119,7 +105,7 @@ import {
   type ScopeWorld,
 } from "./action-scope";
 import { needsDecision } from "./composer/send-policy";
-import { sendsFor, type QueuedSend } from "./send-queue";
+import { queueRequiresTurn, sendsFor, type QueuedSend } from "./send-queue";
 import { ComposerDockTray, type DockChangedFile } from "./ComposerDockTray";
 import { useChatScroll } from "./use-chat-scroll";
 import type { CheckItem } from "./checks";
@@ -259,7 +245,6 @@ export function ExtremeCoreView() {
   const addFolders = useExtremeStore((state) => state.addFolders);
   const [workspaceTarget, setWorkspaceTarget] = useState<WorkspaceTarget | null>(null);
   /** 任务历史「打开原对话」的落点：携带对话、任务与递增 nonce，定位完成后再消费。 */
-  const historyLocateNonceRef = useRef(0);
   const [historyFocus, setHistoryFocus] = useState<HistoryLocateTarget | null>(null);
   const historyFocusRef = useRef(historyFocus);
   historyFocusRef.current = historyFocus;
@@ -333,7 +318,7 @@ export function ExtremeCoreView() {
       ...new Set([...ids, ...item.attachments.map((file) => file.id)]),
     ]);
     requestAnimationFrame(() => {
-      document.querySelector<HTMLTextAreaElement>(".extreme-core textarea")?.focus();
+      document.querySelector<HTMLTextAreaElement>(".extreme-core [data-extreme-composer] textarea")?.focus();
     });
   };
 
@@ -342,7 +327,7 @@ export function ExtremeCoreView() {
   /** 把排队中的文本立即作为补充要求发给当前正在运行的任务（Codex Steer）。 */
   const steerQueuedSend = async (item: QueuedSend) => {
     // 带附件的队列项不支持立即补充（steer 接口只接收纯文本，避免静默丢附件）。
-    if (item.attachments.length || item.picked.length || item.error) return;
+    if (item.editDraft !== undefined || queueRequiresTurn(item) || item.error) return;
     if (steeringQueueIdsRef.current.has(item.id)) return;
     const state = useExtremeStore.getState();
     const runningTask = workspaceTask(state.tasks, item.workspaceId);
@@ -391,14 +376,11 @@ export function ExtremeCoreView() {
   const plan = useExtremeStore((state) => state.plan);
   const planSession = useExtremeStore((state) => state.planSession);
   const notice = useExtremeStore((state) => state.notice);
-  const panelOpen = useExtremeStore((state) => state.panelOpen);
+  const deploymentId = useExtremeStore(state => state.planTaskId);
 
   const panelTarget = useExtremeStore((state) => state.panelTarget);
   const openPanel = useExtremeStore((state) => state.openPanel);
-  const browserByWorkspace = useExtremeStore((state) => state.browserByWorkspace);
   const setBrowserUrl = useExtremeStore((state) => state.setBrowserUrl);
-  const logSourceByWorkspace = useExtremeStore((state) => state.logSourceByWorkspace);
-  const setLogSource = useExtremeStore((state) => state.setLogSource);
   const setRemotePath = useExtremeStore((state) => state.setRemotePath);
   const [askError, setAskError] = useState<string | null>(null);
   const {
@@ -465,7 +447,6 @@ export function ExtremeCoreView() {
 
   /** 文件变更摘要：事件与右栏查询都写进 store（正文按需加载）。 */
   const mergeFileChange = useExtremeStore((state) => state.mergeFileChange);
-  const logStream = useLogStreamStore(state => activeTool === "logs" ? activeLogFor(state, scope) : undefined);
   const liveLogIds = useLogStreamStore(state => workspaceId ? openTabs.filter(tab => {
     if (paneKind(tab) !== "logs") return false;
     const status = activeLogFor(state, paneScope(workspaceId, tab))?.status;
@@ -550,7 +531,6 @@ export function ExtremeCoreView() {
   const removeMessageIn = useExtremeStore((state) => state.removeMessageIn);
   const setDraftText = useExtremeStore((state) => state.setDraftText);
   const setDraftTextFor = useExtremeStore((state) => state.setDraftTextFor);
-  const setPanelOpen = useExtremeStore((state) => state.setPanelOpen);
   const upsertTask = useExtremeStore((state) => state.upsertTask);
   const upsertReport = useExtremeStore((state) => state.upsertReport);
   const tasks = useExtremeStore((state) => state.tasks);
@@ -681,15 +661,12 @@ export function ExtremeCoreView() {
   useEffect(() => {
     if (!executing) setPlanStopping(false);
   }, [executing]);
-  // Only selecting a source explicitly opens it. Typed numbers remain chat.
-  const [logOptions, setLogOptions] = useState<Record<string, { scope: RequestScope; choices: LogSource[] }>>({});
-  const logChoices = workspaceId ? logOptions[workspaceId] : undefined;
-  const dismissLogChoices = () => setLogOptions(all => {
-    if (!workspaceId) return all;
-    const next = { ...all };
-    delete next[workspaceId];
-    return next;
-  });
+  const [logPicker, setLogPicker] = useState<{ owner: string; session: string } | null>(null);
+  useEffect(() => {
+    if (logPicker && (activeTool !== "logs" || logPicker.owner !== workspaceId || logPicker.session !== sessionId)) {
+      setLogPicker(null);
+    }
+  }, [logPicker, activeTool, workspaceId, sessionId]);
   /**
    * 异步探测（日志来源 / 面板目标）的归属号：只有发起它的那条对话、那次连接
    * 还在前台时，结果才允许落界面。
@@ -1494,59 +1471,6 @@ export function ExtremeCoreView() {
     locateChatStep(taskId, `agent-${stepIndex}`, callId);
   }, [locateChatStep]);
 
-  /**
-   * 计划步骤定位：按 `taskId + 步骤 id` 精确命中聊天里的那条命令。
-   *
-   * 目标可能在收起的命令组里，先展开对应步骤最近的组（`store.stepReveal`），
-   * 等节点真正挂载后再滚动；定位期间暂停自动贴底，避免流式输出把视图拉走。
-   */
-  const locateStep = useCallback(
-    (stepId: string) => {
-      const taskId = planTaskIdRef.current ?? "";
-      const workspaceAt = useExtremeStore.getState().workspaceId ?? "";
-      if (!taskId) {
-        setNotice(t("此步骤暂无执行记录"));
-        return;
-      }
-      // 只在**这条计划的这一轮执行**里找：同名步骤不能跨任务命中。
-      const find = () => pickPlanRow(scrollRef.current ?? document, taskId, stepId);
-      const reveal = (node: HTMLElement) => {
-        stickToBottom.current = false;
-        node.scrollIntoView({ block: "center", behavior: "smooth" });
-        node.classList.add("extreme-core-locate-flash");
-        // 高亮结束只清高亮，**不把自动贴底打开** —— 否则流式输出立刻把
-        // 用户从定位处拉回底部。
-        window.setTimeout(() => node.classList.remove("extreme-core-locate-flash"), 1500);
-      };
-      const hit = find();
-      if (hit) {
-        reveal(hit);
-        return;
-      }
-      // 目标可能在收起的单行步骤组里：先立刻滚到该组并触发展开，挂载后再精确聚焦到子步骤。
-      scrollCollapsedPlanGroup(scrollRef.current ?? document, taskId, stepId);
-      useExtremeStore.setState({ stepReveal: { workspaceId: workspaceAt, taskId, planStepId: stepId } });
-      let tries = 0;
-      const tick = () => {
-        const node = find();
-        if (node) {
-          reveal(node);
-          window.setTimeout(() => useExtremeStore.setState({ stepReveal: null }), 300);
-          return;
-        }
-        tries += 1;
-        if (tries > 20) {
-          useExtremeStore.setState({ stepReveal: null });
-          setNotice(t("此步骤暂无执行记录"));
-          return;
-        }
-        window.setTimeout(tick, 30);
-      };
-      window.setTimeout(tick, 30);
-    },
-    [scrollCollapsedPlanGroup, scrollRef, setNotice, stickToBottom, t],
-  );
-
   /*
    * 内容变了 → 跟着滚（用户翻过历史就不动）。
    *
@@ -1616,54 +1540,6 @@ export function ExtremeCoreView() {
       { step: where },
     );
   };
-
-  /**
-   * **用户发送入口**：`Sender` 提交的文本、回车、重试都走这里。
-   *
-   * 只有它会 push 用户气泡、清空草稿、落会话标题、跑意图路由。工具执行完把
-   *
-   * **直接用调用方给的文本**，不再「先 setDraft 再延迟读 state」—— 那条路径
-   * 里 `ask()` 读到的可能还是上一轮的草稿，会把旧内容发出去。
-   */
-  /**
-   * 模型请求打开面板：**先核对目标真实存在**，再打开。
-   *
-   * `journal:nginx` 在一台用 Docker 跑 nginx 的机器上会永远空着 —— 与其打开
-   * 一个空面板，不如回一句"这台机器上没有 systemd 的 nginx"。
-   */
-  /**
-   * 扫描这台机器上的日志来源，按用户这句话挑一个（歧义时只问一句）。
-   *
-   * `workspaceAt` / `sessionAt` 由调用方给出（发起这次运行的那条对话与连接），
-   * 不用渲染闭包里的值 —— 响应回来时闭包可能已经是另一条对话了。
-   */
-  const openLogFromIntent = useCallback(
-    async (
-      text: string,
-      workspaceAt: string,
-      sessionAt: string,
-    ): Promise<{ opened: boolean; question?: string; deferred?: boolean }> => {
-      if (!sessionAt) return { opened: false };
-      const tracker = scopeTracker.current!;
-      const request = tracker.begin(workspaceAt, sessionAt);
-      const scan = await opsApi
-        .sshExec(sessionAt, discoveryCommand(), 10_000)
-        .catch(() => null);
-      /*
-       * 探测期间可能：切了对话 / 重连换了连接 / 这条对话又发了一次请求。
-       *
-       * 结果**归发起的对话**：还在前台就直接开；不在前台就记下来，切回去
-       * 再开 —— 既不打开另一条对话的右栏，也不把已经查到的结果丢掉。
-       */
-      if (!tracker.accept(request, { workspaceId: workspaceAt, sessionId: sessionAt })) return { opened: false };
-      const candidates = scan ? parseCandidates(scan.stdout) : [];
-      const { pick, choices } = pickLogSource(candidates, text);
-      const items = pick ? [pick] : choices;
-      if (items.length) setLogOptions(all => ({ ...all, [workspaceAt]: { scope: request, choices: items } }));
-      return { opened: false };
-    },
-    [],
-  );
 
   /**
    * 按模型的 `[[panel:…]]` 打开右栏。
@@ -1912,8 +1788,6 @@ export function ExtremeCoreView() {
     setRunEpoch,
     setStoppingIds,
     setStopOverdueId,
-    pushMessage,
-    pushUserMessage,
     pushMessageTo,
     patchMessage,
     patchMessageIn,
@@ -1925,10 +1799,8 @@ export function ExtremeCoreView() {
     saveAgentTask,
     applyTerminalSnapshot,
     selectionFromStore,
-    resolveRetrySource,
-    resumeTask: (task) => resumeTask(task),
     retryNoteFor,
-    openLogFromIntent,
+    resumeTask: task => resumeTask(task),
     openPanelFromAction,
     taskSelectionsRef,
     taskIdRef,
@@ -2133,6 +2005,11 @@ export function ExtremeCoreView() {
    * 再用对应会话与模型设置重新启动。
    */
   const automations = useAutomations();
+  const openAutomations = (id: string | null) => {
+    setSidebarPreview(false);
+    automations.select(id);
+    openContentPage("automations");
+  };
   const { capture: captureGitGrant, form: gitGrantForm } = useGitGrantRequest(workspaceId, serverId);
   const resumeInProgress = useRef(new Set<string>());
   const runResume = useCallback(
@@ -2370,9 +2247,6 @@ export function ExtremeCoreView() {
   }, [runResume, setNotice, t]);
 
   const doneCount = plan?.filter((step) => step.state === "success").length ?? 0;
-  const failedStep = plan?.find((step) => step.state === "failed") ?? null;
-  const currentStep =
-    plan?.find((step) => step.state === "running") ?? failedStep ?? plan?.find((step) => step.state !== "success");
   const welcome = messages.length === 0 && !plan?.length;
   /*
    * 右栏开合**只由 store 按任务恢复**（`paneView` / `paneViewByWorkspace`）。
@@ -2412,7 +2286,15 @@ export function ExtremeCoreView() {
     asking || turnInProgress(activeTask);
   const chatRunning = databaseOpen ? Boolean(database?.busy) : asking || executing || workspaceRunning;
   const decisionPending = databaseOpen ? Boolean(database?.proposal) :
-    needsDecision(activeTask, messages, currentApprovals.length > 0);
+    needsDecision(turnInProgress(activeTask) ? activeTask : undefined, messages, currentApprovals.length > 0);
+  const deploymentTask = deploymentId ? tasks[deploymentId] : undefined;
+  const deployment = !databaseOpen && plan?.length && deploymentTask && deploymentTask.workspaceId === workspaceId &&
+    (executing || (deploymentTask.status === "confirming" && !planCard)) ? {
+      taskId: deploymentTask.id, steps: plan, executing,
+      onConfirm: permission !== "readonly" && !chatRunning && !decisionPending && sessionId &&
+        planSession === sessionId && deploymentTask.sessionId === sessionId && deploymentTask.status === "confirming"
+        ? () => void confirmDeployment(plan) : undefined,
+    } : undefined;
   const outputSelectionNonceRef = useRef(0);
   const [outputSelection, setOutputSelection] = useState<CommandOutputTarget | null>(null);
   useEffect(() => {
@@ -3331,6 +3213,8 @@ export function ExtremeCoreView() {
         break;
     }
   });
+  const [databaseToolsOwner, setDatabaseToolsOwner] = useState<string | null>(null);
+  useEffect(() => setDatabaseToolsOwner(null), [workspaceId, mainView]);
   const taskTools = useTaskTools({
     visible: active && !databaseOpen && !mainView,
     busy: asking || executing || workspaceRunning || currentApprovals.length > 0 ||
@@ -3341,13 +3225,21 @@ export function ExtremeCoreView() {
       workspaceId: owner, preserveComposer: true, readOnlyCheck: true, selection, onAccepted,
     }),
   });
+  const sendFromComposer = useComposerDispatch({
+    workspaceId, databaseOpen, database, chatRunning, decisionPending, chatPrefs, sendWhileRunning,
+    setForegroundEnqueueNonce, messages, draft, getDraftVersion, setDraft, composerAttachments,
+    clearSelectedAttachmentsFor, textCardsByWorkspace, setTextCardsByWorkspace, pastedDrafts,
+    sendingByWorkspaceRef, stagingWorkspacesRef, sendSeqRef, updateAttachmentSendState,
+    workActions, captureGitGrant, securityCenter, openContentPage, automations, ask,
+  });
+  const toolJobCount = taskTools.jobs.filter(job => ["armed", "missed", "failed"].includes(job.state)).length;
   if (!active) return null;
 
   return (
     /* 主题提在根节点：气泡、输入、附件、弹窗共用同一套深色 token。 */
     <ConfigProvider theme={antdThemeFor(dark)}>
     <DatabaseContext.Provider value={databaseContext}>
-    <AutomationChatContext.Provider value={{ ...automations, setDraft }}>
+    <AutomationChatContext.Provider value={{ ...automations, setDraft, openTask: openAutomations }}>
     <div
       className="extreme-core absolute inset-0 z-20 flex flex-col overflow-hidden text-fg"
       /*
@@ -3501,11 +3393,17 @@ export function ExtremeCoreView() {
             onPreviewLeave={closeSidebarPreviewSoon}
             onShowChat={() => setMainView(null)}
             onOpenHistory={() => setHistoryOpen(true)}
-            onOpenAutomations={(id) => {
-              setSidebarPreview(false);
-              automations.select(id);
-              openContentPage("automations");
-            }}
+            taskTools={!mainView && (!databaseOpen || database) && (
+              <TaskToolsButton
+                expanded={databaseOpen ? Boolean(database && databaseToolsOwner === database.owner) : !!taskTools.panel}
+                count={databaseOpen ? 0 : toolJobCount}
+                onClick={() => {
+                  if (databaseOpen && database) setDatabaseToolsOwner(database.owner);
+                  else taskTools.open(toolJobCount ? "library" : "tasks");
+                }}
+              />
+            )}
+            onOpenAutomations={openAutomations}
             automationOpen={automationOpen}
             automationJobs={automations.jobs}
             securityOpen={securityOpen}
@@ -3720,8 +3618,8 @@ export function ExtremeCoreView() {
             scrollToBottom={scrollToBottom}
             messages={visibleMessages}
             asking={chatAsking}
-            activeTaskId={activeTask?.id}
-            suppressWait={stopping || Boolean(staleTask) || Boolean(activeTask?.sessionId && !sessionId)}
+            activeTaskId={turnInProgress(activeTask) ? activeTask?.id : undefined}
+            suppressWait={decisionPending || stopping || Boolean(staleTask) || Boolean(activeTask?.sessionId && !sessionId)}
             uncertainTaskId={staleTask ?? (activeTask?.sessionId && !sessionId ? activeTask.id : undefined)}
             taskRunning={chatRunning}
             attachments={attachments}
@@ -3748,19 +3646,8 @@ export function ExtremeCoreView() {
               });
               openPaneTab("terminal", "output");
             }}
-            locateStep={locateStep}
-            plan={plan}
-            onConfirmDeployment={plan && permission !== "readonly" && !chatRunning && !decisionPending &&
-              sessionId && planSession === sessionId ? () => void confirmDeployment(plan) : undefined}
-            panelOpen={panelOpen}
-            setPanelOpen={setPanelOpen}
-            executing={executing}
-            doneCount={doneCount}
-            currentStep={currentStep}
-            failedStep={failedStep}
-            setNotice={setNotice}
             workspaceId={workspaceId}
-            planCard={planCard}
+            dockTaskId={deployment?.taskId}
             approvals={inlineApprovals}
             onDecideApproval={(allow, callId, taskId) =>
               void decideApprovalById(allow, callId, taskId)
@@ -3793,31 +3680,16 @@ export function ExtremeCoreView() {
             previousSession={Boolean(staleTask && sessionId && tasks[staleTask]?.sessionId &&
               tasks[staleTask].sessionId !== sessionId)}
             stopPending={stopPending}
-            statusLine={statusLine}
+            statusLine={deployment && !stopPending ? "" : statusLine}
             recheckTask={recheckTask}
             executing={executing}
           />
 
-          {!databaseOpen && logChoices && scopeTracker.current?.accept(logChoices.scope, { workspaceId, sessionId }) && (
-            <div className="extreme-core-column mx-auto flex max-h-28 w-full flex-wrap items-center gap-2 overflow-auto px-4 py-2 text-12 text-fg-muted">
-              {t("选择日志来源")}
-              {logChoices.choices.map(source => (
-                <button key={describeSource(source)} type="button"
-                  className="max-w-full truncate rounded-md bg-surface-2 px-2 py-1 hover:bg-surface-hover"
-                  onClick={() => {
-                    if (!scopeTracker.current?.accept(logChoices.scope, useExtremeStore.getState())) return;
-                    openPanel({ tab: "logs", source, sessionId: logChoices.scope.sessionId });
-                    dismissLogChoices();
-                  }}>{describeSource(source)}</button>
-              ))}
-              <button type="button" className="ml-auto hover:text-fg" onClick={dismissLogChoices}>{t("取消")}</button>
-            </div>
-          )}
-
           <ComposerDockTray
             workspaceId={workspaceId}
             foregroundEnqueueNonce={foregroundEnqueueNonce}
-            planCard={planCard}
+            deployment={deployment}
+            planCard={deployment ? null : planCard}
             planTaskStatus={planCard ? sessionTasks[planCard.taskId]?.status : undefined}
             planOperations={planCard ? sessionTasks[planCard.taskId]?.steps : undefined}
             onFocusStep={focusPlanStep}
@@ -3826,6 +3698,8 @@ export function ExtremeCoreView() {
             waitingLabel={activeTask?.goal?.trim() || activeTask?.title?.trim() || null}
             onMoveUp={database ? id => database.changeQueue(id, "up") : moveSendUp}
             onEdit={editQueuedSend}
+            sendingId={attachmentSendState?.phase === "uploading" ? attachmentSendState.queueId : undefined}
+            onDraftChange={database ? (id, text) => database.changeQueue(id, "draft", text) : useExtremeStore.getState().setQueueDraft}
             onInlineEdit={database ? (id, text) => database.changeQueue(id, "edit", text) : updateSendText}
             onDrop={(id) => {
               if (database) return database.changeQueue(id, "remove");
@@ -3861,11 +3735,13 @@ export function ExtremeCoreView() {
             extraCommands={databaseOpen ? [
               { key: "query", name: t("新建查询"), action: () => { database?.newQuery(); setPaneView("split"); } },
               { key: "inspect", name: t(database?.redis ? "检查键数量和过期时间分布" : "列出数据库和表") },
-            ] : taskTools.commands}
+            ] : workspaceId && sessionId ? [...taskTools.commands, {
+              key: "log-sources", name: t("选择日志来源"), action: () => {
+                setLogPicker({ owner: workspaceId, session: sessionId });
+                openPaneTab("logs");
+              },
+            }] : taskTools.commands}
             extraSources={databaseOpen ? [{ key: "query", name: t("查询工作区"), action: () => setPaneView("split") }] : taskTools.sources}
-            taskTools={databaseOpen
-              ? database && <DatabaseTaskTools key={"database-tools-" + database.owner} task={database} welcome={welcome}/>
-              : <TaskToolsPanel tools={taskTools}/>}
             draft={draft}
             attachmentSendState={attachmentSendState}
             onDismissAttachmentSend={() => {
@@ -3902,115 +3778,7 @@ export function ExtremeCoreView() {
               setDraft(value);
             }}
             onPasteText={handlePasteText}
-            onSend={(text, selection, modeOverride) => {
-              const routeLocally = !decisionPending && !chatRunning;
-              if (routeLocally && captureGitGrant(text)) {
-                workActions.dismissReview();
-                setDraft("");
-                return;
-              }
-              if (routeLocally && wantsWatch(text)) workActions.dismissReview();
-              else if (routeLocally && workActions.capture(text)) {
-                setDraft("");
-                return;
-              }
-              if (databaseOpen) {
-                if (!workspaceId || database?.owner !== workspaceId) return;
-                if (automationRequest(text, [], new Date())?.patch.kind === "deploy") {
-                  setNotice(t("请切换到目标服务器对话，在自动化任务中安排发布。"));
-                  return;
-                }
-                const context = [
-                  ...currentTextCards.map(card => card.text),
-                  ...(chatPrefs.context === "picked" ? chatPrefs.picked.map(item => item.detail) : []),
-                ].join("\n");
-                const queuedBefore = database.queued;
-                if (database.send({
-                  analysisOnly: database.analysisDraft || currentTextCards.some(card => card.analysisOnly),
-                  text: text || context, selection, context: text ? context : "", only: chatPrefs.context !== "session",
-                }, modeOverride ?? sendWhileRunning)) {
-                  database.analysisDraft = false;
-                  if (database.queued > queuedBefore) setForegroundEnqueueNonce(n => n + 1);
-                  setDraft("");
-                  setTextCardsByWorkspace(previous => ({ ...previous, [workspaceId]: [] }));
-                }
-                return;
-              }
-              const ownerKey = useExtremeStore.getState().workspaceId ?? "__welcome__";
-              if (sendingByWorkspaceRef.current.has(ownerKey)) {
-                if (!stagingWorkspacesRef.current.has(ownerKey)) {
-                  setNotice(t("上一条消息正在发送：请稍候。"));
-                }
-                return;
-              }
-              const pasted = (textCardsByWorkspace[ownerKey] ?? []).filter((card) => card.kind === "paste");
-              const requestText = [text, ...pasted.map((card) => card.text)].filter(Boolean).join("\n");
-              const typed = !pastedDrafts.current.has(ownerKey) && !currentTextCards.length && !composerAttachments.length;
-              if (routeLocally && typed && wantsWatch(text)) {
-                const current = useExtremeStore.getState();
-                const owner = current.workspaceId ?? current.ensureWorkspace();
-                securityCenter.show(requestText, () => {
-                  const latest = useExtremeStore.getState();
-                  if (!owner || !latest.workspaces.some((w) => w.id === owner && w.serverId === current.serverId)) return;
-                  latest.pushMessageTo(owner, { id: crypto.randomUUID(), role: "user", local: true, text: requestText });
-                  latest.pushMessageTo(owner, { id: crypto.randomUUID(), role: "assistant", local: true,
-                    text: t("值守已启动，结果会显示在安全事件中。") });
-                  if (latest.workspaceId === owner && latest.draft === draft) setDraft("");
-                  else if (latest.workspaceId !== owner && latest.workspaces.find((w) => w.id === owner)?.draft === draft) {
-                    setDraftTextFor(owner, "");
-                  }
-                  if (pasted.length) {
-                    const sent = new Set(pasted.map((card) => card.id));
-                    setTextCardsByWorkspace((prev) => ({
-                      ...prev, [ownerKey]: (prev[ownerKey] ?? []).filter((card) => !sent.has(card.id)),
-                    }));
-                  }
-                });
-                openContentPage("security");
-                return;
-              }
-              // Pasted context may contain examples or logs with a schedule, not a new instruction.
-              const isDeployRequest = pasted.length > 0 && (scriptRoute(text) === "ask" || automationRequest(text, composerAttachments)?.patch.kind === "deploy" ||
-                Boolean(text.trim() && messages[messages.length - 1]?.automation));
-              const page = pasted.length === 1 && /^\s*<(?:!doctype\s+html|html\b|body\b)/i.test(pasted[0].text) ? pasted[0].text : undefined;
-              if (routeLocally && (!pasted.length || isDeployRequest) && automations.capture(text, composerAttachments, (owner) => {
-                const current = useExtremeStore.getState();
-                if (current.workspaceId === owner && current.draft === draft) setDraft("");
-                else if (current.workspaceId !== owner && current.workspaces.find((w) => w.id === owner)?.draft === draft) {
-                  setDraftTextFor(owner, "");
-                }
-                clearSelectedAttachmentsFor(owner, composerAttachments.map((item) => item.id));
-                if (page) setTextCardsByWorkspace(prev => ({
-                  ...prev, [ownerKey]: (prev[ownerKey] ?? []).filter(card => card.id !== pasted[0].id),
-                }));
-              }, { page })) return;
-              const seq = (sendSeqRef.current += 1);
-              sendingByWorkspaceRef.current.set(ownerKey, seq);
-              updateAttachmentSendState(ownerKey, null);
-              const cardsToSend = textCardsByWorkspace[ownerKey] ?? [];
-              const release = () => {
-                // 只释放自己这一代：上一次运行的收尾不能解开下一次的锁。
-                if (sendingByWorkspaceRef.current.get(ownerKey) === seq) {
-                  sendingByWorkspaceRef.current.delete(ownerKey);
-                }
-              };
-              void ask(text, 0, undefined, {
-                fromComposer: true,
-                selection,
-                sendMode: modeOverride,
-                textCards: cardsToSend.map(({ kind, text }) => ({ kind, text, label: t(kind === "paste" ? "粘贴文本" : "引用文本") })),
-                onAccepted: () => {
-                  if (cardsToSend.length > 0) {
-                    const sent = new Set(cardsToSend.map((card) => card.id));
-                    setTextCardsByWorkspace((current) => {
-                      const remaining = (current[ownerKey] ?? []).filter((card) => !sent.has(card.id));
-                      return { ...current, [ownerKey]: remaining };
-                    });
-                  }
-                  release();
-                },
-              }).finally(release);
-            }}
+            onSend={sendFromComposer}
             onCancel={databaseOpen ? () => database?.stop() : stopRun}
             busy={databaseOpen ? Boolean(database?.busy) : canStop}
             onOpenAttachments={() => openPaneTab("attachments")}
@@ -4198,7 +3966,16 @@ export function ExtremeCoreView() {
             }}/>
         )}
         {!databaseOpen && paneShown && (
-          <WorkspacePanel
+          <ConversationWorkspace
+            workspaceId={workspaceId}
+            serverId={serverId}
+            suspended={Boolean(mainView)}
+            sideChatMemory={sideChatMemory}
+            selectionFromStore={selectionFromStore}
+            openSql={openSql}
+            browserDrafts={browserDrafts.current}
+            pickerOpen={activeTool === "logs" && logPicker?.owner === workspaceId && logPicker?.session === sessionId}
+            closePicker={() => setLogPicker(null)}
             sessionId={sessionId}
             serverName={server ?? ""}
             view={paneView === "expanded" ? "expanded" : "split"}
@@ -4210,14 +3987,6 @@ export function ExtremeCoreView() {
             onTabChange={setPaneTab}
             onOpenPaneTab={openPaneTab}
             onOpenAddress={(target, replace) => openWorkspaceTarget(target, { previewFile: true, replace })}
-            sideChat={workspaceId && openTabs.filter(id => paneKind(id) === "sidechat").map(id =>
-              <WorkspaceSideChat key={paneScope(workspaceId, id)} owner={workspaceId} tab={id} memory={sideChatMemory}
-                selection={selectionFromStore} visible={paneTab === id && !mainView} />)}
-            sql={workspaceId && openTabs.filter(id => paneKind(id) === "sql").map(id =>
-              <WorkspaceSql key={paneScope(workspaceId, id)} visible={paneTab === id && !mainView} onOpen={openSql} />)}
-            docker={workspaceId && openTabs.filter(id => paneKind(id) === "docker").map(id =>
-              <WorkspaceDocker key={JSON.stringify([workspaceId, serverId, sessionId, id])} tab={id} visible={paneTab === id && !mainView}
-                owner={workspaceId} server={server ?? ""} serverId={serverId} sessionId={sessionId} />)}
             hasServiceTarget={!!selectedServiceList || !!(workspaceId && serviceDetailTargetByWorkspace[workspaceId])}
             onCloseTab={closePane}
             onTerminalTabChange={view => {
@@ -4237,34 +4006,6 @@ export function ExtremeCoreView() {
               />
             )}
             liveLogIds={liveLogIds.split(",")}
-            logs={
-              workspaceId ? (
-                <LogsPane
-                  key={scope}
-                  workspaceId={scope}
-                  serverId={serverId}
-                  sessionId={sessionId}
-                  source={logSourceByWorkspace[scope] ?? logStream?.source ?? null}
-                  onChoose={(source) => {
-                    setLogSource(scope, source);
-                  }}
-                />
-              ) : null
-            }
-            browser={
-              workspaceId ? (
-                <BrowserPane
-                  key={scope}
-                  workspaceId={scope}
-                  url={browserByWorkspace[scope] ?? null}
-                  drafts={browserDrafts.current}
-                  suspended={Boolean(mainView) || activeTool !== "browser"}
-                  onUrlChange={(url) => {
-                    if (useExtremeStore.getState().paneLists[workspaceId]?.includes(paneTab)) setBrowserUrl(scope, url);
-                  }}
-                />
-              ) : null
-            }
             changes={
               <FileChangesPane
                 key={workspaceId ?? "none"}
@@ -4371,7 +4112,6 @@ export function ExtremeCoreView() {
               />
             }
 
-            manual={<ManualTerminal key={scope} workspaceId={scope} sessionId={sessionId} />}
             output={
               <CommandOutput
                 key={`${workspaceId ?? "none"}:${outputTask?.id ?? "none"}`}
@@ -4438,7 +4178,7 @@ export function ExtremeCoreView() {
                 }}
                 onOpenLogs={(source) => {
                   if (!workspaceId) return;
-                  setLogSource(workspaceId, source);
+                  useExtremeStore.getState().setLogSource(workspaceId, source);
                   openPaneTab("logs");
                 }}
                 onAskServiceIntent={askServiceIntent}
@@ -4451,62 +4191,27 @@ export function ExtremeCoreView() {
         </div>
       </div>
 
-      {chatSearchOpen && (
-        <ChatSearch
-          entries={workspaceEntries}
-          currentId={workspaceId}
-          onClose={() => setChatSearchOpen(false)}
-          onOpen={(id, messageId) => {
-            setChatSearchOpen(false);
-            setHistoryOpen(false);
-            setSidebarPreview(false);
-            composerFocusOnReturn.current = null;
-            setMainView(null);
-            setAttentionRequest(null);
-            openWorkspace(id);
-            if (useExtremeStore.getState().paneView === "expanded") setPaneView("split");
-            setHistoryFocus(messageId ? {
-              workspaceId: id, messageId, nonce: ++historyLocateNonceRef.current,
-            } : null);
-          }}
-        />
-      )}
-      {/* 任务历史与统一文件预览：都是浮层，挂在最外层，切面板不会把它们带走。 */}
-      <TaskHistoryPanel
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
+      {databaseOpen
+        ? database && databaseToolsOwner === database.owner &&
+          <DatabaseTaskTools task={database} close={() => setDatabaseToolsOwner(null)} />
+        : <TaskToolsPanel tools={taskTools} />}
+      <ConversationOverlays
+        entries={workspaceEntries}
+        workspaceId={workspaceId}
+        filePreview={filePreview}
+        closePreview={() => setFilePreview(null)}
         onPreview={openArtifact}
-        onOpenWorkspace={(id) => {
-          setHistoryOpen(false);
-          setMainView(null);
-          openWorkspace(id);
+        onResume={resumeTask}
+        onFollowUp={followUpTask}
+        onReturn={() => setMainView(null)}
+        onSearchJump={() => {
+          setSidebarPreview(false);
+          composerFocusOnReturn.current = null;
+          setAttentionRequest(null);
+          if (useExtremeStore.getState().paneView === "expanded") setPaneView("split");
         }}
-        onOpenTask={(id, taskId) => {
-          setHistoryOpen(false);
-          setMainView(null);
-          openWorkspace(id);
-          // 切过去之后统一由定位 effect 挂载并滚到消息，同时同步右栏到这次历史执行。
-          historyLocateNonceRef.current += 1;
-          setHistoryFocus({
-            workspaceId: id,
-            taskId,
-            nonce: historyLocateNonceRef.current,
-          });
-        }}
-        onResumeTask={(task, extraInstruction) => {
-          setHistoryOpen(false);
-          setMainView(null);
-          return resumeTask(task, extraInstruction);
-        }}
-        onFollowUpTask={(task, instruction) => {
-          setHistoryOpen(false);
-          setMainView(null);
-          return followUpTask(task, instruction);
-        }}
+        onLocate={setHistoryFocus}
       />
-      {filePreview && (
-        <FilePreviewModal source={filePreview} onClose={() => setFilePreview(null)} />
-      )}
     </div>
     </AutomationChatContext.Provider>
     </DatabaseContext.Provider>

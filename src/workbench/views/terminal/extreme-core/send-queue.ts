@@ -51,6 +51,8 @@ export interface QueuedSend {
   /** 入队时这条对话绑定的服务器（serverId）：派发前要确认没被换绑。 */
   serverId?: string | null;
   text: string;
+  /** An open draft holds this item in FIFO order, including across workspace switches. */
+  editDraft?: string;
   /** 入队那一刻附带的上下文卡片（短引用 / 短终端输出）。 */
   contextCards?: MessageContextCard[];
   /** 入队那一刻选中的附件（顺序即用户勾选顺序）。 */
@@ -72,6 +74,11 @@ export interface QueuedSend {
 }
 
 /** 一条新队列项（补默认 id / 时间 / 错误位）。 */
+// Inline quotes are serialized as text. File attachments and picked resources need a full turn.
+export function queueRequiresTurn(item: Pick<QueuedSend, "attachments" | "picked">): boolean {
+  return item.attachments.length > 0 || item.picked.length > 0;
+}
+
 export function queuedSend(
   input: Omit<QueuedSend, "id" | "createdAt" | "error"> & {
     id?: string;
@@ -84,6 +91,7 @@ export function queuedSend(
     workspaceId: input.workspaceId,
     serverId: input.serverId,
     text: input.text,
+    ...(input.editDraft !== undefined ? { editDraft: input.editDraft } : {}),
     contextCards: input.contextCards,
     attachments: input.attachments,
     selection: input.selection,
@@ -117,7 +125,7 @@ export function nextSend(queue: QueuedSend[], workspaceId: string | null): Queue
   if (!workspaceId) return null;
   for (const item of queue) {
     if (item.workspaceId !== workspaceId) continue;
-    return item.error ? null : item;
+    return item.error || item.editDraft !== undefined ? null : item;
   }
   return null;
 }
@@ -160,7 +168,7 @@ export function updateSendText(queue: QueuedSend[], id: string, text: string): Q
   const next = text.trim();
   if (!next) return queue;
   return queue.map((item) =>
-    item.id === id ? { ...item, text: next, error: null } : item,
+    item.id === id ? { ...item, text: next, editDraft: undefined, error: null } : item,
   );
 }
 

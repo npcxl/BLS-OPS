@@ -89,8 +89,10 @@ export function workFields(providers: ProviderChoice[], mcp?: McpCapabilityState
   setting(
     "maxRounds",
     "最大执行轮数",
-    /最大(?:执行|任务)?轮数|执行轮数|轮数上限|max(?:imum)? rounds/i,
-    numbers(MAX_ROUNDS_OPTIONS, zh ? " 轮" : " rounds"),
+    /最大(?:执行|任务)?轮数|执行轮数|轮数(?:上限|限制)|\d+\s*轮(?:上限|限制)|max(?:imum)? rounds|round limit/i,
+    MAX_ROUNDS_OPTIONS.map(n => n === 0
+      ? opt(0, "不限轮数", "不限|不限制|无限制|不设上限|无限轮|unlimited|no limit")
+      : opt(n, n + (zh ? " 轮" : " rounds"))),
   );
   setting(
     "commandTimeoutSeconds",

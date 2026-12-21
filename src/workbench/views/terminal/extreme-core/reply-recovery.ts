@@ -24,8 +24,8 @@ export function latestCheckpoint(
     serverId: string | null;
   },
 ): TaskCardModel | undefined {
-  if (!/^(?:继续(?:执行|完成|处理)?(?:我(?:的)?|上次|刚才)?(?:未完成的?任务|剩下的任务|剩余任务)?|接着(?:做|执行)|resume|continue)[。.!！]*$/i.test(text.trim())) return;
-  // A new user turn or an unrelated answer ends the scope of a short "continue".
+  // Only a complete request to resume unfinished work may bind to a checkpoint.
+  if (!/^(?:继续(?:执行|完成|处理)?(?:我(?:的)?|上次|刚才)?(?:未完成的?任务|剩下的任务|剩余任务)|resume (?:my |the )?unfinished task)[。.!！]*$/i.test(text.trim())) return;
   for (let i = state.messages.length - 1; i >= 0; i--) {
     const message = state.messages[i];
     if (message.local) continue;

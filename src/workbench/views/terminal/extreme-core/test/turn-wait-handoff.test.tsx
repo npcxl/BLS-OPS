@@ -82,11 +82,14 @@ it("继续只关联当前服务器当前对话最近的未完成任务", () => {
   const state = { workspaceId: "ws-1", serverId: "server-a", messages: [reply], tasks: { [task.id]: task } };
   expect(latestCheckpoint("继续我未完成任务", state)).toBe(task);
   expect(latestCheckpoint("继续未完成的任务", state)).toBe(task);
+  for (const text of ["继续", "重试", "再试一次", "retry", "continue"]) {
+    expect(latestCheckpoint(text, state)).toBeUndefined();
+  }
   expect(latestCheckpoint("继续执行这个按钮是什么意思", state)).toBeUndefined();
-  expect(latestCheckpoint("继续", { ...state, workspaceId: "ws-2" })).toBeUndefined();
-  expect(latestCheckpoint("继续", { ...state, serverId: "server-b" })).toBeUndefined();
-  expect(latestCheckpoint("继续", { ...state, messages: [reply, { ...reply, taskId: "new-task" }] })).toBeUndefined();
-  expect(latestCheckpoint("继续", { ...state, tasks: { [task.id]: { ...task, status: "done" } } })).toBeUndefined();
+  expect(latestCheckpoint("继续未完成的任务", { ...state, workspaceId: "ws-2" })).toBeUndefined();
+  expect(latestCheckpoint("继续未完成的任务", { ...state, serverId: "server-b" })).toBeUndefined();
+  expect(latestCheckpoint("继续未完成的任务", { ...state, messages: [reply, { ...reply, taskId: "new-task" }] })).toBeUndefined();
+  expect(latestCheckpoint("继续未完成的任务", { ...state, tasks: { [task.id]: { ...task, status: "done" } } })).toBeUndefined();
 });
 
 it("只在明确余额不足时提示充值，通用限流和网络错误不暴露接口", () => {

@@ -4,7 +4,7 @@
 //! 切回普通终端、甚至刷新 WebView 都不会打断正在跑的部署命令；前端只订阅
 //! `agent-event` 渲染，并在需要确认时回一个 `agent_approve`。
 //!
-//! 上限：单任务 [`MAX_ROUNDS`] 轮、单命令 [`MAX_COMMAND_SECONDS`] 秒、
+//! 默认不限轮数，可按任务设置轮数预算。单命令 [`MAX_COMMAND_SECONDS`] 秒、
 //! 总计 [`MAX_TOTAL_SECONDS`] 秒；超限以 `failed` 结束并说明停在哪条命令。
 
 mod compaction;
@@ -286,6 +286,7 @@ pub struct AgentInput {
     pub plan_required: bool,
     /// 恢复 / 续跑时带到本轮的计划（用于系统提示词与快照恢复）。
     pub carry_plan: Option<AgentPlan>,
+    /// 0 或缺省不按轮数停止。子调查和自动化任务各自传入独立预算。
     pub max_rounds: Option<u32>,
     /// 单条命令超时（秒）；`None` = 默认 [`MAX_COMMAND_SECONDS`]。
     pub command_timeout_seconds: Option<u64>,
@@ -2834,7 +2835,7 @@ pub(crate) async fn run_loop(
     db: Option<&crate::db::AppDb>,
 ) -> Result<String, StopReason> {
     let started = Instant::now();
-    let rounds = input.max_rounds.unwrap_or(MAX_ROUNDS).clamp(1, 80);
+    let rounds = input.max_rounds.unwrap_or(MAX_ROUNDS);
     // 备份策略在运行开始时定下来：中途改权限页不影响已发起的任务。
     let backup_policy = BackupPolicy {
         before_write: input.backup_before_write,
@@ -2924,8 +2925,11 @@ pub(crate) async fn run_loop(
 
     // The final child turn may only report already collected evidence.
     // It cannot start another tool batch or extend the wall-clock deadline.
-    for round in 0..rounds + u32::from(input.child_run) {
-        let summary_only = round == rounds;
+    for round in 0u32.. {
+        let summary_only = input.child_run && rounds != 0 && round == rounds;
+        if rounds != 0 && round >= rounds && !summary_only {
+            break;
+        }
         if handle.is_cancelled() {
             return Err(StopReason::Cancelled(
                 "已停止（收到停止标记，当前命令已结束）".to_string(),

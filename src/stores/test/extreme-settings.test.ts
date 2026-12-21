@@ -66,14 +66,14 @@ describe("超能设置 store", () => {
 
   it("恢复默认写回全部默认值", () => {
     useExtremeSettingsStore.getState().update({
-      planCard: "collapsed",
+      planCard: "expand",
       toolDetails: "expanded",
       motion: "reduced",
       followLatest: false,
     });
     useExtremeSettingsStore.getState().reset();
     const state = useExtremeSettingsStore.getState();
-    expect(state.planCard).toBe("expand");
+    expect(state.planCard).toBe("collapsed");
     expect(state.toolDetails).toBe("collapsed");
     expect(state.motion).toBe("system");
     expect(state.followLatest).toBe(true);

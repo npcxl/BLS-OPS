@@ -115,6 +115,7 @@ export default {
   "选择或添加数据库连接，开始运维对话。": "Select or add a database connection to start a chat.",
   "没有对应驱动时，可返回服务器列表，在安装了数据库客户端的服务器上通过对话运维。": "For other engines, return to the server list and chat on a server with the database client installed.",
   "已达到本轮操作上限，请核对结果后继续。": "Operation limit reached. Check the results before continuing.",
+  "同一数据库操作连续返回相同结果，已停止重复调用。请核对结果后继续。": "The same database operation kept returning identical results. Repeated calls have stopped. Review the results before continuing.",
   "已停止，请核实已发出的操作是否生效。": "Stopped. Verify the outcome of any operations already sent.",
   "检查键数量和过期时间分布": "Inspect key counts and TTL distribution",
   "列出数据库和表": "List databases and tables",
@@ -1148,7 +1149,6 @@ export default {
   "CPU、内存、磁盘与关键服务": "CPU, memory, disk and key services",
   "排查最近的错误日志": "Check the latest error logs",
   "定位报错并说明原因": "Locate the error and explain it",
-  "生成更新部署计划": "Generate an update plan",
   "只生成计划，不执行": "Plan only — nothing runs",
   "输出偏好": "Output style",
   "清空对话": "Clear conversation",
@@ -2769,6 +2769,8 @@ export default {
   "{{n}} 条消息": "{{n}} messages",
   "其余 {{n}} 条对话": "{{n}} more conversations",
   "BLS-OPS 对话备份": "BLS-OPS Chat Archive",
+  "正在编辑，这条消息将在保存后恢复排队": "Editing · This message will rejoin the queue when saved",
+  "编辑中": "Editing",
   "编辑排队消息": "Edit queued message",
   "变更文件": "Changed files",
   "正在上传附件，上传完成后将自动发送；你也可以先切换到其他对话操作。":
@@ -2856,8 +2858,9 @@ export default {
     "Default behavior when sending while a task is running; still switchable per message in the composer.",
   "排队等待完成": "Queue until finished",
   "最大执行轮数": "Max execution rounds",
-  "单次任务最多自动执行多少轮工具调用；简单巡检可调小，复杂部署可调大。":
-    "Maximum automatic tool-call rounds per task; lower for quick checks or raise for complex deployments.",
+  "不限轮数": "Unlimited rounds",
+  "默认不限轮数，可随时停止。服务器对话仍有 30 分钟的单任务时限，长任务可能消耗更多 Token。":
+    "No round limit by default. You can stop at any time. Server tasks still have a 30-minute time limit. Long tasks may use more tokens.",
   "{{n}} 轮": "{{n}} rounds",
   "单条命令超时": "Command timeout",
   "单条远程命令的最长运行时间；构建或大文件解压可适当调长。":
@@ -3029,6 +3032,8 @@ export default {
   "标准输出": "Standard output",
   "回到最新": "Jump to latest",
   "对话中未找到该步骤记录": "This step was not found in the conversation",
+  "结束后发送": "Send after turn",
+  "含引用材料，将在本轮完成后发送": "Includes selected context. Sends after the current turn.",
   "有附件，将在本轮完成后发送": "Attachments included — will send after the current run finishes",
   "恢复到输入框": "Restore to input",
   "当前对话有 {{count}} 项待审批操作，请直接点击对应审批卡表态。":

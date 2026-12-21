@@ -18,7 +18,12 @@ describe("Work send policy", () => {
   it("pending questions block steering for their own task only", () => {
     expect(needsDecision(task, messages, false)).toBe(true);
     expect(needsDecision({ ...task, id: "other" }, messages, false)).toBe(false);
-    expect(turnInProgress({ ...task, status: "waiting" })).toBe(true);
+    for (const status of ["waiting", "confirming", "inspecting", "running", "verifying"] as const) {
+      expect(turnInProgress({ ...task, status })).toBe(true);
+    }
+    for (const status of ["done", "failed", "interrupted", "cancelled"] as const) {
+      expect(turnInProgress({ ...task, status })).toBe(false);
+    }
     expect(runningSendMode("steer", needsDecision(task, messages, false), false, true)).toBe("queue");
   });
 

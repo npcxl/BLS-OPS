@@ -579,12 +579,15 @@ pub fn security_action(
     state: State<'_, AppState>,
     id: String,
     action: String,
+    revision: Option<String>,
 ) -> Result<(), String> {
     ipc((|| {
         let mut c = state.db.open()?;
         let t = c.transaction()?;
         let now = AppDb::now();
-        if matches!(action.as_str(), "pause" | "remove") {
+        if action == "retry" {
+            worker::retry(&t, &state.watch_polls, &id, revision.as_deref().context("缺少值守版本")?)?;
+        } else if matches!(action.as_str(), "pause" | "remove") {
             let server: String = t.query_row(
                 "SELECT server_id FROM security_watch WHERE id=?1",
                 [&id],
@@ -663,7 +666,8 @@ fn rows(c: &Connection, sql: &str) -> Result<Vec<Value>> {
 fn watch_rows(c: &Connection) -> Result<Vec<Value>> {
     rows(c,"SELECT json_object('id',id,'serverId',server_id,'path',path,'source',source,
             'enabled',enabled,'threshold',threshold,'ai',ai!='','mail',mail,'lastRead',last_read,'issue',issue,
-            'channels',json(channels),'lastEvent',last_event,
+            'channels',json(channels),'lastEvent',last_event,'lastLogAt',json_extract(cursor,'$.lastLogAt'),
+            'lastAttempt',last_attempt,
             'database',json(CASE WHEN source='database' THEN cursor END),'revision',revision,
             'wafReady',json_extract(cursor,'$.wafReady'),'checked',json_extract(cursor,'$.checked'),'faults',json_extract(cursor,'$.faults')) FROM security_watch ORDER BY enabled DESC,path")
 }
@@ -672,7 +676,13 @@ fn watch_rows(c: &Connection) -> Result<Vec<Value>> {
 pub fn security_snapshot(state: State<'_, AppState>) -> Result<Value, String> {
     ipc((|| {
         let c = state.db.open()?;
-        let watches = watch_rows(&c)?;
+        let mut watches = watch_rows(&c)?;
+        {
+            let active = state.watch_polls.lock().unwrap_or_else(|e| e.into_inner());
+            for watch in &mut watches {
+                watch["collecting"] = json!(active.contains(watch["id"].as_str().unwrap_or_default()));
+            }
+        }
         let incidents=rows(&c,"SELECT json_object('id',i.id,'serverId',i.server_id,'watchId',i.watch_id,
             'signal',signal,'ip',address,'basis',basis,'site',site,'route',route,'severity',severity,'status',status,
             'count',count,'firstSeen',first_seen,'lastSeen',last_seen,'mutedUntil',muted_until,'evidence',json(evidence),

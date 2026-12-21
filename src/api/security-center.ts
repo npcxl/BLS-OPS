@@ -42,6 +42,9 @@ export interface Watch extends Omit<WatchRequest, "ai" | "source"> {
   enabled: number;
   ai: number;
   lastRead: number;
+  lastLogAt?: number | null;
+  lastAttempt?: number;
+  collecting?: boolean;
   lastEvent: number;
   issue: string;
   checked?: number | null;
@@ -149,6 +152,7 @@ export const securityApi = {
   watch: (input: WatchRequest) => invoke<{ id: string }>("security_watch", { input, once: false }),
   exportNode: (input: WatchRequest) => invoke<string>("security_export_node", { input }),
   action: (id: string, action: string) => invoke<void>("security_action", { id, action }),
+  retryWatch: (id: string, revision: string) => invoke<void>("security_action", { id, revision, action: "retry" }),
   previewMail: (incidentId?: string) =>
     invoke<{ subject: string; html: string }>("security_mail_preview", { incidentId: incidentId ?? null }),
   mail: (action: "save" | "test" | "remove", settings?: MailSettings, password?: string) =>

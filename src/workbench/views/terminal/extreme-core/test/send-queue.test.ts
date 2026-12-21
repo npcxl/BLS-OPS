@@ -32,6 +32,16 @@ function item(workspaceId: string, text: string, id?: string) {
 }
 
 describe("发送队列", () => {
+  it("编辑期间暂停本对话队首，保存后只派发新内容", () => {
+    const draft = { ...item("a", "原文", "edit"), editDraft: "" };
+    const queue = [draft, item("a", "后续"), item("b", "其他对话")];
+    expect(nextSend(queue, "a")).toBeNull();
+    expect(nextSend(queue, "b")?.text).toBe("其他对话");
+    const saved = updateSendText(queue, draft.id, "修改后\n第二行");
+    expect(nextSend(saved, "a")?.text).toBe("修改后\n第二行");
+    expect(nextSend(removeSend(saved, draft.id), "a")?.text).toBe("后续");
+  });
+
   it("同一对话连续两条都保留，且保持提交顺序", () => {
     const a1 = item("ws-a", "第一条", "q1");
     const a2 = item("ws-a", "第二条", "q2");

@@ -19,7 +19,7 @@ export type NewTaskPane = "open" | "closed";
 export type SendShortcut = "enter" | "mod-enter";
 export type SendWhileRunningMode = "steer" | "queue";
 
-export const MAX_ROUNDS_OPTIONS = [15, 25, 40, 60] as const;
+export const MAX_ROUNDS_OPTIONS = [0, 15, 25, 40, 60] as const;
 export const COMMAND_TIMEOUT_OPTIONS = [120, 300, 600, 1200] as const;
 export const APPROVAL_TIMEOUT_OPTIONS = [300, 900, 1800, 0] as const;
 
@@ -31,7 +31,7 @@ export interface NotificationSettings {
 }
 
 export interface ExtremeSettings {
-  version: 1;
+  version: 2;
   defaultContext: ContextMode;
   defaultOutput: OutputStyle;
   replyLanguage: ReplyLanguage;
@@ -43,7 +43,7 @@ export interface ExtremeSettings {
   defaultBudget: number | null;
   /** 默认思考档（新任务继承；`auto` = 供应商默认）。 */
   defaultEffort: EffortChoice;
-  /** 单任务最大执行轮数。 */
+  /** 0 表示不按轮数停止。 */
   maxRounds: number;
   childProviderId: string;
   childModel: string;
@@ -69,7 +69,7 @@ export interface ExtremeSettings {
 }
 
 export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
-  version: 1,
+  version: 2,
   defaultContext: "session",
   defaultOutput: "auto",
   replyLanguage: "auto",
@@ -77,7 +77,7 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
   sendWhileRunning: "queue",
   defaultBudget: null,
   defaultEffort: "auto",
-  maxRounds: 40,
+  maxRounds: 0,
   childProviderId: "",
   childModel: "",
   autoReconnect: true,
@@ -86,7 +86,7 @@ export const DEFAULT_EXTREME_SETTINGS: ExtremeSettings = {
   databaseTimeoutSeconds: 30,
   databaseConfirmRead: true,
   approvalTimeoutSeconds: 300,
-  planCard: "expand",
+  planCard: "collapsed",
   toolDetails: "collapsed",
   notifications: { enabled: true, approval: true, success: true, failed: true },
   soundMode: "all",
@@ -114,7 +114,7 @@ function normalize(raw: unknown): ExtremeSettings {
   const value = (raw ?? {}) as Partial<ExtremeSettings>;
   const notifications = (value.notifications ?? {}) as Partial<NotificationSettings>;
   return {
-    version: 1,
+    version: 2,
     defaultContext: CONTEXTS.includes(value.defaultContext as ContextMode)
       ? (value.defaultContext as ContextMode)
       : DEFAULT_EXTREME_SETTINGS.defaultContext,
@@ -136,10 +136,12 @@ function normalize(raw: unknown): ExtremeSettings {
     defaultEffort: EFFORTS.includes(value.defaultEffort as EffortChoice)
       ? (value.defaultEffort as EffortChoice)
       : "auto",
-    maxRounds:
-      typeof value.maxRounds === "number" && Number.isFinite(value.maxRounds)
-        ? Math.max(5, Math.min(80, Math.round(value.maxRounds)))
-        : DEFAULT_EXTREME_SETTINGS.maxRounds,
+    // v1 的默认档和最高档随新默认值升级。v2 用户主动选择的相同档位仍然有效。
+    maxRounds: value.version !== 2 && (value.maxRounds === 40 || value.maxRounds === 60)
+      ? 0
+      : typeof value.maxRounds === "number" && Number.isInteger(value.maxRounds) &&
+        value.maxRounds > 0 && value.maxRounds <= 0xffff_ffff
+        ? value.maxRounds : DEFAULT_EXTREME_SETTINGS.maxRounds,
     commandTimeoutSeconds:
       typeof value.commandTimeoutSeconds === "number" && Number.isFinite(value.commandTimeoutSeconds)
         ? Math.max(30, Math.min(3600, Math.round(value.commandTimeoutSeconds)))
@@ -155,7 +157,7 @@ function normalize(raw: unknown): ExtremeSettings {
           ? 0
           : Math.max(60, Math.min(24 * 3600, Math.round(value.approvalTimeoutSeconds)))
         : DEFAULT_EXTREME_SETTINGS.approvalTimeoutSeconds,
-    planCard: value.planCard === "collapsed" ? "collapsed" : "expand",
+    planCard: value.planCard === "expand" ? "expand" : "collapsed",
     toolDetails: value.toolDetails === "expanded" ? "expanded" : "collapsed",
     notifications: {
       // 缺字段按开启：升级前的用户没关过通知。
@@ -213,7 +215,7 @@ const initial = readStored();
 export const useExtremeSettingsStore = create<ExtremeSettingsState>()((set, get) => ({
   ...initial,
   update: (patch) => {
-    const next: ExtremeSettings = normalize({ ...get(), ...patch, version: 1 });
+    const next: ExtremeSettings = normalize({ ...get(), ...patch, version: 2 });
     writeStored(next);
     set(next);
   },
@@ -221,7 +223,7 @@ export const useExtremeSettingsStore = create<ExtremeSettingsState>()((set, get)
     const next: ExtremeSettings = normalize({
       ...get(),
       notifications: { ...get().notifications, ...patch },
-      version: 1,
+      version: 2,
     });
     writeStored(next);
     set(next);

@@ -116,6 +116,7 @@ function TaskSidebarInner({
   hidden = false,
   onShowChat,
   onOpenHistory,
+  taskTools,
   onOpenAutomations,
   automationJobs,
   automationOpen,
@@ -165,6 +166,7 @@ function TaskSidebarInner({
   onShowChat?: () => void;
   /** 打开历史任务与产物面板（反重力 Inbox / History 入口）。 */
   onOpenHistory?: () => void;
+  taskTools?: React.ReactNode;
   onOpenAutomations?: (id: string | null) => void;
   automationJobs?: Automation[];
   automationOpen?: boolean;
@@ -571,6 +573,7 @@ function TaskSidebarInner({
               <span className="truncate">{t("新聊天")}</span>
               <Pencil size={16} className="shrink-0 text-fg-muted transition-colors group-hover:text-fg" />
             </button>
+            {taskTools}
           </div>
           {onOpenAutomations && <AutomationMenu jobs={automationJobs ?? []} open={!!automationOpen}
             onSelect={onOpenAutomations} />}

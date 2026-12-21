@@ -749,14 +749,14 @@ export function ExtremeSettingsPage({
           />
           <Row
             label={t("最大执行轮数")}
-            hint={t("单次任务最多自动执行多少轮工具调用；简单巡检可调小，复杂部署可调大。")}
+            hint={t("默认不限轮数，可随时停止。服务器对话仍有 30 分钟的单任务时限，长任务可能消耗更多 Token。")}
           >
             <SelectBox
               testId="max-rounds"
               value={settings.maxRounds}
               options={MAX_ROUNDS_OPTIONS.map((n) => ({
                 value: n,
-                label: t("{{n}} 轮", { n }),
+                label: n === 0 ? t("不限轮数") : t("{{n}} 轮", { n }),
               }))}
               onChange={(value: number) => settings.update({ maxRounds: value })}
             />

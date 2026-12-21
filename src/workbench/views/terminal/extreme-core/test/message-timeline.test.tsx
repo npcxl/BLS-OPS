@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import type { ExtremeMessage } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
-import { AgentActivity } from "../AgentActivity";
+import { TurnReceipt } from "../TurnReceipt";
 import { MessageList } from "../MessageList";
 import type { DeployStep } from "../deploy-plan";
 import { finishToolBatch, type MessagePart } from "../message-parts";
@@ -259,6 +259,21 @@ it("renders the AI question card inline after its prose", async () => {
   } finally {
     await view.cleanup();
     await i18n.changeLanguage(language);
+  }
+});
+
+it.each(["task-1", undefined])("旧记录只在命令片段关联任务时不再追加步骤，提问任务 ID 为 %s", async taskId => {
+  const view = await render([
+    { id: "ask", role: "user", taskId, text: "检查配置" },
+    { id: "reply", role: "assistant", text: "", parts: [
+      { kind: "step", id: "s0", taskId: "task-1", stepIndex: 0, label: "检查 Nginx 配置" },
+    ] },
+  ]);
+  try {
+    expect(view.holder.querySelectorAll("[data-step-part]")).toHaveLength(1);
+    expect(view.holder.querySelector("[data-turn-receipt]")).toBeNull();
+  } finally {
+    await view.cleanup();
   }
 });
 
@@ -989,12 +1004,14 @@ it("成功写入的产物标明来源，预览打开原文件，过期记录不�
   const onPreview = vi.fn();
   const files = (stale: boolean) => {
     const step = stepOf({ sourceTool: "write_file", remotePath: artifact.path, stale });
-    return <AgentActivity hideSteps task={{ ...taskOf([step]), artifacts: [artifact] }} onPreview={onPreview} />;
+    return <TurnReceipt hideSteps task={{ ...taskOf([step]), artifacts: [artifact] }} onPreview={onPreview} />;
   };
   try {
     await view.rerender(files(false));
+    expect(view.holder.textContent).not.toContain("本次写入");
+    await act(async () => view.holder.querySelector<HTMLButtonElement>("[data-turn-receipt] button")!.click());
     expect(view.holder.textContent).toContain("本次写入");
-    const preview = view.holder.querySelector<HTMLButtonElement>("button")!;
+    const preview = view.holder.querySelector<HTMLButtonElement>('[aria-label^="预览文件"]')!;
     expect(preview.textContent).toContain("预览");
     expect(preview.title).toBe(artifact.path);
     await act(async () => preview.click());

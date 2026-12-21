@@ -34,6 +34,7 @@ const localVerb =
   /设置|切换|改成|改为|改到|调整|开启|启用|打开|关闭|关掉|禁用|停用|配置|设为|调到|设成|设到|修改|隐藏|显示|收起|展开|允许|禁止|添加|新增|移除|删除|重命名|改名|重置|换成|set\b|switch|enable|disable|turn (?:on|off)|rename|change|update\b/i;
 const query = /查看|显示当前|查一下|是什么|多少|是否|开着|现在是|[?？]|show\b|what is/i;
 const numeric = /(\d+(?:\.\d+)?)\s*(小时|分钟|分|秒|天|轮|%|[kKmM]\b|minutes?|seconds?|hours?|days?)?/i;
+const removeRoundLimit = /(?:取消|去掉|移除|解除|关闭)\s*(?:(?:AI|Work)?\s*(?:对话|任务|执行)的?)?(?:最大)?(?:执行|任务)?(?:轮数|\d+\s*轮(?:限制|上限))|(?:轮数|\d+\s*轮)(?:的?限制|上限)?\s*(?:去掉|移除|取消|解除|关闭)|(?:remove|disable|turn off) (?:the )?(?:\d+[- ]?)?round limit/i;
 
 export function memoryDraft(raw: string): Extract<Surface, { page: "memory" }> | undefined {
   const match = raw
@@ -158,7 +159,7 @@ export interface Edit {
 export function routineEdits(text: string, edits: Edit[], fields: Field[]) {
   if (
     forbidden.test(text) ||
-    !localVerb.test(text) ||
+    !(localVerb.test(text) || removeRoundLimit.test(text)) ||
     /[?？\n\x60]|不要|不用|别|不想|确认|预览|示例|解释|分析|检查|查看|如果|假如|是否|能否|怎么|如何|为什么|暂不|先不|只读|建议|取消|待定|演示|之后|之前|[吗么呢]|(?:开启|关闭|启用|禁用)后|\b(?:if|would|could|why|how|not|don't|preview|confirm|before|after|example|explain)\b/i.test(
       text,
     )
@@ -174,6 +175,8 @@ export function routineEdits(text: string, edits: Edit[], fields: Field[]) {
 }
 export function proposedValue(field: Field, raw: string): Field["current"] | undefined {
   const value = raw.replace(field.match, " ").toLowerCase().trim();
+  if (field.id === "maxRounds" && (removeRoundLimit.test(raw) ||
+      /(?:改为|改成|设为|设置为|设成|调到|to)\s*(?:不限|无限|不限制|不设上限|unlimited|no limit)/i.test(raw))) return 0;
   if (field.id === "replyLanguage" && /中文|英文/.test(raw))
     return /中文/.test(raw) && /英文/.test(raw) ? undefined : /中文/.test(raw) ? "zh" : "en";
   if (field.id === "provider") {
@@ -228,7 +231,7 @@ export function parseFields(text: string, fields: Field[]) {
   )
     return;
   const read = query.test(text) && !/修改|改成|设为|改为|设置为/.test(text);
-  if (!read && !localVerb.test(text)) return;
+  if (!read && !localVerb.test(text) && !removeRoundLimit.test(text)) return;
   const edits: Edit[] = [];
   for (const part of text.split(/[，,；;。\n]|(?:并且|同时|然后)/)) {
     for (const field of fields) {

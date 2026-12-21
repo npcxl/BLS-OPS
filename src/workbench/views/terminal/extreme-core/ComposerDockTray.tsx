@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowUp,
@@ -14,13 +15,15 @@ import {
 import { Tooltip } from "@/components/ui/tooltip";
 import type { AgentPlan, AgentPlanStep } from "@/api/types/agent";
 import { cn } from "@/lib/cn";
-import { queuePreview, type QueuedSend } from "./send-queue";
+import { SendFailure } from "./composer/SendFailure";
+import { queueRequiresTurn, queuePreview, type QueuedSend } from "./send-queue";
 import { isTerminal, type TaskStatus } from "./task";
 import { planStageLabel } from "./run-state";
 import { ExtremeIconButton } from "./ExtremeIconButton";
 import { PlanStepMark } from "./view/ChatStatusMark";
+import { TaskSteps } from "./TaskSteps";
+import type { DeployStep } from "./deploy-plan";
 import { PlanOutline, planOutline } from "./view/PlanOutline";
-import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { FileKindIcon } from "./FileKindIcon";
 
 export type ComposerDockTab = "plan" | "queue" | "changes";
@@ -95,7 +98,13 @@ export interface ComposerDockTrayProps {
   /** 当前对话的最近一版执行计划（任务列表）。 */
   planCard: { taskId: string; plan: AgentPlan } | null;
   planTaskStatus?: TaskStatus;
-  planOperations?: readonly import("./deploy-plan").DeployStep[];
+  planOperations?: readonly DeployStep[];
+  deployment?: {
+    taskId: string;
+    steps: DeployStep[];
+    executing: boolean;
+    onConfirm?: () => void;
+  };
   onFocusStep?: (taskId: string, planStepId: string) => void;
   /** 当前对话的排队消息。 */
   queueItems: QueuedSend[];
@@ -104,6 +113,8 @@ export interface ComposerDockTrayProps {
   onMoveUp: (id: string) => void;
   onEdit: (item: QueuedSend) => void;
   /** 原地编辑队列消息正文（保留队列位置与附件快照）；不传时回退到 onEdit。 */
+  sendingId?: string;
+  onDraftChange?: (id: string, draft?: string) => void;
   onInlineEdit?: (id: string, text: string) => void;
   onDrop: (id: string) => void;
   onRetry: (id: string) => void;
@@ -126,9 +137,10 @@ export interface ComposerDockTrayProps {
 export function ComposerDockTray({
   workspaceId,
   foregroundEnqueueNonce,
-  planCard,
-  planTaskStatus,
-  planOperations = [],
+  deployment,
+  planCard: nativePlan,
+  planTaskStatus: nativeStatus,
+  planOperations: nativeOperations = [],
   onFocusStep,
   queueItems,
   running = false,
@@ -136,6 +148,8 @@ export function ComposerDockTray({
   onMoveUp,
   onEdit,
   onInlineEdit,
+  sendingId,
+  onDraftChange,
   onDrop,
   onRetry,
   onSteerNow,
@@ -145,14 +159,16 @@ export function ComposerDockTray({
   onOpenChangesPane,
 }: ComposerDockTrayProps) {
   const { t } = useTranslation();
+  const planCard = deployment ? null : nativePlan;
+  const planTaskStatus = deployment ? (deployment.executing ? "running" : "confirming") : nativeStatus;
+  const planOperations = deployment ? [] : nativeOperations;
   const activeSteps = useMemo(
     () => (planCard ? planCard.plan.steps.filter((step) => !step.superseded) : []),
     [planCard],
   );
   const outline = useMemo(() => planCard && planOutline(planCard.plan), [planCard]);
-  const showDetails = useExtremeSettingsStore(s => s.toolDetails === "expanded");
 
-  const hasPlan = Boolean(planCard && activeSteps.length > 0);
+  const hasPlan = Boolean(deployment?.steps.length || (planCard && activeSteps.length > 0));
   const hasQueue = queueItems.length > 0;
   const resolvedChangedFiles = changedFiles ?? [];
   const effectiveChangesCount =
@@ -160,12 +176,13 @@ export function ComposerDockTray({
   const canExpandChanges = resolvedChangedFiles.length > 0;
   const hasChanges =
     effectiveChangesCount > 0 && Boolean(canExpandChanges || onOpenChangesPane);
-  const planTaskId = planCard?.taskId ?? "";
+  const planTaskId = deployment?.taskId ?? planCard?.taskId ?? "";
 
+  const autoExpandPlan = useExtremeSettingsStore(s => s.planCard === "expand");
   const defaultPlanExpanded = (taskId: string) => {
     const known = taskId ? savedPlanCollapsed(taskId) : undefined;
     if (known !== undefined) return !known;
-    return showDetails && Boolean(planTaskStatus && !isTerminal(planTaskStatus));
+    return autoExpandPlan && Boolean(planTaskStatus && !isTerminal(planTaskStatus));
   };
 
   const [activeTab, setActiveTab] = useState<ComposerDockTab>(() =>
@@ -176,10 +193,16 @@ export function ComposerDockTray({
     if (hasPlan) return defaultPlanExpanded(planTaskId);
     return false;
   });
-  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
-  const [editingQueueDraft, setEditingQueueDraft] = useState("");
+  const [localEdit, setLocalEdit] = useState<{id: string; text: string} | null>(null);
+  const editingItem = queueItems.find(item => onDraftChange ? item.editDraft !== undefined : item.id === localEdit?.id);
+  const editingQueueId = editingItem?.id;
+  const editingQueueDraft = editingItem?.editDraft ?? localEdit?.text ?? "";
+  const editDraft = (id: string, text?: string) => {
+    if (onDraftChange) onDraftChange(id, text);
+    else setLocalEdit(text === undefined ? null : { id, text });
+  };
   const [notesOpen, setNotesOpen] = useState(false);
-  const queueInputRef = useRef<HTMLInputElement>(null);
+  const queueInputRef = useRef<HTMLTextAreaElement>(null);
   const notesWrapRef = useRef<HTMLDivElement>(null);
   /** 任务列表 / 队列列表内部滚动容器：步骤推进或新消息入队时自动跟进，且不干扰外层聊天滚动。 */
   const planListRef = useRef<HTMLUListElement>(null);
@@ -191,31 +214,19 @@ export function ComposerDockTray({
   const prevForegroundEnqueueNonceRef = useRef(foregroundEnqueueNonce);
   const prevQueueCountRef = useRef(queueItems.length);
   const prevPlanTaskIdRef = useRef(planTaskId);
-  /** 用户是否已手动选定过页签：非前台入队（后台入队 / 新计划 / 切对话）不抢占用户当前选择。 */
-  const userSelectedTabRef = useRef<ComposerDockTab | null>(null);
-
-  // 正在行内编辑的队列项如果已被自动派发或删除，自动退出编辑态。
   useEffect(() => {
-    if (!editingQueueId) return;
-    if (!queueItems.some((item) => item.id === editingQueueId)) {
-      setEditingQueueId(null);
-      setEditingQueueDraft("");
-    }
-  }, [editingQueueId, queueItems]);
-
-  useEffect(() => {
-    if (!editingQueueId) return;
+    if (!editingQueueId || !expanded || activeTab !== "queue") return;
     const input = queueInputRef.current;
     if (!input) return;
     input.focus();
-    input.select();
-  }, [editingQueueId]);
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, [editingQueueId, expanded, activeTab]);
 
   // 统一协调页签切换与回退：
   // 1) 切对话只同步引用并校验当前页签是否仍可用，不抢切用户已选页签；
   // 2) 仅当前台明确入队（foregroundEnqueueNonce 递增；或未传该 prop 时同对话队列增长）才切到「队列消息」并展开；
   // 3) 后台入队、新计划到达只更新数据与计数；仅当当前页签不可用时才回退到可用项。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const workspaceChanged = prevWorkspaceIdRef.current !== workspaceId;
     const prevQueue = prevQueueCountRef.current;
     const prevPlan = prevPlanTaskIdRef.current;
@@ -238,57 +249,31 @@ export function ComposerDockTray({
         setExpanded(defaultPlanExpanded(planTaskId));
       } else if (canExpandChanges) {
         setActiveTab("changes");
-        setExpanded(true);
+        setExpanded(false);
       } else {
         setExpanded(false);
       }
     };
 
-    if (workspaceChanged) {
-      setNotesOpen(false);
-      if (foregroundEnqueueNonce !== undefined && foregroundEnqueueNonce !== prevNonce && hasQueue) {
-        setActiveTab("queue");
-        setExpanded(true);
-        return;
-      }
-      if (!tabAvailable(activeTab)) {
-        fallbackToAvailable();
-      }
-      return;
-    }
-
-    const explicitForegroundEnqueue =
-      foregroundEnqueueNonce !== undefined
-        ? foregroundEnqueueNonce !== prevNonce && hasQueue
-        : queueItems.length > prevQueue;
-
-    if (explicitForegroundEnqueue) {
+    if (workspaceChanged || prevPlan !== planTaskId) setNotesOpen(false);
+    const foreground = foregroundEnqueueNonce !== undefined
+      ? foregroundEnqueueNonce !== prevNonce
+      : !workspaceChanged && queueItems.length > prevQueue;
+    if (hasQueue && foreground) {
       setActiveTab("queue");
       setExpanded(true);
-      return;
-    }
-
-    if (prevPlan !== planTaskId) {
-      setNotesOpen(false);
-      if (!tabAvailable(activeTab)) {
-        fallbackToAvailable();
-      } else if (
-        hasPlan &&
-        activeTab === "plan" &&
-        userSelectedTabRef.current === null
-      ) {
-        setExpanded(defaultPlanExpanded(planTaskId));
-      }
-      return;
-    }
-
-    if (!tabAvailable(activeTab)) {
+    } else if (!tabAvailable(activeTab)) {
       fallbackToAvailable();
+    } else if (activeTab === "plan") {
+      // Apply this task’s preference before painting, including switches between
+      // two conversations where the plan tab stays mounted.
+      setExpanded(defaultPlanExpanded(planTaskId));
     }
   }, [
     workspaceId,
     foregroundEnqueueNonce,
     queueItems.length,
+    autoExpandPlan,
     planTaskId,
     planTaskStatus,
     hasPlan,
@@ -315,12 +300,6 @@ export function ComposerDockTray({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [notesOpen]);
-
-  // Automatic expansion follows this plan's own status until the user chooses.
-  useEffect(() => {
-    if (!hasPlan || hasQueue || activeTab !== "plan" || savedPlanCollapsed(planTaskId) !== undefined) return;
-    setExpanded(defaultPlanExpanded(planTaskId));
-  }, [planTaskId, planTaskStatus, hasPlan, hasQueue, activeTab, showDetails]);
 
   const prevQueueLenForScrollRef = useRef(queueItems.length);
   const activeStepId = currentAttentionStep(activeSteps)?.id ?? null;
@@ -359,11 +338,11 @@ export function ComposerDockTray({
   useEffect(() => {
     const prev = prevQueueLenForScrollRef.current;
     prevQueueLenForScrollRef.current = queueItems.length;
-    if (queueItems.length > prev && expanded) {
+    if (queueItems.length > prev && expanded && !editingQueueId) {
       const list = queueListRef.current;
       if (list) list.scrollTop = list.scrollHeight;
     }
-  }, [queueItems.length, expanded]);
+  }, [queueItems.length, expanded, editingQueueId]);
 
   if (!hasPlan && !hasQueue && !hasChanges) return null;
 
@@ -395,8 +374,10 @@ export function ComposerDockTray({
     operationCounts.set(step.planStepId, (operationCounts.get(step.planStepId) ?? 0) + 1);
   }
   const operationCount = [...operationCounts.values()].reduce((sum, n) => sum + n, 0);
-  const doneCount = outline?.done ?? 0;
-  const totalCount = outline?.groups.length ?? 0;
+  const doneCount = deployment?.steps.filter(step => step.state === "success").length ?? outline?.done ?? 0;
+  const totalCount = deployment?.steps.length ?? outline?.groups.length ?? 0;
+  const canConfirm = deployment && !deployment.executing && deployment.onConfirm &&
+    deployment.steps.length > 0 && deployment.steps.every(step => step.state === "pending");
   const skippedCount = activeSteps.filter((step) => step.state === "skipped").length;
   const taskEnded = planTaskStatus ? isTerminal(planTaskStatus) : true;
   const attentionStep = currentAttentionStep(activeSteps);
@@ -414,7 +395,9 @@ export function ComposerDockTray({
   const needsCheckAttention = Boolean(hasPlan && taskEnded && attentionStep);
   const queueHasError = queueItems.some((item) => Boolean(item.error));
   const cleanWaiting = waitingLabel?.trim() || "";
-  const queueStatusText = queueHasError
+  const queueStatusText = editingQueueId
+    ? t("正在编辑，这条消息将在保存后恢复排队")
+    : queueHasError
     ? t("有消息发送失败，请重试")
     : running
       ? cleanWaiting
@@ -424,7 +407,6 @@ export function ComposerDockTray({
 
   const handlePlanTabClick = () => {
     if (!hasPlan) return;
-    userSelectedTabRef.current = "plan";
     if (effectiveTab === "plan") {
       const next = !expanded;
       setExpanded(next);
@@ -438,7 +420,6 @@ export function ComposerDockTray({
 
   const handleQueueTabClick = () => {
     if (!hasQueue) return;
-    userSelectedTabRef.current = "queue";
     if (effectiveTab === "queue") {
       setExpanded((prev) => !prev);
     } else {
@@ -453,7 +434,6 @@ export function ComposerDockTray({
       onOpenChangesPane?.();
       return;
     }
-    userSelectedTabRef.current = "changes";
     if (effectiveTab === "changes") {
       setExpanded((prev) => !prev);
     } else {
@@ -463,29 +443,23 @@ export function ComposerDockTray({
   };
 
   const startInlineEdit = (item: QueuedSend) => {
+    if (editingQueueId || sendingId === item.id) return;
     if (!onInlineEdit) {
       onEdit(item);
       return;
     }
-    setEditingQueueId(item.id);
-    setEditingQueueDraft(item.text);
+    editDraft(item.id, item.text);
   };
 
   const cancelInlineEdit = () => {
-    setEditingQueueId(null);
-    setEditingQueueDraft("");
+    if (editingQueueId) editDraft(editingQueueId);
   };
 
   const commitInlineEdit = () => {
-    if (!editingQueueId || !onInlineEdit) {
-      cancelInlineEdit();
-      return;
-    }
     const next = editingQueueDraft.trim();
-    const id = editingQueueId;
-    setEditingQueueId(null);
-    setEditingQueueDraft("");
-    if (next) onInlineEdit(id, next);
+    if (!editingQueueId || !onInlineEdit || !next) return;
+    onInlineEdit(editingQueueId, next);
+    setLocalEdit(null);
   };
 
   return (
@@ -538,6 +512,19 @@ export function ComposerDockTray({
         data-testid="composer-dock-tray"
         data-active-tab={effectiveTab ?? "none"}
       >
+        {showBody && effectiveTab === "plan" && deployment && (
+          <div role="region" aria-label={t("部署计划")} data-testid="dock-plan-body" className="border-b border-line/45">
+            <div className="max-h-[min(30vh,216px)] overflow-auto px-2.5 py-2">
+              <TaskSteps key={deployment.taskId} steps={deployment.steps} />
+            </div>
+            {canConfirm && (
+              <div className="flex justify-end px-3 pb-2">
+                <button type="button" className="rounded-lg bg-fg px-3 py-1.5 text-12 text-surface-1"
+                  onClick={deployment.onConfirm}>{t("确认执行部署")}</button>
+              </div>
+            )}
+          </div>
+        )}
         {showBody && effectiveTab === "plan" && planCard && outline && (
           <div
             className="border-b border-line/45"
@@ -553,7 +540,7 @@ export function ComposerDockTray({
               onTouchMove={() => {
                 planUserScrolledRef.current = true;
               }}
-              className="max-h-[216px] space-y-0.5 overflow-y-auto px-2.5 py-2"
+              className="max-h-[min(30vh,216px)] space-y-0.5 overflow-y-auto px-2.5 py-2"
             >
               <PlanOutline key={planCard.taskId} outline={outline} summary={planCard.plan.summary}
                 currentId={activeStepId} onFocus={id => onFocusStep?.(planCard.taskId, id)}>
@@ -629,6 +616,10 @@ export function ComposerDockTray({
             >
               {queueItems.map((item, index) => {
                 const isEditing = editingQueueId === item.id;
+                const requiresTurn = queueRequiresTurn(item);
+                const waiting = running && sendingId !== item.id && !item.error;
+                const queueHint = item.attachments.length ? t("有附件，将在本轮完成后发送")
+                  : t("含引用材料，将在本轮完成后发送");
                 return (
                   <li
                     key={item.id}
@@ -640,24 +631,26 @@ export function ComposerDockTray({
                   >
                     {isEditing ? (
                       <>
-                        <input
+                        <textarea
                           ref={queueInputRef}
-                          type="text"
+                          rows={Math.min(5, Math.max(2, editingQueueDraft.split("\n").length))}
                           value={editingQueueDraft}
                           aria-label={t("编辑排队消息")}
                           data-testid={`queue-inline-input-${item.id}`}
-                          onChange={(event) => setEditingQueueDraft(event.target.value)}
+                          onChange={(event) => editDraft(item.id, event.target.value)}
                           onKeyDown={(event) => {
                             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                            if (event.key === "Enter") {
+                            if (event.key === "Enter" && !event.shiftKey) {
                               event.preventDefault();
+                              event.stopPropagation();
                               commitInlineEdit();
                             } else if (event.key === "Escape") {
                               event.preventDefault();
+                              event.stopPropagation();
                               cancelInlineEdit();
                             }
                           }}
-                          className="h-7 min-w-0 flex-1 rounded-md border border-accent/60 bg-surface-2 px-2 text-[13px] text-fg outline-none focus:border-accent"
+                          className="min-w-0 flex-1 resize-none overflow-y-auto rounded-lg border border-line bg-surface px-2 py-1.5 text-[13px] leading-5 text-fg outline-none focus:border-fg/40"
                         />
                         <div className="flex shrink-0 items-center gap-0.5">
                           <ExtremeIconButton
@@ -665,6 +658,7 @@ export function ComposerDockTray({
                             icon={Check}
                             iconSize={13}
                             className="size-7 text-success"
+                            disabled={!editingQueueDraft.trim()}
                             onClick={commitInlineEdit}
                           />
                           <ExtremeIconButton
@@ -697,22 +691,17 @@ export function ComposerDockTray({
                               </span>
                             )}
                           </span>
-                          {item.error && (
-                            <span className="mt-0.5 block truncate text-11 text-danger" title={item.error}>
-                              {item.error}
-                            </span>
-                          )}
+                          {item.error && <SendFailure inQueue reason={item.error} onRetry={() => onRetry(item.id)} />}
                         </span>
 
                         <div className="flex shrink-0 items-center gap-0.5">
-                          {item.error && (
-                            <button
-                              type="button"
-                              className="mr-1 rounded-full bg-accent/12 px-2.5 py-0.5 text-11 font-medium text-accent transition-colors hover:bg-accent/20"
-                              onClick={() => onRetry(item.id)}
-                            >
-                              {t("Retry")}
-                            </button>
+                          {waiting && requiresTurn && (
+                            <Tooltip label={queueHint} side="top">
+                              <span tabIndex={0} aria-label={queueHint}
+                                className="cursor-help rounded-full bg-fg/[0.04] px-2 py-0.5 text-11 text-fg-muted">
+                                {t("结束后发送")}
+                              </span>
+                            </Tooltip>
                           )}
                           {queueItems.length > 1 && index > 0 && (
                             <ExtremeIconButton
@@ -723,7 +712,7 @@ export function ComposerDockTray({
                               onClick={() => onMoveUp(item.id)}
                             />
                           )}
-                          {running && !item.error && item.attachments.length === 0 && item.picked.length === 0 && onSteerNow && (
+                          {waiting && !requiresTurn && onSteerNow && (
                             /* 队列项右侧的唯一"发送"入口：点了才把这条补充给正在跑的任务。 */
                             <button
                               type="button"
@@ -740,6 +729,7 @@ export function ComposerDockTray({
                             icon={Pencil}
                             iconSize={13}
                             className="size-7"
+                            disabled={Boolean(editingQueueId) || sendingId === item.id}
                             onClick={() => startInlineEdit(item)}
                           />
                           <ExtremeIconButton
@@ -838,7 +828,7 @@ export function ComposerDockTray({
         )}
 
         {/* 底部胶囊切换栏（对齐 Antigravity：任务列表 / 队列消息 / 变更文件） */}
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5">
+        <div className="extreme-core-dock-tabs">
           {hasPlan && (
             <button
               type="button"
@@ -860,13 +850,14 @@ export function ComposerDockTray({
                   !(showBody && effectiveTab === "plan") && "rotate-180",
                 )}
               />
-              <span>{outline?.grouped ? t("主计划") : t("计划步骤")}</span>
+              <span>{deployment ? t("部署计划") : outline?.grouped ? t("主计划") : t("计划步骤")}</span>
               <span className="tabular-nums text-fg-subtle">
                 {doneCount}/{totalCount}
               </span>
-              {outline?.grouped && <span className="shrink-0 text-11 text-fg-subtle">{t("{{n}} 个子步骤", { n: activeSteps.length })}</span>}
-              {expanded && (operationCount > 0 || childCount > 0) && (
-                <span className="max-w-[34cqi] truncate text-11 tabular-nums text-fg-subtle">
+              {canConfirm && <span className="text-11 text-fg-muted">{t("待确认")}</span>}
+              {outline?.grouped && <span className="extreme-core-dock-secondary shrink-0 text-11 text-fg-subtle">{t("{{n}} 个子步骤", { n: activeSteps.length })}</span>}
+              {showBody && effectiveTab === "plan" && (operationCount > 0 || childCount > 0) && (
+                <span className="extreme-core-dock-secondary max-w-[34cqi] truncate text-11 tabular-nums text-fg-subtle">
                   {[operationCount ? t("{{n}} 次调用", { n: operationCount }) : "",
                     childCount ? t("{{n}} 个子任务", { n: childCount }) : ""].filter(Boolean).join(" · ")}
                 </span>
@@ -903,6 +894,9 @@ export function ComposerDockTray({
               >
                 {queueItems.length}
               </span>
+              {editingQueueId && !(showBody && effectiveTab === "queue") && (
+                <span className="text-11 text-fg-muted">{t("编辑中")}</span>
+              )}
             </button>
           )}
 
@@ -938,7 +932,7 @@ export function ComposerDockTray({
           {(hasPlanNotes || (hasPlan && planCard && planCard.plan.revision > 1 && effectiveTab === "plan")) && (
             <div className="ml-auto flex items-center gap-1.5">
               {hasPlan && planCard && planCard.plan.revision > 1 && effectiveTab === "plan" && (
-                <span className="pr-0.5 text-10 text-fg-subtle">
+                <span className="extreme-core-dock-secondary pr-0.5 text-10 text-fg-subtle">
                   {t("第 {{n}} 版", { n: planCard.plan.revision })}
                 </span>
               )}

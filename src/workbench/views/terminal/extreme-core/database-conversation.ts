@@ -84,7 +84,7 @@ export class DatabaseConversation {
   private serial = 1;
   private nextPreview = 1;
   private closed = false;
-  private queue: (Request & { id: string; createdAt: number })[] = [];
+  private queue: (Request & { id: string; editDraft?: string; createdAt: number })[] = [];
   readonly results = new Map<string, { card: DatabaseCard; result: string; sql?: string; preview?: ChatPreview; schema?: DbTableDetail; scan?: { cursor: number; pattern: string } }>();
   panelCard?: DatabaseCard;
   private trail: DatabaseCard[] = [];
@@ -101,19 +101,25 @@ export class DatabaseConversation {
 
   get queueItems(): QueuedSend[] {
     return this.queue.map(item => queuedSend({
-      workspaceId: this.owner, id: item.id, createdAt: item.createdAt, text: item.text,
+      workspaceId: this.owner, id: item.id, createdAt: item.createdAt, text: item.text, editDraft: item.editDraft,
       selection: { contextBudget: null, effort: "auto", ...item.selection },
       context: item.only ? "only" : "session", picked: [], output: "auto", attachments: [],
     }));
   }
-  changeQueue(id: string, action: "remove" | "edit" | "up" | "steer", text?: string) {
+  changeQueue(id: string, action: "remove" | "draft" | "edit" | "up" | "steer", text?: string) {
     const index = this.queue.findIndex(item => item.id === id);
     if (index < 0) return;
-    if (action === "edit" && text?.trim()) this.queue[index].text = text.trim();
+    const item = this.queue[index];
+    if (action === "draft") item.editDraft = text;
+    if (action === "edit" && text?.trim()) {
+      item.text = text.trim();
+      delete item.editDraft;
+    }
     if (action === "remove") this.queue.splice(index, 1);
     if (action === "up" && index > 0) this.queue.splice(index - 1, 0, ...this.queue.splice(index, 1));
-    if (action === "steer" && this.canSteer) this.send(this.queue.splice(index, 1)[0], "steer");
+    if (action === "steer" && item.editDraft === undefined && this.canSteer) this.send(this.queue.splice(index, 1)[0], "steer");
     this.update();
+    if (action !== "steer") this.next();
   }
 
   matches(card: DatabaseCard) {
@@ -726,6 +732,7 @@ export class DatabaseConversation {
 
   private next() {
     if (this.review || this.locked || this.closed || !this.target) return;
+    if (this.queue[0]?.editDraft !== undefined) return;
     const next = this.queue.shift();
     if (next) void this.chat(next);
   }
@@ -745,11 +752,15 @@ export class DatabaseConversation {
     const turn = this.turn = new DatabaseTurn(this.owner, request.text, budget);
     const failedReads = new Set<string>();
     let invalidReplies = 0;
+    let previousAction = "";
+    let identicalResults = 0;
     this.error = "";
     this.chatting = true;
     this.update();
     try {
-      for (let round = 0; round < useExtremeSettingsStore.getState().maxRounds; round++) {
+      const { maxRounds } = useExtremeSettingsStore.getState();
+      for (let round = 0; maxRounds === 0 || round < maxRounds; round++) {
+        signal.throwIfAborted();
         this.acceptingInput = true;
         const content = await turn.request([{ role: "system", content: analysis
           ? "Analyze the supplied text only. Reply in prose without tools. Do not claim execution."
@@ -761,6 +772,8 @@ export class DatabaseConversation {
         // to reproduce a provider's serialized call (including its arguments).
         turns.push({ role: "assistant", content: reply.unsupported ? "[Invalid tool request]" : content });
         if (this.steering.length) {
+          previousAction = "";
+          identicalResults = 0;
           analysis ||= this.restrictSteering;
           turn.resumeAfterInput();
           turns.push({ role: "user", content: this.steering.splice(0).join("\n") });
@@ -793,8 +806,16 @@ export class DatabaseConversation {
           throw new Error(t("查询未成功，已阻止重复执行或更改操作。请核对库表和字段。"));
         }
         signal.throwIfAborted();
+        const signature = JSON.stringify(action);
+        if (maxRounds === 0 && signature === previousAction && identicalResults >= 3) {
+          turn.finish(t("同一数据库操作连续返回相同结果，已停止重复调用。请核对结果后继续。"), "failed");
+          return;
+        }
+        const previousResult = this.lastResult;
         try {
           this.lastResult = await this.perform(action, signal);
+          identicalResults = signature === previousAction && this.lastResult === previousResult ? identicalResults + 1 : 1;
+          previousAction = signature;
         } catch (error) {
           if (!(error instanceof CatalogReadError) || action.tool !== "sql" || failedReads.size >= 2 ||
               signal.aborted || this.target !== target) throw error;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalIntent, isRetryIntent, isStartIntent, routeIntent } from "../intent";
+import { approvalIntent, isStartIntent, routeIntent } from "../intent";
 import { createTaskContext, withPlan, withVerifiedTarget } from "../task-context";
 
 const base = () =>
@@ -21,38 +21,6 @@ describe("是不是「继续」", () => {
     for (const text of ["这是什么文件？", "开始部署前先看看端口", "帮我看看 dist.zip"]) {
       expect(isStartIntent(text), text).toBe(false);
     }
-  });
-});
-
-describe("是不是「重试」", () => {
-  it("三种常见说法都认", () => {
-    for (const text of [
-      "重试",
-      "重试一下",
-      "再试一次",
-      "重新跑一次",
-      "刚才那步再跑一下",
-      "上一步再执行一下",
-      "retry",
-    ]) {
-      expect(isRetryIntent(text), text).toBe(true);
-    }
-  });
-
-  it("带提问语气的长句不算", () => {
-    for (const text of [
-      "重试按钮为什么没反应？",
-      "刚才那步再跑一下会不会把文件写坏",
-      "我想知道上次为什么失败",
-      "先重试一下再说吧",
-    ]) {
-      expect(isRetryIntent(text), text).toBe(false);
-    }
-  });
-
-  it("「开始吧」不会被当成重试", () => {
-    expect(isRetryIntent("开始吧")).toBe(false);
-    expect(isRetryIntent("")).toBe(false);
   });
 });
 

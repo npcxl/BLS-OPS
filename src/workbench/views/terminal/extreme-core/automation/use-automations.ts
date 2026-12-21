@@ -3,7 +3,7 @@ import { automationApi, type Automation, type AutomationSpec } from "@/api/work-
 import type { RewriteReview } from "@/components/reactbits/rewrite-diff";
 import { i18n } from "@/i18n";
 import { effectivePermission, useExtremePermissionsStore } from "@/stores/extreme-permissions-store";
-import { useExtremeStore, type ExtremeAttachment } from "@/stores/extreme-store";
+import { useExtremeStore, type ExtremeAttachment, type ExtremeMessage } from "@/stores/extreme-store";
 import { stageWorkspaceAttachment, verifyStagedAttachment } from "../attachments/staging";
 import { conversationRequest, hasSecret, type ConversationCard } from "./conversation";
 import { automationRequest } from "./request";
@@ -32,7 +32,7 @@ function sessionFor(spec: AutomationSpec) {
     (state.serverId === spec.serverId ? state.sessionId : null) ?? "";
 }
 
-function post(spec: Pick<AutomationSpec, "workspaceId" | "serverId">, text: string, role: "user" | "assistant" = "assistant", automation?: { jobId?: string }) {
+function post(spec: Pick<AutomationSpec, "workspaceId" | "serverId">, text: string, role: "user" | "assistant" = "assistant", automation?: ExtremeMessage["automation"]) {
   const store = useExtremeStore.getState();
   if (store.workspaces.some((w) => w.id === spec.workspaceId && w.serverId === spec.serverId)) {
     const id = crypto.randomUUID();
@@ -105,7 +105,7 @@ export function useAutomations() {
         void automationApi.run(job, sessionFor(job.spec), policy(job.spec)).then((finished) => {
           if (finished) {
             post(finished.spec, [i18n.t("自动化任务"), finished.spec.title, statusLabel(finished.status)].join(" · ")
-              + "\n\n" + finished.result, "assistant", { jobId: finished.id });
+              + "\n\n" + finished.result, "assistant", { jobId: finished.id, status: finished.status });
             void refresh();
           }
         }).catch((cause) => setError(String(cause))).finally(() => inflight.current.delete(job.id));
@@ -130,7 +130,7 @@ export function useAutomations() {
   }, [jobs, refresh]);
 
   function show(job: Automation) {
-    post(job.spec, i18n.t("自动化任务") + " · " + job.spec.title, "assistant", { jobId: job.id });
+    post(job.spec, i18n.t("自动化任务") + " · " + job.spec.title, "assistant", { jobId: job.id, status: job.status });
   }
 
   // Keep the reviewed draft in the same preview used by the next chat turn.
@@ -180,7 +180,7 @@ export function useAutomations() {
       setJobs(rows => [job, ...rows.filter(row => row.id !== job.id)]);
       patchCard({ saving: false, saveError: undefined, preview: { ...preview, spec: job.spec, dueAt: job.dueAt, original: job, action: undefined } });
       useExtremeStore.getState().patchMessageIn(owner, card.messageId, {
-        automation: { jobId: job.id }, text: [i18n.t("草稿已保存"), job.spec.title].join(" · "),
+        automation: { jobId: job.id, status: job.status }, text: [i18n.t("草稿已保存"), job.spec.title].join(" · "),
       });
       void refresh();
     } catch (cause) {
@@ -227,10 +227,12 @@ export function useAutomations() {
       }
     }
     post(scope, text, "user");
+    const viewed = preview?.action === "view" ? preview.original : undefined;
     const summary = intent.methodQuestion ? i18n.t("你想用 Work 自动化任务，还是只生成 Shell 脚本？")
+      : viewed ? [statusLabel(viewed.status), viewed.spec.title].join(" · ")
       : preview ? [i18n.t(preview.spec.kind === "deploy" ? "静态站点发布" : "只读巡检"), i18n.t("尚未提交")].join(" · ")
       : i18n.t("请选择当前对话中的自动化任务");
-    const messageId = post(scope, summary, "assistant", { jobId: preview?.original?.id });
+    const messageId = post(scope, summary, "assistant", { jobId: preview?.original?.id, status: viewed?.status });
     if (messageId) {
       const card: ConversationCard = { preview, choices: intent.choices, messageId, unresolved: intent.unresolved, methodQuestion: intent.methodQuestion };
       const prior = cards[owner];
@@ -273,7 +275,7 @@ export function useAutomations() {
     setJobs((rows) => [job, ...rows.filter((row) => row.id !== job.id)]);
     select((current) => current ? job.id : null);
     post(spec, [i18n.t(schedule ? "已计划" : "草稿已保存"), spec.title,
-      job.dueAt ? new Date(job.dueAt).toLocaleString() : i18n.t("待设置时间")].join(" · "), "assistant", { jobId: job.id });
+      job.dueAt ? new Date(job.dueAt).toLocaleString() : i18n.t("待设置时间")].join(" · "), "assistant", { jobId: job.id, status: job.status });
     edit(null);
     void refresh();
   }
@@ -281,7 +283,7 @@ export function useAutomations() {
   async function change(job: Automation, action: "pause" | "delete") {
     await automationApi.change(job, action);
     post(job.spec, [i18n.t(action === "delete" ? "自动化任务已删除" : "已暂停"), job.spec.title].join(" · "),
-      "assistant", action === "pause" ? { jobId: job.id } : undefined);
+      "assistant", action === "pause" ? { jobId: job.id, status: "paused" } : undefined);
     if (action === "delete") {
       setJobs((rows) => rows.filter((row) => row.id !== job.id));
       select((current) => current === job.id ? null : current);

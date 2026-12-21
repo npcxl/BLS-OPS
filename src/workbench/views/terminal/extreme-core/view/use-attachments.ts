@@ -393,7 +393,7 @@ export function useAttachments({
   const handleAddToChat = useCallback((id: string) => {
     setFocusId((current) => (current === id ? null : id));
     requestAnimationFrame(() => {
-      document.querySelector<HTMLTextAreaElement>(".extreme-core textarea")?.focus();
+      document.querySelector<HTMLTextAreaElement>(".extreme-core [data-extreme-composer] textarea")?.focus();
     });
   }, []);
 

@@ -30,16 +30,29 @@ function objectiveIndex(plan?: AgentPlan) {
   return index;
 }
 
-function description(run: Run, key: string | undefined, t: Translate) {
+function description(run: Run, key: string | undefined, plan: AgentPlan | undefined, t: Translate, afterProse: boolean) {
   if (key && key !== "#probe" && key !== "#action") return key;
   const first = run.items[0];
+  const stepId = first.part.planStepId;
+  if (stepId && run.items.every(item => item.part.planStepId === stepId)) {
+    const step = plan?.steps.find(item => item.id === stepId && !item.superseded);
+    const title = progressNote(step?.title);
+    if (title) return title;
+  }
+  // A group note is reliable only within its own group. Never let the first
+  // command or tool name become the heading of an entire historic turn.
+  if (!afterProse && first.part.groupId && run.items.every(item => item.part.groupId === first.part.groupId)) {
+    const note = progressNote(first.note, first.step);
+    if (note) return note;
+  }
+  if (!run.sections) return;
   if (key === "#action") return t("执行变更");
-  if (!run.sections && key !== "#probe") return;
-  const note = progressNote(first.note, first.step);
-  if (note && !run.sections?.slice(1).some(group => group[0].note && group[0].note !== first.note)) return note;
   if (key === "#probe" || run.items.every(item => item.step?.risk === "read")) {
     return run.items.some(item => ["read_file", "list_dir"].includes(item.step?.sourceTool ?? ""))
       ? t("检查文件与运行环境") : t("核对运行状态");
+  }
+  if (plan && !plan.steps.some(step => step.phase && !step.superseded)) {
+    return progressNote(plan.summary);
   }
 }
 
@@ -51,7 +64,8 @@ export function compactTimeline(blocks: TurnBlock[], plan: {taskId: string; valu
   const finish = () => {
     if (!run) return;
     const prose = result[result.length - 2];
-    const title = !run.sections && current?.startsWith("#") ? undefined : description(run, current, t);
+    const matchingPlan = plan?.taskId === run.items[0].part.taskId ? plan.value : undefined;
+    const title = description(run, current, matchingPlan, t, prose?.kind === "text");
     if (title && !(prose?.kind === "text" && prose.part.text.includes(title))) run.objective = title;
   };
   const result: TurnBlock[] = [];
@@ -66,7 +80,10 @@ export function compactTimeline(blocks: TurnBlock[], plan: {taskId: string; valu
     }
     const { taskId, planStepId } = block.items[0].part;
     const key = plan?.taskId === taskId && planStepId ? objectives.get(planStepId) : undefined;
-    if (!run || run.items[0].part.taskId !== taskId || (key && key !== current)) {
+    const server = block.items[0].step?.serverId;
+    const priorServer = run?.items[0].step?.serverId;
+    if (!run || run.items[0].part.taskId !== taskId || (key && key !== current) ||
+        (server && priorServer && server !== priorServer)) {
       finish();
       current = key;
       run = { ...block };

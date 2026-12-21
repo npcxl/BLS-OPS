@@ -1,6 +1,7 @@
 use super::*;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
 #[derive(Clone)]
@@ -80,6 +81,42 @@ pub(super) fn samples(report: &Value) -> Result<Vec<Sample>> {
         );
     }
     Ok(events)
+}
+
+type ActivePolls = Arc<Mutex<HashSet<String>>>;
+
+struct PollGuard(ActivePolls, String);
+
+impl PollGuard {
+    fn claim(active: &ActivePolls, id: &str) -> Option<Self> {
+        let mut ids = active.lock().unwrap_or_else(|e| e.into_inner());
+        ids.insert(id.to_owned()).then(|| Self(active.clone(), id.to_owned()))
+    }
+}
+
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
+}
+
+// Bring the normal poll forward. Never reset the cursor, reopen a paused watch
+// or invalidate a running poll's compare-and-swap on last_attempt.
+pub(super) fn retry(c: &Connection, active: &ActivePolls, id: &str, revision: &str) -> Result<()> {
+    let ids = active.lock().unwrap_or_else(|e| e.into_inner());
+    let (server, attempt): (String, i64) = c.query_row(
+        "SELECT server_id,last_attempt FROM security_watch WHERE id=?1 AND revision=?2 AND enabled=1",
+        params![id, revision],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).context("值守状态已变化，请刷新后重试。")?;
+    if !ids.contains(id) && attempt != 0 {
+        c.execute(
+            "UPDATE security_watch SET last_attempt=0 WHERE id=?1 AND revision=?2 AND enabled=1",
+            params![id, revision],
+        )?;
+        audit(c, &server, "retry", id)?;
+    }
+    Ok(())
 }
 
 fn scheduled(c: &Connection) -> Result<Vec<Job>> {
@@ -342,8 +379,8 @@ fn save(c: &mut Connection, j: &Job, report: Result<Value>) -> Result<bool> {
         Ok((v, rows))
     });
     match parsed {
-        Ok((r, events)) => {
-            let gap = r["gap"].as_str().unwrap_or("");
+        Ok((mut r, events)) => {
+            let gap = r["gap"].as_str().unwrap_or("").to_owned();
             let invalid = r["invalid"].as_u64().unwrap_or(0);
             let issue = if invalid > 0 {
                 format!("本次有 {invalid} 行格式不符")
@@ -355,6 +392,19 @@ fn save(c: &mut Connection, j: &Job, report: Result<Value>) -> Result<bool> {
                 String::new()
             };
             let found = !events.is_empty();
+            if !service_source(&j.source) {
+                // Use the desktop clock, never a remote timestamp. Quiet reads do not
+                // renew the last processed line or fabricate an incident.
+                let previous: Value = serde_json::from_str(&j.cursor)?;
+                let last_log = if r["processed"].as_u64().unwrap_or(0) > 0 {
+                    now
+                } else if gap.is_empty() && r["cursor"]["inode"] == previous["inode"] {
+                    previous["lastLogAt"].as_i64().unwrap_or(0)
+                } else {
+                    0
+                };
+                r["cursor"]["lastLogAt"] = json!(last_log);
+            }
             if service_source(&j.source) && r["comparable"] == true && j.issue.is_empty() {
                 // Resolve each object separately, only when its fault is absent
                 // in two successful observations. Other objects can still be down.
@@ -375,7 +425,7 @@ fn save(c: &mut Connection, j: &Job, report: Result<Value>) -> Result<bool> {
             // A rotated file or backlog after sleep is a local coverage gap.
             // Surface it on the task without sending a second disconnect alert.
             let resumed = j.issue == "ops_ssh_waiting" || now - j.last_read > 90_000;
-            let local_gap = resumed && matches!(gap, "backlog" | "rotated");
+            let local_gap = resumed && matches!(gap.as_str(), "backlog" | "rotated");
             if invalid > 0 || (!gap.is_empty() && !local_gap) {
                 notify |= record(&tx, j, health("collection_gap", now), now)?;
             }
@@ -482,6 +532,9 @@ pub fn start_security_workers(state: AppState, app: AppHandle) {
                 let Ok(permit) = gate.clone().try_acquire_owned() else {
                     break;
                 };
+                let Some(guard) = PollGuard::claim(&state.watch_polls, &job.id) else {
+                    continue;
+                };
                 let Ok(c) = state.db.open() else { break };
                 if c.execute("UPDATE security_watch SET last_attempt=?2 WHERE id=?1 AND revision=?3 AND enabled=1 AND last_attempt=?4",
                     params![job.id,now,job.revision,job.last_attempt]).ok()!=Some(1){continue}
@@ -491,7 +544,9 @@ pub fn start_security_workers(state: AppState, app: AppHandle) {
                 tauri::async_runtime::spawn(async move {
                     let _permit = permit;
                     let report = read(&state, &job).await;
-                    match state.db.open().and_then(|mut c| save(&mut c, &job, report)) {
+                    let outcome = state.db.open().and_then(|mut c| save(&mut c, &job, report));
+                    drop(guard);
+                    match outcome {
                         Ok(true) => {
                             let _ = app.emit("security-changed", &job.server);
                         }
@@ -532,6 +587,39 @@ mod tests {
 
     fn count(c: &Connection, sql: &str) -> i64 {
         c.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn retry_only_advances_idle_enabled_watches_at_the_expected_revision() {
+        let (c, _) = fixture();
+        let polls = ActivePolls::default();
+        c.execute("UPDATE security_watch SET last_attempt=?1", [AppDb::now()]).unwrap();
+        let running = PollGuard::claim(&polls, "w").unwrap();
+        assert!(PollGuard::claim(&polls, "w").is_none());
+        retry(&c, &polls, "w", "rev").unwrap();
+        assert!(scheduled(&c).unwrap().is_empty());
+        drop(running);
+        assert!(retry(&c, &polls, "w", "old").is_err());
+        retry(&c, &polls, "w", "rev").unwrap();
+        retry(&c, &polls, "w", "rev").unwrap();
+        assert_eq!(scheduled(&c).unwrap().len(), 1);
+        assert_eq!(count(&c, "SELECT count(*) FROM security_audit"), 1);
+        c.execute("UPDATE security_watch SET enabled=0", []).unwrap();
+        assert!(retry(&c, &polls, "w", "rev").is_err());
+    }
+
+    #[test]
+    fn normal_lines_count_as_log_activity_without_inventing_an_incident() {
+        let (mut c, mut j) = fixture();
+        let report = |n| json!({"events":[],"cursor":{"inode":"a","offset":50},"processed":n});
+        save(&mut c, &j, Ok(report(1))).unwrap();
+        let row = watch_rows(&c).unwrap().pop().unwrap();
+        assert_eq!(row["lastLogAt"], row["lastRead"]);
+        assert_eq!(row["lastEvent"], 0);
+        j.cursor = c.query_row("SELECT cursor FROM security_watch", [], |r| r.get(0)).unwrap();
+        save(&mut c, &j, Ok(report(0))).unwrap();
+        assert_eq!(watch_rows(&c).unwrap()[0]["lastLogAt"], row["lastLogAt"]);
+        assert_eq!(count(&c, "SELECT count(*) FROM security_incident"), 0);
     }
 
     #[test]

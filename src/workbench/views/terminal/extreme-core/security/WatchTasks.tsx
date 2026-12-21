@@ -8,7 +8,7 @@ import { SearchField } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { cn } from "@/lib/cn";
-import { canReconnectWatch, databaseIssue, dateText, label, needsReview, recentWatchSample, unresolved, useWatchConnection, watchIssue, watchState, watchStates, watchTimeIssue, type SecurityCenterState } from "./use-security";
+import { canReconnectWatch, databaseIssue, dateText, label, needsReview, unresolved, useWatchConnection, watchIssue, watchState, watchStates, type SecurityCenterState } from "./use-security";
 import { useDomainStore } from "@/stores/domain-store";
 import { enterExtremeForServer } from "../enter-extreme";
 import { watchGroup, watchGroups } from "./SecurityTypes";
@@ -16,30 +16,10 @@ import { SecurityIcon } from "./SecurityIcon";
 import { describeTarget, isService, presets } from "./WatchTargets";
 import { AutoReconnect, ReconnectStatus, WatchRecovery } from "./WatchRecovery";
 import type { DatabasePoint } from "@/api/security-center";
-import { DatabaseReadings, incomplete } from "./DatabaseReadings";
+import { DatabaseReadings } from "./DatabaseReadings";
+import { coverageGap, WatchRetry } from "./WatchRetry";
 import { DatabaseConnecting, policy, rulesFor } from "./DatabaseWatch";
 import { EventDetail } from "./EventDetail";
-
-// A successful poll can read zero lines. The snapshot reports matching events,
-// not line counts, so a quiet log has unknown activity, not a proven outage.
-function coverageGap(watch: Watch, state: keyof typeof watchStates) {
-  if (state === "paused") return "";
-  if (state === "waiting" || state === "pending") return watchStates[state];
-  const timeIssue = watchTimeIssue(watch);
-  if (timeIssue) return timeIssue;
-  if (state === "review") {
-    if (!watch.lastRead) return "尚无采集记录";
-    if (!recentWatchSample(watch.lastRead)) return "采集已过期";
-    if (isService(watch.source) && watch.checked === 0 && !watch.issue) return "未检查到对象";
-    return "采集未确认";
-  }
-  if (watch.source === "database") {
-    return !watch.database || incomplete(watch.database) ? "部分指标未采集" : "";
-  }
-  if (state === "active" && !isService(watch.source) &&
-      (!recentWatchSample(watch.lastEvent) || watch.lastEvent > watch.lastRead)) return "新日志未确认";
-  return "";
-}
 
 type GapReason = ReturnType<typeof coverageGap>;
 const filters = { all: "全部", ...watchStates };
@@ -93,6 +73,7 @@ export function WatchList({ center, watches, name, hasServers, create, query, se
   gapCounts.set("", gaps);
   if (gapReason && !gapCounts.has(gapReason)) gapCounts.set(gapReason, 0);
   const paused = totals.get("paused") ?? 0;
+  const enabled = matching.length - paused;
   const abnormal = totals.get("abnormal") ?? 0;
   // 只取当前覆盖栏的计数和固定原因文案。点击时不重新判定时效，也不读取任务详情。
   function copyHandoff() {
@@ -162,7 +143,12 @@ export function WatchList({ center, watches, name, hasServers, create, query, se
     </div>
     <div role="group" aria-label={t("采集覆盖")}
       className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-fg/[0.08] pb-2 text-12 tabular-nums text-fg-muted">
-      <Tooltip label={t(databaseOnly ? "最近 90 秒内成功读取，且没有需要检查的指标。已暂停的任务单独统计。" : "最近 90 秒内有被检对象或匹配的日志事件才计入有效采集。仅读取文件无法确认有新日志。已暂停的任务单独统计。采集时间异常时，已有故障会同时计入观测异常和覆盖不足。")}>
+      {enabled > 0 && <Tooltip label={t("仅统计当前范围内已启用的任务。采集到异常也算有数据，全部覆盖仍可能存在风险。")}>
+        <span tabIndex={0} className="font-medium text-fg">
+          {t("采集覆盖 {{ok}}/{{total}}", { ok: enabled - gaps, total: enabled })}
+        </span>
+      </Tooltip>}
+      <Tooltip label={t(databaseOnly ? "最近 90 秒内成功读取，且没有需要检查的指标。已暂停的任务单独统计。" : "最近 90 秒内有被检对象、可用指标或已处理的新日志，才有采集依据。正常日志也计入，空读不计。已暂停的任务单独统计。")}>
         <span tabIndex={0} className="cursor-help underline decoration-dotted underline-offset-4">
           {t("有效采集 {{n}}", { n: confirmed })}
         </span>
@@ -188,6 +174,8 @@ export function WatchList({ center, watches, name, hasServers, create, query, se
         </Button>
       ))}
     </div>}
+    {gapReason !== null && <WatchRetry key={JSON.stringify([center.scope, center.server, query, gapReason])}
+      center={center} watches={items.map(item => item.watch)} />}
     {!items.length && <div className="flex flex-col items-center gap-2 py-10 text-fg-muted">
       <p role="status">{gapReason ? t("当前范围内暂无「{{reason}}」缺口", { reason: t(gapReason) }) : t("没有匹配的任务")}</p>
       <Button onClick={clearFilters}>{t("清除筛选")}</Button>
@@ -352,6 +340,7 @@ export function WatchDetail({ center, watch: w, name, onChat, event, showEvent }
         <Clock size={14} />{busy ? t("处理中") : connected ? t("检查一次") : t("连接服务器")}
       </Button>}
     </div>
+    <WatchRetry key={w.id} center={center} watches={[w]} />
     <DatabaseConnecting attempt={dbAttempt} />
     {error && !remove && <p className="mb-3 break-words text-danger" role="alert">{error}</p>}
     {w.database && reading && reading.revision === w.revision && <DatabaseReadings metrics={w.database.metrics} history={[reading.point]} once />}

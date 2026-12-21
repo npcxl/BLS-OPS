@@ -50,7 +50,7 @@ const labels: Record<string, string> = {
   sending: "发送中", unknown: "投递状态未知", cancelled: "已取消", running: "正在研判",
   direct: "直连", unverified: "来源未经核实", trusted_proxy: "可信代理配置",
   lua: "Lua 安全事件", access: "网关访问日志", auth: "SSH 认证日志", service: "服务错误日志",
-  log_access: "日志访问授权", install: "安装采集器", uninstall: "撤回采集器", inspect: "立即巡检", watch: "保存值守",
+  log_access: "日志访问授权", install: "安装采集器", uninstall: "撤回采集器", inspect: "立即巡检", watch: "保存值守", retry: "重试采集",
   ai: "AI 研判", analyze: "请求研判", pause: "暂停", remove: "移除", mute: "静默", unmute: "恢复提醒",
   mail: "邮件配置",
 };
@@ -69,7 +69,7 @@ export function recentWatchSample(time: number) {
 // Zero is the database sentinel for a missing read or event.
 export function watchTimeIssue(watch: Watch) {
   const now = Date.now();
-  for (const time of [watch.lastRead, watch.lastEvent]) {
+  for (const time of [watch.lastRead, watch.lastEvent, watch.lastLogAt ?? 0]) {
     if (time === 0) continue;
     if (!validTimestamp(time)) return "采集时间无效";
     if (time > now) return "采集时间晚于当前时间";

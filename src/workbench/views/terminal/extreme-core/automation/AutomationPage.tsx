@@ -164,7 +164,7 @@ export function AutomationPage({ controller, onChat, onNew }: {
                       <button type="button" onClick={() => select(job.id)}
                         className="group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-3.5 text-left transition-colors hover:bg-fg/[0.04] focus-visible:bg-fg/[0.04] focus-visible:outline-2 focus-visible:outline-accent">
                         <span className="grid size-6 shrink-0 place-items-center text-fg-muted transition-colors group-hover:text-fg group-focus-visible:text-fg">
-                          <AutomationKindIcon kind={spec.kind} />
+                          <AutomationKindIcon spec={spec} />
                         </span>
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_fit-content(43%)] items-center gap-x-4 gap-y-1 @[600px]:grid-cols-[minmax(0,1fr)_auto_8rem]">
                           <span className="min-w-0">

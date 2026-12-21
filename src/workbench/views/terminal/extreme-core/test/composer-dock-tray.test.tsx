@@ -74,6 +74,7 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
   });
 
   it("展示任务列表与变更文件胶囊，点击步骤可定位，手动收起后更新不重新弹开", async () => {
+    useExtremeSettingsStore.setState({ planCard: "expand" });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const onFocusStep = vi.fn();
     const onOpenChangesPane = vi.fn();
@@ -107,9 +108,6 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       const planTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
       expect(planTab.textContent).toContain("计划步骤");
       expect(planTab.textContent).toContain("1/3");
-      expect(planTab.getAttribute("aria-expanded")).toBe("false");
-      expect(planTab.textContent).not.toContain("次调用");
-      await act(async () => planTab.click());
       expect(planTab.textContent).toContain("2 次调用");
       expect(planTab.textContent).toContain("1 个子任务");
       expect(planTab.getAttribute("aria-expanded")).toBe("true");
@@ -136,10 +134,48 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       expect(planTab.getAttribute("aria-expanded")).toBe("false");
       expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
 
+      // The same dock stays mounted when switching conversations.
       await act(async () => {
-        root.render(<ComposerDockTray {...props} planCard={samplePlan(false)} />);
+        root.render(<ComposerDockTray {...props} workspaceId="b" planCard={{ ...samplePlan(), taskId: "plan-b" }} />);
+      });
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
+      await act(async () => {
+        root.render(<ComposerDockTray {...props} workspaceId="a" planCard={samplePlan(false)} />);
       });
       expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      holder.remove();
+    }
+  });
+
+  it("旧部署使用同一托盘，点击展开不执行，确认入口只在待确认时出现", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const holder = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(holder);
+    const onConfirm = vi.fn();
+    const props = {
+      planCard: null, queueItems: [], onMoveUp: vi.fn(), onEdit: vi.fn(), onDrop: vi.fn(), onRetry: vi.fn(),
+      deployment: {
+        taskId: "legacy", executing: false, onConfirm,
+        steps: [{ id: "a", kind: "verify" as const, title: "验证站点", state: "pending" as const, detail: "" }],
+      },
+    };
+    try {
+      await act(async () => root.render(<ComposerDockTray {...props} />));
+      const tab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
+      expect(tab.getAttribute("aria-expanded")).toBe("false");
+      expect(tab.textContent).toContain("待确认");
+      await act(async () => tab.click());
+      expect(onConfirm).not.toHaveBeenCalled();
+      const confirm = Array.from(holder.querySelectorAll("button")).find(b => b.textContent === "确认执行部署");
+      await act(async () => confirm!.click());
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      await act(async () => root.render(
+        <ComposerDockTray {...props} deployment={{ ...props.deployment, executing: true }} />,
+      ));
+      expect(holder.textContent).not.toContain("确认执行部署");
+      expect(holder.querySelectorAll('[data-testid="dock-plan-body"]')).toHaveLength(1);
     } finally {
       await act(async () => root.unmount());
       holder.remove();
@@ -165,6 +201,8 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       const tab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
       expect(tab.textContent).toContain("主计划1/2");
       expect(tab.textContent).toContain("3 个子步骤");
+      expect(tab.getAttribute("aria-expanded")).toBe("false");
+      expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
       await act(async () => tab.click());
       const phase = holder.querySelector('[data-plan-phase="实施"]')!;
       expect(phase.textContent).toContain("改用备用方案");
@@ -181,7 +219,7 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
   });
 
   it("详细模式按任务状态自动开合，并持久保留手动选择", async () => {
-    useExtremeSettingsStore.setState({ toolDetails: "expanded" });
+    useExtremeSettingsStore.setState({ toolDetails: "expanded", planCard: "expand" });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const holder = document.body.appendChild(document.createElement("div"));
     let root = createRoot(holder);
@@ -228,12 +266,12 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
 
     try {
       // 初始只有任务列表，手动收起它
+      useExtremeSettingsStore.setState({ planCard: "expand" });
       await act(async () => {
         root.render(<ComposerDockTray {...base} queueItems={[]} />);
       });
       const planTab = holder.querySelector<HTMLButtonElement>('[data-testid="dock-tab-plan"]')!;
-      expect(planTab.getAttribute("aria-expanded")).toBe("false");
-      await act(async () => planTab.click());
+      expect(planTab.getAttribute("aria-expanded")).toBe("true");
       expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeTruthy();
       await act(async () => planTab.click());
       expect(holder.querySelector('[data-testid="dock-plan-body"]')).toBeNull();
@@ -334,13 +372,17 @@ describe("ComposerDockTray（Antigravity 输入框停靠托盘）", () => {
       // 队列消息点击编辑进入行内输入框，回车直接原地保存
       const editBtn = holder.querySelector<HTMLButtonElement>('button[aria-label="编辑"], button[aria-label="Edit"]')!;
       await act(async () => editBtn.click());
-      const inlineInput = holder.querySelector<HTMLInputElement>(
+      const inlineInput = holder.querySelector<HTMLTextAreaElement>(
         '[data-testid="queue-inline-input-q-inline"]',
       )!;
       expect(inlineInput).toBeTruthy();
       expect(inlineInput.value).toBe("检查 nginx 配置");
+      await act(async () => {
+        inlineInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }));
+      });
+      expect(onInlineEdit).not.toHaveBeenCalled();
 
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
       await act(async () => {
         setter.call(inlineInput, "检查 nginx 配置并校验语法");
         inlineInput.dispatchEvent(new Event("input", { bubbles: true }));

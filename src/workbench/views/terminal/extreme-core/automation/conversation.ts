@@ -218,7 +218,7 @@ export function conversationRequest(text: string, attachments: ExtremeAttachment
   const review = requestsReview(clean);
   const selecting = chooseRelease.test(clean);
   const redirect = redirectToWork(clean) && !automationRequest(clean, attachments, now)?.addToWork;
-  const continuing = /^(?:继续(?:执行)?|重试|再试一次|改用自动化任务|用自动化任务发布|continue|retry)[。！! ]*$/i.test(clean);
+  const continuing = /^(?:改用自动化任务|用自动化任务发布)[。！! ]*$/i.test(clean);
   const recovered = (current || redirect || review || selecting || continuing || releaseFields(clean) || releaseTarget(clean)) &&
     !currentJob && (!pending || chooseRelease.test(pending.spec.prompt))
     ? recoverRelease(messages, scope) : undefined;

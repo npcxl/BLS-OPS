@@ -4,6 +4,7 @@ import { Search } from "@/components/icons";
 import { opsApi } from "@/api/ops-api";
 import type { LogSource } from "@/api/types/panel";
 import { VscodeIcon, serviceIconKey } from "./FileKindIcon";
+import { describeSource, discoveryCommand, parseCandidates } from "./log-discovery";
 import { LiveLogPanel } from "./LiveLogPanel";
 
 /**
@@ -19,18 +20,30 @@ export function LogsPane({
   sessionId,
   source,
   onChoose,
+  pickerOpen = false,
+  onClosePicker,
 }: {
   workspaceId: string;
   serverId: string | null;
   sessionId: string | null;
   source: LogSource | null;
   onChoose: (source: LogSource) => void;
+  pickerOpen?: boolean;
+  onClosePicker?: () => void;
 }) {
   const { t } = useTranslation();
   const [units, setUnits] = useState<{ unit: string; description: string; active: string }[]>([]);
   const [containers, setContainers] = useState<{ id: string; name: string; state: string }[]>([]);
   const [query, setQuery] = useState("");
-  const [choosing, setChoosing] = useState(false);
+  const [selecting, setChoosing] = useState(false);
+  const [extra, setExtra] = useState<LogSource[]>([]);
+  const [readingExtra, setReadingExtra] = useState(false);
+  const choosing = selecting || pickerOpen;
+  const closePicker = () => {
+    setChoosing(false);
+    setQuery("");
+    onClosePicker?.();
+  };
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -38,6 +51,8 @@ export function LogsPane({
     if ((source && !choosing) || !sessionId) return undefined;
     let cancelled = false;
     setLoading(true);
+    setUnits([]);
+    setContainers([]);
     void Promise.all([
       opsApi.serviceList(sessionId).catch(() => []),
       opsApi.dockerSnapshot(sessionId).catch(() => null),
@@ -67,10 +82,31 @@ export function LogsPane({
     };
   }, [choosing, source, sessionId]);
 
+  // Additional file and pod discovery must not hold back services and containers.
+  useEffect(() => {
+    setExtra([]);
+    if (!choosing || !sessionId) {
+      setReadingExtra(false);
+      return;
+    }
+    let cancelled = false;
+    setReadingExtra(true);
+    void opsApi.sshExec(sessionId, discoveryCommand(true), 10_000)
+      .then(result => {
+        if (!cancelled) setExtra(parseCandidates(result.stdout));
+      })
+      .catch(() => {
+        if (!cancelled) setExtra([]);
+      })
+      .finally(() => {
+        if (!cancelled) setReadingExtra(false);
+      });
+    return () => { cancelled = true; };
+  }, [choosing, sessionId]);
+
   const choose = (next: LogSource) => {
     onChoose(next);
-    setChoosing(false);
-    setQuery("");
+    closePicker();
   };
 
   const filteredUnits = useMemo(
@@ -112,7 +148,12 @@ export function LogsPane({
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder={t("筛选服务 / 容器")}
+          onKeyDown={event => {
+            if (event.key !== "Escape" || event.nativeEvent.isComposing || !source) return;
+            event.stopPropagation();
+            closePicker();
+          }}
+          placeholder={t("筛选日志来源")}
           aria-label={t("筛选日志来源")}
           className="min-w-0 flex-1 bg-transparent text-11 text-fg outline-none placeholder:text-fg-subtle"
         />
@@ -120,7 +161,7 @@ export function LogsPane({
           <button
             type="button"
             className="shrink-0 rounded px-2 py-0.5 text-11 text-fg-muted hover:bg-surface-hover"
-            onClick={() => setChoosing(false)}
+            onClick={closePicker}
           >
             {t("取消")}
           </button>
@@ -178,6 +219,12 @@ export function LogsPane({
             ))}
           </ul>
         )}
+        {readingExtra && <p role="status" className="px-1 py-2 text-11 text-fg-subtle">{t("读取中…")}</p>}
+        {extra.filter(item => describeSource(item).toLowerCase().includes(query.toLowerCase())).map(item => (
+          <button key={describeSource(item)} type="button" title={describeSource(item)}
+            className="block w-full truncate rounded-md px-2 py-1.5 text-left text-12 hover:bg-surface-hover"
+            onClick={() => choose(item)}>{describeSource(item)}</button>
+        ))}
       </div>
     </div>
   );

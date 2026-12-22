@@ -1,4 +1,3 @@
-import { BUILTIN_MCP_SKILLS } from "../mcp-capabilities";
 import { recoveryHint, RECOVERY_SOURCE } from "../recovery-memory";
 /**
  * 发给模型的完整输入：平台说明 + 预检事实 + 附件清单/正文 + 历史。
@@ -18,7 +17,6 @@ import {
   pickedLines,
   renderContextCardText,
 } from "../chat-context";
-import { MAX_ATTACH_CHARS } from "../attachments";
 
 /** 本条消息自带的会话内文本（粘贴 / 引用 / 终端输出）整体字数上限；更长时明确标注截断，由 Rust 侧再按 token 预算裁剪。 */
 const MAX_INLINE_CHARS = 60_000;
@@ -80,12 +78,121 @@ function inlineTextBlock(files: ExtremeAttachment[], limit: number, en: boolean)
 }
 import type { ActionScope } from "../action-scope";
 import type { TaskCardModel } from "../task-view";
-import { sessionFacts } from "../session-facts";
+import { selectSessionEvidence } from "../session-facts";
 import type { ExtremeMemory } from "@/api/types/extreme";
+import type { AgentContentPart } from "@/api/types/agent";
+import { attachmentMedia } from "../attachments/payload";
+import { formatMediaDuration } from "../attachments/media";
+import { formatSize } from "@/lib/format";
 import { CAPABILITY_EN } from "./helpers";
 import { securityAuditEnabled, securityAuditGuidance } from "../security-audit";
 
-export type PromptTurn = { role: "system" | "user" | "assistant"; content: string; context?: string };
+export type PromptTurn = {
+  role: "system" | "user" | "assistant";
+  content: string;
+  context?: string;
+  parts?: AgentContentPart[];
+};
+
+export interface PromptMediaCapabilities {
+  supportsImage?: boolean | null;
+  supportsVideo?: boolean | null;
+}
+
+function buildMultimodalParts(
+  message: ExtremeMessage,
+  scope: ActionScope,
+  en: boolean,
+  capabilities?: PromptMediaCapabilities,
+  videoDataUrls?: Record<string, string>,
+): { mediaParts: AgentContentPart[]; fallbackNotes: string[] } {
+  const sentIds = message.attachmentIds ?? [];
+  if (sentIds.length === 0) {
+    return { mediaParts: [], fallbackNotes: [] };
+  }
+  const mediaParts: AgentContentPart[] = [];
+  const fallbackNotes: string[] = [];
+  const supportsImage = capabilities?.supportsImage;
+  const supportsVideo = capabilities?.supportsVideo;
+
+  for (const id of sentIds) {
+    const item = scope.attachments.find((entry) => entry.id === id);
+    if (!item || !item.mediaKind || item.state === "failed") continue;
+    const payload = attachmentMedia(item.id);
+    const dims =
+      item.mediaWidth && item.mediaHeight ? `${item.mediaWidth}×${item.mediaHeight}` : "";
+    const dur = formatMediaDuration(item.durationSec);
+    const meta = [dims, dur, formatSize(item.size)].filter(Boolean).join(", ");
+
+    if (item.mediaKind === "image") {
+      const imageUrl =
+        payload?.imageDataUrl ??
+        (item.data ? `data:${item.mimeType ?? "image/png"};base64,${item.data}` : item.previewDataUrl);
+      if (supportsImage !== false && imageUrl) {
+        mediaParts.push({
+          type: "image_url",
+          url: imageUrl,
+          label: en
+            ? `[Attached image: ${item.name}${meta ? ` (${meta})` : ""}]`
+            : `[附图：${item.name}${meta ? `（${meta}）` : ""}]`,
+        });
+      } else {
+        fallbackNotes.push(
+          en
+            ? `[Image "${item.name}" (${meta || "image"}) not sent inline: active model is marked as text-only or pixel data is unavailable${item.remotePath ? `; server path: ${item.remotePath}` : ""}.]`
+            : `[图片「${item.name}」（${meta || "图片"}）未内联发送：当前模型未开启视觉支持或像素数据已失效${item.remotePath ? `，服务器路径：${item.remotePath}` : ""}]`,
+        );
+      }
+      continue;
+    }
+
+    if (item.mediaKind === "video") {
+      const nativeUrl = videoDataUrls?.[item.id];
+      if (supportsVideo === true && nativeUrl) {
+        mediaParts.push({
+          type: "video_url",
+          url: nativeUrl,
+          mimeType: item.mimeType,
+          label: en
+            ? `[Attached video: ${item.name}${meta ? ` (${meta})` : ""}]`
+            : `[附视频：${item.name}${meta ? `（${meta}）` : ""}]`,
+        });
+        continue;
+      }
+      const frames = payload?.videoFrames ?? [];
+      if (supportsImage !== false && frames.length > 0) {
+        mediaParts.push({
+          type: "text",
+          text: en
+            ? `[Video fallback for "${item.name}" (${meta}): native video is unavailable on this model/size, so ${frames.length} chronological keyframes are attached below.]`
+            : `[视频「${item.name}」（${meta}）关键帧兜底：当前模型或文件体积不走原生视频直传，已按时间顺序抽取 ${frames.length} 张关键帧画面附在下方]`,
+        });
+        for (const frame of frames) {
+          mediaParts.push({
+            type: "image_url",
+            url: frame.dataUrl,
+            label: `${item.name} @ ${frame.timestamp}`,
+          });
+        }
+      } else if (supportsImage !== false && item.previewDataUrl) {
+        mediaParts.push({
+          type: "image_url",
+          url: item.previewDataUrl,
+          label: en
+            ? `[Video preview frame: ${item.name}${meta ? ` (${meta})` : ""}]`
+            : `[视频首帧预览：${item.name}${meta ? `（${meta}）` : ""}]`,
+        });
+      } else {
+        fallbackNotes.push(
+          en
+            ? `[Video "${item.name}" (${meta || "video"}) metadata only: active model cannot inspect video/image frames${item.remotePath ? `; server path: ${item.remotePath}` : ""}.]`
+            : `[视频「${item.name}」（${meta || "视频"}）仅附带元信息：当前模型不支持视频/画面输入${item.remotePath ? `，服务器路径：${item.remotePath}` : ""}]`,
+        );
+      }
+    }
+  }
+  return { mediaParts, fallbackNotes };
+}
 
 export function buildMessages(
   message: ExtremeMessage,
@@ -101,6 +208,8 @@ export function buildMessages(
     historyWarning?: string;
     /** 本轮实际启用的内置技能 id。 */
     builtins?: string[];
+    mediaCapabilities?: PromptMediaCapabilities;
+    videoDataUrls?: Record<string, string>;
   },
 ): PromptTurn[] {
   const { locale } = ctx;
@@ -181,14 +290,7 @@ export function buildMessages(
         }`
       : `\n**项目迹象**：${hint.capability?.label ?? "没有明显的技术栈约定"}`,
   );
-  // 可用技能按需参考，专项提示仅在本次请求涉及该任务时加载。
-  const enabledSkills = BUILTIN_MCP_SKILLS.filter((skill) => ctx.builtins?.includes(skill.id));
-  if (enabledSkills.length) {
-    const ids = enabledSkills.map(({ id, name }) => en ? id : id + "=" + name).join(", ");
-    system.push(en
-      ? "For built-in tool calls supporting skillId, identify the single skill actually used. Omit when unrelated. Available IDs: " + ids
-      : "调用支持 skillId 的内置工具时，标注本次实际使用的一项技能 ID，无关时省略。可选项：" + ids);
-  }
+  // 技能开关仅交给执行器做授权过滤，模型只接收本轮需要的工具定义。
   if (securityAuditEnabled(ctx.builtins, message.text)) {
     system.push(securityAuditGuidance(en));
   }
@@ -228,17 +330,23 @@ export function buildMessages(
    * 的部分由 Rust 侧按 token 预算裁剪，那里才有真实的窗口大小。
    */
   const priorTurns = history.filter((turn) => turn.id !== message.id);
+  const selected = chatPrefs.context === "session"
+    ? selectSessionEvidence(priorTurns, ctx.historicalTasks ?? {}, scope.workspaceId, scope.serverId, message.text, en)
+    : null;
+  if (selected?.partial) lines.push(en
+    ? "Past operations are excerpts. Reuse known facts. Recheck only missing or changed state and verify before writing."
+    : "历史操作仅列相关摘录。复用已有结论，只补查缺失或有变化的状态，写入前核实目标。");
   const previous = chatPrefs.context === "session"
     ? priorTurns.flatMap((turn) => {
         const base = turn.parts?.length
           ? [turn.parts.some((part) => part.kind === "text") ? "" : turn.text, ...turn.parts.map((part) => part.kind === "text"
             ? part.text
-            : sessionFacts([{ ...turn, parts: [part] }], ctx.historicalTasks ?? {}, scope.workspaceId, scope.serverId, en))].filter(Boolean).join("\n\n")
+            : selected?.evidence.get(part))].filter(Boolean).join("\n\n")
           : turn.text;
         // 历史里的粘贴 / 引用 / 终端文本片段：此前直接在正文里，转成 .txt 后也要留在上下文中。
         const earlierInline = inlineTextBlock(
           inlineFilesOf(turn, attachments),
-          MAX_ATTACH_CHARS,
+          1_200,
           en,
         );
         const content = [renderContextCards(turn, en), base, earlierInline].filter(Boolean).join("\n\n");
@@ -253,8 +361,9 @@ export function buildMessages(
   const memories = (ctx.memories ?? [])
     .filter((memory) => memory.scope === "global" && memory.source !== RECOVERY_SOURCE)
     .map((memory) => ({ memory, score: terms.filter((term) => `${memory.title ?? ""} ${memory.content}`.toLowerCase().includes(term)).length }))
+    .filter(({ memory, score }) => memory.source === "user" || score > 0)
     .sort((a, b) => b.score - a.score || b.memory.updatedAt - a.memory.updatedAt)
-    .slice(0, 12).map(({ memory }) => `- [${memory.scope}; ${memory.source}; ${new Date(memory.updatedAt).toISOString()}] ${memory.title ? `${memory.title}：` : ""}${memory.content}`).join("\n");
+    .slice(0, 12).map(({ memory }) => `- ${memory.title ? `${memory.title}：` : ""}${memory.content}`).join("\n");
   if (ctx.historyWarning) lines.push((en ? "Incomplete history: " : "历史记录不完整：") + ctx.historyWarning);
   if (ctx.memoryStatus) lines.push((en ? "Memory save result: " : "长期记忆保存结果：") + ctx.memoryStatus);
   if (memories) lines.push((en ? "Saved preferences (may be outdated):" : "已保存的长期记忆，仅供参考：") + "\n" + memories);
@@ -265,11 +374,29 @@ export function buildMessages(
   const inline = inlineTextBlock(inlineFilesOf(message, attachments), MAX_INLINE_CHARS, en);
   if (inline) lines.push(inline);
   if (contextCards) lines.push(contextCards);
+  const { mediaParts, fallbackNotes } = buildMultimodalParts(
+    message,
+    scope,
+    en,
+    ctx.mediaCapabilities,
+    ctx.videoDataUrls,
+  );
+  if (fallbackNotes.length > 0) {
+    lines.push(fallbackNotes.join("\n"));
+  }
   const content = message.text.trim() ? message.text : en ? "Use the supplied material." : "请结合本条消息附带的内容处理。";
   const context = lines.filter(Boolean).join("\n\n");
+  const hasMediaPart = mediaParts.some(
+    (part) => part.type === "image_url" || part.type === "video_url",
+  );
   return [
     { role: "system", content: system.join("\n") },
     ...previous,
-    { role: "user", content, ...(context ? { context } : {}) },
+    {
+      role: "user",
+      content,
+      ...(context ? { context } : {}),
+      ...(hasMediaPart ? { parts: [{ type: "text", text: content }, ...mediaParts] } : {}),
+    },
   ];
 }

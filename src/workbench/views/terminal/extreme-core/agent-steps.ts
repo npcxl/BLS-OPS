@@ -542,6 +542,8 @@ export function normalizeRuntimePhase(
   if (
     value === "compacting" ||
     value === "model_requesting" ||
+    value === "model_reconnecting" ||
+    value === "ssh_reconnecting" ||
     value === "queued" ||
     value === "executing" ||
     value === "waiting"

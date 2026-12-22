@@ -91,7 +91,7 @@ impl OperationStatus {
         match self {
             Self::Intent => matches!(
                 next,
-                Self::Approved | Self::Rejected | Self::Unexecuted | Self::Cancelled
+                Self::Approved | Self::Rejected | Self::Sent | Self::Unexecuted | Self::Cancelled
             ),
             Self::Approved => matches!(
                 next,
@@ -444,6 +444,25 @@ mod tests {
         );
         assert_eq!(done.created_at, 1000);
         assert_eq!(done.updated_at, 1003);
+    }
+
+    #[test]
+    fn intent_without_approval_can_transition_directly_to_sent() {
+        let conn = memory_db();
+        let op = start(&conn);
+        let sent = transition(&conn, &op.id, OperationStatus::Sent, 1001).expect("direct sent");
+        assert_eq!(sent.status, OperationStatus::Sent);
+        assert!(sent.approval_json.is_none());
+        let executed = record_outcome(
+            &conn,
+            &op.id,
+            OperationStatus::Executed,
+            None,
+            Some(r#"{"exitKnown":true,"succeeded":true}"#),
+            1002,
+        )
+        .expect("executed");
+        assert_eq!(executed.status, OperationStatus::Executed);
     }
 
     #[test]

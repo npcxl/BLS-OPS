@@ -4,6 +4,7 @@ import { Activity, Bot } from "@/components/icons";
 import { useExtremeStore } from "@/stores/extreme-store";
 import type { TaskTools } from "./use-task-tools";
 import { useOpsLanguage } from "./ops-language";
+import { formatModelName } from "@/workbench/model-display";
 
 type Counts = Pick<TokenUsage, "requests" | "inputTokens" | "outputTokens">;
 type Breakdown = { reported: Counts; estimated: Counts };
@@ -117,7 +118,7 @@ function ModelRow({ model, row }: { model: string; row: Breakdown }) {
   return (
     <article className="space-y-2.5 py-3">
       <h4 className="flex min-w-0 items-center gap-2 font-medium">
-        <Bot className="shrink-0 text-fg-muted" size={16} /><span className="break-all">{model || l("模型未知", "Unknown model")}</span>
+        <Bot className="shrink-0 text-fg-muted" size={16} /><span className="break-all">{model ? formatModelName(model) : l("模型未知", "Unknown model")}</span>
       </h4>
       {([["reported", l("接口返回", "Reported")], ["estimated", l("本地估算", "Estimated")]] as const).map(([source, label]) => {
         const counts = row[source];

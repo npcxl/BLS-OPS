@@ -100,7 +100,7 @@ export const BUILTIN_MCP_SKILLS: BuiltinMcpSkill[] = [
     id: "systemd",
     name: "systemd",
     summary: "查看与操作 systemd 服务",
-    detail: "检测到 systemctl 后默认启用；重启关键服务仍按严重操作确认。",
+    detail: "检测到 systemctl 后默认启用。重启 SSH 或网络服务仍需确认。",
     requires: "systemd",
   },
   {

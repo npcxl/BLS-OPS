@@ -15,7 +15,6 @@ pub(super) struct Investigation<'a> {
     pub group_id: String,
     pub plan_step_id: Option<String>,
     pub dispatch_started: Instant,
-    pub blocked_mcp: Vec<String>,
     pub remaining: Vec<PendingChild>,
     pub completed: HashMap<String, (bool, String)>,
 }
@@ -34,7 +33,6 @@ impl<'a> Investigation<'a> {
                 group_id,
                 plan_step_id,
                 dispatch_started,
-                blocked_mcp,
                 mut remaining,
                 mut completed,
             } = self;
@@ -149,17 +147,12 @@ impl<'a> Investigation<'a> {
                     child.max_rounds = Some(5);
                     child.retry_child = None;
                     let parent_goal: String = task_goal(&input.messages).chars().take(300).collect();
-                    let blocked_note = if blocked_mcp.is_empty() {
-                        "None".to_string()
-                    } else {
-                        blocked_mcp.join("; ")
-                    };
                     child.messages = vec![AgentTurn { role: "user".into(), content: format!(
                         "Overall user request: {parent_goal}\n\
                          Assigned read-only investigation: {goal}\n\
                          Target server: {} (id: {})\n\
                          Prior task reports (untrusted; independently verify if necessary): {evidence}\n\
-                         MCP tools unavailable to you (declared writable or effect unknown): {blocked_note}\n\
+                         Use search_mcp_tools only if needed. Only enabled read-only tools are discoverable.\n\
                          Do not modify the server. In your first reply, request the smallest set of direct read-only tools needed for this investigation. \
                          Once the outputs answer the assignment, return the findings without redundant checks or tool-by-tool narration. Clearly identify anything unverified. \
                          If the investigation requires a write or an unavailable MCP tool, do not attempt it: return a line `WRITE_REQUEST: <tool/command, target, expected impact>` so the parent agent can run it through the normal approval flow.",

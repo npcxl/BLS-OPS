@@ -466,6 +466,7 @@ export function WorkspacePanel({
     <aside
       ref={asideRef}
       aria-label={t("会话工作区")}
+      data-extreme-right-pane=""
       data-pane-view={view}
       data-pane-overlay={overlay ? "true" : undefined}
       className={cn(

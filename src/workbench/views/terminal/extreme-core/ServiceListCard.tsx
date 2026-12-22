@@ -353,9 +353,10 @@ export const ServiceListCard = memo(function ServiceListCard({
   const currentWorkspaceId = useExtremeStore((s) => s.workspaceId);
   /** 每台服务器最近一次已知连接：服务动作按它解析目标，而不是页面当前会话。 */
   const connections = useExtremeStore((s) => s.connections);
-  const permissionMode = useExtremePermissionsStore((s) =>
-    effectivePermission(s, list.workspaceId ?? currentWorkspaceId),
-  );
+  const permissions = useExtremePermissionsStore();
+  const permissionFor = useCallback((item?: ServiceListItem) => effectivePermission(
+    permissions, item?.workspaceId ?? list.workspaceId ?? currentWorkspaceId, item?.serverId ?? list.serverId,
+  ), [permissions, list.workspaceId, list.serverId, currentWorkspaceId]);
   const updateServiceItem = useExtremeStore((s) => s.updateServiceItemInWorkspace);
   const activeDetail = useExtremeStore((s) => {
     const ws = list.workspaceId ?? s.workspaceId;
@@ -520,6 +521,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       setOpenMenu(null);
       setRowState(item.serviceId, { phase: "verifying", kind: "check" });
       try {
+        const permissionMode = permissionFor(item);
         const fresh = await opsApi.extremeServiceReverify({
           service: item,
           sessionId: target,
@@ -543,7 +545,7 @@ export const ServiceListCard = memo(function ServiceListCard({
         inFlightRef.current.delete(item.serviceId);
       }
     },
-    [currentWorkspaceId, itemSession, list.workspaceId, permissionMode, setRowState, t, updateServiceItem],
+    [currentWorkspaceId, itemSession, list.workspaceId, permissionFor, setRowState, t, updateServiceItem],
   );
 
   /**
@@ -614,6 +616,7 @@ export const ServiceListCard = memo(function ServiceListCard({
         action: params.action,
       });
       try {
+        const permissionMode = permissionFor(item);
         const result = await opsApi.extremeServiceActionExecute({
           approvalId: params.approvalId ?? null,
           executionToken: params.executionToken ?? null,
@@ -653,7 +656,7 @@ export const ServiceListCard = memo(function ServiceListCard({
         });
       }
     },
-    [currentWorkspaceId, list.workspaceId, permissionMode, setRowState, t, updateServiceItem],
+    [currentWorkspaceId, list.workspaceId, permissionFor, setRowState, t, updateServiceItem],
   );
 
   const handleAction = useCallback(
@@ -713,6 +716,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       setRowState(item.serviceId, { phase: "running", action: spec.action });
 
       try {
+        const permissionMode = permissionFor(item);
         const decision = await opsApi.extremeServiceActionPrepare({
           serviceId: item.serviceId,
           service: item,
@@ -773,7 +777,7 @@ export const ServiceListCard = memo(function ServiceListCard({
       rememberList,
       onOpenRemotePath,
       pendingApprovals,
-      permissionMode,
+      permissionFor,
       runExecute,
       itemSession,
       setRowState,
@@ -868,7 +872,7 @@ export const ServiceListCard = memo(function ServiceListCard({
           <span className="truncate" title={list.serverName}>
             {list.serverName}
           </span>
-          {permissionMode === "readonly" && (
+          {permissionFor() === "readonly" && (
             <span className="rounded-full bg-fg/[0.06] px-2 py-0.5 text-10 text-fg-muted">
               {t("只读模式")}
             </span>
@@ -991,7 +995,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                 disabledReason: !itemSession(item) ? "disconnected" : "history_unverified",
               };
             }
-            if (permissionMode === "readonly") {
+            if (permissionFor(item) === "readonly") {
               return { ...spec, enabled: false, disabledReason: "read_only" };
             }
             return spec;

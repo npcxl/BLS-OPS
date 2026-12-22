@@ -3,6 +3,10 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import type { AgentPlan } from "@/api/types/agent";
+import {
+  DEFAULT_EXTREME_SETTINGS,
+  useExtremeSettingsStore,
+} from "@/stores/extreme-settings-store";
 import { PlanCard } from "../PlanCard";
 
 function planOf(revision: number, first: "pending" | "done" = "pending"): AgentPlan {
@@ -36,6 +40,7 @@ function planOf(revision: number, first: "pending" | "done" = "pending"): AgentP
 
 it("首次轻量展开；手动收起后计划更新不重新弹开；点步骤可定位", async () => {
   const language = i18n.language;
+  useExtremeSettingsStore.setState({ ...DEFAULT_EXTREME_SETTINGS, planCard: "expand" });
   await i18n.changeLanguage("zh-CN");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   class ResizeObserverStub {
@@ -109,6 +114,7 @@ it("首次轻量展开；手动收起后计划更新不重新弹开；点步骤�
     await act(async () => root.unmount());
     holder.remove();
     vi.unstubAllGlobals();
+    useExtremeSettingsStore.setState({ ...DEFAULT_EXTREME_SETTINGS });
     await i18n.changeLanguage(language);
   }
 });
@@ -149,6 +155,7 @@ it("窄窗口默认收成「计划」按钮，展开后列表在卡片内滚动"
     await act(async () => root.unmount());
     holder.remove();
     vi.unstubAllGlobals();
+    useExtremeSettingsStore.setState({ ...DEFAULT_EXTREME_SETTINGS });
     await i18n.changeLanguage(language);
   }
 });

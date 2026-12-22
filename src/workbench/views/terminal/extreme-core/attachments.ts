@@ -7,7 +7,13 @@
 import type { TFunction } from "i18next";
 import { formatSize } from "@/lib/format";
 import type { ExtremeAttachment } from "@/stores/extreme-store";
-import { INLINE_BINARY_MAX, keepAttachmentFile } from "./attachments/payload";
+import { INLINE_BINARY_MAX, keepAttachmentFile, keepAttachmentMedia } from "./attachments/payload";
+import {
+  detectMediaKind,
+  extractImageMedia,
+  extractVideoMedia,
+  inferMimeType,
+} from "./attachments/media";
 
 /** 文本文件读取上限：再大就不该整份塞进上下文。 */
 export const MAX_READ_BYTES = 512 * 1024;
@@ -65,27 +71,63 @@ export function isTextFile(name: string): boolean {
  */
 export async function readAttachment(
   file: File,
-  options: { id: string; path?: string; t: TFunction },
+  options: { id: string; path?: string; t: TFunction; localOnly?: boolean },
 ): Promise<ExtremeAttachment> {
-  const { id, path, t } = options;
+  const { id, path, t, localOnly } = options;
   const base: ExtremeAttachment = {
     id,
     name: file.name,
     size: file.size,
     // 文件夹里的文件保留相对路径：部署时要按同样的层级放上去。
     ...(path && path !== file.name ? { path } : {}),
+    ...(localOnly ? { localOnly: true } : {}),
     state: "pending",
   };
 
   if (!isTextFile(file.name)) {
     // 句柄先记住：后面上传按块读它，store 里不再有整份 base64。
     keepAttachmentFile(id, file);
+    const mediaKind = detectMediaKind(file.name, file.type);
+    const mimeType = inferMimeType(file.name, file.type);
     try {
       const inline = file.size <= INLINE_BINARY_MAX;
+      let mediaMeta: Partial<ExtremeAttachment> = {};
+      if (mediaKind === "image") {
+        const media = await extractImageMedia(file).catch(() => null);
+        if (media) {
+          keepAttachmentMedia(id, media);
+          mediaMeta = {
+            mediaKind: "image",
+            mimeType: media.mimeType,
+            mediaWidth: media.width,
+            mediaHeight: media.height,
+            previewDataUrl: media.previewDataUrl,
+          };
+        } else {
+          mediaMeta = { mediaKind: "image", mimeType };
+        }
+      } else if (mediaKind === "video") {
+        const media = await extractVideoMedia(file).catch(() => null);
+        if (media) {
+          keepAttachmentMedia(id, media);
+          mediaMeta = {
+            mediaKind: "video",
+            mimeType: media.mimeType,
+            mediaWidth: media.width,
+            mediaHeight: media.height,
+            durationSec: media.durationSec,
+            previewDataUrl: media.previewDataUrl,
+            frameCount: media.videoFrames?.length,
+          };
+        } else {
+          mediaMeta = { mediaKind: "video", mimeType };
+        }
+      }
       return {
         ...base,
         state: "ready",
         binary: true,
+        ...mediaMeta,
         ...(inline ? { data: toBase64(await file.arrayBuffer()) } : {}),
       };
     } catch (cause) {

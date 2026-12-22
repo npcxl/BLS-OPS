@@ -47,8 +47,8 @@ pub use protocol::{
     STEP_OUTPUT_LIMIT,
 };
 pub use runner::{
-    normalize_carried_steps, spawn_agent, AgentInput, AgentServerRef, AgentTurn, PermissionMode,
-    AGENT_EVENT,
+    normalize_carried_steps, spawn_agent, AgentContentPart, AgentInput, AgentServerRef, AgentTurn,
+    PermissionMode, AGENT_EVENT,
 };
 pub use services::{
     build_adapter_action, compute_service_actions, discover_services_live, execute_adapter_plan,

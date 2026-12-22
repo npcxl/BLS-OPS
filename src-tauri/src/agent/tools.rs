@@ -153,8 +153,14 @@ fn shell_backup_script(targets: &[String], stamp: u64, retention_days: u32) -> S
     for target in targets {
         let backup = format!("{target}{BACKUP_MARK}{stamp}");
         script.push_str(&format!(
-            "if [ -e {target} ]; then\n\
-             \x20 if cp -a {target} {backup} && test -s {backup} && cmp -s {target} {backup}; then printf '\\n{marker}%s\\n' {backup}; \
+            "if [ -L {target} ]; then\n\
+             \x20 if cp -a {target} {backup} && [ -L {backup} ]; then printf '\\n{marker}%s\\n' {backup}; \
+             else printf '\\n{fail}\\n'; __bls_bfail=1; fi\n\
+             elif [ -d {target} ]; then\n\
+             \x20 if cp -a {target} {backup} && [ -d {backup} ]; then printf '\\n{marker}%s\\n' {backup}; \
+             else printf '\\n{fail}\\n'; __bls_bfail=1; fi\n\
+             elif [ -e {target} ]; then\n\
+             \x20 if cp -a {target} {backup} && cmp -s {target} {backup}; then printf '\\n{marker}%s\\n' {backup}; \
              else printf '\\n{fail}\\n'; __bls_bfail=1; fi\n\
              fi\n",
             target = shell_quote(target),
@@ -254,7 +260,8 @@ pub fn filter_tool_schemas(mut schemas: Value, builtins: Option<&[String]>) -> V
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let allowed = tool_skills(name);
-                if allowed.is_empty() {
+                // Dedicated tools already have a local default label in call_skill.
+                if name != "run_shell" && name != "shell" {
                     continue;
                 }
                 let ids: Vec<_> = selected
@@ -265,7 +272,7 @@ pub fn filter_tool_schemas(mut schemas: Value, builtins: Option<&[String]>) -> V
                     props["skillId"] = json!({
                         "type": "string",
                         "enum": ids,
-                        "description": "Identify the one skill used for this call. Omit if none applies. This label grants no permissions."
+                        "description": "Optional display label only."
                     });
                 }
             }
@@ -296,8 +303,8 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                 "name": "run_shell",
                 "description": tr(
                     lang,
-                    "在一台 Linux 服务器上执行一条 shell 命令。只读命令（ls/cat/grep/ps/df/sha256sum/docker ps/docker inspect/systemctl status 等）直接执行，管道、if/for 循环、变量赋值、$(…) 与 <(…) 都会按其中真正执行的命令逐层判定；修改类命令（rm/mv/cp/tee/systemctl restart/docker compose up 等）与危险命令（sudo/mkfs/iptables/写 /etc 等）在普通权限下逐条确认、完全权限下直接执行；只查询的任务里写操作会被执行器拦下。解析不出来的命令会按「无法判断」请用户确认。命令结束后会自动回读当前目录。",
-                    "Run one shell command on a Linux server. Read-only commands (ls/cat/grep/ps/df/sha256sum/docker ps/docker inspect/systemctl status...) run directly; pipelines, if/for blocks, variable assignments and $(…)/(<…) are classified by the command they actually run. Modifying commands (rm/mv/cp/tee/systemctl restart/docker compose up...) and dangerous commands (sudo/mkfs/iptables/writes under /etc...) are confirmed one by one under normal permissions and run directly under full permissions; in a query-only task the executor blocks writes. Commands that cannot be parsed are shown as \"cannot determine\" and need confirmation. The current directory is read back after each command.",
+                    "在服务器当前目录执行 shell 命令，按实际影响检查权限。只读查询不写入，变更后核验结果。",
+                    "Run a shell command in the current server directory. Policy checks actual effects. Keep queries read-only and verify changes.",
                 ),
                 "parameters": {
                     "type": "object",
@@ -377,8 +384,8 @@ pub fn tool_schemas_lang(plan_required: bool, lang: Lang) -> Value {
                 "name": "write_file",
                 "description": tr(
                     lang,
-                    "写入或覆盖一个文本文件。**必须先备份**：自动在同目录留一份带 .bls-bak. 标记的副本，返回备份路径供回滚。每次写入都要用户确认。内容上限 128 KB。",
-                    "Write or overwrite a text file. **A backup is mandatory**: a copy with the .bls-bak. marker is left in the same directory and its path is returned for rollback. Every write needs user approval. Content limit: 128 KB.",
+                    "写入或覆盖一个文本文件。是否写前备份由权限页及用户在对话中的要求决定（启用时会在同目录留一份带 .bls-bak. 标记的副本并返回路径）。内容上限 128 KB。",
+                    "Write or overwrite a text file. Whether to back up first follows the Permissions policy and any user override in the conversation (when enabled, a .bls-bak. copy is saved in the same directory). Content limit: 128 KB.",
                 ),
                 "parameters": {
                     "type": "object",
@@ -1059,6 +1066,12 @@ impl ArchiveOperation {
 
 /// 只接受可确定含义的 shell 词：变量、命令替换、通配符一律拒绝。
 fn shell_words(text: &str) -> Option<Vec<String>> {
+    parse_words(text, false)
+}
+
+// Only for inspecting a potential hazard. Literal tokens containing shell
+// expansions must never establish a read-only classification or task identity.
+fn parse_words(text: &str, allow_patterns: bool) -> Option<Vec<String>> {
     let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -1087,7 +1100,7 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
                     words.push(std::mem::take(&mut current));
                 }
             }
-            '$' | '`' | '*' | '?' | '[' | ']' | '~' | '<' | '>' | ';' | '|' | '&' => {
+            '$' | '`' | '*' | '?' | '[' | ']' | '~' | '<' | '>' | ';' | '|' | '&' if !allow_patterns => {
                 return None;
             }
             _ => current.push(ch),
@@ -3081,6 +3094,78 @@ fn split_command_segments(command: &str) -> Vec<String> {
     out
 }
 
+/// 展开 `$F` / `${F}`：模型常写 `F=/etc/nginx/x.conf; … > "$F"`。
+fn expand(raw: &str, vars: &std::collections::HashMap<String, String>) -> String {
+    if !raw.contains('$') {
+        return raw.to_string();
+    }
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
+        }
+        let braced = chars.peek() == Some(&'{');
+        if braced {
+            chars.next();
+        }
+        let mut name = String::new();
+        while let Some(next) = chars.peek().copied() {
+            if next.is_ascii_alphanumeric() || next == '_' {
+                name.push(next);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if braced && chars.peek() == Some(&'}') {
+            chars.next();
+        }
+        match vars.get(&name) {
+            Some(value) if out.len() + value.len() <= 64 * 1024 => out.push_str(value),
+            _ => {
+                out.push('$');
+                if braced {
+                    out.push('{');
+                }
+                out.push_str(&name);
+                if braced {
+                    out.push('}');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 收集 `NAME=/abs/path`：只认**绝对路径**的赋值，别的（命令替换、变量套变量）不猜。
+fn collect_vars(segments: &[String]) -> std::collections::HashMap<String, String> {
+    let mut vars: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for segment in segments {
+        for token in segment.split_whitespace() {
+            let Some((name, value)) = token.split_once('=') else {
+                continue;
+            };
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let value = expand(value, &vars);
+            let value = value.trim_matches('"').trim_matches('\'');
+            if value.starts_with('/') && !value.contains(['$', '*', '?', '{', '}', '`', '~']) {
+                vars.insert(name.to_string(), value.to_string());
+            }
+        }
+    }
+    vars
+}
+
 pub fn shell_write_targets(command: &str, base_cwd: &str) -> Vec<String> {
     /// 相对路径按**当前段之前的 `cd`** 解析成绝对路径；解析不出就跳过。
     fn absolute(raw: &str, cwd: Option<&str>) -> Option<String> {
@@ -3114,78 +3199,6 @@ pub fn shell_write_targets(command: &str, base_cwd: &str) -> Vec<String> {
         let raw = raw.trim_matches('"').trim_matches('\'');
         let base = raw.rsplit('/').next().unwrap_or(raw);
         base.contains(".bak") || base.contains(".bls-bak") || base.ends_with('~')
-    }
-
-    /// 展开 `$F` / `${F}`：模型常写 `F=/etc/nginx/x.conf; … > "$F"`。
-    fn expand(raw: &str, vars: &std::collections::HashMap<String, String>) -> String {
-        if !raw.contains('$') {
-            return raw.to_string();
-        }
-        let mut out = String::new();
-        let mut chars = raw.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch != '$' {
-                out.push(ch);
-                continue;
-            }
-            let braced = chars.peek() == Some(&'{');
-            if braced {
-                chars.next();
-            }
-            let mut name = String::new();
-            while let Some(next) = chars.peek().copied() {
-                if next.is_ascii_alphanumeric() || next == '_' {
-                    name.push(next);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            if braced && chars.peek() == Some(&'}') {
-                chars.next();
-            }
-            match vars.get(&name) {
-                Some(value) => out.push_str(value),
-                None => {
-                    out.push('$');
-                    if braced {
-                        out.push('{');
-                    }
-                    out.push_str(&name);
-                    if braced {
-                        out.push('}');
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// 收集 `NAME=/abs/path`：只认**绝对路径**的赋值，别的（命令替换、变量套变量）不猜。
-    fn collect_vars(segments: &[String]) -> std::collections::HashMap<String, String> {
-        let mut vars: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        for segment in segments {
-            for token in segment.split_whitespace() {
-                let Some((name, value)) = token.split_once('=') else {
-                    continue;
-                };
-                if name.is_empty()
-                    || !name
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    continue;
-                }
-                let value = expand(value, &vars);
-                let value = value.trim_matches('"').trim_matches('\'');
-                if value.starts_with('/') && !value.contains(['$', '*', '?', '{', '}', '`', '~']) {
-                    vars.insert(name.to_string(), value.to_string());
-                }
-            }
-        }
-        vars
     }
 
     fn push_target(
@@ -3965,8 +3978,11 @@ fn write_command(
                 .unwrap_or_default();
             format!(
                 "__bls_backup={backup_path}\n\
-                 if [ -e \"$__bls_target\" ]; then\n\
+                 if [ -s \"$__bls_target\" ]; then\n\
                  \x20 if ! {copy}; then printf '\\n{backup_fail}\\n'; exit 97; fi\n\
+                 \x20 printf '\\n{backup_marker}%s\\n' \"$__bls_backup\"\n\
+                 elif [ -e \"$__bls_target\" ]; then\n\
+                 \x20 if ! cp -a \"$__bls_target\" \"$__bls_backup\" || [ ! -e \"$__bls_backup\" ]; then printf '\\n{backup_fail}\\n'; exit 97; fi\n\
                  \x20 printf '\\n{backup_marker}%s\\n' \"$__bls_backup\"\n\
                  fi\n\
                  {cleanup}",
@@ -3993,27 +4009,8 @@ fn write_command(
     (command, backup)
 }
 
-fn is_critical_config_path(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    [
-        "/etc/ssh/",
-        "/etc/sudoers",
-        "/etc/passwd",
-        "/etc/group",
-        "/etc/shadow",
-        "/etc/iptables",
-        "/etc/nftables",
-        "/etc/firewalld",
-        "/etc/ufw",
-        "/etc/network/",
-        "/etc/systemd/network/",
-        "/etc/resolv.conf",
-        "/boot/",
-        "/dev/",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
+mod severe;
+pub(super) use severe::access_service;
 
 /// 影响特别严重、即使「完全权限」也必须二次确认的操作。
 ///
@@ -4052,186 +4049,7 @@ pub fn severe_operation_reason_lang(planned: &PlannedTool, lang: Lang) -> Option
             }
         }
     }
-    /*
-     * 看不懂的命令：**不猜**它动了什么。
-     *
-     * 这里给一句中性原因（"有无法解析的部分"），而不是按 `/etc` / 动词去猜
-     * "会修改系统配置" —— 猜错就是把一次只读查询说成危险操作。
-     */
-    if planned.unknown.is_some() {
-        return Some(tr(
-            lang,
-            "命令里有无法解析的部分，执行前请核对原文",
-            "Part of the command could not be parsed; review it before approving",
-        ));
-    }
-    let display = planned.display.trim();
-    let lower = display.to_lowercase();
-    let words = shell_words(display).unwrap_or_default();
-    let first = words.first().map(|word| base_command(word)).unwrap_or("");
-
-    if planned.path.as_deref().is_some_and(is_critical_config_path) {
-        return Some(tr(
-            lang,
-            "会修改 SSH / 防火墙 / 系统启动相关配置，可能导致失联",
-            "Changes SSH / firewall / boot configuration and may cut off access",
-        ));
-    }
-    // Structured writes use a quoted literal path. Names such as
-    // /srv/docs/iptables.md are not shell commands. Protected paths are
-    // checked independently by the runner.
-    if planned.call.name == "write_file"
-        && planned.write_content.is_some()
-        && planned.call.risk == ToolRisk::Write
-        && planned.path.as_ref().is_some_and(|p| !p.contains("/.ssh/"))
-    {
-        return None;
-    }
-    // 用 /tmp 当占位 cwd：只有显式 `-d /` 或 `cd /` 才会被判成系统目录，
-    // 相对路径的普通解压不能因为这里拿不到真实 cwd 就误升级。
-    if let Some(archive) = parse_archive_operation(&planned.display, "/tmp") {
-        if archive
-            .target
-            .as_deref()
-            .is_some_and(|target| matches!(target, "/" | "/etc" | "/usr" | "/boot" | "/dev"))
-        {
-            return Some(tr(
-                lang,
-                "会把归档直接解压到系统关键目录，可能覆盖系统文件",
-                "Extracts the archive into a critical system directory, possibly overwriting system files",
-            ));
-        }
-    }
-
-    if matches!(first, "shutdown" | "reboot" | "poweroff" | "halt")
-        || words
-            .iter()
-            .any(|word| word == "shutdown" || word == "reboot")
-    {
-        return Some(tr(
-            lang,
-            "会关机或重启服务器，正在运行的服务会中断",
-            "Powers off or reboots the server; running services will be interrupted",
-        ));
-    }
-    if lower.contains("mkfs")
-        || lower.contains("wipefs")
-        || lower.contains("blkdiscard")
-        || lower.contains("fdisk ")
-        || lower.contains("parted ")
-        || lower.contains("dd if=")
-        || lower.contains("of=/dev/")
-        || lower.contains("> /dev/sd")
-        || lower.contains("> /dev/nvme")
-    {
-        return Some(tr(
-            lang,
-            "会直接写入磁盘 / 分区，数据可能不可恢复",
-            "Writes directly to a disk or partition; data may be unrecoverable",
-        ));
-    }
-    if lower.contains("shred ") || (lower.contains("find ") && lower.contains(" -delete")) {
-        return Some(tr(
-            lang,
-            "会不可恢复地删除大量文件",
-            "Deletes many files irreversibly",
-        ));
-    }
-    if lower.contains("chmod 777 /")
-        || lower.contains("chmod -r 777 /")
-        || lower.contains("chown -r /")
-        || lower.contains("kill -9 1")
-        || lower.contains("killall5")
-        || lower.contains(":(){")
-        || lower.contains("visudo")
-        || lower.contains("passwd ")
-        || lower.contains("userdel ")
-    {
-        return Some(tr(
-            lang,
-            "会改变系统权限 / 账号或终止关键进程，可能导致失联",
-            "Changes system permissions/accounts or kills critical processes, possibly cutting off access",
-        ));
-    }
-    if lower.starts_with("rm ") || lower.contains(" rm ") || lower.starts_with("rm\t") {
-        let broad = words.iter().skip(1).find(|word| {
-            matches!(
-                word.as_str(),
-                "/" | "/etc"
-                    | "/var"
-                    | "/usr"
-                    | "/home"
-                    | "/opt"
-                    | "/srv"
-                    | "/bin"
-                    | "/lib"
-                    | "/*"
-                    | "/etc/*"
-                    | "/var/*"
-                    | "/usr/*"
-                    | "/home/*"
-            )
-        });
-        if broad.is_some() {
-            return Some(tr(
-                lang,
-                "删除范围覆盖系统或整个业务根目录，数据可能不可恢复",
-                "The delete covers a system or business root directory; data may be unrecoverable",
-            ));
-        }
-    }
-    if lower.contains("iptables")
-        || lower.contains("nft ")
-        || lower.contains("ufw ")
-        || lower.contains("firewall-cmd")
-    {
-        return Some(tr(
-            lang,
-            "会修改防火墙规则，可能断开当前 SSH 连接",
-            "Changes firewall rules and may drop the current SSH connection",
-        ));
-    }
-    if lower.contains("systemctl ") || lower.contains("service ") {
-        let critical = [
-            "ssh",
-            "sshd",
-            "network",
-            "networking",
-            "firewalld",
-            "ufw",
-            "docker",
-            "containerd",
-            "systemd-networkd",
-            "systemd-resolved",
-            "dbus",
-        ];
-        if critical.iter().any(|unit| {
-            lower.contains(&format!("systemctl stop {unit}"))
-                || lower.contains(&format!("systemctl restart {unit}"))
-                || lower.contains(&format!("systemctl disable {unit}"))
-                || lower.contains(&format!("systemctl mask {unit}"))
-                || lower.contains(&format!("service {unit} stop"))
-                || lower.contains(&format!("service {unit} restart"))
-        }) {
-            return Some(tr(
-                lang,
-                "会停止 / 重启网络或 SSH 等核心共享服务，可能中断所有连接",
-                "Stops or restarts a core shared service such as networking or SSH, possibly dropping every connection",
-            ));
-        }
-    }
-    if lower.contains("/etc/ssh/")
-        || lower.contains("/etc/sudoers")
-        || lower.contains("/etc/network/")
-        || lower.contains("/etc/resolv.conf")
-    {
-        return Some(tr(
-            lang,
-            "会修改 SSH / 网络相关配置，可能导致失联",
-            "Changes SSH or network configuration and may cut off access",
-        ));
-    }
-    None
+    severe::reason(planned, lang)
 }
 
 /// 这次操作在当前权限模式下是否还需要用户确认。
@@ -4241,10 +4059,7 @@ pub fn severe_operation_reason_lang(planned: &PlannedTool, lang: Lang) -> Option
 /// 才二次确认。只读操作永远不确认。
 pub fn requires_confirmation(planned: &PlannedTool, full_permissions: bool) -> bool {
     planned.call.risk.needs_approval()
-        && (!full_permissions
-            // 看不懂的命令永远要确认：完全权限只放行**已确定**的日常写入。
-            || planned.unknown.is_some()
-            || severe_operation_reason(planned).is_some())
+        && (!full_permissions || severe_operation_reason(planned).is_some())
 }
 
 /// 工具名 + 参数 → 可执行计划（风险、超时、影响、备份都定好）。
@@ -4317,7 +4132,7 @@ pub fn plan_tool_for_locale(
                 /*
                  * 看不懂的命令：**如实说看不懂**。
                  *
-                 * 风险还是按写处理（要用户确认），但摘要不能写成"将修改 …"——
+                 * 风险按写处理，是否确认由实际权限决定。摘要不能写成"将修改 …"——
                  * 那是在替用户断言一件我们并不知道的事。归档命令解析成功时
                  * 以归档动作为准（它是确定的）。
                  */
@@ -4325,8 +4140,8 @@ pub fn plan_tool_for_locale(
                 let mut impact = match &parsed_unknown {
                     Some(_) => Some(tr(
                         lang,
-                        "影响无法判断：命令里有解析不了的部分，执行前请核对下面的原文",
-                        "Impact cannot be determined: part of the command could not be parsed; review the command below before approving",
+                        "命令中有部分内容无法静态解析，将按当前权限处理",
+                        "Parts of the command could not be parsed. The current permission policy applies.",
                     )),
                     None => archive
                         .as_ref()
@@ -4336,12 +4151,8 @@ pub fn plan_tool_for_locale(
                 let summary = match &parsed_unknown {
                     Some(fragment) => Some(tr(
                         lang,
-                        format!(
-                            "无法判断这条命令会做什么：`{fragment}`（按写入处理，需要确认；请拆成多条可核对的命令或改用明确的绝对路径）"
-                        ),
-                        format!(
-                            "Cannot tell what this command does: `{fragment}` (treated as a write, so it needs approval; split it into verifiable commands or use explicit absolute paths)"
-                        ),
+                        format!("无法判断 `{fragment}` 的全部影响（按写入处理）"),
+                        format!("Cannot determine the full effect of `{fragment}` (treated as a write)"),
                     )),
                     None => archive
                         .as_ref()
@@ -4613,11 +4424,15 @@ pub fn plan_tool_for_locale(
             }
         };
 
+    let mut call_args = args.clone();
+    if call_name == "run_shell" && call_args.get("cwd").and_then(Value::as_str).is_none() {
+        call_args["cwd"] = serde_json::Value::String(cwd.to_owned());
+    }
     Ok(PlannedTool {
         call: ToolCall {
             id: String::new(),
             name: call_name.to_string(),
-            args: args.clone(),
+            args: call_args,
             risk,
         },
         command,
@@ -5282,7 +5097,7 @@ mod shell_risk_tests {
     }
 
     #[test]
-    fn unknown_commands_still_confirm_under_full_permissions() {
+    fn unknown_commands_confirm_in_ask_mode_and_pass_under_full_permissions() {
         let unclear = plan_tool(
             "run_shell",
             &json!({ "command": "frobnicate --do-stuff" }),
@@ -5292,19 +5107,38 @@ mod shell_risk_tests {
         .expect("plan");
         assert!(requires_confirmation(&unclear, false));
         assert!(
-            requires_confirmation(&unclear, true),
-            "看不懂的命令在完全权限下也必须确认"
+            !requires_confirmation(&unclear, true),
+            "完全权限下不再拦截普通未知命令"
         );
 
-        // 已确定的日常写入在完全权限下直接执行（这条规则不能被上面的改动带偏）。
+        // 日常写入与应用目录部署在完全权限下直接执行。
         let routine = plan_tool(
             "run_shell",
-            &json!({ "command": "mkdir -p /srv/app/tmp" }),
-            "/srv/app",
+            &json!({ "command": "rm -rf /opt/app/dist && mv /tmp/dist /opt/app/dist" }),
+            "/opt/app",
             1,
         )
         .expect("plan");
         assert!(requires_confirmation(&routine, false));
         assert!(!requires_confirmation(&routine, true));
+
+        // 备份脚本对目录走 `[ -d ]` 校验，绝不对目录执行 `cmp -s`。
+        assert!(routine.command.contains("elif [ -d "), "{}", routine.command);
+        assert!(
+            routine.command.contains("&& [ -d '/opt/app/dist.bls-bak.1' ]"),
+            "{}",
+            routine.command
+        );
+
+        // 删除重要服务器配置文件在完全权限下仍需二次确认。
+        let delete_nginx = plan_tool(
+            "run_shell",
+            &json!({ "command": "rm -f /etc/nginx/nginx.conf" }),
+            "/root",
+            1,
+        )
+        .expect("plan nginx delete");
+        assert!(requires_confirmation(&delete_nginx, true));
+        assert!(severe_operation_reason(&delete_nginx).is_some());
     }
 }

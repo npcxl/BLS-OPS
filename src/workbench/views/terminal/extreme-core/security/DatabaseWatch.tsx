@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ChannelPicker } from "./NotificationPanel";
 import { DatabaseReadings } from "./DatabaseReadings";
 import { databaseIssue, type SecurityCenterState } from "./use-security";
+import { formatModelName } from "@/workbench/model-display";
 
 type Props = { center: SecurityCenterState; existing?: Watch; busy: boolean; setBusy: (value: boolean) => void };
 export const policy = "OPS 运行时约每分钟只读采样，连续两次达到阈值或采集失败产生 P2 事件，连续两次正常后恢复。";
@@ -168,7 +169,7 @@ function Settings({ target, center, existing, setBusy, busy, readBack }: Props &
       </div>
       {invalid && <p role="alert" className="text-danger">{t("告警阈值无效")}</p>}
       <Checkbox checked={ai} disabled={!center.data.model && !ai} onChange={e => setAi(e.target.checked)}
-        label={t("允许 AI 研判") + " · " + (center.data.model || t("请先设置默认 AI 模型"))} />
+        label={t("允许 AI 研判") + " · " + (center.data.model ? formatModelName(center.data.model) : t("请先设置默认 AI 模型"))} />
       <p className="text-12 text-fg-muted">{t("通知渠道")} · {channels.length || t("不通知")}</p>
       <ChannelPicker channels={center.data.channels ?? []} selected={channels} change={setChannels} />
       {preview && <div ref={previewRef}><DatabaseReadings metrics={metrics} history={[preview]} once /></div>}
@@ -187,7 +188,7 @@ function Settings({ target, center, existing, setBusy, busy, readBack }: Props &
         {attempt ? <DatabaseConnecting attempt={attempt} /> : !error && <p className="text-12 text-fg-muted">{t("确认后自动连接，网络异常时最多尝试 3 次。")}</p>}
         <p>{t("已选 {{n}} 项指标", { n: metrics.length })} · {t(policy)}</p>
         {"clientSessions" in rules && <p>{t("仅统计采样时可见的连接，最多保留前 8 个 IP，随最近 20 次采样保存在本机。")}</p>}
-        <p>{ai ? t("允许 AI 研判") + " · " + center.data.model : t("此来源未授权 AI")}</p>
+        <p>{ai ? t("允许 AI 研判") + " · " + formatModelName(center.data.model) : t("此来源未授权 AI")}</p>
         <p>{t("通知渠道")} · {routes.map(c => c.name).join(", ") || t("不通知")}</p>
       </div>} />
   </>;

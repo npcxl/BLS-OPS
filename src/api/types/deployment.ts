@@ -669,8 +669,12 @@ export interface AiProviderView {
     context_window: number | null;
     budgets: number[] | null;
     efforts: string[] | null;
+    supports_image?: boolean | null;
+    supports_video?: boolean | null;
   } | null;
   supports_reasoning?: boolean | null;
+  supports_image?: boolean | null;
+  supports_video?: boolean | null;
   catalog_output_limit?: number | null;
   created_at: number;
   updated_at: number;
@@ -695,6 +699,10 @@ export interface AiProviderSaveRequest {
   context_budgets?: number[] | null;
   /** 声明思考强度档位；`null` / 缺省 = 用内置表。 */
   reasoning_efforts?: string[] | null;
+  /** 声明图片输入支持；`null` / 缺省 = 自动检测。 */
+  supports_image?: boolean | null;
+  /** 声明视频输入支持；`null` / 缺省 = 自动检测。 */
+  supports_video?: boolean | null;
 }
 
 export interface AiProviderTestResult {

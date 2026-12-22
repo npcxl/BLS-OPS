@@ -288,6 +288,7 @@ export default {
   "{{n}} 项未能提交，请刷新后重试。": "Could not submit {{n}}. Refresh and try again.",
   "当前服务器没有覆盖不足的值守任务。": "No monitoring gaps on the current server.",
   "当前服务器有 {{n}} 项覆盖不足，已提交 {{count}} 项重试。采集结果以安全中心为准。": "Found {{n}} gaps on the current server and requested {{count}} retries. Check Security Center for results.",
+  "其中 {{n}} 项正在等待采集结果。": "{{n}} of them are already awaiting collection.",
   "有效采集 {{n}}": "Collection verified {{n}}",
   "观测异常 {{n}}": "Anomalies observed {{n}}",
   "覆盖不足 {{n}}": "Coverage gaps {{n}}",

@@ -27,6 +27,9 @@ export interface ProviderChoice {
   efforts: ReasoningEffort[];
   /** 支持思考不一定开放强度设置。 */
   supportsReasoning?: boolean;
+  /** 图片 / 视频输入支持（`null`/`undefined` = 未明确声明）。 */
+  supportsImage?: boolean | null;
+  supportsVideo?: boolean | null;
   canDiscover?: boolean;
   capabilityKnown: boolean;
 }

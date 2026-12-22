@@ -120,6 +120,8 @@ export interface PromptBarProps {
   renderAttachmentPreview?: (file: string, index: number) => ReactNode;
   /** 拦截纯文本粘贴：返回 true 表示调用方已接管（例如转为 `.txt` 附件），阻止写入输入框。 */
   onPasteText?: (text: string) => boolean;
+  /** 粘贴图片/视频或本地文件（例如剪贴板截图）。 */
+  onPasteFiles?: (files: File[]) => void;
   /** Optional inline material shown inside the editor, directly above the text field. */
   editorPrefix?: ReactNode;
   placeholder?: string;
@@ -186,7 +188,7 @@ export interface PromptBarProps {
    * 超能模式按扩展名给 vscode-icons（.conf / .log / Dockerfile / 图片…），
    * 组件本身不依赖任何图标集，由调用方决定。
    */
-  renderAttachmentIcon?: (file: string) => ReactNode;
+  renderAttachmentIcon?: (file: string, index: number) => ReactNode;
 }
 
 type Row = {
@@ -251,8 +253,13 @@ const parseToken = (draft: string): Token | null => {
   return { kind: m[2] === '@' ? 'at' : 'slash', query: m[3].toLowerCase(), start: m.index + m[1].length };
 };
 
-const renderIcon = (icon: ReactNode | IconSvgElement, size: number) =>
-  isValidElement(icon) ? icon : <HugeiconsIcon icon={icon as IconSvgElement} size={size} strokeWidth={1.8} />;
+const renderIcon = (icon: ReactNode | IconSvgElement | undefined, size: number): ReactNode => {
+  if (!icon) return <HugeiconsIcon icon={File02Icon} size={size} strokeWidth={1.8} />;
+  if (isValidElement(icon)) return icon;
+  return Array.isArray(icon)
+    ? <HugeiconsIcon icon={icon as IconSvgElement} size={size} strokeWidth={1.8} />
+    : (icon as ReactNode);
+};
 
 const STYLE = `
 @keyframes prompt-bar-pop { from { opacity: 0; transform: translateY(4px) scale(0.98); } }
@@ -301,6 +308,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onRemoveAttachmentAt,
   renderAttachmentPreview,
   onPasteText,
+  onPasteFiles,
   editorPrefix,
   background = '#27272a',
   color = '#f5f5f5',
@@ -958,7 +966,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
               const content = (
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   {renderAttachmentIcon ? (
-                    renderAttachmentIcon(file)
+                    renderAttachmentIcon(file, i)
                   ) : (
                     <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
                   )}
@@ -1014,6 +1022,23 @@ const PromptBar: React.FC<PromptBarProps> = ({
             setActive(0);
           }}
           onPaste={e => {
+            if (onPasteFiles && e.clipboardData) {
+              const pastedFiles: File[] = [];
+              const items = Array.from(e.clipboardData.items ?? []);
+              for (const item of items) {
+                if (item.kind !== 'file') continue;
+                const file = item.getAsFile();
+                if (file) pastedFiles.push(file);
+              }
+              if (pastedFiles.length === 0 && e.clipboardData.files?.length) {
+                pastedFiles.push(...Array.from(e.clipboardData.files));
+              }
+              if (pastedFiles.length > 0) {
+                e.preventDefault();
+                onPasteFiles(pastedFiles);
+                return;
+              }
+            }
             const pasted = e.clipboardData?.getData('text/plain');
             if (pasted && onPasteText?.(pasted)) {
               e.preventDefault();

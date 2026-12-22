@@ -17,6 +17,8 @@ import type { TaskCardModel } from "./task-view";
 
 export type TurnWaitLabelKey =
   | "正在压缩上下文"
+  | "正在重连模型服务…"
+  | "服务器连接断开，正在重连…"
   | "正在思考"
   | "正在准备执行…"
   | "正在处理…"
@@ -89,6 +91,8 @@ export function nextPlannedAction(plan: AgentPlan, currentId?: string): string |
 /** 计算本轮回复唯一有效的等待提示文案键；返回 `null` 表示当前不应显示等待 loader。 */
 function betweenToolWait(runtimePhase?: string | null): TurnWaitLabelKey {
   if (runtimePhase === "compacting") return "正在压缩上下文";
+  if (runtimePhase === "model_reconnecting") return "正在重连模型服务…";
+  if (runtimePhase === "ssh_reconnecting") return "服务器连接断开，正在重连…";
   if (runtimePhase === "model_requesting") return "正在思考";
   return runtimePhase === "queued" ? "等待执行…" : "正在处理…";
 }
@@ -108,6 +112,8 @@ export function resolveTurnWaitLabel(input: TurnWaitInput): TurnWaitLabelKey | n
 
   if (input.hasOpenStepBatch) return input.betweenTools ? betweenToolWait(input.runtimePhase) : null;
   if (input.runtimePhase === "compacting") return "正在压缩上下文";
+  if (input.runtimePhase === "model_reconnecting") return "正在重连模型服务…";
+  if (input.runtimePhase === "ssh_reconnecting") return "服务器连接断开，正在重连…";
   const pendingPlan = hasPendingPlanSteps(input.plan);
 
   if (input.runtimePhase === "queued") {

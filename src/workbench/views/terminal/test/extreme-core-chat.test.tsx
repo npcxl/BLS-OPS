@@ -3290,7 +3290,7 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     expect(composer.querySelector("textarea")).toBe(input);
     expect(document.activeElement).toBe(input);
     expect(input.selectionStart).toBe(2);
-    expect(composer.textContent).toContain("test-model");
+    expect(composer.textContent).toContain("Test-Model");
 
     const rail = holder.querySelector('nav[aria-label="管理"]')!;
     const taskSidebar = holder.querySelector('aside[aria-label="任务"]')!;
@@ -3419,7 +3419,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
 
     // 模型：组件自带的选择器，只列启用的配置。
     const modelButton = () => composer.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')!;
-    expect(modelButton().textContent).toContain("deepseek-chat");
+    expect(modelButton().textContent).toContain("DeepSeek-Chat");
     await act(async () => modelButton().click());
     // DOM click() 会绕过鼠标命中测试，需另查弹层是否把点击穿透到下方输入框。
     const menu = composer.querySelector<HTMLElement>('[data-kind="model"]')!;
@@ -3431,17 +3431,17 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     expect(composer.querySelector('[role="radio"][aria-label="已接入"]')?.getAttribute("aria-checked")).toBe("true");
     expect(options().some((option) => option.getAttribute("title") === "deepseek-chat")).toBe(true);
     await chooseProvider("p1");
-    expect(options().some((option) => option.textContent?.includes("deepseek-chat"))).toBe(true);
-    expect(options().some((option) => option.textContent?.includes("deepseek-v4-pro"))).toBe(true);
+    expect(options().some((option) => option.textContent?.includes("DeepSeek-Chat"))).toBe(true);
+    expect(options().some((option) => option.textContent?.includes("DeepSeek-V4-Pro"))).toBe(true);
     await chooseProvider("p2");
-    expect(modelButton().textContent).toContain("deepseek-chat");
-    expect(options().some((option) => option.textContent?.includes("qwen-max"))).toBe(true);
+    expect(modelButton().textContent).toContain("DeepSeek-Chat");
+    expect(options().some((option) => option.textContent?.includes("Qwen-Max"))).toBe(true);
     expect(composer.textContent).not.toContain("old");
 
     // 换到 qwen-max：外部 store 立刻同步，强度 / 预算按这个模型重新算。
-    await act(async () => options().find((option) => option.textContent?.includes("qwen-max"))!.click());
+    await act(async () => options().find((option) => option.textContent?.includes("Qwen-Max"))!.click());
     expect(useExtremeStore.getState().chatPrefs.providerId).toBe("p2");
-    expect(modelButton().textContent).toContain("qwen-max");
+    expect(modelButton().textContent).toContain("Qwen-Max");
 
     // 没有声明思考强度的模型：弹层说明原因，不再显示一根动不了的滑杆。
     const qwenEffortButton = composer.querySelector<HTMLButtonElement>('button[aria-label="选择思考强度"]')!;
@@ -3474,7 +3474,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     await act(async () => modelButton().click());
     await chooseProvider("p1");
     await act(async () =>
-      options().find((option) => option.textContent?.includes("deepseek-chat"))!.click(),
+      options().find((option) => option.textContent?.includes("DeepSeek-Chat"))!.click(),
     );
     expect(useExtremeStore.getState().chatPrefs.providerId).toBe("p1");
 
@@ -3523,8 +3523,8 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     try {
       await act(async () => modelButton().click());
       await chooseProvider("p1");
-      await act(async () => options().find((option) => option.textContent?.includes("deepseek-v4-pro"))!.click());
-      expect(modelButton().textContent).toContain("deepseek-v4-pro");
+      await act(async () => options().find((option) => option.textContent?.includes("DeepSeek-V4-Pro"))!.click());
+      expect(modelButton().textContent).toContain("DeepSeek-V4-Pro");
       expect(variant).toHaveBeenCalledWith("p1", "deepseek-v4-pro");
       await act(async () => {
         setValue.call(textarea, "换型号");

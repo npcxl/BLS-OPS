@@ -107,9 +107,11 @@ export async function retryServerCoverage(serverId: string) {
     const snapshot = await securityApi.snapshot();
     const gaps = snapshot.watches.filter(w => w.serverId === serverId && w.source !== "database" && coverageGap(w));
     if (!gaps.length) return t("当前服务器没有覆盖不足的值守任务。");
+    const waiting = gaps.filter(w => !canReconnectWatch(w) && collecting(w)).length;
     const { accepted, failed } = await enqueue(gaps);
     return [
       t("当前服务器有 {{n}} 项覆盖不足，已提交 {{count}} 项重试。采集结果以安全中心为准。", { n: gaps.length, count: accepted.length }),
+      waiting > 0 && t("其中 {{n}} 项正在等待采集结果。", { n: waiting }),
       gaps.some(canReconnectWatch) && t("SSH 连接异常的任务请先重连，连接恢复后自动采集。"),
       failed && t("{{n}} 项未能提交，请刷新后重试。", { n: failed }),
     ].filter(Boolean).join("\n");

@@ -10,7 +10,7 @@ import { runningSendMode } from "./composer/send-policy";
 import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ContextUsage } from "@/api/types/agent";
-import type { ExtremeMessage, ModelSetting } from "@/stores/extreme-store";
+import type { ExtremeAttachment, ExtremeMessage, ModelSetting } from "@/stores/extreme-store";
 import { databaseHistoryPreview } from "./database-context-usage";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import PromptBar, {
@@ -23,6 +23,8 @@ import { FileKindIcon } from "./FileKindIcon";
 import { PERMISSION_HINT, type PermissionMode } from "./permissions";
 import { PICKED_KIND_LABEL, type ContextMode, type DraftTextCard, type PickedContext } from "./chat-context";
 import { OperationFeedback } from "./OperationFeedback";
+import { formatMediaDuration } from "./attachments/media";
+import { formatModelName } from "@/workbench/model-display";
 import { ComposerMenu } from "./ComposerMenu";
 import { AttachmentSendStatus, type AttachmentSendState } from "./AttachmentSendStatus";
 import { ComposerContextCard } from "./ComposerContextCard";
@@ -88,6 +90,8 @@ export interface ComposerPanelProps {
   planSteps?: number;
   /** 右栏勾选、本次发送要带的附件名（输入区只负责展示与移除）。 */
   selectedAttachments: string[];
+  /** 与 `selectedAttachments` 一一对应的附件条目（用于图片/视频缩略图与能力提示）。 */
+  composerAttachmentItems?: readonly ExtremeAttachment[];
   /** 与 `selectedAttachments` 一一对应的文本预览（悬停附件胶囊时显示前 5 行）。 */
   selectedAttachmentPreviews?: string[];
   onRemoveAttachment: (name: string) => void;
@@ -95,6 +99,14 @@ export interface ComposerPanelProps {
   onRemoveAttachmentAt?: (index: number) => void;
   /** 拦截纯文本粘贴：返回 true 表示已转为 `.txt` 附件。 */
   onPasteText?: (text: string) => boolean;
+  /** 粘贴图片/视频或本地文件（仅给 AI 读取，不上传服务器）。 */
+  onPasteFiles?: (files: File[]) => void;
+  /** 从输入框选择本地图片/视频（仅给 AI 读取，不上传服务器）。 */
+  onAttachLocalFiles?: (files: FileList | File[]) => void;
+  /** 从对话左下角添加并上传到服务器的附件。 */
+  onUploadAttachments?: (files: FileList | File[]) => void;
+  /** 跳转到模型设置页以便补充多模态能力。 */
+  onOpenModelSettings?: () => void;
   /** 正在讨论的附件（上下文）。 */
   focusLabel: string | null;
   onClearFocus: () => void;
@@ -198,7 +210,7 @@ function PermissionSelect({
         {
           value: "full",
           label: t("完全访问"),
-          description: t("写入 / 修改 / 删除直接执行；严重操作仍确认"),
+          description: t("日常写入和发布直接执行，高危操作仍确认"),
           icon: <ShieldCheck size={12} />,
           tone: "warning",
         },
@@ -245,10 +257,15 @@ export function ComposerPanel({
   attachmentNames = [],
   planSteps = 0,
   selectedAttachments,
+  composerAttachmentItems,
   selectedAttachmentPreviews,
   onRemoveAttachment,
   onRemoveAttachmentAt,
   onPasteText,
+  onPasteFiles,
+  onAttachLocalFiles,
+  onUploadAttachments,
+  onOpenModelSettings,
   focusLabel,
   onClearFocus,
   permission,
@@ -284,6 +301,8 @@ export function ComposerPanel({
 }: ComposerPanelProps) {
   const { t } = useTranslation();
   const sendModeAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const localFileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadFileInputRef = useRef<HTMLInputElement | null>(null);
   const [sendModeOpen, setSendModeOpen] = useState(false);
   const provider = effectiveProvider(providers, providerId);
   const freeIds = useFreeIds(provider?.baseUrl);
@@ -314,7 +333,7 @@ export function ComposerPanel({
     : undefined;
 
   const models = useMemo<PromptBarModel[]>(
-    () => providers.map((item) => ({ key: item.id, name: item.model, tag: item.name })),
+    () => providers.map((item) => ({ key: item.id, name: formatModelName(item.model), tag: item.name })),
     [providers],
   );
 
@@ -347,18 +366,83 @@ export function ComposerPanel({
     databaseHistory && !busy && contextMode !== "only" ? databaseHistoryPreview(databaseHistory, budget) : undefined
   ), [contextUsage, databaseHistory, busy, contextMode, budget]);
   const sources = useMemo<PromptBarSource[]>(
-    () => databasePermissions ? extraSources ?? [] : [
-      {
-        key: "attachments",
-        name: t("附件"),
-        description: t("在右栏「附件」里勾选文件"),
-        icon: Attachment01Icon,
-        attach: true,
-      },
-      ...(extraSources ?? []),
-    ],
-    [t, databasePermissions, extraSources],
+    () =>
+      databasePermissions
+        ? extraSources ?? []
+        : [
+            ...(onUploadAttachments
+              ? [
+                  {
+                    key: "upload-attachment",
+                    name: t("添加附件（上传到服务器）"),
+                    description: t("上传文件到当前服务器暂存目录，可用于部署或命令处理"),
+                    icon: Attachment01Icon,
+                    action: () => {
+                      uploadFileInputRef.current?.click();
+                    },
+                  },
+                ]
+              : []),
+            ...(onAttachLocalFiles
+              ? [
+                  {
+                    key: "media",
+                    name: t("图片 / 视频（仅 AI 读取）"),
+                    description: t("仅传给 AI 模型理解，不上传服务器；也支持拖入或粘贴"),
+                    icon: Attachment01Icon,
+                    action: () => {
+                      localFileInputRef.current?.click();
+                    },
+                  },
+                ]
+              : []),
+            {
+              key: "attachments",
+              name: t("附件"),
+              description: t("在右栏「附件」里勾选文件"),
+              icon: Attachment01Icon,
+              attach: true,
+            },
+            ...(extraSources ?? []),
+          ],
+    [t, databasePermissions, extraSources, onAttachLocalFiles, onUploadAttachments],
   );
+  const hasImageAttachment = Boolean(
+    composerAttachmentItems?.some((item) => item.mediaKind === "image"),
+  );
+  const hasVideoAttachment = Boolean(
+    composerAttachmentItems?.some((item) => item.mediaKind === "video"),
+  );
+  const multimodalHint = useMemo(() => {
+    if (!provider || (!hasImageAttachment && !hasVideoAttachment)) return null;
+    if (hasVideoAttachment && provider.supportsVideo !== true) {
+      if (provider.supportsImage !== false) {
+        const videoAlternate = providers.find((item) => item.supportsVideo === true);
+        return {
+          text: t("当前模型未开启原生视频输入，将自动抽取关键帧画面发送（尽量靠近视频理解）"),
+          alternate: videoAlternate,
+          alternateLabel: t("改用视频模型"),
+        };
+      }
+      const fallbackAlternate = providers.find(
+        (item) => item.supportsVideo === true || item.supportsImage === true,
+      );
+      return {
+        text: t("当前模型仅支持文本，将发送视频元信息与路径；可切换多模态模型或在设置中填写支持"),
+        alternate: fallbackAlternate,
+        alternateLabel: t("切换视觉模型"),
+      };
+    }
+    if (hasImageAttachment && provider.supportsImage === false) {
+      const visionAlternate = providers.find((item) => item.supportsImage === true);
+      return {
+        text: t("当前模型仅支持文本，将只发送图片尺寸与文件路径；可在设置中填写支持或切换模型"),
+        alternate: visionAlternate,
+        alternateLabel: t("切换视觉模型"),
+      };
+    }
+    return null;
+  }, [hasImageAttachment, hasVideoAttachment, provider, providers, t]);
 
   const commands = useMemo<PromptBarCommand[]>(
     () => [
@@ -522,6 +606,67 @@ export function ComposerPanel({
             </button>}
           </div>
         )}
+        {multimodalHint && (
+          <div
+            role="status"
+            data-testid="composer-multimodal-hint"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ai/20 bg-ai/[0.06] px-3 py-1.5 text-11 text-fg-muted"
+          >
+            <span className="min-w-0 flex-1">{multimodalHint.text}</span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {multimodalHint.alternate && (
+                <button
+                  type="button"
+                  className="rounded px-2 py-0.5 font-medium text-ai transition-colors hover:bg-ai/10"
+                  onClick={() => {
+                    const alt = multimodalHint.alternate!;
+                    onProviderChange(alt.id, alt.model === alt.configuredModel ? undefined : alt.model);
+                  }}
+                >
+                  {multimodalHint.alternateLabel}（{formatModelName(multimodalHint.alternate.model)}）
+                </button>
+              )}
+              {onOpenModelSettings && (
+                <button
+                  type="button"
+                  className="rounded px-2 py-0.5 font-medium text-fg transition-colors hover:bg-fg/10"
+                  onClick={onOpenModelSettings}
+                >
+                  {t("去设置填写")}
+                </button>
+              )}
+            </span>
+          </div>
+        )}
+        {onUploadAttachments && (
+          <input
+            ref={uploadFileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(event) => {
+              if (event.target.files?.length) {
+                onUploadAttachments(event.target.files);
+              }
+              event.target.value = "";
+            }}
+          />
+        )}
+        {onAttachLocalFiles && (
+          <input
+            ref={localFileInputRef}
+            type="file"
+            multiple
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={(event) => {
+              if (event.target.files?.length) {
+                onAttachLocalFiles(event.target.files);
+              }
+              event.target.value = "";
+            }}
+          />
+        )}
         <fieldset disabled={Boolean(reconnectStatus)} inert={Boolean(reconnectStatus)}
           className="m-0 min-w-0 border-0 p-0 disabled:opacity-60">
         <PromptBar
@@ -535,9 +680,47 @@ export function ComposerPanel({
           canSendWithoutText={hasAdditionalContent}
           onChange={reconnectStatus ? () => undefined : onDraftChange}
           attachments={selectedAttachments}
-          /* 附件胶囊按扩展名给 vscode 图标：配置 / 日志 / 图片一眼分得清。 */
-          renderAttachmentIcon={(file) => <FileKindIcon name={file} size={13} />}
+          /* 附件胶囊：图片/视频展示微缩图，普通文件按扩展名给 vscode 图标。 */
+          renderAttachmentIcon={(file, index) => {
+            const item = composerAttachmentItems?.[index];
+            if (item?.previewDataUrl) {
+              return (
+                <span className="relative inline-flex h-[18px] w-[18px] shrink-0 overflow-hidden rounded-[4px] border border-line/60">
+                  <img
+                    src={item.previewDataUrl}
+                    alt={item.name}
+                    className="h-full w-full object-cover"
+                  />
+                  {item.mediaKind === "video" && (
+                    <span className="absolute inset-0 grid place-items-center bg-black/35 text-[8px] text-white">
+                      ▶
+                    </span>
+                  )}
+                </span>
+              );
+            }
+            return <FileKindIcon name={file} size={13} />;
+          }}
           renderAttachmentPreview={(_, index) => {
+            const item = composerAttachmentItems?.[index];
+            if (item?.mediaKind && item.previewDataUrl) {
+              const dims =
+                item.mediaWidth && item.mediaHeight
+                  ? `${item.mediaWidth}×${item.mediaHeight}`
+                  : undefined;
+              const dur = formatMediaDuration(item.durationSec);
+              const meta = [dims, dur].filter(Boolean).join(" · ");
+              return (
+                <div className="flex flex-col gap-1.5">
+                  <img
+                    src={item.previewDataUrl}
+                    alt={item.name}
+                    className="max-h-40 max-w-56 rounded-md object-contain"
+                  />
+                  {meta && <span className="text-10 text-fg-muted">{meta}</span>}
+                </div>
+              );
+            }
             const raw = selectedAttachmentPreviews?.[index]?.trim();
             if (!raw) return undefined;
             const preview = raw.length > 1600 ? `${raw.slice(0, 1600)}…` : raw;
@@ -545,6 +728,7 @@ export function ComposerPanel({
           }}
           onRemoveAttachmentAt={onRemoveAttachmentAt}
           onPasteText={onPasteText}
+          onPasteFiles={onPasteFiles}
           onAttachmentsChange={(files) => {
             // 只同步「移除」：右栏勾选仍由页面负责。
             const removed = selectedAttachments.filter((name) => !files.includes(name));

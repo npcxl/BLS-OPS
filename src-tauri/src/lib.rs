@@ -272,6 +272,7 @@ pub fn run() {
             desktop_menu::desktop_menu_report,
             desktop_menu::desktop_menu_layout,
             desktop_menu::desktop_menu_present,
+            desktop_menu::desktop_menu_backdrop,
             desktop_menu::desktop_menu_select,
             desktop_menu::desktop_menu_take_selection,
             desktop_menu::desktop_menu_close,
@@ -297,6 +298,8 @@ pub fn run() {
             commands::backup_import,
             // 外部链接兜底：opener 插件失败时由 Rust 调系统命令打开
             commands::open_external_url,
+            commands::reveal_in_folder,
+            commands::reveal_attachment_data,
             // tray menu labels follow the frontend locale
             commands::tray_set_labels,
             // servers
@@ -555,6 +558,7 @@ pub fn run() {
             commands::agent_resume,
             commands::agent_cancel,
             commands::agent_abandon,
+            commands::agent_rebind_session,
             // MCP 服务管理：配置 / 测试连接 / 能力刷新 / 工具启停
             commands::mcp_server_list,
             commands::mcp_server_save,

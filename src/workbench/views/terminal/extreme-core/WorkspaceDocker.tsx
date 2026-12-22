@@ -83,13 +83,16 @@ export function WorkspaceDocker({ owner, serverId, server, sessionId, tab = "doc
     if (sameSession()) setData(next);
   }
 
-  function confirm() {
-    if (!pending || lock.current) return;
-    const { action, container } = pending;
-    setPending(undefined);
-    if (!current() || isInspectionMode() ||
-        effectivePermission(useExtremePermissionsStore.getState(), owner, serverId) === "readonly" ||
-        !data?.containers.includes(container)) return;
+  function requestAction(target: Pending, approved = false) {
+    const { action, container } = target;
+    if (approved) setPending(undefined);
+    if (lock.current || !current() || isInspectionMode() || !data?.containers.includes(container)) return;
+    const mode = effectivePermission(useExtremePermissionsStore.getState(), owner, serverId);
+    if (mode === "readonly") return;
+    if (mode === "ask" && !approved) {
+      setPending(target);
+      return;
+    }
     void run(async (session, inView) => {
       // The pre-action snapshot is no longer a safe basis for another action.
       setLogs(undefined);
@@ -161,7 +164,7 @@ export function WorkspaceDocker({ owner, serverId, server, sessionId, tab = "doc
                 });
               }}>{logs?.id === item.id ? l("收起日志", "Hide logs") : l("日志", "Logs")}</Button>
               {actions.map(action => <Button key={action} size="xs" variant="secondary" disabled={restricted || busy || !item.id}
-                onClick={() => setPending({ action, container: item })}>{verbs[action]}</Button>)}
+                onClick={() => requestAction({ action, container: item })}>{verbs[action]}</Button>)}
             </div>
             {logs?.id === item.id && <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-fg/[0.04] p-2 text-11">
               {logs.text || l("暂无日志", "No logs")}</pre>}
@@ -175,6 +178,6 @@ export function WorkspaceDocker({ owner, serverId, server, sessionId, tab = "doc
       description={<div className="space-y-2 break-all"><p>{server} · {pending.container.name} · {pending.container.short_id}</p>
         <p>{pending.action === "start" ? l("将启动该容器的进程。", "Start the processes in this container.")
           : l("此操作会中断容器提供的服务。", "This will interrupt services in this container.")}</p></div>}
-      onCancel={() => setPending(undefined)} onConfirm={confirm}/>}
+      onCancel={() => setPending(undefined)} onConfirm={() => requestAction(pending, true)}/>}
   </section>;
 }

@@ -1470,6 +1470,7 @@ mod loop_tests {
             protected_paths: Vec::new(),
             carry_steps: Vec::new(),
             child_run: false,
+            turn_parts: Default::default(),
         }
     }
 

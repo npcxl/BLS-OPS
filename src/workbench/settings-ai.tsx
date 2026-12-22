@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatModelName } from "./model-display";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link04Icon, StarsIcon } from "@hugeicons/core-free-icons";
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Info, Lock, PlugZap, Plus, RefreshCw, SlidersHorizontalIcon, Trash2 } from "@/components/icons";
@@ -84,6 +85,9 @@ type Draft = {
   efforts: string[];
   /** 菜单里可选的上下文档位（点选，不手输）。 */
   budgets: number[];
+  /** 多模态输入声明：`null` = 自动检测，`true` = 支持，`false` = 不支持。 */
+  supportsImage: boolean | null;
+  supportsVideo: boolean | null;
 };
 
 /**
@@ -141,6 +145,8 @@ function emptyDraft(): Draft {
     contextWindow: null,
     efforts: [],
     budgets: [],
+    supportsImage: null,
+    supportsVideo: null,
   };
 }
 
@@ -157,7 +163,9 @@ function draftFrom(provider: AiProviderView): Draft {
    *
    * 声明过但两样都是空的 = 用户选了"由供应商决定"（显式空声明）。
    */
-  const overridden = provider.capability_overridden === true;
+  const hasLimitsOverride =
+    manual?.context_window != null || manual?.budgets != null || manual?.efforts != null;
+  const overridden = provider.capability_overridden === true && hasLimitsOverride;
   const capabilityMode: CapabilityMode = !overridden
     ? "auto"
     : !manual?.context_window && declaredEfforts.length === 0 && declaredBudgets.length === 0
@@ -186,6 +194,8 @@ function draftFrom(provider: AiProviderView): Draft {
         : null,
     efforts: capabilityMode === "manual" ? declaredEfforts : [],
     budgets: capabilityMode === "manual" ? declaredBudgets : [],
+    supportsImage: manual?.supports_image ?? null,
+    supportsVideo: manual?.supports_video ?? null,
   };
 }
 
@@ -210,6 +220,15 @@ function writeTestResults(results: Record<string, AiProviderTestResult>) {
   } catch {
     // 存不了就只在本次会话里显示。
   }
+}
+
+function ConnectionResult({ result }: { result: AiProviderTestResult }) {
+  const { t } = useTranslation();
+  if (!result.ok) return <>{result.message}</>;
+  const stats = { ms: result.latency_ms, attempts: result.attempts };
+  return result.message?.includes("GET /models")
+    ? <>{t("已获取模型列表，尚未验证对话权限（{{ms}} 毫秒，{{attempts}} 次尝试）", stats)}</>
+    : <>{t("连接成功（{{ms}} 毫秒，{{attempts}} 次尝试）", stats)}</>;
 }
 
 function presetDraft({ source, model }: ProviderSetup): Draft {
@@ -415,6 +434,16 @@ export function AiProviderSettings({ initialCreate = false, providerHint }: { in
                     <span className="flex items-center gap-1.5">
                       <span className="truncate text-12 text-fg">{provider.name}</span>
                       <FreeModelLabel baseUrl={provider.base_url} model={provider.model} />
+                      {provider.supports_image ? (
+                        <span className="shrink-0 rounded bg-fg/[0.065] px-1.5 text-9 text-fg-muted">
+                          {t("图片")}
+                        </span>
+                      ) : null}
+                      {provider.supports_video ? (
+                        <span className="shrink-0 rounded bg-fg/[0.065] px-1.5 text-9 text-fg-muted">
+                          {t("视频")}
+                        </span>
+                      ) : null}
                       {provider.is_default ? (
                         <span className="shrink-0 rounded bg-fg/[0.065] px-1.5 text-9 text-fg-muted">
                           {t("默认")}
@@ -425,15 +454,14 @@ export function AiProviderSettings({ initialCreate = false, providerHint }: { in
                       ) : null}
                     </span>
                     <span className="block truncate text-11 text-fg-subtle">
-                      {provider.model} · {provider.base_url} ·{" "}
+                      {formatModelName(provider.model)} · {provider.base_url} ·{" "}
                       {provider.has_api_key ? t("密钥已保存") : t("密钥未保存")}
                     </span>
                     <span className="block truncate text-10 text-fg-subtle">
-                      {t("上下文 {{window}} · 输出上限 {{output}}", {
+                      {t("上下文 {{window}} · Work 输出由模型决定", {
                         window: provider.context_window
                           ? formatTokens(provider.context_window)
                           : t("自动"),
-                        output: Math.min(provider.max_output_tokens, provider.catalog_output_limit ?? Infinity),
                       })}
                     </span>
                   </span>
@@ -510,12 +538,7 @@ export function AiProviderSettings({ initialCreate = false, providerHint }: { in
                     results[provider.id].ok ? "text-fg-muted" : "text-danger",
                   )}
                 >
-                  {results[provider.id].ok
-                    ? t("连接成功（{{ms}} 毫秒，{{attempts}} 次尝试）", {
-                        ms: results[provider.id].latency_ms,
-                        attempts: results[provider.id].attempts,
-                      })
-                    : results[provider.id].message}
+                  <ConnectionResult result={results[provider.id]} />
                 </p>
               ) : null}
             </div>
@@ -589,7 +612,12 @@ function AiProviderForm({
   const { error, fail, clear } = useActionError();
   const editing = draft.id !== null;
   const [compact, setCompact] = useState(quick);
-  const [advanced, setAdvanced] = useState(draft.allow_insecure_http || draft.capabilityMode === "manual");
+  const [advanced, setAdvanced] = useState(
+    draft.allow_insecure_http ||
+      draft.capabilityMode === "manual" ||
+      draft.supportsImage !== null ||
+      draft.supportsVideo !== null,
+  );
   const [revealed, setRevealed] = useState(false);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   // 地址 / 模型 / Key 一变，上次测试结论就不再代表当前配置。
@@ -613,7 +641,8 @@ function AiProviderForm({
     if (model === draft.model) return;
     const restore = original.model === model && original.base_url === draft.base_url ? original : emptyDraft();
     onChange({ ...draft, model, capabilityMode: restore.capabilityMode, efforts: restore.efforts,
-      budgets: restore.budgets, contextWindow: restore.contextWindow });
+      budgets: restore.budgets, contextWindow: restore.contextWindow,
+      supportsImage: restore.supportsImage, supportsVideo: restore.supportsVideo });
   };
 
   const useCustom = () => {
@@ -672,6 +701,8 @@ function AiProviderForm({
         : draft.capabilityMode === "provider"
           ? []
           : null,
+    supports_image: draft.supportsImage,
+    supports_video: draft.supportsVideo,
   });
 
   const submit = async () => {
@@ -723,6 +754,7 @@ function AiProviderForm({
   ];
   const saving = busy || testing;
   const endpoint = draft.base_url.trim().replace(/\/+$/, "");
+  const useResponses = endpoint.toLowerCase() === "https://api.openai.com/v1";
   const modelIsFree = useFreeIds(draft.base_url).includes(draft.model);
   const modelHint = editing ? t("留空表示沿用已保存的密钥") : t("粘贴服务商提供的 API Key");
   const showKey = revealed && Boolean(draft.api_key);
@@ -745,9 +777,7 @@ function AiProviderForm({
           {error ? <div className="max-h-[18vh] overflow-auto"><ErrorState error={error} compact /></div> : null}
           {testResult && (
             <StatusNotice tone={testResult.ok ? "success" : "danger"} className="max-h-[15vh] overflow-auto break-words">
-              {testResult.ok
-                ? t("连接成功（{{ms}} 毫秒，{{attempts}} 次尝试）", { ms: testResult.latency_ms, attempts: testResult.attempts })
-                : testResult.message}
+              <ConnectionResult result={testResult} />
             </StatusNotice>
           )}
           <div className="flex flex-wrap items-center gap-2">
@@ -775,7 +805,7 @@ function AiProviderForm({
             <div className="flex items-center gap-2">
               <AiBrand model={draft.model} baseUrl={draft.base_url} size={26} />
               <span className="min-w-0 flex-1 truncate text-14 font-medium text-fg" title={draft.model}>
-                {draft.model}
+                {formatModelName(draft.model)}
               </span>
               {modelIsFree && <FreeBadge />}
               <Button size="xs" className="text-fg-muted" onClick={() => setCompact(false)}>
@@ -812,8 +842,10 @@ function AiProviderForm({
             <label htmlFor="ai-provider-url">{t("Base URL")}</label>
             <Tooltip label={
               <span className="block max-w-80 break-all">
-                {t("Format: https://<host>/v1. Keep the provider’s API prefix. The app adds /chat/completions or /models automatically.")}
-                {endpoint && <span className="mt-1 block">{t("实际请求：{{endpoint}}", { endpoint: endpoint + "/chat/completions" })}</span>}
+                {useResponses
+                  ? t("Work 对话通过 Responses API 调用工具，模型列表通过 /models 获取。")
+                  : t("Format: https://<host>/v1. Keep the provider’s API prefix. The app adds /chat/completions or /models automatically.")}
+                {endpoint && <span className="mt-1 block">{t("实际请求：{{endpoint}}", { endpoint: endpoint + (useResponses ? "/responses" : "/chat/completions") })}</span>}
               </span>
             }>
               <Button size="xs" className="size-4 p-0 text-fg-subtle" aria-label={t("查看请求地址")}><Info size={13} /></Button>
@@ -878,7 +910,7 @@ function AiProviderForm({
             <SlidersHorizontalIcon size={14} />
             <span className="shrink-0">{t("高级设置")}</span>
             <span className="ml-auto min-w-0 truncate text-11 font-normal text-fg-subtle">
-              {!advanced && [t("{{n}} 秒", { n: draft.timeout_seconds }), draft.max_output_tokens + " Token",
+              {!advanced && [t("{{n}} 秒", { n: draft.timeout_seconds }),
                 modes.find((mode) => mode.value === draft.capabilityMode)?.label].join(" · ")}
             </span>
             <ChevronDown size={14} className={cn("shrink-0 motion-safe:transition-transform", advanced && "rotate-180")} />
@@ -891,7 +923,7 @@ function AiProviderForm({
                     value={draft.timeout_seconds}
                     onChange={(event) => onChange({ ...draft, timeout_seconds: Number(event.target.value) })} />
                 </Field>
-                <Field label={t("最大输出 Token")}>
+                <Field label={t("最大输出 Token（不含 Work 对话）")}>
                   <Input type="number" min={128} max={8000} data-testid="provider-max-tokens"
                     value={draft.max_output_tokens}
                     onChange={(event) => onChange({ ...draft, max_output_tokens: Number(event.target.value) })} />
@@ -938,6 +970,53 @@ function AiProviderForm({
                   </div>
                 </>
               )}
+              <div className="space-y-2 border-t border-line/60 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-11 font-medium text-fg-muted">{t("多模态能力（图片 / 视频）")}</p>
+                  <span className="text-10 text-fg-subtle">
+                    {t("不支持视频时会自动抽取关键帧给视觉模型；可按实际模型手动填写")}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 min-[460px]:grid-cols-2">
+                  {([
+                    {
+                      key: "image",
+                      label: t("图片输入"),
+                      value: draft.supportsImage,
+                      testId: "provider-supports-image",
+                      onSelect: (next: boolean | null) => onChange({ ...draft, supportsImage: next }),
+                    },
+                    {
+                      key: "video",
+                      label: t("视频输入"),
+                      value: draft.supportsVideo,
+                      testId: "provider-supports-video",
+                      onSelect: (next: boolean | null) => onChange({ ...draft, supportsVideo: next }),
+                    },
+                  ] as const).map((item) => {
+                    const encoded = item.value === null ? "auto" : item.value ? "yes" : "no";
+                    return (
+                      <div key={item.key} className="space-y-1">
+                        <span className="block text-10 text-fg-subtle">{item.label}</span>
+                        <MacSegmentedControl
+                          data-testid={item.testId}
+                          aria-label={item.label}
+                          className="w-full [&>button]:min-h-7 [&>button]:flex-1"
+                          options={[
+                            { value: "auto", label: t("自动") },
+                            { value: "yes", label: t("支持") },
+                            { value: "no", label: t("不支持") },
+                          ]}
+                          value={encoded}
+                          onChange={(next) =>
+                            item.onSelect(next === "auto" ? null : next === "yes")
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="space-y-1 border-t border-line/60 pt-3">
                 <Checkbox data-testid="provider-insecure" label={t("允许非本机地址使用明文 HTTP")}
                   checked={draft.allow_insecure_http}

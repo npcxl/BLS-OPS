@@ -9,7 +9,7 @@ import { CredentialForm } from "@/workbench/credential-form";
 import { ServerForm } from "@/workbench/server-list/ServerForm";
 import { connectExtremeSession, raiseHostKeyChallenge } from "../enter-extreme";
 
-const delays = [1500, 3000, 6000];
+const delays = [1000, 2000, 4000, 8000, 12000];
 export function authenticationProblem(message: string) {
   return /认证|密码|凭据|密钥|私钥|口令|authenticat|permission denied|credential|passphrase|password|publickey|private key|keyring/i.test(
     message,
@@ -18,7 +18,7 @@ export function authenticationProblem(message: string) {
 function transientFailure(message: string) {
   return (
     !authenticationProblem(message) &&
-    /超时|网络|拒绝连接|连接被拒绝|无法连接|连接重置|连接断开|不可达|解析失败|timed? ?out|network|connection (refused|reset|closed|aborted)|unreachable|dns|broken pipe|os error 1006/i.test(
+    /超时|网络|拒绝连接|连接被拒绝|无法连接|连接重置|连接断开|不可达|解析失败|timed? ?out|network|connection (refused|reset|closed|aborted)|unreachable|dns|broken pipe|eof|disconnect|broken|socket|pipe|channel|reset|abort|os error 1006/i.test(
       message,
     )
   );
@@ -102,7 +102,7 @@ export function useWorkReconnect(
         checking = false;
       }
     };
-    const timer = window.setInterval(() => void check(), 15000);
+    const timer = window.setInterval(() => void check(), 6000);
     return () => {
       disposed = true;
       window.clearInterval(timer);
@@ -227,6 +227,9 @@ export function useWorkReconnect(
       useExtremeStore
         .getState()
         .enter(id, latest.name, attempt.sessionId, latest.username + "@" + latest.host + ":" + latest.port);
+      void opsApi
+        .aiAgentRebindSession?.({ server: latest.name, serverId: id, sessionId: attempt.sessionId })
+        ?.catch(() => undefined);
       setSuccess({ id, name: latest.name });
     }
     schedule(0, explicit ? 0 : delays[0]);

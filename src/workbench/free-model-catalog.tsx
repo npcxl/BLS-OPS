@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { StatusBadge } from "@/components/ui/status";
 import { AiBrand } from "./ai-brand";
+import { formatModelName } from "./model-display";
 import { Button } from "@/components/ui/button";
 import { RefreshCw } from "@/components/icons";
 import { freeSources, useFreeModels, type FreeSelection } from "@/stores/free-models";
@@ -56,7 +57,7 @@ export function FreeCatalog({ onPick }: { onPick: (selection: FreeSelection) => 
                 <Button key={model} title={model} onClick={() => onPick({ source, model })}
                   className="min-h-[46px] min-w-0 justify-start gap-2.5 px-2 py-2 text-left text-fg hover:bg-fg/5">
                   <AiBrand model={model} baseUrl={source.baseUrl} size={26} />
-                  <span className="min-w-0 flex-1 truncate">{model}</span>
+                  <span className="min-w-0 flex-1 truncate">{formatModelName(model)}</span>
                   <FreeBadge />
                 </Button>
               ))}

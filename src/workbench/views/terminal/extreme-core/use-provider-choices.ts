@@ -19,6 +19,8 @@ function choice(item: AiProviderView): ProviderChoice {
     efforts: normalizeEfforts(item.reasoning_efforts),
     capabilityKnown: item.capability_known ?? true,
     supportsReasoning: item.supports_reasoning ?? undefined,
+    supportsImage: item.supports_image ?? null,
+    supportsVideo: item.supports_video ?? null,
     canDiscover: item.has_api_key,
   };
 }

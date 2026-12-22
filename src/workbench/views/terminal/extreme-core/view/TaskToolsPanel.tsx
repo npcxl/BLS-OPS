@@ -13,6 +13,7 @@ import type { TaskTools } from "./use-task-tools";
 import { useOpsLanguage } from "./ops-language";
 import { ChatActions } from "./TaskActions";
 import { TaskRunResult } from "../TaskRunResult";
+import { formatModelName } from "@/workbench/model-display";
 import { StepSkill } from "../StepSkill";
 import { McpOutput } from "./McpInspector";
 import { AutomationTimePicker, useLocalMinute } from "../automation/AutomationTimePicker";
@@ -426,7 +427,7 @@ function Versions({ tools }: { tools: TaskTools }) {
             msg.text.trim() && (
               <div className={card} key={msg.id}>
                 <p className="text-fg-muted">
-                  {msg.role === "user" ? l("我", "You") : msg.model || l("助手", "Assistant")} · {msg.createdAt ? when(msg.createdAt) : "—"}
+                  {msg.role === "user" ? l("我", "You") : msg.model ? formatModelName(msg.model) : l("助手", "Assistant")} · {msg.createdAt ? when(msg.createdAt) : "—"}
                 </p>
                 <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{msg.text}</p>
                 <button className={btn} type="button" disabled={tools.blocked} onClick={() => tools.branch(i)}>

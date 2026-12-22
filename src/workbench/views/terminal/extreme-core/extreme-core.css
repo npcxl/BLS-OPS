@@ -1014,11 +1014,20 @@
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.extreme-core-step-group[data-activity-summary] > .extreme-core-step-group-head .thought-line__chevron {
-  opacity: .65;
+.extreme-core-step-group-head .thought-line__chevron {
+  opacity: 0;
+  transition: opacity 150ms ease, transform 200ms cubic-bezier(.23,1,.32,1);
 }
-.extreme-core-step-group[data-activity-summary] > .extreme-core-step-group-head:is(:hover, :focus-visible) .thought-line__chevron {
+.extreme-core-step-group-head:is(:hover, :focus-visible) .thought-line__chevron {
   opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .extreme-core-step-group-head .thought-line__chevron {
+    transition: none;
+  }
+}
+[data-motion="reduced"] .extreme-core-step-group-head .thought-line__chevron {
+  transition: none;
 }
 .extreme-core-step-group[data-objective] > .extreme-core-step-group-head .thought-line__timer {
   margin-inline-start: 2px;

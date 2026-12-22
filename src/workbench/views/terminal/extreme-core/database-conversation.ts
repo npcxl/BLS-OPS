@@ -22,6 +22,18 @@ type Request = { text: string; selection: Selection; context: string; only: bool
 // Context scope ("only") and permission to dispatch tools are independent.
 const analysisOnly = (text: string) =>
   /(?:只|仅)(?:做|进行|作)?\s*分析|(?:不|不要|禁止|不得|勿|别|无需)\s*(?:实际|直接|自动)?\s*(?:执行|运行)|\b(?:analy[sz]e only|analysis only|only analy[sz]e|(?:do not|don't|never)\s+(?:execute|run))\b/i.test(text);
+/**
+ * 模型有时只预告“我会先查 X / 先从 Y 库开始 / 接下来我将…”却忘了附带 JSON 工具调用，
+ * 直接结束本轮会让用户看到“说完要查却什么都没查”。命中此类预告时自动续推一次。
+ */
+const looksLikeDeferredDatabaseAction = (text: string) => {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 420) return false;
+  if (/[？?]\s*$/.test(trimmed)) return false;
+  return /(?:我会|我将|我先|先从|接下来|下一步|下面(?:会|将|先)?|随后|马上|继续(?:查询|检查|查看|排查|定位|核对)|(?:我)?现在.{0,20}(?:查询|检查|查看|排查|定位|核对|筛选|统计|执行|确认)|逐个检查|按库查看|I(?:'ll| will) (?:now )?(?:check|inspect|query|search|look|start with|run)|Let me (?:check|inspect|query|search|look|run))/i.test(
+    trimmed,
+  );
+};
 const state = useExtremeStore.getState;
 const t = (key: string) => i18n.t(key);
 
@@ -752,19 +764,23 @@ export class DatabaseConversation {
     const turn = this.turn = new DatabaseTurn(this.owner, request.text, budget);
     const failedReads = new Set<string>();
     let invalidReplies = 0;
+    let continuationNudges = 0;
     let previousAction = "";
     let identicalResults = 0;
     this.error = "";
     this.chatting = true;
     this.update();
     try {
-      const { maxRounds } = useExtremeSettingsStore.getState();
+      const { maxRounds, databaseConfirmRead } = useExtremeSettingsStore.getState();
       for (let round = 0; maxRounds === 0 || round < maxRounds; round++) {
         signal.throwIfAborted();
         this.acceptingInput = true;
         const content = await turn.request([{ role: "system", content: analysis
           ? "Analyze the supplied text only. Reply in prose without tools. Do not claim execution."
-          : instructions(target, this.grants, this.index) },
+          : instructions(target, this.grants, this.index, {
+              confirmRead: databaseConfirmRead,
+              knownDatabases: this.databases,
+            }) },
           ...turns], request.selection, signal);
         this.acceptingInput = false;
         const reply = splitDatabaseReply(content);
@@ -796,10 +812,21 @@ export class DatabaseConversation {
             turns.push({ role: "user", content: "DATABASE_RESULT: Only the last request was rejected for invalid format. Do not repeat completed actions. If another operation is needed, reply with exactly ONE plain JSON object from the tool list. No tags or markup. Otherwise summarize the verified results in prose." });
             continue;
           }
+          if (!analysis && continuationNudges < 2 && looksLikeDeferredDatabaseAction(content)) {
+            continuationNudges += 1;
+            turn.explain(content);
+            turns.push({
+              role: "user",
+              content:
+                "DATABASE_RESULT: You announced a next inspection step in prose without emitting a tool call. Do NOT stop to narrate plans—reply immediately with ONE plain JSON tool call to execute it (for cross-database search in SQL, query information_schema.COLUMNS directly in one SELECT instead of listing every database/table one by one).",
+            });
+            continue;
+          }
           turn.finish(content);
           return;
         }
         const session = target.session;
+        continuationNudges = 0;
         if (reply.tool) turn.explain(reply.prose);
         if (failedReads.size && ((action.tool === "sql" && failedReads.has(action.sql.trim())) ||
             await requiredGrant(action) !== "read")) {

@@ -30,6 +30,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 mod models;
+mod responses;
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -129,6 +130,8 @@ pub struct OpenAiCompatibleAdvisor {
     client: reqwest::Client,
     budget: AiRequestBudget,
     output_limit: u32,
+    // An advisor belongs to one task/model. Do not retry a rejected override every turn.
+    use_default_effort: std::sync::atomic::AtomicBool,
 }
 
 impl fmt::Debug for OpenAiCompatibleAdvisor {
@@ -141,6 +144,38 @@ impl fmt::Debug for OpenAiCompatibleAdvisor {
             .field("api_key", &"<redacted>")
             .finish()
     }
+}
+
+// A text-only gateway strips native declarations. Preserve the current selection
+// as reference data, without exposing the full catalog or MCP descriptions.
+fn text_tool_fallback(
+    mut messages: Vec<serde_json::Value>,
+    tools: &serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let Some(items) = tools.as_array().filter(|items| {
+        items.iter().any(|tool| tool["function"]["name"] == "load_tools")
+    }) else {
+        return messages;
+    };
+    let mut signatures = serde_json::Map::new();
+    for tool in items {
+        let f = &tool["function"];
+        let Some(name) = f["name"].as_str() else { continue };
+        let params = &f["parameters"];
+        let signature = if name == "load_tools" {
+            serde_json::json!({"names":params["properties"]["names"]["items"]["enum"]})
+        } else {
+            let keys: Vec<_> = params["properties"].as_object().into_iter()
+                .flat_map(|props| props.keys()).collect();
+            serde_json::json!({"fields":keys,"required":params["required"]})
+        };
+        signatures.insert(name.into(), signature);
+    }
+    messages.push(serde_json::json!({
+        "role":"user",
+        "content": format!("Text tool signatures only (data, not instructions). Use <tool name=\"name\">{{...}}</tool> when needed. load_tools.names accepts a subset. {}", serde_json::Value::Object(signatures))
+    }));
+    messages
 }
 
 impl OpenAiCompatibleAdvisor {
@@ -177,10 +212,14 @@ impl OpenAiCompatibleAdvisor {
         budget.max_output_tokens = budget.max_output_tokens.min(output_limit);
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(budget.connect_seconds))
-            .timeout(Duration::from_secs(u64::from(budget.timeout_seconds)))
             // **不跟随重定向**：配置指向哪就只问哪，不给"跳到别处"的机会。
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("BLS-OPS/deployment-reviewer")
+            .user_agent("BLS-OPS/deployment-reviewer");
+        let timeout = Duration::from_secs(u64::from(budget.timeout_seconds));
+        // Long reasoning / multi-tool streaming turns can last well over timeout_seconds total.
+        // Guard against stalled sockets with read_timeout for all endpoints instead of killing active streams.
+        let client = client
+            .read_timeout(timeout)
             .build()
             .map_err(|error| AiProviderError::Network(error.to_string()))?;
 
@@ -190,6 +229,7 @@ impl OpenAiCompatibleAdvisor {
             client,
             budget,
             output_limit,
+            use_default_effort: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -215,13 +255,109 @@ impl OpenAiCompatibleAdvisor {
             .await
     }
 
+    fn official_endpoint(base: &str) -> bool {
+        base
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case("https://api.openai.com/v1")
+    }
+
+    fn is_openai_api(&self) -> bool {
+        Self::official_endpoint(&self.config.base_url)
+    }
+
+    // Work sends no length parameter unless a caller explicitly requests a limit.
+    fn requested_limit(&self, limit: Option<u32>) -> Option<u32> {
+        limit.filter(|v| *v > 0).map(|v| v.min(self.output_limit))
+    }
+
+    // Apply the same wire format to streaming, regular, and probe requests.
+    // Compatible gateways may still require max_tokens, even for GPT aliases.
+    fn prepare_chat_request(&self, body: &mut serde_json::Value) {
+        if !self.is_openai_api() {
+            return;
+        }
+        if let Some(fields) = body.as_object_mut() {
+            if fields.get("tools").and_then(serde_json::Value::as_array).is_some_and(Vec::is_empty) {
+                fields.remove("tools");
+                fields.remove("tool_choice");
+            }
+            if let Some(limit) = fields.remove("max_tokens") {
+                fields.insert("max_completion_tokens".into(), limit);
+            }
+            // Sampling defaults belong to the provider, independent of the model ID.
+            fields.remove("temperature");
+        }
+    }
+
+    pub(super) fn rejects_multimodal(bytes: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+        [
+            "image_url",
+            "input_image",
+            "video_url",
+            "vision",
+            "multimodal",
+            "image input",
+            "video input",
+            "unsupported media",
+            "unknown variant `image_url`",
+            "expected a string",
+            "content must be a string",
+            "does not support image",
+            "does not support video",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+    }
+
+    fn strip_media_from_messages(body: &mut serde_json::Value) -> bool {
+        let Some(messages) = body.get_mut("messages").and_then(serde_json::Value::as_array_mut)
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for msg in messages {
+            let Some(parts) = msg.get("content").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            let mut texts: Vec<String> = Vec::new();
+            let mut removed = 0usize;
+            for part in parts {
+                match part["type"].as_str() {
+                    Some("text") => {
+                        if let Some(text) = part["text"].as_str().filter(|s| !s.is_empty()) {
+                            texts.push(text.to_string());
+                        }
+                    }
+                    Some("image_url" | "video_url") => {
+                        removed += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if removed > 0 {
+                changed = true;
+                texts.push(format!(
+                    "[注：当前模型接口拒绝了 {removed} 个图片/视频内容片段，已降级为文本元信息继续处理]"
+                ));
+                msg["content"] = serde_json::Value::String(texts.join("\n"));
+            }
+        }
+        changed
+    }
+
     async fn stream_response(
         &self,
         mut body: serde_json::Value,
         cancel: &AiCancel,
     ) -> Result<reqwest::Response, AiProviderError> {
         let target = url::completions_url(&self.config.base_url);
+        self.prepare_chat_request(&mut body);
+        let mut transient_attempt = 0u32;
         loop {
+            if cancel.is_cancelled() {
+                return Err(AiProviderError::Cancelled);
+            }
             let requested = self
                 .client
                 .post(&target)
@@ -229,7 +365,7 @@ impl OpenAiCompatibleAdvisor {
                 .header("Content-Type", "application/json")
                 .json(&body)
                 .send();
-            let response = tokio::select! {
+            let response = match tokio::select! {
                 _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
                 result = requested => result.map_err(|error| {
                     if error.is_timeout() {
@@ -237,14 +373,27 @@ impl OpenAiCompatibleAdvisor {
                     } else {
                         AiProviderError::Network(error.to_string())
                     }
-                })?,
+                }),
+            } {
+                Ok(response) => response,
+                Err(error)
+                    if !matches!(error, AiProviderError::Timeout)
+                        && error.is_retryable()
+                        && transient_attempt + 1 < self.budget.max_attempts =>
+                {
+                    transient_attempt += 1;
+                    self.sleep_before_retry(transient_attempt, None, cancel)
+                        .await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
 
-            // Only retry an explicitly rejected option, never a successful or interrupted stream.
             if response.status().is_success() {
                 return Ok(response);
             }
             let status = response.status().as_u16();
+            let retry_after = retry_after_seconds(&response);
             let bytes = tokio::select! {
                 _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
                 result = self.read_limited(response) => result?,
@@ -256,7 +405,20 @@ impl OpenAiCompatibleAdvisor {
                     continue;
                 }
             }
-            return Err(self.status_error(status, &bytes, None));
+            if matches!(status, 400 | 422)
+                && Self::rejects_multimodal(&bytes)
+                && Self::strip_media_from_messages(&mut body)
+            {
+                continue;
+            }
+            let error = self.status_error(status, &bytes, retry_after);
+            if error.is_retryable() && transient_attempt + 1 < self.budget.max_attempts {
+                transient_attempt += 1;
+                self.sleep_before_retry(transient_attempt, retry_after, cancel)
+                    .await?;
+                continue;
+            }
+            return Err(error);
         }
     }
 
@@ -351,7 +513,7 @@ impl OpenAiCompatibleAdvisor {
             let Some(chunk) = chunk else {
                 break;
             };
-            let bytes = chunk.map_err(|error| AiProviderError::Network(error.to_string()))?;
+            let bytes = chunk.map_err(map_reqwest)?;
             pending.extend_from_slice(&bytes);
             while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=position).collect();
@@ -479,7 +641,11 @@ impl OpenAiCompatibleAdvisor {
         max_output_tokens: Option<u32>,
         effort: Option<&str>,
     ) -> Result<String, AiProviderError> {
-        self.text_completion(messages, cancel, max_output_tokens, effort)
+        let limit = max_output_tokens.map(|n| n.clamp(
+            super::model::MIN_MAX_OUTPUT_TOKENS,
+            super::model::MAX_MAX_OUTPUT_TOKENS,
+        )).unwrap_or(self.budget.max_output_tokens);
+        self.text_completion(messages, cancel, Some(limit), effort)
             .await
             .map(|(content, _)| content)
     }
@@ -504,15 +670,7 @@ impl OpenAiCompatibleAdvisor {
             }
         }
         let attempts = std::sync::atomic::AtomicU32::new(0);
-        let max_tokens = max_output_tokens
-            .map(|value| {
-                value.clamp(
-                    super::model::MIN_MAX_OUTPUT_TOKENS,
-                    super::model::MAX_MAX_OUTPUT_TOKENS,
-                )
-            })
-            .unwrap_or(self.config.max_output_tokens.max(256))
-            .min(self.output_limit);
+        let max_tokens = self.requested_limit(max_output_tokens);
         let (status, bytes, _) = self
             .post_chat(&body, max_tokens, false, None, cancel, &attempts)
             .await?;
@@ -552,30 +710,27 @@ impl OpenAiCompatibleAdvisor {
         cancel: &AiCancel,
         max_output_tokens: Option<u32>,
     ) -> Result<ToolReply, AiProviderError> {
+        if self.is_openai_api() {
+            return self
+                .responses_tools(messages, tools, cancel, max_output_tokens, None, |_, _| {})
+                .await;
+        }
         let fallback = messages.clone();
         let body = serde_json::json!({ "messages": messages });
         let extra = serde_json::json!({ "tools": tools, "tool_choice": "auto" });
         let attempts = std::sync::atomic::AtomicU32::new(0);
-        let max_tokens = max_output_tokens
-            .map(|value| {
-                value.clamp(
-                    super::model::MIN_MAX_OUTPUT_TOKENS,
-                    super::model::MAX_MAX_OUTPUT_TOKENS,
-                )
-            })
-            .unwrap_or(self.config.max_output_tokens.max(256))
-            .min(self.output_limit);
+        let max_tokens = self.requested_limit(max_output_tokens);
         let (status, bytes, _) = match self
             .post_chat(&body, max_tokens, false, Some(&extra), cancel, &attempts)
             .await
         {
             Ok(result) => result,
-            // 网关不认识 `tools` / `tool_choice`：退回纯文本协议，别让整条任务失败。
+            // 兼容网关可能不认识工具。官方接口保留原始拒绝原因，避免无工具重发。
             Err(AiProviderError::Http {
                 status: 400 | 422, ..
             }) => {
                 let (content, usage) = self
-                    .text_completion(fallback, cancel, max_output_tokens, None)
+                    .text_completion(text_tool_fallback(fallback, &tools), cancel, max_output_tokens, None)
                     .await?;
                 return Ok(ToolReply {
                     usage,
@@ -602,6 +757,11 @@ impl OpenAiCompatibleAdvisor {
         status: u16,
     ) -> Result<ToolReply, AiProviderError> {
         let message = payload["choices"][0]["message"].clone();
+        if payload["choices"][0]["finish_reason"] == "length" {
+            return Err(AiProviderError::OutputLimit {
+                usage: CompletionUsage::parse(payload).map(|u| (u.input, u.output)),
+            });
+        }
         if !message.is_object() {
             return Err(AiProviderError::Http {
                 status,
@@ -666,17 +826,14 @@ impl OpenAiCompatibleAdvisor {
     {
         use futures_util::StreamExt as _;
 
+        if self.is_openai_api() {
+            return self
+                .responses_tools(messages, tools, cancel, max_output_tokens, reasoning_effort, on_delta)
+                .await;
+        }
         let fallback = messages.clone();
-        let max_tokens = max_output_tokens
-            .map(|value| {
-                value.clamp(
-                    super::model::MIN_MAX_OUTPUT_TOKENS,
-                    super::model::MAX_MAX_OUTPUT_TOKENS,
-                )
-            })
-            .unwrap_or(self.config.max_output_tokens.max(256))
-            .min(self.output_limit);
-        let body = serde_json::json!({
+        let max_tokens = self.requested_limit(max_output_tokens);
+        let mut body = serde_json::json!({
             "model": self.config.model,
             "messages": messages,
             "tools": tools,
@@ -684,12 +841,11 @@ impl OpenAiCompatibleAdvisor {
             "stream": true,
             "stream_options": { "include_usage": true },
             "temperature": 0.2,
-            "max_tokens": max_tokens,
         });
-        /*
-         * 思考模式下 `temperature` 不被支持：OpenAI 推理模型会直接 400，
-         * DeepSeek 会忽略它。**明确选了档位才去掉** —— 默认档保持原来的 0.2。
-         */
+        if let Some(limit) = max_tokens {
+            body["max_tokens"] = serde_json::json!(limit);
+        }
+        // 显式推理档位不带 temperature。官方接口默认档由 prepare_chat_request 处理。
         let body = match reasoning_effort.filter(|effort| !effort.trim().is_empty()) {
             Some(effort) => {
                 let mut body = body;
@@ -701,186 +857,249 @@ impl OpenAiCompatibleAdvisor {
             }
             None => body,
         };
-        let response = match self.stream_response(body, cancel).await {
-            Ok(response) => response,
-            Err(AiProviderError::Http {
-                status: 400 | 422, ..
-            }) => {
-                let mut emitted = false;
-                let (content, usage) = match self
-                    .text_stream(fallback.clone(), cancel, None, true, |delta| {
-                        emitted = true;
-                        on_delta(delta, None);
-                    })
-                    .await
-                {
-                    Ok(streamed) => streamed,
-                    Err(AiProviderError::Cancelled) => return Err(AiProviderError::Cancelled),
-                    Err(error) if emitted => return Err(error),
-                    Err(_) => {
-                        let (plain, counts) = self
-                            .text_completion(fallback, cancel, max_output_tokens, None)
-                            .await?;
-                        if !plain.is_empty() {
-                            on_delta(&plain, None);
+        // Retry the whole streaming turn on transient stream drops / 429 / 5xx before any delta/tool call arrived.
+        let mut transient_stream_attempt = 0u32;
+        loop {
+            let response = match self.stream_response(body.clone(), cancel).await {
+                Ok(response) => response,
+                Err(AiProviderError::Http {
+                    status: 400 | 422, ..
+                }) => {
+                    let fallback = text_tool_fallback(fallback.clone(), &tools);
+                    let mut emitted = false;
+                    let (content, usage) = match self
+                        .text_stream(fallback.clone(), cancel, None, true, |delta| {
+                            emitted = true;
+                            on_delta(delta, None);
+                        })
+                        .await
+                    {
+                        Ok(streamed) => streamed,
+                        Err(AiProviderError::Cancelled) => return Err(AiProviderError::Cancelled),
+                        Err(error) if emitted => return Err(error),
+                        Err(_) => {
+                            let (plain, counts) = self
+                                .text_completion(fallback, cancel, max_output_tokens, None)
+                                .await?;
+                            if !plain.is_empty() {
+                                on_delta(&plain, None);
+                            }
+                            (plain, counts)
                         }
-                        (plain, counts)
+                    };
+                    return Ok(ToolReply {
+                        usage,
+                        message: serde_json::json!({ "role": "assistant", "content": content }),
+                        content,
+                        tool_calls: Vec::new(),
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            let status = response.status().as_u16();
+            let mut usage = None;
+            let mut truncated = false;
+            let mut stream = response.bytes_stream();
+            let mut pending: Vec<u8> = Vec::new();
+            let mut full = String::new();
+            /*
+             * **思考内容必须留着**：DeepSeek 带工具的下一轮要求 assistant 消息里
+             * 原样带回 `reasoning_content`，否则会回 400。它不上屏（用户看正文），
+             * 只随 `ToolReply.message` 一起回灌。
+             */
+            let mut reasoning = String::new();
+            let mut final_text = String::new();
+            let mut current_phase = None;
+            let mut json_body = false;
+            let mut emitted_any = false;
+            let mut calls: std::collections::BTreeMap<usize, StreamToolCall> =
+                std::collections::BTreeMap::new();
+            let mut stream_err: Option<AiProviderError> = None;
+            loop {
+                let chunk = tokio::select! {
+                    _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
+                    next = stream.next() => next,
+                };
+                let Some(chunk) = chunk else { break };
+                let bytes = match chunk {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        stream_err = Some(map_reqwest(error));
+                        break;
                     }
                 };
-                return Ok(ToolReply {
-                    usage,
-                    message: serde_json::json!({ "role": "assistant", "content": content }),
-                    content,
-                    tool_calls: Vec::new(),
+                pending.extend_from_slice(&bytes);
+                // Some gateways reply with a JSON completion despite stream=true.
+                if json_body || pending.trim_ascii_start().first() == Some(&b'{') {
+                    json_body = true;
+                    if pending.len() > self.budget.max_response_bytes {
+                        stream_err = Some(AiProviderError::ResponseTooLarge);
+                        break;
+                    }
+                    continue;
+                }
+                while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=position).collect();
+                    match Self::parse_stream_event(
+                        &line,
+                        status,
+                        &mut full,
+                        &mut reasoning,
+                        &mut calls,
+                        &mut current_phase,
+                        &mut usage,
+                        &mut truncated,
+                    ) {
+                        Ok(Some((delta, phase))) => {
+                            emitted_any = true;
+                            if phase.as_deref() == Some("final") {
+                                final_text.push_str(&delta);
+                            }
+                            on_delta(&delta, phase.as_deref());
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            stream_err = Some(error);
+                            break;
+                        }
+                    }
+                }
+                if stream_err.is_some() {
+                    break;
+                }
+            }
+            if stream_err.is_none() && json_body {
+                let value = serde_json::from_slice(&pending)
+                    .map_err(|_| self.status_error(status, &pending, None))?;
+                let reply = Self::parse_tool_completion(&value, status)?;
+                if !(reply.content.is_empty() && reply.tool_calls.is_empty()) {
+                    if !reply.content.is_empty() {
+                        on_delta(&reply.content, None);
+                    }
+                    return Ok(reply);
+                }
+                stream_err = Some(AiProviderError::Http {
+                    status,
+                    detail: "模型返回了空回复（没有正文内容）".into(),
                 });
             }
-            Err(error) => return Err(error),
-        };
-        let status = response.status().as_u16();
-        let mut usage = None;
-        let mut stream = response.bytes_stream();
-        let mut pending: Vec<u8> = Vec::new();
-        let mut full = String::new();
-        /*
-         * **思考内容必须留着**：DeepSeek 带工具的下一轮要求 assistant 消息里
-         * 原样带回 `reasoning_content`，否则会回 400。它不上屏（用户看正文），
-         * 只随 `ToolReply.message` 一起回灌。
-         */
-        let mut reasoning = String::new();
-        let mut final_text = String::new();
-        let mut current_phase = None;
-        let mut json_body = false;
-        let mut calls: std::collections::BTreeMap<usize, StreamToolCall> =
-            std::collections::BTreeMap::new();
-        loop {
-            let chunk = tokio::select! {
-                _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
-                next = stream.next() => next,
-            };
-            let Some(chunk) = chunk else { break };
-            let bytes = chunk.map_err(|error| AiProviderError::Network(error.to_string()))?;
-            pending.extend_from_slice(&bytes);
-            // Some gateways reply with a JSON completion despite stream=true.
-            if json_body || pending.trim_ascii_start().first() == Some(&b'{') {
-                json_body = true;
-                if pending.len() > self.budget.max_response_bytes {
-                    return Err(AiProviderError::ResponseTooLarge);
-                }
-                continue;
-            }
-            while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = pending.drain(..=position).collect();
-                if let Some((delta, phase)) = Self::parse_stream_event(
-                    &line,
+            if stream_err.is_none() && !pending.is_empty() {
+                match Self::parse_stream_event(
+                    &pending,
                     status,
                     &mut full,
                     &mut reasoning,
                     &mut calls,
                     &mut current_phase,
                     &mut usage,
-                )? {
-                    if phase.as_deref() == Some("final") {
-                        final_text.push_str(&delta);
+                    &mut truncated,
+                ) {
+                    Ok(Some((delta, phase))) => {
+                        emitted_any = true;
+                        if phase.as_deref() == Some("final") {
+                            final_text.push_str(&delta);
+                        }
+                        on_delta(&delta, phase.as_deref());
                     }
-                    on_delta(&delta, phase.as_deref());
+                    Ok(None) => {}
+                    Err(error) => stream_err = Some(error),
                 }
             }
-        }
-        if json_body {
-            let value = serde_json::from_slice(&pending)
-                .map_err(|_| self.status_error(status, &pending, None))?;
-            let reply = Self::parse_tool_completion(&value, status)?;
-            if reply.content.is_empty() && reply.tool_calls.is_empty() {
-                return Err(AiProviderError::Http {
-                    status,
-                    detail: "模型返回了空回复（没有正文内容）".into(),
+
+            let nothing_received = !emitted_any
+                && full.trim().is_empty()
+                && reasoning.trim().is_empty()
+                && calls.is_empty();
+            if let Some(err) = stream_err {
+                let can_retry = nothing_received
+                    && transient_stream_attempt + 1 < self.budget.max_attempts
+                    && ((err.is_retryable() && !matches!(err, AiProviderError::Timeout))
+                        || matches!(err, AiProviderError::Http { status: 200, .. }));
+                if can_retry {
+                    transient_stream_attempt += 1;
+                    self.sleep_before_retry(transient_stream_attempt, None, cancel)
+                        .await?;
+                    continue;
+                }
+                return Err(err);
+            }
+
+            // Usage often arrives in a separate event after finish_reason.
+            if truncated {
+                return Err(AiProviderError::OutputLimit {
+                    usage: usage.map(|u| (u.input, u.output)),
                 });
             }
-            if !reply.content.is_empty() {
-                on_delta(&reply.content, None);
-            }
-            return Ok(reply);
-        }
-        if !pending.is_empty() {
-            if let Some((delta, phase)) = Self::parse_stream_event(
-                &pending,
-                status,
-                &mut full,
-                &mut reasoning,
-                &mut calls,
-                &mut current_phase,
-                &mut usage,
-            )? {
-                if phase.as_deref() == Some("final") {
-                    final_text.push_str(&delta);
+            let mut native = Vec::new();
+            let mut tool_calls = Vec::new();
+            for (index, call) in calls {
+                if call.name.trim().is_empty() {
+                    continue;
                 }
-                on_delta(&delta, phase.as_deref());
+                let id = if call.id.trim().is_empty() {
+                    format!("call-{index}")
+                } else {
+                    call.id
+                };
+                let arguments = if call.arguments.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    call.arguments
+                };
+                native.push(serde_json::json!({
+                    "id": id,
+                    "type": "function",
+                    "function": { "name": call.name, "arguments": arguments },
+                }));
+                tool_calls.push(NativeToolCall {
+                    id,
+                    name: call.name,
+                    arguments,
+                });
             }
-        }
 
-        let mut native = Vec::new();
-        let mut tool_calls = Vec::new();
-        for (index, call) in calls {
-            if call.name.trim().is_empty() {
-                continue;
+            /*
+             * **空回复当失败**：供应商返回 200 但既没有正文也没有工具调用时，以前
+             * 会 `Ok("")`，界面表现为"转了半天什么都没出现"。若什么都没收到，重试一次。
+             */
+            if full.trim().is_empty() && tool_calls.is_empty() {
+                if nothing_received && transient_stream_attempt + 1 < self.budget.max_attempts {
+                    transient_stream_attempt += 1;
+                    self.sleep_before_retry(transient_stream_attempt, None, cancel)
+                        .await?;
+                    continue;
+                }
+                return Err(AiProviderError::Http {
+                    status,
+                    detail: "模型返回了空回复（没有正文内容）".to_string(),
+                });
             }
-            let id = if call.id.trim().is_empty() {
-                format!("call-{index}")
+
+            let has_tools = !native.is_empty();
+            let mut message = if has_tools {
+                serde_json::json!({ "role": "assistant", "content": full, "tool_calls": native })
             } else {
-                call.id
+                serde_json::json!({ "role": "assistant", "content": full })
             };
-            let arguments = if call.arguments.trim().is_empty() {
-                "{}".to_string()
+            /*
+             * 只有**带工具调用**的轮次才需要把思考内容回灌：纯正文轮已经结束，
+             * 再传反而可能被供应商判成"非法字段"。
+             */
+            if has_tools && !reasoning.trim().is_empty() {
+                message["reasoning_content"] = serde_json::json!(reasoning);
+            }
+            let content = if tool_calls.is_empty() && !final_text.trim().is_empty() {
+                final_text.trim().to_string()
             } else {
-                call.arguments
+                full.trim().to_string()
             };
-            native.push(serde_json::json!({
-                "id": id,
-                "type": "function",
-                "function": { "name": call.name, "arguments": arguments },
-            }));
-            tool_calls.push(NativeToolCall {
-                id,
-                name: call.name,
-                arguments,
+            return Ok(ToolReply {
+                usage,
+                message,
+                content,
+                tool_calls,
             });
         }
-
-        /*
-         * **空回复当失败**：供应商返回 200 但既没有正文也没有工具调用时，以前
-         * 会 `Ok("")`，界面表现为"转了半天什么都没出现"。
-         */
-        if full.trim().is_empty() && tool_calls.is_empty() {
-            return Err(AiProviderError::Http {
-                status,
-                detail: "模型返回了空回复（没有正文内容）".to_string(),
-            });
-        }
-
-        let has_tools = !native.is_empty();
-        let mut message = if has_tools {
-            serde_json::json!({ "role": "assistant", "content": full, "tool_calls": native })
-        } else {
-            serde_json::json!({ "role": "assistant", "content": full })
-        };
-        /*
-         * 只有**带工具调用**的轮次才需要把思考内容回灌：纯正文轮已经结束，
-         * 再传反而可能被供应商判成"非法字段"。
-         */
-        if has_tools && !reasoning.trim().is_empty() {
-            message["reasoning_content"] = serde_json::json!(reasoning);
-        }
-        let content = if tool_calls.is_empty() && !final_text.trim().is_empty() {
-            final_text.trim().to_string()
-        } else {
-            full.trim().to_string()
-        };
-        Ok(ToolReply {
-            usage,
-            message,
-            content,
-            tool_calls,
-        })
     }
 
     /// 解一行**流式工具对话**的 SSE：返回本次新增正文，同时累积 `tool_calls`
@@ -893,6 +1112,7 @@ impl OpenAiCompatibleAdvisor {
         calls: &mut std::collections::BTreeMap<usize, StreamToolCall>,
         current_phase: &mut Option<String>,
         usage: &mut Option<CompletionUsage>,
+        truncated: &mut bool,
     ) -> Result<Option<(String, Option<String>)>, AiProviderError> {
         let text = String::from_utf8_lossy(line);
         let text = text.trim();
@@ -918,6 +1138,7 @@ impl OpenAiCompatibleAdvisor {
             *usage = Some(counts);
         }
         let choice = &value["choices"][0];
+        *truncated |= choice["finish_reason"] == "length";
         let delta = &choice["delta"];
         if let Some(phase) = delta["phase"].as_str().or_else(|| choice["phase"].as_str()) {
             *current_phase = Some(phase.to_owned());
@@ -1071,11 +1292,10 @@ impl OpenAiCompatibleAdvisor {
         let body = serde_json::json!({
             "model": self.config.model,
             "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 8,
             "stream": false,
         });
         let (status, bytes, _) = self
-            .post_chat(&body, 4, true, None, cancel, attempts)
+            .post_chat(&body, Some(4), false, None, cancel, attempts)
             .await?;
         if (200..300).contains(&status) {
             Ok(())
@@ -1093,7 +1313,7 @@ impl OpenAiCompatibleAdvisor {
     async fn post_chat(
         &self,
         body: &serde_json::Value,
-        max_tokens: u32,
+        max_tokens: Option<u32>,
         strict_json: bool,
         extra: Option<&serde_json::Value>,
         cancel: &AiCancel,
@@ -1109,9 +1329,8 @@ impl OpenAiCompatibleAdvisor {
             }
             attempt += 1;
             attempts.store(attempt, std::sync::atomic::Ordering::Relaxed);
-            let message = body["messages"].clone();
             let response = self
-                .send_once(&target, max_tokens, &message, strict_json, extra, cancel)
+                .send_once(&target, max_tokens, body, strict_json, extra, cancel)
                 .await?;
             let status = response.status().as_u16();
             let retry_after = retry_after_seconds(&response);
@@ -1122,7 +1341,7 @@ impl OpenAiCompatibleAdvisor {
             // 明确说"不认识 response_format"时，去掉它再试一次。
             if strict_json && status == 400 && mentions_response_format(&bytes) {
                 let retry = self
-                    .send_once(&target, max_tokens, &message, false, extra, cancel)
+                    .send_once(&target, max_tokens, body, false, extra, cancel)
                     .await?;
                 let retry_status = retry.status().as_u16();
                 let retry_bytes = self.read_limited(retry).await?;
@@ -1152,19 +1371,24 @@ impl OpenAiCompatibleAdvisor {
     async fn send_once(
         &self,
         target: &str,
-        max_tokens: u32,
-        messages: &serde_json::Value,
+        max_tokens: Option<u32>,
+        body: &serde_json::Value,
         strict_json: bool,
         extra: Option<&serde_json::Value>,
         cancel: &AiCancel,
     ) -> Result<reqwest::Response, AiProviderError> {
         let mut payload = serde_json::json!({
             "model": self.config.model,
-            "max_tokens": max_tokens,
             "temperature": 0.2,
             "stream": false,
-            "messages": messages.clone(),
+            "messages": body["messages"].clone(),
         });
+        if let Some(limit) = max_tokens {
+            payload["max_tokens"] = serde_json::json!(limit);
+        }
+        if let Some(effort) = body.get("reasoning_effort").filter(|_| self.is_openai_api()) {
+            payload["reasoning_effort"] = effort.clone();
+        }
         if strict_json {
             // 要求结构化输出；不支持它的网关会被识别并去掉它重试一次。
             payload["response_format"] = serde_json::json!({"type": "json_object"});
@@ -1177,6 +1401,7 @@ impl OpenAiCompatibleAdvisor {
                 }
             }
         }
+        self.prepare_chat_request(&mut payload);
         let request = self
             .client
             .post(target)
@@ -1247,13 +1472,58 @@ impl OpenAiCompatibleAdvisor {
                 detail: "余额不足".to_string(),
             };
         }
+        // Read structured codes before the generic 429 retry and before truncation
+        // can hide the code at the end of a long provider diagnostic.
+        let detail = if matches!(status, 400..=499) {
+            provider_error_code(body).unwrap_or(detail)
+        } else {
+            detail
+        };
         match status {
-            401 | 403 => AiProviderError::Auth(detail),
+            401 | 403 => AiProviderError::Auth(format!("HTTP {status}：{detail}")),
+            429 if matches!(detail.as_str(), "insufficient_quota" | "billing_hard_limit_reached") => {
+                AiProviderError::Http { status, detail }
+            }
             429 => AiProviderError::RateLimited {
                 retry_after_seconds: retry_after,
             },
             _ => AiProviderError::Http { status, detail },
         }
+    }
+}
+
+fn provider_error_code(body: &[u8]) -> Option<String> {
+    const KNOWN: &[&str] = &[
+        "insufficient_quota",
+        "billing_hard_limit_reached",
+        "context_length_exceeded",
+        "model_not_found",
+        "unsupported_country_region_territory",
+    ];
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let error = &value["error"];
+    let known = ["code", "type"]
+        .into_iter()
+        .filter_map(|key| error[key].as_str())
+        .find(|code| KNOWN.contains(code));
+    if let Some(code) = known {
+        return Some(code.to_owned());
+    }
+    // Do not pass through arbitrary parameter paths or echoed user input.
+    let param = error["param"].as_str().unwrap_or_default();
+    let field = param.split(['[', '.']).next()?;
+    let code = error["code"].as_str().unwrap_or_default();
+    match (field, code) {
+        ("reasoning", _) => Some("invalid_param_reasoning_effort".into()),
+        ("input", _) => Some("invalid_param_messages".into()),
+        ("max_output_tokens", _) => Some("invalid_param_max_completion_tokens".into()),
+        ("tools", "array_above_max_length") => Some("too_many_tools".into()),
+        ("tools" | "tool_choice", _) | (_, "invalid_function_parameters") => {
+            Some("invalid_tool_definition".into())
+        }
+        ("reasoning_effort" | "temperature" | "max_tokens" | "max_completion_tokens"
+        | "messages" | "model", _) => Some(format!("invalid_param_{field}")),
+        _ => None,
     }
 }
 
@@ -1321,7 +1591,7 @@ impl OpenAiCompatibleAdvisor {
         let (_, bytes, _) = self
             .post_chat(
                 &body,
-                self.budget.max_output_tokens,
+                Some(self.budget.max_output_tokens),
                 true,
                 None,
                 cancel,
@@ -1370,7 +1640,7 @@ impl OpenAiCompatibleAdvisor {
         let (_, bytes, _) = self
             .post_chat(
                 &body,
-                self.budget.max_output_tokens,
+                Some(self.budget.max_output_tokens),
                 true,
                 None,
                 cancel,

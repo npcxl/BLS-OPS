@@ -580,45 +580,28 @@ pub struct ServiceActionResult {
  * 纯函数：能力矩阵计算 + 固定适配器命令生成 + 严格脱敏
  * ------------------------------------------------------------------------- */
 
-fn is_critical_service_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let stem = lower.strip_suffix(".service").unwrap_or(&lower);
-    matches!(
-        stem,
-        "ssh"
-            | "sshd"
-            | "systemd-journald"
-            | "systemd-networkd"
-            | "networkmanager"
-            | "networking"
-            | "docker"
-            | "containerd"
-            | "kubelet"
-            | "firewalld"
-            | "ufw"
-            | "iptables"
-            | "nftables"
-    )
+impl ServiceTarget {
+    /// A stop is disruptive for audit purposes, but only a loss of host access
+    /// needs a second click in Full mode. Use the verified unit, never its label.
+    pub(crate) fn threatens_access(&self, action: ServiceActionKind) -> bool {
+        if !action.is_mutating() {
+            return false;
+        }
+        match self {
+            Self::Systemd { unit } => super::tools::access_service(unit),
+            Self::Openrc { service, .. } => super::tools::access_service(service),
+            _ => false,
+        }
+    }
 }
 
 fn action_risk(target: &ServiceTarget, action: ServiceActionKind) -> ToolRisk {
     if !action.is_mutating() {
-        return ToolRisk::Read;
-    }
-    match action {
-        ServiceActionKind::Stop => match target {
-            ServiceTarget::Systemd { unit } if is_critical_service_name(unit) => ToolRisk::Danger,
-            ServiceTarget::NginxInstance { .. } | ServiceTarget::NginxSite { .. } => {
-                ToolRisk::Danger
-            }
-            _ => ToolRisk::Danger,
-        },
-        ServiceActionKind::Restart => match target {
-            ServiceTarget::Systemd { unit } if is_critical_service_name(unit) => ToolRisk::Danger,
-            _ => ToolRisk::Write,
-        },
-        ServiceActionKind::Start | ServiceActionKind::Reload => ToolRisk::Write,
-        _ => ToolRisk::Read,
+        ToolRisk::Read
+    } else if matches!(action, ServiceActionKind::Stop) || target.threatens_access(action) {
+        ToolRisk::Danger
+    } else {
+        ToolRisk::Write
     }
 }
 

@@ -246,8 +246,8 @@ describe("设置页 AI 模型", () => {
     await act(async () => fetch());
     expect(text()).toContain("未获取到列表");
     await act(async () => q<HTMLInputElement>('[data-testid="provider-model"]').click());
-    expect(text()).toContain("qwen-plus");
-    expect(text()).toContain("qwen-flash");
+    expect(text()).toContain("Qwen-Plus");
+    expect(text()).toContain("Qwen-Flash");
   });
 
   it("弹窗支持按需展开高级设置、临时查看新密钥和键盘选择型号", async () => {
@@ -288,7 +288,7 @@ describe("设置页 AI 模型", () => {
     await act(async () => q<HTMLButtonElement>('[data-testid="quick-provider-qwen"]').click());
     const modal = q('[role="dialog"]');
     expect(modal.querySelectorAll("input")).toHaveLength(1);
-    expect(modal.textContent).toContain("qwen-plus");
+    expect(modal.textContent).toContain("Qwen-Plus");
     expect(modal.textContent).toContain("北京");
     expect(q<HTMLButtonElement>('[data-testid="provider-save"]').disabled).toBe(true);
     await setInput("provider-api-key", "test-bailian");

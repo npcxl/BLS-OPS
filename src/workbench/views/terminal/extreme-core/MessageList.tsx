@@ -13,16 +13,15 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Pencil, Quote } from "@/components/icons";
-import { Tooltip } from "@/components/ui/tooltip";
 import { AutomationChatCard } from "./automation/AutomationChatCard";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { CollapsedMessageText } from "./InlineMessageText";
 import { isInlineTextContext, messageWithInlineText } from "./chat-context";
-import { FileKindIcon } from "./FileKindIcon";
+import { SentAttachmentItem } from "./SentAttachmentItem";
 import { cn } from "@/lib/cn";
 import { selectedWebsite } from "./browser-address";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
-import { formatSize } from "@/lib/format";
+import { formatModelName } from "@/workbench/model-display";
 import type { ExtremeAttachment, ExtremeMessage } from "@/stores/extreme-store";
 import { replayProse } from "./chat-actions";
 import { SendFailure } from "./composer/SendFailure";
@@ -56,7 +55,7 @@ import { EC } from "./theme";
 import type { ApprovalEntry } from "./view/types";
 import { isTerminal } from "./task";
 import { canResumeFromCheckpoint, type TaskArtifact, type TaskCardModel } from "./task-view";
-import { hasInsufficientBalance, modelErrorLabel } from "./reply-recovery";
+import { modelFailureHint, modelErrorLabel } from "./reply-recovery";
 import {
   hasVisibleProse,
   nextPlannedAction,
@@ -67,7 +66,6 @@ import {
 import type { WorkspaceTarget } from "./RemoteWorkspacePanel";
 import { RemotePathLink, type OpenTarget } from "./RemotePathLink";
 import { ExtremeIconButton } from "./ExtremeIconButton";
-import { IntegrityBadge } from "./IntegrityBadge";
 import { ReplyCodeBlock } from "./ReplyCodeBlock";
 import { groupMessagesIntoTurns, type MessageTurn } from "./message-window";
 import {
@@ -617,6 +615,8 @@ function TurnTimeline({
     latestPartKind === "text" &&
     runtimePhase !== "compacting" &&
     runtimePhase !== "model_requesting" &&
+    runtimePhase !== "model_reconnecting" &&
+    runtimePhase !== "ssh_reconnecting" &&
     runtimePhase !== "queued";
   const hasVisibleSteps = blocks.some((block) => block.kind === "steps");
   const phase = resolveTurnWaitLabel({
@@ -1218,7 +1218,7 @@ const MessageRow = memo(function MessageRow({
    * 不给按钮。复制走项目剪贴板插件，失败会提示，不会假装成功。
    */
   const canAct = !waiting && !streaming && messageBody.trim().length > 0;
-  const author = mine ? null : message.model ? `${t("模型")}：${message.model}` : null;
+  const author = mine ? null : message.model ? `${t("模型")}：${formatModelName(message.model)}` : null;
   const time = chatTime(message.createdAt, t);
   /**
    * 气泡上的文件条：**消息快照优先**。
@@ -1228,18 +1228,39 @@ const MessageRow = memo(function MessageRow({
    * 会话里的附件列表。
    */
   const sentFiles = useMemo(() => {
+    const toFullImageUrl = (
+      item: Pick<ExtremeAttachment, "name" | "data" | "mimeType" | "mediaKind"> | undefined,
+    ) => {
+      if (!item?.data) return undefined;
+      const isImg =
+        item.mediaKind === "image" ||
+        item.mimeType?.startsWith("image/") ||
+        /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(item.name);
+      if (!isImg) return undefined;
+      return `data:${item.mimeType || "image/png"};base64,${item.data}`;
+    };
     if (message.attachmentSnapshot?.length) {
-      return message.attachmentSnapshot.map((item) => ({
-        id: item.id,
-        name: item.name,
-        size: item.size,
-        path: item.path,
-        remotePath: item.remotePath,
-        uploadState: attachmentById.get(item.id)?.uploadState,
-        stagedCleaned: attachmentById.get(item.id)?.stagedCleaned,
-        integrity: attachmentById.get(item.id)?.integrity,
-        text: attachmentById.get(item.id)?.text,
-      }));
+      return message.attachmentSnapshot.map((item) => {
+        const live = attachmentById.get(item.id);
+        return {
+          id: item.id,
+          name: item.name,
+          size: item.size,
+          path: item.path,
+          remotePath: item.remotePath,
+          uploadState: live?.uploadState,
+          stagedCleaned: live?.stagedCleaned,
+          integrity: live?.integrity,
+          text: live?.text,
+          mediaKind: item.mediaKind ?? live?.mediaKind,
+          mimeType: live?.mimeType,
+          mediaWidth: item.mediaWidth ?? live?.mediaWidth,
+          mediaHeight: item.mediaHeight ?? live?.mediaHeight,
+          durationSec: item.durationSec ?? live?.durationSec,
+          previewDataUrl: item.previewDataUrl ?? live?.previewDataUrl,
+          fullDataUrl: toFullImageUrl(live),
+        };
+      });
     }
     return (message.attachmentIds ?? [])
       .map((id) => attachmentById.get(id))
@@ -1254,6 +1275,13 @@ const MessageRow = memo(function MessageRow({
         stagedCleaned: item.stagedCleaned,
         integrity: item.integrity,
         text: item.text,
+        mediaKind: item.mediaKind,
+        mimeType: item.mimeType,
+        mediaWidth: item.mediaWidth,
+        mediaHeight: item.mediaHeight,
+        durationSec: item.durationSec,
+        previewDataUrl: item.previewDataUrl,
+        fullDataUrl: toFullImageUrl(item),
       }));
   }, [message.attachmentSnapshot, message.attachmentIds, attachmentById]);
 
@@ -1271,55 +1299,23 @@ const MessageRow = memo(function MessageRow({
        * 那个文件；快照没有的老消息才退回会话里的附件列表。
        */}
       {mine && sentFiles.length > 0 && (
-        <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
-          {sentFiles.map((item) => {
-            const uploaded = item.uploadState === "uploaded" || item.uploadState === "deployed";
-            const rawPreview = item.text?.trim();
-            const previewText = rawPreview
-              ? rawPreview.length > 1600
-                ? `${rawPreview.slice(0, 1600)}…`
-                : rawPreview
-              : "";
-            const pill = (
-              <span
-                className="flex max-w-[240px] items-center gap-1.5 rounded-full px-2.5 py-1 text-11"
-                style={{
-                  background: EC.surfaceRaised,
-                  border: `1px solid ${EC.border}`,
-                  color: EC.fg,
-                }}
-                title={previewText ? undefined : (item.remotePath ?? item.path ?? item.name)}
-              >
-                <FileKindIcon name={item.name} size={13} />
-                <span className="truncate">{item.name}</span>
-                <span className="shrink-0" style={{ color: EC.fgSubtle }}>
-                  {formatSize(item.size)}
-                </span>
-                {uploaded && (
-                  <span className="flex shrink-0 items-center gap-1">
-                    <span style={{ color: EC.accent }}>{t("已上传")}</span>
-                    {/* 已上传 ≠ 内容已校验：两者分开显示。 */}
-                    <IntegrityBadge integrity={item.integrity} />
-                  </span>
-                )}
-                {/* 暂存副本可能被清理：历史里保留名称与这个状态，不装作还在。 */}
-                {(item.uploadState === "cleaned" || item.stagedCleaned) && (
-                  <span className="shrink-0 text-fg-subtle">{t("暂存已清理")}</span>
-                )}
-              </span>
-            );
-            return previewText ? (
-              <Tooltip
-                key={item.id}
-                label={<span className="extreme-context-tooltip-text">{previewText}</span>}
-                className="extreme-context-tooltip"
-              >
-                {pill}
-              </Tooltip>
-            ) : (
-              <span key={item.id}>{pill}</span>
-            );
-          })}
+        <div className="flex max-w-[82%] flex-wrap justify-end gap-2">
+          {sentFiles.map((item) => (
+            <SentAttachmentItem
+              key={item.id}
+              item={item}
+              onOpenRemoteDir={
+                onOpenWorkspaceTarget && sessionId
+                  ? (dirPath) =>
+                      void onOpenWorkspaceTarget({
+                        kind: "directory",
+                        path: dirPath,
+                        sessionId,
+                      })
+                  : undefined
+              }
+            />
+          ))}
         </div>
       )}
       {mine && Boolean(otherContextCards?.length) && (
@@ -1427,9 +1423,7 @@ const MessageRow = memo(function MessageRow({
         >
           <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
             {roundLimit ? t("已达到 {{n}} 轮执行上限。请核对已有结果，再决定是否继续。", { n: roundLimit })
-              : hasInsufficientBalance(interruptReason)
-                ? t("模型账户余额不足，请充值后重试。")
-                : t("回复中断")}
+              : modelFailureHint(interruptReason, t) ?? t("回复中断")}
             {unfinishedPlan && " · " + t("还有 {{count}} 步未完成", { count: unfinishedPlan.count })}
           </span>
           {resumeInterrupted && effectiveTask && onResumeTask ? (

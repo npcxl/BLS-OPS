@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter as _, State};
 use crate::agent::{
     build_adapter_action, execute_adapter_plan, fetch_service_detail_live, reverify_service_live,
     Lang, PermissionMode, ServiceActionApproval, ServiceActionDecision, ServiceActionKind,
-    ServiceActionResult, ServiceDetailPayload, ServiceListItem, ToolRisk, APPROVAL_SECONDS,
+    ServiceActionResult, ServiceDetailPayload, ServiceListItem, APPROVAL_SECONDS,
 };
 use crate::commands::record_audit;
 use crate::ops_error::{OpsError, OpsResult};
@@ -202,11 +202,11 @@ pub async fn extreme_service_action_prepare(
     // 6. 决定是否走审批卡：
     //    - Read 操作直接放行；
     //    - Ask 模式所有写/危险操作必须确认；
-    //    - Full 模式常规 write 直接放行，danger（如停止服务 / 关键系统服务）仍需确认！
+    //    - Full 模式依据已核验的服务目标判断失联风险，独立于审计风险标签。
     let needs_confirm = match mode {
         PermissionMode::ReadOnly => false, // 已在上面拦下 mutating
         PermissionMode::Ask => request.action.is_mutating(),
-        PermissionMode::Full => plan.risk == ToolRisk::Danger,
+        PermissionMode::Full => registered.target.threatens_access(request.action),
     };
 
     if needs_confirm {

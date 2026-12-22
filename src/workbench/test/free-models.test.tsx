@@ -285,7 +285,8 @@ describe("免费模型发现", () => {
     await act(async () => root!.render(<ConnectPreset item={setup.mock.calls[0][0]} onClose={vi.fn()} onConnected={vi.fn()} />));
     const input = (name: string) => document.body.querySelector<HTMLInputElement>('[data-testid="provider-' + name + '"]')!;
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(code.baseUrl);
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(pro);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Other-Pro-Free");
+    expect(document.querySelector(`[role="dialog"] [title="${pro}"]`)).toBeTruthy();
     expect(document.querySelectorAll('[role="dialog"] input')).toHaveLength(1);
     expect(input("api-key").value).toBe("");
     expect(save).not.toHaveBeenCalled();
@@ -307,5 +308,28 @@ describe("免费模型发现", () => {
     expect(document.body.querySelector<HTMLInputElement>('[data-testid="provider-model"]')!.value).toBe(flash);
     expect(document.body.querySelector<HTMLInputElement>('[data-testid="provider-api-key"]')!.value).toBe("");
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("当前使用的服务商与模型始终排在菜单最顶部", async () => {
+    const first = {
+      ...connection,
+      id: "saved-a",
+      name: "DeepSeek",
+      model: "deepseek-flash",
+      catalog: { ids: ["deepseek-chat", "deepseek-flash"], fetchedAt: Date.now() },
+    };
+    const active = {
+      ...connection,
+      id: "saved-b",
+      name: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-6.3-astra",
+      catalog: { ids: ["gpt-4o-mini", "gpt-6.3-astra", "gpt-5.2"], fetchedAt: Date.now() },
+    };
+    await render(<ChatModelMenu providers={[first, active]} active={active} onPick={vi.fn()} />);
+    const providerIds = [...host.querySelectorAll("[data-provider]")].map((el) => el.getAttribute("data-provider"));
+    expect(providerIds).toEqual(["saved-b", "saved-a"]);
+    const options = [...host.querySelectorAll('[role="option"]')].map((el) => el.getAttribute("title"));
+    expect(options).toEqual(["gpt-6.3-astra", "gpt-4o-mini", "gpt-5.2"]);
   });
 });

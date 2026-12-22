@@ -593,7 +593,7 @@ export function ServiceDetailPane({
   });
   const updateServiceItem = useExtremeStore((s) => s.updateServiceItemInWorkspace);
   const permissionMode = useExtremePermissionsStore((s) =>
-    effectivePermission(s, target?.service.workspaceId ?? currentWorkspaceId),
+    effectivePermission(s, target?.service.workspaceId ?? currentWorkspaceId, target?.service.serverId),
   );
 
   const [manualNonce, setManualNonce] = useState(0);

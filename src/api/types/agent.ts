@@ -20,7 +20,14 @@ export type AgentToolRisk = "read" | "write" | "danger";
 export type AgentRunStatus = "running" | "waiting" | "success" | "failed" | "cancelled";
 
 /** 后端确认的实时运行阶段（只表达可证实事实，缺失时不猜测）。 */
-export type AgentRuntimePhase = "compacting" | "model_requesting" | "queued" | "executing" | "waiting";
+export type AgentRuntimePhase =
+  | "compacting"
+  | "model_requesting"
+  | "model_reconnecting"
+  | "ssh_reconnecting"
+  | "queued"
+  | "executing"
+  | "waiting";
 
 /**
  * 任务结论的验证等级。
@@ -438,6 +445,11 @@ export interface AgentEvent {
 export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 /** 启动一次 Agent 运行（工具集中定义在 Rust，前端不传命令）。 */
+export type AgentContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; url: string; label?: string }
+  | { type: "video_url"; url: string; mimeType?: string; label?: string };
+
 export interface AgentStartRequest {
   retryChild?: { server: string; title: string; goal: string; recheck: true };
   taskId: string;
@@ -447,7 +459,12 @@ export interface AgentStartRequest {
   serverId?: string | null;
   workspaceId?: string | null;
   cwd: string;
-  messages: { role: "system" | "user" | "assistant"; content: string; context?: string }[];
+  messages: {
+    role: "system" | "user" | "assistant";
+    content: string;
+    context?: string;
+    parts?: AgentContentPart[];
+  }[];
   /** 只有打开「完全权限」才允许 sudo。 */
   /** 这条会话选中的模型（provider id）；不传 = 默认提供方。 */
   providerId?: string | null;
@@ -507,6 +524,7 @@ export interface AgentStartRequest {
 /** 从检查点恢复一条被中断的任务（历史里「继续执行」）。 */
 export interface AgentResumeRequest {
   taskId: string;
+  carryUsage?: TokenUsage | null;
   /** 当前可用的 SSH 会话；重连后和记录里的不同。 */
   sessionId: string;
   /** 归属：继续执行时新产生的变更仍挂回原来那条对话 / 服务器。 */

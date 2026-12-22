@@ -69,9 +69,13 @@ export function attachmentContext(message: ExtremeMessage, scope: ActionScope, e
                 ? en
                   ? ` → server: ${item.remotePath}`
                   : ` → 服务器：${item.remotePath}`
-                : en
-                  ? " → local only (staging not finished)"
-                  : " → 仅本机（暂存尚未完成）"
+                : item.localOnly
+                  ? en
+                    ? " → local AI context only (not uploaded to server)"
+                    : " → 仅本机供 AI 读取（未上传服务器）"
+                  : en
+                    ? " → local only (staging not finished)"
+                    : " → 仅本机（暂存尚未完成）"
             }`,
         )
         .join("\n")}`,
@@ -102,7 +106,9 @@ export function attachmentContext(message: ExtremeMessage, scope: ActionScope, e
   }
   const ready = scoped.filter(
     (item): item is ExtremeAttachment & { text: string } =>
-      item.state === "ready" && typeof item.text === "string",
+      item.state === "ready" && typeof item.text === "string" &&
+      (pickedAttachmentIds.has(item.id) || item.id === effectiveFocusId ||
+        (chatPrefs.context === "session" && message.text.includes(item.name))),
   );
   if (ready.length > 0) {
     let budget = MAX_TOTAL_ATTACH_CHARS;

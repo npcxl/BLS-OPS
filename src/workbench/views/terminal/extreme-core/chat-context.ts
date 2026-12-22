@@ -178,11 +178,30 @@ export function renderManifest(attachments: ExtremeAttachment[], en = isEnglish(
     .map((item) => {
       const name = item.path ?? item.name;
       const traits = [formatSize(item.size)];
-      if (item.binary) traits.push(en ? "binary" : "二进制");
-      if (item.state === "failed") traits.push(en ? "read failed" : "读取失败");
-      // 服务器上的文件读不到正文：**路径仍然有效**，说清楚让模型自己按路径读。
-      else if (item.error) traits.push(en ? "no content read; read it by path" : "未读到正文，按路径读取");
-      if (item.uploadState === "uploaded") traits.push(en ? "uploaded" : "已上传");
+      if (item.mediaKind === "image") {
+        traits.push(en ? "image" : "图片");
+        if (item.mediaWidth && item.mediaHeight) {
+          traits.push(`${item.mediaWidth}x${item.mediaHeight}`);
+        }
+      } else if (item.mediaKind === "video") {
+        traits.push(en ? "video" : "视频");
+        if (item.mediaWidth && item.mediaHeight) {
+          traits.push(`${item.mediaWidth}x${item.mediaHeight}`);
+        }
+        if (typeof item.durationSec === "number" && item.durationSec > 0) {
+          traits.push(`${Math.round(item.durationSec)}s`);
+        }
+      } else if (item.binary) {
+        traits.push(en ? "binary" : "二进制");
+      }
+      if (item.localOnly) {
+        traits.push(en ? "local AI context only (not uploaded)" : "仅本机供 AI 读取（未上传）");
+      } else {
+        if (item.state === "failed") traits.push(en ? "read failed" : "读取失败");
+        // 服务器上的文件读不到正文：**路径仍然有效**，说清楚让模型自己按路径读。
+        else if (item.error) traits.push(en ? "no content read; read it by path" : "未读到正文，按路径读取");
+        if (item.uploadState === "uploaded") traits.push(en ? "uploaded" : "已上传");
+      }
       return en ? `- ${name} (${traits.join(", ")})` : `- ${name}（${traits.join("，")}）`;
     })
     .join("\n");

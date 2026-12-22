@@ -147,6 +147,8 @@ pub struct AgentSnapshot {
     /// 任务当前目录（每条命令执行后回读）。
     pub cwd: String,
     pub server: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     pub session_id: String,
     pub steps: Vec<AgentStep>,
     /// 正在等确认的那条操作（没有就是 `None`）。
@@ -182,6 +184,7 @@ impl AgentSnapshot {
             error: None,
             cwd: cwd.to_string(),
             server: server.to_string(),
+            server_id: None,
             session_id: session_id.to_string(),
             steps: Vec::new(),
             pending_approval: None,
@@ -312,6 +315,14 @@ impl AgentHandle {
 
     pub fn set_cwd(&self, cwd: &str) {
         self.update(|snapshot| snapshot.cwd = cwd.to_string());
+    }
+
+    pub fn session_id(&self) -> String {
+        self.snapshot().session_id
+    }
+
+    pub fn rebind_session(&self, session_id: String) {
+        self.update(|snapshot| snapshot.session_id = session_id);
     }
 
     pub fn cancel(&self) -> &AiCancel {
@@ -572,6 +583,28 @@ impl AgentRegistry {
         if let Ok(mut runs) = self.runs.lock() {
             runs.remove(task_id);
         }
+    }
+
+    pub fn rebind_server_session(&self, server_id: Option<&str>, server: &str, session_id: &str) -> usize {
+        let Ok(runs) = self.runs.lock() else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for handle in runs.values() {
+            let snap = handle.snapshot();
+            if snap.terminal() || snap.session_id == session_id {
+                continue;
+            }
+            let matches_server = match (server_id, snap.server_id.as_deref()) {
+                (Some(expected), Some(actual)) => expected == actual,
+                _ => snap.server == server,
+            };
+            if matches_server {
+                handle.rebind_session(session_id.to_string());
+                count += 1;
+            }
+        }
+        count
     }
 
     /// 正在跑的任务数（测试用）。

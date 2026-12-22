@@ -63,7 +63,16 @@ export interface SentAttachment {
   read?: "text" | "binary" | "failed" | "pending";
   /** 会话内文本片段（粘贴 / 引用 / 终端输出）：不是服务器文件，正文随消息快照保存，历史回看与重试仍能完整给模型。 */
   inlineText?: boolean;
+  /** 仅本机给 AI 读取（聊天区拖入、粘贴或「图片/视频仅 AI 读取」），不上传服务器。 */
+  localOnly?: boolean;
   text?: string;
+  /** 多模态类型与展示元数据（仅存轻量缩略图与分辨率/时长，完整字节在 payload 缓存里）。 */
+  mediaKind?: "image" | "video";
+  mimeType?: string;
+  mediaWidth?: number;
+  mediaHeight?: number;
+  durationSec?: number;
+  previewDataUrl?: string;
 }
 
 /** 历史 / 桌面通知进入某次执行的定位请求（带递增 nonce 以区分对同一目标的多次点击）。 */
@@ -213,10 +222,21 @@ export interface ExtremeAttachment {
   textPartial?: boolean;
   /** 二进制文件的 base64 内容（只用于上传，不发给模型）。 */
   data?: string;
-  /** 是否为二进制（模型只看到元信息）。 */
+  /** 是否为二进制（模型只看到元信息；图片/视频在支持时额外走多模态载体）。 */
   binary?: boolean;
+  mediaKind?: "image" | "video";
+  mimeType?: string;
+  mediaWidth?: number;
+  mediaHeight?: number;
+  durationSec?: number;
+  /** 轻量缩略图，供胶囊与消息气泡显示预览。 */
+  previewDataUrl?: string;
+  /** 从视频抽取的关键帧数量（回退给仅支持图片的模型时记录）。 */
+  frameCount?: number;
   /** 会话内生成的纯文本附件（如超 200 字的终端输出 / 引用回复 .txt）：直接随正文给模型，无需 SFTP 暂存上传。 */
   inlineText?: boolean;
+  /** 仅本机给 AI 读取（聊天区拖入、粘贴或「图片/视频仅 AI 读取」），不上传服务器，不入右栏附件列表。 */
+  localOnly?: boolean;
   /** 已写到服务器临时目录后的绝对路径（AI 与部署计划引用它）。 */
   remotePath?: string;
   /**

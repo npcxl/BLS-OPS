@@ -304,6 +304,7 @@ fn input() -> AgentInput {
             role: "user".to_string(),
             content: "改一下 nginx 配置".to_string(),
         }],
+        turn_parts: Default::default(),
         provider_id: None,
         model: None,
         child_model: None,

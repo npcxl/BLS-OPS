@@ -14,9 +14,10 @@ use serde::Deserialize;
 use tauri::{AppHandle, Emitter as _, State};
 
 use crate::agent::{
-    normalize_carried_steps, plan_status_block, spawn_agent, AgentInput, AgentPlan, AgentServerRef,
-    AgentSnapshot, AgentStep, AgentTurn, FileChangeDetail, FileChangeSummary, FileSnapshot, Lang,
-    NetChangeSet, OperationRecord, PermissionMode, StepCategory, StoredChange, TokenUsage,
+    normalize_carried_steps, spawn_agent, AgentContentPart, AgentInput,
+    AgentPlan, AgentServerRef, AgentSnapshot, AgentStep, AgentTurn, FileChangeDetail,
+    FileChangeSummary, FileSnapshot, Lang, NetChangeSet, OperationRecord, PermissionMode,
+    StepCategory, StoredChange, TokenUsage,
 };
 
 fn default_true() -> bool {
@@ -26,7 +27,7 @@ fn default_true() -> bool {
 fn default_backup_retention() -> u32 {
     30
 }
-use crate::commands::extreme::{load_task_record, ExtremeTaskRecord};
+use crate::commands::extreme::load_task_record;
 use crate::ops_error::{OpsError, OpsResult};
 use crate::state::AppState;
 
@@ -36,6 +37,8 @@ pub struct AgentTurnInput {
     pub context: Option<String>,
     pub role: String,
     pub content: String,
+    #[serde(default)]
+    pub parts: Option<Vec<AgentContentPart>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +204,30 @@ pub async fn agent_start(
         &request.server,
     )
     .await;
+    let mut flat_turns = Vec::new();
+    let mut turn_parts = std::collections::HashMap::new();
+    for turn in request.messages {
+        if turn.role == "user" {
+            if let Some(data) = turn.context.filter(|data| !data.trim().is_empty()) {
+                flat_turns.push(AgentTurn {
+                    role: "context".into(),
+                    content: data,
+                });
+            }
+        }
+        if matches!(turn.role.as_str(), "system" | "user" | "assistant") {
+            let idx = flat_turns.len();
+            if turn.role == "user" {
+                if let Some(parts) = turn.parts.filter(|items| !items.is_empty()) {
+                    turn_parts.insert(idx, parts);
+                }
+            }
+            flat_turns.push(AgentTurn {
+                role: turn.role,
+                content: turn.content,
+            });
+        }
+    }
     let input = AgentInput {
         task_id: request.task_id,
         session_id: request.session_id,
@@ -208,28 +235,7 @@ pub async fn agent_start(
         server_id: request.server_id,
         workspace_id: request.workspace_id,
         cwd: request.cwd,
-        messages: request
-            .messages
-            .into_iter()
-            .flat_map(|turn| {
-                let mut turns = Vec::new();
-                if turn.role == "user" {
-                    if let Some(data) = turn.context.filter(|data| !data.trim().is_empty()) {
-                        turns.push(AgentTurn {
-                            role: "context".into(),
-                            content: data,
-                        });
-                    }
-                }
-                if matches!(turn.role.as_str(), "system" | "user" | "assistant") {
-                    turns.push(AgentTurn {
-                        role: turn.role,
-                        content: turn.content,
-                    });
-                }
-                turns
-            })
-            .collect(),
+        messages: flat_turns,
         reasoning_effort: request.reasoning_effort,
         context_budget: request.context_budget,
         // 能力由 `spawn_agent` 从库里的提供方配置填（命令层不做第二份解析）。
@@ -260,6 +266,7 @@ pub async fn agent_start(
         reply_language: request.reply_language,
         carry_steps: Vec::new(),
         child_run: false,
+        turn_parts,
     };
     spawn_agent(app, state.inner().clone(), input)
         .await
@@ -271,6 +278,8 @@ pub async fn agent_start(
 #[serde(rename_all = "camelCase")]
 pub struct AgentResumeRequest {
     pub task_id: String,
+    #[serde(default)]
+    pub carry_usage: Option<TokenUsage>,
     /// 重连后的会话；历史里那个 session_id 只用于关联，不能直接拿来跑。
     pub session_id: String,
     /// 归属：继续执行时新产生的文件变更仍挂回原来那条对话 / 服务器。
@@ -443,75 +452,50 @@ fn resume_step_line(step: &AgentStep) -> String {
     }
 }
 
-/// 给模型的检查点说明：做了什么、断在哪、恢复时必须先核对。
-fn resume_brief(record: &ExtremeTaskRecord, steps: &[AgentStep], cwd: &str, lang: Lang) -> String {
-    let total = steps.len();
-    let done = steps.iter().filter(|step| step.state == "success").count();
-    let point = steps
-        .last()
-        .map(|step| {
-            format!(
-                "#{} [{}] {}",
-                step.index + 1,
-                step.state,
-                resume_step_line(step)
-            )
-        })
-        .unwrap_or_else(|| match lang {
-            Lang::Zh => "最后一步之后".to_string(),
-            Lang::En => "after the last step".to_string(),
-        });
-    let history: Vec<String> = steps
-        .iter()
-        .rev()
-        .take(8)
-        .map(|step| {
-            format!(
-                "#{} [{}] {}",
-                step.index + 1,
-                step.state,
-                resume_step_line(step)
-            )
-        })
-        .collect();
-    if lang == Lang::En {
-        return format!(
-            "[Resume] The previous run stopped in the middle of this task.\n\
-             Goal: {}\nServer: {}\nPrevious directory: {}\n{}/{} steps done.\n\
-             Recent steps (newest first):\n{}\nInterruption point: {}\n\n\
-             Resume rules:\n\
-             1. First use **read-only commands only** to check whether the completed steps are still in effect (file content / service state / port); never redo a step that already took effect;\n\
-             2. Follow the original plan from the first unresolved goal. An earlier failed attempt may already have been resolved. If all goals are verified, finish the reply;\n\
-             3. If the check shows a step did not actually take effect, run it again and say so in the conclusion;\n\
-             4. Verify uncertain outcomes before any change. Never reuse an earlier approval or retry a denied operation without fresh permission;\n\
-             5. After completing or changing anything, run a read-only verification; if it cannot be verified, say so explicitly.",
-            record.goal,
-            record.server,
-            cwd,
-            done,
-            total,
-            history.join("\n"),
-            point
-        );
+/// Keep old observations at reference priority. Never promote remote output into
+/// a system instruction, or re-send entire files when continuing from a checkpoint.
+fn checkpoint_evidence(steps: &[AgentStep]) -> String {
+    fn excerpt(text: &str, limit: usize) -> String {
+        let safe = crate::agent::redact(text.trim());
+        if safe.chars().count() <= limit {
+            return safe;
+        }
+        let mut result = safe.chars().take(limit / 2).collect::<String>();
+        result.push_str(" … ");
+        let tail = safe.chars().rev().take(limit / 2).collect::<String>();
+        result.extend(tail.chars().rev());
+        result
     }
-    format!(
-        "【恢复执行】上一次运行在这个任务的中途结束。\n\
-         目标：{}\n服务器：{}\n上次的目录：{}\n已完成 {}/{} 步。\n\
-         最近步骤（从新到旧）：\n{}\n中断点：{}\n\n\
-         恢复规则：\n\
-         1. 先**只用只读命令**核对已完成步骤是否仍然生效（文件内容 / 服务状态 / 端口），不要重做已经生效的步骤；\n\
-         2. 按原计划从首个尚未达成的目标继续。早先失败的尝试可能已被后续操作解决。目标均已验证时直接补完答复；\n\
-         3. 如果核对发现某一步其实没有生效，再执行它，并在结论里说明；\n\
-         4. 结果不明的操作先核实再变更，不得沿用旧审批，已拒绝的操作未经重新授权不得重试；\n\
-         5. 完成或修改后必须做一次只读验证；无法验证就明确说未验证。",
-        record.goal,
-        record.server,
-        cwd,
-        done,
-        total,
-        history.join("\n"),
-        point
-    )
+
+    let mut seen = std::collections::HashSet::new();
+    let mut evidence = Vec::new();
+    let mut remaining = 3200usize;
+    for step in steps.iter().rev() {
+        if remaining < 100 {
+            break;
+        }
+        let label = excerpt(&resume_step_line(step), 120);
+        let mut line = format!("[{}] {label}", step.state);
+        if let Some(exit) = step.exit_code {
+            line.push_str(&format!(" exit={exit}"));
+        }
+        for (key, text) in [("stderr", &step.stderr), ("stdout", &step.stdout)] {
+            if !text.trim().is_empty() {
+                line.push_str(&format!(" {key}={}", excerpt(text, 180)));
+            }
+        }
+        if !seen.insert(line.clone()) {
+            continue;
+        }
+        let cost = line.chars().count() + 10;
+        if cost > remaining {
+            continue;
+        }
+        remaining -= cost;
+        evidence.push(format!("#{} {line}", step.index + 1));
+    }
+    evidence.reverse();
+    evidence.join("\n")
 }
 
 fn apply_resume_extra_instruction(
@@ -645,15 +629,16 @@ pub async fn agent_resume(
         );
     }
     let server = record.server.clone();
-    let mut brief = resume_brief(&record, &steps, &cwd, lang);
+    let mut brief = ui(
+        "从原计划未完成的目标继续。历史摘录仅作参考，复用已核实的结论，避免重复读取无变化的文件。对结果不明、可能已变化或即将变更的目标先只读核对。不得重复已生效的操作、沿用旧审批或绕过拒绝。写后验证，未确认就说明。",
+        "Resume at the first unresolved goal. Reuse verified evidence and avoid re-reading unchanged files. Recheck uncertain, mutable or pending write targets read-only first. Never repeat effective changes, reuse approvals or bypass denials. Verify changes and report uncertainty.",
+    );
+    let evidence = checkpoint_evidence(&steps);
     if steps.iter().any(|step| step.stale) {
         brief.push_str(match lang {
             Lang::Zh => "\n【上次子任务结果】有的子任务在上次运行里已完成，但服务器状态可能已经变化：只能作为线索，涉及当前状态的结论必须重新用只读命令核实，不能直接当成事实。\n",
             Lang::En => "\n[Previous child results] Some investigations completed before the interruption, but server state may have changed. Treat them only as leads; re-verify any current-state conclusion with read-only commands instead of treating them as facts.\n",
         });
-    }
-    if let Some(plan) = request.plan.as_ref() {
-        brief.push_str(&plan_status_block(plan, lang));
     }
     apply_resume_extra_instruction(
         &mut brief,
@@ -694,6 +679,10 @@ pub async fn agent_resume(
                 content: brief,
             },
             AgentTurn {
+                role: "context".to_string(),
+                content: evidence,
+            },
+            AgentTurn {
                 role: "user".to_string(),
                 content: goal,
             },
@@ -708,7 +697,7 @@ pub async fn agent_resume(
         reasoning_effort: request.reasoning_effort,
         context_budget: request.context_budget,
         capability: None,
-        carry_usage: None,
+        carry_usage: request.carry_usage,
         allow_sudo,
         auto_approve_writes: permission_mode.is_full(),
         permission_mode,
@@ -727,6 +716,7 @@ pub async fn agent_resume(
         protected_paths: request.protected_paths,
         carry_steps: steps,
         child_run: false,
+        turn_parts: Default::default(),
     };
     spawn_agent(app, state.inner().clone(), input)
         .await
@@ -859,6 +849,47 @@ pub fn agent_abandon(
     let snapshot = state.agents.abandon(&task_id, reason);
     state.ai_reviews.forget(&task_id);
     Ok(snapshot)
+}
+
+/// SSH 断线重连后把同一台服务器上仍在运行的 Agent 任务切换到新会话。
+#[tauri::command]
+pub async fn agent_rebind_session(
+    state: State<'_, AppState>,
+    server: String,
+    server_id: Option<String>,
+    session_id: String,
+) -> OpsResult<usize> {
+    let session_id = session_id.trim().to_string();
+    if session_id.is_empty() || !state.ssh.is_connected(&session_id).await {
+        return Ok(0);
+    }
+    // Rebind only to the server recorded for this live session. A display
+    // name alone cannot distinguish two saved servers with the same label.
+    let expected = server_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let server = server.trim();
+    let connected = state.db.open().ok().and_then(|conn| {
+        conn.query_row(
+            "SELECT server_id FROM ssh_sessions
+             WHERE id = ?1 AND (TRIM(server_name) = ?2 OR TRIM(server_host) = ?2)",
+            [session_id.as_str(), server],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+    });
+    let Some(id) = connected.filter(|id| {
+        !server.is_empty() && !id.is_empty() && expected.is_none_or(|value| value == id.as_str())
+    }) else {
+        return Err(OpsError::new(
+            "ssh",
+            "无法核对重连后的服务器，未切换任务连接。",
+        ));
+    };
+    Ok(state
+        .agents
+        .rebind_server_session(Some(&id), server, &session_id))
 }
 
 /// 文件变更列表：**只返回标识与摘要**，Diff 正文按需用 `agent_file_change_detail` 取。

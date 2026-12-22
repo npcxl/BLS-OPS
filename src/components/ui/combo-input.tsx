@@ -23,6 +23,7 @@ import { cn } from "@/lib/cn";
 export interface ComboOption {
   value: string;
   label: string;
+  title?: string;
   /** 右侧浅色补充信息（例如默认长度 `255`）。 */
   hint?: ReactNode;
   icon?: ReactNode;
@@ -78,7 +79,11 @@ export function ComboInput({
 
   const keyword = filter.trim().toLowerCase();
   const visible = keyword
-    ? options.filter((option) => option.label.toLowerCase().includes(keyword))
+    ? options.filter(
+        (option) =>
+          option.label.toLowerCase().includes(keyword) ||
+          option.value.toLowerCase().includes(keyword),
+      )
     : options;
   const activeOptionsIndex = Math.min(activeIndex, Math.max(visible.length - 1, 0));
 
@@ -151,7 +156,9 @@ export function ComboInput({
     if (disabled) return;
     setFilter(nextFilter);
     const index = options.findIndex(
-      (option) => option.label.toLowerCase() === nextFilter.trim().toLowerCase(),
+      (option) =>
+        option.label.toLowerCase() === nextFilter.trim().toLowerCase() ||
+        option.value.toLowerCase() === nextFilter.trim().toLowerCase(),
     );
     setActiveIndex(index >= 0 ? index : 0);
     setOpen(true);
@@ -201,7 +208,7 @@ export function ComboInput({
           type="button"
           role="option"
           id={listId + "-" + index}
-          title={option.label}
+          title={option.title ?? option.label}
           data-index={index}
           aria-selected={option.value === value}
           className={cn(

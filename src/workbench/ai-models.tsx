@@ -15,6 +15,7 @@ import {
 import type { ProviderChoice } from "./views/terminal/extreme-core/model-choice";
 
 import { AiBrand } from "./ai-brand";
+import { formatModelName } from "./model-display";
 import { ModelCategories, remainingPresets, type ModelCategory } from "./ai-model-categories";
 import { matchesProvider, presetFor, setupFor, type ProviderSetup } from "./ai-provider-presets";
 
@@ -30,6 +31,12 @@ type Source = {
 
 const refreshDelay = 1_200;
 type ProviderSelection = { id: string; trigger?: "hover" | "select" };
+
+function pinFirst<T>(items: readonly T[], match: (item: T) => boolean): T[] {
+  const index = items.findIndex(match);
+  if (index <= 0) return [...items];
+  return [items[index], ...items.slice(0, index), ...items.slice(index + 1)];
+}
 
 function useModelList(
   { id, baseUrl, apiKey, allowInsecureHttp, saved, updatedAt, catalog }: Source, selection?: ProviderSelection,
@@ -118,7 +125,8 @@ export function ModelField(props: Source & {
   onChange: (id: string) => void;
 }) {
   const { t } = useTranslation();
-  const { models, refreshButton, message, freeIds, error } = useModelList(props);
+  const { models: rawModels, refreshButton, message, freeIds, error } = useModelList(props);
+  const models = pinFirst(rawModels, (name) => name === (props.value || props.saved));
   const deepSeek = presetFor(props.baseUrl)?.id === "deepseek";
   const form = props.apiKey !== undefined;
   return (
@@ -135,7 +143,10 @@ export function ModelField(props: Source & {
           value={props.value}
           onChange={props.onChange}
           options={models.map((model) => ({
-            value: model, label: model, icon: <AiBrand model={model} baseUrl={props.baseUrl} size={22} />,
+            value: model,
+            label: formatModelName(model),
+            title: model,
+            icon: <AiBrand model={model} baseUrl={props.baseUrl} size={22} />,
             hint: freeIds.includes(model) ? <FreeBadge />
               : deepSeek && model === "deepseek-v4-flash" ? t("旧别名") : undefined,
           }))}
@@ -177,7 +188,7 @@ export function ChatModelMenu({ providers: saved, active, onPick, onSetup }: {
   const presets = remainingPresets(saved.map((p) => p.baseUrl));
   const rows: MenuConnection[] = [];
   if (category === "saved") {
-    rows.push(...saved);
+    rows.push(...pinFirst(saved, (p) => p.id === active?.id));
   } else if (category === "preset" && onSetup) {
     for (const preset of presets) {
       const setup = setupFor(preset, t(preset.name));
@@ -195,6 +206,10 @@ export function ChatModelMenu({ providers: saved, active, onPick, onSetup }: {
         rows.push({ id: "catalog:" + source.id, name: source.name, model: available[0],
           baseUrl: source.baseUrl, setup: source, available });
       }
+    }
+    if (active?.id) {
+      const pinned = pinFirst(rows, (p) => p.id === active.id);
+      rows.splice(0, rows.length, ...pinned);
     }
   }
   const version = useAiProvidersVersion();
@@ -301,7 +316,7 @@ export function ChatModelMenu({ providers: saved, active, onPick, onSetup }: {
                     <span className="block truncate text-13 font-medium">{p.name}</span>
                     {p.available ? (
                       <span className="block truncate text-11 text-success">{t("{{count}} 个免费型号", { count: p.available.length })}</span>
-                    ) : !p.setup && <span className="block truncate text-11 text-fg-subtle">{p.model}</span>}
+                    ) : !p.setup && <span className="block truncate text-11 text-fg-subtle">{formatModelName(p.model)}</span>}
                   </span>
                   {active?.id === p.id && <Check size={14} className="shrink-0 text-ai" />}
                   <ChevronRight size={13} className="shrink-0 text-fg-subtle" />
@@ -371,8 +386,13 @@ function ChatModels({ provider, active, onSelect, back, selection }: {
     (name) => !freeIds.includes(name) || name === saved || name === provider.model,
   );
   const catalogOnly = !!provider.setup || !!provider.available;
-  const matches = choices.filter((name) =>
-    name.toLowerCase().includes(query.toLowerCase()));
+  const selectedModel = active?.id === provider.id
+    ? active.model
+    : !provider.setup ? provider.model : undefined;
+  const matches = pinFirst(
+    choices.filter((name) => name.toLowerCase().includes(query.toLowerCase())),
+    (name) => name === selectedModel,
+  );
   return (
     <>
       <div className="mb-2.5 flex shrink-0 items-center gap-2">
@@ -402,7 +422,7 @@ function ChatModels({ provider, active, onSelect, back, selection }: {
               onClick={() => onSelect(name)}
               className="mb-0.5 flex min-h-[44px] w-full items-center gap-2.5 rounded-[10px] px-2 py-2 text-left text-13 hover:bg-fg/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ai/50 aria-selected:bg-accent/10 aria-selected:text-accent">
               <AiBrand model={name} baseUrl={provider.baseUrl} size={25} />
-              <span className="min-w-0 flex-1 truncate">{name}</span>
+              <span className="min-w-0 flex-1 truncate">{formatModelName(name)}</span>
               {freeIds.includes(name) ? <FreeBadge /> : <span className="shrink-0 text-10 text-fg-subtle">
                 {deepSeek && name === "deepseek-v4-flash" ? t("旧别名")
                   : name === saved ? (provider.setup ? t("推荐") : t("配置默认"))

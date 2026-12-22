@@ -1382,9 +1382,9 @@ pub const PLAN_STEP_FIELD: &str = "step";
 pub const PLAN_STEP_FIELD_COLLISION: &str = "bls_plan_step";
 
 /// 追加 MCP 工具的原生 schema；计划模式下要求模型带上平台计划字段。
-pub fn append_tool_schemas(
+pub fn append_tool_schemas<'a>(
     schemas: Value,
-    bindings: &[McpBinding],
+    bindings: impl IntoIterator<Item = &'a McpBinding>,
     plan_required: bool,
     lang: Lang,
 ) -> Value {
@@ -1432,8 +1432,8 @@ pub fn append_tool_schemas(
                 "name": binding.exposed_name,
                 "description": format!(
                     "[MCP: {}] {}{}",
-                    binding.server_name,
-                    binding.description,
+                    binding.server_name.chars().take(80).collect::<String>(),
+                    binding.description.chars().take(800).collect::<String>(),
                     match (binding.effect(), lang) {
                         (McpEffect::DeclaredReadOnly, Lang::Zh) => "（服务声明只读，平台未独立验证）",
                         (McpEffect::DeclaredReadOnly, Lang::En) => {
@@ -2110,15 +2110,44 @@ async fn read_response(
 
 /// 网络抖动 / 5xx 自动重试一次；4xx 直接返回可读错误。
 pub async fn registry_search(query: &str, cursor: Option<&str>, limit: u32) -> Result<Value> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
+    registry_request(query, cursor, limit, true).await
+}
+
+/// Agent discovery returns identifiers only. Do not probe runtimes or expose
+/// external package instructions, commands or URLs to the model.
+pub(crate) async fn registry_candidates(keyword: &str) -> Result<Vec<String>> {
+    let result = registry_request(keyword, None, 5, false).await?;
+    Ok(result["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["registryName"].as_str())
+        .filter(|name| {
+            !name.is_empty() && name.len() <= 128
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        })
+        .take(5)
+        .map(str::to_owned)
+        .collect())
+}
+
+async fn registry_request(
+    query: &str,
+    cursor: Option<&str>,
+    limit: u32,
+    probe_runtimes: bool,
+) -> Result<Value> {
+    let mut client = reqwest::Client::builder().timeout(Duration::from_secs(20));
+    if !probe_runtimes {
+        client = client.redirect(reqwest::redirect::Policy::none());
+    }
+    let client = client.build()
         .context("初始化 MCP Registry 客户端失败")?;
     /*
      * 运行环境探测与网络请求并行：探测最多几百毫秒（Docker 服务没起时可能更久），
      * 不应把搜索结果压在这后面。探测失败也不影响搜索本身。
      */
-    let runtime_task = tokio::spawn(crate::mcp_runtime::probe_all());
+    let runtime_task = probe_runtimes.then(|| tokio::spawn(crate::mcp_runtime::probe_all()));
     let mut last_error: Option<String> = None;
     for attempt in 0..2 {
         let mut url = reqwest::Url::parse("https://registry.modelcontextprotocol.io/v0.1/servers")
@@ -2150,6 +2179,9 @@ pub async fn registry_search(query: &str, cursor: Option<&str>, limit: u32) -> R
                     .await
                     .context("解析 MCP Registry 响应失败")?;
                 let mut normalized = normalize_registry(&body);
+                let Some(runtime_task) = runtime_task else {
+                    return Ok(normalized);
+                };
                 // 与「重新检测」返回的是同一份报告：状态 + 诊断详情 + 检测时间。
                 let report = match runtime_task.await {
                     Ok(report) => report,

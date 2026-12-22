@@ -17,11 +17,13 @@
  */
 import type { ExtremeAttachment } from "@/stores/extreme-store";
 import { base64ToBytes } from "@/lib/preview/base64";
+import type { AttachmentMediaPayload } from "./media";
 
 /** 超过这个大小的二进制不再在 store 里保留 base64。 */
 export const INLINE_BINARY_MAX = 1024 * 1024;
 
 const files = new Map<string, File>();
+const mediaPayloads = new Map<string, AttachmentMediaPayload>();
 
 /** 记住一个本机文件（同 id 覆盖：附件 id 是身份）。 */
 export function keepAttachmentFile(id: string, file: File): void {
@@ -32,9 +34,19 @@ export function attachmentFile(id: string): File | null {
   return files.get(id) ?? null;
 }
 
+/** 记住解码后的图片 / 视频关键帧负载，避免将大 base64 写进 Zustand / SQLite。 */
+export function keepAttachmentMedia(id: string, media: AttachmentMediaPayload): void {
+  mediaPayloads.set(id, media);
+}
+
+export function attachmentMedia(id: string): AttachmentMediaPayload | null {
+  return mediaPayloads.get(id) ?? null;
+}
+
 /** 附件被移除 / 清理后丢弃句柄，避免大文件一直占着内存。 */
 export function dropAttachmentFile(id: string): void {
   files.delete(id);
+  mediaPayloads.delete(id);
 }
 
 /** 这份附件现在还有没有可上传的字节（不读内容，只看来源）。 */

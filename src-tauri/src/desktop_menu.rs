@@ -20,7 +20,8 @@
 //!   回传 `actionId`；[`desktop_menu_select`] 校验该 id 属于当前菜单后才转发。
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -165,6 +166,183 @@ impl Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static BACKDROP: Mutex<Option<BackdropFrame>> = Mutex::new(None);
+static BACKDROP_SEQ: AtomicU64 = AtomicU64::new(1);
+static EXCLUDED_FROM_CAPTURE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone)]
+struct BackdropFrame {
+    request_id: String,
+    seq: u64,
+    width: u32,
+    height: u32,
+    scale: f32,
+    pixels: Arc<Vec<u8>>,
+}
+
+#[cfg(target_os = "windows")]
+fn exclude_from_capture(window: &WebviewWindow) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowDisplayAffinity(hwnd: *mut c_void, affinity: u32) -> i32;
+    }
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    unsafe { SetWindowDisplayAffinity(hwnd.0 as *mut c_void, WDA_EXCLUDEFROMCAPTURE) != 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn exclude_from_capture(_window: &WebviewWindow) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn capture_backdrop(x: i32, y: i32, width: u32, height: u32) -> Option<Vec<u8>> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::ptr;
+
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [u32; 1],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+        fn CreateDIBSection(
+            hdc: *mut c_void,
+            lpbmi: *const BitmapInfo,
+            usage: u32,
+            ppv_bits: *mut *mut c_void,
+            h_section: *mut c_void,
+            offset: u32,
+        ) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn BitBlt(
+            hdc_dest: *mut c_void,
+            x_dest: i32,
+            y_dest: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: *mut c_void,
+            x_src: i32,
+            y_src: i32,
+            rop: u32,
+        ) -> i32;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+    }
+
+    const BI_RGB: u32 = 0;
+    const DIB_RGB_COLORS: u32 = 0;
+    const SRCCOPY: u32 = 0x00CC_0020;
+
+    unsafe {
+        let screen_dc = GetDC(ptr::null_mut());
+        if screen_dc.is_null() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return None;
+        }
+
+        let info = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: size_of::<BitmapInfoHeader>() as u32,
+                bi_width: width as i32,
+                bi_height: -(height as i32),
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            bmi_colors: [0],
+        };
+
+        let mut bits: *mut c_void = ptr::null_mut();
+        let dib = CreateDIBSection(mem_dc, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        if dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return None;
+        }
+
+        let prev = SelectObject(mem_dc, dib);
+        let ok = BitBlt(
+            mem_dc,
+            0,
+            0,
+            width as i32,
+            height as i32,
+            screen_dc,
+            x,
+            y,
+            SRCCOPY,
+        ) != 0;
+
+        let len = (width as usize) * (height as usize) * 4;
+        let result = if ok {
+            let mut rgba = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+                pixel[3] = 255;
+            }
+            Some(rgba)
+        } else {
+            None
+        };
+
+        SelectObject(mem_dc, prev);
+        DeleteObject(dib);
+        DeleteDC(mem_dc);
+        ReleaseDC(ptr::null_mut(), screen_dc);
+        result
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn capture_backdrop(_x: i32, _y: i32, _width: u32, _height: u32) -> Option<Vec<u8>> {
+    None
+}
 
 /// 用户点中的动作，等来源窗口来取。
 ///
@@ -329,6 +507,7 @@ fn ensure_window(app: &tauri::AppHandle, theme: &str) -> Result<WebviewWindow, S
     // Acrylic affects the entire bounding rectangle, including transparent
     // gutters between submenus. Keep this window transparent; panels own tint.
     let _ = crate::window_material::apply(&window, theme, false);
+    EXCLUDED_FROM_CAPTURE.store(exclude_from_capture(&window), Ordering::Relaxed);
 
     // 这里刻意不监听 `Focused(false)` 来收起菜单：WebView2 的子窗口拿到键盘
     // 焦点时，顶层窗口同样会收到 WM_KILLFOCUS，"失焦"和"内部焦点交接"无法区分，
@@ -367,6 +546,9 @@ pub fn dismiss(app: &tauri::AppHandle, only: Option<&str>, reason: &str) {
     let Some(session) = session else {
         return;
     };
+    if let Ok(mut backdrop) = BACKDROP.lock() {
+        *backdrop = None;
+    }
     // 菜单不取得焦点，来源窗口始终保有键盘；关闭时也不用强制激活任何窗口。
     if let Some(window) = app.get_webview_window(MENU_LABEL) {
         let _ = hide_menu(&window);
@@ -417,6 +599,7 @@ struct Plan {
     main: MenuPoint,
     submenu: Option<MenuPoint>,
     max_height: f64,
+    scale: f64,
 }
 
 /// 纯几何：锚点 + 工作区 + 缩放 + 面板尺寸 → 窗口矩形与面板在窗口内的位置。
@@ -503,6 +686,7 @@ fn plan_layout(
             y: (y - win_y as f64) / scale,
         }),
         max_height,
+        scale,
     }
 }
 
@@ -791,7 +975,7 @@ pub fn desktop_menu_present(
         measure.submenu,
     )?;
     let geometry = (plan.window_pos, plan.window_size);
-    let (source, needs_show) = {
+    let (source, needs_show, was_visible) = {
         let mut guard = lock_session()?;
         let session = guard.as_mut().ok_or("没有打开的菜单")?;
         if session.request_id != request_id {
@@ -805,10 +989,35 @@ pub fn desktop_menu_present(
         // 已经显示、几何也没变：**一次原生调用都不做**。
         // 重复的 SetWindowPos/ShowWindow 会让这个"透明 + 材质"的窗口整块重绘，
         // 连带着主窗口的 Acrylic 一起闪 —— 子菜单只是展开/收起时的高频路径。
-        let needs_show = session.phase != Phase::Visible || session.last_geometry != Some(geometry);
+        let was_visible = session.phase == Phase::Visible;
+        let needs_show = !was_visible || session.last_geometry != Some(geometry);
         session.last_geometry = Some(geometry);
-        (session.source.clone(), needs_show)
+        (session.source.clone(), needs_show, was_visible)
     };
+    let need_backdrop = cfg!(target_os = "windows")
+        && (!was_visible || EXCLUDED_FROM_CAPTURE.load(Ordering::Relaxed))
+        && (needs_show
+            || BACKDROP
+                .lock()
+                .ok()
+                .is_none_or(|b| b.as_ref().is_none_or(|f| f.request_id != request_id)));
+    if need_backdrop {
+        if let Some(pixels) =
+            capture_backdrop(geometry.0.0, geometry.0.1, geometry.1.0, geometry.1.1)
+        {
+            let seq = BACKDROP_SEQ.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut guard) = BACKDROP.lock() {
+                *guard = Some(BackdropFrame {
+                    request_id: request_id.clone(),
+                    seq,
+                    width: geometry.1.0,
+                    height: geometry.1.1,
+                    scale: plan.scale as f32,
+                    pixels: Arc::new(pixels),
+                });
+            }
+        }
+    }
     if needs_show {
         if let Err(error) = set_geometry(&window, geometry, true) {
             dismiss(&app, Some(&request_id), "layout-error");
@@ -831,6 +1040,32 @@ pub fn desktop_menu_present(
     );
     eprintln!("[desktop-menu] present {request_id} -> source {source:?} (shown emitted)");
     Ok(())
+}
+
+/// 返回菜单窗口背后的实时桌面截图，供 Windows 独立菜单窗口在前端绘制真实模糊。
+/// 二进制格式：`seq(u64 LE) + width(u32 LE) + height(u32 LE) + scale(f32 LE) + RGBA`。
+#[tauri::command]
+pub fn desktop_menu_backdrop(window: WebviewWindow, request_id: String) -> tauri::ipc::Response {
+    let empty = || tauri::ipc::Response::new(vec![0u8; 20]);
+    if window.label() != MENU_LABEL {
+        return empty();
+    }
+    let frame = BACKDROP.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .filter(|f| f.request_id == request_id)
+            .cloned()
+    });
+    let Some(frame) = frame else {
+        return empty();
+    };
+    let mut payload = Vec::with_capacity(20 + frame.pixels.len());
+    payload.extend_from_slice(&frame.seq.to_le_bytes());
+    payload.extend_from_slice(&frame.width.to_le_bytes());
+    payload.extend_from_slice(&frame.height.to_le_bytes());
+    payload.extend_from_slice(&frame.scale.to_le_bytes());
+    payload.extend_from_slice(&frame.pixels);
+    tauri::ipc::Response::new(payload)
 }
 
 /// 菜单窗口回传被选中的动作。只认当前 `requestId` 下登记过的 `actionId`。

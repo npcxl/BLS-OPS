@@ -68,9 +68,7 @@ export function useAttachments({
 }: AttachmentDeps) {
   const attachments = useExtremeStore((state) => state.attachments);
   const serverId = useExtremeStore((state) => state.serverId);
-  const defaultMode = useExtremePermissionsStore((state) => state.defaultMode);
-  const byWorkspace = useExtremePermissionsStore((state) => state.byWorkspace);
-  const permission = effectivePermission({ defaultMode, byWorkspace }, workspaceId);
+  const permission = useExtremePermissionsStore((state) => effectivePermission(state, workspaceId, serverId));
 
   /*
    * 自动暂存：一份一份来（同一台服务器上的并发 SFTP 写入反而更慢），
@@ -80,13 +78,13 @@ export function useAttachments({
   useEffect(() => {
     if (!workspaceId || !sessionId) return;
     if (permission === "readonly") {
-      if (attachments.some((item) => !item.manualUpload && !item.inlineText && item.state === "ready" && !item.remotePath && !item.remoteError)) {
+      if (attachments.some((item) => !item.manualUpload && !item.inlineText && !item.localOnly && item.state === "ready" && !item.remotePath && !item.remoteError)) {
         const message = t("只读模式：附件只在本机读取，不会暂存到服务器。调整权限后才能上传。");
         if (useExtremeStore.getState().notice !== message) setNotice(message);
       }
       return;
     }
-    const next = attachments.find((item) => !item.manualUpload && !item.inlineText && item.state === "ready" && !item.remotePath &&
+    const next = attachments.find((item) => !item.manualUpload && !item.inlineText && !item.localOnly && item.state === "ready" && !item.remotePath &&
       !item.remoteError && item.uploadState !== "uploading" && item.uploadState !== "cleaned" &&
       (attachmentSource(item) !== null));
     if (next && !attachments.some((item) => item.uploadState === "uploading")) {
@@ -178,15 +176,18 @@ export function useAttachments({
    */
   const [focusId, setFocusId] = useState<string | null>(null);
 
-  /** 读一个文件成工作区条目（文本读内容，二进制读 base64）。 */
+  /** 读一个文件成工作区条目（文本读内容，二进制读 base64，图片/视频抽预览与关键帧）。 */
   const readFile = useCallback(
-    (file: File, path?: string) =>
-      readAttachment(file, { id: `att-${crypto.randomUUID()}`, path, t }),
+    (file: File, path?: string, localOnly?: boolean) =>
+      readAttachment(file, { id: `att-${crypto.randomUUID()}`, path, localOnly, t }),
     [t],
   );
 
   const addFiles = useCallback(
-    (files: FileList | File[] | { file: File; path: string }[]) => {
+    (
+      files: FileList | File[] | { file: File; path: string }[],
+      options?: { localOnly?: boolean; silentPane?: boolean },
+    ) => {
       // `files` 可能是 FileList、File[]，也可能是拖入文件夹展开后的
       // `{ file, path }`：统一成后者再读。
       const raw = Array.from(files as ArrayLike<File | { file: File; path: string }>);
@@ -201,13 +202,14 @@ export function useAttachments({
           : entry,
       );
       if (list.length === 0) return;
-      if (permission === "readonly") {
+      const localOnly = options?.localOnly === true;
+      if (!localOnly && permission === "readonly") {
         // 仍然允许读进本机上下文（只读分析是合法的），只是不会暂存到服务器。
         setNotice(t("只读模式：附件只在本机读取，不会暂存到服务器。"));
       }
       const workspaceAtRead = useExtremeStore.getState().ensureWorkspace();
       if (!workspaceAtRead) return;
-      void Promise.all(list.map((entry) => readFile(entry.file, entry.path))).then((added) => {
+      void Promise.all(list.map((entry) => readFile(entry.file, entry.path, localOnly))).then((added) => {
         const current = useExtremeStore.getState();
         current.setAttachmentsIn(workspaceAtRead, (items) => [...items, ...added]);
         /*
@@ -218,7 +220,7 @@ export function useAttachments({
         if (ready.length > 0) {
           setSelectedAttachmentIdsFor(workspaceAtRead, (ids) => [...new Set([...ids, ...ready])]);
         }
-        if (current.workspaceId === workspaceAtRead) {
+        if (current.workspaceId === workspaceAtRead && !options?.silentPane && !localOnly) {
           // 拖进来的文件要看得见：直接展开右栏的附件标签。
           openPaneTab("attachments");
         }

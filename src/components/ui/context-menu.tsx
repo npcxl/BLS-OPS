@@ -190,9 +190,21 @@ export const ContextMenu = memo(function ContextMenu({
     const el = ref.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    const fitsRight = x + rect.width + GAP <= window.innerWidth;
+    const fitsLeft = x - rect.width >= GAP;
+    const fitsBottom = y + rect.height + GAP <= window.innerHeight;
+    const fitsTop = y - rect.height >= GAP;
     setPos({
-      x: Math.max(GAP, Math.min(x, window.innerWidth - rect.width - GAP)),
-      y: Math.max(GAP, Math.min(y, window.innerHeight - rect.height - GAP)),
+      x: fitsRight
+        ? Math.max(GAP, x)
+        : fitsLeft
+          ? x - rect.width
+          : Math.max(GAP, window.innerWidth - rect.width - GAP),
+      y: fitsBottom
+        ? Math.max(GAP, y)
+        : fitsTop
+          ? y - rect.height
+          : Math.max(GAP, window.innerHeight - rect.height - GAP),
     });
   }, [open, x, y, items]);
 
@@ -422,47 +434,47 @@ export const ContextMenu = memo(function ContextMenu({
             />
           );
         })}
-
-        {submenuItems && (
-          <div
-            ref={submenuRef}
-            role="menu"
-            aria-label={items[submenu!]?.label ?? t("Submenu")}
-            className="fixed"
-            style={{
-              left: subPos?.x ?? 0,
-              top: subPos?.y ?? 0,
-              zIndex: OVERLAY_Z.submenu,
-              minWidth,
-              visibility: subPos ? "visible" : "hidden",
-            }}
-            onContextMenu={(event) => event.preventDefault()}
-            onPointerLeave={() => setSubActive(-1)}
-          >
-            <MenuSurface flat={isMacOS()}>
-              {submenuItems.map((item, index) => {
-                if (item.separator) {
-                  return <MenuSeparator key={item.id ?? `sub-sep-${index}`} />;
-                }
-                return (
-                  <MenuItemRow
-                    key={item.id ?? item.label ?? index}
-                    item={item}
-                    highlighted={subActive === index}
-                    showIconColumn={showSubIconColumn}
-                    onPointerEnter={() => !item.disabled && setSubActive(index)}
-                    onClick={() => {
-                      if (item.disabled) return;
-                      closeRef.current();
-                      item.onSelect?.();
-                    }}
-                  />
-                );
-              })}
-            </MenuSurface>
-          </div>
-        )}
       </MenuSurface>
+
+      {submenuItems && (
+        <div
+          ref={submenuRef}
+          role="menu"
+          aria-label={items[submenu!]?.label ?? t("Submenu")}
+          className="fixed"
+          style={{
+            left: subPos?.x ?? 0,
+            top: subPos?.y ?? 0,
+            zIndex: OVERLAY_Z.submenu,
+            minWidth,
+            visibility: subPos ? "visible" : "hidden",
+          }}
+          onContextMenu={(event) => event.preventDefault()}
+          onPointerLeave={() => setSubActive(-1)}
+        >
+          <MenuSurface flat={isMacOS()}>
+            {submenuItems.map((item, index) => {
+              if (item.separator) {
+                return <MenuSeparator key={item.id ?? `sub-sep-${index}`} />;
+              }
+              return (
+                <MenuItemRow
+                  key={item.id ?? item.label ?? index}
+                  item={item}
+                  highlighted={subActive === index}
+                  showIconColumn={showSubIconColumn}
+                  onPointerEnter={() => !item.disabled && setSubActive(index)}
+                  onClick={() => {
+                    if (item.disabled) return;
+                    closeRef.current();
+                    item.onSelect?.();
+                  }}
+                />
+              );
+            })}
+          </MenuSurface>
+        </div>
+      )}
     </div>,
     document.body,
   );

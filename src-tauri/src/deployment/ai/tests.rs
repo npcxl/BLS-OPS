@@ -738,6 +738,7 @@ fn declared_capability_overrides_the_builtin_table() {
         context_window: Some(256 * 1024),
         budgets: Some(vec![128 * 1024, 256 * 1024]),
         efforts: Some(vec!["low".to_string(), "high".to_string()]),
+        ..CapabilityOverride::default()
     };
     let capability = resolve_capability("mimo-2.6-pro", Some(&overrides));
     assert!(capability.known, "声明过就必须算已知，界面不能再报未登记");
@@ -1016,4 +1017,30 @@ fn a_cancelled_retry_wait_returns_without_sending_again() {
     assert_eq!(outcome.result.expect_err("应当取消").code(), "cancelled");
     assert_eq!(server.requests().len(), 1, "退避期间取消，第二次没有发出");
     assert!(outcome.attempts >= 1);
+}
+
+#[test]
+fn multimodal_capabilities_and_overrides_resolve_correctly() {
+    let gemini = resolve_capability("gemini-2.5-pro", None);
+    assert_eq!(gemini.supports_image, Some(true));
+    assert_eq!(gemini.supports_video, Some(true));
+
+    let gpt = resolve_capability("gpt-4o", None);
+    assert_eq!(gpt.supports_image, Some(true));
+    assert_eq!(gpt.supports_video, Some(false));
+
+    let deepseek = resolve_capability("deepseek-chat", None);
+    assert_eq!(deepseek.supports_image, Some(false));
+    assert_eq!(deepseek.supports_video, Some(false));
+
+    let overridden = resolve_capability(
+        "deepseek-chat",
+        Some(&CapabilityOverride {
+            supports_image: Some(true),
+            supports_video: Some(false),
+            ..CapabilityOverride::default()
+        }),
+    );
+    assert_eq!(overridden.supports_image, Some(true));
+    assert_eq!(overridden.supports_video, Some(false));
 }

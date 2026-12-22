@@ -24,6 +24,7 @@ import type {
 import { useExtremeStore, type ExtremeMessage } from "@/stores/extreme-store";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { signalOperation } from "../operation-feedback";
+import { modelErrorLabel } from "../reply-recovery";
 import { notifyTaskOutcome } from "@/desktop-notification/task";
 import { cardFromAgent, normalizeRuntimePhase, stepTitle, stepsForEvent } from "../agent-steps";
 import { settleTerminalSteps } from "../task-view";
@@ -294,7 +295,11 @@ export function useAgentStream(deps: AgentStreamDeps) {
       if (
         existing &&
         !isTerminal(existing.status) &&
-        (existing.runtimePhase === "model_requesting" || existing.runtimePhase === "compacting" || existing.runtimePhase === "queued")
+        (existing.runtimePhase === "model_requesting" ||
+          existing.runtimePhase === "model_reconnecting" ||
+          existing.runtimePhase === "ssh_reconnecting" ||
+          existing.runtimePhase === "compacting" ||
+          existing.runtimePhase === "queued")
       ) {
         upsertTask({ ...existing, runtimePhase: null, compactionStartedAt: undefined });
       }
@@ -936,7 +941,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
             ...(parts ? { parts, text: partsText(parts) } : text ? { text } : {}),
             model: payload.model ?? reply.model,
             interrupted: kind === "failed" ? "failed" : null,
-            interruptReason: kind === "failed" ? payload.message?.trim() || t("执行失败") : null,
+            interruptReason: kind === "failed" ? modelErrorLabel(payload.message?.trim() || t("执行失败"), t) : null,
           });
         }
         // 终态带完整计划：把最后的状态写回消息（计划卡不会停在旧进度）。

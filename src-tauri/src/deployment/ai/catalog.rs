@@ -12,6 +12,10 @@ pub(super) struct ModelInfo {
     pub max_output: Option<u32>,
     pub reasoning: Option<bool>,
     efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub image: Option<bool>,
+    #[serde(default)]
+    pub video: Option<bool>,
 }
 
 // Only sanitized IDs and allowlisted capabilities go into SQLite.
@@ -120,11 +124,41 @@ pub(super) fn metadata(item: &Value) -> Option<ModelInfo> {
                 .any(|v| matches!(v.as_str(), Some("reasoning" | "reasoning_effort")))
                 .then_some(true)
         });
+    let modalities = [
+        "/architecture/input_modalities",
+        "/input_modalities",
+        "/modalities",
+    ]
+    .iter()
+    .find_map(|path| item.pointer(path)?.as_array());
+    let has_modality = |target: &str| {
+        modalities.map(|list| {
+            list.iter().any(|entry| {
+                entry
+                    .as_str()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(target))
+            })
+        })
+    };
+    let image = item
+        .pointer("/capabilities/vision")
+        .and_then(Value::as_bool)
+        .or_else(|| item.pointer("/capabilities/image").and_then(Value::as_bool))
+        .or_else(|| item.get("supports_vision").and_then(Value::as_bool))
+        .or_else(|| item.get("supports_image").and_then(Value::as_bool))
+        .or_else(|| has_modality("image"));
+    let video = item
+        .pointer("/capabilities/video")
+        .and_then(Value::as_bool)
+        .or_else(|| item.get("supports_video").and_then(Value::as_bool))
+        .or_else(|| has_modality("video"));
     if context_window.is_none()
         && max_input.is_none()
         && max_output.is_none()
         && efforts.is_none()
         && reasoning.is_none()
+        && image.is_none()
+        && video.is_none()
     {
         return None;
     }
@@ -134,6 +168,8 @@ pub(super) fn metadata(item: &Value) -> Option<ModelInfo> {
         max_output,
         efforts,
         reasoning,
+        image,
+        video,
     })
 }
 
@@ -191,5 +227,7 @@ pub(super) fn limits(config: &AiProviderConfig, remote: ModelInfo) -> Option<Cap
         .efforts
         .or(remote.efforts)
         .or_else(|| (remote.reasoning == Some(false)).then(Vec::new));
+    result.supports_image = result.supports_image.or(remote.image);
+    result.supports_video = result.supports_video.or(remote.video);
     (!result.is_empty()).then_some(result)
 }

@@ -493,8 +493,15 @@
    */
   .menu-surface .glass {
     /* 库内联了 `0 12px 40px rgb(0 0 0 / 0.25)`：浅色下发灰、深色下过重。
-       内联样式只能用 !important 覆盖。 */
+       内联样式只能用 !important 覆盖；同时撑满父级 minWidth。 */
+    display: flex !important;
+    width: 100%;
     box-shadow: var(--glass-menu-shadow) !important;
+  }
+
+  .menu-surface .menu-surface__glass,
+  .menu-surface .glass > div {
+    width: 100%;
   }
 
   /* 库的外壳（内联 `transition: all`）与内容层（Tailwind `transition-all`）都在
@@ -538,21 +545,34 @@
     text-shadow: none;
   }
 
-  /* ── 独立菜单窗口 ────────────────────────────────────────────────────────
-   * 菜单画在自己的透明 WebView 里，没有主窗口内容可以采样：liquid-glass 的
-   * 位移层只会把桌面背景撕成色带。整窗 Acrylic 也会给透明留白、父子菜单间隙
-   * 染色，因此这里仅对实际面板使用染色、描边与 CSS 阴影。外部区域保持全透明。
+  /* ── 独立 / 扁平菜单表面 ──────────────────────────────────────────────────
+   * 底色只由内部的 `.menu-surface__tint` 负责渐变染色，外层保持透明并启用
+   * `backdrop-filter` 模糊；避免外层再铺一次半透明背景把两层叠成接近不透明。
    */
   .menu-surface--flat {
     position: relative;
-    background: var(--glass-menu-tint-bottom);
+    background: transparent;
     border: 1px solid var(--glass-menu-border);
     box-shadow: var(--glass-menu-shadow);
+    -webkit-backdrop-filter: blur(22px) saturate(1.55);
+    backdrop-filter: blur(22px) saturate(1.55);
     overflow: hidden;
   }
 
   .menu-surface--flat .menu-surface__tint {
     border: none;
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .menu-surface--flat {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background: rgb(var(--surface-1));
+    }
+
+    .menu-surface .menu-surface__tint {
+      background: rgb(var(--surface-1));
+    }
   }
 
   /* 菜单窗口本体：透明、无滚动条；内容位置完全由 JS 的 translate 决定。 */

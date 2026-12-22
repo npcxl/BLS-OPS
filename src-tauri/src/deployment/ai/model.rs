@@ -92,6 +92,12 @@ pub struct AiProviderConfig {
     /// 用户声明的思考强度档位；`None` = 用内置表。
     #[serde(default)]
     pub reasoning_efforts: Option<Vec<String>>,
+    /// 用户声明的图片输入支持；`None` = 自动检测。
+    #[serde(default)]
+    pub supports_image: Option<bool>,
+    /// 用户声明的视频输入支持；`None` = 自动检测。
+    #[serde(default)]
+    pub supports_video: Option<bool>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -115,6 +121,8 @@ impl AiProviderConfig {
             context_window: None,
             context_budgets: None,
             reasoning_efforts: None,
+            supports_image: None,
+            supports_video: None,
             created_at: now,
             updated_at: now,
         }
@@ -131,6 +139,8 @@ impl AiProviderConfig {
                 self.context_window = None;
                 self.context_budgets = None;
                 self.reasoning_efforts = None;
+                self.supports_image = None;
+                self.supports_video = None;
             }
         }
         Ok(self)
@@ -142,6 +152,8 @@ impl AiProviderConfig {
             context_window: self.context_window,
             budgets: self.context_budgets.clone(),
             efforts: self.reasoning_efforts.clone(),
+            supports_image: self.supports_image,
+            supports_video: self.supports_video,
         };
         (!overrides.is_empty()).then_some(overrides)
     }
@@ -169,9 +181,9 @@ impl AiProviderConfig {
     }
 }
 
-pub const DEFAULT_TIMEOUT_SECONDS: u32 = 30;
+pub const DEFAULT_TIMEOUT_SECONDS: u32 = 90;
 pub const MIN_TIMEOUT_SECONDS: u32 = 5;
-pub const MAX_TIMEOUT_SECONDS: u32 = 180;
+pub const MAX_TIMEOUT_SECONDS: u32 = 600;
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 1200;
 pub const MIN_MAX_OUTPUT_TOKENS: u32 = 128;
 pub const MAX_MAX_OUTPUT_TOKENS: u32 = 8_000;
@@ -181,7 +193,7 @@ pub const MAX_MAX_OUTPUT_TOKENS: u32 = 8_000;
 pub struct AiRequestBudget {
     /// 连接超时（秒）。
     pub connect_seconds: u64,
-    /// 总超时（秒）——从发出到读完响应体。
+    /// 总超时（秒）——从发出到读完响应体（流式按空闲超时计）。
     pub timeout_seconds: u32,
     /// 响应体字节上限。超了直接放弃（**不**试图读完一个陌生服务器给的东西）。
     pub max_response_bytes: usize,
@@ -197,10 +209,10 @@ pub struct AiRequestBudget {
 impl Default for AiRequestBudget {
     fn default() -> Self {
         Self {
-            connect_seconds: 10,
+            connect_seconds: 15,
             timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
-            // 128 KiB：一份 JSON 建议撑死几十 KB，超过就说明对面不是我们要的东西。
-            max_response_bytes: 128 * 1024,
+            // 2 MiB：兼容网关单次返回大段文件写入 tool_calls / JSON 响应时避免误截断。
+            max_response_bytes: 2 * 1024 * 1024,
             max_attempts: 3,
             base_backoff_seconds: 1,
             max_backoff_seconds: 8,
@@ -254,6 +266,10 @@ pub struct AiProviderView {
     #[serde(default)]
     pub supports_reasoning: Option<bool>,
     #[serde(default)]
+    pub supports_image: Option<bool>,
+    #[serde(default)]
+    pub supports_video: Option<bool>,
+    #[serde(default)]
     pub catalog_output_limit: Option<u32>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -290,6 +306,8 @@ impl AiProviderView {
             capability_overridden: manual.is_some(),
             capability_override: manual,
             supports_reasoning: catalog.reasoning,
+            supports_image: capability.supports_image,
+            supports_video: capability.supports_video,
             catalog_output_limit: catalog.max_output,
             created_at: config.created_at,
             updated_at: config.updated_at,
@@ -327,6 +345,12 @@ pub struct AiProviderSaveRequest {
     /// 用户声明的思考强度档位（`null` / 缺省 = 用内置表）。
     #[serde(default)]
     pub reasoning_efforts: Option<Vec<String>>,
+    /// 用户声明的图片输入支持（`null` / 缺省 = 自动检测）。
+    #[serde(default)]
+    pub supports_image: Option<bool>,
+    /// 用户声明的视频输入支持（`null` / 缺省 = 自动检测）。
+    #[serde(default)]
+    pub supports_video: Option<bool>,
 }
 
 /// 连接测试结果（人类可读，**不含密钥与原始响应**）。
@@ -365,6 +389,8 @@ pub enum AiProviderError {
     Http { status: u16, detail: String },
     /// 响应体超过预算。
     ResponseTooLarge,
+    /// A partial completion can be billable. Never dispatch its unfinished tool calls.
+    OutputLimit { usage: Option<(usize, usize)> },
     /// 模型答复无法使用（无效 JSON / 未知字段 / 含命令 …）。
     RejectedContent {
         reason: String,
@@ -385,6 +411,7 @@ impl AiProviderError {
             AiProviderError::Network(_) => "network",
             AiProviderError::Http { .. } => "http",
             AiProviderError::ResponseTooLarge => "response_too_large",
+            AiProviderError::OutputLimit { .. } => "response_output_limit",
             AiProviderError::RejectedContent { .. } => "rejected_content",
             AiProviderError::Cancelled => "cancelled",
         }
@@ -408,6 +435,7 @@ impl AiProviderError {
                 format!("模型服务返回 HTTP {status}：{detail}")
             }
             AiProviderError::ResponseTooLarge => "模型响应体过大，已放弃解析".to_string(),
+            AiProviderError::OutputLimit { .. } => "模型本次输出已被服务商截断，未执行这条回复中的操作。可从已完成的步骤继续。".to_string(),
             AiProviderError::RejectedContent { reason, .. } => reason.clone(),
             AiProviderError::Cancelled => "AI 复核已取消".to_string(),
         }

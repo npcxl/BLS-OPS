@@ -32,8 +32,8 @@ export type Field = {
 };
 const opt = (value: Value, label: string, aliases?: string): Option => ({ value, label: i18n.t(label), aliases });
 const toggle = () => [
-  opt(true, "开启", "打开|启用|开启|允许|on|enable|turn on"),
-  opt(false, "关闭", "停用|禁止|关闭|禁用|关掉|off|disable|turn off"),
+  opt(true, "开启", "打开|启用|开启|允许|需要|恢复|on|enable|turn on"),
+  opt(false, "关闭", "停用|禁止|关闭|禁用|关掉|不用|不要|无需|不需要|取消|跳过|不备份|off|disable|turn off|skip"),
 ];
 const inherit = () => opt(null, "跟随默认", "默认|继承|重置|inherit|reset");
 const automatic = () => opt("auto", "自动", "自动|默认|auto");
@@ -382,8 +382,8 @@ export function workFields(providers: ProviderChoice[], mcp?: McpCapabilityState
       label: i18n.t(key === "beforeWrite" ? "写入前备份" : "删除前备份"),
       match:
         key === "beforeWrite"
-          ? /(?:修改|覆盖|写入|写文件)前(?:自动)?备份|backup before writ/i
-          : /删除前(?:自动)?备份|backup before delet/i,
+          ? /(?:修改|覆盖|写入|写文件)(?:前|后|时)?(?:自动|先)?备份|(?:修改|覆盖|写入)(?:不|无需|不用|不要)(?:再)?备份|backup (?:before|after) writ/i
+          : /(?:删除|删文件|删目录)(?:前|后|时)?(?:自动|先)?备份|(?:删除|删文件|删目录)(?:前|后|时)?(?:不|无需|不用|不要)(?:再)?备份|backup (?:before|after) delet|no delete backup/i,
       current: prefs.backup[key],
       choices: toggle(),
       protected: true,

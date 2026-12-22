@@ -421,11 +421,22 @@ mod tests {
         let record = get_operation(&conn, &trace.id)
             .expect("query")
             .expect("row");
+        assert_eq!(record.status, OperationStatus::Sent);
+        assert!(record.approval_json.is_none());
         assert_eq!(record.target_kind, OperationTargetKind::Command);
         assert!(record.target_key.contains("mysql"));
         assert!(!record.target_key.contains("hunter2"));
         assert!(!record.intent_json.contains("hunter2"));
         drop(conn);
+
+        finish_write(Some(&db), Some(trace.clone()), true, true, None, "ok", 3001);
+        {
+            let conn = db.open().expect("open");
+            let done = get_operation(&conn, &trace.id)
+                .expect("query")
+                .expect("row");
+            assert_eq!(done.status, OperationStatus::Executed);
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }

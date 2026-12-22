@@ -58,6 +58,68 @@ pub fn open_external_url(url: String, browser: Option<String>) -> crate::ops_err
         .map_err(|error| OpsError::from_stage("local", error).retryable())
 }
 
+/// 在系统文件管理器中定位并选中指定本地文件（Windows Explorer / macOS Finder）。
+#[tauri::command]
+pub fn reveal_in_folder(path: String) -> crate::ops_error::OpsResult<()> {
+    use crate::ops_error::OpsError;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(OpsError::new("config", "file path must not be empty"));
+    }
+    let target = std::path::PathBuf::from(trimmed);
+    if !target.exists() {
+        return Err(OpsError::new("io", format!("file not found: {trimmed}")));
+    }
+    tauri_plugin_opener::reveal_item_in_dir(&target)
+        .map_err(|error| OpsError::from_stage("local", error).retryable())
+}
+
+/// 把剪贴板粘贴或无本机绝对路径的附件内容落到临时预览目录，并在文件管理器中定位它。
+#[tauri::command]
+pub fn reveal_attachment_data(
+    name: String,
+    data_url: String,
+) -> crate::ops_error::OpsResult<String> {
+    use base64::Engine as _;
+    use crate::ops_error::OpsError;
+
+    let raw_b64 = data_url
+        .split_once(",")
+        .map(|(_, payload)| payload)
+        .unwrap_or(data_url.as_str())
+        .trim();
+    if raw_b64.is_empty() {
+        return Err(OpsError::new("config", "attachment data is empty"));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw_b64)
+        .map_err(|error| OpsError::new("config", format!("invalid attachment data: {error}")))?;
+
+    let safe_name: String = name
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let file_name = if safe_name.is_empty() {
+        "attachment.png".to_string()
+    } else {
+        safe_name
+    };
+    let dir = std::env::temp_dir().join("bls-ops-attachments");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| OpsError::new("io", format!("failed to create temp dir: {error}")))?;
+    let target = dir.join(file_name);
+    std::fs::write(&target, bytes)
+        .map_err(|error| OpsError::new("io", format!("failed to write temp file: {error}")))?;
+    tauri_plugin_opener::reveal_item_in_dir(&target)
+        .map_err(|error| OpsError::from_stage("local", error).retryable())?;
+    Ok(target.to_string_lossy().to_string())
+}
+
 /// Chrome 可执行文件的候选位置。
 ///
 /// Windows 先读注册表 `App Paths`（Chrome 安装器写的标准位置，自定义安装

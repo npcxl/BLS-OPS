@@ -23,6 +23,7 @@ import {
   type ExtremeChatImportPreview,
 } from "@/api/ops-api";
 import { isMacOS, modKeyLabel } from "@/lib/platform";
+import { formatModelName } from "@/workbench/model-display";
 import { useDomainStore } from "@/stores/domain-store";
 import { useProviderChoices } from "../use-provider-choices";
 import { ModelField } from "@/workbench/ai-models";
@@ -710,7 +711,7 @@ export function ExtremeSettingsPage({
               value={settings.childProviderId}
               options={[
                 { value: "", label: t("跟随主模型") },
-                ...providers.map((p) => ({ value: p.id, label: p.name + " · " + p.model, icon: <AiBrand baseUrl={p.baseUrl} size={22} /> })),
+                ...providers.map((p) => ({ value: p.id, label: p.name + " · " + formatModelName(p.model), icon: <AiBrand baseUrl={p.baseUrl} size={22} /> })),
                 ...(settings.childProviderId && !providers.some((p) => p.id === settings.childProviderId)
                   ? [{ value: settings.childProviderId, label: t("模型不可用，请重新选择") }] : []),
               ]}

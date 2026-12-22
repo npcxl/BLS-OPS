@@ -71,7 +71,8 @@ import {
   verifyStagedAttachment,
   type StagedVerification,
 } from "../attachments/staging";
-import { attachmentSource } from "../attachments/payload";
+import { attachmentFile, attachmentSource } from "../attachments/payload";
+import { fileToDataUrl, MAX_INLINE_VIDEO_BYTES } from "../attachments/media";
 import type { ServiceCandidate } from "../update-plan";
 import { workspaceTask } from "./turn-state";
 import { deliverSteer } from "../composer/steer-delivery";
@@ -741,7 +742,11 @@ export function useAsk(deps: AskDeps) {
       .filter((item) => item.state === "ready")
       .map((item) => liveById.get(item.id) ?? item);
     const invalid = readyOutgoing.filter(
-      (item) => !(item.inlineText && typeof item.text === "string") && !item.remotePath && !attachmentSource(item),
+      (item) =>
+        !(item.inlineText && typeof item.text === "string") &&
+        !item.localOnly &&
+        !item.remotePath &&
+        !attachmentSource(item),
     );
     if (invalid.length > 0) {
       const names = invalid.map((item) => item.name).join("、");
@@ -751,7 +756,7 @@ export function useAsk(deps: AskDeps) {
     // 服务器上那份是否仍属于这份附件：身份 + 字节数 + （有工具时）内容摘要。
     const verified = new Map<string, StagedVerification>();
     for (const item of readyOutgoing) {
-      if (item.inlineText || !item.remotePath || !item.staged) continue;
+      if (item.inlineText || item.localOnly || !item.remotePath || !item.staged) continue;
       verified.set(
         item.id,
         await verifyStagedAttachment(sessionAtRequest, item, {
@@ -763,6 +768,7 @@ export function useAsk(deps: AskDeps) {
     const needsStage = readyOutgoing.filter(
       (item) =>
         !(item.inlineText && typeof item.text === "string") &&
+        !item.localOnly &&
         (!item.remotePath || verified.get(item.id)?.ok === false),
     );
     // Preflight can outlive an edit, cancellation or change in FIFO order.
@@ -890,6 +896,13 @@ export function useAsk(deps: AskDeps) {
       path: item.path,
       read: attachmentReadState(item),
       ...(item.inlineText ? { inlineText: true, text: item.text } : {}),
+      ...(item.localOnly ? { localOnly: true } : {}),
+      ...(item.mediaKind ? { mediaKind: item.mediaKind } : {}),
+      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+      ...(item.mediaWidth ? { mediaWidth: item.mediaWidth } : {}),
+      ...(item.mediaHeight ? { mediaHeight: item.mediaHeight } : {}),
+      ...(item.durationSec !== undefined ? { durationSec: item.durationSec } : {}),
+      ...(item.previewDataUrl ? { previewDataUrl: item.previewDataUrl } : {}),
     }));
     /** 把这份快照挂到消息上（气泡展示与请求都用它）。 */
     const withSnapshot = (message: ExtremeMessage): ExtremeMessage => {
@@ -1143,9 +1156,11 @@ export function useAsk(deps: AskDeps) {
        */
       const terminalTail =
         shouldAttachTerminalTail(scopeAtRequest.prefs.context, scopeAtRequest.prefs.picked) &&
+        ((stateBefore.workspaceId === workspaceAtRequest && stateBefore.paneTab.startsWith("terminal:")) ||
+          /终端|命令行|刚才的输出|\b(?:terminal|shell output)\b/i.test(text)) &&
         workspaceAtRequest
           ? await manualShellTail(stateBefore.workspaceId === workspaceAtRequest && stateBefore.paneTab.startsWith("terminal:")
-            ? paneScope(workspaceAtRequest, stateBefore.paneTab) : workspaceAtRequest, 120)
+            ? paneScope(workspaceAtRequest, stateBefore.paneTab) : workspaceAtRequest, 32)
           : "";
       let memories: Awaited<ReturnType<typeof opsApi.extremeMemoryList>> = [];
       const requestedMemory = isNew && !options?.readOnlyCheck ? explicitMemory(text) : null;
@@ -1210,6 +1225,27 @@ export function useAsk(deps: AskDeps) {
         return settings.memoryEnabled && settings.recoveryMemoryEnabled;
       };
       const recovery = recoveryEnabled() ? recallRecovery(memories, recoveryId, scopeAtRequest.serverId) : undefined;
+      /*
+       * 模型 / 强度 / 预算**全部来自点击发送时的快照**：这里已经经过了
+       * 终端输出等 await，绝不能再读 store（那时可能已经切到 B 或改了模型）。
+       * 后端整轮沿用这份选择；MAX 已由菜单收敛成模型支持的最高档。
+       */
+      const activeProvider =
+        providers.find((p) => p.id === selectionAtRequest.providerId && p.model === selectionAtRequest.model) ??
+        providers.find((p) => p.id === selectionAtRequest.providerId);
+      const videoDataUrls: Record<string, string> = {};
+      if (activeProvider?.supportsVideo === true) {
+        for (const item of outgoing) {
+          if (item.mediaKind !== "video" || item.size > MAX_INLINE_VIDEO_BYTES) continue;
+          const file = attachmentFile(item.id);
+          if (!file) continue;
+          try {
+            videoDataUrls[item.id] = await fileToDataUrl(file, item.mimeType ?? "video/mp4");
+          } catch {
+            // Fall back cleanly to extracted keyframes / metadata when reading raw video fails.
+          }
+        }
+      }
       const messages = buildMessages(promptMessage, scopeAtRequest, ownerMessages, {
         recovery,
         locale: i18n.resolvedLanguage ?? i18n.language,
@@ -1219,13 +1255,11 @@ export function useAsk(deps: AskDeps) {
         memoryStatus,
         historyWarning,
         builtins: turnBuiltins,
+        mediaCapabilities: activeProvider
+          ? { supportsImage: activeProvider.supportsImage, supportsVideo: activeProvider.supportsVideo }
+          : undefined,
+        videoDataUrls,
       });
-      /*
-       * 模型 / 强度 / 预算**全部来自点击发送时的快照**：这里已经经过了
-       * 终端输出等 await，绝不能再读 store（那时可能已经切到 B 或改了模型）。
-       * 后端整轮沿用这份选择；MAX 已由菜单收敛成模型支持的最高档。
-       */
-      const activeProvider = providers.find((p) => p.id === selectionAtRequest.providerId && p.model === selectionAtRequest.model);
       const requestBudget =
         selectionAtRequest.contextBudget &&
         (activeProvider?.budgets ?? []).includes(selectionAtRequest.contextBudget)

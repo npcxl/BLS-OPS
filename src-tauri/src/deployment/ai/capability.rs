@@ -14,6 +14,10 @@ pub struct ModelCapability {
     pub budgets: &'static [u32],
     /// 支持的思考强度档位（升序）。空 = 不支持该参数。
     pub efforts: &'static [&'static str],
+    /// 图片输入支持；`None` = 未知。
+    pub supports_image: Option<bool>,
+    /// 视频输入支持；`None` = 未知。
+    pub supports_video: Option<bool>,
 }
 
 impl ModelCapability {
@@ -52,16 +56,67 @@ pub const MIN_INPUT_TOKENS: u32 = 16 * 1024;
 /// 匹配规则刻意宽松（`contains("deepseek")`）：供应商常把版本号拼进模型名
 /// （`deepseek-chat`、`deepseek-v3.2`、`deepseek-reasoner`），这些都走同一套
 /// 参数；相反，认不出来的名字**绝不猜**。
+fn builtin_modalities(name: &str) -> (Option<bool>, Option<bool>) {
+    let video_capable = (name.starts_with("gemini") && !name.contains("embedding") && !name.contains("imagen"))
+        || (name.contains("qwen") && name.contains("-vl"))
+        || name.starts_with("qvq")
+        || name.contains("doubao-seed");
+    if video_capable {
+        return (Some(true), Some(true));
+    }
+    let image_only = name.contains("vision")
+        || name.contains("-vl")
+        || name.contains("glm-4v")
+        || name.contains("glm-4.5v")
+        || name.starts_with("gpt-4o")
+        || name.starts_with("gpt-4.1")
+        || name.starts_with("gpt-4.5")
+        || name.starts_with("gpt-4-turbo")
+        || name.starts_with("gpt-5")
+        || name.starts_with("gpt-6")
+        || name.starts_with("o3")
+        || name.starts_with("o4")
+        || name.starts_with("claude-3")
+        || name.starts_with("claude-4")
+        || name.starts_with("claude-sonnet")
+        || name.starts_with("claude-opus")
+        || name.starts_with("claude-haiku")
+        || name.starts_with("grok-4")
+        || name.starts_with("llama-4")
+        || name.contains("pixtral");
+    if image_only {
+        return (Some(true), Some(false));
+    }
+    let text_only = (name.contains("deepseek") && !name.contains("vl"))
+        || matches!(
+            name,
+            s if s.starts_with("qwen-plus")
+                || s.starts_with("qwen-max")
+                || s.starts_with("qwen-turbo")
+                || s.starts_with("qwen-flash")
+                || s.contains("qwen3-coder")
+                || s.starts_with("gpt-3.5")
+                || s.starts_with("ernie-")
+        );
+    if text_only {
+        return (Some(false), Some(false));
+    }
+    (None, None)
+}
+
 pub fn model_capability(model: &str) -> ModelCapability {
     let name = model.trim().to_ascii_lowercase();
     if name.is_empty() {
         return unknown();
     }
+    let (supports_image, supports_video) = builtin_modalities(&name);
     if name.contains("deepseek") {
         return ModelCapability {
             context_window: DEEPSEEK_CONTEXT_WINDOW,
             budgets: DEEPSEEK_CONTEXT_BUDGETS,
             efforts: DEEPSEEK_EFFORTS,
+            supports_image,
+            supports_video,
         };
     }
     // `o1` / `o3` / `o4-mini` / `gpt-5*` / `gpt-6*`：支持 reasoning_effort 的推理模型。
@@ -75,9 +130,17 @@ pub fn model_capability(model: &str) -> ModelCapability {
             context_window: 0,
             budgets: &[],
             efforts: OPENAI_EFFORTS,
+            supports_image,
+            supports_video,
         };
     }
-    unknown()
+    ModelCapability {
+        context_window: 0,
+        budgets: &[],
+        efforts: &[],
+        supports_image,
+        supports_video,
+    }
 }
 
 fn unknown() -> ModelCapability {
@@ -85,6 +148,8 @@ fn unknown() -> ModelCapability {
         context_window: 0,
         budgets: &[],
         efforts: &[],
+        supports_image: None,
+        supports_video: None,
     }
 }
 
@@ -105,12 +170,20 @@ pub struct CapabilityOverride {
     pub context_window: Option<u32>,
     pub budgets: Option<Vec<u32>>,
     pub efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub supports_image: Option<bool>,
+    #[serde(default)]
+    pub supports_video: Option<bool>,
 }
 
 impl CapabilityOverride {
-    /// 三个字段都空 —— 等于没声明，调用方可直接跳过解析。
+    /// 全部字段都空 —— 等于没声明，调用方可直接跳过解析。
     pub fn is_empty(&self) -> bool {
-        self.context_window.is_none() && self.budgets.is_none() && self.efforts.is_none()
+        self.context_window.is_none()
+            && self.budgets.is_none()
+            && self.efforts.is_none()
+            && self.supports_image.is_none()
+            && self.supports_video.is_none()
     }
 }
 
@@ -123,7 +196,11 @@ pub struct Capability {
     pub budgets: Vec<u32>,
     /// 思考强度档位（升序）；空 = 不支持该参数。
     pub efforts: Vec<String>,
-    /// 是否有可用的窗口、预算或强度信息。
+    /// 图片输入支持；`None` = 未知。
+    pub supports_image: Option<bool>,
+    /// 视频输入支持；`None` = 未知。
+    pub supports_video: Option<bool>,
+    /// 是否有可用的窗口、预算、强度或模态信息。
     pub known: bool,
     /// 是否部分/全部来自用户声明。
     pub overridden: bool,
@@ -221,11 +298,23 @@ pub fn resolve_capability(model: &str, overrides: Option<&CapabilityOverride>) -
                 .map(|item| (*item).to_string())
                 .collect()
         });
-    let known = context_window > 0 || !budgets.is_empty() || !efforts.is_empty();
+    let supports_image = overrides
+        .and_then(|item| item.supports_image)
+        .or(builtin.supports_image);
+    let supports_video = overrides
+        .and_then(|item| item.supports_video)
+        .or(builtin.supports_video);
+    let known = context_window > 0
+        || !budgets.is_empty()
+        || !efforts.is_empty()
+        || supports_image.is_some()
+        || supports_video.is_some();
     Capability {
         context_window,
         budgets,
         efforts,
+        supports_image,
+        supports_video,
         known,
         overridden,
     }

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { paneKind, paneScope, useExtremeStore, type WorkspacePane } from "@/stores/extreme-store";
 import type { ModelSelection } from "./model-choice";
 import { useOpsLanguage } from "./view/ops-language";
+import { formatModelName } from "@/workbench/model-display";
 
 type Message = { role: "user" | "assistant"; content: string; model?: string; interrupted?: boolean };
 type Thread = { draft: string; messages: Message[]; pending?: string };
@@ -126,7 +127,7 @@ export function WorkspaceSideChat({ owner, memory, selection, visible, tab = "si
 
   return <section hidden={!visible} className={visible ? "flex min-h-0 flex-1 flex-col px-3 pb-3" : undefined}>
     <div className="flex items-center gap-2 border-b border-line/60 py-2 text-12 text-fg-muted">
-      <MessageSquare size={15}/><span className="min-w-0 flex-1 truncate">{model || l("请先选择模型", "Select a model first")}</span>
+      <MessageSquare size={15}/><span className="min-w-0 flex-1 truncate">{model ? formatModelName(model) : l("请先选择模型", "Select a model first")}</span>
       <span>{l("仅对话", "Chat only")}</span>
     </div>
     <div ref={list} className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4 text-13 leading-6"
@@ -145,7 +146,7 @@ export function WorkspaceSideChat({ owner, memory, selection, visible, tab = "si
             input.current?.focus();
           }}>{l("插入草稿", "Insert into draft")}</Button>
         </div>}
-        {message.model && <div className="mt-1 text-right text-11 text-fg-muted">{message.model}</div>}
+        {message.model && <div className="mt-1 text-right text-11 text-fg-muted">{formatModelName(message.model)}</div>}
       </div>)}
       {pending && <><p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-2xl bg-fg/[0.06] px-3 py-2">{pending}</p>
         <p className="whitespace-pre-wrap break-words px-1">{answer || l("思考中…", "Thinking…")}</p></>}

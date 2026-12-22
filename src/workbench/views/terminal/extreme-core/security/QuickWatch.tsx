@@ -13,6 +13,7 @@ import { enterExtremeForServer } from "../enter-extreme";
 import { currentSession, label, watchState, watchStates, type SecurityCenterState } from "./use-security";
 import { ChannelPicker, NotificationPanel } from "./NotificationPanel";
 import { SecurityIcon } from "./SecurityIcon";
+import { formatModelName } from "@/workbench/model-display";
 import { InspectionResult } from "./WatchTasks";
 
 export const dimensions: LogKind[] = ["access","waf","auth","service","lua","firewall","audit"];
@@ -204,7 +205,7 @@ export function QuickWatch({ center, target, busy, setBusy, report }: {
       {found[id] && <p className="mt-2 break-words text-11 text-fg-muted">{t("未发现")} · {dimensions.filter((k)=>!found[id].some((r)=>r.source===k)).map(label).join("、")||"—"}</p>}
     </div>)}
     <p className="text-12 leading-5 text-fg-muted">{t("默认选中全部可读来源。已有订阅保留原设置。未发现的项目可通过单项配置补充。")}</p>
-    <Checkbox label={t("允许 AI 研判")+" · "+(center.data.model || t("请先设置默认 AI 模型"))}
+    <Checkbox label={t("允许 AI 研判")+" · "+(center.data.model ? formatModelName(center.data.model) : t("请先设置默认 AI 模型"))}
       checked={ai} disabled={busy||!center.data.model} onChange={(e)=>setAi(e.target.checked)} />
     <div className="flex flex-wrap items-center gap-2">
       <b className="mr-auto font-medium">{t("通知渠道")}</b>

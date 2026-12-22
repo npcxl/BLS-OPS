@@ -181,7 +181,7 @@ describe("超能设置页", () => {
       const childProvider = holder.querySelector<HTMLButtonElement>('[data-testid="child-provider"]')!;
       await act(async () => childProvider.click());
       const deepSeek = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-        .find((item) => item.textContent?.includes("deepseek-chat"))!;
+        .find((item) => item.textContent?.includes("DeepSeek-Chat"))!;
       await act(async () => deepSeek.click());
       const childModel = holder.querySelector<HTMLInputElement>('[role="combobox"][aria-label="选择具体模型"]')!;
       await act(async () => childModel.click());

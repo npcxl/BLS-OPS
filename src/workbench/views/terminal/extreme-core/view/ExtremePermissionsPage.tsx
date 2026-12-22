@@ -239,7 +239,7 @@ export function ExtremePermissionsPage({
           <>
             <section className="rounded-card bg-fg/[0.028] px-3 py-3">
               <p className="mb-3 text-10 leading-4 text-fg-subtle">
-                {t("只读直接拒绝写入；按需确认逐条询问；完全访问只对严重操作二次确认。仅作用于超能 Agent 的工具调用。")}
+                {t("只读禁止写入。按需确认逐项询问。完全访问直接执行日常写入、发布、目录替换、Docker 重启和脚本。删除重要配置、关机、破坏磁盘或可能导致 SSH 失联的操作仍需确认。受保护路径和第三方工具另按安全设置处理。")}
               </p>
 
               <p className="text-11 text-fg-muted">{t("新任务默认值")}</p>

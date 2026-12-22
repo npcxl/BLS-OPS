@@ -30,7 +30,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-import { MenuItemRow, MenuSeparator, MenuSurface } from "@/components/ui/menu-surface";
+import { MenuItemRow, MenuSeparator, MenuSurface, type MenuBackdrop } from "@/components/ui/menu-surface";
 import type { ContextMenuItem } from "@/components/ui/context-menu";
 import { iconByName } from "./icon-registry";
 import type { MenuShowPayload, WireMenuItem } from "./bridge";
@@ -64,6 +64,82 @@ interface Stage {
 const SUBMENU_OVERLAP = 6;
 /** 测量-布局迭代上限：max-height 与内容高度互相影响时最多收敛三轮。 */
 const LAYOUT_ATTEMPTS = 3;
+/** 背景帧二进制头字节数：`seq(8) + width(4) + height(4) + scale(4)`。 */
+const BACKDROP_HEADER_BYTES = 20;
+/** 边缘外扩后再做高斯模糊，避免圆角面板四周出现发暗/透底衰减带。 */
+const BACKDROP_BLUR_PAD = 32;
+
+interface WindowBackdrop {
+  requestId: string;
+  seq: number;
+  scale: number;
+  canvas: HTMLCanvasElement;
+}
+
+function parseBackdrop(buffer: ArrayBuffer | null | undefined): {
+  seq: number;
+  width: number;
+  height: number;
+  scale: number;
+  pixels: Uint8ClampedArray;
+} | null {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength <= BACKDROP_HEADER_BYTES) return null;
+  const view = new DataView(buffer);
+  const seq = Number(view.getBigUint64(0, true));
+  const width = view.getUint32(8, true);
+  const height = view.getUint32(12, true);
+  const scale = view.getFloat32(16, true) || 1;
+  const expected = width * height * 4;
+  if (!seq || !width || !height || buffer.byteLength < BACKDROP_HEADER_BYTES + expected) {
+    return null;
+  }
+  return {
+    seq,
+    width,
+    height,
+    scale,
+    pixels: new Uint8ClampedArray(buffer, BACKDROP_HEADER_BYTES, expected),
+  };
+}
+
+function buildBlurredBackdrop(
+  width: number,
+  height: number,
+  pixels: Uint8ClampedArray,
+): HTMLCanvasElement | null {
+  const raw = document.createElement("canvas");
+  raw.width = width;
+  raw.height = height;
+  const rawCtx = raw.getContext("2d");
+  if (!rawCtx) return null;
+  rawCtx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+
+  const pad = BACKDROP_BLUR_PAD;
+  const padded = document.createElement("canvas");
+  padded.width = width + pad * 2;
+  padded.height = height + pad * 2;
+  const padCtx = padded.getContext("2d");
+  if (!padCtx) return null;
+  padCtx.drawImage(raw, 0, 0, width, 1, pad, 0, width, pad);
+  padCtx.drawImage(raw, 0, height - 1, width, 1, pad, height + pad, width, pad);
+  padCtx.drawImage(raw, 0, 0, 1, height, 0, pad, pad, height);
+  padCtx.drawImage(raw, width - 1, 0, 1, height, width + pad, pad, pad, height);
+  padCtx.drawImage(raw, 0, 0, 1, 1, 0, 0, pad, pad);
+  padCtx.drawImage(raw, width - 1, 0, 1, 1, width + pad, 0, pad, pad);
+  padCtx.drawImage(raw, 0, height - 1, 1, 1, 0, height + pad, pad, pad);
+  padCtx.drawImage(raw, width - 1, height - 1, 1, 1, width + pad, height + pad, pad, pad);
+  padCtx.drawImage(raw, pad, pad);
+
+  const out = document.createElement("canvas");
+  out.width = width;
+  out.height = height;
+  const outCtx = out.getContext("2d");
+  if (!outCtx) return null;
+  outCtx.filter = "blur(22px) saturate(145%)";
+  outCtx.drawImage(padded, -pad, -pad);
+  outCtx.filter = "none";
+  return out;
+}
 
 function toMenuItem(wire: WireMenuItem): ContextMenuItem {
   return {
@@ -94,6 +170,7 @@ function sameSize(
 
 export function DesktopMenuRoot() {
   const [shown, setShown] = useState<ShownMenu | null>(null);
+  const [backdrop, setBackdrop] = useState<WindowBackdrop | null>(null);
   const [stage, setStage] = useState<Stage | null>(null);
   const [active, setActive] = useState(-1);
   const [submenu, setSubmenu] = useState<number | null>(null);
@@ -153,6 +230,7 @@ export function DesktopMenuRoot() {
     generationRef.current++;
     setStage(null);
     setShown(null);
+    setBackdrop(null);
     void invoke("desktop_menu_close", { requestId, reason }).catch(() => undefined);
   }, []);
 
@@ -186,6 +264,7 @@ export function DesktopMenuRoot() {
         generationRef.current++;
         setStage(null);
         setShown(null);
+        setBackdrop(null);
         setSubmenu(null);
       }),
       listen<{ requestId: string; key: string }>("desktop-menu:key", event => {
@@ -282,6 +361,22 @@ export function DesktopMenuRoot() {
         // 它成功之后才换内容，窗口第一次出现时就已经是最终几何。
         await invoke("desktop_menu_present", { requestId });
         if (generation !== generationRef.current || requestRef.current !== requestId) return;
+        const frameBuf = await invoke<ArrayBuffer>("desktop_menu_backdrop", { requestId }).catch(
+          () => null,
+        );
+        if (generation !== generationRef.current || requestRef.current !== requestId) return;
+        const parsed = parseBackdrop(frameBuf);
+        if (parsed) {
+          const canvas = buildBlurredBackdrop(parsed.width, parsed.height, parsed.pixels);
+          if (canvas) {
+            setBackdrop({
+              requestId,
+              seq: parsed.seq,
+              scale: parsed.scale,
+              canvas,
+            });
+          }
+        }
         setShown({ payload: stage.payload, layout: plan });
         if (replacingPayload) {
           setSubmenu(stage.submenu);
@@ -580,7 +675,28 @@ export function DesktopMenuRoot() {
         </div>
       )}
 
-      {shown && (
+      {shown && (() => {
+        const activeBackdrop = backdrop?.requestId === shown.payload.requestId ? backdrop : null;
+        const mainBackdrop: MenuBackdrop | null = activeBackdrop
+          ? {
+              canvas: activeBackdrop.canvas,
+              x: shown.layout.main.x,
+              y: shown.layout.main.y,
+              scale: activeBackdrop.scale,
+              seq: activeBackdrop.seq,
+            }
+          : null;
+        const subBackdrop: MenuBackdrop | null =
+          activeBackdrop && shown.layout.submenu
+            ? {
+                canvas: activeBackdrop.canvas,
+                x: shown.layout.submenu.x,
+                y: shown.layout.submenu.y,
+                scale: activeBackdrop.scale,
+                seq: activeBackdrop.seq,
+              }
+            : null;
+        return (
         <>
           <div
             ref={panelRef}
@@ -595,7 +711,7 @@ export function DesktopMenuRoot() {
               transform: translate(shown.layout.main),
             }}
           >
-            <MenuSurface flat className="desktop-menu__surface">
+            <MenuSurface flat backdrop={mainBackdrop} className="desktop-menu__surface">
               {renderMainPanel({
                 items: shownItems,
                 submenuIndex: submenu,
@@ -618,13 +734,14 @@ export function DesktopMenuRoot() {
                 transform: submenuDelta ? translate(submenuDelta) : undefined,
               }}
             >
-              <MenuSurface flat className="desktop-menu__surface">
+              <MenuSurface flat backdrop={subBackdrop} className="desktop-menu__surface">
                 {renderSubmenuPanel({ items: shownSubmenuItems, interactive: true })}
               </MenuSurface>
             </div>
           )}
         </>
-      )}
+        );
+      })()}
     </div>
   );
 }

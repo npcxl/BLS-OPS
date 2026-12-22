@@ -188,6 +188,8 @@ pub async fn ai_provider_save(
             context_window: request.context_window,
             context_budgets: request.context_budgets.clone(),
             reasoning_efforts: request.reasoning_efforts.clone(),
+            supports_image: request.supports_image,
+            supports_video: request.supports_video,
             updated_at: now,
             ..existing
         },
@@ -207,6 +209,8 @@ pub async fn ai_provider_save(
             context_window: request.context_window,
             context_budgets: request.context_budgets.clone(),
             reasoning_efforts: request.reasoning_efforts.clone(),
+            supports_image: request.supports_image,
+            supports_video: request.supports_video,
             created_at: now,
             updated_at: now,
         },
@@ -404,6 +408,8 @@ pub async fn ai_provider_test_draft(
         context_window: request.context_window,
         context_budgets: request.context_budgets.clone(),
         reasoning_efforts: request.reasoning_efforts.clone(),
+        supports_image: request.supports_image,
+        supports_video: request.supports_video,
         created_at: now,
         updated_at: now,
     };

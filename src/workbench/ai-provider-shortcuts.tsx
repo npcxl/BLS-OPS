@@ -7,6 +7,7 @@ import type { AiProviderView } from "@/api/ops-api";
 import { matchesProvider, setupFor, type ProviderSetup } from "./ai-provider-presets";
 import { remainingPresets } from "./ai-model-categories";
 import { AiBrand } from "./ai-brand";
+import { formatModelName } from "./model-display";
 
 /** A preset is a local suggestion, never a stored connection. */
 export function ProviderShortcuts({ saved, onSetup }: {
@@ -41,7 +42,7 @@ export function ProviderShortcuts({ saved, onSetup }: {
                     <AiBrand providerId={p.id} size={40} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-12 font-medium text-fg">{setup.source.name}</span>
-                      <span className="mt-1 block truncate text-10 font-normal text-fg-subtle">{setup.model}</span>
+                      <span className="mt-1 block truncate text-10 font-normal text-fg-subtle">{formatModelName(setup.model)}</span>
                     </span>
                     <ChevronRight size={14} className="shrink-0 text-fg-subtle" />
                   </Button>

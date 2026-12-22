@@ -56,8 +56,8 @@ export function DatabasePermissions({ task }: { task?: DatabaseConversation }) {
           </label>)}
         <p className="text-11 text-fg-muted">{t("请使用最小权限账号。语句检查无法识别所有触发器和函数的副作用。")}</p>
       </div>
-    </Modal>
-  );
+    </Modal>}
+  </>;
 }
 
 export function DatabaseStatus({ task, toggle, welcome = false, paneShown }: {
@@ -95,8 +95,8 @@ export function DatabaseTaskTools({ task, close }: { task: DatabaseConversation;
         </div>
         <ConnectionTools task={task} onDraft={close}/>
       </div>
-    </Modal>}
-  </>;
+    </Modal>
+  );
 }
 
 // Advisory only. Permission decisions always use the backend classification.

@@ -566,6 +566,9 @@ export {
 
 export const opsApi = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  revealInFolder: (path: string) => invoke<void>("reveal_in_folder", { path }),
+  revealAttachmentData: (name: string, dataUrl: string) =>
+    invoke<string>("reveal_attachment_data", { name, dataUrl }),
 
   /** 托盘菜单文案跟随当前语言（i18n 只在前端，见 hooks/use-tray-labels.ts）。 */
   traySetLabels: (show: string, quit: string) =>
@@ -1483,6 +1486,12 @@ export const opsApi = {
   aiAgentChildControl: (taskId: string, runId: string, action: "stop" | "steer", text?: string) =>
     invoke<boolean>("agent_child_control", { taskId, runId, action, text }),
   aiAgentCancel: (taskId: string) => invoke<boolean>("agent_cancel", { taskId }),
+  aiAgentRebindSession: (request: { server: string; serverId?: string | null; sessionId: string }) =>
+    invoke<number>("agent_rebind_session", {
+      server: request.server,
+      serverId: request.serverId ?? null,
+      sessionId: request.sessionId,
+    }),
   /**
    * 文件变更列表：只返回标识与摘要，Diff 正文另取。
    *

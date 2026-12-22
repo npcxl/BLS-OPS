@@ -114,6 +114,7 @@ import type { PermissionMode } from "./permissions";
 import {
   effectiveProvider,
   effortParam,
+  normalizeEffortChoice,
   modelKey,
   type ModelSelection,
 } from "./model-choice";
@@ -512,9 +513,9 @@ export function ExtremeCoreView() {
     addTerminalOutput,
     handleAddRemoteToChat,
   } = useAttachments({ workspaceId, sessionId, t, setAttachments, setNotice, addPicked, openPaneTab });
-  /** 右栏「附件」只展示真实上传/添加的服务器文件，不把粘贴/引用/终端生成的会话内 `.txt` 片段混进去。 */
+  /** 右栏「附件」只展示需要上传/已暂存的服务器文件，不混入会话内 `.txt` 片段和仅供 AI 读取的本地拖入/粘贴媒体。 */
   const panelAttachments = useMemo(
-    () => attachments.filter((item) => !item.inlineText),
+    () => attachments.filter((item) => !item.inlineText && !item.localOnly),
     [attachments],
   );
   const panelSelectedIds = useMemo(
@@ -1604,7 +1605,7 @@ export function ExtremeCoreView() {
     return {
       providerId: provider?.id ?? state.chatPrefs.providerId,
       model: modelName,
-      effort: setting.effort,
+      effort: normalizeEffortChoice(setting.effort, provider?.efforts ?? []),
       contextBudget: setting.budget,
     };
   }, [providers]);
@@ -2120,6 +2121,7 @@ export function ExtremeCoreView() {
         });
         const initial = await opsApi.aiAgentResume({
           taskId: task.id,
+          carryUsage: useExtremeStore.getState().taskUsage[task.id]?.cumulative ?? null,
           // 重连后的会话：记录里的那个 session 只用于关联。
           sessionId: target.sessionId,
           // 继续执行时的新变更仍挂回目标对话 / 服务器。
@@ -3271,9 +3273,14 @@ export function ExtremeCoreView() {
         event.preventDefault();
         setDragOver(false);
         if (databaseOpen || reconnecting) return;
-        // 文件夹会被递归展开成相对路径；没有 Entry API 时退回普通文件列表。
+        // 右栏「附件」等工作区拖入仍按上传服务器处理；对话区/输入框拖入仅本地给 AI 读取，不上传服务器。
+        const inRightPane =
+          event.target instanceof Element &&
+          Boolean(event.target.closest("[data-extreme-right-pane]"));
         void collectDropped(event.dataTransfer).then((entries) => {
-          if (entries.length > 0) addFiles(entries);
+          if (entries.length > 0) {
+            addFiles(entries, inRightPane ? undefined : { localOnly: true, silentPane: true });
+          }
         });
       }}
     >
@@ -3778,6 +3785,10 @@ export function ExtremeCoreView() {
               setDraft(value);
             }}
             onPasteText={handlePasteText}
+            onPasteFiles={(files) => addFiles(files, { localOnly: true, silentPane: true })}
+            onAttachLocalFiles={(files) => addFiles(files, { localOnly: true, silentPane: true })}
+            onUploadAttachments={(files) => addFiles(files)}
+            onOpenModelSettings={() => openContentPage("settings")}
             onSend={sendFromComposer}
             onCancel={databaseOpen ? () => database?.stop() : stopRun}
             busy={databaseOpen ? Boolean(database?.busy) : canStop}
@@ -3793,6 +3804,7 @@ export function ExtremeCoreView() {
             attachmentNames={activeTaskAttachmentNames}
             planSteps={planCard?.plan.steps.filter((step) => !step.superseded).length ?? 0}
             selectedAttachments={composerAttachments.map((item) => item.path ?? item.name)}
+            composerAttachmentItems={composerAttachments}
             selectedAttachmentPreviews={composerAttachments.map((item) => item.text?.trim() ?? "")}
             onRemoveAttachmentAt={(index) => {
               const target = composerAttachments[index];

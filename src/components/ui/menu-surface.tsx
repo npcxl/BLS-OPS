@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import LiquidGlass from "liquid-glass-react";
 import { ChevronRight } from "@/components/icons";
 import type { ContextMenuItem } from "@/components/ui/context-menu";
@@ -32,6 +32,54 @@ export const MENU_SURFACE_RADIUS = 12;
 /** 面板内边距：菜单项自己带高度，四边只留一层薄边。 */
 const MENU_SURFACE_PADDING = "p-1";
 
+export interface MenuBackdrop {
+  canvas: HTMLCanvasElement;
+  x: number;
+  y: number;
+  scale: number;
+  seq: number;
+}
+
+function MenuBackdropSlice({
+  backdrop,
+  radius,
+}: {
+  backdrop: MenuBackdrop;
+  radius: number;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const width = node.clientWidth || node.offsetWidth;
+    const height = node.clientHeight || node.offsetHeight;
+    if (!width || !height) return;
+    const { canvas: src, x, y, scale } = backdrop;
+    const pw = Math.max(1, Math.round(width * scale));
+    const ph = Math.max(1, Math.round(height * scale));
+    if (node.width !== pw) node.width = pw;
+    if (node.height !== ph) node.height = ph;
+    const ctx = node.getContext("2d");
+    if (!ctx) return;
+    const sx = Math.max(0, Math.min(src.width - 1, Math.round(x * scale)));
+    const sy = Math.max(0, Math.min(src.height - 1, Math.round(y * scale)));
+    const sw = Math.max(1, Math.min(src.width - sx, pw));
+    const sh = Math.max(1, Math.min(src.height - sy, ph));
+    ctx.clearRect(0, 0, pw, ph);
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, pw, ph);
+  }, [backdrop, backdrop.seq, backdrop.x, backdrop.y, backdrop.scale, radius]);
+
+  return (
+    <canvas
+      ref={ref}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 h-full w-full"
+      style={{ borderRadius: radius }}
+    />
+  );
+}
+
 interface MenuSurfaceProps {
   children: ReactNode;
   className?: string;
@@ -42,6 +90,8 @@ interface MenuSurfaceProps {
    * 不给整个矩形窗口应用 Acrylic，避免透明留白与子菜单间隙被染色。
    */
   flat?: boolean;
+  /** 独立窗口从原生侧拿到的已模糊实时背景切片。 */
+  backdrop?: MenuBackdrop | null;
 }
 
 export function MenuSurface({
@@ -49,9 +99,11 @@ export function MenuSurface({
   className,
   radius = MENU_SURFACE_RADIUS,
   flat = false,
+  backdrop = null,
 }: MenuSurfaceProps) {
   const body = (
     <div className="menu-surface__body">
+      {flat && backdrop && <MenuBackdropSlice backdrop={backdrop} radius={radius} />}
       <span
         aria-hidden="true"
         data-menu-tint=""
@@ -79,8 +131,8 @@ export function MenuSurface({
         cornerRadius={radius}
         padding="0"
         displacementScale={24}
-        blurAmount={0.4}
-        saturation={120}
+        blurAmount={0.55}
+        saturation={145}
         aberrationIntensity={1}
         elasticity={0.15}
         className="menu-surface__glass"

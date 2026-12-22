@@ -1,16 +1,17 @@
 //! 在完整的模型请求边界压缩。历史记录、真实执行状态与审批记录都不从摘要恢复。
 use super::{
     context_breakdown, conversation_tokens, conversation_units, estimate_text_tokens,
-    estimate_tokens, first_line, plan_status_block, prune_conversation, redact, role_of, ui,
-    AgentPlan, ContextBreakdown, Lang, PruneReport,
+    estimate_tokens, first_line, plan_status_block, redact, role_of, ui, AgentPlan,
+    ContextBreakdown, Lang, PruneReport,
 };
 use crate::agent::state::CompactionStats;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-const SOFT_LIMIT: usize = 24 * 1024;
-const SUMMARY_LIMIT: usize = 2048;
+const MIN_THRESHOLD: usize = 4096;
+const MIN_SUMMARY_LIMIT: usize = 2048;
+const MAX_SUMMARY_LIMIT: usize = 12 * 1024;
 
 /// 只属于一次 run_loop。主任务和每个子任务都有独立的滚动摘要。
 pub(super) struct Compactor {
@@ -18,6 +19,7 @@ pub(super) struct Compactor {
     budget: usize,
     threshold: usize,
     history_end: usize,
+    initial_tail: usize,
     summary: VecDeque<String>,
     lang: Lang,
 }
@@ -34,7 +36,9 @@ impl Compactor {
             .iter()
             .rposition(|m| role_of(m) == "assistant")
             .map_or(1, |index| index + 1);
-        let threshold = (budget * 7 / 10).min(SOFT_LIMIT);
+        // Scale compaction trigger with the active model/user context budget so
+        // 128K–1M long-horizon runs do not suffer premature 12K amnesia.
+        let threshold = (budget * 7 / 10).max(MIN_THRESHOLD.min(budget));
         Self {
             stats: CompactionStats {
                 trigger: threshold,
@@ -43,6 +47,7 @@ impl Compactor {
             budget,
             threshold,
             history_end,
+            initial_tail: messages.len().saturating_sub(history_end),
             summary: VecDeque::new(),
             lang,
         }
@@ -58,15 +63,21 @@ impl Compactor {
     ) -> (Vec<Value>, PruneReport, ContextBreakdown) {
         let schema_tokens = estimate_tokens(schemas);
         let mut recap = self.recap(plan);
-        let before = conversation_tokens(messages) + schema_tokens + estimate_tokens(&recap);
+        let before = conversation_tokens(messages)
+            + schema_tokens
+            + estimate_tokens(&recap)
+            + turn_guidance.map_or(0, |hint| estimate_text_tokens(hint) + 1);
+        let mut notify = Some(on_start);
+        let target = self.threshold * 3 / 5;
         let mut folded = 0;
         if before >= self.stats.trigger {
-            let eligible = candidates(messages, self.history_end);
-            if !eligible.is_empty() || before > self.budget {
-                on_start();
-            }
-            let target = self.threshold * 3 / 5;
-            let summary_budget = SUMMARY_LIMIT.min(self.threshold / 8);
+            let eligible = candidates(
+                messages,
+                self.history_end,
+                self.initial_tail,
+                before > self.budget,
+            );
+            let summary_budget = (self.threshold / 8).clamp(MIN_SUMMARY_LIMIT, MAX_SUMMARY_LIMIT);
             let mut remove = vec![false; messages.len()];
             let mut removed = 0usize;
             let mut next = self.summary.clone();
@@ -81,6 +92,9 @@ impl Compactor {
                 let line_cost = estimate_text_tokens(&line) + 1;
                 if line.is_empty() || line_cost > summary_budget {
                     continue;
+                }
+                if let Some(start) = notify.take() {
+                    start();
                 }
                 remove[range].fill(true);
                 removed += cost;
@@ -107,24 +121,11 @@ impl Compactor {
                     let mut flags = remove.into_iter();
                     messages.retain(|_| !flags.next().unwrap_or(false));
                     recap = updated;
-                    self.stats.count += 1;
-                    self.stats.last_before = before;
-                    self.stats.last_after = after;
                 } else {
                     self.summary = previous;
                     folded = 0;
                 }
             }
-            // 系统说明、工具定义或本次附件本身就很大时，等有新增内容再整理。
-            let kept = if folded > 0 {
-                self.stats.last_after
-            } else {
-                before
-            };
-            self.stats.trigger = self
-                .threshold
-                .max(kept.saturating_add(2048))
-                .min(self.budget);
         }
 
         // 仅请求副本接受最后的硬上限裁剪。下轮仍有原始最新证据，不会把摘要再摘要。
@@ -137,14 +138,75 @@ impl Compactor {
                 }
             }
         }
+        let live_start = self.history_end + self.initial_tail + usize::from(!recap.is_null());
         if !recap.is_null() {
             request.insert(1, recap);
         }
-        let mut report =
-            prune_conversation(&mut request, self.budget.saturating_sub(schema_tokens));
-        report.before_tokens = before;
-        report.after_tokens += schema_tokens;
-        report.folded += folded;
+        // This is a request-only optimization. Keep every paired call/result
+        // and the newest copy, without caching execution or skipping verification.
+        let repeated = collapse_repeated_reads(&mut request[live_start..], self.lang);
+        let mut report = PruneReport {
+            before_tokens: before,
+            after_tokens: conversation_tokens(&request) + schema_tokens,
+            folded,
+            slimmed: repeated,
+            ..Default::default()
+        };
+        // Never truncate the goal, explicit references, tool arguments or call IDs.
+        if report.after_tokens > self.threshold {
+            let mut user_answers: Vec<String> = Vec::new();
+            for item in request.iter_mut().skip(live_start) {
+                if report.after_tokens <= target {
+                    break;
+                }
+                if role_of(item) == "assistant" {
+                    user_answers = item["tool_calls"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|call| call["function"]["name"] == "ask_user")
+                        .filter_map(|call| call["id"].as_str().map(str::to_owned))
+                        .collect();
+                    continue;
+                }
+                let Some(text) = item["content"].as_str() else {
+                    continue;
+                };
+                if text.starts_with("<tool_result tool=\"ask_user\"")
+                    || user_answers
+                        .iter()
+                        .any(|id| item["tool_call_id"].as_str() == Some(id.as_str()))
+                {
+                    continue;
+                }
+                if !(role_of(item) == "tool"
+                    || (role_of(item) == "user"
+                        && text.starts_with("<tool_result ")
+                        && text.ends_with("</tool_result>")))
+                {
+                    continue;
+                }
+                let cost = estimate_text_tokens(text);
+                let keep = cost.saturating_sub(report.after_tokens - target).max(512);
+                if cost <= keep + 64 {
+                    continue;
+                }
+                if let Some(start) = notify.take() {
+                    start();
+                }
+                let clipped = excerpt_output(text, keep, self.lang);
+                report.after_tokens =
+                    report.after_tokens.saturating_sub(cost) + estimate_text_tokens(&clipped);
+                item["content"] = Value::String(clipped);
+                report.slimmed += 1;
+            }
+            report.after_tokens = conversation_tokens(&request) + schema_tokens;
+        }
+        if folded > 0 || report.slimmed > 0 {
+            self.stats.count += 1;
+            self.stats.last_before = before;
+            self.stats.last_after = report.after_tokens;
+        }
         let mut breakdown = context_breakdown(&request);
         breakdown.tools += schema_tokens;
         (request, report, breakdown)
@@ -169,8 +231,60 @@ impl Compactor {
     }
 }
 
+fn collapse_repeated_reads(messages: &mut [Value], lang: Lang) -> usize {
+    let mut replacements = Vec::new();
+    {
+        let read_ids: HashSet<&str> = messages
+            .iter()
+            .filter(|m| role_of(m) == "assistant")
+            .filter_map(|m| m.get("tool_calls")?.as_array())
+            .flatten()
+            .filter(|call| {
+                matches!(
+                    call["function"]["name"].as_str(),
+                    Some("read_file" | "list_dir" | "run_shell" | "discover_services")
+                )
+            })
+            .filter_map(|call| call["id"].as_str())
+            .collect();
+        let mut newest = HashMap::new();
+        for (index, item) in messages.iter().enumerate().rev() {
+            if role_of(item) != "tool" {
+                continue;
+            }
+            let (Some(id), Some(text)) = (item["tool_call_id"].as_str(), item["content"].as_str())
+            else {
+                continue;
+            };
+            if !read_ids.contains(id) || text.len() < 512 {
+                continue;
+            }
+            let latest = *newest.entry(text).or_insert(id);
+            if latest != id {
+                replacements.push((
+                    index,
+                    match lang {
+                        Lang::Zh => format!("回执内容完全相同，见后续调用 {latest} 的结果。"),
+                        Lang::En => format!("Identical result. See later call {latest}."),
+                    },
+                ));
+            }
+        }
+    }
+    let count = replacements.len();
+    for (index, note) in replacements {
+        messages[index]["content"] = Value::String(note);
+    }
+    count
+}
+
 /// 历史按完整问答分组。运行中按 assistant 与所有配对结果分组，包括文本协议。
-fn candidates(messages: &[Value], history_end: usize) -> Vec<Range<usize>> {
+fn candidates(
+    messages: &[Value],
+    history_end: usize,
+    initial_tail: usize,
+    over_budget: bool,
+) -> Vec<Range<usize>> {
     let mut groups: Vec<Range<usize>> = Vec::new();
     let mut index = 1;
     while index < history_end {
@@ -182,9 +296,10 @@ fn candidates(messages: &[Value], history_end: usize) -> Vec<Range<usize>> {
         groups.push(start..index);
     }
     let history_count = groups.len();
-    for range in conversation_units(&messages[history_end..]) {
-        let start = history_end + range.start;
-        let end = history_end + range.end;
+    let live_start = history_end + initial_tail;
+    for range in conversation_units(&messages[live_start..]) {
+        let start = live_start + range.start;
+        let end = live_start + range.end;
         let msg = &messages[start];
         if role_of(msg) == "assistant" {
             groups.push(start..end);
@@ -205,12 +320,55 @@ fn candidates(messages: &[Value], history_end: usize) -> Vec<Range<usize>> {
     if groups.len() > history_count {
         groups.pop();
     }
-    if history_count > 0
+    // A clarification can change the scope or prohibit an action. Keep the
+    // whole batch, including any sibling calls and their paired results.
+    let mut live = groups.split_off(history_count);
+    live.retain(|range| {
+        !messages[range.clone()].iter().any(|m| {
+            m["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|call| call["function"]["name"] == "ask_user")
+                || m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("<tool_result tool=\"ask_user\""))
+        })
+    });
+    if !over_budget
+        && history_count > 0
         && conversation_tokens(&messages[groups[history_count - 1].clone()]) <= 4096
     {
         groups.remove(history_count - 1);
     }
+    groups.extend(live);
     groups
+}
+
+// Count using the same ASCII/non-ASCII weights as estimate_text_tokens. Keep the
+// header (cwd, exit code) and the end (stderr), including for single-line JSON.
+fn excerpt_output(text: &str, keep: usize, lang: Lang) -> String {
+    let marker = match lang {
+        Lang::Zh => "\n[…中间输出已省略，依赖完整内容时请分段读取…]\n",
+        Lang::En => "\n[…output omitted. Read in ranges if full content is required…]\n",
+    };
+    let side = keep.saturating_sub(estimate_text_tokens(marker) + 2) * 2;
+    let mut left = side;
+    let mut right = side;
+    let fits = |remaining: &mut usize, c: char| {
+        let Some(next) = remaining.checked_sub(if c.is_ascii() { 1 } else { 4 }) else {
+            return false;
+        };
+        *remaining = next;
+        true
+    };
+    let head: String = text.chars().take_while(|c| fits(&mut left, *c)).collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take_while(|c| fits(&mut right, *c))
+        .collect();
+    format!("{head}{marker}{}", tail.chars().rev().collect::<String>())
 }
 
 /// 保留首尾、限制条件、失败证据与工具退出状态。每个片段都从原文截取，

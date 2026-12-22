@@ -504,6 +504,7 @@ async fn inspect(
         protected_paths,
         child_run: true,
         carry_steps: vec![],
+        turn_parts: Default::default(),
     };
     if let Err(error) = spawn_agent(app, state.clone(), input).await {
         return ("failed", error);

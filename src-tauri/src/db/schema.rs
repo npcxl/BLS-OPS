@@ -70,7 +70,7 @@ impl AppDb {
 /// v35 安全值守、事件时间线、邮件发件箱和采集器变更记录。
 /// 这个常量还决定 `init()` 要不要在迁移前自动备份旧库 —— 落后于真实迁移步数
 /// 时，v18 的库会**跳过**那次备份直接升上来。
-pub const SCHEMA_VERSION: u32 = 38;
+pub const SCHEMA_VERSION: u32 = 39;
 
 /// Project and deployment tables (P3-2.2, P3-2.3).
 ///
@@ -1521,6 +1521,18 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             add_column(conn, "ai_providers", "model_catalog", "TEXT")?;
         }
         conn.pragma_update(None, "user_version", 38u32)?;
+    }
+    if version < 39 {
+        let has_providers: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_providers')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_providers {
+            add_column(conn, "ai_providers", "supports_image", "INTEGER")?;
+            add_column(conn, "ai_providers", "supports_video", "INTEGER")?;
+        }
+        conn.pragma_update(None, "user_version", 39u32)?;
     }
     Ok(())
 }

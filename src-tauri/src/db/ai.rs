@@ -63,6 +63,12 @@ fn provider_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiProviderConf
         context_window: row.get("context_window")?,
         context_budgets: json_list(row.get("context_budgets")?),
         reasoning_efforts: json_list(row.get("reasoning_efforts")?),
+        supports_image: row
+            .get::<_, Option<i64>>("supports_image")?
+            .map(|value| value != 0),
+        supports_video: row
+            .get::<_, Option<i64>>("supports_video")?
+            .map(|value| value != 0),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
@@ -152,8 +158,8 @@ pub(crate) fn save_provider_config(
         INSERT INTO ai_providers (
             id, name, provider_kind, base_url, model, api_key_ref, enabled, is_default,
             allow_insecure_http, timeout_seconds, max_output_tokens, created_at, updated_at,
-            context_window, context_budgets, reasoning_efforts
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            context_window, context_budgets, reasoning_efforts, supports_image, supports_video
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18, ?19)
         ON CONFLICT(id) DO UPDATE SET
             model_catalog=CASE WHEN ?17 OR base_url != excluded.base_url
                 OR api_key_ref IS NOT excluded.api_key_ref THEN NULL ELSE model_catalog END,
@@ -170,6 +176,8 @@ pub(crate) fn save_provider_config(
             context_window=excluded.context_window,
             context_budgets=excluded.context_budgets,
             reasoning_efforts=excluded.reasoning_efforts,
+            supports_image=excluded.supports_image,
+            supports_video=excluded.supports_video,
             updated_at=excluded.updated_at
         "#,
         params![
@@ -196,6 +204,8 @@ pub(crate) fn save_provider_config(
                 .as_ref()
                 .map(|value| serde_json::to_string(value).unwrap_or_default()),
             new_key,
+            config.supports_image.map(|value| value as i64),
+            config.supports_video.map(|value| value as i64),
         ],
     )?;
     Ok(())

@@ -64,14 +64,12 @@
   --menu-item-active: rgb(var(--fg) / 0.075);
 
   /* ── 浮层玻璃（右键菜单 / 子菜单）──
-   * LiquidGlass 只负责背景模糊与边缘折射，**必须**再叠一层主题染色：
-   * 没有它，同一块菜单跨过灰色资产树与白色表格时就是左灰右白。
-   * alpha 取 0.86~0.9：留一成左右的透色（仍能看出玻璃），又不会让背景
-   * 文字和色块把 11~13px 的菜单文字顶掉。颜色略偏冷白，压在灰底上不发黄。
-   * 深色主题在下方成对定义。 */
-  --glass-menu-tint-top: rgb(255 255 255 / 0.9);
-  --glass-menu-tint-bottom: rgb(249 251 254 / 0.86);
-  --glass-menu-border: rgb(203 213 225 / 0.62);
+   * LiquidGlass / backdrop-filter 负责背景模糊，主题染色叠在上面：
+   * 防止同一块菜单跨过灰色资产树与白色表格时左灰右白，同时留出 2~3 成透色
+   * 与高光，保持 11~13px 菜单文字的对比度。深色主题在下方成对定义。 */
+  --glass-menu-tint-top: rgb(255 255 255 / 0.74);
+  --glass-menu-tint-bottom: rgb(248 250 253 / 0.64);
+  --glass-menu-border: rgb(203 213 225 / 0.58);
   --glass-menu-sheen: inset 0 1px 0 rgb(255 255 255 / 0.75);
   --glass-menu-shadow: 0 18px 44px -12px rgb(15 23 42 / 0.26), 0 2px 8px rgb(15 23 42 / 0.1);
 
@@ -143,11 +141,11 @@
   --menu-item-active: rgb(var(--fg) / 0.09);
 
   /* 深色玻璃：提亮一档的面板色，不是纯黑（纯黑压在深色内容上会分不清
-     面板边界）；顶部略亮的渐变保留"玻璃有厚度"的感觉。 */
-  --glass-menu-tint-top: rgb(45 51 63 / 0.83);
-  --glass-menu-tint-bottom: rgb(29 33 42 / 0.87);
-  --glass-menu-border: rgb(255 255 255 / 0.1);
-  --glass-menu-sheen: inset 0 1px 0 rgb(255 255 255 / 0.07);
+     面板边界）；顶部略亮的渐变配合背景模糊保留"玻璃有厚度"的感觉。 */
+  --glass-menu-tint-top: rgb(44 50 62 / 0.68);
+  --glass-menu-tint-bottom: rgb(26 30 39 / 0.76);
+  --glass-menu-border: rgb(255 255 255 / 0.12);
+  --glass-menu-sheen: inset 0 1px 0 rgb(255 255 255 / 0.08);
   --glass-menu-shadow: 0 18px 44px -12px rgb(0 0 0 / 0.58), 0 2px 8px rgb(0 0 0 / 0.36);
 
   /* 深色下层次靠"低幅度提亮"，不靠实心亮块（见 --tab-active 的说明）。 */

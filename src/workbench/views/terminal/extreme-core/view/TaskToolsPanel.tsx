@@ -66,8 +66,8 @@ export function TaskToolsPanel({ tools }: { tools: TaskTools }) {
   return (
     <>
       {panel && (
-        <Modal open title={l("任务工具", "Task tools")} size="xl" onClose={close}>
-          <div className="sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-surface-1 pb-2"
+        <Modal open title={l("任务工具", "Task tools")} size="xl" className="task-tools-dialog" onClose={close}>
+          <div className="task-tools-tabs sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-surface-1 pb-2"
             role="group" aria-label={l("任务工具", "Task tools")}>
             <MacSegmentGroup value={panel.tab}>
               {tabs.map(([tab, label, Icon]) => (
@@ -83,7 +83,7 @@ export function TaskToolsPanel({ tools }: { tools: TaskTools }) {
               ))}
             </MacSegmentGroup>
           </div>
-          <div key={panel.tab} className="mt-4 min-h-[min(44vh,320px)] space-y-3 text-13 leading-relaxed text-fg">
+          <div key={panel.tab} className="task-tools-content mt-4 min-h-[min(44vh,320px)] space-y-3 text-13 leading-relaxed text-fg">
             {panel.tab === "tasks" && <Overview tools={tools} />}
             {panel.tab === "tools" && <Calls tools={tools} taskId={panel.taskId} />}
             {panel.tab === "library" && <Library tools={tools} />}

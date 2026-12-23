@@ -12,13 +12,24 @@
     NSString *title = data[@"title"], *body = data[@"body"];
     if (!title.length || !_window.visible || !anchor || _window.attachedSheet) return NO;
     NSString *text = body.length ? [NSString stringWithFormat:@"%@\n%@", title, body] : title;
-    NSTextField *label = [NSTextField wrappingLabelWithString:text];
-    CGFloat width = MIN(NSWidth(anchor.bounds) / 2, label.intrinsicContentSize.width);
-    if (width <= 0) return NO;
-    NSSize size = [label sizeThatFits:NSMakeSize(ceil(width), CGFLOAT_MAX)];
+    // Measure a non-wrapping label first. A wrapping field's intrinsic width
+    // may round down by a fraction and push the last CJK glyph onto a new line.
+    NSTextField *label = [NSTextField labelWithString:text];
+    CGFloat limit = MIN(420, floor(NSWidth(anchor.bounds) - 48));
+    if (limit < 64) return NO;
+    CGFloat width = MAX(64, ceil(label.intrinsicContentSize.width) + 4);
+    if (width <= limit && [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound) {
+        label.maximumNumberOfLines = 1;
+        label.alignment = NSTextAlignmentCenter;
+    } else {
+        label = [NSTextField wrappingLabelWithString:text];
+        width = MIN(limit, MAX(128, width));
+        label.preferredMaxLayoutWidth = width;
+    }
+    NSSize size = [label sizeThatFits:NSMakeSize(width, CGFLOAT_MAX)];
     if (size.height > NSHeight(anchor.bounds) / 3) return NO;
     NSViewController *controller = [NSViewController new];
-    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, ceil(width)+24, ceil(size.height)+16)];
+    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width+24, ceil(size.height)+16)];
     label.frame = NSInsetRect(content.bounds, 12, 8);
     [content addSubview:label];
     controller.view = content;

@@ -31,6 +31,53 @@ static void checkSwitch(NSWindow *window) {
     [web removeFromSuperview];
 }
 
+static void pumpUntil(BOOL (^ready)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!ready() && deadline.timeIntervalSinceNow>0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.04]];
+    assert(ready());
+}
+static BOOL webSheet(WKWebView *web, NSString *token, NSString *operation) {
+    NSDictionary *args = @{@"token":token,@"operation":operation,@"width":@720,@"height":@420,@"title":@"任务工具"};
+    NSData *data=[NSJSONSerialization dataWithJSONObject:args options:0 error:nil];
+    return ops_web_sheet((__bridge void *)web,[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String);
+}
+static void checkWebSheet(NSWindow *w) {
+    WKWebView *web=[[WKWebView alloc] initWithFrame:w.contentView.bounds];
+    [w.contentView addSubview:web];
+    NSString *a = NSUUID.UUID.UUIDString, *b = NSUUID.UUID.UUIDString;
+    NSString *page=[NSString stringWithFormat:@"<!doctype html><script>for(const id of ['%@','%@'])addEventListener('ops-sheet-open-'+id,e=>{e.preventDefault();const p=e.detail;window[id]=p;p.document.body.innerHTML='<input value=untouched>';});</script>",a,b];
+    [web loadHTMLString:page baseURL:[NSURL URLWithString:@"https://example.invalid/"]];
+    pumpUntil(^BOOL{return !web.loading;});
+    id<WKUIDelegate> original=web.UIDelegate;
+    assert(!webSheet(web,@"bad",@"open"));
+    assert(webSheet(web,a,@"open"));
+    pumpUntil(^BOOL{return web.UIDelegate==original;});
+    assert(webSheet(web,a,@"present"));
+    NSWindow *parent = w.attachedSheet;
+    assert([parent isKindOfClass:NSPanel.class] && [parent.contentView isKindOfClass:WKWebView.class]);
+    assert(opsDialogControls(w).window==parent && NSWidth(parent.contentView.frame)==720);
+    assert(webSheet(web,a,@"resize"));
+    assert(webSheet(web,b,@"open"));
+    pumpUntil(^BOOL{return web.UIDelegate==original;});
+    assert(webSheet(web,b,@"present"));
+    assert(opsDialogControls(parent).window==parent.attachedSheet && parent.attachedSheet);
+    assert(webSheet(web,b,@"close"));
+    pumpUntil(^BOOL{return !parent.attachedSheet;});
+    __block BOOL intact = NO;
+    [web evaluateJavaScript:[NSString stringWithFormat:@"window['%@'].document.querySelector('input').value",a]
+        completionHandler:^(id value,NSError *error){intact=[value isEqual:@"untouched"];}];
+    pumpUntil(^BOOL{return intact;});
+    assert(webSheet(web,a,@"close"));
+    // A follow-up dialog can be opened in the same event as the dismissal.
+    assert(webSheet(web,b,@"open"));
+    pumpUntil(^BOOL{return web.UIDelegate==original;});
+    assert(webSheet(web,b,@"present"));
+    pumpUntil(^BOOL{return [w.attachedSheet.identifier isEqual:b];});
+    assert(webSheet(web,b,@"close"));
+    pumpUntil(^BOOL{return w.attachedSheet==nil && ![objc_getAssociatedObject(web,&sheetOwnersKey) count];});
+    [web removeFromSuperview];
+}
 int main() {
   @autoreleasepool {
     [NSApplication sharedApplication];
@@ -333,10 +380,19 @@ int main() {
     NSResponder *previous = w.firstResponder;
     assert(([shell update:@{@"kind":@"toast",@"title":@"已复制",@"copy":@YES}]));
     assert([shell.banner isKindOfClass:NSPopover.class] && shell.banner.shown);
-    assert(shell.banner.contentSize.width < 140 && shell.banner.contentSize.height > 16);
+    NSTextField *feedback = (id)shell.banner.contentViewController.view.subviews.firstObject;
+    assert(feedback.maximumNumberOfLines == 1 && feedback.alignment == NSTextAlignmentCenter);
+    assert(NSWidth(feedback.frame) >= feedback.intrinsicContentSize.width);
+    assert(shell.banner.contentSize.width < 140 && shell.banner.contentSize.height < 42);
     assert(w.firstResponder == previous);
     [shell.bannerTimer fire];
     assert(!shell.banner && !shell.bannerTimer);
+    assert(([shell update:@{@"kind":@"toast",@"title":@"Copied",@"copy":@YES}]));
+    feedback = (id)shell.banner.contentViewController.view.subviews.firstObject;
+    assert(feedback.maximumNumberOfLines == 1 && NSWidth(feedback.frame) >= feedback.intrinsicContentSize.width);
+    assert(([shell update:@{@"kind":@"toast",@"title":@"Details",@"body":@"A longer message with details"}]));
+    assert(shell.banner.contentSize.height > 42);
+    [shell closeBanner];
     assert(([shell update:@{@"kind":@"picker",@"token":@"pick",@"x":@100,@"y":@110,@"width":@60,@"height":@32,
         @"search":@"Search",@"empty":@"None", @"rows":@[@{@"id":@"0",@"label":@"First",@"match":@"First"},
         @{@"id":@"1",@"label":@"Second",@"match":@"Second 第二"}],@"buttons":@[@{@"id":@"all",@"label":@"All"}]}]));
@@ -389,6 +445,7 @@ int main() {
     [shell refreshAssistant];
     assert(![shell.overview.string isEqual:@"test"]);
     checkSwitch(w);
+    checkWebSheet(w);
     [w orderOut:nil];
     NSLog(@"AppKit checks complete");
   }

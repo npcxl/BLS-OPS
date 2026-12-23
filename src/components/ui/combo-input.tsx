@@ -1,3 +1,4 @@
+import { useSuggestionPopover } from "@/platform/macos/suggestions";
 import { choiceMenu } from "@/platform/macos/controls";
 /**
  * 可输入下拉（combobox）：文本输入框 + 候选列表。
@@ -188,6 +189,7 @@ export function ComboInput({
     setActiveIndex((current) => (current + delta + visible.length) % visible.length);
   };
 
+  const popover = useSuggestionPopover(listRef, rootRef, open && position ? "combo" : null, () => setOpen(false));
   const menu = open && position && (
     <div
       ref={listRef}
@@ -206,6 +208,7 @@ export function ComboInput({
         boxShadow:
           "0 14px 36px -10px rgb(0 0 0 / 0.28), 0 2px 8px -1px rgb(0 0 0 / 0.1)",
       }}
+      {...popover}
       // 面板内的按键交给输入框处理：焦点始终留在输入框，用户接着打字不会丢。
       onMouseDown={(event) => event.preventDefault()}
     >
@@ -320,7 +323,7 @@ export function ComboInput({
         />
       </button>
 
-      {menu ? createPortal(menu, document.body) : null}
+      {popover ? menu : menu ? createPortal(menu, document.body) : null}
     </div>
   );
 }

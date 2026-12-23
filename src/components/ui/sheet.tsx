@@ -1,3 +1,5 @@
+import { DialogHost } from "@/platform/macos/DialogHost";
+import { onMac } from "@/platform/macos/bridge";
 import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -99,10 +101,10 @@ export function Sheet({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, requestClose, layer.id]);
 
-  if (!render) return null;
+  if (onMac() ? !open : !render) return null;
 
   return createPortal(
-    <div
+    <DialogHost dismiss={requestClose} closeOnBackdrop={closeOnBackdrop}
       className={cn(
         "fixed inset-0 flex justify-end bg-black/24",
         exiting ? "opacity-0 transition-opacity duration-150" : "overlay-scrim",
@@ -124,8 +126,8 @@ export function Sheet({
         aria-busy={busy || undefined}
         tabIndex={-1}
         className={cn(
-          "page-overlay-surface h-full max-w-full outline-none",
-          exiting ? "translate-x-3 opacity-0 transition-[opacity,transform] duration-150" : "overlay-enter",
+          onMac() ? "flex h-[90vh] flex-col overflow-hidden outline-none" : "page-overlay-surface h-full max-w-full outline-none",
+          onMac() ? undefined : exiting ? "translate-x-3 opacity-0 transition-[opacity,transform] duration-150" : "overlay-enter",
         )}
         style={{ width: `min(${width}px, 94vw)` }}
       >
@@ -163,7 +165,7 @@ export function Sheet({
 
         {footer && <div className="page-overlay-footer">{footer}</div>}
       </div>
-    </div>,
+    </DialogHost>,
     document.body,
   );
 }

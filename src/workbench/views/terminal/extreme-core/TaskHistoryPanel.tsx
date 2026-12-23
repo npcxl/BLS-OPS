@@ -1,3 +1,5 @@
+import { DialogHost } from "@/platform/macos/DialogHost";
+import { onMac } from "@/platform/macos/bridge";
 import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { nativeReady } from "@/platform/macos/bridge";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -251,7 +253,7 @@ export function TaskHistoryPanel({
   if (!open) return null;
 
   return createPortal(
-    <div
+    <DialogHost dismiss={onClose}
       className="fixed inset-0 flex items-center justify-center bg-black/40 px-4 py-6"
       style={{ zIndex: layer.zIndex }}
       onMouseDown={onClose}
@@ -262,7 +264,7 @@ export function TaskHistoryPanel({
         aria-modal="true" data-toolbar-transient={nativeReady() ? "" : undefined}
         aria-label={t("任务历史")}
         tabIndex={-1}
-        className="page-overlay-surface flex h-[82vh] max-h-[82vh] w-[min(980px,94vw)] flex-col outline-none"
+        className={cn(!onMac() && "page-overlay-surface", "flex h-[82vh] max-h-[82vh] w-[min(980px,94vw)] flex-col outline-none")}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="page-overlay-header items-center">
@@ -607,7 +609,7 @@ export function TaskHistoryPanel({
           </div>
         </div>
       </div>
-    </div>,
+    </DialogHost>,
     document.body,
   );
 }

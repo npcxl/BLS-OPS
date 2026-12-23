@@ -1,3 +1,4 @@
+import { DialogHost } from "@/platform/macos/DialogHost";
 import { macMenu, nativeReady, onMac } from "@/platform/macos/bridge";
 import { previewAttachment } from "@/platform/macos/files";
 import { useEffect, useRef, useState } from "react";
@@ -94,11 +95,12 @@ function ImageLightbox({
   }, [onClose]);
 
   return createPortal(
+    <DialogHost dismiss={onClose} unwrapped>
     <div
       role="dialog"
       aria-modal="true"
       aria-label={alt}
-      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 backdrop-blur-xs select-none"
+      className={onMac() ? "relative flex h-[90vh] w-[92vw] items-center justify-center overflow-hidden select-none" : "fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 backdrop-blur-xs select-none"}
       onClick={onClose}
       onWheel={(event) => {
         event.preventDefault();
@@ -147,7 +149,7 @@ function ImageLightbox({
 
       {/* 底部缩放工具条 */}
       <div
-        className="fixed bottom-6 left-1/2 z-[1001] flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-black/70 px-2 py-1 text-12 text-white shadow-lg backdrop-blur-md"
+        className={onMac() ? "absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-1" : "fixed bottom-6 left-1/2 z-[1001] flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-black/70 px-2 py-1 text-12 text-white shadow-lg backdrop-blur-md"}
         onClick={(event) => event.stopPropagation()}
       >
         <button
@@ -184,7 +186,8 @@ function ImageLightbox({
           <X size={14} />
         </button>
       </div>
-    </div>,
+    </div>
+    </DialogHost>,
     document.body,
   );
 }

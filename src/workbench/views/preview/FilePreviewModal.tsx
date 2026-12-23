@@ -1,3 +1,5 @@
+import { DialogHost } from "@/platform/macos/DialogHost";
+import { onMac } from "@/platform/macos/bridge";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@iconify/react";
@@ -221,7 +223,7 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
       : null;
 
   return createPortal(
-    <div
+    <DialogHost filePanel dismiss={onClose}
       className={cn(
         "fixed inset-0 flex items-center justify-center bg-black/40 px-4 py-6",
         exiting ? "opacity-0 transition-opacity duration-150" : "overlay-scrim",
@@ -236,8 +238,8 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
         aria-label={name}
         tabIndex={-1}
         className={cn(
-          "page-overlay-surface h-[88vh] max-h-[88vh] w-[min(1100px,94vw)] outline-none",
-          exiting
+          onMac() ? "flex flex-col overflow-hidden outline-none" : "page-overlay-surface h-[88vh] max-h-[88vh] w-[min(1100px,94vw)] outline-none",
+          onMac() ? undefined : exiting
             ? "opacity-0 translate-y-2 scale-[0.985] transition-[opacity,transform] duration-150 ease-out"
             : "overlay-enter",
         )}
@@ -331,7 +333,7 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
           </PageStatusBar>
         )}
       </div>
-    </div>,
+    </DialogHost>,
     document.body,
   );
 }

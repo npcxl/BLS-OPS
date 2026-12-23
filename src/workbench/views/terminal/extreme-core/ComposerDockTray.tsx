@@ -1,3 +1,5 @@
+import { onMac } from "@/platform/macos/bridge";
+import { DialogHost } from "@/platform/macos/DialogHost";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -465,11 +467,13 @@ export function ComposerDockTray({
   return (
     <div ref={notesWrapRef} className="extreme-core-send-queue relative w-full shrink-0">
       {notesOpen && hasPlanNotes && (
+        <DialogHost unwrapped dismiss={() => setNotesOpen(false)}>
         <div
           role="dialog"
           aria-label={t("任务说明")}
           data-testid="dock-plan-notes-popover"
-          className="absolute bottom-full right-0 z-30 mb-1.5 w-[min(380px,calc(100%-8px))] rounded-xl border border-line/60 bg-surface-1/95 p-3 shadow-lg backdrop-blur-md"
+          aria-modal={onMac() || undefined}
+          className={onMac() ? "w-[min(380px,94vw)] p-3" : "absolute bottom-full right-0 z-30 mb-1.5 w-[min(380px,calc(100%-8px))] rounded-xl border border-line/60 bg-surface-1/95 p-3 shadow-lg backdrop-blur-md"}
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-11 font-medium text-fg">
@@ -506,6 +510,7 @@ export function ComposerDockTray({
             )}
           </div>
         </div>
+        </DialogHost>
       )}
       <div
         className="extreme-core-queue-tray overflow-hidden rounded-xl border border-line/55 bg-surface-1/95 backdrop-blur-md"

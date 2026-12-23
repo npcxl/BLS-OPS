@@ -17,6 +17,7 @@ import {
 } from "@/api/ops-api";
 import type { EditorLanguage } from "@/lib/file-kind";
 import { formatSize } from "@/lib/format";
+import { onMac } from "@/platform/macos/bridge";
 import { isMacOS } from "@/lib/platform";
 import { editorCursorTheme, useEditorTheme } from "@/lib/cm-theme";
 import { opsSearch } from "@/lib/cm-search";
@@ -102,6 +103,7 @@ export default function FileEditorModal({
   const viewRef = useRef<EditorView | null>(null);
   // 巡检模式：可以看、可以搜，但不能写回。
   const inspection = useInspectionMode();
+  const nativeSheet = onMac();
   const handleCreateEditor = useCallback((view: EditorView) => {
     viewRef.current = view;
   }, []);
@@ -265,6 +267,7 @@ export default function FileEditorModal({
     <Modal
       open
       busy={saving}
+      filePanel
       size="xl"
       title={name}
       description={path}
@@ -312,7 +315,7 @@ export default function FileEditorModal({
         </>
       }
     >
-      <div className="flex min-h-0 flex-col gap-2">
+      <div className={nativeSheet ? "flex h-full min-h-0 flex-col gap-2" : "flex min-h-0 flex-col gap-2"}>
         {content === null && !error && (
           <div className="flex items-center justify-center gap-2 py-10 text-12 text-fg-subtle">
             <Loader2 size={14} className="animate-spin" />
@@ -328,7 +331,9 @@ export default function FileEditorModal({
         {notice && <p className="text-11 leading-relaxed text-success">{notice}</p>}
         {content !== null && (
           <div
-            className="relative overflow-hidden rounded-control border border-line"
+            className={nativeSheet
+              ? "relative min-h-0 flex-1 overflow-hidden rounded-control border border-line"
+              : "relative overflow-hidden rounded-control border border-line"}
             onKeyDown={(event) => {
               if (comboFromKey(event) === SAVE_COMBO) {
                 event.preventDefault();
@@ -347,7 +352,8 @@ export default function FileEditorModal({
           >
             <CodeMirror
               value={content}
-              height="52vh"
+              className={nativeSheet ? "h-full" : undefined}
+              height={nativeSheet ? "100%" : "52vh"}
               theme={theme}
               extensions={extensions}
               basicSetup={EDITOR_BASIC_SETUP}

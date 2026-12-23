@@ -9,6 +9,7 @@ static MAIN: OnceLock<tauri::AppHandle> = OnceLock::new();
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
     fn ops_install(window: *mut c_void, callback: extern "C" fn(*const c_char)) -> bool;
+    fn ops_web_sheet(web: *mut c_void, payload: *const c_char) -> bool;
     fn ops_update(payload: *const c_char) -> bool;
 }
 
@@ -56,10 +57,25 @@ pub fn install(app: &tauri::App) -> bool {
     unsafe { ops_install(handle, event) }
 }
 
+// Use the verified caller's WebView, not the first WKWebView in the
+// NSWindow (which may be a remote browser or preview).
+pub(crate) async fn web_sheet(view: Webview, payload: serde_json::Value) -> Result<bool, String> {
+    let request = CString::new(payload.to_string()).map_err(|e| e.to_string())?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    view.with_webview(move |platform| {
+        let _ = tx.send(unsafe { ops_web_sheet(platform.inner(), request.as_ptr()) });
+    })
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn mac_ui(view: Webview, payload: serde_json::Value) -> Result<bool, String> {
     if !is_main(&view) {
         return Err("main window only".into());
+    }
+    if payload["kind"] == "webSheet" {
+        return web_sheet(view, payload).await;
     }
     let request = CString::new(payload.to_string()).map_err(|e| e.to_string())?;
     let (tx, rx) = tokio::sync::oneshot::channel();

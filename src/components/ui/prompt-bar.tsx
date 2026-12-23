@@ -1,4 +1,6 @@
-import { nativeReady } from "@/platform/macos/bridge";
+import { DialogHost } from "@/platform/macos/DialogHost";
+import { useSuggestionPopover } from "@/platform/macos/suggestions";
+import { usesMacPresentation } from "@/platform/macos/presentation";
 import { pickRows } from "@/platform/macos/pickers";
 /*
  * 官方 React Bits Prompt Bar（PromptBar-TS-TW）。
@@ -643,8 +645,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const stepAt = (i: number) => `calc(${EDGE}px + (100% - ${EDGE * 2}px) * ${i / Math.max(1, efforts.length - 1)})`;
   const fillAt = (i: number) => (i === efforts.length - 1 ? '100%' : `calc(${stepAt(i)} + ${EDGE}px)`);
 
-  const pick = (row: Row) => {
-    if (open === 'model') {
+  const pick = (row: Row, kind = open) => {
+    if (kind === 'model') {
       if (modelValue === undefined) setModelKey(row.key);
       latest.current.onModelChange?.(
         models.find(item => item.key === row.key) ?? { key: row.key, name: row.name, tag: row.tag }
@@ -663,7 +665,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         if (!files) return;
         setAttachments(a => [...a, ...(Array.isArray(files) ? files : [files])]);
       });
-    } else if (open === 'at') {
+    } else if (kind === 'at') {
       setDraft(`${head}@${row.name} `);
     } else {
       setDraft(`${head}${row.name} `);
@@ -776,6 +778,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
   };
 
+  const suggestions = useSuggestionPopover(choiceMenuRef, rootRef,
+    open === 'at' || open === 'slash' ? open : null, closeMenus);
+
   return (
     <div
       ref={rootRef}
@@ -795,7 +800,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
       }
     >
       <style>{STYLE}</style>
-      {open ? (
+      {open === 'model' && renderModelMenu && usesMacPresentation() ? (
+        <DialogHost dismiss={closeMenus}>
+          <div role="dialog" aria-modal="true" aria-label={t("Models")} className="max-h-[85vh] w-[min(688px,94vw)] overflow-auto">
+            {renderModelMenu(() => { closeMenus(); focusInput(); })}
+          </div>
+        </DialogHost>
+      ) : open ? (
         <div
           key={open}
           ref={choiceMenuRef}
@@ -822,6 +833,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   : t('Effort')
           }
           data-kind={open}
+          {...suggestions}
         >
           {open === 'model' && renderModelMenu ? renderModelMenu(() => {
             closeMenus();
@@ -1062,10 +1074,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
               aria-expanded={plusOpen}
               data-on={plusOpen ? '' : undefined}
               onMouseDown={e => e.preventDefault()}
-              onClick={() => {
+              onClick={event => {
                 setModelOpen(false);
                 setEffortOpen(false);
                 setActive(0);
+                if (sources.length && choiceMenu(event.currentTarget, sources.map(item => ({
+                  label: item.name, subtitle: item.description, select: () => pick(item, 'at'),
+                })), () => setPlusOpen(true))) return;
                 setPlusOpen(v => !v);
                 focusInput();
               }}
@@ -1089,7 +1104,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
                 setDismissed(true);
-                if (!modelOpen && renderModelMenu && nativeReady() && pickRows(
+                if (!modelOpen && renderModelMenu && usesMacPresentation() && pickRows(
                   modelButtonRef.current, t("搜索模型…"),
                   models.map(item => ({
                     label: item.name, hint: item.tag, checked: model?.key === item.key,

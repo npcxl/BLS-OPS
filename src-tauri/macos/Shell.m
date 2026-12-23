@@ -111,6 +111,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @end
 static OpsShell *shell;
 #import "Dock.h"
+#import "WebSheet.h"
 
 @implementation OpsShell
 #include "Segments.h"
@@ -653,6 +654,11 @@ static OpsShell *shell;
 }
 - (BOOL)update:(NSDictionary *)d {
     NSString *kind = d[@"kind"];
+    OpsShell *dialog = opsDialogControls(_window);
+    if (dialog && [@[@"context",@"picker",@"nameInput",@"dateInput",@"creation",@"alert",
+                      @"cancelSheet",@"messageSheet",@"updateAlert",@"toast",@"preview",@"attachmentImage"] containsObject:kind]) {
+        return [dialog update:d];
+    }
     if ([kind isEqual:@"preferences"]) {
         if (_window.attachedSheet) return NO;
         if (!_preferences) _preferences = [OpsPreferences new];

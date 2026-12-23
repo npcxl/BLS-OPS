@@ -1,3 +1,4 @@
+import { DialogHost } from "@/platform/macos/DialogHost";
 import { onMac } from "@/platform/macos/bridge";
 import { NotificationSurface } from "@/components/ui/notification-surface";
 import { useCallback, useId, useRef } from "react";
@@ -39,6 +40,8 @@ interface ModalProps {
   size?: ModalSize;
   /** Opt-in viewport layout; existing form dialogs retain their dimensions. */
   fullscreen?: boolean;
+  /** Use the same native sheet dimensions as FilePreviewModal. */
+  filePanel?: boolean;
   /**
    * 扁平卡片外观（确认框用）：无描边与分隔线、12px 圆角、更宽的留白、
    * 标题放大一号，且不显示右上角关闭键（用底部的取消按钮 / Esc）。
@@ -80,6 +83,7 @@ export function Modal({
   width,
   size = "md",
   fullscreen = false,
+  filePanel = false,
   bare = false,
   headerPrefix,
   className,
@@ -110,10 +114,10 @@ export function Modal({
     onRequestClose: requestClose,
   });
 
-  if (!render) return null;
+  if (onMac() ? !open : !render) return null;
 
   return createPortal(
-    <div
+    <DialogHost filePanel={filePanel} fitContent={!fullscreen} dismiss={requestClose} closeOnBackdrop={closeOnBackdrop}
       className={cn(
         "fixed inset-0 flex items-center justify-center bg-black/28 px-4 backdrop-blur-[2px]",
         exiting ? "opacity-0 transition-opacity duration-150" : "overlay-scrim",
@@ -141,8 +145,8 @@ export function Modal({
           "flex max-h-[85vh] flex-col overflow-hidden outline-none",
           // 两类弹窗共用同一档圆角（12px），区别只在投影与留白：
           // 普通弹窗是玻璃面板，确认框是一张干净卡片。
-          "rounded-panel",
-          bare ? "dialog-plain" : "glass-panel-strong",
+          !onMac() && "rounded-panel",
+          onMac() ? undefined : bare ? "dialog-plain" : "glass-panel-strong",
           className,
           onMac() ? undefined : exiting
             ? "opacity-0 translate-y-2 scale-[0.985] transition-[opacity,transform] duration-150 ease-out"
@@ -155,6 +159,7 @@ export function Modal({
         <div
           className={cn(
             "flex items-start",
+            filePanel && onMac() && "shrink-0",
             bare ? "gap-3 px-6 pb-1 pt-6" : "gap-2 px-5 pb-2 pt-4",
           )}
         >
@@ -214,6 +219,7 @@ export function Modal({
           <div
             className={cn(
               "flex shrink-0 items-center justify-end gap-2",
+              filePanel && onMac() && "flex-wrap",
               bare ? "px-6 pb-6 pt-1" : "px-5 pb-4 pt-2",
             )}
           >
@@ -221,7 +227,7 @@ export function Modal({
           </div>
         )}
       </div>
-    </div>,
+    </DialogHost>,
     document.body,
   );
 }

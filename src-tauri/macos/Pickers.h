@@ -31,6 +31,14 @@
     [self finish:[NSString stringWithFormat:@"budget:%ld",(long)button.indexOfSelectedItem]];
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _visible.count; }
+- (NSTableRowView *)tableView:(NSTableView *)table rowViewForRow:(NSInteger)row {
+    OpsRoundedRowView *view = [table makeViewWithIdentifier:@"opsRow" owner:self];
+    if (!view) {
+        view = [OpsRoundedRowView new];
+        view.identifier = @"opsRow";
+    }
+    return view;
+}
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)col row:(NSInteger)row {
     NSDictionary *r = _visible[row];
     NSString *title = [r[@"label"] isKindOfClass:NSString.class] ? r[@"label"] : @"";
@@ -47,7 +55,7 @@
     rowView.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     rowView.alignment = NSLayoutAttributeCenterY;
     rowView.spacing = 8;
-    rowView.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
+    rowView.edgeInsets = NSEdgeInsetsMake(0, 10, 0, 10);
     [rowView addArrangedSubview:label];
 
     NSView *spacer = [NSView new];

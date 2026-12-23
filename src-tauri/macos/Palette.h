@@ -92,6 +92,14 @@
     }
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _results.count; }
+- (NSTableRowView *)tableView:(NSTableView *)table rowViewForRow:(NSInteger)row {
+    OpsRoundedRowView *view = [table makeViewWithIdentifier:@"opsSearchRow" owner:self];
+    if (!view) {
+        view = [OpsRoundedRowView new];
+        view.identifier = @"opsSearchRow";
+    }
+    return view;
+}
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     OpsSearchCell *cell = [table makeViewWithIdentifier:column.identifier owner:self];
     if (!cell) {

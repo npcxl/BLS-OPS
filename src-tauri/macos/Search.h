@@ -5,6 +5,21 @@
 - (BOOL)acceptsFirstResponder { return NO; }
 @end
 
+// Shared rounded selection row view for native pickers and global search.
+@interface OpsRoundedRowView : NSTableRowView
+@end
+@implementation OpsRoundedRowView
+- (void)drawSelectionInRect:(NSRect)dirtyRect {
+    if (self.selectionHighlightStyle == NSTableViewSelectionHighlightStyleNone) return;
+    NSRect rect = NSInsetRect(self.bounds, 2, 1);
+    [[NSColor.labelColor colorWithAlphaComponent:0.08] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:8 yRadius:8] fill];
+}
+- (NSBackgroundStyle)interiorBackgroundStyle {
+    return NSBackgroundStyleNormal;
+}
+@end
+
 // One shared geometry for the icon, text baseline and trailing category.
 // Reusable views avoid allocating labels while navigating large catalogs.
 @interface OpsSearchCell : NSTableCellView

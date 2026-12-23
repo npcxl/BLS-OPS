@@ -26,7 +26,8 @@ function when(time: number) {
   return new Date(time).toLocaleString();
 }
 
-export function TaskToolsButton({ expanded, count = 0, onClick }: {
+export function TaskToolsButton({ expanded, count = 0, inComposer = false, onClick }: {
+  inComposer?: boolean;
   expanded: boolean;
   count?: number;
   onClick: () => void;
@@ -35,13 +36,16 @@ export function TaskToolsButton({ expanded, count = 0, onClick }: {
   return (
     <button
       type="button"
-      className="relative grid size-8 shrink-0 place-items-center rounded-lg text-fg-muted hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-fg/10"
+      className={`relative grid ${inComposer ? "size-7" : "size-8"} shrink-0 place-items-center rounded-lg text-fg-muted hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-fg/10`}
       aria-label={l("任务工具", "Task tools")}
       title={l("任务工具", "Task tools")}
       data-testid="sidebar-task-tools"
       aria-haspopup="dialog"
       aria-expanded={expanded}
-      onClick={onClick}
+      onClick={event => {
+        if (inComposer) event.stopPropagation(); // PromptBar otherwise refocuses its textarea.
+        onClick();
+      }}
     >
       <Workflow size={16} aria-hidden="true" />
       {!!count && <span className="absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-fg px-1 text-10 leading-[14px] text-surface-1">{count}</span>}

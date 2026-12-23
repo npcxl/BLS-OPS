@@ -3253,6 +3253,19 @@ export function ExtremeCoreView() {
   const toolJobCount = taskTools.jobs.filter(job => ["armed", "missed", "failed"].includes(job.state)).length;
   if (!active) return null;
 
+  const toolsInComposer = isMacOS();
+  const taskToolsButton = !mainView && (!databaseOpen || database) ? (
+    <TaskToolsButton
+      inComposer={toolsInComposer}
+      expanded={databaseOpen ? Boolean(database && databaseToolsOwner === database.owner) : !!taskTools.panel}
+      count={databaseOpen ? 0 : toolJobCount}
+      onClick={() => {
+        if (databaseOpen && database) setDatabaseToolsOwner(database.owner);
+        else taskTools.open(toolJobCount ? "library" : "tasks");
+      }}
+    />
+  ) : null;
+
   return (
     /* 主题提在根节点：气泡、输入、附件、弹窗共用同一套深色 token。 */
     <ConfigProvider theme={antdThemeFor(dark)}>
@@ -3540,7 +3553,7 @@ export function ExtremeCoreView() {
            */}
           <div ref={chatContentRef} className={cn("extreme-core-chat-content relative flex min-h-0 min-w-0 w-full flex-1 flex-col", mainView && "hidden")}>
           {/*
-           * 断连与重连反馈：新任务居中展示，已有对话置于右上角；任务工具统一放在右上角。
+           * 断连与重连反馈：新任务居中展示，已有对话置于右上角。
            */}
           {databaseOpen ? (
             !welcome && (
@@ -3548,15 +3561,7 @@ export function ExtremeCoreView() {
                 task={database}
                 toggle={togglePane}
                 paneShown={paneShown}
-                trailing={
-                  !mainView && database ? (
-                    <TaskToolsButton
-                      expanded={databaseToolsOwner === database.owner}
-                      count={0}
-                      onClick={() => setDatabaseToolsOwner(database.owner)}
-                    />
-                  ) : null
-                }
+                trailing={toolsInComposer ? null : taskToolsButton}
               />
             )
           ) : (
@@ -3575,16 +3580,9 @@ export function ExtremeCoreView() {
               onSelectServer={() => openContentPage("new-task")}
             />
           )}
-          {!mainView && (!databaseOpen || welcome) && (!databaseOpen || database) && (
+          {!toolsInComposer && taskToolsButton && (!databaseOpen || welcome) && (
             <div className="pointer-events-auto absolute right-3 top-2.5 z-20">
-              <TaskToolsButton
-                expanded={databaseOpen ? Boolean(database && databaseToolsOwner === database.owner) : !!taskTools.panel}
-                count={databaseOpen ? 0 : toolJobCount}
-                onClick={() => {
-                  if (databaseOpen && database) setDatabaseToolsOwner(database.owner);
-                  else taskTools.open(toolJobCount ? "library" : "tasks");
-                }}
-              />
+              {taskToolsButton}
             </div>
           )}
           {/*
@@ -3777,6 +3775,7 @@ export function ExtremeCoreView() {
           {database && <DatabaseApproval task={database} />}
           {workActions.review}
           <ComposerPanel
+            taskTools={toolsInComposer ? taskToolsButton : null}
             databasePermissions={databaseOpen ? <DatabasePermissions key={workspaceId} task={database}/> : undefined}
             extraCommands={databaseOpen ? [
               { key: "query", name: t("新建查询"), action: () => { database?.newQuery(); setPaneView("split"); } },

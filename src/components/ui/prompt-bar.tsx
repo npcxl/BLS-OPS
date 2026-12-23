@@ -142,6 +142,7 @@ export interface PromptBarProps {
   modelIcon?: ReactNode;
   efforts?: string[];
   effortHint?: string;
+  afterEffort?: ReactNode;
   defaultEffort?: string;
   /** 受控思考强度标签；不传时组件内部维护。 */
   effortValue?: string;
@@ -289,6 +290,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   modelIcon,
   efforts = DEFAULT_EFFORTS,
   effortHint,
+  afterEffort,
   defaultEffort = '',
   effortValue,
   onEffortChange,
@@ -1145,6 +1147,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
               <span>{level}</span>
             </button>
           ) : null}
+          {afterEffort}
           <span className="relative h-6 min-w-0 flex-auto">{feedback}</span>
           {trailing}
           {onDictate ? (

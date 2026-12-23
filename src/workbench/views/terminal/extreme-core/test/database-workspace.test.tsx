@@ -5,10 +5,11 @@ import { databaseApi, opsApi } from "@/api/ops-api";
 import type { DatabaseProfile, DbSessionInfo } from "@/api/types/database";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { i18n } from "@/i18n";
+import * as platform from "@/lib/platform";
 import { ExtremeCoreView } from "../ExtremeCoreView";
 import { readWorkspaces, writeWorkspaces } from "../workspace-history";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null), Channel: class {} }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn(async () => null), Channel: class {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
@@ -282,6 +283,48 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     holder.remove();
     useExtremeStore.setState(before, true);
     await i18n.changeLanguage(lang);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["mac", "win"])("%s 服务器和数据库对话都只显示一个任务工具入口", async os => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(platform, "isMacOS").mockReturnValue(os === "mac");
+  const state = useExtremeStore.getState;
+  const before = state();
+  const holder = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(holder);
+  const db = { id: "tools-db", name: "tools", engine: "sqlite", engine_options: { path: "tools.db" } } as DatabaseProfile;
+  vi.spyOn(databaseApi, "getProfile").mockResolvedValue(db);
+  vi.spyOn(databaseApi, "chatConnect").mockResolvedValue({ profile_id: db.id, session_id: "tools" } as DbSessionInfo);
+  vi.spyOn(databaseApi, "disconnect").mockResolvedValue();
+  vi.spyOn(databaseApi, "databases").mockResolvedValue([]);
+  const checkPosition = () => {
+    const buttons = holder.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-task-tools"]');
+    expect(buttons).toHaveLength(1);
+    if (os === "mac") expect(holder.querySelector("[data-prompt-effort]")?.nextElementSibling).toBe(buttons[0]);
+    else expect(buttons[0].closest("[data-extreme-composer]")).toBeNull();
+    return buttons[0];
+  };
+  try {
+    useExtremeStore.setState({ workspaces: [], workspaceId: null });
+    state().enter("tools-server", "tools", "tools-ssh");
+    state().ensureWorkspace();
+    await act(async () => root.render(<ExtremeCoreView />));
+    checkPosition();
+    await act(async () => state().pushMessage({ id: "tools-msg", role: "user", text: "logs" }));
+    checkPosition();
+    await act(async () => { state().addDatabaseWorkspace(db.id, db.name); });
+    checkPosition();
+    await act(async () => state().pushMessage({ id: "tools-query", role: "user", text: "tables" }));
+    const button = checkPosition();
+    await act(async () => button.click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+  } finally {
+    await act(async () => root.unmount());
+    holder.remove();
+    useExtremeStore.setState(before, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

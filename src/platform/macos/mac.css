@@ -184,3 +184,22 @@
 :root[data-ops-mac="ready"] select {
   appearance: auto;
 }
+
+/* Keep the answer spacing and keyboard focus, without decorative rules. */
+:root[data-platform="mac"] .extreme-core-message-reply .extreme-core-markdown hr {
+  border: 0;
+}
+:root[data-platform="mac"] .extreme-core-question {
+  border: 0;
+  box-shadow: none;
+}
+:root[data-platform="mac"] .extreme-core-question :is(
+  button[aria-checked], div:has(> button[aria-checked]), kbd, input:not(:focus)
+),
+:root[data-platform="mac"] .extreme-core-question-answered span {
+  border-color: transparent;
+}
+:root[data-platform="mac"] .extreme-core-question > .border-t {
+  border-top: 0;
+  padding-top: 0;
+}

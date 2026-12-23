@@ -51,6 +51,7 @@ import { useCatalogRevision } from "@/stores/ai-model-catalog";
 import { useFreeIds } from "@/stores/free-models";
 
 export interface ComposerPanelProps {
+  taskTools?: React.ReactNode;
   databasePermissions?: React.ReactNode;
   extraCommands?: PromptBarCommand[];
   extraSources?: PromptBarSource[];
@@ -240,7 +241,7 @@ function PermissionSelect({
  * - 选中的模型 / 强度在**发送时**落到 store，`ask` 读最新值发请求。
  */
 export function ComposerPanel({
-  databasePermissions, extraCommands, extraSources,
+  taskTools, databasePermissions, extraCommands, extraSources,
   draft,
   attachmentSendState,
   onDismissAttachmentSend,
@@ -603,6 +604,8 @@ export function ComposerPanel({
         )}
         {reconnectStatus && (
           <div className="mb-1 flex items-center gap-2 rounded-xl border border-accent/15 bg-accent/[0.06] px-3 py-2 text-12 text-accent">
+            {/* The composer fieldset is inert during reconnect. Keep task tools available. */}
+            {taskTools}
             <ChatStatusMark />
             <span role="status" className="min-w-0 flex-1 break-words">{reconnectStatus}</span>
             {busy && <button type="button" className="shrink-0 rounded-md px-2 py-1 text-11 text-fg-muted hover:bg-fg/5" onClick={onCancel}>{t("停止任务")}</button>}
@@ -779,6 +782,7 @@ export function ComposerPanel({
               onClose={close}
             />
           )}
+          afterEffort={reconnectStatus ? null : taskTools}
           efforts={effortChoices.map((choice) => choice.label)}
           effortHint={provider?.supportsReasoning
             ? t("该模型支持思考。服务商未提供可选强度，使用默认值。")

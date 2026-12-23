@@ -1,4 +1,4 @@
-import { simpleMenu } from "@/platform/macos/controls";
+import { permissionMenu, simpleMenu } from "@/platform/macos/controls";
 /**
  * 应用内统一的下拉选择器。
  *
@@ -80,10 +80,12 @@ export function Select({
   tone = "default",
   iconOnly = false,
   menuMinWidth = 180,
+  permissionChoices = false,
   renderValue,
 }: {
   value: string;
   options: SelectOption[];
+  permissionChoices?: boolean;
   onChange: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
@@ -296,6 +298,7 @@ export function Select({
 
   const openMenu = () => {
     if (disabled) return;
+    if (permissionChoices && permissionMenu(buttonRef.current, options, value, i => choose(i), openWebMenu)) return;
     if (!renderValue && tone === "default" && simpleMenu(buttonRef.current, options, value, i => choose(i), openWebMenu)) return;
     openWebMenu();
   };

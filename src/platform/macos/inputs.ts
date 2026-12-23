@@ -1,0 +1,51 @@
+import { useEffect, useRef, useState } from "react";
+import { nativeReady, request } from "./bridge";
+
+type Input = { title: string; hint: string; confirm: string; cancel: string };
+type DateInput = Input & { value: number; locale: string; clear?: string; shortcuts: string[] };
+
+// Don't apply a late sheet response to a different form or a closed editor.
+export function useDateInput() {
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return (button: HTMLButtonElement, input: DateInput, apply: (value: number) => void, fallback: () => void) => {
+    if (!nativeReady()) return fallback();
+    if (pending.current) return;
+    pending.current = true;
+    void request("dateInput", input).then(reply => {
+      pending.current = false;
+      if (!mounted.current || !button.isConnected || button.disabled || reply === "cancel") return;
+      const value = Number(reply.slice(3));
+      if (!/^ok:\d+$/.test(reply) || !Number.isFinite(new Date(value).getTime()) ||
+          (value !== 0 && value <= Date.now()) || (!value && !input.clear)) return fallback();
+      apply(value);
+    });
+  };
+}
+
+export function useNameInput(identity: object, input: Input & { value: string },
+  accept: (text: string) => Promise<boolean>, cancel: () => void) {
+  const [fallback, setFallback] = useState(false);
+  const current = useRef({ input, accept, cancel });
+  current.current = { input, accept, cancel };
+  const enabled = nativeReady() && !fallback;
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    void Promise.resolve().then(async () => {
+      if (!alive) return;
+      const reply = await request("nameInput", current.current.input);
+      if (!alive) return;
+      if (reply === "cancel") return current.current.cancel();
+      // Invalid names and SFTP failures retain the editable form and its error details.
+      if (reply.startsWith("ok:") && await current.current.accept(reply.slice(3))) return;
+      if (alive) setFallback(true);
+    });
+    return () => { alive = false; };
+  }, [enabled, identity]);
+  return enabled;
+}

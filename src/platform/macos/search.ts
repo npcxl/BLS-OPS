@@ -12,7 +12,11 @@ let actions: PaletteAction[] = [];
 let monitorOnly = false;
 export function monitorSearch() {
   const ops = useWorkbenchStore.getState();
-  if (!ops.commandPaletteOpen && !session) {
+  if (session) {
+    session.monitorAfterClose();
+    return;
+  }
+  if (!ops.commandPaletteOpen) {
     monitorOnly = true;
     ops.setCommandPaletteOpen(true);
   }
@@ -21,12 +25,21 @@ export function registerActions(next: PaletteAction[]) {
   actions = next;
 }
 export type Finder = (term: string) => PaletteAction[];
-let session: { query: (value: string) => void; dismiss: () => void; pick: (key: string) => void } | null =
-  null;
+let session: {
+  token: string;
+  query: (value: string, revision: number) => void;
+  dismiss: () => void;
+  monitorAfterClose: () => void;
+  pick: (key: string) => void;
+} | null = null;
 export function searchEvent(event: string) {
-  if (event.startsWith("query:")) session?.query(event.slice(6));
-  if (event.startsWith("pick:")) session?.pick(event.slice(5));
-  if (event === "dismiss") session?.dismiss();
+  const [kind, token, ...parts] = event.split(":");
+  if (!session || token !== session.token) return;
+  if (kind === "query") {
+    const revision = Number(parts.shift());
+    session.query(parts.join(":"), revision);
+  } else if (kind === "pick") session.pick(parts.join(":"));
+  else if (kind === "dismiss") session.dismiss();
 }
 
 function extras() {
@@ -128,8 +141,10 @@ export function useNativeSearch(open: boolean, close: () => void, find?: Finder)
   useEffect(() => {
     if (!open) setFailed(false);
     if (!enabled) return;
+    const token = crypto.randomUUID();
     const focus = document.activeElement;
     let picked = false;
+    let reopenMonitor = false;
     const monitoring = monitorOnly;
     monitorOnly = false;
     const base = [...actions, ...extras()];
@@ -146,24 +161,37 @@ export function useNativeSearch(open: boolean, close: () => void, find?: Finder)
           id: r.id,
           title: r.title,
           category: r.category,
-          matched: n < chats.length,
+          matched: !(monitoring && !term) && n < chats.length,
           match: [r.title, r.category, r.description, ...(r.keywords ?? [])].join(" ").toLowerCase(),
         };
       });
       hits = next;
       return result;
     }
+    let timer: number | undefined;
+    let latest = 0;
     const owner = {
-      query: (query: string) => {
-        void native("results", { query, rows: rows(query) });
+      token,
+      query: (query: string, revision: number) => {
+        if (revision <= latest) return;
+        latest = revision;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (session === owner) void native("results", { token, revision, query, rows: rows(query) });
+        }, 45);
       },
       pick: (key: string) => {
+        if (picked) return;
         const hit = hits.get(key);
         if (hit) {
           picked = true;
           callbacks.current.close();
           hit.onSelect();
         }
+      },
+      monitorAfterClose: () => {
+        reopenMonitor = true;
+        callbacks.current.close();
       },
       dismiss: () => {
         if (picked) return;
@@ -172,13 +200,17 @@ export function useNativeSearch(open: boolean, close: () => void, find?: Finder)
       },
     };
     session = owner;
-    void native("search", { rows: rows("") }).then((ok) => {
+    void native("search", { token, rows: rows("") }).then((ok) => {
       if (!ok && session === owner) setFailed(true);
     });
     return () => {
+      window.clearTimeout(timer);
+      void native("dismiss", { token });
       if (session === owner) {
         session = null;
-        void native("dismiss");
+        if (reopenMonitor) queueMicrotask(() => {
+          if (!session) monitorSearch();
+        });
       }
     };
   }, [enabled, open]);

@@ -63,42 +63,58 @@ export function useSimpleSheet(input: Confirmation) {
   const [fallback, setFallback] = useState(false);
   const current = useRef(input);
   current.current = input;
-  const activeTokenRef = useRef(0);
-  const { title, description, confirm, cancel, danger, consequences } = input;
-  const enabled = input.enabled && nativeReady() && typeof description === "string" && !fallback;
+  const cycle = useRef<symbol | null>(null);
+  const enabled = input.enabled && nativeReady() && typeof input.description === "string" && !fallback;
   useEffect(() => {
-    if (!input.enabled) {
-      activeTokenRef.current += 1;
-      setFallback(false);
-      return;
-    }
-    if (!enabled || typeof description !== "string") return;
-    const runId = ++activeTokenRef.current;
+    if (!input.enabled) setFallback(false);
+    if (!enabled || cycle.current) return;
+    const { title, description, confirm, cancel, consequences, danger } = current.current;
+    if (typeof description !== "string") return;
+    const id = Symbol();
+    cycle.current = id;
     const detail = consequences?.length
       ? `${description}\n\n${consequences.map((item) => `• ${item}`).join("\n")}`
       : description;
-    void request("alert", {
-      title,
-      description: detail,
-      confirm,
-      cancel,
-      danger: Boolean(danger),
-    })
+    // StrictMode can unmount the first effect before the request is dispatched.
+    void Promise.resolve()
+      .then(() => cycle.current === id
+        ? request("alert", { title, description: detail, confirm, cancel, danger: Boolean(danger) })
+        : "")
       .then((reply) => {
-        if (runId !== activeTokenRef.current || !current.current.enabled) return;
-        if (reply === "ok") {
-          current.current.submit();
-        } else if (reply === "cancel") {
-          current.current.close();
-        } else {
-          setFallback(true);
-        }
+        if (cycle.current !== id || !current.current.enabled) return;
+        if (reply === "ok") current.current.submit();
+        else if (reply === "cancel") current.current.close();
+        else setFallback(true);
       })
       .catch(() => {
-        if (runId === activeTokenRef.current) setFallback(true);
+        if (cycle.current === id) setFallback(true);
       });
-    // 仅在弹窗打开周期触发一次，避免父组件重渲染导致叠弹多个原生确认框。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      cycle.current = null;
+    };
   }, [enabled, input.enabled]);
   return enabled;
+}
+
+type Choice = { label: string; danger?: boolean; checked?: boolean; subtitle?: string; symbol?: string; separatorBefore?: boolean;
+  disabled?: boolean; select: () => void };
+export function choiceMenu(button: HTMLElement | null, choices: Choice[], fallback: () => void) {
+  if (!nativeReady() || !button || !choices.length) return false;
+  const rect = button.getBoundingClientRect();
+  void macMenu(choices.flatMap(({ select, separatorBefore, ...option }) => [
+    ...(separatorBefore ? [{ separator: true }] : []),
+    { ...option, onSelect: () => { if (button.isConnected) select(); } },
+  ]), { x: rect.left, y: rect.bottom + 3 }).then(ok => {
+    if (!ok && button.isConnected) fallback();
+  });
+  return true;
+}
+
+export function permissionMenu(button: HTMLElement | null, options: SelectOption[], value: string,
+  select: (i: number) => void, fallback: () => void) {
+  const symbols: Record<string, string> = { readonly: "lock", ask: "shield", full: "exclamationmark.shield", manage: "gearshape" };
+  return choiceMenu(button, options.map((o, index) => ({
+    label: o.label, subtitle: o.description, checked: value === o.value, symbol: symbols[o.value],
+    separatorBefore: o.separatorBefore, disabled: o.disabled, select: () => select(index),
+  })), fallback);
 }

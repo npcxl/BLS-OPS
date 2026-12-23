@@ -1,11 +1,9 @@
 import { useMonitorStore } from "@/stores/monitor-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useExtremeStore } from "@/stores/extreme-store";
-import { useTransferStore } from "@/stores/transfer-store";
 import { useDomainStore } from "@/stores/domain-store";
-import { native, preferences, workIndex } from "./bridge";
+import { native, workIndex } from "./bridge";
 
-const previous = new Map<string, string>();
 export function updateMonitor(zh: boolean) {
   const text = (en: string, cn: string) => (zh ? cn : en);
   const none = text("No data", "暂无数据");
@@ -98,36 +96,10 @@ export function updateMonitor(zh: boolean) {
     text("Recent failures", "最近失败") + "  " + (failed.length || "0"),
     ...failed.slice(0, 3).map((t) => "    " + t.title.slice(0, 65)),
   );
-  for (const task of tasks) {
-    const old = previous.get(task.id);
-    if (
-      preferences.notify &&
-      old &&
-      old !== task.status &&
-      !document.hasFocus() &&
-      ["done", "failed", "waiting"].includes(task.status)
-    ) {
-      void native("notify", {
-        body:
-          task.status === "failed"
-            ? text("Task failed", "任务失败")
-            : task.status === "done"
-              ? text("Task finished", "任务已完成")
-              : text("Approval needed", "任务等待确认"),
-      });
-    }
-    previous.set(task.id, task.status);
-  }
-  for (const id of previous.keys()) if (!work.tasks[id]) previous.delete(id);
-  const uploads = Object.values(useTransferStore.getState().tasks).filter(
-    (t) => t.kind === "upload" && t.state === "running" && t.size_known,
-  );
-  const size = uploads.reduce((n, u) => n + u.total, 0);
   const badge = waiting.length + Object.values(work.unread).filter(Boolean).length;
   return native("monitor", {
     rows,
     time: now / 1000,
     badge: badge ? String(badge) : "",
-    progress: size ? uploads.reduce((n, u) => n + u.transferred, 0) / size : -1,
   });
 }

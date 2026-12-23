@@ -25,7 +25,8 @@ export function useMacWork(input: WorkNavigation) {
       const state = useExtremeStore.getState();
       if (!state.active) return;
       const { open, automation } = latest.current;
-      if (page === "automations") automation(id ?? null);
+      if (page === "home") open(null);
+      else if (page === "automations") automation(id ?? null);
       else if (page === "chat" || page === "task") {
         const target = page === "task" ? state.tasks[id]?.workspaceId : id;
         if (!target || !state.workspaces.some((w) => w.id === target)) return;

@@ -1,3 +1,5 @@
+import { useFileSelection } from "@/platform/macos/selection";
+import { onMac } from "@/platform/macos/bridge";
 import {
   memo,
   useCallback,
@@ -109,19 +111,21 @@ export const RemoteFileList = memo(function RemoteFileList({
     [virtualized],
   );
 
+  const selection = useFileSelection(entries, selected, onSelect, onClearSelection);
   const handleRowSelect = useCallback(
-    (entry: RemoteFileEntry) => {
-      onSelect(entry);
+    (entry: RemoteFileEntry, event?: ReactMouseEvent) => {
+      selection.click(entry, event);
       // FileRow 阻止了 mousedown 默认聚焦（避免双击跳行），这里手动把焦点
       // 交回滚动容器且不触发自动滚动，使键盘快捷键立即可用。
       scrollerRef.current?.focus({ preventScroll: true });
     },
-    [onSelect],
+    [selection.click],
   );
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent) => {
       if (isEditableTarget(event.target)) return;
+      if (selection.key(event)) return;
       if (showList && entries.length > 0 && !event.ctrlKey && !event.metaKey && !event.altKey) {
         const currentIndex = selected ? entries.findIndex((item) => item.path === selected) : -1;
         let nextIndex: number | null = null;
@@ -146,7 +150,7 @@ export const RemoteFileList = memo(function RemoteFileList({
           event.preventDefault();
           const target = entries[nextIndex];
           if (target) {
-            onSelect(target);
+            selection.click(target);
             scrollIndexIntoView(nextIndex);
           }
           return;
@@ -154,7 +158,7 @@ export const RemoteFileList = memo(function RemoteFileList({
       }
       onKeyDown(event);
     },
-    [entries, onKeyDown, onSelect, scrollIndexIntoView, selected, showList, viewportHeight],
+    [entries, onKeyDown, selection, scrollIndexIntoView, selected, showList, viewportHeight],
   );
 
   const totalHeight = entries.length * FILE_ROW_HEIGHT;
@@ -174,13 +178,15 @@ export const RemoteFileList = memo(function RemoteFileList({
       ref={scrollerRef}
       tabIndex={0}
       role="listbox"
+      aria-multiselectable={onMac() ? true : undefined}
+      onContextMenuCapture={onMac() ? selection.reset : undefined}
       aria-label="Files"
       className="page-scroll ops-scroll min-h-0 flex-1 outline-none"
       onScroll={virtualized ? (event) => setScrollTop(event.currentTarget.scrollTop) : undefined}
       onKeyDown={handleKeyDown}
       onContextMenu={onBackgroundContextMenu}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClearSelection();
+        if (event.target === event.currentTarget) { selection.reset(); onClearSelection(); }
       }}
     >
       {emptyOverlay}
@@ -202,7 +208,7 @@ export const RemoteFileList = memo(function RemoteFileList({
                   <FileRow
                     sessionId={sessionId}
                     entry={entry}
-                    selected={entry.path === selected}
+                    selected={selection.paths?.has(entry.path) ?? (entry.path === selected)}
                     renaming={renaming?.path === entry.path}
                     renameInitial={renaming?.path === entry.path ? renaming.name : ""}
                     onRenameSubmit={onRenameSubmit}
@@ -222,7 +228,7 @@ export const RemoteFileList = memo(function RemoteFileList({
                 <FileRow
                   sessionId={sessionId}
                   entry={entry}
-                  selected={entry.path === selected}
+                  selected={selection.paths?.has(entry.path) ?? (entry.path === selected)}
                   renaming={renaming?.path === entry.path}
                   renameInitial={renaming?.path === entry.path ? renaming.name : ""}
                   onRenameSubmit={onRenameSubmit}

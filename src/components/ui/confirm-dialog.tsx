@@ -1,3 +1,4 @@
+import { nativeReady } from "@/platform/macos/bridge";
 import { useSimpleSheet } from "@/platform/macos/controls";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -127,6 +128,10 @@ export function ConfirmDialog({
   if (sheet) return null;
   const onContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    if (destructive && nativeReady()) {
+      if (!(event.target as HTMLElement).closest("button,textarea,[contenteditable=true]")) event.preventDefault();
+      return;
+    }
     const target = event.target as HTMLElement | null;
     if (!target) return;
     if (target.closest("textarea, select, [contenteditable='true'], button")) return;

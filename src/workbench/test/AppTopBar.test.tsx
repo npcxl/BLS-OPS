@@ -122,6 +122,27 @@ describe("AppTopBar 侧边栏展开入口", () => {
     expect(logo?.className).toContain("pointer-events-none");
   });
 
+  it("keeps the Mac sidebar toggle below the logo and out of the header in both modes", async () => {
+    setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)");
+    useWorkbenchStore.setState({ activeModule: "ssh", sidebarCollapsed: true });
+    useExtremeStore.setState({ railCollapsed: true });
+    for (const work of [false, true]) {
+      await act(async () => root.render(<>
+        <AppTopBar />
+        {work ? <ExtremeNavigationRail activePage="home" onOpenPage={() => {}} onItemMouseDown={() => {}} />
+          : <NavigationRail />}
+      </>));
+      const button = holder.querySelector<HTMLButtonElement>('nav [data-testid="mac-rail-logo"] + div button')!;
+      expect(holder.querySelector('header [aria-label="Expand sidebar"]')).toBeNull();
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+    }
+    useExtremeStore.setState({ railCollapsed: false });
+  });
+
   it("shows the expand button when a collapsed module has a rail", async () => {
     await render("ssh", true);
     expect(expandButton()).not.toBeNull();

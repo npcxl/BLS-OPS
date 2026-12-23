@@ -1,3 +1,4 @@
+import { useDateInput } from "@/platform/macos/inputs";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -182,10 +183,23 @@ export function AutomationTimePicker({ value, now, onChange, trigger, recurring 
   });
   const label = recurring ? t("首次执行时间") : t("执行时间（单次）");
   const hint = [t("以本地电脑时间为准"), format.resolvedOptions().timeZone].filter(Boolean).join(" · ");
+  const openDate = useDateInput();
   const triggerProps = {
     "aria-haspopup": "dialog" as const,
     "aria-expanded": !!anchor,
-    onClick: (e: React.MouseEvent<HTMLButtonElement>) => setAnchor(e.currentTarget),
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      const button = e.currentTarget;
+      const fallback = () => setAnchor(button);
+      openDate(button, {
+        title: label, hint, locale: i18n.language, value: value > now ? value : minutesFromNow(10),
+        confirm: t("确定"), cancel: t("取消"), clear: value ? t("清空") : undefined,
+        shortcuts: [10, 30].map(minutes => t("{{minutes}} 分钟后", { minutes })).concat(t("1 小时后")),
+      }, selected => {
+        const next = selected && toTimestamp({ ...draftAt(selected), source: value });
+        if (selected && (!Number.isFinite(next) || next <= Date.now())) return fallback();
+        if (next !== value) onChange(next);
+      }, fallback);
+    },
   };
   return (
     <div className="min-w-0">

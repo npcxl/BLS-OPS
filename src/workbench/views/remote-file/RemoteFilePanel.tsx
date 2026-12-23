@@ -1,3 +1,5 @@
+import { itemCommand } from "@/platform/macos/keys";
+import { useFileHistory } from "@/platform/macos/finder";
 import { fileKey } from "@/platform/macos/files";
 import {
   Suspense,
@@ -741,6 +743,7 @@ function RemoteFilePanelImpl({
 
   /** The panel element, used to hit-test OS drag events. */
   const panelRef = useRef<HTMLElement>(null);
+  useFileHistory(panelRef, sessionId, cwd, navigate, goUp, connected);
 
   // Directory-size queue (max 2 concurrent) — logic lives in the hook.
   // 错误回调必须引用稳定：useDirSizeQueue 的监听器注册 effect 依赖它。
@@ -958,6 +961,7 @@ function RemoteFilePanelImpl({
     // 焦点在编辑框 / 代码编辑器里：按键归它们。不放行的话 Backspace 删不了字，
     // 还会把面板退回上一级 —— 看起来就是"编辑时按退格在回退"。
     if (isEditableTarget(event.target)) return;
+    if (connected && selectedEntry && itemCommand(event, () => renameEntry(selectedEntry), () => removeEntry(selectedEntry), true)) return;
     if (connected && fileKey(event, selectedEntry, sessionId, uploadFiles, cwd ?? "", blockedByInspection)) return;
     const combo = comboFromKey(event);
     if (!combo) return;
@@ -1237,7 +1241,7 @@ function RemoteFilePanelImpl({
       ref={panelRef}
       className={
         embedded
-          ? "relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-surface-1"
+          ? "remote-file-embedded relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-surface-1"
           : "relative flex h-full min-h-0 shrink-0 flex-col border-l border-line bg-content"
       }
       style={embedded ? undefined : { width }}
@@ -1338,7 +1342,7 @@ function RemoteFilePanelImpl({
 
       {/* 紧凑搜索、排序与隐藏文件过滤条：目录已连接就绪时随时可筛选。 */}
       {connected && cwd && (
-        <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line bg-fg/[0.015] px-2">
+        <div className="remote-file-filter flex h-8 shrink-0 items-center gap-1 border-b border-line bg-fg/[0.015] px-2">
           <div className="relative flex min-w-0 flex-1 items-center">
             <Search
               size={12}

@@ -1,0 +1,125 @@
+// Main queue only. Resolve icons by type, never by a path on the user's Mac.
+static NSString *opsTypeIcon(NSString *key) {
+    NSImage *image = [key isEqual:@"folder"] ? [NSImage imageNamed:NSImageNameFolder] :
+        [NSWorkspace.sharedWorkspace iconForFileType:[key hasPrefix:@"ext:"] ? [key substringFromIndex:4] : @""];
+    if (!image) return nil;
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:36 pixelsHigh:36
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+        bytesPerRow:0 bitsPerPixel:0];
+    if (!bitmap) return nil;
+    [NSGraphicsContext saveGraphicsState];
+    @try {
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+        [image drawInRect:NSMakeRect(0,0,36,36) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
+    } @finally {
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    return [[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] base64EncodedStringWithOptions:0];
+}
+
+static void inputReply(NSString *token, NSString *result) {
+    emitOps([NSString stringWithFormat:@"reply:%@:%@",token,result]);
+}
+
+static BOOL opsIcons(NSDictionary *data) {
+    NSArray *keys = data[@"keys"];
+    if (!keys.count || keys.count > 24) return NO;
+    NSMutableDictionary *images = [NSMutableDictionary dictionary];
+    for (NSString *key in keys) {
+        if (key.length > 24 || [key containsString:@"/"]) continue;
+        NSString *icon = opsTypeIcon(key);
+        if (icon) images[key] = icon;
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:images options:0 error:nil];
+    if (!json) return NO;
+    inputReply(data[@"token"],[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]);
+    return YES;
+}
+
+@interface OpsDateInput : NSStackView
+@property(strong) NSDatePicker *picker, *calendar;
+- (instancetype)initWithData:(NSDictionary *)data;
+@end
+@implementation OpsDateInput
+- (instancetype)initWithData:(NSDictionary *)data {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.orientation = NSUserInterfaceLayoutOrientationVertical;
+    self.alignment = NSLayoutAttributeCenterX;
+    self.spacing = 10;
+    _picker = [NSDatePicker new];
+    _picker.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
+    _picker.datePickerElements = NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinute;
+    _picker.locale = [NSLocale localeWithLocaleIdentifier:data[@"locale"]];
+    _picker.timeZone = NSTimeZone.localTimeZone;
+    _picker.dateValue = [NSDate dateWithTimeIntervalSince1970:[data[@"value"] doubleValue]/1000];
+    _picker.target = self;
+    _picker.action = @selector(sync:);
+    _calendar = [NSDatePicker new];
+    _calendar.datePickerStyle = NSDatePickerStyleClockAndCalendar;
+    _calendar.datePickerElements = NSDatePickerElementFlagYearMonthDay;
+    _calendar.locale = _picker.locale;
+    _calendar.timeZone = _picker.timeZone;
+    _calendar.dateValue = _picker.dateValue;
+    _calendar.target = self;
+    _calendar.action = @selector(sync:);
+    [_calendar sizeToFit];
+    [self addArrangedSubview:_calendar];
+    [_picker sizeToFit];
+    [self addArrangedSubview:_picker];
+    NSSegmentedControl *quick = [NSSegmentedControl segmentedControlWithLabels:data[@"shortcuts"]
+        trackingMode:NSSegmentSwitchTrackingMomentary target:self action:@selector(offset:)];
+    [quick sizeToFit];
+    [self addArrangedSubview:quick];
+    [self setFrameSize:self.fittingSize];
+    return self;
+}
+- (void)sync:(NSDatePicker *)source {
+    if (source == _calendar) {
+        NSCalendar *cal = NSCalendar.currentCalendar;
+        NSDateComponents *time = [cal components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:_picker.dateValue];
+        NSDate *date = [cal dateBySettingHour:time.hour minute:time.minute second:0 ofDate:_calendar.dateValue options:0];
+        if (date) _picker.dateValue = date;
+    }
+    _calendar.dateValue = _picker.dateValue;
+}
+- (void)offset:(NSSegmentedControl *)control {
+    NSInteger n = control.selectedSegment;
+    if (n < 0 || n > 2) return;
+    NSTimeInterval minutes = floor(NSDate.date.timeIntervalSince1970/60) + [@[@10,@30,@60][n] integerValue];
+    _picker.dateValue = [NSDate dateWithTimeIntervalSince1970:minutes*60];
+    [self sync:_picker];
+}
+@end
+
+static BOOL opsInput(NSWindow *window, NSDictionary *data) {
+    NSString *token = data[@"token"];
+    if (!window || window.attachedSheet || !token.length) return NO;
+    BOOL date = [data[@"kind"] isEqual:@"dateInput"];
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = data[@"title"];
+    alert.informativeText = data[@"hint"];
+    [alert addButtonWithTitle:data[@"confirm"]];
+    [alert addButtonWithTitle:data[@"cancel"]];
+    NSTextField *name = nil;
+    OpsDateInput *time = nil;
+    if (date) {
+        time = [[OpsDateInput alloc] initWithData:data];
+        alert.accessoryView = time;
+        if ([data[@"clear"] length]) [alert addButtonWithTitle:data[@"clear"]];
+    } else {
+        name = [[NSTextField alloc] initWithFrame:NSMakeRect(0,0,300,25)];
+        name.stringValue = data[@"value"];
+        name.cell.usesSingleLineMode = YES;
+        name.placeholderString = data[@"hint"];
+        [name setAccessibilityLabel:data[@"hint"]];
+        alert.accessoryView = name;
+    }
+    alert.window.initialFirstResponder = date ? (NSView *)time.picker : name;
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        if (date && response == NSAlertThirdButtonReturn) inputReply(token,@"ok:0");
+        else if (response != NSAlertFirstButtonReturn) inputReply(token,@"cancel");
+        else if (date) inputReply(token,[NSString stringWithFormat:@"ok:%.0f",time.picker.dateValue.timeIntervalSince1970*1000]);
+        else inputReply(token, [@"ok:" stringByAppendingString:name.stringValue]);
+    }];
+    return YES;
+}

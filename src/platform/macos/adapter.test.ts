@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { macMenu, menuEvent, native, nativeReady } from "./bridge";
-import { mayPreview } from "./files";
+import { watchLayout } from "./layout";
+import { fileKey, mayPreview } from "./files";
 import { updateMonitor } from "./monitor";
 import { useMonitorStore } from "@/stores/monitor-store";
 import { useSessionStore } from "@/stores/session-store";
+import { pushOverlayLayer, popOverlayLayer } from "@/components/ui/overlay";
 import { simpleMenu } from "./controls";
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -23,11 +25,69 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 describe("native UI isolation", () => {
+  it("routes task submenus to AppKit and preserves the active output preference", async () => {
+    platform("Macintosh");
+    const { openDesktopMenu } = await import("@/desktop-menu/bridge");
+    const choose = vi.fn();
+    await openDesktopMenu([
+      { label: "输出偏好", children: [{ label: "自动", hint: "✓", onSelect: choose }] },
+      { label: "删除对话", danger: true },
+    ], { x: 20, y: 30 });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("mac_ui", expect.objectContaining({
+      payload: expect.objectContaining({ kind: "context", rows: [
+        expect.objectContaining({ children: [expect.objectContaining({ checked: true, reason: undefined })] }),
+        expect.objectContaining({ danger: true }),
+      ] }),
+    }));
+    const { payload } = vi.mocked(invoke).mock.calls[0][1] as { payload: { token: string } };
+    menuEvent(`context:${payload.token}:2`);
+    expect(choose).toHaveBeenCalledTimes(1);
+  });
   it("never invokes the Apple bridge on Windows, even with a stray data attribute", async () => {
     platform("Windows NT 10.0; Win64");
     expect(nativeReady()).toBe(false);
     expect(await native("state")).toBe(false);
     expect(invoke).not.toHaveBeenCalled();
+  });
+  it("leaves Space and Cmd+C/V to text inputs and nested editable descendants", () => {
+    platform("Macintosh");
+    const host = document.createElement("div");
+    host.innerHTML = '<input><textarea></textarea><div contenteditable="true"><span></span></div><div contenteditable="plaintext-only"></div>';
+    const preventDefault = vi.fn();
+    for (const target of host.querySelectorAll("*")) for (const key of [" ", "c", "v"]) {
+      const event = { target, key, metaKey: key !== " ", nativeEvent: {}, preventDefault } as unknown as Parameters<typeof fileKey>[0];
+      expect(fileKey(event, {} as Parameters<typeof fileKey>[1], "session", vi.fn(), "/", () => false)).toBe(false);
+    }
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it("clears pointer state when the rail loses the pointer or window focus", async () => {
+    platform("Macintosh");
+    const nav = document.body.appendChild(document.createElement("nav"));
+    nav.dataset.macRail = "";
+    nav.style.visibility = "visible";
+    const button = nav.appendChild(document.createElement("button"));
+    button.dataset.macItem = "home";
+    vi.spyOn(nav, "offsetWidth", "get").mockReturnValue(52);
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(button);
+    const stop = watchLayout();
+    async function check(target: EventTarget, type: string, hover: boolean, pressed: boolean) {
+      target.dispatchEvent(new Event(type, { bubbles: true }));
+      await new Promise(requestAnimationFrame);
+      const calls = vi.mocked(invoke).mock.calls.map(([, args]) =>
+        (args as { payload: { kind: string; items: unknown[] } }).payload).filter(p => p.kind === "rail");
+      expect(calls[calls.length - 1]?.items[0]).toMatchObject({ hover, pressed });
+    }
+    try {
+      await check(button, "pointerdown", true, true);
+      await check(nav, "pointerleave", false, false);
+      await check(button, "pointerover", true, false);
+      await check(window, "blur", false, false);
+    } finally {
+      stop();
+      nav.remove();
+    }
   });
   it("leaves permission descriptions and danger options in React", () => {
     platform("Macintosh");
@@ -47,6 +107,97 @@ describe("native UI isolation", () => {
       menuEvent(key);
       menuEvent(key);
       expect(pick).toHaveBeenCalledTimes(disabled ? 0 : 1);
+    }
+  });
+  it("retains menu actions until dismissal and ignores late picks after cancellation", async () => {
+    platform("Macintosh");
+    const pick = vi.fn();
+    vi.useFakeTimers();
+    try {
+      for (const cancel of [true, false]) {
+        await macMenu([{ label: "A", onSelect: pick }], { x: 1, y: 2 });
+        const args = vi.mocked(invoke).mock.calls.slice(-1)[0][1] as { payload: { token: string } };
+        vi.advanceTimersByTime(125_000);
+        if (cancel) menuEvent("contextEnd:" + args.payload.token);
+        menuEvent("context:" + args.payload.token + ":1");
+        expect(pick).toHaveBeenCalledTimes(cancel ? 0 : 1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("keeps native rail icons for dropdowns and dims them behind modal scrims", async () => {
+    platform("Macintosh");
+    const nav = document.createElement("nav");
+    nav.dataset.macRail = "";
+    nav.style.visibility = "visible";
+    nav.innerHTML = '<button data-mac-item="home" aria-current="page"></button>';
+    document.body.append(nav);
+    vi.spyOn(nav, "offsetWidth", "get").mockReturnValue(52);
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(nav.firstElementChild);
+    const scrim = document.createElement("div");
+    scrim.innerHTML = '<div role="dialog" aria-modal="true"></div>';
+    const tick = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    pushOverlayLayer("select", 1);
+    const stop = watchLayout(vi.fn());
+    try {
+      await tick();
+      expect(document.documentElement.dataset.macRail).toBe("on");
+      hit.mockReturnValue(scrim);
+      document.body.append(scrim);
+      await tick();
+      expect(invoke).toHaveBeenCalledWith("mac_ui", { payload: { kind: "rail",
+        items: [expect.objectContaining({ symbol: "house", dimmed: true, obscured: false })] } });
+      hit.mockReturnValue(scrim.firstElementChild);
+      window.dispatchEvent(new Event("resize"));
+      await tick();
+      expect(invoke).toHaveBeenCalledWith("mac_ui", { payload: { kind: "rail",
+        items: [expect.objectContaining({ obscured: true })] } });
+    } finally {
+      popOverlayLayer("select");
+      stop();
+      nav.remove();
+      scrim.remove();
+    }
+  });
+  it("ignores streaming descendants while tracking navigation and portal changes", async () => {
+    platform("Macintosh");
+    const host = document.createElement("div");
+    host.className = "app-shell";
+    host.innerHTML = `<div class="extreme-core">
+      <nav data-mac-rail><button data-mac-item="collapse" aria-expanded="true"></button></nav>
+      <div class="extreme-core-chat-content"><article></article></div>
+      <aside data-extreme-right-pane><pre></pre></aside></div>`;
+    document.body.append(host);
+    const nav = host.querySelector("nav")!;
+    nav.style.visibility = "visible";
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(nav.querySelector("button"));
+    vi.spyOn(nav, "offsetWidth", "get").mockReturnValue(52);
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+    const measured = vi.fn();
+    const stop = watchLayout(measured);
+    const dialog = document.createElement("dialog");
+    try {
+      await tick();
+      expect(measured).toHaveBeenCalledWith(true);
+      measured.mockClear();
+      for (const target of host.querySelectorAll("article, pre")) {
+        for (let i = 0; i < 100; i++) target.append(document.createElement("div"));
+        target.dispatchEvent(new Event("transitionend", { bubbles: true }));
+      }
+      await tick();
+      expect(measured).not.toHaveBeenCalled();
+      nav.querySelector("button")!.remove();
+      await tick();
+      expect(measured).toHaveBeenCalledWith(false);
+      measured.mockClear();
+      document.body.append(dialog);
+      await tick();
+      expect(measured).toHaveBeenCalled();
+    } finally {
+      stop();
+      dialog.remove();
+      host.remove();
     }
   });
   it("reads existing stores, deduplicates session IDs by server and does not poll SSH", async () => {

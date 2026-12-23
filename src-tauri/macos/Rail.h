@@ -13,8 +13,11 @@
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isAccessibilityElement { return NO; }
 - (BOOL)render:(NSArray *)items glass:(BOOL)glass {
+    BOOL focused = self.window.isKeyWindow && NSApp.active;
+    NSColor *tint = focused ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
     if (!items.count) { self.hidden = YES; return NO; }
     if (@available(macOS 11,*)) {
+        BOOL animate = !self.hidden && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
         NSMutableArray *images = [NSMutableArray array];
         for (NSDictionary *row in items) {
             NSString *name = row[@"symbol"];
@@ -22,10 +25,12 @@
             if (!image) image = symbol(name,row[@"label"]);
             if (!image) image = symbol(row[@"fallback"],row[@"label"]);
             if (!image) { self.hidden = YES; return NO; }
-            NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightRegular];
+            // Keep the cell fixed and let NSImageView center a smaller symbol.
+            // Transforming its backing layer can also move the drawing origin.
+            CGFloat size = animate && [row[@"pressed"] boolValue] ? 18 * 0.92 : 18;
+            NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightRegular];
             [images addObject:[image imageWithSymbolConfiguration:config] ?: image];
         }
-        BOOL animate = !self.hidden && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
         if (!_pictures) {
             _pictures = [NSMutableDictionary dictionary];
             _hover = [NSView new];
@@ -38,12 +43,14 @@
             _glass = glass;
             NSView *base = [[NSView alloc] initWithFrame:NSMakeRect(0,0,38,38)];
             _selection = material(base,12,glass);
-            if (!glass) base.layer.backgroundColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.15].CGColor;
+
             [self addSubview:_selection positioned:NSWindowBelow relativeTo:nil];
             animate = NO;
         }
         BOOL found = NO;
         _hover.hidden = YES;
+        if (!glass) _selection.layer.backgroundColor = [tint colorWithAlphaComponent:0.15].CGColor;
+        _selection.alphaValue = focused ? 1 : 0.65;
         _hover.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.055].CGColor;
         NSMutableSet *unused = [NSMutableSet setWithArray:_pictures.allKeys];
         for (NSUInteger n=0; n<items.count; n++) {
@@ -54,6 +61,7 @@
             if (!picture) {
                 picture = [NSImageView new];
                 picture.imageScaling = NSImageScaleNone;
+                picture.imageAlignment = NSImageAlignCenter;
                 [picture setAccessibilityElement:NO];
                 [self addSubview:picture];
                 _pictures[key] = picture;
@@ -61,7 +69,11 @@
             CGFloat x = [row[@"x"] doubleValue], y = [row[@"y"] doubleValue];
             BOOL active = [row[@"active"] boolValue];
             NSRect cell = NSMakeRect(x-19,y-19,38,38);
+            picture.hidden = [row[@"obscured"] boolValue];
+            BOOL dimmed = [row[@"dimmed"] boolValue];
+            if (picture.hidden) continue;
             if (active) {
+                if (dimmed) _selection.alphaValue *= 0.45;
                 found = YES;
                 if (!NSEqualRects(_selection.frame,cell)) {
                     if (animate && !_selection.hidden) {
@@ -77,14 +89,11 @@
                 _hover.hidden = NO;
             }
             picture.image = images[n];
-            picture.contentTintColor = active ? NSColor.controlAccentColor :
+            picture.contentTintColor = active ? tint :
                 ([row[@"hover"] boolValue] ? NSColor.labelColor : NSColor.secondaryLabelColor);
             picture.frame = cell;
-            picture.wantsLayer = YES;
             BOOL down = [row[@"pressed"] boolValue];
-            CGFloat scale = down && animate ? 0.92 : 1;
-            picture.layer.sublayerTransform = CATransform3DMakeScale(scale,scale,1);
-            picture.alphaValue = down ? 0.64 : 1;
+            picture.alphaValue = dimmed ? 0.45 : (down ? 0.64 : 1);
         }
         for (NSString *key in unused) { [_pictures[key] removeFromSuperview]; [_pictures removeObjectForKey:key]; }
         _selection.hidden = !found;

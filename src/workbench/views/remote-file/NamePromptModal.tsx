@@ -1,3 +1,4 @@
+import { useNameInput } from "@/platform/macos/inputs";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -30,11 +31,22 @@ export function NamePromptModal({
   const trimmed = value.trim();
   const validationError = trimmed ? dialog.validate(trimmed) : null;
 
-  const confirm = () =>
+  const confirm = (name = trimmed) =>
     submit.run(async () => {
-      await dialog.onConfirm(trimmed);
+      await dialog.onConfirm(name);
       onSaved();
     });
+
+  const sheet = useNameInput(dialog, {
+    title: t(dialog.title), hint: t(dialog.label), value: dialog.initial,
+    confirm: t(dialog.submitLabel), cancel: t("Cancel"),
+  }, async text => {
+    setValue(text);
+    const name = text.trim();
+    if (!name || dialog.validate(name)) return false;
+    return confirm(name);
+  }, onClose);
+  if (sheet) return null;
 
   return (
     <Modal

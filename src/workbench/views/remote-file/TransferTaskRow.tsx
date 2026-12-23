@@ -1,3 +1,4 @@
+import { nativeReady } from "@/platform/macos/bridge";
 /**
  * 传输中心的两行式任务行 / 批次摘要。
  *
@@ -85,6 +86,10 @@ function sizeText(t: TFunction, task: TransferTask): string {
 /** 底部细进度条：活动任务 only。 */
 export function TransferProgress({ task }: { task: TransferTask }) {
   const { t } = useTranslation();
+  if (nativeReady() && task.state === "running") {
+    return <progress className="mt-1 block h-1 w-full" aria-label={t("Transferring")}
+      max={100} value={percentOf(task) ?? undefined} />;
+  }
   if (task.state === "queued") {
     // 排队中：还没开始，画一条空轨道就够，不要假装在动。
     return (
@@ -343,7 +348,10 @@ export const TransferBatchRow = memo(function TransferBatchRow({
         </button>
         {active > 0 && (
           <div className="pb-1 pl-[30px] pr-2">
-            <div
+            {nativeReady() ? (
+              <progress className="block h-1 w-full" max={100} value={percent ?? undefined}
+                aria-label={t("Transferring")} />
+            ) : <div
               role="progressbar"
               aria-label={t("Transferring")}
               aria-valuemin={0}
@@ -359,7 +367,7 @@ export const TransferBatchRow = memo(function TransferBatchRow({
                   style={{ width: `${percent}%` }}
                 />
               )}
-            </div>
+            </div>}
             <div className="mt-0.5 flex items-center gap-1.5 text-10 text-fg-subtle">
               <span className="tabular-nums">
                 {percent === null

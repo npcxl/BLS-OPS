@@ -1,3 +1,4 @@
+import { nativeReady } from "@/platform/macos/bridge";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { securityApi, type LogKind, type ScanResult, type WatchRequest } from "@/api/security-center";
@@ -192,12 +193,23 @@ export function QuickWatch({ center, target, busy, setBusy, report }: {
       {found[id]?.map((row)=>{
         const prior=existing(row);
         const outcome = results[row.id]?.session === sessionFor(id) ? results[row.id] : undefined;
-        return <div className="mt-2 border-t border-fg/[0.06] pt-2" key={row.id}>
-          <div className="flex items-center gap-2"><SecurityIcon small kind={row.source} /><Checkbox disabled={busy} checked={!excluded.includes(row.id)}
-            onChange={(e)=>setExcluded(e.target.checked?excluded.filter((v)=>v!==row.id):[...excluded,row.id])}
-            label={label(row.source)+(prior?" · "+t(watchStates[watchState(prior)]):"")} /></div>
+        const title = label(row.source)+(prior?" · "+t(watchStates[watchState(prior)]):"");
+        const toggle = (checked: boolean) => setExcluded(checked ? excluded.filter(v=>v!==row.id) : [...excluded,row.id]);
+        const wide = nativeReady();
+        return <div className={wide ? undefined : "mt-2 border-t border-fg/[0.06] pt-2"} key={row.id}>
+          {wide ? <label className="watch-source">
+            <Checkbox disabled={busy} checked={!excluded.includes(row.id)} aria-label={title}
+              onChange={e=>toggle(e.target.checked)} />
+            <SecurityIcon small kind={row.source} />
+            <span className="min-w-0">
+              <span className="block">{title}</span>
+              {!receipts[row.id] && <span className="block text-12 text-fg-muted">{row.path}</span>}
+            </span>
+          </label> : <div className="flex items-center gap-2"><SecurityIcon small kind={row.source} />
+            <Checkbox disabled={busy} checked={!excluded.includes(row.id)}
+              onChange={e=>toggle(e.target.checked)} label={title} /></div>}
           {receipts[row.id] ? receiptLine(receipts[row.id]) :
-            <p className="ml-5 break-all text-11 text-fg-muted">{row.path}</p>}
+            !wide && <p className="ml-5 break-all text-11 text-fg-muted">{row.path}</p>}
           {outcome?.error && <p role="alert" className="break-words text-12 text-danger">{outcome.error}</p>}
           {outcome?.result && <InspectionResult result={outcome.result} />}
         </div>;
@@ -219,7 +231,7 @@ export function QuickWatch({ center, target, busy, setBusy, report }: {
     {readFailed && <div role="alert">{t("已保存，列表刷新失败。")}
       <Button disabled={busy} onClick={() => void readBack()}>{t("重试读取")}</Button></div>}
     {progress && <p role="status">{progress}</p>}
-    <div className="flex flex-wrap justify-end gap-2">
+    <div className="watch-actions flex flex-wrap justify-end gap-2">
       <Button variant="secondary" disabled={busy||probing||!included.length} onClick={()=>void execute(true)}>{t("立即巡检")} · {included.length}</Button>
       {savedItem && !incomplete && !pending.length && !readFailed && <Button disabled={busy || probing} onClick={() => {
         center.setServer(ids.length === 1 ? target : "");

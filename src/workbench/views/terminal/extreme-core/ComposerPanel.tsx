@@ -1,3 +1,4 @@
+import { choiceMenu } from "@/platform/macos/controls";
 import { ContextUsageButton } from "./view/ContextUsageButton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -183,6 +184,7 @@ function PermissionSelect({
       variant="menu"
       className="shrink-0"
       menuMinWidth={292}
+      permissionChoices
       tone={permission === "full" ? "warning" : "default"}
       ariaLabel={t("权限")}
       title={permissionHint}
@@ -743,6 +745,10 @@ export function ComposerPanel({
             return undefined;
           }}
           models={models}
+          onModelChange={item => {
+            const chosen = providers.find(p => p.id === item.key);
+            if (chosen) onProviderChange(chosen.id, chosen.model === chosen.configuredModel ? undefined : chosen.model);
+          }}
           defaultModel={providerId ?? provider?.id ?? ""}
           modelValue={providerId ?? provider?.id ?? ""}
           modelIcon={provider ? <AiBrand baseUrl={provider.baseUrl} model={provider.model} size={20} /> : undefined}
@@ -798,7 +804,15 @@ export function ComposerPanel({
                     aria-label={t("执行中发送方式")}
                     aria-expanded={sendModeOpen}
                     aria-haspopup="menu"
-                    onClick={() => setSendModeOpen(value => !value)}
+                    onClick={event => {
+                      const fallback = () => setSendModeOpen(value => !value);
+                      if (!choiceMenu(event.currentTarget, (["steer", "queue"] as const).map(mode => ({
+                        label: mode === "steer" ? t("补充给当前任务") : t("完成后发送"),
+                        subtitle: mode === "steer" ? t("下一步开始前生效") : t("当前任务结束后按顺序发送"),
+                        checked: sendWhileRunning === mode,
+                        select: () => onSendWhileRunningChange(mode),
+                      })), fallback)) fallback();
+                    }}
                     className={cn(
                       "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-11 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent",
                       effectiveSendWhileRunning === "steer"

@@ -26,7 +26,7 @@ export function request(kind: string, data = {}): Promise<string> {
       requests.delete(token);
       resolve(reply);
     };
-    const timer = window.setTimeout(() => done(""), 60000);
+    const timer = ["alert", "dateInput", "nameInput"].includes(kind) ? undefined : window.setTimeout(() => done(""), 60000);
     requests.set(token, done);
     void native(kind, { ...data, token }).then((ok) => {
       if (!ok) done("");
@@ -38,12 +38,12 @@ const menus = new Map<string, Map<string, () => void>>();
 export function menuEvent(message: string) {
   const [kind, token, index] = message.split(":");
   const handlers = menus.get(token);
-  if (!handlers) return;
+  if (!handlers || (kind !== "context" && kind !== "contextEnd")) return;
   menus.delete(token);
   if (kind === "context") handlers.get(index)?.();
 }
 export async function macMenu(
-  items: (ContextMenuItem & { checked?: boolean })[],
+  items: (ContextMenuItem & { checked?: boolean; subtitle?: string; symbol?: string })[],
   point: { x: number; y: number },
 ) {
   const token = crypto.randomUUID();
@@ -56,19 +56,21 @@ export async function macMenu(
       return {
         id: token + ":" + index,
         title: item.label ?? "",
-        checked: "checked" in item && item.checked,
+        checked: "checked" in item ? item.checked : item.hint === "✓",
+        subtitle: "subtitle" in item ? item.subtitle : undefined,
+        symbol: "symbol" in item ? item.symbol : undefined,
         danger: !!item.danger,
         separator: !!item.separator,
         disabled: !!item.disabled,
-        reason: item.reason ?? item.hint,
+        reason: item.reason ?? (item.hint === "✓" ? undefined : item.hint),
         children: rows(item.children ?? []),
       };
     });
   }
   menus.set(token, handlers);
   const ok = await native("context", { token, ...point, rows: rows(items) });
+  // Exactly one terminal event: context for a choice or contextEnd for cancellation.
   if (!ok) menus.delete(token);
-  else window.setTimeout(() => menus.delete(token), 120000);
   return ok;
 }
 
@@ -81,5 +83,3 @@ export let workIndex: WorkIndex = { jobs: [], incidents: null };
 export function indexWork(value: WorkIndex) {
   workIndex = value;
 }
-
-export const preferences = { notify: false };

@@ -177,7 +177,7 @@ export function AppTopBar() {
   const [onTop, toggleOnTop] = useAlwaysOnTop();
 
   const mode: AppMode = extremeActive ? "extreme" : "normal";
-  const canExpandSidebar = !extremeActive && sidebarCollapsed && hasContextSidebar(activeModule);
+  const canExpandSidebar = !mac && !extremeActive && sidebarCollapsed && hasContextSidebar(activeModule);
   const extremePaneShown = extremePaneView !== "hidden" && Boolean(extremeWorkspaceId);
 
   const handleModeChange = (next: string) => {

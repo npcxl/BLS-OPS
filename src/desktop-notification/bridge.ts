@@ -1,3 +1,4 @@
+import { dismissMacNotice, macNotice } from "@/platform/macos/notices";
 /**
  * 主窗口 ↔ 通知窗口的桥（主窗口侧）。
  *
@@ -71,14 +72,16 @@ export function pushDesktopNotification(payload: DesktopNotificationPayload): vo
   if (!isTauri()) return;
   // 常驻通知不持续采集桌面。主窗口提供译文，避免浮窗重复加载整套语言包。
   const notice = { ...payload, solid: payload.durationMs === 0, dismissLabel: i18n.t("关闭通知") };
-  void invoke("desktop_notification_push", { payload: notice }).catch((error) => {
+  const send = () => void invoke("desktop_notification_push", { payload: notice }).catch((error) => {
     console.warn("[desktop-notification] push failed", error);
   });
+  if (!macNotice(payload, send)) send();
 }
 
 /** 关掉一条（点关闭、计时到点，或业务方主动收回）。 */
 export function dismissDesktopNotification(id: string): void {
   if (!isTauri()) return;
+  dismissMacNotice(id);
   void invoke("desktop_notification_dismiss", { id }).catch(() => undefined);
 }
 
@@ -90,6 +93,7 @@ export function dismissDesktopNotification(id: string): void {
  */
 export function clearExtremeNotifications(): void {
   if (!isTauri()) return;
+  dismissMacNotice();
   void invoke("desktop_notification_clear_extreme").catch(() => undefined);
 }
 

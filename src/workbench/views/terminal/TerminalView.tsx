@@ -1,3 +1,6 @@
+import { nativeReady } from "@/platform/macos/bridge";
+import { terminalCommand } from "@/platform/macos/keys";
+import { hasOpenOverlay } from "@/components/ui/overlay";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { useTranslation } from "react-i18next";
@@ -1374,7 +1377,22 @@ export function TerminalView({ tab }: { tab: WorkspaceTab }) {
   return (
     <PageSurface>
       <PageWorkspace row>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col"
+        onKeyDownCapture={event => {
+          const term = terminalRef.current;
+          const fit = fitRef.current;
+          if (!term || !fit) return;
+          if (terminalCommand(event.nativeEvent, term, fit)) {
+            event.preventDefault();
+            event.stopPropagation();
+          } else if (nativeReady() && event.ctrlKey && event.key.toLowerCase() === "l" &&
+              !event.shiftKey && !event.metaKey && !event.altKey && !event.nativeEvent.isComposing &&
+              term.options.disableStdin && !hasOpenOverlay()) {
+            event.preventDefault();
+            event.stopPropagation();
+            term.clear();
+          }
+        }}>
       <TerminalToolbar
         phase={phase}
         historyOpen={historyOpen}

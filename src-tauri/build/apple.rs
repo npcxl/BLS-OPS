@@ -41,6 +41,7 @@ pub fn compile() {
         "Quartz",
         "QuartzCore",
         "UserNotifications",
+        "LocalAuthentication",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

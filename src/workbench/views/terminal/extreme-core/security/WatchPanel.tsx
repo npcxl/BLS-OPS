@@ -91,7 +91,7 @@ export function WatchPanel({ center, editing, onAddServer }: {
       </div>) : <p className="text-fg-muted">{t("先选择服务器，再检测可用日志。")}</p>}
   </>;
   return <Modal open title={watch ? t("编辑值守") : t("新建值守")} headerPrefix={<SecurityIcon kind="watch" size={21} />}
-    width={600} busy={busy} onClose={close} closeOnBackdrop={false}>
+    className="watch-sheet" width={600} busy={busy} onClose={close} closeOnBackdrop={false}>
     <div className="flex min-w-0 flex-col gap-4 pb-2 text-13">
       {!!center.request && <p className="break-words rounded-lg bg-fg/[0.045] p-3 leading-6">{t("来自对话")} · {center.request}</p>}
       {watch ? watch.source === "database" ? databaseForm : serverForm : <WatchSources initial={databaseFirst ? "database" : "server"} busy={busy} database={databaseForm}>{serverForm}</WatchSources>}

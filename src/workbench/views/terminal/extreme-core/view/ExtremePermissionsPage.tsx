@@ -5,7 +5,8 @@ import { Toggle } from "@/components/ui/toggle";
  * 所有开关都立即落到本地配置；发起任务时随请求快照发给后端，由执行器
  * 真正校验（只读拦截 / 审批 / 备份失败取消），这里只管收集。
  */
-import { useEffect, useState } from "react";
+import { useSegmentMotion } from "@/platform/macos/appearance";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, Check, Layers, Plug, ShieldCheck } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -143,6 +144,12 @@ export function ExtremePermissionsPage({
   const serverEffective = serverId && byServer[serverId] ? byServer[serverId] : defaultMode;
   const overridden = Boolean(workspaceId && byWorkspace[workspaceId]);
   const current = effectivePermission({ defaultMode, byServer, byWorkspace }, workspaceId, serverId);
+  const defaultsRef = useRef<HTMLDivElement>(null);
+  const serverRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  useSegmentMotion(defaultsRef, defaultMode);
+  useSegmentMotion(serverRef, serverEffective);
+  useSegmentMotion(workspaceRef, current);
   const retention = backup.retentionDays;
 
   const submitProtectedPath = () => {
@@ -244,7 +251,7 @@ export function ExtremePermissionsPage({
 
               <p className="text-11 text-fg-muted">{t("新任务默认值")}</p>
               <div
-                className="mt-1.5 flex flex-col gap-1.5 sm:flex-row"
+                ref={defaultsRef} className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row"
                 role="radiogroup"
                 aria-label={t("新任务默认值")}
               >
@@ -276,7 +283,7 @@ export function ExtremePermissionsPage({
                     )}
                   </div>
                   <div
-                    className="mt-1.5 flex flex-col gap-1.5 sm:flex-row"
+                    ref={serverRef} className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row"
                     role="radiogroup"
                     aria-label={t("当前服务器默认")}
                   >
@@ -314,7 +321,7 @@ export function ExtremePermissionsPage({
                   )}
                 </div>
                 <div
-                  className="mt-1.5 flex flex-col gap-1.5 sm:flex-row"
+                  ref={workspaceRef} className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row"
                   role="radiogroup"
                   aria-label={t("当前任务覆盖")}
                 >

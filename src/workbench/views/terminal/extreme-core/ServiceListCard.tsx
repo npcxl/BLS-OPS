@@ -1,3 +1,4 @@
+import { choiceMenu } from "@/platform/macos/controls";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -1038,6 +1039,27 @@ export const ServiceListCard = memo(function ServiceListCard({
               : [];
           const inlineAiIntents = compact ? [] : aiIntents;
           const overflowAiIntents = compact ? aiIntents : [];
+          const openActions = (button: HTMLButtonElement, focus?: "first" | "last") => {
+            const fallback = () => showMenu(button, item.serviceId, focus);
+            const scope = scopeRef.current;
+            const valid = () => mountedRef.current && scopeRef.current === scope &&
+              !inFlightRef.current.has(item.serviceId) && button.closest("[data-service-id]")?.getAttribute("data-service-id") === item.serviceId;
+            if (!choiceMenu(button, [
+              ...overflowSpecs.map(spec => ({
+                label: actionLabel(spec.action, t),
+                disabled: busy || !spec.enabled,
+                subtitle: spec.enabled ? undefined : disabledReasonText(spec.disabledReason, t),
+                danger: spec.action === "stop",
+                select: () => { if (valid()) void handleAction(item, spec); },
+              })),
+              ...overflowAiIntents.map(intent => ({
+                label: intent.label,
+                disabled: busy || !intent.enabled,
+                subtitle: intent.enabled ? undefined : disabledReasonText(intent.disabledReason, t),
+                select: () => { if (valid() && intent.id === "inspect") void handleCheck(item, intent.prompt); },
+              })),
+            ], fallback)) fallback();
+          };
           const verifiedConfigs = (item.configPaths ?? []).filter((p) => p.startsWith("/"));
           const verifiedPorts = (item.ports ?? []).filter((port) => port && !item.summary?.includes(port));
           const verifiedEvidence = (item.evidence ?? []).filter((source) =>
@@ -1311,11 +1333,11 @@ export const ServiceListCard = memo(function ServiceListCard({
                         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                         event.preventDefault();
                         event.stopPropagation();
-                        showMenu(event.currentTarget, item.serviceId, event.key === "ArrowDown" ? "first" : "last");
+                        openActions(event.currentTarget, event.key === "ArrowDown" ? "first" : "last");
                       }}
                       onClick={event => {
                         if (openMenu?.id === item.serviceId) setOpenMenu(null);
-                        else showMenu(event.currentTarget, item.serviceId, event.detail === 0 ? "first" : undefined);
+                        else openActions(event.currentTarget, event.detail === 0 ? "first" : undefined);
                       }}
                       className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[8px] bg-fg/[0.06] text-fg-muted transition-colors hover:bg-fg/[0.11] hover:text-fg"
                     >

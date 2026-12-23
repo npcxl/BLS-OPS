@@ -1,3 +1,4 @@
+import { nativeReady } from "@/platform/macos/bridge";
 import { useNativeSearch } from "@/platform/macos/search";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -109,7 +110,7 @@ function WebChatSearch({ entries, currentId, onOpen, onClose }: Props) {
     <div className="overlay-scrim fixed inset-0 flex items-start justify-center bg-black/20 px-4 pt-[13vh] backdrop-blur-[2px]"
       style={{ zIndex: OVERLAY_Z.commandPalette }}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={panelRef} role="dialog" aria-modal="true" aria-label={t("搜索对话")}
+      <div ref={panelRef} role="dialog" aria-modal="true" data-toolbar-transient={nativeReady() ? "" : undefined} aria-label={t("搜索对话")}
         className="overlay-enter flex max-h-[78vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[18px] border border-line/70 bg-surface-1 text-fg shadow-[0_20px_80px_-14px_rgb(0_0_0/0.28)]"
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) {

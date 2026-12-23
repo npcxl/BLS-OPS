@@ -9,6 +9,7 @@
  *
  * 另可把当前 SQL 放进独立窗口运行；窗口之间用 Tauri 事件同步执行状态。
  */
+import { commentKey, commentLines } from "@/platform/macos/keys";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
@@ -814,6 +815,16 @@ export function SqlWorkspace({
         style={showResults ? { height: editorHeight } : undefined}
         onKeyDownCapture={(event) => {
           if (event.nativeEvent.isComposing) return;
+          if (viewRef.current && commentKey(event)) {
+            const view = viewRef.current;
+            const range = view.state.selection.main;
+            const { from, to, text } = commentLines(view.state.doc.toString(), range.from, range.to);
+            view.dispatch({ changes: { from, to, insert: text }, selection: {
+              anchor: range.empty ? Math.max(from, range.head + text.length - (to - from)) : from,
+              head: range.empty ? Math.max(from, range.head + text.length - (to - from)) : from + text.length,
+            } });
+            return;
+          }
           if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
             event.preventDefault();
             event.stopPropagation();

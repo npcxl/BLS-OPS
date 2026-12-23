@@ -45,6 +45,8 @@
  * 8. 模型与思考强度菜单跟随各自的触发按钮，补全列表仍贴着输入框。
  */
 
+import { choiceMenu } from "@/platform/macos/controls";
+import { i18n } from "@/i18n";
 import React, {
   isValidElement,
   useCallback,
@@ -1083,6 +1085,20 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
                 setDismissed(true);
+                if (!modelOpen && (!renderModelMenu || onModelChange) && models.length && choiceMenu(
+                  modelButtonRef.current,
+                  [...models.map(item => ({
+                    label: item.name, subtitle: item.tag, checked: model?.key === item.key,
+                    select: () => {
+                      if (modelValue === undefined) setModelKey(item.key);
+                      latest.current.onModelChange?.(item);
+                      focusInput();
+                    },
+                  })), ...(renderModelMenu ? [{
+                    label: i18n.language.startsWith("zh") ? "全部模型与配置…" : "All Models and Setup…",
+                    symbol: "ellipsis.circle", separatorBefore: true, select: () => setModelOpen(true),
+                  }] : [])], () => setModelOpen(true),
+                )) return;
                 setModelOpen(v => !v);
                 focusInput();
               }}
@@ -1109,6 +1125,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setPlusOpen(false);
                 setModelOpen(false);
                 setDismissed(true);
+                if (!effortOpen && efforts.length > 1 && choiceMenu(effortButtonRef.current,
+                  efforts.map((label, index) => ({ label, checked: activeEffortIndex === index,
+                    select: () => { setEffort(index); focusInput(); } })),
+                  () => setEffortOpen(true))) return;
                 setEffortOpen(v => !v);
                 focusInput();
               }}

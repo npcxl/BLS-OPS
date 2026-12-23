@@ -270,6 +270,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             mac_shell::mac_ui,
+            #[cfg(target_os = "macos")]
+            mac_shell::mac_next_link,
             // diagnostics
             commands::app_info,
             commands::latest_release_notes,
@@ -760,8 +762,10 @@ pub fn run() {
             // macOS：窗口隐藏后点 Dock 图标也要能把主窗口唤回来
             // （Windows 走托盘单击恢复，见 tray.rs）。
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
-                tray::show_main(app_handle);
+            match event {
+                tauri::RunEvent::Reopen { .. } => tray::show_main(app_handle),
+                tauri::RunEvent::Opened { urls } => mac_shell::open_links(app_handle, &urls),
+                _ => {}
             }
             #[cfg(not(target_os = "macos"))]
             {

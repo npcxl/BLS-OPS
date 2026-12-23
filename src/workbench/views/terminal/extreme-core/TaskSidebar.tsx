@@ -1,3 +1,5 @@
+import { useSegmentMotion } from "@/platform/macos/appearance";
+import { itemCommand } from "@/platform/macos/keys";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Automation } from "@/api/work-automation";
@@ -309,6 +311,8 @@ function TaskSidebarInner({
   );
   // 数量归零时保留用户选中的状态，只有主动收起侧栏才清除隐藏筛选。
   const effectiveTaskFilter = collapsed ? "all" : taskFilter;
+  const filters = useRef<HTMLDivElement>(null);
+  useSegmentMotion(filters, effectiveTaskFilter);
   const showActive = activeCount > 0 || effectiveTaskFilter === "active";
   const showAttention = attentionCount > 0 || effectiveTaskFilter === "attention";
   const { folded: foldedServers, toggle: toggleServer } =
@@ -582,7 +586,8 @@ function TaskSidebarInner({
           {(showActive || showAttention) && (
             <div className="flex shrink-0 px-2 pb-2">
               <div
-                className="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] bg-fg/[0.04] p-0.5"
+                ref={filters}
+                className="mac-task-filters inline-flex flex-wrap items-center gap-0.5 rounded-[7px] bg-fg/[0.04] p-0.5"
                 role="group"
                 aria-label={t("任务状态筛选")}
               >
@@ -802,6 +807,7 @@ function TaskSidebarInner({
                     role="option"
                     aria-selected={active}
                     aria-label={rowLabel}
+                    onKeyDown={event => itemCommand(event, () => startRename(entry), () => askDelete(entry))}
                     onClick={() => {
                       // 点当前这条只是把焦点放回来：不重载，阅读位置保持原样；
                       // 如果正停在管理页，这一步负责切回聊天。
@@ -834,6 +840,7 @@ function TaskSidebarInner({
                 role="option"
                 aria-selected={active}
                 aria-label={rowLabel}
+                onKeyDown={event => itemCommand(event, () => startRename(entry), () => askDelete(entry))}
                 onClick={() => {
                   // 点当前这条不改 store：刚滚到一半的位置不该被"重新打开"顶掉；
                   // 从管理页回来时只切视图。

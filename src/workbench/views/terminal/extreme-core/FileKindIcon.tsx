@@ -1,3 +1,4 @@
+import { useTypeIcon } from "@/platform/macos/type-icons";
 /**
  * 超能里的文件 / 服务图标 —— 统一走项目自带的 **vscode-icons**（离线内联）。
  *
@@ -54,6 +55,9 @@ export function FileKindIcon({
   title?: string;
 }) {
   const info = fileKind({ name, kind });
+  const url = useTypeIcon(kind, name, info.iconKey);
+  if (url) return <img src={url} alt="" draggable={false} title={title} width={size} height={size}
+    className={cn("inline-block shrink-0", className)} />;
   return <VscodeIcon iconKey={info.iconKey} size={size} className={className} title={title} />;
 }
 

@@ -1,3 +1,4 @@
+import { choiceMenu } from "@/platform/macos/controls";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileKindIcon } from "./FileKindIcon";
 import { useTranslation } from "react-i18next";
@@ -681,6 +682,16 @@ export function FileChangesPane({
     );
   }
 
+  const selectScope = (scope: "all" | "pending" | "run", taskId?: string) => {
+    cancelFocusJump();
+    if (scope === "all") {
+      setCollapsedFiles(new Set());
+      remember({ mode: "all", filter: "", changeId: undefined });
+    } else if (scope === "pending") remember({ mode: "pending", changeId: undefined });
+    else remember({ mode: "run", taskId, changeId: undefined });
+    setMenuOpen(false);
+  };
+
   const chipLabel =
     mode === "pending"
       ? t("待确认的变更")
@@ -701,9 +712,22 @@ export function FileChangesPane({
           type="button"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          onClick={() => {
-            setMenuOpen((open) => !open);
+          onClick={event => {
             setPickerOpen(false);
+            const fallback = () => setMenuOpen(open => !open);
+            if (!choiceMenu(event.currentTarget, [
+              { label: t("全部变更") + " · " + allRows.length, checked: mode === "all", select: () => selectScope("all") },
+              { label: t("待确认的变更") + " · " + pending.length, checked: mode === "pending", select: () => selectScope("pending") },
+              ...runs.map((run, index) => {
+                const checked = mode === "run" && run.taskId === activeTaskId;
+                const stats = checked && netAvailable ? batch : run;
+                return {
+                  label: labelOfRun(run.taskId), checked, separatorBefore: index === 0,
+                  subtitle: t("更改所在运行") + "  +" + stats.additions + "  −" + stats.deletions,
+                  select: () => selectScope("run", run.taskId),
+                };
+              }),
+            ], fallback)) fallback();
           }}
           className="flex h-7 max-w-[230px] min-w-0 items-center gap-1.5 rounded-full border border-line/70 bg-surface-2/80 pl-2.5 pr-2 text-11 font-medium text-fg transition-colors hover:bg-fg/8"
         >
@@ -808,12 +832,7 @@ export function FileChangesPane({
           >
             <MenuRow
               selected={mode === "all"}
-              onClick={() => {
-                cancelFocusJump();
-                setCollapsedFiles(new Set());
-                remember({ mode: "all", filter: "", changeId: undefined });
-                setMenuOpen(false);
-              }}
+              onClick={() => selectScope("all")}
             >
               <span className="min-w-0 flex-1 truncate">{t("全部变更")}</span>
               {allRows.length > 0 && (
@@ -824,11 +843,7 @@ export function FileChangesPane({
             </MenuRow>
             <MenuRow
               selected={mode === "pending"}
-              onClick={() => {
-                cancelFocusJump();
-                remember({ mode: "pending", changeId: undefined });
-                setMenuOpen(false);
-              }}
+              onClick={() => selectScope("pending")}
             >
               <span className="min-w-0 flex-1 truncate">{t("待确认的变更")}</span>
               {pending.length > 0 && (
@@ -851,11 +866,7 @@ export function FileChangesPane({
                   <MenuRow
                     key={run.taskId}
                     selected={active}
-                    onClick={() => {
-                      cancelFocusJump();
-                      remember({ mode: "run", taskId: run.taskId, changeId: undefined });
-                      setMenuOpen(false);
-                    }}
+                    onClick={() => selectScope("run", run.taskId)}
                   >
                     <span className="min-w-0 flex-1 truncate" title={labelOfRun(run.taskId)}>
                       {labelOfRun(run.taskId)}

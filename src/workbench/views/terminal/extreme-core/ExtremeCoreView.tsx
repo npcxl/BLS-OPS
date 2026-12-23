@@ -4206,7 +4206,7 @@ export function ExtremeCoreView() {
                 />
               ) : <>
               {selectedServiceList && workspaceId && (
-                <button type="button" aria-label={t("返回服务列表")}
+                <button type="button" data-mac-service-back="" aria-label={t("返回服务列表")}
                   onClick={() => useServiceListPanel.getState().showList(workspaceId, selectedServiceList.listId)}
                   className="mx-3 mt-2 inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-start rounded-md px-2 text-12 text-fg-muted transition-colors hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
                   <ChevronLeft size={15} aria-hidden="true" />{t("返回服务列表")}

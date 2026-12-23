@@ -1,3 +1,4 @@
+import { Tooltip } from "@/components/ui/tooltip";
 import { onMac } from "@/platform/macos/bridge";
 import type { MouseEventHandler, PointerEventHandler, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -6,8 +7,11 @@ import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { NavModule } from "@/workbench/types";
 import { cn } from "@/lib/cn";
 import { isMacOS } from "@/lib/platform";
+import { hasContextSidebar } from "./module-server-sidebar";
 import { BrandLogoMark } from "./brand-logo";
 import {
+  ChevronRight,
+  PanelLeftOpen,
   Database,
   FileDescriptionIcon,
   GearIcon,
@@ -79,15 +83,15 @@ function RailButton({
   const { t } = useTranslation();
   const Icon = item.icon;
   const label = t(item.label);
-  return (
+  const mac = onMac();
+  const button = (
     <button
       type="button"
       onClick={onClick}
       onMouseDown={onMouseDown}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
-      data-mac-item={onMac() ? item.id ?? (expanded ? "collapse" : "expand") : undefined}
-      title={onMac() && !hideTooltip ? label : undefined}
+      data-mac-item={mac ? item.id ?? (expanded ? "collapse" : "expand") : undefined}
       aria-label={label}
       aria-current={active ? "page" : undefined}
       aria-expanded={expanded}
@@ -100,11 +104,12 @@ function RailButton({
       )}
     >
       <Icon size={19} className="transition-transform duration-200 group-hover:scale-110" color="currentColor" />
-      {!hideTooltip && <span aria-hidden="true" className="ops-tooltip pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-control border border-hairline-strong bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
+      {!mac && !hideTooltip && <span aria-hidden="true" className="ops-tooltip pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-control border border-hairline-strong bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
         {label}
       </span>}
     </button>
   );
+  return mac && !hideTooltip ? <Tooltip side="right" label={label}>{button}</Tooltip> : button;
 }
 
 export function PrimaryNavigationRail<T extends string>({
@@ -185,6 +190,7 @@ export function NavigationRail() {
   const openModuleTab = useWorkbenchStore((s) => s.openModuleTab);
   const isDark = useIsDarkTheme();
   const mac = isMacOS();
+  const collapsed = useWorkbenchStore((s) => mac && s.sidebarCollapsed);
 
   return (
     <PrimaryNavigationRail
@@ -192,6 +198,12 @@ export function NavigationRail() {
       activeId={activeModule}
       label="Navigation"
       onSelect={openModuleTab}
+      bottomAction={mac && hasContextSidebar(activeModule) ? {
+        label: collapsed ? "Expand sidebar" : "Collapse sidebar",
+        icon: collapsed ? ChevronRight : PanelLeftOpen,
+        expanded: !collapsed,
+        onClick: () => useWorkbenchStore.getState().setSidebarCollapsed(!collapsed),
+      } : undefined}
       footer={mac ? <BrandLogoMark animated={false} color="" isDark={isDark} /> : undefined}
     />
   );

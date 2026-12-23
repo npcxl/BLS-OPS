@@ -74,7 +74,11 @@ pub fn set_labels<R: Runtime>(app: &AppHandle<R>, show: &str, quit: &str) -> tau
 
 /// 恢复并聚焦主窗口（托盘单击 / 菜单共用）。
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(win) = app.get_webview_window(MAIN_WINDOW) {
+    #[cfg(target_os = "macos")]
+    let main = app.get_window(MAIN_WINDOW);
+    #[cfg(not(target_os = "macos"))]
+    let main = app.get_webview_window(MAIN_WINDOW);
+    if let Some(win) = main {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();

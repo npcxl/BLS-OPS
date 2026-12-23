@@ -16,20 +16,47 @@ int main() {
        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
        backing:NSBackingStoreBuffered defer:NO];
     shell.window = w;
+    shell.appMenu = [NSMenu new];
     CGFloat initialHeight = NSHeight(w.frame);
     for (NSString *theme in @[@"light",@"dark",@"system"]) {
       for (NSNumber *mode in @[@YES,@NO]) {
-        NSDictionary *state = @{@"kind":@"state",@"theme":theme,@"work":mode,@"glass":mode,@"language":@"zh-CN",@"languages":@[@[@"zh-CN",@"中文"],@[@"en",@"English"]],@"hasPanel":mode};
+        NSDictionary *state = @{@"kind":@"state",@"theme":theme,@"work":mode,@"glass":mode,@"language":@"zh-CN",@"languages":@[@[@"zh-CN",@"中文"],@[@"en",@"English"]],@"keys":@[@",",@"w",@"n",@"[",@"]"],@"hasPanel":mode,@"hasSide":@YES,@"sidebar":mode,@"notify":mode};
         assert(([shell update:state]));
+        assert([shell.appMenu itemWithTitle:mode.boolValue ? @"收起侧栏" : @"展开侧栏"]);
+        assert([shell.appMenu itemWithTitle:@"任务通知"].state == mode.boolValue);
+        assert(w.toolbar.allowsUserCustomization);
+        assert([[shell.appMenu itemWithTitle:@"关闭当前标签"].keyEquivalent isEqual:@"w"]);
+        assert(([shell update:@{@"kind":@"caption",@"title":@"OPS",@"subtitle":@"test"}]));
+        assert([w.title isEqual:@"OPS"]);
+        assert(w.titleVisibility == NSWindowTitleHidden);
+        if (@available(macOS 11,*)) assert(!w.subtitle.length);
         assert((w.toolbar && [w standardWindowButton:NSWindowCloseButton]));
         NSArray *expected = mode.boolValue
-          ? @[@"mode", NSToolbarFlexibleSpaceItemIdentifier, @"search", @"pin", @"panel", @"history",
-              NSToolbarSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier, @"language"]
-          : @[@"mode", NSToolbarFlexibleSpaceItemIdentifier, @"search", @"pin",
-              NSToolbarSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier, @"language"];
+          ? @[@"mode", NSToolbarFlexibleSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier,
+              @"language", NSToolbarSpaceItemIdentifier, @"search", @"pin", @"panel", @"history"]
+          : @[@"mode", NSToolbarFlexibleSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier,
+              @"language", NSToolbarSpaceItemIdentifier, @"search", @"pin"];
         assert([[w.toolbar.items valueForKey:@"itemIdentifier"] isEqual:expected]);
         [w.contentView.superview layoutSubtreeIfNeeded];
-        NSView *search = w.toolbar.items[2].view;
+        NSView *modeView = w.toolbar.items.firstObject.view;
+        assert(NSMinX([modeView convertRect:modeView.bounds toView:nil]) < 130);
+        NSView *search = w.toolbar.items[6].view;
+        NSToolbar *originalBar = w.toolbar;
+        NSSegmentedControl *modeSwitch = (id)modeView;
+        modeSwitch.selectedSegment = mode.boolValue ? 1 : 0;
+        [modeSwitch sendAction:modeSwitch.action to:modeSwitch.target];
+        assert([events.lastObject isEqual:mode.boolValue ? @"ops" : @"work"]);
+        assert(![[shell toolbarAllowedItemIdentifiers:w.toolbar] containsObject:@"sidebar"]);
+        assert(![shell toolbar:w.toolbar itemForItemIdentifier:@"sidebar" willBeInsertedIntoToolbar:YES]);
+        for (NSNumber *shown in @[@YES,@NO]) {
+            NSMutableDictionary *changed = [state mutableCopy];
+            changed[@"sidebar"] = shown;
+            assert([shell update:changed]);
+            assert(w.toolbar == originalBar && search == w.toolbar.items[6].view);
+            NSMenuItem *side = [shell.appMenu itemWithTitle:shown.boolValue ? @"收起侧栏" : @"展开侧栏"];
+            [shell.appMenu performActionForItemAtIndex:[shell.appMenu indexOfItem:side]];
+            assert([events.lastObject isEqual:@"sidebar"]);
+        }
         assert(NSMinX([search convertRect:search.bounds toView:nil]) > NSWidth(w.frame) / 2);
         assert(NSHeight(w.frame) <= initialHeight);
         for (NSToolbarItem *item in w.toolbar.items) {
@@ -46,27 +73,109 @@ int main() {
           @{@"symbol":@"terminal",@"fallback":@"terminal",@"label":@"Terminal",@"x":@26,@"y":@72}];
         assert(([shell update:@{@"kind":@"rail",@"items":buttons}]));
         assert((shell.rail.pictures.count==2 && ![shell.rail hitTest:NSMakePoint(26,30)]));
+        NSMutableDictionary *home = [buttons[0] mutableCopy];
+        NSMutableDictionary *terminal = [buttons[1] mutableCopy];
+        terminal[@"hover"] = @YES;
+        terminal[@"pressed"] = @YES;
+        assert(([shell update:@{@"kind":@"rail",@"items":@[home,terminal]}]));
+        assert(!shell.rail.hover.hidden);
+        NSImageView *pressed = shell.rail.pictures[@"terminal"];
+        assert(pressed.imageAlignment == NSImageAlignCenter);
+        assert(NSMidX(pressed.frame)==26 && NSMidY(pressed.frame)==72);
+        home[@"dimmed"] = @YES;
+        assert(([shell update:@{@"kind":@"rail",@"items":@[home,buttons[1]]}]));
+        assert(shell.rail.hover.hidden);
+        assert(shell.rail.pictures[@"house"].alphaValue < 0.5 && !shell.rail.selection.hidden);
+        home[@"obscured"] = @YES;
+        assert(([shell update:@{@"kind":@"rail",@"items":@[home,buttons[1]]}]));
+        assert(shell.rail.pictures[@"house"].hidden && shell.rail.selection.hidden && !shell.rail.pictures[@"terminal"].hidden);
+        assert(([shell update:@{@"kind":@"rail",@"items":buttons}]));
+        assert(!shell.rail.pictures[@"house"].hidden && shell.rail.pictures[@"house"].alphaValue == 1);
         NSLog(@"%@ %@ toolbar=%ld, highlight=%@ %@, web height=%.0f",theme,mode,w.toolbar.items.count,shell.rail.selection.class, shell.rail.pictures[@"house"].image.name,NSHeight(w.contentView.bounds));
       }
     }
+    [w.toolbar removeItemAtIndex:6];
+    [shell updateToolbar];
+    assert(![[w.toolbar.items valueForKey:@"itemIdentifier"] containsObject:@"search"]);
+    NSResponder *responder = w.firstResponder;
+    NSDictionary *selectionData = @{@"kind":@"selection", @"token":@"first", @"x":@950, @"top":@10,
+      @"bottom":@40, @"left":@40, @"right":@920, @"locked":@YES,
+      @"labels":@{@"copy":@"复制", @"quote":@"添加到对话", @"open":@"在右侧打开"}};
+    assert([shell update:selectionData]);
+    assert(shell.selection.numberOfItems == 3 && ![shell.selection itemAtIndex:1].enabled);
+    assert(w.firstResponder == responder && [shell.selection itemAtIndex:0].enabled);
+    assert([[shell.selection itemAtIndex:0].keyEquivalent isEqual:@"c"]);
+    assert(([shell update:@{@"kind":@"hideSelection",@"token":@"stale"}]));
+    assert([shell.selection.token isEqual:@"first"]);
+    [shell.selection performActionForItemAtIndex:0];
+    assert([events.lastObject isEqual:@"selection:first:copy"]);
+    assert([shell update:selectionData]);
+    assert(([shell update:@{@"kind":@"hideSelection",@"token":@"first"}]));
+    assert(!shell.selection);
     NSMenu *menu=[shell popupItems:@[@{@"title":@"Open",@"id":@"one",@"disabled":@YES}]];
     assert((!menu.itemArray.firstObject.enabled));
-    assert(([shell update:@{@"kind":@"search",@"rows":@[@{@"id":@"settings",@"title":@"设置",@"category":@"OPS",@"match":@"设置"}]}]));
+    NSMenu *taskMenu = [shell popupItems:@[
+        @{@"title":@"输出偏好", @"id":@"task:1", @"children":@[
+            @{@"title":@"自动", @"id":@"task:2", @"checked":@YES}
+        ]},
+        @{@"separator":@YES},
+        @{@"title":@"删除对话", @"id":@"task:3", @"danger":@YES}
+    ]];
+    NSMenu *outputMenu = taskMenu.itemArray.firstObject.submenu;
+    assert(outputMenu.itemArray.firstObject.state == NSControlStateValueOn);
+    assert(taskMenu.itemArray[1].separatorItem && taskMenu.itemArray.lastObject.attributedTitle.length);
+    [outputMenu performActionForItemAtIndex:0];
+    assert([events.lastObject isEqual:@"context:task:2"]);
+    assert(([shell update:@{@"kind":@"search",@"token":@"test",@"rows":@[@{@"id":@"settings",@"title":@"设置",@"category":@"OPS",@"match":@"设置"}]}]));
     assert((shell.table.numberOfRows==1 && shell.table.selectedRow==0));
+    [shell.panel.contentView layoutSubtreeIfNeeded];
+    OpsSearchCell *title = [shell.table viewAtColumn:0 row:0 makeIfNecessary:YES];
+    [title layoutSubtreeIfNeeded];
+    assert(NSMinX(title.textField.frame) > NSMaxX(title.imageView.frame));
+    assert(fabs(NSMidY(title.textField.frame)-NSMidY(title.bounds)) <= 1);
+    assert(shell.field.bordered || shell.field.bezeled);
+    assert(shell.emptyLabel.hidden && shell.countLabel.stringValue.length);
+    shell.field.stringValue = @"absent";
+    [shell filter];
+    assert(!shell.emptyLabel.hidden && !shell.table.numberOfRows);
+    shell.field.stringValue = @"";
+    [shell filter];
     assert(([shell control:shell.field textView:[NSTextView new] doCommandBySelector:@selector(cancelOperation:)]));
-    assert((!shell.panel && [events.lastObject isEqual:@"dismiss"]));
+    assert((!shell.panel && [events.lastObject isEqual:@"dismiss:test"]));
     assert((![shell previewData:@{@"ext":@"pem",@"bytes":@""}]));
     NSArray *rows = @[
       @{@"id":@"one",@"title":@"A",@"category":@"OPS",@"match":@"a"},
       @{@"id":@"two",@"title":@"B",@"category":@"OPS",@"match":@"b"}
     ];
-    assert(([shell update:@{@"kind":@"search",@"rows":rows}]));
+    assert(([shell update:@{@"kind":@"search",@"token":@"test",@"rows":rows}]));
+    assert(!shell.table.acceptsFirstResponder);
+    assert(!shell.table.action && shell.table.doubleAction == @selector(openRow:));
     NSTextView *editor = [NSTextView new];
+    [editor setMarkedText:@"zhong" selectedRange:NSMakeRange(5,0) replacementRange:NSMakeRange(NSNotFound,0)];
+    assert(editor.hasMarkedText);
+    for (NSString *command in @[@"moveDown:",@"moveUp:",@"cancelOperation:",@"insertNewline:"])
+        assert(![shell control:shell.field textView:editor doCommandBySelector:NSSelectorFromString(command)]);
+    [editor unmarkText];
+    shell.field.stringValue = @"a";
+    [shell controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:shell.field]];
+    shell.field.stringValue = @"b";
+    [shell controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:shell.field]];
+    assert(shell.results.count == 2 && shell.table.numberOfRows == 2);
+    assert(([shell update:@{@"kind":@"results",@"token":@"test",@"query":@"a",@"revision":@1,@"rows":@[]}]));
+    assert(shell.results.count == 2);
+    assert(([shell update:@{@"kind":@"results",@"token":@"test",@"query":@"b",@"revision":@2,@"rows":rows}]));
+    assert(shell.results.count==1 && [shell.results[0][@"id"] isEqual:@"two"]);
+    shell.field.stringValue = @"";
+    [shell controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:shell.field]];
+    assert(([shell update:@{@"kind":@"results",@"token":@"test",@"query":@"",@"revision":@3,@"rows":rows}]));
+    [shell.recent addObject:@"two"];
+    [shell filter];
+    assert([shell.results[0][@"id"] isEqual:@"two"]);
     assert([shell control:shell.field textView:editor doCommandBySelector:@selector(moveDown:)]);
     assert(shell.table.selectedRow == 1);
     assert([shell control:shell.field textView:editor doCommandBySelector:@selector(moveUp:)]);
     assert(shell.table.selectedRow == 0);
-    NSString *selection = [@"pick:" stringByAppendingString:shell.results[0][@"id"]];
+    NSString *selection = [@"pick:test:" stringByAppendingString:shell.results[0][@"id"]];
     assert([shell control:shell.field textView:editor doCommandBySelector:@selector(insertNewline:)]);
     assert(!shell.panel && [events containsObject:selection]);
     assert(([shell previewData:@{@"ext":@"txt",@"name":@"Test.txt",@"bytes":@"T1BT"}]));
@@ -74,6 +183,39 @@ int main() {
     assert([NSFileManager.defaultManager fileExistsAtPath:cache.path]);
     [shell.preview close];
     assert(![NSFileManager.defaultManager fileExistsAtPath:cache.path]);
+    for (NSString *key in @[@"folder",@"ext:txt",@"generic"]) {
+        NSData *png = [[NSData alloc] initWithBase64EncodedString:opsTypeIcon(key) options:0];
+        NSImage *image = [[NSImage alloc] initWithData:png];
+        assert(image && image.size.width == 36 && image.size.height == 36);
+    }
+    assert(([shell update:@{@"kind":@"typeIcons",@"keys":@[@"folder",@"ext:txt"],@"token":@"icons"}]));
+    assert([events.lastObject hasPrefix:@"reply:icons:"]);
+    assert(([shell update:@{@"kind":@"transferProgress",@"progress":@0.45,@"label":@"test"}]));
+    assert(shell.progress && !shell.progress.indeterminate && shell.progress.doubleValue == 0.45);
+    assert(([shell update:@{@"kind":@"transferProgress",@"progress":@0,@"unknown":@YES,@"label":@"test"}]));
+    assert(shell.progress.indeterminate);
+    assert(([shell update:@{@"kind":@"transferProgress",@"progress":@(-1)}]));
+    assert(!shell.progress);
+    NSDictionary *values = @{@"shortcuts":@[@"10 minutes",@"30 minutes",@"1 hour"],@"locale":@"en-US",
+        @"value":@1893456000000,@"title":@"When",@"hint":@"Local time",@"confirm":@"OK",@"cancel":@"Cancel",
+        @"kind":@"dateInput",@"token":@"date"};
+    OpsDateInput *date = [[OpsDateInput alloc] initWithData:values];
+    assert(date.frame.size.width > 150 && date.frame.size.height > 30);
+    assert(date.picker.dateValue.timeIntervalSince1970 == 1893456000);
+    date.calendar.dateValue = [date.picker.dateValue dateByAddingTimeInterval:86400];
+    [date sync:date.calendar];
+    assert(date.picker.dateValue.timeIntervalSince1970 == 1893542400);
+    assert([shell update:values]);
+    assert(w.attachedSheet && ![shell update:values]);
+    [w endSheet:w.attachedSheet returnCode:NSAlertFirstButtonReturn];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    assert([events containsObject:@"reply:date:ok:1893456000000"]);
+    assert(([shell update:@{@"kind":@"nameInput",@"title":@"Name",@"hint":@"File name",
+        @"confirm":@"OK",@"cancel":@"Cancel",@"value":@"新建:文件.txt",@"token":@"name"}]));
+    assert(w.attachedSheet);
+    [w endSheet:w.attachedSheet returnCode:NSAlertFirstButtonReturn];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    assert([events containsObject:@"reply:name:ok:新建:文件.txt"]);
     NSLog(@"AppKit checks complete");
   }
 }

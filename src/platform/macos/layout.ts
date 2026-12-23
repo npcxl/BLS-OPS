@@ -1,5 +1,4 @@
 import { native } from "./bridge";
-import { hasOpenOverlay } from "@/components/ui/overlay";
 
 // IDs are shared with the two existing primary navigation tables. No SF asset is bundled.
 const symbols: Record<string, [string, string]> = {
@@ -20,7 +19,7 @@ const symbols: Record<string, [string, string]> = {
   collapse: ["sidebar.left", "chevron.left"],
 };
 
-export function watchLayout() {
+export function watchLayout(onWorkSidebar?: (available: boolean) => void) {
   const root = document.documentElement;
   let frame = 0,
     last = "",
@@ -31,7 +30,14 @@ export function watchLayout() {
   const schedule = () => {
     if (!frame && active) frame = requestAnimationFrame(measure);
   };
-  const resize = new ResizeObserver(schedule);
+  let hovered: Element | null = null;
+  let pressed: Element | null = null;
+  const resize = new ResizeObserver(() => {
+    if (!active) return;
+    // ResizeObserver already runs after layout. Avoid an extra frame while dragging.
+    cancelAnimationFrame(frame);
+    measure();
+  });
   function measure() {
     frame = 0;
     const seen = new Set<Element>();
@@ -41,32 +47,38 @@ export function watchLayout() {
       );
     const rail = visible("nav[data-mac-rail]");
     const buttons = Array.from(rail?.querySelectorAll<HTMLButtonElement>("button[data-mac-item]") ?? []);
-    const blocked = hasOpenOverlay() || !!visible('[role="dialog"][aria-modal="true"]');
-    const items = blocked
-      ? []
-      : buttons.flatMap((button) => {
-          const id = button.dataset.macItem!;
-          const names = symbols[id];
-          if (!names) return [];
-          const box = button.getBoundingClientRect();
-          const x = box.left + box.width / 2,
-            y = box.top + box.height / 2;
-          if (!button.contains(document.elementFromPoint(x, y))) return [];
-          return [
-            {
-              symbol: names[0],
-              fallback: names[1],
-              x,
-              y,
-              active: button.hasAttribute("aria-current"),
-              hover: button.matches(":hover"),
-              pressed: button.matches(":active"),
-              label: button.ariaLabel ?? "",
-            },
-          ];
-        });
+    onWorkSidebar?.(
+      Boolean(rail?.closest(".extreme-core") && buttons.some((b) => b.hasAttribute("aria-expanded"))),
+    );
+    const items = buttons.flatMap((button) => {
+      const id = button.dataset.macItem!;
+      const names = symbols[id];
+      if (!names) return [];
+      const box = button.getBoundingClientRect();
+      const x = box.left + box.width / 2,
+        y = box.top + box.height / 2;
+      // Only the surface over this button matters. Keep SF Symbols behind
+      // modal scrims and let the WebView paint any overlapping popup.
+      const hit = document.elementFromPoint(x, y);
+      const covered = !button.contains(hit);
+      const dimmed = covered && !!hit?.querySelector(':scope > [role="dialog"][aria-modal="true"]');
+      return [
+        {
+          symbol: names[0],
+          fallback: names[1],
+          x,
+          y,
+          active: button.hasAttribute("aria-current"),
+          dimmed,
+          obscured: covered && !dimmed,
+          hover: !covered && button === hovered,
+          pressed: !covered && button === pressed,
+          label: button.ariaLabel ?? "",
+        },
+      ];
+    });
     const complete = items.length === buttons.length && items.length > 0;
-    const key = JSON.stringify([items, complete, root.dataset.macGlass]);
+    const key = JSON.stringify([items, complete, root.dataset.macGlass, root.dataset.windowFocused, root.style.getPropertyValue("--mac-accent")]);
     if (key !== last) {
       last = key;
       const current = ++version;
@@ -104,32 +116,41 @@ export function watchLayout() {
       void native("frames", { frames });
     }
   }
+  // Observe direct children along the shell paths. Message bodies, terminal
+  // output and file rows are siblings below these boundaries, never subtrees.
   const observer = new MutationObserver((changes) => {
-    if (
-      changes.some(
-        (c) =>
-          c.type === "attributes" ||
-          c.target === document.body ||
-          Array.from(c.addedNodes)
-            .concat(Array.from(c.removedNodes))
-            .some((n) => n instanceof Element && !n.matches("svg, path, g, span, p")),
-      )
-    )
-      schedule();
+    if (changes.some((c) => c.type === "childList" && !(c.target as Element).closest("[data-mac-rail]")))
+      bindBoundaries();
+    schedule();
   });
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: [
-      "aria-current",
-      "aria-expanded",
-      "hidden",
-      "data-collapsed",
-      "data-mac-item",
-      "data-pane-view",
-    ],
-  });
+  function bindBoundaries() {
+    observer.disconnect();
+    const boundaries = new Set<Element>([document.body]);
+    for (const node of document.querySelectorAll(
+      ".app-shell, .extreme-core, .extreme-core-content, .extreme-core-chat-content, " +
+        ".extreme-core-composer-wrap, nav[data-mac-rail], [data-extreme-right-pane], .extreme-core-task-rail",
+    )) {
+      for (let parent = node.parentElement; parent && !boundaries.has(parent); parent = parent.parentElement)
+        boundaries.add(parent);
+      if (node.matches("nav[data-mac-rail]")) {
+        observer.observe(node, {
+          childList: true, subtree: true, attributes: true,
+          attributeFilter: ["aria-current", "aria-expanded", "aria-label", "data-mac-item", "hidden"],
+        });
+      } else if (node.matches("[data-extreme-right-pane], .extreme-core-task-rail")) {
+        observer.observe(node, {
+          attributes: true, attributeFilter: ["data-pane-view", "data-pane-overlay", "data-collapsed", "hidden"],
+        });
+      } else boundaries.add(node);
+    }
+    for (const node of boundaries) {
+      observer.observe(node, {
+        childList: true, attributes: true,
+        attributeFilter: ["aria-hidden", "hidden", "data-managing", "data-welcome", "data-extreme-appearance"],
+      });
+    }
+  }
+  bindBoundaries();
   const navigate = (event: KeyboardEvent) => {
     if (
       event.isComposing ||
@@ -157,10 +178,21 @@ export function watchLayout() {
     }
   };
   window.addEventListener("keydown", navigate);
+  const focus = (event?: Event) => {
+    const focused = event?.type !== "blur" && document.hasFocus();
+    if (!focused) hovered = pressed = null;
+    root.dataset.windowFocused = String(focused);
+    schedule();
+  };
+  window.addEventListener("focus", focus);
+  window.addEventListener("blur", focus);
+  focus();
   const events = [
     "resize",
     "pointerdown",
     "pointerup",
+    "pointerleave",
+    "pointercancel",
     "pointerover",
     "pointerout",
     "transitionend",
@@ -168,16 +200,36 @@ export function watchLayout() {
   ];
   const handle = (event: Event) => {
     if (
-      !event.type.startsWith("pointer") ||
-      (event.target instanceof Element && event.target.closest("[data-mac-rail]")) ||
-      event.type === "pointerup"
-    )
-      schedule();
+      event.type === "transitionend" &&
+      !(event.target instanceof Element && event.target.matches(
+        ".extreme-core-task-rail, [data-extreme-right-pane], [data-extreme-composer], [data-mac-rail]",
+      ))
+    ) return;
+    if (event.type.startsWith("pointer")) {
+      const target = event.target instanceof Element ? event.target : null;
+      const button = target?.closest("[data-mac-item]") ?? null;
+      const previous = hovered;
+      const down = pressed;
+      if (event.type === "pointerout") {
+        const next = (event as PointerEvent).relatedTarget;
+        hovered = next instanceof Element ? next.closest("[data-mac-item]") : null;
+      } else if (event.type === "pointerleave") {
+        if (!target || target.matches("html, nav[data-mac-rail], [data-mac-item]")) hovered = null;
+      } else if (event.type === "pointercancel") hovered = null;
+      else hovered = button;
+      if (event.type === "pointerdown") pressed = button;
+      if (event.type === "pointerup" || pressed !== hovered) pressed = null;
+      if (previous === hovered && down === pressed) return;
+    }
+    schedule();
   };
   events.forEach((e) => window.addEventListener(e, handle, true));
   schedule();
   return () => {
     window.removeEventListener("keydown", navigate);
+    window.removeEventListener("focus", focus);
+    window.removeEventListener("blur", focus);
+    delete root.dataset.windowFocused;
     active = false;
     cancelAnimationFrame(frame);
     observer.disconnect();

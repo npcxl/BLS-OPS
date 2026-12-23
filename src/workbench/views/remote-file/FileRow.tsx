@@ -1,3 +1,5 @@
+import { onMac } from "@/platform/macos/bridge";
+import { startFileDrag } from "@/platform/macos/finder";
 import { memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { CornerDownLeft } from "@/components/icons";
 import { useTranslation } from "react-i18next";
@@ -104,7 +106,7 @@ export const FileRow = memo(function FileRow({
   /** 返回 false 表示名字不合法，行内保持编辑态。 */
   onRenameSubmit?: (entry: RemoteFileEntry, name: string) => boolean;
   onRenameCancel?: () => void;
-  onSelect: (entry: RemoteFileEntry) => void;
+  onSelect: (entry: RemoteFileEntry, event?: ReactMouseEvent) => void;
   onOpen: (entry: RemoteFileEntry) => void;
   onContextMenu: (event: ReactMouseEvent, entry: RemoteFileEntry) => void;
 }) {
@@ -137,7 +139,8 @@ export const FileRow = memo(function FileRow({
           ? "bg-fg/[0.09] hover:bg-fg/[0.12]"
           : "hover:bg-fg/[0.05]",
       )}
-      onClick={() => onSelect(entry)}
+      onPointerDown={onMac() ? (event) => startFileDrag(event, sessionId, entry) : undefined}
+      onClick={event => onMac() ? onSelect(entry, event) : onSelect(entry)}
       onDoubleClick={() => onOpen(entry)}
       /*
        * 鼠标按下**不抢焦点**。

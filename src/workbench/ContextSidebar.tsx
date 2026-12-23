@@ -1,3 +1,4 @@
+import { native, nativeReady } from "@/platform/macos/bridge";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { GripVertical } from "@/components/icons";
 import { useTranslation } from "react-i18next";
@@ -108,10 +109,15 @@ export function ContextSidebar() {
       dragRef.current = true;
       setDragging(true);
 
+      let snapped = false;
       const onMove = (moveEvent: MouseEvent) => {
         if (!dragRef.current) return;
         // 52 = NavigationRail width.
-        setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, moveEvent.clientX - 52)));
+        const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, moveEvent.clientX - 52));
+        const near = nativeReady() && Math.abs(next - RESET_WIDTH) <= 5;
+        if (near && !snapped) void native("haptic", { align: true });
+        snapped = near;
+        setWidth(near ? RESET_WIDTH : next);
       };
       const onUp = () => {
         dragRef.current = false;

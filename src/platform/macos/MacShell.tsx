@@ -1,5 +1,12 @@
+import { watchTransfers } from "./transfers";
+import { selectionAction } from "./selection-bubble";
+import { accentText } from "./appearance";
+import { drainLinks, navigateMac, prepareNavigation, useMacKeys, useMacNavigation } from "./navigation";
+import { noticeAction } from "./notices";
+import { receiveDrop } from "./finder";
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import { useThemeMode } from "@/hooks/use-theme";
@@ -7,9 +14,8 @@ import { useLocale } from "@/i18n/use-locale";
 import { useWindowTransparency } from "@/lib/window-material";
 import { connectedSessionFor } from "@/workbench/views/terminal/extreme-core/enter-extreme";
 import { hasContextSidebar } from "@/workbench/module-server-sidebar";
-import { hasOpenOverlay } from "@/components/ui/overlay";
 import { pushToast } from "@/components/ui/toast";
-import { native, deliver, goWork, menuEvent, preferences } from "./bridge";
+import { native, deliver, goWork, menuEvent } from "./bridge";
 import { updateMonitor } from "./monitor";
 import { watchLayout } from "./layout";
 import { monitorSearch, registerActions, searchEvent } from "./search";
@@ -19,8 +25,10 @@ import "./mac.css";
 export function MacShell({ actions }: { actions: PaletteAction[] }) {
   const [listening, setListening] = useState(false);
   const [ready, setReady] = useState(false);
+  const keys = useMacKeys();
+  useMacNavigation(ready);
   const [pin, setPin] = useState(false);
-  const [notify, setNotify] = useState(false);
+  const notify = useExtremeSettingsStore((s) => s.notifications.enabled);
   const [theme, setTheme] = useThemeMode();
   const [glass, setGlass] = useWindowTransparency();
   const { locale, locales, setLocale } = useLocale();
@@ -28,7 +36,10 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   const hasPanel = useExtremeStore((s) => Boolean(s.workspaceId) && s.active);
   const panel = useExtremeStore((s) => s.paneView !== "hidden");
   const module = useWorkbenchStore((s) => s.activeModule);
-  const collapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
+  const opsCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
+  const workCollapsed = useExtremeStore((s) => s.railCollapsed);
+  const collapsed = work ? workCollapsed : opsCollapsed;
+  const hasSide = work || hasContextSidebar(module);
   const zh = locale.startsWith("zh");
   const handle = useRef<(value: string) => void>(() => {});
   handle.current = (value) => {
@@ -56,19 +67,46 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         "monitor",
         "sidebar",
         "panel",
-      ].includes(key) &&
-      (hasOpenOverlay() || chat.chatSearchOpen || ops.commandPaletteOpen)
-    )
-      return;
+      ].includes(key)
+    ) {
+      if (!prepareNavigation(key)) return;
+    }
     switch (key) {
       case "appearance": {
         const root = document.documentElement;
         root.dataset.macGlass = arg;
         root.dataset.macMotion = motion === "1" ? "0" : "1";
         root.style.setProperty("--mac-accent", accent);
+        root.style.setProperty("--mac-on-accent", accentText(accent));
         window.dispatchEvent(new Event("ops-appearance"));
         break;
       }
+      case "selection":
+        selectionAction(arg, motion);
+        break;
+      case "reply":
+        deliver(value.slice(6));
+        break;
+      case "authFailed":
+        pushToast(zh ? "身份验证未通过，设置未更改" : "Verification failed. Settings unchanged.", "info");
+        break;
+      case "drop":
+      case "dragEnd":
+        void receiveDrop(arg, key === "drop" ? value.slice(6 + arg.length) : undefined);
+        break;
+      case "notice":
+        noticeAction(arg, motion);
+        break;
+      case "links":
+        void drainLinks();
+        break;
+      case "create":
+      case "closeTab":
+      case "back":
+      case "forward":
+      case "swipe":
+        navigateMac(key, [arg, motion, accent]);
+        break;
       case "work":
         enter();
         break;
@@ -111,7 +149,9 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         if (chat.active && chat.workspaceId) chat.requestPaneToggle();
         break;
       case "sidebar":
-        if (!chat.active && hasContextSidebar(ops.activeModule))
+        if (chat.active) {
+          chat.setRailCollapsed(!chat.railCollapsed);
+        } else if (hasContextSidebar(ops.activeModule))
           ops.setSidebarCollapsed(!ops.sidebarCollapsed);
         break;
       case "theme":
@@ -131,14 +171,11 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         else pushToast(zh ? "请先选择要共享的文字" : "Select text to share first", "info");
         break;
       }
-      case "notify":
-        if (arg === "enabled" || notify) {
-          preferences.notify = !notify;
-          setNotify(!notify);
-        } else if (arg)
-          pushToast(zh ? "当前应用无法使用系统通知" : "Notifications unavailable for this app", "info");
-        else void native("notify");
+      case "notify": {
+        const settings = useExtremeSettingsStore.getState();
+        settings.setNotification({ enabled: !settings.notifications.enabled });
         break;
+      }
       case "context":
       case "contextEnd":
         menuEvent(value);
@@ -156,7 +193,9 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   }, [actions]);
   useEffect(() => {
     let active = true;
-    const subscription = listen<string>("ops-mac-action", (event) => handle.current(event.payload));
+    const subscription = listen<string>("ops-mac-action", (event) => handle.current(event.payload), {
+      target: { kind: "Webview", label: "main" },
+    });
     void subscription
       .then(() => {
         if (active) setListening(true);
@@ -171,6 +210,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
     if (!listening) return;
     void native("state", {
       work,
+      keys: keys.split(""),
       theme,
       glass,
       pin,
@@ -179,10 +219,10 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
       languages: locales.map((l) => [l.code, l.native]),
       panel: hasPanel && panel,
       hasPanel,
-      hasSide: hasContextSidebar(module),
+      hasSide,
       sidebar: !collapsed,
     }).then(setReady);
-  }, [listening, work, theme, glass, pin, notify, locale, locales, panel, hasPanel, module, collapsed]);
+  }, [listening, work, keys, theme, glass, pin, notify, locale, locales, panel, hasPanel, hasSide, collapsed]);
   useEffect(() => {
     if (!ready) return;
     document.documentElement.dataset.opsMac = "ready";
@@ -194,9 +234,10 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   }, [ready]);
   useEffect(() => {
     if (!ready) return;
+    const stop = watchTransfers(zh);
     void updateMonitor(zh);
     const timer = window.setInterval(() => void updateMonitor(zh), 5000);
-    return () => clearInterval(timer);
+    return () => { stop(); clearInterval(timer); };
   }, [ready, zh]);
   return null;
 }

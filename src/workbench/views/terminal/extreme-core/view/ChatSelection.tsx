@@ -1,3 +1,5 @@
+import { nativeReady } from "@/platform/macos/bridge";
+import { useSelectionBubble } from "@/platform/macos/selection-bubble";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -77,18 +79,20 @@ export function ChatSelection({ scrollRef, onQuote, onOpen, locked }: Props) {
     const root = scrollRef.current;
     if (!root) return;
     let dragging = false;
+    let keyboardSelection = false;
     let frame = 0;
     const hide = () => {
       cancelAnimationFrame(frame);
       setPicked(null);
     };
     const refresh = () => {
-      if (dragging) return;
+      if (dragging || keyboardSelection) return;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setPicked(readSelection(root)));
     };
     const down = (event: PointerEvent) => {
       if (bar.current?.contains(event.target as Node)) return;
+      keyboardSelection = false;
       dragging = event.button === 0 && root.contains(event.target as Node);
       hide();
     };
@@ -99,7 +103,12 @@ export function ChatSelection({ scrollRef, onQuote, onOpen, locked }: Props) {
       }
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") hide();
+      // NSMenu tracks keystrokes while open. Leave keyboard range extension
+      // and Select All in the WebView until the next pointer selection.
+      if (nativeReady() && (event.shiftKey || (event.metaKey && event.key.toLowerCase() === "a"))) {
+        keyboardSelection = true;
+        hide();
+      } else if (event.key === "Escape") hide();
     };
     const blur = () => {
       dragging = false;
@@ -126,6 +135,35 @@ export function ChatSelection({ scrollRef, onQuote, onOpen, locked }: Props) {
     };
   }, [scrollRef]);
 
+  const finish = () => {
+    setPicked(null);
+    window.getSelection()?.removeAllRanges();
+  };
+  const perform = (action: "copy" | "quote" | "open") => {
+    if (!picked) return;
+    if (action === "copy") {
+      const selected = window.getSelection();
+      const range = selected?.rangeCount ? selected.getRangeAt(0) : null;
+      void copyTextWithFeedback(picked.text).then((ok) => {
+        if (ok && range && selected?.rangeCount && selected.getRangeAt(0) === range &&
+            selected.toString() === picked.text) finish();
+      });
+    } else if (action === "quote" && !locked) {
+      finish();
+      onQuote(picked.text);
+    } else if (action === "open" && picked.url) {
+      finish();
+      onOpen(picked.url);
+    }
+  };
+  const nativeBubble = useSelectionBubble(picked, locked, {
+    copy: t("复制"),
+    quote: t("添加到对话"),
+    open: picked?.url ? t("在右侧打开") : undefined,
+  }, (action) => {
+    if (picked && window.getSelection()?.toString() === picked.text) perform(action);
+  });
+
   useLayoutEffect(() => {
     const node = bar.current;
     if (!picked || !node) return;
@@ -134,12 +172,8 @@ export function ChatSelection({ scrollRef, onQuote, onOpen, locked }: Props) {
     const top = picked.top > height + 14 ? picked.top - height - 7 : picked.bottom + 7;
     node.style.left = Math.round(left) + "px";
     node.style.top = Math.max(6, Math.min(top, window.innerHeight - height - 6)) + "px";
-  }, [picked]);
-  if (!picked) return null;
-  const finish = () => {
-    setPicked(null);
-    window.getSelection()?.removeAllRanges();
-  };
+  }, [picked, nativeBubble]);
+  if (!picked || nativeBubble) return null;
   const button =
     "flex w-full items-center justify-start gap-1.5 whitespace-nowrap rounded-md px-2 py-1.5 text-left text-12 hover:bg-fg/[0.07] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40";
   return createPortal(
@@ -155,20 +189,7 @@ export function ChatSelection({ scrollRef, onQuote, onOpen, locked }: Props) {
       <button
         type="button"
         className={button}
-        onClick={() => {
-          const selected = window.getSelection();
-          const range = selected?.rangeCount ? selected.getRangeAt(0) : null;
-          void copyTextWithFeedback(picked.text).then((ok) => {
-            if (
-              ok &&
-              range &&
-              selected?.rangeCount &&
-              selected.getRangeAt(0) === range &&
-              selected.toString() === picked.text
-            )
-              finish();
-          });
-        }}
+        onClick={() => perform("copy")}
       >
         <Copy size={13} />
         {t("复制")}
@@ -177,10 +198,7 @@ export function ChatSelection({ scrollRef, onQuote, onOpen, locked }: Props) {
         type="button"
         className={button}
         disabled={locked}
-        onClick={() => {
-          finish();
-          onQuote(picked.text);
-        }}
+        onClick={() => perform("quote")}
       >
         <Quote size={13} />
         {t("添加到对话")}
@@ -190,12 +208,7 @@ export function ChatSelection({ scrollRef, onQuote, onOpen, locked }: Props) {
           type="button"
           className={button + " text-accent"}
           title={picked.url}
-          onClick={() => {
-            if (picked.url) {
-              finish();
-              onOpen(picked.url);
-            }
-          }}
+          onClick={() => perform("open")}
         >
           <Globe size={13} />
           {t("在右侧打开")}

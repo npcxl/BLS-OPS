@@ -1994,6 +1994,10 @@
     radial-gradient(60% 54% at 52% 86%, rgba(255, 196, 214, 0.16), transparent 74%);
 }
 
+.extreme-core-mac-gradient[data-theme="light"] {
+  opacity: 0.21;
+}
+
 .extreme-core-mac-gradient::before,
 .extreme-core-mac-gradient::after {
   content: "";

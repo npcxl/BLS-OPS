@@ -1,3 +1,5 @@
+import { nativeReady } from "@/platform/macos/bridge";
+import { alignSplit, alignmentFeedback, useMacCloseTab } from "@/platform/macos/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -354,6 +356,7 @@ export function WorkspacePanel({
     ? tab
     : visibleTabs[0] ?? (FILE_CHANGES_VISIBLE ? tab : "files");
   const activeTab = paneKind(activeId);
+  useMacCloseTab(() => items.find(item => item.id === activeId)?.onClose?.());
   const hasTool = (tool: WorkspaceTool) => visibleTabs.some(id => paneKind(id) === tool);
 
   /**
@@ -420,7 +423,10 @@ export function WorkspacePanel({
        * 展开的浮窗和分栏一样**右对齐**：宽度增加 Δ，左缘只移动 Δ，
        * 所以 1:1 跟手（居中面板才需要乘 2）。
        */
-      drag.latest = drag.startWidth - (moveEvent.clientX - drag.startX);
+      const width = drag.startWidth - (moveEvent.clientX - drag.startX);
+      const next = alignSplit(width, asideRef.current);
+      if ((next !== width && next !== drag.latest) || (next <= 300 && drag.latest > 300)) alignmentFeedback();
+      drag.latest = next;
       // 同一帧里的多次 pointermove 只上报一次。
       if (drag.frame === null) drag.frame = requestAnimationFrame(flush);
     };
@@ -504,6 +510,7 @@ export function WorkspacePanel({
           aria-valuemax={Math.max(300, window.innerWidth - 96)}
           tabIndex={0}
           title={t("拖动调整宽度；聚焦后可用左右方向键（Shift 加大步长）")}
+          onDoubleClick={nativeReady() ? () => applyWidth(360, true) : undefined}
           onPointerDown={onHandleDown}
           onKeyDown={onHandleKey}
           className="page-resizer absolute inset-y-0 left-0 z-40 w-[5px] cursor-col-resize hover:bg-accent/40"

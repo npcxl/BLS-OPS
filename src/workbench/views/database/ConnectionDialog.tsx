@@ -1,3 +1,5 @@
+import { onMac } from "@/platform/macos/bridge";
+import { verifySensitive } from "@/platform/macos/navigation";
 /**
  * 新建 / 编辑数据库连接，并可以**在保存前**先测一次。
  *
@@ -644,7 +646,13 @@ export function ConnectionDialog({
                         aria-label={showPassword ? t("隐藏密码") : t("显示密码")}
                         aria-pressed={showPassword}
                         className="absolute right-0.5 rounded-[6px] p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg"
-                        onClick={() => setShowPassword((shown) => !shown)}
+                        onClick={async (event) => {
+                          if (showPassword || !onMac() || !password) { setShowPassword(!showPassword); return; }
+                          const button = event.currentTarget;
+                          const revision = testRevision.current;
+                          if (await verifySensitive() && button.isConnected && revision === testRevision.current)
+                            setShowPassword(true);
+                        }}
                       >
                         {showPassword ? <EyeOff size={12} /> : <Eye size={12} />}
                       </button>

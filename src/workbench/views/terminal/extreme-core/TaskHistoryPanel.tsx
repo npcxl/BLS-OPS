@@ -1,3 +1,4 @@
+import { nativeReady } from "@/platform/macos/bridge";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -257,7 +258,7 @@ export function TaskHistoryPanel({
       <div
         ref={panelRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal="true" data-toolbar-transient={nativeReady() ? "" : undefined}
         aria-label={t("任务历史")}
         tabIndex={-1}
         className="page-overlay-surface flex h-[82vh] max-h-[82vh] w-[min(980px,94vw)] flex-col outline-none"

@@ -1,3 +1,5 @@
+import { useSegmentMotion } from "@/platform/macos/appearance";
+import { useRef } from "react";
 import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Minus, Search, X } from "@/components/icons";
@@ -132,10 +134,13 @@ export interface MacSegmentedControlProps extends Omit<HTMLAttributes<HTMLDivEle
 }
 
 export function MacSegmentedControl({ value, onChange, options, className, ...props }: MacSegmentedControlProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  useSegmentMotion(ref, value);
   return (
     <div
+      ref={ref}
       role="radiogroup"
-      className={cn("inline-flex min-h-7 rounded-[10px] bg-fg/[0.06] p-0.5", className)}
+      className={cn("mac-segments inline-flex min-h-7 rounded-[10px] bg-fg/[0.06] p-0.5", className)}
       {...props}
     >
       {options.map((option) => {

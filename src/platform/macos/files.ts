@@ -56,6 +56,11 @@ export function fileKey(
 ) {
   if (!nativeReady() || event.nativeEvent.isComposing || event.altKey || event.shiftKey || event.ctrlKey)
     return false;
+  const target = event.target;
+  if (target instanceof Element && (
+    target.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])') ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  )) return false;
   const key = event.key.toLowerCase();
   if (event.metaKey && key === "v" && cwd) {
     event.preventDefault();
@@ -110,4 +115,20 @@ export function fileKey(
     return true;
   }
   return false;
+}
+
+// Only preview bytes already held by the chat. Never fetch an attachment by path.
+export async function previewAttachment(name: string, file: File | null, data?: string) {
+  if (!nativeReady() || !types.test(name) || restricted.test(name)) return false;
+  if (file && file.size <= limit) {
+    data = await new Promise<string | undefined>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onabort = reader.onerror = () => resolve(undefined);
+      reader.readAsDataURL(file);
+    });
+  }
+  if (!data || data.length > Math.ceil(limit / 3) * 4 + 128) return false;
+  const match = /^data:[^,]*;base64,([A-Za-z0-9+/=]+)$/.exec(data);
+  return !!match && native("preview", { name, ext: name.split(".").pop(), bytes: match[1] });
 }

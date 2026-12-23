@@ -1,3 +1,7 @@
+import { nativeReady } from "@/platform/macos/bridge";
+import { commentKey, commentLines } from "@/platform/macos/keys";
+import { statementAtCursor } from "../../database/sql-split";
+import { engineMeta } from "../../database/db-engines";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import type { DbEngine } from "@/api/types/database";
@@ -101,7 +105,21 @@ export function QueryTools({ task, onQuote }: Props) {
       onSelect={e => { const n = e.currentTarget; q.selection = { start: n.selectionStart, end: n.selectionEnd, direction: n.selectionDirection }; setSelection(n.value.slice(n.selectionStart, n.selectionEnd).trim()); }}
       onKeyDown={e => {
         if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
-          e.preventDefault(); if (!e.repeat) run();
+          e.preventDefault();
+          if (e.repeat) return;
+          const node = e.currentTarget;
+          if (nativeReady() && e.metaKey && !task.redis && !locked && task.target && node.selectionStart === node.selectionEnd) {
+            const statement = statementAtCursor(q.text, node.selectionStart, engineMeta(task.target.profile.engine).descriptor?.dialect_rules);
+            if (statement.trim()) void task.runQuery(statement);
+          } else run();
+        } else if (!task.redis && commentKey(e)) {
+          const node = e.currentTarget;
+          const { from, to, text } = commentLines(q.text, node.selectionStart, node.selectionEnd);
+          node.setRangeText(text, from, to, "select");
+          q.text = node.value;
+          q.selection = { start: from, end: from + text.length, direction: "forward" };
+          setSelection(text.trim());
+          task.update();
         }
       }}/>
     <div className="flex flex-wrap items-center gap-1">

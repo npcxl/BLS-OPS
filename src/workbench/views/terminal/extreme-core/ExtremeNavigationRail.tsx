@@ -74,6 +74,7 @@ export function ExtremeNavigationRail({
   const prefersReducedMotion = usePrefersReducedMotion();
   const extremeActive = useExtremeStore((s) => s.active);
   const collapsed = useExtremeStore((s) => s.railCollapsed);
+  const hidden = !showSidebarToggle || collapsed;
   const setRailCollapsed = useExtremeStore((s) => s.setRailCollapsed);
   const extremeColorCycle = useExtremeColorCycle(
     mac && extremeActive && !prefersReducedMotion,
@@ -90,11 +91,14 @@ export function ExtremeNavigationRail({
       onItemPointerEnter={(id) => { if (id === "home") onHomeEnter?.(); }}
       onItemPointerLeave={(id) => { if (id === "home") onHomeLeave?.(); }}
       hideTooltipFor={homePreview ? "home" : null}
-      bottomAction={showSidebarToggle ? {
-        label: collapsed ? "展开会话列表" : "收起侧栏",
-        icon: collapsed ? ExpandSidebar : CollapseSidebar,
-        expanded: !collapsed,
-        onClick: () => setRailCollapsed(!collapsed),
+      bottomAction={mac || showSidebarToggle ? {
+        label: hidden ? "展开会话列表" : "收起侧栏",
+        icon: hidden ? ExpandSidebar : CollapseSidebar,
+        expanded: !hidden,
+        onClick: () => {
+          if (!showSidebarToggle) onOpenPage("home");
+          setRailCollapsed(!hidden);
+        },
       } : undefined}
       footer={
         mac ? (

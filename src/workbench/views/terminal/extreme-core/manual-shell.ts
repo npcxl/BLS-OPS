@@ -7,6 +7,8 @@
  *
  * SSH 通道是**独立的一条**（`ssh_shell_open`），与主终端、AI 执行都分开。
  */
+import { onMac } from "@/platform/macos/bridge";
+import { terminalCommand } from "@/platform/macos/keys";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { listen } from "@tauri-apps/api/event";
@@ -79,6 +81,10 @@ export async function ensureManualShell(
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  if (onMac()) {
+    term.options.altClickMovesCursor = true;
+    term.attachCustomKeyEventHandler(event => !terminalCommand(event, term, fit));
+  }
 
   const host = document.createElement("div");
   host.className = "h-full w-full";

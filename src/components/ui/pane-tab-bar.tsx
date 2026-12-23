@@ -1,3 +1,4 @@
+import { useSegmentMotion } from "@/platform/macos/appearance";
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight, Pin, X, type IconComponent } from "@/components/icons";
@@ -58,6 +59,7 @@ export function PaneTabBar({
 }) {
   const { t } = useTranslation();
   const stripRef = useRef<HTMLDivElement>(null);
+  useSegmentMotion(stripRef, value);
   const barRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
   const dragRef = useRef<string | null>(null);

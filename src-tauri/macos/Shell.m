@@ -3,7 +3,6 @@
 #import <Quartz/Quartz.h>
 #import <QuartzCore/QuartzCore.h>
 
-#import <UserNotifications/UserNotifications.h>
 
 typedef void (*Action)(const char *);
 static Action sendAction;
@@ -40,6 +39,11 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 }
 
 #import "Rail.h"
+#import "System.h"
+#import "Promise.h"
+#import "Search.h"
+#import "Selection.h"
+#import "Inputs.h"
 
 @interface OpsPanel : NSPanel
 @end
@@ -49,13 +53,18 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @interface OpsShell : NSObject <NSToolbarDelegate,NSSearchFieldDelegate,NSTableViewDataSource,NSTableViewDelegate,NSWindowDelegate,NSMenuDelegate>
 @property(weak) NSWindow *window;
 @property(strong) OpsRail *rail;
+@property(strong) OpsSelectionMenu *selection;
 @property(strong) NSStatusItem *status;
 @property(copy) NSDictionary *state, *monitor;
 @property(strong) NSPanel *panel, *preview, *banner;
 @property(strong) NSTimer *bannerTimer;
 @property(strong) NSSearchField *field;
+@property(strong) NSTextField *countLabel, *emptyLabel;
 @property(strong) NSTableView *table;
 @property(copy) NSArray *results, *catalog;
+@property(copy) NSString *searchToken;
+@property NSUInteger revision;
+@property BOOL waiting, pendingEnter;
 @property(strong) NSMutableArray *recent;
 @property(weak) NSResponder *previous;
 @property(strong) NSURL *cache;
@@ -65,6 +74,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @property(copy) NSDictionary *frames;
 @property BOOL paused;
 @property BOOL ready;
+@property(copy) NSString *layoutID;
 @property BOOL zh;
 @property BOOL glass;
 
@@ -84,12 +94,12 @@ static OpsShell *shell;
         @"pin":@"窗口置顶",@"panel":@"右侧面板",@"history":@"任务历史",@"sidebar":@"侧边栏",@"settings":@"设置",
         @"show":@"打开主窗口",@"quit":@"退出 OPS",@"ssh":@"新建 SSH 连接",@"monitor":@"服务监控",
         @"security":@"安全中心",@"automations":@"自动化任务",@"chat":@"快速对话",@"pause":_paused?@"恢复菜单栏更新":@"暂停菜单栏更新",
-        @"glass":@"透明效果",@"notify":@"系统通知",@"share":@"共享所选文本"}
+        @"glass":@"透明效果",@"notify":@"任务通知",@"share":@"共享所选文本"}
       : @{@"mode":@"Mode",@"search":@"Global Search",@"new":@"New Task",@"theme":@"Appearance",@"language":@"Language",
         @"pin":@"Always on Top",@"panel":@"Right Panel",@"history":@"Task History",@"sidebar":@"Sidebar",@"settings":@"Settings",
         @"show":@"Open Window",@"quit":@"Quit OPS",@"ssh":@"New SSH Connection",@"monitor":@"Service Monitor",
         @"security":@"Security Center",@"automations":@"Automations",@"chat":@"Quick Chat",@"pause":_paused?@"Resume Menu Updates":@"Pause Menu Updates",
-        @"glass":@"Transparency",@"notify":@"System Notifications",@"share":@"Share Selection"};
+        @"glass":@"Transparency",@"notify":@"Task Notifications",@"share":@"Share Selection"};
 }
 - (NSImage *)icon:(NSString *)key {
     NSDictionary *names = @{@"search":@"magnifyingglass",@"new":@"square.and.pencil",@"theme":@"circle.lefthalf.filled",
@@ -101,6 +111,21 @@ static OpsShell *shell;
 }
 - (void)act:(id)sender {
     NSString *key = [sender isKindOfClass:NSMenuItem.class] ? [sender representedObject] : [sender identifier];
+    if ([@[@"back",@"forward",@"closeTab",@"create"] containsObject:key] &&
+        (NSApp.keyWindow != _window || _window.attachedSheet || _panel)) {
+        if ([key isEqual:@"closeTab"] && NSApp.keyWindow != _window) [NSApp.keyWindow performClose:nil];
+        return;
+    }
+    if ([key isEqual:@"protect"]) {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        BOOL enabled = [defaults boolForKey:protectionKey];
+        verifyOwner(_zh, ^(BOOL ok){
+            if (ok) [defaults setBool:!enabled forKey:protectionKey];
+            else emitOps(@"authFailed");
+            [self updateToolbar];
+        });
+        return;
+    }
     if ([key isEqual:@"pause"]) { _paused = !_paused; return; }
     if ([key isEqual:@"quit"]) { emitOps(key); return; }
     if ([key isEqual:@"show"] || [@[@"chat",@"monitor",@"ssh",@"security",@"automations",@"new",@"search",@"settings"] containsObject:key]) emitOps(@"show");
@@ -109,7 +134,12 @@ static OpsShell *shell;
         _window.level = _window.level == NSFloatingWindowLevel ? NSNormalWindowLevel : NSFloatingWindowLevel;
         key = _window.level == NSFloatingWindowLevel ? @"pin:on" : @"pin:off";
     }
-    if ([key isEqual:@"mode"]) key = [sender selectedSegment] == 0 ? @"work" : @"ops";
+    if ([key isEqual:@"mode"]) {
+        key = [sender selectedSegment] == 0 ? @"work" : @"ops";
+        [sender setSelectedSegment:[_state[@"work"] boolValue] ? 0 : 1];
+    } else if ([key isEqual:@"panel"]) {
+        if ([sender isKindOfClass:NSButton.class]) [(NSButton *)sender setState:[_state[key] boolValue]];
+    }
     emitOps(key);
 }
 - (NSMenuItem *)item:(NSString *)key label:(NSString *)title {
@@ -121,17 +151,18 @@ static OpsShell *shell;
 }
 - (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)bar {
     NSMutableArray *ids = [NSMutableArray arrayWithObject:@"mode"];
-    if ([_state[@"hasSide"] boolValue] && ![_state[@"work"] boolValue] && ![_state[@"sidebar"] boolValue]) [ids addObject:@"sidebar"];
-    [ids addObjectsFromArray:@[NSToolbarFlexibleSpaceItemIdentifier,@"search",@"pin"]];
+    [ids addObjectsFromArray:@[NSToolbarFlexibleSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier, @"language", NSToolbarSpaceItemIdentifier, @"search", @"pin"]];
     if ([_state[@"hasPanel"] boolValue]) [ids addObject:@"panel"];
     if ([_state[@"work"] boolValue]) [ids addObject:@"history"];
-    [ids addObjectsFromArray:@[NSToolbarSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier, @"language"]];
     return ids;
 }
 - (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)bar {
-    return @[@"mode",@"sidebar",@"new",NSToolbarFlexibleSpaceItemIdentifier,@"search",@"theme",@"language",@"pin",@"panel",@"history",@"settings",NSToolbarSpaceItemIdentifier];
+    NSMutableArray *allowed = [[self toolbarDefaultItemIdentifiers:bar] mutableCopy];
+    [allowed addObjectsFromArray:@[@"new",@"settings"]];
+    return [NSOrderedSet orderedSetWithArray:allowed].array;
 }
 - (NSToolbarItem *)toolbar:(NSToolbar *)bar itemForItemIdentifier:(NSString *)key willBeInsertedIntoToolbar:(BOOL)insert {
+    if ([key isEqual:@"sidebar"]) return nil; // Ignore legacy autosaved toolbar items.
     Class type = ([key isEqual:@"theme"] || [key isEqual:@"language"]) ? NSMenuToolbarItem.class : NSToolbarItem.class;
     NSToolbarItem *item = [[type alloc] initWithItemIdentifier:key];
     item.autovalidates = NO;
@@ -144,7 +175,6 @@ static OpsShell *shell;
     if (!label) return;
     item.label = item.paletteLabel = item.toolTip = label;
     item.enabled = ![key isEqual:@"panel"] || [_state[@"hasPanel"] boolValue];
-    if ([key isEqual:@"sidebar"]) item.enabled = ![_state[@"work"] boolValue] && [_state[@"hasSide"] boolValue];
     if ([key isEqual:@"mode"]) {
         NSSegmentedControl *control = (id)item.view;
         if (!control) {
@@ -172,23 +202,27 @@ static OpsShell *shell;
         dropdown.menu = menu;
         return;
     }
-    NSButton *button = [self icon:key] ? [NSButton buttonWithImage:[self icon:key] target:self action:@selector(act:)] :
-        [NSButton buttonWithTitle:label target:self action:@selector(act:)];
-    button.bezelStyle = NSBezelStyleTexturedRounded;
-    button.identifier = key;
-    button.toolTip = label;
+    NSButton *button = (id)item.view;
+    NSImage *icon = [self icon:key];
+    BOOL toggle = [@[@"panel",@"pin"] containsObject:key];
+    if (!button) {
+        button = icon ? [NSButton buttonWithImage:icon target:self action:@selector(act:)] :
+            [NSButton buttonWithTitle:label target:self action:@selector(act:)];
+        button.bezelStyle = NSBezelStyleTexturedRounded;
+        button.identifier = key;
+        if (toggle) [button setButtonType:NSButtonTypePushOnPushOff];
+        [button sizeToFit];
+        item.view = button;
+    } else if (icon) button.image = icon;
+    else button.title = label;
+    if (![button.toolTip isEqual:label]) button.toolTip = label;
     button.enabled = item.enabled;
-    if ([@[@"panel",@"pin",@"sidebar"] containsObject:key]) {
-        [button setButtonType:NSButtonTypePushOnPushOff];
-        button.state = [_state[key] boolValue];
-    }
-    [button sizeToFit];
-    item.view = button;
+    if (toggle) button.state = [_state[key] boolValue];
 }
 - (void)updateToolbar {
+    NSRect frame = _window.frame;
+    BOOL fullScreen = (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
     if (!_ready) {
-        NSRect frame = _window.frame;
-        BOOL fullScreen = (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
         _window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
         _window.titlebarAppearsTransparent = NO;
         _window.titleVisibility = NSWindowTitleHidden;
@@ -196,27 +230,33 @@ static OpsShell *shell;
             _window.toolbarStyle = NSWindowToolbarStyleUnified;
             _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
         }
-        NSToolbar *bar = [[NSToolbar alloc] initWithIdentifier:@"com.bls.ops.toolbar"];
+    }
+    // Separate autosave keys prevent mode-specific buttons from replacing the
+    // other mode's layout. Never rebuild a customized toolbar on state updates.
+    NSString *variant = [_state[@"work"] boolValue] ? ([_state[@"hasPanel"] boolValue]?@"work":@"start") :
+        @"ops";
+    if (![_layoutID isEqual:variant]) {
+        _layoutID = variant;
+        NSToolbar *bar = [[NSToolbar alloc] initWithIdentifier:[@"com.bls.ops.toolbar.grouped." stringByAppendingString:variant]];
         bar.delegate = self;
         bar.displayMode = NSToolbarDisplayModeIconOnly;
-        bar.allowsUserCustomization = NO;
-        bar.autosavesConfiguration = NO;
+        bar.allowsUserCustomization = YES;
+        bar.autosavesConfiguration = NSApp.activationPolicy != NSApplicationActivationPolicyProhibited;
         _window.toolbar = bar;
-        // Attaching a toolbar normally grows the window downwards. Keep the
-        // original outer frame and reserve space for the Dock on small screens.
         if (!fullScreen && _window.screen) {
             NSRect visible = _window.screen.visibleFrame;
             frame.size.height = MIN(frame.size.height, NSHeight(visible));
             frame.origin.y = MAX(NSMinY(visible), MIN(frame.origin.y, NSMaxY(visible) - NSHeight(frame)));
             [_window setFrame:frame display:YES];
         }
+    } else if (!_window.toolbar.customizationPaletteIsRunning) {
+        for (NSToolbarItem *i in _window.toolbar.items) [self configure:i];
     }
-    NSToolbar *toolbar = _window.toolbar;
-    NSArray *desired = [self toolbarDefaultItemIdentifiers:toolbar];
-    if (![[toolbar.items valueForKey:@"itemIdentifier"] isEqualToArray:desired]) {
-        while (toolbar.items.count) [toolbar removeItemAtIndex:toolbar.items.count-1];
-        for (NSString *key in desired) [toolbar insertItemWithItemIdentifier:key atIndex:toolbar.items.count];
-    } else for (NSToolbarItem *i in toolbar.items) [self configure:i];
+    if (!_ready && !fullScreen && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) {
+        NSString *key = [NSString stringWithFormat:@"OPSMain-%@",NSBundle.mainBundle.bundleIdentifier ?: @"dev"];
+        [_window setFrameUsingName:key];
+        [_window setFrameAutosaveName:key];
+    }
     if (!_appMenu && NSApp.mainMenu) {
         _appMenu = [NSMenu new];
         NSMenuItem *root = [[NSMenuItem alloc] initWithTitle:@"OPS" action:nil keyEquivalent:@""];
@@ -225,11 +265,35 @@ static OpsShell *shell;
         [NSApp.mainMenu insertItem:root atIndex:MIN(2,NSApp.mainMenu.numberOfItems)];
     }
     [_appMenu removeAllItems];
-    for (NSString *key in @[@"search",@"new",@"chat",@"ssh",@"security",@"automations",@"settings",@"share",@"glass",@"notify"]) {
+    NSArray *commands = @[
+        @[@"settings",_zh?@"设置…":@"Settings…",@","],
+        @[@"create",[_state[@"work"] boolValue]?(_zh?@"新建任务":@"New Task"):(_zh?@"新建终端标签":@"New Terminal Tab"),@"n"],
+        @[@"closeTab",_zh?@"关闭当前标签":@"Close Tab",@"w"],
+        @[@"back",_zh?@"后退":@"Back",@"["],
+        @[@"forward",_zh?@"前进":@"Forward",@"]"]
+    ];
+    for (NSArray *row in commands) {
+        NSMenuItem *cmd = [self item:row[0] label:row[1]];
+        if ([_state[@"keys"] containsObject:row[2]]) cmd.keyEquivalent = row[2];
+        [_appMenu addItem:cmd];
+    }
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    for (NSString *key in @[@"search",@"new",@"chat",@"ssh",@"security",@"automations",@"sidebar",@"share",@"glass",@"notify"]) {
+        if ([key isEqual:@"sidebar"]) {
+            if (![_state[@"hasSide"] boolValue]) continue;
+            NSString *label = [_state[@"sidebar"] boolValue]
+                ? [self text:@"Hide Sidebar" zh:@"收起侧栏"]
+                : [self text:@"Show Sidebar" zh:@"展开侧栏"];
+            [_appMenu addItem:[self item:key label:label]];
+            continue;
+        }
         NSMenuItem *i = [self item:key label:nil];
         if ([@[@"glass",@"notify"] containsObject:key]) i.state = [_state[key] boolValue];
         [_appMenu addItem:i];
     }
+    NSMenuItem *guard = [self item:@"protect" label:_zh?@"敏感操作验证身份":@"Verify Identity for Sensitive Actions"];
+    guard.state = [NSUserDefaults.standardUserDefaults boolForKey:protectionKey];
+    [_appMenu addItem:guard];
 
 }
 - (void)refreshAppearance {
@@ -273,7 +337,12 @@ static OpsShell *shell;
             _surfaces[key] = v;
             [parent addSubview:v positioned:NSWindowBelow relativeTo:nil];
         }
-        v.frame = rect;
+        if (!NSEqualRects(v.frame,rect)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            v.frame = rect;
+            [CATransaction commit];
+        }
     }
 }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
@@ -291,7 +360,11 @@ static OpsShell *shell;
         [menu addItem:[self item:key label:nil]];
 }
 - (void)openSearch:(NSDictionary *)data {
-    if (_panel.visible) return;
+    if (_panel && [_searchToken isEqual:data[@"token"]]) { [_panel makeKeyAndOrderFront:nil]; return; }
+    if (_panel) [self closeSearch];
+    _searchToken = data[@"token"];
+    _revision = 0;
+    _waiting = _pendingEnter = NO;
     _catalog = data[@"rows"];
     _previous = _window.firstResponder;
     NSRect screen = (_window.screen ?: NSScreen.mainScreen).visibleFrame;
@@ -308,37 +381,61 @@ static OpsShell *shell;
     _panel.appearance = _window.appearance;
     _panel.animationBehavior = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? NSWindowAnimationBehaviorNone : NSWindowAnimationBehaviorUtilityWindow;
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0,0,w,h)];
-    _field = [[NSSearchField alloc] initWithFrame:NSMakeRect(16,h-54,w-32,36)];
-    _field.font = [NSFont systemFontOfSize:19];
-    _field.bordered = NO;
+    _field = [[NSSearchField alloc] initWithFrame:NSMakeRect(14,0,w-28,34)];
+    if (@available(macOS 11,*)) _field.controlSize = NSControlSizeLarge;
+    _field.font = [NSFont systemFontOfSize:16];
     _field.focusRingType = NSFocusRingTypeNone;
-    _field.drawsBackground = NO;
     _field.placeholderString = _zh ? @"搜索服务器、任务、文件与操作" : @"Search servers, tasks, files and actions";
     _field.delegate = self;
+    // Preserve the native search cell's icon, cancel button and text insets.
+    CGFloat fieldHeight = ceil(_field.intrinsicContentSize.height);
+    _field.frame = NSMakeRect(14,h-floor((64+fieldHeight)/2),w-28,fieldHeight);
     [content addSubview:_field];
-    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12,38,w-24,h-100)];
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(10,44,w-20,h-108)];
     scroll.drawsBackground = NO;
     scroll.hasVerticalScroller = YES;
-    _table = [[NSTableView alloc] initWithFrame:scroll.bounds];
+    scroll.autohidesScrollers = YES;
+    _table = [[OpsSearchTable alloc] initWithFrame:scroll.contentView.bounds];
+    if (@available(macOS 11,*)) _table.style = NSTableViewStyleFullWidth;
     _table.headerView = nil;
     _table.backgroundColor = NSColor.clearColor;
-    _table.rowHeight = 35;
+    _table.intercellSpacing = NSZeroSize;
+    _table.rowHeight = 38;
+    _table.columnAutoresizingStyle = NSTableViewFirstColumnOnlyAutoresizingStyle;
     _table.selectionHighlightStyle = NSTableViewSelectionHighlightStyleRegular;
     _table.delegate = self;
     _table.dataSource = self;
     _table.target = self;
-    _table.action = @selector(choose);
+    _table.doubleAction = @selector(openRow:);
+    CGFloat categoryWidth = MIN(150, floor(w*0.26));
     for (NSString *key in @[@"title",@"category"]) {
+        BOOL title = [key isEqual:@"title"];
         NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:key];
-        col.width = [key isEqual:@"title"] ? w-210 : 150;
+        col.resizingMask = title ? NSTableColumnAutoresizingMask : NSTableColumnNoResizing;
+        col.width = title ? scroll.contentSize.width-categoryWidth : categoryWidth;
         [_table addTableColumn:col];
     }
     scroll.documentView = _table;
+    [_table sizeLastColumnToFit];
     [content addSubview:scroll];
+    _emptyLabel = [NSTextField labelWithString:_zh ? @"没有匹配的结果" : @"No matching results"];
+    _emptyLabel.textColor = NSColor.secondaryLabelColor;
+    _emptyLabel.alignment = NSTextAlignmentCenter;
+    _emptyLabel.frame = NSMakeRect(16,NSMidY(scroll.frame)-10,w-32,20);
+    [content addSubview:_emptyLabel];
+    NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(18,38,w-36,1)];
+    rule.boxType = NSBoxSeparator;
+    [content addSubview:rule];
+    _countLabel = [NSTextField labelWithString:@""];
     NSTextField *hint = [NSTextField labelWithString:_zh ? @"↑ ↓  选择      ↩  打开      Esc  关闭" : @"↑ ↓  Select      ↩  Open      Esc  Dismiss"];
-    hint.textColor = NSColor.secondaryLabelColor;
-    hint.frame = NSMakeRect(24,10,w-48,18);
-    [content addSubview:hint];
+    for (NSTextField *label in @[_countLabel,hint]) {
+        label.font = [NSFont systemFontOfSize:12];
+        label.textColor = NSColor.secondaryLabelColor;
+        [content addSubview:label];
+    }
+    _countLabel.frame = NSMakeRect(22,11,145,17);
+    hint.alignment = NSTextAlignmentRight;
+    hint.frame = NSMakeRect(164,11,w-186,17);
     _panel.contentView = material(content,20,_glass);
     [_window addChildWindow:_panel ordered:NSWindowAbove];
     [_panel makeKeyAndOrderFront:nil];
@@ -346,14 +443,38 @@ static OpsShell *shell;
     [self filter];
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _results.count; }
+- (NSTableRowView *)tableView:(NSTableView *)table rowViewForRow:(NSInteger)row {
+    OpsSearchRow *view = [table makeViewWithIdentifier:@"result" owner:self];
+    if (!view) { view = [OpsSearchRow new]; view.identifier = @"result"; }
+    return view;
+}
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    NSTextField *text = [NSTextField labelWithString:_results[row][column.identifier] ?: @""];
-    BOOL category = [column.identifier isEqual:@"category"];
-    text.lineBreakMode = NSLineBreakByTruncatingTail;
-    text.alignment = category ? NSTextAlignmentRight : NSTextAlignmentLeft;
-    text.textColor = category ? NSColor.secondaryLabelColor : NSColor.labelColor;
-    text.font = [NSFont systemFontOfSize:category ? 12 : 14];
-    return text;
+    OpsSearchCell *cell = [table makeViewWithIdentifier:column.identifier owner:self];
+    if (!cell) {
+        cell = [OpsSearchCell new];
+        cell.identifier = column.identifier;
+        cell.category = [column.identifier isEqual:@"category"];
+        NSTextField *text = [NSTextField labelWithString:@""];
+        text.lineBreakMode = NSLineBreakByTruncatingTail;
+        text.maximumNumberOfLines = 1;
+        text.alignment = cell.category ? NSTextAlignmentRight : NSTextAlignmentLeft;
+        text.textColor = cell.category ? NSColor.secondaryLabelColor : NSColor.labelColor;
+        text.font = [NSFont systemFontOfSize:cell.category ? 12 : 14];
+        [cell addSubview:text];
+        cell.textField = text;
+        if (!cell.category) {
+            NSImageView *icon = [NSImageView new];
+            icon.contentTintColor = NSColor.secondaryLabelColor;
+            [cell addSubview:icon];
+            cell.imageView = icon;
+        }
+    }
+    NSDictionary *data = _results[row];
+    cell.textField.stringValue = data[column.identifier] ?: @"";
+    cell.toolTip = cell.textField.stringValue;
+    if (!cell.category) cell.imageView.image = symbol(resultIcon(data[@"id"]),nil) ?: symbol(@"doc",nil);
+    cell.needsLayout = YES;
+    return cell;
 }
 - (void)filter {
     NSString *query = [_field.stringValue.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
@@ -370,11 +491,17 @@ static OpsShell *shell;
             if (i==query.length) [rest addObject:row];
         }
     }
-    [top sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        return [@([self.recent indexOfObject:a[@"id"]]) compare:@([self.recent indexOfObject:b[@"id"]])];
+    [top sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSUInteger x = [self.recent indexOfObject:a[@"id"]], y = [self.recent indexOfObject:b[@"id"]];
+        if (x == y) return NSOrderedSame;
+        if (x == NSNotFound) return NSOrderedDescending;
+        if (y == NSNotFound) return NSOrderedAscending;
+        return x < y ? NSOrderedAscending : NSOrderedDescending;
     }];
     [top addObjectsFromArray:rest];
     _results = top;
+    _emptyLabel.hidden = top.count > 0;
+    _countLabel.stringValue = [NSString stringWithFormat:_zh ? @"%ld 项结果" : (top.count == 1 ? @"%ld result" : @"%ld results"),(long)top.count];
     [_table reloadData];
     if (top.count) {
         [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
@@ -382,16 +509,16 @@ static OpsShell *shell;
     }
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
-    if (_panel) {
-        _results = @[];
-        [_table reloadData];
-        emitOps([@"query:" stringByAppendingString:_field.stringValue]);
-    }
+    if (!_panel || (notification.object && notification.object != _field)) return;
+    _pendingEnter = NO;
+    _waiting = YES;
+    _revision++;
+    emitOps([NSString stringWithFormat:@"query:%@:%lu:%@",_searchToken,(unsigned long)_revision,_field.stringValue]);
 }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)sel {
-    if (textView.hasMarkedText) return NO;
+    if (textView.hasMarkedText || control != _field || [(NSTextView *)_field.currentEditor hasMarkedText]) return NO;
     if (sel == @selector(cancelOperation:)) { [self closeSearch]; return YES; }
-    if (sel == @selector(insertNewline:)) { [self choose]; return YES; }
+    if (sel == @selector(insertNewline:)) { if (_waiting) _pendingEnter = YES; else [self choose]; return YES; }
     if (sel != @selector(moveUp:) && sel != @selector(moveDown:)) return NO;
     NSInteger row = MAX(0,MIN((NSInteger)_results.count-1,_table.selectedRow+(sel==@selector(moveUp:)?-1:1)));
     if (_results.count) {
@@ -400,14 +527,19 @@ static OpsShell *shell;
     }
     return YES;
 }
+- (void)openRow:(NSTableView *)table {
+    if (table == _table && table.clickedRow >= 0 && table.clickedRow == table.selectedRow) [self choose];
+}
 - (void)choose {
+    if (!_panel || _waiting || [(NSTextView *)_field.currentEditor hasMarkedText]) return;
     NSInteger index = _table.selectedRow;
     if (index<0 || index>=_results.count) return;
     NSString *key = _results[index][@"id"];
     [_recent removeObject:key];
     [_recent insertObject:key atIndex:0];
     if (_recent.count>15) [_recent removeLastObject];
-    emitOps([@"pick:" stringByAppendingString:key]);
+    emitOps([NSString stringWithFormat:@"pick:%@:%@",_searchToken,key]);
+    _searchToken = nil;
     [self closeSearch];
 }
 - (void)closeSearch {
@@ -415,11 +547,24 @@ static OpsShell *shell;
     _panel.delegate = nil;
     [_window removeChildWindow:_panel];
     [_panel orderOut:nil];
+    _countLabel = nil; _emptyLabel = nil;
     _panel = nil; _table = nil; _field = nil; _catalog = nil; _results = nil;
-    if (NSApp.active) { [_window makeKeyWindow]; if (_previous) [_window makeFirstResponder:_previous]; }
-    emitOps(@"dismiss");
+    if (NSApp.active && (!NSApp.keyWindow || NSApp.keyWindow == _window)) {
+        [_window makeKeyWindow];
+        if (_previous) [_window makeFirstResponder:_previous];
+    }
+    if (_searchToken) emitOps([@"dismiss:" stringByAppendingString:_searchToken]);
+    _searchToken = nil;
 }
-- (void)windowDidResignKey:(NSNotification *)note { if (note.object == _panel) [self closeSearch]; }
+- (void)windowDidResignKey:(NSNotification *)note {
+    if (note.object != _panel) return;
+    NSPanel *panel = _panel;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.panel != panel || panel.keyWindow || panel.attachedSheet) return;
+        if (NSApp.active && [(NSTextView *)self.field.currentEditor hasMarkedText]) return;
+        [self closeSearch];
+    });
+}
 - (void)closePreview {
     [_quick close];
     _quick = nil;
@@ -455,20 +600,6 @@ static OpsShell *shell;
     [_preview makeKeyAndOrderFront:nil];
     return YES;
 }
-- (void)notify:(NSDictionary *)d {
-    if (![NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) { emitOps(@"notify:unsupported"); return; }
-    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL ok, NSError *err) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!ok) { emitOps(@"notify:denied"); return; }
-            if (!d[@"body"]) { emitOps(@"notify:enabled"); return; }
-            UNMutableNotificationContent *msg = [UNMutableNotificationContent new];
-            msg.title = [d[@"title"] isKindOfClass:NSString.class] && [d[@"title"] length] ? d[@"title"] : @"Ops Workbench";
-            msg.body = d[@"body"];
-            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:msg trigger:nil] withCompletionHandler:nil];
-        });
-    }];
-}
 - (NSMenu *)popupItems:(NSArray *)rows {
     NSMenu *menu = [NSMenu new];
     menu.autoenablesItems = NO;
@@ -480,6 +611,15 @@ static OpsShell *shell;
         BOOL danger = [r[@"danger"] boolValue];
         i.enabled = !disabled;
         i.toolTip = r[@"reason"];
+        if ([r[@"subtitle"] length]) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140400
+            if (@available(macOS 14.4,*)) i.subtitle = r[@"subtitle"];
+            else
+#endif
+                i.title = [NSString stringWithFormat:@"%@ — %@", i.title, r[@"subtitle"]];
+        }
+        if ([r[@"symbol"] length]) i.image = symbol(r[@"symbol"], i.title);
+
         i.state = [r[@"checked"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
         if (danger && title.length) {
             NSColor *color = disabled ? NSColor.tertiaryLabelColor : NSColor.systemRedColor;
@@ -502,6 +642,20 @@ static OpsShell *shell;
     [_banner orderOut:nil];
     _banner = nil;
 }
+- (void)notify:(NSDictionary *)d {
+    if (![NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) { emitOps(@"notify:unsupported"); return; }
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL ok, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!ok) { emitOps(@"notify:denied"); return; }
+            if (!d[@"body"]) { emitOps(@"notify:enabled"); return; }
+            UNMutableNotificationContent *msg = [UNMutableNotificationContent new];
+            msg.title = [d[@"title"] isKindOfClass:NSString.class] && [d[@"title"] length] ? d[@"title"] : @"Ops Workbench";
+            msg.body = d[@"body"];
+            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:msg trigger:nil] withCompletionHandler:nil];
+        });
+    }];
+}
 - (void)showToast:(NSDictionary *)d {
     NSString *title = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
     NSString *body = [d[@"body"] isKindOfClass:NSString.class] ? d[@"body"] : @"";
@@ -509,7 +663,7 @@ static OpsShell *shell;
     if (!title.length && !body.length) return;
     if (!title.length) { title = body; body = @""; }
     // 应用未聚焦且为 .app 包时，同时发系统通知中心。
-    if (!NSApp.active && [NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) {
+    if ([_state[@"notify"] boolValue] && !NSApp.active && [NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) {
         [self notify:@{ @"title": title, @"body": body.length ? body : title }];
     }
     if (!_window) return;
@@ -651,7 +805,24 @@ static OpsShell *shell;
         [self updateToolbar];
         [self refreshAppearance];
         _ready = YES;
-    } else if ([kind isEqual:@"rail"]) {
+    } else if ([kind isEqual:@"selection"]) {
+        [_selection dismiss];
+        _selection = [OpsSelectionMenu showFor:_window data:d];
+        return _selection != nil;
+    } else if ([kind isEqual:@"hideSelection"]) {
+        if ([_selection.token isEqual:d[@"token"]]) {
+            [_selection dismiss];
+            _selection = nil;
+        }
+    } else if ([kind isEqual:@"showMain"]) emitOps(@"show");
+    else if ([kind isEqual:@"caption"]) {
+        NSString *title = d[@"title"];
+        _window.titleVisibility = NSWindowTitleHidden;
+        _window.title = title.length ? title : @"Ops Workbench";
+        if (@available(macOS 11,*)) _window.subtitle = @"";
+    } else if ([kind isEqual:@"drag"]) return beginPromise(_window,d);
+    else if ([kind isEqual:@"dropResult"]) [promises[d[@"token"]] finish:[d[@"ok"] boolValue]];
+    else if ([kind isEqual:@"rail"]) {
         NSView *parent = _window.contentView;
         if (!_rail) {
             _rail = [[OpsRail alloc] initWithFrame:parent.bounds];
@@ -662,24 +833,29 @@ static OpsShell *shell;
     } else if ([kind isEqual:@"frames"]) {
         [self layoutSurfaces:d[@"frames"]];
     } else if ([kind isEqual:@"search"]) {
-        if (!_ready || _window.attachedSheet) return NO;
+        if (!_ready || _window.attachedSheet || ![d[@"token"] length]) return NO;
         [self openSearch:d];
     } else if ([kind isEqual:@"dismiss"]) {
-        [self closeSearch];
+        if ([_searchToken isEqual:d[@"token"]]) [self closeSearch];
     } else if ([kind isEqual:@"results"]) {
-        if (_panel && [_field.stringValue isEqual:d[@"query"]]) {
+        if (_panel && [_searchToken isEqual:d[@"token"]] && _revision == [d[@"revision"] unsignedIntegerValue]
+            && [_field.stringValue isEqual:d[@"query"]]) {
+            _waiting = NO;
             _catalog = d[@"rows"];
             [self filter];
+            if (_pendingEnter) { _pendingEnter = NO; [self choose]; }
         }
     } else if ([kind isEqual:@"monitor"]) {
         _monitor = d;
         NSApp.dockTile.badgeLabel = d[@"badge"];
+    } else if ([kind isEqual:@"transferProgress"]) {
         double value = [d[@"progress"] doubleValue];
         if (value>=0 && !_progress) {
             _progress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(0,0,90,12)];
             _progress.indeterminate = NO;
             _progress.controlSize = NSControlSizeSmall;
             _progress.maxValue = 1;
+            _progress.displayedWhenStopped = YES;
             NSTitlebarAccessoryViewController *vc = [NSTitlebarAccessoryViewController new];
             vc.layoutAttribute = NSLayoutAttributeRight;
             vc.view = _progress;
@@ -688,15 +864,38 @@ static OpsShell *shell;
         if (value<0 && _progress) {
             for (NSTitlebarAccessoryViewController *vc in [_window.titlebarAccessoryViewControllers copy])
                 if (vc.view == _progress) [vc removeFromParentViewController];
+            [_progress stopAnimation:nil];
             _progress = nil;
         }
-        _progress.doubleValue = value;
+        if (_progress) {
+            BOOL unknown = [d[@"unknown"] boolValue];
+            BOOL animate = unknown && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+            _progress.indeterminate = unknown;
+            if (animate) [_progress startAnimation:nil];
+            else [_progress stopAnimation:nil];
+            if (!unknown) _progress.doubleValue = value;
+            _progress.toolTip = d[@"label"];
+            [_progress setAccessibilityLabel:d[@"label"]];
+        }
     } else if ([kind isEqual:@"context"]) {
         NSView *view = _window.contentView;
         CGFloat y = [d[@"y"] doubleValue];
         NSPoint point = NSMakePoint([d[@"x"] doubleValue],view.flipped ? y : NSHeight(view.bounds)-y);
-        [[self popupItems:d[@"rows"]] popUpMenuPositioningItem:nil atLocation:point inView:view];
-        emitOps([@"contextEnd:" stringByAppendingString:d[@"token"]]);
+        NSMenu *menu = [self popupItems:d[@"rows"]];
+        NSString *token = d[@"token"];
+        if (!view || !token.length || !menu.numberOfItems) return NO;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // Successful tracking delivers act: itself. Never race that event
+            // with a second cleanup event, even for a nested submenu.
+            BOOL selected = NO;
+            @try {
+                if (view.window && !view.window.attachedSheet)
+                    selected = [menu popUpMenuPositioningItem:nil atLocation:point inView:view];
+            } @catch (NSException *error) {
+                NSLog(@"OPS menu: %@",error.name);
+            }
+            if (!selected) emitOps([@"contextEnd:" stringByAppendingString:token]);
+        });
     } else if ([kind isEqual:@"files"]) {
         NSArray *files = [NSPasteboard.generalPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
         if (!files.count) return NO;
@@ -715,14 +914,24 @@ static OpsShell *shell;
         if (![d[@"text"] length]) return NO;
         NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[d[@"text"]]];
         [picker showRelativeToRect:NSMakeRect(NSMidX(_window.contentView.bounds),NSMidY(_window.contentView.bounds),1,1) ofView:_window.contentView preferredEdge:NSRectEdgeMaxY];
-    } else if ([kind isEqual:@"notify"]) [self notify:d];
-    else if ([kind isEqual:@"toast"]) [self showToast:d];
+    } else if ([kind isEqual:@"toast"]) [self showToast:d];
     else if ([kind isEqual:@"alert"]) [self showAlert:d];
-    else return NO;
+    else if ([kind isEqual:@"typeIcons"]) return opsIcons(d);
+    else if ([kind isEqual:@"nameInput"] || [kind isEqual:@"dateInput"]) return opsInput(_window,d);
+    else return systemAction(d,_zh);
     return YES;
 }
 - (void)appearanceChanged:(NSNotification *)note { if (_ready) [self refreshAppearance]; }
-- (void)terminate:(NSNotification *)note { [self closePreview]; [self closeBanner]; }
+- (void)terminate:(NSNotification *)note {
+    [_selection dismiss];
+    [self closePreview];
+    [self closeBanner];
+    [notifications remove:nil];
+    for (OpsPromise *p in promises.allValues) [p finish:NO];
+    if (dragMonitor) [NSEvent removeMonitor:dragMonitor];
+    dragMonitor = nil;
+    dragEvent = nil;
+}
 @end
 
 bool ops_install(void *handle, Action callback) {
@@ -730,6 +939,31 @@ bool ops_install(void *handle, Action callback) {
     sendAction = callback;
     shell = [OpsShell new];
     shell.window = (__bridge NSWindow *)handle;
+    __block CGFloat travelX = 0, travelY = 0;
+    __block NSTimeInterval lastSwipe = -1;
+    dragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskSwipe | NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *e){
+        if (e.window == shell.window) {
+            CGFloat direction = e.type == NSEventTypeSwipe ? e.deltaX : 0;
+            if (e.type == NSEventTypeScrollWheel && e.hasPreciseScrollingDeltas && !e.momentumPhase) {
+                if (e.phase & NSEventPhaseBegan) travelX = travelY = 0;
+                if (e.phase & (NSEventPhaseChanged | NSEventPhaseBegan)) {
+                    travelX += e.scrollingDeltaX;
+                    travelY += fabs(e.scrollingDeltaY);
+                }
+                if (e.phase & NSEventPhaseEnded && fabs(travelX) > 92 && fabs(travelX) > 3*travelY)
+                    direction = travelX;
+            }
+            if (direction && !shell.window.attachedSheet && e.timestamp-lastSwipe > 0.4) {
+                lastSwipe = e.timestamp;
+                NSPoint pt = [shell.window.contentView convertPoint:e.locationInWindow fromView:nil];
+                emitOps([NSString stringWithFormat:@"swipe:%d:%.0f:%.0f",direction>0?-1:1,pt.x,
+                    shell.window.contentView.flipped?pt.y:NSHeight(shell.window.contentView.bounds)-pt.y]);
+            }
+            if (e.type == NSEventTypeLeftMouseDragged) dragEvent = e;
+            if (e.type == NSEventTypeLeftMouseUp) dragEvent = nil;
+        }
+        return e;
+    }];
     shell.zh = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
     shell.recent = [NSMutableArray array];
     shell.surfaces = [NSMutableDictionary dictionary];

@@ -112,7 +112,7 @@ function Row({
         <p className="page-form-label">{label}</p>
         {hint && <p className="page-form-help">{hint}</p>}
       </div>
-      <div className="ml-auto w-[220px] max-w-full shrink-0">{children}</div>
+      <div className="settings-control ml-auto w-[220px] max-w-full shrink-0">{children}</div>
     </div>
   );
 }

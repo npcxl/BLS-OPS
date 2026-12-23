@@ -11,25 +11,11 @@
   box-shadow: none;
   background: rgb(var(--shell));
 }
-:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll) {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll)::-webkit-scrollbar {
-  width: revert;
-  height: revert;
-}
 :root[data-mac-rail="on"] [data-mac-item] > svg {
   visibility: hidden;
 }
 :root[data-mac-rail="on"] [data-mac-item] {
   background: transparent;
-}
-:root[data-mac-rail="on"] [data-mac-item] .ops-tooltip {
-  display: none;
-}
-:root[data-ops-mac="ready"] .extreme-core-task-rail [data-active="true"] {
-  background-color: rgb(var(--mac-accent) / 0.14);
 }
 :root[data-ops-mac="ready"] .extreme-core-task-rail,
 :root[data-ops-mac="ready"] [data-extreme-right-pane],
@@ -45,13 +31,28 @@
 :root[data-ops-mac="ready"][data-mac-glass="1"] [data-extreme-right-pane]:not([data-pane-overlay]) {
   background: transparent;
 }
+
+/* The docked inspector shares the conversation canvas. Preserve the drag
+   target and its hover/focus feedback without drawing a permanent divider. */
+:root[data-ops-mac="ready"] .app-shell[data-extreme-appearance="default"]
+  [data-extreme-right-pane][data-pane-view="split"]:not([data-pane-overlay]) {
+  background: rgb(var(--content));
+  border-left-color: transparent;
+}
+:root[data-ops-mac="ready"] .app-shell[data-extreme-appearance="default"]
+  [data-extreme-right-pane][data-pane-view="split"]:not([data-pane-overlay])
+  :is(.remote-file-embedded, .remote-file-embedded > .page-panel-header, .remote-file-embedded > .remote-file-filter) {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+
 :root[data-ops-mac="ready"][data-mac-motion="0"] [data-mac-item] svg {
   transition: none;
   transform: none;
 }
 
 :root[data-ops-mac="ready"] [data-mac-item]:focus-visible {
-  outline: 2px solid rgb(var(--mac-accent));
+  outline: 2px solid rgb(var(--accent));
   outline-offset: 1px;
 }
 :root[data-ops-mac="ready"][data-mac-motion="0"] .extreme-core-task-item {
@@ -72,6 +73,123 @@
 }
 :root[data-ops-mac="ready"] .service-detail-quick-actions > button > svg {
   flex-shrink: 0;
+}
+
+/* Reuse the shared semantic colors for buttons, toggles, grid cells and focus. */
+:root[data-ops-mac="ready"] {
+  --accent: var(--mac-accent);
+  --focus-ring: var(--mac-accent);
+  --grid-selection-bg: rgb(var(--accent) / 0.13);
+  --grid-selection-border: rgb(var(--accent) / 0.62);
+  accent-color: rgb(var(--accent));
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+:root[data-ops-mac="ready"][data-window-focused="false"] {
+  --accent: 138 138 143;
+  --focus-ring: var(--accent);
+}
+:root[data-ops-mac="ready"] button.bg-accent {
+  color: var(--mac-on-accent, white) !important;
+}
+:root[data-ops-mac="ready"] .extreme-core-task-rail [data-active="true"],
+:root[data-ops-mac="ready"] [role="listbox"] > div [role="option"][aria-selected="true"] {
+  background-color: rgb(var(--accent) / 0.14);
+}
+:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll, .select-menu, .cm-scroller, .overflow-y-auto, .overflow-auto) {
+  scrollbar-gutter: auto;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll, .select-menu, .cm-scroller, .overflow-y-auto, .overflow-auto)::-webkit-scrollbar,
+:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll, .select-menu, .cm-scroller, .overflow-y-auto, .overflow-auto)::-webkit-scrollbar-track,
+:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll, .select-menu, .cm-scroller, .overflow-y-auto, .overflow-auto)::-webkit-scrollbar-thumb {
+  all: revert;
+}
+:root[data-ops-mac="ready"] :is(.mac-task-filters, .extreme-core-pane-tabs [role="tablist"], .mac-segments) {
+  border-radius: 10px;
+  background: rgb(var(--fg) / 0.045);
+  padding: 2px;
+  gap: 2px;
+}
+:root[data-ops-mac="ready"] :is(.mac-task-filters, .extreme-core-pane-tabs [role="tablist"], .mac-segments)
+  > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  box-shadow: none;
+  color: rgb(var(--fg));
+}
+:root[data-ops-mac="ready"] :is(.mac-task-filters, .extreme-core-pane-tabs [role="tablist"], .mac-segments)
+  > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 8px;
+  background: rgb(var(--content));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+  transform-origin: left center;
+}
+
+/* Larger targets for settings and the watch sheet without expanding compact toolbars. */
+:root[data-ops-mac="ready"] .page-form-row > .settings-control:has([aria-haspopup="listbox"]) {
+  width: clamp(236px, 41%, 280px);
+}
+:root[data-ops-mac="ready"] :is(.settings-control, .watch-sheet) button[aria-haspopup="listbox"] {
+  min-height: 36px;
+  padding-inline: 12px;
+  font-size: 14px;
+}
+:root[data-ops-mac="ready"] .select-menu [role="option"] {
+  min-height: 40px;
+}
+:root[data-ops-mac="ready"] .select-menu [role="option"] .text-12 {
+  font-size: 14px;
+}
+:root[data-ops-mac="ready"] .watch-sheet {
+  width: min(720px, 100vw - 40px) !important;
+  max-height: calc(100vh - 40px);
+}
+:root[data-ops-mac="ready"] .watch-sheet > .overflow-y-auto {
+  scroll-padding-block: 56px 76px;
+  overscroll-behavior: contain;
+}
+:root[data-ops-mac="ready"] .watch-sheet input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+:root[data-ops-mac="ready"] .watch-sheet label:has(> input[type="checkbox"]) {
+  min-height: 30px;
+  gap: 9px;
+  font-size: 14px;
+}
+:root[data-ops-mac="ready"] .watch-source {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  margin: 3px -6px;
+  border-radius: 9px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+:root[data-ops-mac="ready"] .watch-source:has(:checked) {
+  background: rgb(var(--accent) / 0.07);
+}
+:root[data-ops-mac="ready"] .watch-source:hover:not(:has(:disabled)) {
+  background: rgb(var(--accent) / 0.13);
+}
+:root[data-ops-mac="ready"] .watch-actions {
+  position: sticky;
+  bottom: -0.75rem;
+  z-index: 11;
+  margin: 0 -1.25rem -0.75rem;
+  padding: 12px 1.25rem;
+  background: rgb(var(--surface-1));
+  border-top: 1px solid rgb(var(--fg) / 0.09);
+}
+:root[data-ops-mac="ready"] .watch-actions button {
+  min-height: 34px;
 }
 
 /* macOS 原生 Sheet 视觉对齐：保留富表单 / 确认词 Modal 的交互能力，同时统一 Apple 质感。 */

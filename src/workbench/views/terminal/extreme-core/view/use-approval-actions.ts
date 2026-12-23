@@ -1,3 +1,5 @@
+import { onMac } from "@/platform/macos/bridge";
+import { verifySensitive } from "@/platform/macos/navigation";
 import { commandPresentation } from "../command-presentation";
 import { signalOperation } from "../operation-feedback";
 /**
@@ -65,6 +67,12 @@ export function useApprovalActions(deps: ApprovalActionsDeps) {
       if (!entry) return;
       // 已经在提交 / 已表态：通知与卡片重复点击都挡在这里。
       if (entry.phase === "sending" || entry.closed) return;
+      if (allow && entry.approval.risk === "danger" && onMac()) {
+        if (!(await verifySensitive())) return;
+        const live = approvalEntriesRef.current[key];
+        if (!live || live.approval !== entry.approval || live.closed || live.phase === "sending") return;
+        if (live.approval.deadline && live.approval.deadline <= Date.now()) return;
+      }
       const ownerId =
         useExtremeStore.getState().tasks[taskId]?.workspaceId ?? useExtremeStore.getState().workspaceId;
       if (!ownerId) return;

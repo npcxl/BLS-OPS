@@ -1,3 +1,5 @@
+import { macMenu, nativeReady, onMac } from "@/platform/macos/bridge";
+import { previewAttachment } from "@/platform/macos/files";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -269,13 +271,27 @@ export function SentAttachmentItem({
     }
   };
 
+  const quickLook = (event: React.KeyboardEvent) => {
+    if (event.key !== " " || !nativeReady() || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) void previewAttachment(item.name, attachmentFile(item.id), fallbackFullSrc)
+      .then(ok => { if (!ok && isImageLike) setLightboxOpen(true); });
+  };
+
   const handleContextMenu = (event: React.MouseEvent) => {
     if (!canReveal && !isImageLike) return;
     event.preventDefault();
     event.stopPropagation();
     const x = Math.min(event.clientX, window.innerWidth - 180);
     const y = Math.min(event.clientY, window.innerHeight - 96);
-    setMenu({ x: Math.max(8, x), y: Math.max(8, y) });
+    const fallback = () => setMenu({ x: Math.max(8, x), y: Math.max(8, y) });
+    if (nativeReady()) {
+      void macMenu([
+        ...(isImageLike ? [{ label: t("预览大图"), symbol: "photo", onSelect: () => setLightboxOpen(true) }] : []),
+        ...(canReveal ? [{ label: t("打开文件所在位置"), symbol: "folder", onSelect: handleRevealLocation }] : []),
+      ], { x: event.clientX, y: event.clientY }).then(ok => { if (!ok) fallback(); });
+    } else fallback();
   };
 
   const contextMenu =
@@ -322,6 +338,7 @@ export function SentAttachmentItem({
         <button
           type="button"
           onClick={() => setLightboxOpen(true)}
+          onKeyDown={quickLook}
           onContextMenu={handleContextMenu}
           aria-label={item.name}
           className="group/img relative block cursor-zoom-in overflow-hidden rounded-xl border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-accent"
@@ -348,6 +365,8 @@ export function SentAttachmentItem({
 
   const filePill = (
     <span
+      tabIndex={onMac() ? 0 : undefined}
+      onKeyDown={quickLook}
       onContextMenu={handleContextMenu}
       className="flex max-w-[240px] items-center gap-1.5 rounded-full px-2.5 py-1 text-11"
       style={{

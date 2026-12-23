@@ -12,6 +12,7 @@ int main() {
     shell = [OpsShell new];
     shell.recent = [NSMutableArray array];
     shell.surfaces = [NSMutableDictionary dictionary];
+    shell.segmentControls = [NSMutableDictionary dictionary];
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,980,620)
        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
        backing:NSBackingStoreBuffered defer:NO];
@@ -118,7 +119,7 @@ int main() {
     NSDictionary *segments = @{@"kind":@"segments", @"token":@"test", @"label":@"终端内容",
         @"labels":@[@"输出", @"终端"], @"selected":@0, @"width":@132, @"height":@36, @"x":@700, @"y":@80};
     assert([shell update:segments]);
-    NSSegmentedControl *control = shell.terminalSwitch;
+    NSSegmentedControl *control = shell.segmentControls[@"test"];
     assert([control isKindOfClass:NSSegmentedControl.class] && [control isDescendantOf:w.contentView]);
     assert(control.superview == w.contentView);
     assert(control.segmentCount == 2 && control.selectedSegment == 0 && control.frame.size.height > 0);
@@ -131,18 +132,18 @@ int main() {
     NSMutableDictionary *english = [segments mutableCopy];
     english[@"width"] = @180;
     english[@"labels"] = @[@"Output", @"Terminal"];
-    assert([shell update:english] && shell.terminalSwitch == control);
+    assert([shell update:english] && shell.segmentControls[@"test"] == control);
     assert([[control labelForSegment:1] isEqual:@"Terminal"] && NSWidth(control.frame) <= 180);
     assert([shell update:segments]);
     control.selectedSegment = 1;
     [control sendAction:control.action to:control.target];
     assert([events.lastObject isEqual:@"segment:test:1"]);
-    assert([shell update:segments] && shell.terminalSwitch == control && control.selectedSegment == 0);
+    assert([shell update:segments] && shell.segmentControls[@"test"] == control && control.selectedSegment == 0);
     assert(![shell update:@{@"kind":@"segments"}] && !control.superview);
     shell.glass = YES;
     assert([shell update:segments]);
-    assert(shell.terminalSwitch.superview == w.contentView);
-    assert(![shell update:@{@"kind":@"segments"}] && !shell.terminalSwitch);
+    assert(shell.segmentControls[@"test"].superview == w.contentView);
+    assert(![shell update:@{@"kind":@"segments"}] && !shell.segmentControls.count);
     NSMenu *taskMenu = [shell popupItems:@[
         @{@"title":@"输出偏好", @"id":@"task:1", @"children":@[
             @{@"title":@"自动", @"id":@"task:2", @"checked":@YES}

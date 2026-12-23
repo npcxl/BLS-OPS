@@ -1,49 +1,72 @@
-import { createElement, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { createElement, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import type { TerminalPane } from "@/stores/extreme-store";
 import { native, nativeReady, onMac } from "./bridge";
 
-type Options = {
+type TerminalOptions = {
   label: string;
   labels: [string, string];
   value: TerminalPane;
   onChange: (value: TerminalPane) => void;
 };
 
-let current: { token: string; sync: () => void; choose: (index: string) => void } | undefined;
+export type NativeSegmentsProps = {
+  label?: string;
+  labels: string[];
+  selected: number;
+  small?: boolean;
+  disabled?: boolean[];
+  onSelect: (index: number) => void;
+  slotAttr?: "data-terminal-switch-slot" | "data-mac-segment-slot";
+  reserveSpace?: boolean;
+  children: ReactElement;
+};
+
+type SegmentEntry = {
+  sync: () => void;
+  choose: (index: string) => void;
+};
+
+const registry = new Map<string, SegmentEntry>();
 
 function frame(slot: HTMLElement) {
   if (!slot.isConnected || !nativeReady()) return;
   const { left: x, top: y, width, height } = slot.getBoundingClientRect();
-  if (width < 90 || height < 20) return;
+  if (width < 48 || height < 18) return;
   for (const dx of [4, width / 2, width - 4]) {
     for (const dy of [4, height - 4]) {
-      if (!slot.contains(document.elementFromPoint(x + dx, y + dy))) return;
+      const hit = document.elementFromPoint(x + dx, y + dy);
+      if (!hit || !slot.contains(hit)) return;
     }
   }
   return { x, y, width, height };
 }
 
 export function syncSegments() {
-  current?.sync();
+  for (const entry of registry.values()) entry.sync();
 }
 
 export function selectSegment(token: string, index: string) {
-  if (current?.token === token && /^[01]$/.test(index)) current.choose(index);
+  const entry = registry.get(token);
+  if (entry && /^\d+$/.test(index)) entry.choose(index);
 }
 
-export function TerminalSegments(options: Options & { children: ReactElement }) {
-  if (!onMac()) return options.children;
-  return createElement(MacTerminalSegments, options);
+export function NativeSegments(props: NativeSegmentsProps) {
+  if (!onMac() || props.labels.length < 2 || props.labels.length > 6) return props.children;
+  return createElement(MacNativeSegments, props);
 }
 
-function MacTerminalSegments(options: Options & { children: ReactElement }) {
+function MacNativeSegments(props: NativeSegmentsProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const latest = useRef(options);
+  const latest = useRef(props);
   const [installed, setInstalled] = useState(false);
+  const [reserved, setReserved] = useState<CSSProperties | undefined>(undefined);
+  const labelsKey = props.labels.join("\0");
+  const disabledKey = (props.disabled ?? []).map(Number).join("");
+
   useLayoutEffect(() => {
-    latest.current = options;
+    latest.current = props;
     syncSegments();
-  }, [options.label, options.labels[0], options.labels[1], options.value, options.onChange]);
+  }, [props.label, labelsKey, props.selected, props.small, disabledKey, props.onSelect]);
 
   useLayoutEffect(() => {
     const slot = ref.current;
@@ -51,35 +74,80 @@ function MacTerminalSegments(options: Options & { children: ReactElement }) {
     const token = crypto.randomUUID();
     let last = "", revision = 0;
     const sync = () => {
-      if (current?.token !== token) return;
+      if (!registry.has(token)) return;
       const box = frame(slot);
-      const { labels, label, value } = latest.current;
-      const data = box && { ...box, token, labels, label, selected: value === "manual" ? 1 : 0 };
+      const { labels, label, selected, small, disabled, reserveSpace } = latest.current;
+      const data = box && {
+        ...box,
+        token,
+        labels,
+        label,
+        selected,
+        ...(small ? { small: true } : {}),
+        ...(reserveSpace ? { center: true } : {}),
+        ...(disabled?.some(Boolean) ? { disabled } : {}),
+      };
       const key = data ? JSON.stringify(data) : "";
       if (last === key) return;
       last = key;
       const version = ++revision;
-      void native("segments", data).then(ok => {
-        if (current?.token === token && version === revision) setInstalled(Boolean(data && ok));
+      void native("segments", data ? data : { token }).then(ok => {
+        if (!registry.has(token) || version !== revision) return;
+        const active = Boolean(data && ok);
+        if (active && reserveSpace && box) {
+          setReserved({ width: Math.ceil(box.width), height: Math.ceil(box.height) });
+        } else if (!active) {
+          setReserved(undefined);
+        }
+        setInstalled(active);
       });
     };
-    current = { token, sync, choose(index) {
-      if (!frame(slot)) return sync();
-      const next = index === "1" ? "manual" : "output";
-      if (latest.current.value !== next) latest.current.onChange(next);
-    } };
+    registry.set(token, {
+      sync,
+      choose(index) {
+        if (!frame(slot)) return sync();
+        const next = Number(index);
+        if (next >= 0 && next < latest.current.labels.length && latest.current.selected !== next) {
+          latest.current.onSelect(next);
+        }
+      },
+    });
     const resize = new ResizeObserver(sync);
     resize.observe(slot);
     const pane = slot.closest("[data-extreme-right-pane]");
     if (pane) resize.observe(pane);
+    window.addEventListener("scroll", sync, true);
+    window.addEventListener("resize", sync);
     sync();
     return () => {
       resize.disconnect();
-      if (current?.token === token) {
-        current = undefined;
-        if (last) void native("segments");
-      }
+      window.removeEventListener("scroll", sync, true);
+      window.removeEventListener("resize", sync);
+      registry.delete(token);
+      if (last) void native("segments", { token });
     };
   }, []);
-  return createElement("div", { ref, "data-terminal-switch-slot": "" }, installed ? null : options.children);
+
+  const attr = props.slotAttr ?? "data-mac-segment-slot";
+  return createElement(
+    "div",
+    {
+      ref,
+      [attr]: "",
+      className: props.reserveSpace ? "inline-flex shrink-0 items-center justify-center" : undefined,
+      style: installed && props.reserveSpace ? reserved : undefined,
+    },
+    installed ? null : props.children,
+  );
+}
+
+export function TerminalSegments(options: TerminalOptions & { children: ReactElement }) {
+  return createElement(NativeSegments, {
+    label: options.label,
+    labels: options.labels,
+    selected: options.value === "manual" ? 1 : 0,
+    onSelect: (index) => options.onChange(index === 1 ? "manual" : "output"),
+    slotAttr: "data-terminal-switch-slot",
+    children: options.children,
+  });
 }

@@ -80,7 +80,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @interface OpsShell : NSObject <NSToolbarDelegate,NSSearchFieldDelegate,NSTableViewDataSource,NSTableViewDelegate,NSWindowDelegate,NSMenuDelegate>
 @property(weak) NSWindow *window;
 @property(strong) OpsRail *rail;
-@property(strong) NSSegmentedControl *terminalSwitch;
+@property(strong) NSMutableDictionary<NSString *, NSSegmentedControl *> *segmentControls;
 @property(strong) OpsSelectionMenu *selection;
 @property(strong) NSStatusItem *status;
 @property(copy) NSDictionary *state, *monitor;
@@ -972,6 +972,7 @@ static OpsShell *shell;
     [_selection dismiss];
     [self closePreview];
     [self closeBanner];
+    [self removeAllSegmentControls];
     [notifications remove:nil];
     for (OpsPromise *p in promises.allValues) [p finish:NO];
     if (dragMonitor) [NSEvent removeMonitor:dragMonitor];
@@ -1013,6 +1014,7 @@ bool ops_install(void *handle, Action callback) {
     shell.zh = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
     shell.recent = [NSMutableArray array];
     shell.surfaces = [NSMutableDictionary dictionary];
+    shell.segmentControls = [NSMutableDictionary dictionary];
     shell.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     shell.status.button.image = [shell icon:@"monitor"];
     if (!shell.status.button.image) shell.status.button.title = @"OPS";

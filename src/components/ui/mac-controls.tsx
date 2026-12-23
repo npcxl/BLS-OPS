@@ -1,5 +1,6 @@
-import { onMac } from "@/platform/macos/bridge";
+import { nativeReady, onMac } from "@/platform/macos/bridge";
 import { useSegmentMotion } from "@/platform/macos/appearance";
+import { NativeSegments } from "@/platform/macos/segments";
 import { useRef } from "react";
 import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -173,7 +174,16 @@ export function MacSegmentedControl({
   const ref = useRef<HTMLDivElement>(null);
   useSegmentMotion(ref, value);
   const isRadio = selectionRole === "radio";
-  return (
+  const selectedIndex = options.findIndex((o) => o.value === value);
+  const canUseAppKit =
+    nativeReady() &&
+    !fullWidth &&
+    selectedIndex >= 0 &&
+    options.length >= 2 &&
+    options.length <= 6 &&
+    options.every((o) => typeof o.label === "string");
+
+  const fallback = (
     <div
       ref={ref}
       role={isRadio ? "radiogroup" : "group"}
@@ -217,6 +227,25 @@ export function MacSegmentedControl({
         );
       })}
     </div>
+  );
+
+  if (!canUseAppKit) return fallback;
+
+  return (
+    <NativeSegments
+      label={props["aria-label"]}
+      labels={options.map((o) => o.label as string)}
+      selected={selectedIndex}
+      small={size === "sm"}
+      disabled={options.map((o) => Boolean(disabled || o.disabled))}
+      reserveSpace
+      onSelect={(index) => {
+        const option = options[index];
+        if (option && !disabled && !option.disabled) onChange(option.value);
+      }}
+    >
+      {fallback}
+    </NativeSegments>
   );
 }
 

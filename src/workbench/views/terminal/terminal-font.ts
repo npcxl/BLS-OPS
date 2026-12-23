@@ -7,6 +7,8 @@
  * 中文等宽建议选"更纱黑体 Sarasa Mono SC"（需本机安装）。
  */
 
+import { isMacOS } from "@/lib/platform";
+
 export interface TerminalFontOption {
   id: string;
   label: string;
@@ -51,10 +53,29 @@ export const DEFAULT_TERMINAL_FONT_ID = "cascadia";
 /** 持久化键（与增强终端开关同域，隐私模式写不进去也不影响使用）。 */
 export const TERMINAL_FONT_KEY = "bls-ops.terminal.font";
 
+const MAC_MONO_FALLBACK = 'ui-monospace, "SF Mono", Menlo, Monaco';
+
+/**
+ * macOS 多数机器未安装 Cascadia Mono / Sarasa Mono SC / Consolas。
+ * 若直接回退到 PingFang SC（含非等宽拉丁字形），xterm 与命令输出会把
+ * ASCII 字符渲染成比例字体，导致字宽错位、间距发散且视觉偏大。
+ * 在 CJK 回退前补齐 macOS 原生等宽栈，既保留用户显式选择的字体，又保证
+ * 缺字时严格回退到 SF Mono / Menlo。
+ */
+function withPlatformMonoFallback(id: string, stack: string): string {
+  if (!isMacOS()) return stack;
+  if (id === "system") return `${MAC_MONO_FALLBACK}, monospace`;
+  if (id === "menlo") return stack;
+  const cjkAnchor = '"PingFang SC"';
+  const index = stack.indexOf(cjkAnchor);
+  if (index === -1) return stack;
+  return `${stack.slice(0, index)}${MAC_MONO_FALLBACK}, ${stack.slice(index)}`;
+}
+
 /** 未知 id → 默认，绝不因为脏数据渲染成空 font-family。 */
 export function resolveFontStack(id: string): string {
-  const matched = TERMINAL_FONTS.find((option) => option.id === id);
-  return (matched ?? TERMINAL_FONTS[0]).stack;
+  const matched = TERMINAL_FONTS.find((option) => option.id === id) ?? TERMINAL_FONTS[0];
+  return withPlatformMonoFallback(matched.id, matched.stack);
 }
 
 export function readTerminalFontId(): string {

@@ -266,7 +266,7 @@
 /* macOS 原生字体栈：仅在 data-platform="mac" 生效，Windows 保持原字体栈不变。 */
 :root[data-platform="mac"] {
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Inter, "Noto Sans SC", sans-serif;
-  --font-mono: "SF Mono", Menlo, Monaco, "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
-  --font-terminal: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
-  --font-command-output: "SF Mono", Menlo, "Sarasa Mono SC", "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
+  --font-terminal: ui-monospace, "SF Mono", Menlo, Monaco, "Sarasa Mono SC", "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
+  --font-command-output: ui-monospace, "SF Mono", Menlo, Monaco, "Sarasa Mono SC", "JetBrains Mono", "PingFang SC", "Noto Sans SC", monospace;
 }

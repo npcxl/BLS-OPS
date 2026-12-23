@@ -90,12 +90,12 @@ static OpsShell *shell;
 @implementation OpsShell
 - (NSString *)text:(NSString *)en zh:(NSString *)zh { return _zh ? zh : en; }
 - (NSDictionary *)labels {
-    return _zh ? @{@"mode":@"模式",@"search":@"全局搜索",@"new":@"新建任务",@"theme":@"外观",@"language":@"语言",
+    return _zh ? @{@"mode":@"模式",@"work":@"超能模式",@"ops":@"运维工作台",@"search":@"全局搜索",@"new":@"新建任务",@"theme":@"外观",@"language":@"语言",
         @"pin":@"窗口置顶",@"panel":@"右侧面板",@"history":@"任务历史",@"sidebar":@"侧边栏",@"settings":@"设置",
         @"show":@"打开主窗口",@"quit":@"退出 OPS",@"ssh":@"新建 SSH 连接",@"monitor":@"服务监控",
         @"security":@"安全中心",@"automations":@"自动化任务",@"chat":@"快速对话",@"pause":_paused?@"恢复菜单栏更新":@"暂停菜单栏更新",
         @"glass":@"透明效果",@"notify":@"任务通知",@"share":@"共享所选文本"}
-      : @{@"mode":@"Mode",@"search":@"Global Search",@"new":@"New Task",@"theme":@"Appearance",@"language":@"Language",
+      : @{@"mode":@"Mode",@"work":@"Work Mode",@"ops":@"OPS Workbench",@"search":@"Global Search",@"new":@"New Task",@"theme":@"Appearance",@"language":@"Language",
         @"pin":@"Always on Top",@"panel":@"Right Panel",@"history":@"Task History",@"sidebar":@"Sidebar",@"settings":@"Settings",
         @"show":@"Open Window",@"quit":@"Quit OPS",@"ssh":@"New SSH Connection",@"monitor":@"Service Monitor",
         @"security":@"Security Center",@"automations":@"Automations",@"chat":@"Quick Chat",@"pause":_paused?@"Resume Menu Updates":@"Pause Menu Updates",
@@ -105,6 +105,7 @@ static OpsShell *shell;
     NSDictionary *names = @{@"search":@"magnifyingglass",@"new":@"square.and.pencil",@"theme":@"circle.lefthalf.filled",
         @"language":@"globe",@"pin":[_state[@"pin"] boolValue]?@"pin.fill":@"pin",@"panel":@"sidebar.right",
         @"history":@"clock.arrow.circlepath",@"sidebar":@"sidebar.left",@"settings":@"gearshape",
+        @"work":@"sparkles",@"ops":@"macwindow.on.rectangle",
         @"ssh":@"terminal",@"monitor":@"waveform.path.ecg",@"security":@"shield.lefthalf.filled",
         @"automations":@"clock.arrow.circlepath",@"chat":@"bubble.left.and.bubble.right",@"share":@"square.and.arrow.up"};
     return names[key] ? symbol(names[key],self.labels[key]) : nil;
@@ -128,7 +129,7 @@ static OpsShell *shell;
     }
     if ([key isEqual:@"pause"]) { _paused = !_paused; return; }
     if ([key isEqual:@"quit"]) { emitOps(key); return; }
-    if ([key isEqual:@"show"] || [@[@"chat",@"monitor",@"ssh",@"security",@"automations",@"new",@"search",@"settings"] containsObject:key]) emitOps(@"show");
+    if ([key isEqual:@"show"] || [@[@"chat",@"monitor",@"ssh",@"security",@"automations",@"new",@"search",@"settings",@"work",@"ops"] containsObject:key]) emitOps(@"show");
     if ([key isEqual:@"show"]) return;
     if ([key isEqual:@"pin"]) {
         _window.level = _window.level == NSFloatingWindowLevel ? NSNormalWindowLevel : NSFloatingWindowLevel;
@@ -150,10 +151,12 @@ static OpsShell *shell;
     return i;
 }
 - (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)bar {
+    BOOL isWork = [_state[@"work"] boolValue];
     NSMutableArray *ids = [NSMutableArray arrayWithObject:@"mode"];
     [ids addObjectsFromArray:@[NSToolbarFlexibleSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier, @"language", NSToolbarSpaceItemIdentifier, @"search", @"pin"]];
+    if (!isWork) [ids addObject:@"ssh"];
     if ([_state[@"hasPanel"] boolValue]) [ids addObject:@"panel"];
-    if ([_state[@"work"] boolValue]) [ids addObject:@"history"];
+    if (isWork) [ids addObject:@"history"];
     return ids;
 }
 - (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)bar {
@@ -264,6 +267,7 @@ static OpsShell *shell;
         root.submenu = _appMenu;
         [NSApp.mainMenu insertItem:root atIndex:MIN(2,NSApp.mainMenu.numberOfItems)];
     }
+    _appMenu.autoenablesItems = NO;
     [_appMenu removeAllItems];
     NSArray *commands = @[
         @[@"settings",_zh?@"设置…":@"Settings…",@","],
@@ -278,7 +282,21 @@ static OpsShell *shell;
         [_appMenu addItem:cmd];
     }
     [_appMenu addItem:NSMenuItem.separatorItem];
-    for (NSString *key in @[@"search",@"new",@"chat",@"ssh",@"security",@"automations",@"sidebar",@"share",@"glass",@"notify"]) {
+    BOOL isWork = [_state[@"work"] boolValue];
+    [_appMenu addItem:[self item:@"search" label:nil]];
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *workItem = [self item:@"work" label:nil];
+    workItem.state = isWork ? NSControlStateValueOn : NSControlStateValueOff;
+    [_appMenu addItem:workItem];
+    NSMenuItem *opsItem = [self item:@"ops" label:nil];
+    opsItem.state = !isWork ? NSControlStateValueOn : NSControlStateValueOff;
+    [_appMenu addItem:opsItem];
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    for (NSString *key in @[@"new",@"chat",@"ssh",@"security",@"automations"]) {
+        [_appMenu addItem:[self item:key label:nil]];
+    }
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    for (NSString *key in @[@"sidebar",@"share"]) {
         if ([key isEqual:@"sidebar"]) {
             if (![_state[@"hasSide"] boolValue]) continue;
             NSString *label = [_state[@"sidebar"] boolValue]
@@ -287,8 +305,22 @@ static OpsShell *shell;
             [_appMenu addItem:[self item:key label:label]];
             continue;
         }
+        [_appMenu addItem:[self item:key label:nil]];
+    }
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *themeRoot = [[NSMenuItem alloc] initWithTitle:self.labels[@"theme"] action:nil keyEquivalent:@""];
+    themeRoot.image = [self icon:@"theme"];
+    NSMenu *themeMenu = [[NSMenu alloc] initWithTitle:self.labels[@"theme"]];
+    for (NSArray *pair in @[@[@"system",_zh?@"跟随系统":@"System"],@[@"light",_zh?@"浅色":@"Light"],@[@"dark",_zh?@"深色":@"Dark"]]) {
+        NSMenuItem *ti = [self item:[NSString stringWithFormat:@"theme:%@",pair[0]] label:pair[1]];
+        ti.state = [_state[@"theme"] isEqual:pair[0]] ? NSControlStateValueOn : NSControlStateValueOff;
+        [themeMenu addItem:ti];
+    }
+    themeRoot.submenu = themeMenu;
+    [_appMenu addItem:themeRoot];
+    for (NSString *key in @[@"glass",@"pin",@"notify"]) {
         NSMenuItem *i = [self item:key label:nil];
-        if ([@[@"glass",@"notify"] containsObject:key]) i.state = [_state[key] boolValue];
+        i.state = [_state[key] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
         [_appMenu addItem:i];
     }
     NSMenuItem *guard = [self item:@"protect" label:_zh?@"敏感操作验证身份":@"Verify Identity for Sensitive Actions"];
@@ -600,40 +632,7 @@ static OpsShell *shell;
     [_preview makeKeyAndOrderFront:nil];
     return YES;
 }
-- (NSMenu *)popupItems:(NSArray *)rows {
-    NSMenu *menu = [NSMenu new];
-    menu.autoenablesItems = NO;
-    for (NSDictionary *r in rows) {
-        if ([r[@"separator"] boolValue]) { [menu addItem:NSMenuItem.separatorItem]; continue; }
-        NSString *title = [r[@"title"] isKindOfClass:NSString.class] ? r[@"title"] : @"";
-        NSMenuItem *i = [self item:[@"context:" stringByAppendingString:r[@"id"]] label:title];
-        BOOL disabled = [r[@"disabled"] boolValue];
-        BOOL danger = [r[@"danger"] boolValue];
-        i.enabled = !disabled;
-        i.toolTip = r[@"reason"];
-        if ([r[@"subtitle"] length]) {
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140400
-            if (@available(macOS 14.4,*)) i.subtitle = r[@"subtitle"];
-            else
-#endif
-                i.title = [NSString stringWithFormat:@"%@ — %@", i.title, r[@"subtitle"]];
-        }
-        if ([r[@"symbol"] length]) i.image = symbol(r[@"symbol"], i.title);
-
-        i.state = [r[@"checked"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
-        if (danger && title.length) {
-            NSColor *color = disabled ? NSColor.tertiaryLabelColor : NSColor.systemRedColor;
-            NSDictionary *attrs = @{
-                NSForegroundColorAttributeName: color,
-                NSFontAttributeName: [NSFont menuFontOfSize:0],
-            };
-            i.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:attrs];
-        }
-        if ([r[@"children"] count]) i.submenu = [self popupItems:r[@"children"]];
-        [menu addItem:i];
-    }
-    return menu;
-}
+#include "ContextMenu.h"
 - (void)closeBanner {
     [_bannerTimer invalidate];
     _bannerTimer = nil;

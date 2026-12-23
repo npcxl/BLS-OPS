@@ -35,7 +35,7 @@ int main() {
           ? @[@"mode", NSToolbarFlexibleSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier,
               @"language", NSToolbarSpaceItemIdentifier, @"search", @"pin", @"panel", @"history"]
           : @[@"mode", NSToolbarFlexibleSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier,
-              @"language", NSToolbarSpaceItemIdentifier, @"search", @"pin"];
+              @"language", NSToolbarSpaceItemIdentifier, @"search", @"pin", @"ssh"];
         assert([[w.toolbar.items valueForKey:@"itemIdentifier"] isEqual:expected]);
         [w.contentView.superview layoutSubtreeIfNeeded];
         NSView *modeView = w.toolbar.items.firstObject.view;

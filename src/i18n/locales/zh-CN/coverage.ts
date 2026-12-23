@@ -18,10 +18,16 @@ export default {
   "Off: the window uses a solid background.": "关闭：窗口使用纯色背景。",
   "Windows transparency effects are off in system settings, so a solid background is used.":
     "系统设置里已关闭 Windows 透明效果，因此使用纯色背景。",
+  "macOS Reduce Transparency is on in System Settings, so a solid background is used.":
+    "系统设置里已开启“减少透明度”，因此使用纯色背景。",
   "This Windows version does not support Acrylic, so a solid background is used.":
     "此 Windows 版本不支持 Acrylic，因此使用纯色背景。",
+  "This macOS version does not support native vibrancy, so a solid background is used.":
+    "当前 macOS 版本不支持原生材质模糊，因此使用纯色背景。",
   "Native blur is only available on Windows, so a solid background is used.":
     "原生模糊仅 Windows 可用，因此使用纯色背景。",
+  "Native vibrancy is unavailable in this window, so a solid background is used.":
+    "当前窗口无法启用 macOS 原生材质，因此使用纯色背景。",
   "The native material could not be applied, so a solid background is used.":
     "无法应用原生材质，因此使用纯色背景。",
   "Window transparency": "窗口透明",

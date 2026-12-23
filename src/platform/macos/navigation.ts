@@ -77,7 +77,7 @@ export function useMacNavigation(ready: boolean) {
   });
   const db = useDatabaseStore(s => s.profiles.find(p => p.id === (active ? profile : tab?.profileId)));
   const saved = useDomainStore(s => s.servers.find(r => r.id === tab?.serverId));
-  const title = db?.name || (active ? server : saved?.name);
+  const title = db?.name || (active ? server : saved?.name || tab?.title);
   useEffect(() => {
     if (ready) void native("caption", { title: title?.slice(0, 60) || "" });
   }, [ready, title]);

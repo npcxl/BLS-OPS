@@ -300,7 +300,9 @@ export const TerminalCommandField = memo(function TerminalCommandField({
     }
   };
 
-  const textStyle = "p-0 font-mono text-13 leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]";
+  // 使用与终端相同的 --font-terminal 与真实 13px（而非 --text-13 映射后的 14px），
+  // 镜像层、输入框与补全灰字共用同一字号行高，避免光标错位与偏大。
+  const textStyle = "p-0 [font-family:var(--font-terminal)] text-[13px] leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]";
   return (
     <form
       className="flex min-w-0 items-end gap-2 rounded-panel border border-line bg-surface-2/75 px-3 py-2 shadow-[var(--field-shadow)] transition-[border-color,background-color,box-shadow] focus-within:border-accent/45 focus-within:bg-surface-1 focus-within:ring-2 focus-within:ring-accent/12"
@@ -308,7 +310,7 @@ export const TerminalCommandField = memo(function TerminalCommandField({
     >
       <span
         aria-hidden="true"
-        className="mb-0.5 shrink-0 select-none font-mono text-12 font-semibold text-accent/75"
+        className="mb-0.5 shrink-0 select-none [font-family:var(--font-terminal)] text-[13px] font-semibold leading-5 text-accent/75"
       >
         $
       </span>
@@ -326,7 +328,7 @@ export const TerminalCommandField = memo(function TerminalCommandField({
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
-          className={`block min-h-6 w-full resize-none border-0 bg-transparent text-fg outline-none placeholder:text-fg-subtle ${textStyle}`}
+          className={`block min-h-6 w-full resize-none border-0 bg-transparent text-fg outline-none placeholder:[font-family:var(--font-ui)] placeholder:text-[12.5px] placeholder:leading-5 placeholder:text-fg-subtle ${textStyle}`}
           onChange={(event) => {
             // 先上报最新 caret 再交 onChange，单次事件里 text 与 caret 同步合批。
             const index = event.target.selectionStart;
@@ -352,7 +354,7 @@ export const TerminalCommandField = memo(function TerminalCommandField({
           <span
             ref={suggestion}
             aria-hidden="true"
-            className="pointer-events-none absolute whitespace-nowrap font-mono text-13 leading-5 text-fg-subtle/80"
+            className="pointer-events-none absolute whitespace-nowrap [font-family:var(--font-terminal)] text-[13px] leading-5 text-fg-subtle/80"
           >
             {ghost}
           </span>

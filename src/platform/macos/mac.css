@@ -28,7 +28,8 @@
   .app-shell:not([data-extreme-appearance="eye-comfort"], [data-extreme-appearance="gradient"]),
 :root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core,
 :root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core-task-rail:not([data-floating]),
-:root[data-ops-mac="ready"][data-mac-glass="1"] [data-extreme-right-pane]:not([data-pane-overlay]) {
+:root[data-ops-mac="ready"][data-mac-glass="1"] [data-extreme-right-pane]:not([data-pane-overlay]),
+:root[data-ops-mac="ready"][data-mac-glass="1"] [data-ops-sidebar] {
   background: transparent;
 }
 
@@ -46,6 +47,44 @@
   border-bottom-color: transparent;
 }
 
+:root[data-ops-mac="ready"] [data-ops-sidebar] > div {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+:root[data-ops-mac="ready"] [data-ops-sidebar] > div::-webkit-scrollbar {
+  width: revert;
+  height: revert;
+}
+/* OPS 模式主工作区卡片：与左侧原生毛玻璃侧栏形成清晰层次，符合 macOS 内嵌纸面规范。 */
+:root[data-ops-mac="ready"] [data-ops-workspace] {
+  border: 0.5px solid rgb(var(--fg) / 0.08);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.05),
+    0 0 0 0.5px rgba(255, 255, 255, 0.5) inset;
+}
+:root[data-ops-mac="ready"][data-theme="dark"] [data-ops-workspace] {
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.28),
+    0 0 0 0.5px rgba(255, 255, 255, 0.04) inset;
+}
+/* OPS 模式侧栏与标签页选中态统一跟随 macOS 系统强调色。 */
+:root[data-ops-mac="ready"] [data-ops-sidebar] .page-tree-row[aria-selected="true"],
+:root[data-ops-mac="ready"] [data-ops-workspace] [role="tab"][aria-selected="true"] {
+  background-color: rgb(var(--mac-accent) / 0.14);
+}
+/* OPS 模式侧栏分隔拖拽条：去掉厚重手柄图标，仅保留细线悬停反馈。 */
+:root[data-ops-mac="ready"] [data-ops-resizer] > svg {
+  display: none;
+}
+:root[data-ops-mac="ready"] [data-ops-resizer] {
+  width: 4px;
+  background: transparent;
+}
+:root[data-ops-mac="ready"] [data-ops-resizer]:hover,
+:root[data-ops-mac="ready"] [data-ops-resizer]:focus-visible {
+  background: rgb(var(--mac-accent) / 0.22);
+}
 :root[data-ops-mac="ready"][data-mac-motion="0"] [data-mac-item] svg {
   transition: none;
   transform: none;

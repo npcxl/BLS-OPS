@@ -33,7 +33,7 @@ interface ManualShell {
 const shells = new Map<string, ManualShell>();
 
 const FALLBACK_TERMINAL_FONT =
-  '"Cascadia Mono", "Sarasa Mono SC", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace';
+  '"Cascadia Mono", "Sarasa Mono SC", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace';
 
 function resolveTerminalFont(): string {
   return (

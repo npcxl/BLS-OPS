@@ -13,7 +13,7 @@
 - (BOOL)isAccessibilityElement { return NO; }
 - (BOOL)render:(NSArray *)items glass:(BOOL)glass {
     BOOL focused = self.window.isKeyWindow && NSApp.active;
-    NSColor *tint = focused ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
+    NSColor *tint = focused ? NSColor.labelColor : NSColor.secondaryLabelColor;
     if (!items.count) { self.hidden = YES; return NO; }
     if (@available(macOS 11,*)) {
         BOOL animate = !self.hidden && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;

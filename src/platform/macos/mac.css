@@ -76,7 +76,7 @@
 }
 :root[data-ops-mac="ready"] [data-ops-resizer]:hover,
 :root[data-ops-mac="ready"] [data-ops-resizer]:focus-visible {
-  background: rgb(var(--mac-accent) / 0.22);
+  background: rgb(var(--fg) / 0.16);
 }
 :root[data-ops-mac="ready"][data-mac-motion="0"] [data-mac-item] svg {
   transition: none;
@@ -107,25 +107,14 @@
   flex-shrink: 0;
 }
 
-/* Reuse the shared semantic colors for buttons, toggles, grid cells and focus. */
+/* Keep the original app palette on macOS instead of harsh system blue/grey overrides. */
 :root[data-ops-mac="ready"] {
-  --accent: var(--mac-accent);
-  --focus-ring: var(--mac-accent);
-  --grid-selection-bg: rgb(var(--accent) / 0.13);
-  --grid-selection-border: rgb(var(--accent) / 0.62);
   accent-color: rgb(var(--accent));
   font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
-:root[data-ops-mac="ready"][data-window-focused="false"] {
-  --accent: 138 138 143;
-  --focus-ring: var(--accent);
-}
-:root[data-ops-mac="ready"] button.bg-accent {
-  color: var(--mac-on-accent, white) !important;
-}
 :root[data-ops-mac="ready"] .extreme-core-task-rail [data-active="true"],
 :root[data-ops-mac="ready"] [role="listbox"] > div [role="option"][aria-selected="true"] {
-  background-color: rgb(var(--accent) / 0.14);
+  background-color: rgb(var(--fg) / 0.08);
 }
 :root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll, .select-menu, .cm-scroller, .overflow-y-auto, .overflow-auto) {
   scrollbar-gutter: auto;

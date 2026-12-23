@@ -71,7 +71,7 @@
         }
         if (img) {
             NSImageView *check = [NSImageView imageViewWithImage:img];
-            check.contentTintColor = NSColor.controlAccentColor;
+            check.contentTintColor = NSColor.labelColor;
             [check setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
             [rowView addArrangedSubview:check];
         }

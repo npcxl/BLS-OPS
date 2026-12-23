@@ -1,5 +1,6 @@
 import { nativeReady } from "@/platform/macos/bridge";
 import { materialDescription } from "@/platform/macos/controls";
+import { isMacOS } from "@/lib/platform";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, KeyRound, Monitor, Moon, Plus, Sun, Trash2 } from "@/components/icons";
@@ -48,11 +49,17 @@ function materialReasonText(t: (key: string) => string, reason: string): string 
     case "user_disabled":
       return t("Off: the window uses a solid background.");
     case "system_transparency_off":
-      return t("Windows transparency effects are off in system settings, so a solid background is used.");
+      return isMacOS()
+        ? t("macOS Reduce Transparency is on in System Settings, so a solid background is used.")
+        : t("Windows transparency effects are off in system settings, so a solid background is used.");
     case "os_unsupported":
-      return t("This Windows version does not support Acrylic, so a solid background is used.");
+      return isMacOS()
+        ? t("This macOS version does not support native vibrancy, so a solid background is used.")
+        : t("This Windows version does not support Acrylic, so a solid background is used.");
     case "platform_unsupported":
-      return t("Native blur is only available on Windows, so a solid background is used.");
+      return isMacOS()
+        ? t("Native vibrancy is unavailable in this window, so a solid background is used.")
+        : t("Native blur is only available on Windows, so a solid background is used.");
     default:
       return t("The native material could not be applied, so a solid background is used.");
   }

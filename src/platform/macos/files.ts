@@ -66,18 +66,22 @@ export function fileKey(
         if (!raw || !panel.isConnected) return;
         const paths: string[] = JSON.parse(raw);
         if (!paths.length) return;
-        const { confirm } = await import("@tauri-apps/plugin-dialog");
-        if (
-          await confirm(
-            label("Upload selected Finder files to ", "将所选 Finder 文件上传至 ") +
-              cwd +
-              "?\n" +
-              paths.map((p) => p.split("/").pop()).join("\n"),
-            { title: "OPS" },
-          )
-        ) {
-          if (panel.isConnected && !blocked()) await upload(paths);
-        }
+        const description =
+          label("Upload selected Finder files to ", "将所选 Finder 文件上传至 ") +
+          cwd +
+          "?\n" +
+          paths.map((p) => p.split("/").pop()).join("\n");
+        const reply = await request("alert", {
+          title: label("Upload files", "上传文件"),
+          description,
+          confirm: label("Upload", "上传"),
+          cancel: label("Cancel", "取消"),
+          danger: false,
+        });
+        const accepted = reply
+          ? reply === "ok"
+          : await (await import("@tauri-apps/plugin-dialog")).confirm(description, { title: "OPS" });
+        if (accepted && panel.isConnected && !blocked()) await upload(paths);
       })
       .catch(pushErrorToast);
     return true;

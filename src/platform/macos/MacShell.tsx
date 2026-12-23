@@ -29,7 +29,24 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   const panel = useExtremeStore((s) => s.paneView !== "hidden");
   const module = useWorkbenchStore((s) => s.activeModule);
   const collapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
+  const opsTitle = useWorkbenchStore((s) => {
+    const findLeaf = (pane: typeof s.rootPane): typeof s.rootPane | null => {
+      if (!pane.children?.length) return pane.id === s.focusedPaneId ? pane : null;
+      for (const child of pane.children) {
+        const hit = findLeaf(child);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const firstLeaf = (pane: typeof s.rootPane): typeof s.rootPane =>
+      pane.children?.length ? firstLeaf(pane.children[0]) : pane;
+    const pane = findLeaf(s.rootPane) ?? firstLeaf(s.rootPane);
+    return pane.tabs.find((tab) => tab.id === pane.activeTabId)?.title ?? "";
+  });
   const zh = locale.startsWith("zh");
+  const windowTitle = work
+    ? zh ? "OPS · 超能模式" : "OPS · Work"
+    : opsTitle ? `OPS · ${opsTitle}` : "OPS";
   const handle = useRef<(value: string) => void>(() => {});
   handle.current = (value) => {
     const [key, arg, motion, accent] = value.split(":");
@@ -170,6 +187,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   useEffect(() => {
     if (!listening) return;
     void native("state", {
+      title: windowTitle,
       work,
       theme,
       glass,
@@ -182,7 +200,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
       hasSide: hasContextSidebar(module),
       sidebar: !collapsed,
     }).then(setReady);
-  }, [listening, work, theme, glass, pin, notify, locale, locales, panel, hasPanel, module, collapsed]);
+  }, [listening, windowTitle, work, theme, glass, pin, notify, locale, locales, panel, hasPanel, module, collapsed]);
   useEffect(() => {
     if (!ready) return;
     document.documentElement.dataset.opsMac = "ready";

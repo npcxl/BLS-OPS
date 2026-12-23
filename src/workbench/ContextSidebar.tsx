@@ -31,6 +31,7 @@ function ResizeHandle({
   return (
     <div
       role="separator"
+      data-ops-resizer=""
       aria-orientation="vertical"
       aria-label={t("Resize sidebar")}
       aria-valuenow={width}
@@ -77,6 +78,7 @@ function SidebarShell({
 }) {
   return (
     <aside
+      data-ops-sidebar=""
       className="relative flex shrink-0 flex-col overflow-hidden"
       style={{ width }}
       aria-label={label}

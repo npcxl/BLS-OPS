@@ -80,12 +80,12 @@ static OpsShell *shell;
 @implementation OpsShell
 - (NSString *)text:(NSString *)en zh:(NSString *)zh { return _zh ? zh : en; }
 - (NSDictionary *)labels {
-    return _zh ? @{@"mode":@"模式",@"search":@"全局搜索",@"new":@"新建任务",@"theme":@"外观",@"language":@"语言",
+    return _zh ? @{@"mode":@"模式",@"work":@"超能模式",@"ops":@"运维工作台",@"search":@"全局搜索",@"new":@"新建任务",@"theme":@"外观",@"language":@"语言",
         @"pin":@"窗口置顶",@"panel":@"右侧面板",@"history":@"任务历史",@"sidebar":@"侧边栏",@"settings":@"设置",
         @"show":@"打开主窗口",@"quit":@"退出 OPS",@"ssh":@"新建 SSH 连接",@"monitor":@"服务监控",
         @"security":@"安全中心",@"automations":@"自动化任务",@"chat":@"快速对话",@"pause":_paused?@"恢复菜单栏更新":@"暂停菜单栏更新",
         @"glass":@"透明效果",@"notify":@"系统通知",@"share":@"共享所选文本"}
-      : @{@"mode":@"Mode",@"search":@"Global Search",@"new":@"New Task",@"theme":@"Appearance",@"language":@"Language",
+      : @{@"mode":@"Mode",@"work":@"Work Mode",@"ops":@"OPS Workbench",@"search":@"Global Search",@"new":@"New Task",@"theme":@"Appearance",@"language":@"Language",
         @"pin":@"Always on Top",@"panel":@"Right Panel",@"history":@"Task History",@"sidebar":@"Sidebar",@"settings":@"Settings",
         @"show":@"Open Window",@"quit":@"Quit OPS",@"ssh":@"New SSH Connection",@"monitor":@"Service Monitor",
         @"security":@"Security Center",@"automations":@"Automations",@"chat":@"Quick Chat",@"pause":_paused?@"Resume Menu Updates":@"Pause Menu Updates",
@@ -95,6 +95,7 @@ static OpsShell *shell;
     NSDictionary *names = @{@"search":@"magnifyingglass",@"new":@"square.and.pencil",@"theme":@"circle.lefthalf.filled",
         @"language":@"globe",@"pin":[_state[@"pin"] boolValue]?@"pin.fill":@"pin",@"panel":@"sidebar.right",
         @"history":@"clock.arrow.circlepath",@"sidebar":@"sidebar.left",@"settings":@"gearshape",
+        @"work":@"sparkles",@"ops":@"macwindow.on.rectangle",
         @"ssh":@"terminal",@"monitor":@"waveform.path.ecg",@"security":@"shield.lefthalf.filled",
         @"automations":@"clock.arrow.circlepath",@"chat":@"bubble.left.and.bubble.right",@"share":@"square.and.arrow.up"};
     return names[key] ? symbol(names[key],self.labels[key]) : nil;
@@ -103,7 +104,7 @@ static OpsShell *shell;
     NSString *key = [sender isKindOfClass:NSMenuItem.class] ? [sender representedObject] : [sender identifier];
     if ([key isEqual:@"pause"]) { _paused = !_paused; return; }
     if ([key isEqual:@"quit"]) { emitOps(key); return; }
-    if ([key isEqual:@"show"] || [@[@"chat",@"monitor",@"ssh",@"security",@"automations",@"new",@"search",@"settings"] containsObject:key]) emitOps(@"show");
+    if ([key isEqual:@"show"] || [@[@"chat",@"monitor",@"ssh",@"security",@"automations",@"new",@"search",@"settings",@"work",@"ops"] containsObject:key]) emitOps(@"show");
     if ([key isEqual:@"show"]) return;
     if ([key isEqual:@"pin"]) {
         _window.level = _window.level == NSFloatingWindowLevel ? NSNormalWindowLevel : NSFloatingWindowLevel;
@@ -120,16 +121,20 @@ static OpsShell *shell;
     return i;
 }
 - (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)bar {
+    BOOL isWork = [_state[@"work"] boolValue];
     NSMutableArray *ids = [NSMutableArray arrayWithObject:@"mode"];
-    if ([_state[@"hasSide"] boolValue] && ![_state[@"work"] boolValue] && ![_state[@"sidebar"] boolValue]) [ids addObject:@"sidebar"];
-    [ids addObjectsFromArray:@[NSToolbarFlexibleSpaceItemIdentifier,@"search",@"pin"]];
+    // macOS 规范：OPS 模式下只要当前模块有侧栏，切换按钮始终常驻工具栏左侧（不再展开后消失）。
+    if (!isWork && [_state[@"hasSide"] boolValue]) [ids addObject:@"sidebar"];
+    [ids addObject:NSToolbarFlexibleSpaceItemIdentifier];
+    if (!isWork) [ids addObject:@"ssh"];
+    [ids addObjectsFromArray:@[@"search",@"pin"]];
     if ([_state[@"hasPanel"] boolValue]) [ids addObject:@"panel"];
-    if ([_state[@"work"] boolValue]) [ids addObject:@"history"];
+    if (isWork) [ids addObject:@"history"];
     [ids addObjectsFromArray:@[NSToolbarSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier, @"language"]];
     return ids;
 }
 - (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)bar {
-    return @[@"mode",@"sidebar",@"new",NSToolbarFlexibleSpaceItemIdentifier,@"search",@"theme",@"language",@"pin",@"panel",@"history",@"settings",NSToolbarSpaceItemIdentifier];
+    return @[@"mode",@"sidebar",@"ssh",@"new",NSToolbarFlexibleSpaceItemIdentifier,@"search",@"theme",@"language",@"pin",@"panel",@"history",@"settings",NSToolbarSpaceItemIdentifier];
 }
 - (NSToolbarItem *)toolbar:(NSToolbar *)bar itemForItemIdentifier:(NSString *)key willBeInsertedIntoToolbar:(BOOL)insert {
     Class type = ([key isEqual:@"theme"] || [key isEqual:@"language"]) ? NSMenuToolbarItem.class : NSToolbarItem.class;
@@ -211,6 +216,9 @@ static OpsShell *shell;
             [_window setFrame:frame display:YES];
         }
     }
+    if ([_state[@"title"] isKindOfClass:NSString.class] && [_state[@"title"] length]) {
+        _window.title = _state[@"title"];
+    }
     NSToolbar *toolbar = _window.toolbar;
     NSArray *desired = [self toolbarDefaultItemIdentifiers:toolbar];
     if (![[toolbar.items valueForKey:@"itemIdentifier"] isEqualToArray:desired]) {
@@ -224,10 +232,45 @@ static OpsShell *shell;
         root.submenu = _appMenu;
         [NSApp.mainMenu insertItem:root atIndex:MIN(2,NSApp.mainMenu.numberOfItems)];
     }
+    _appMenu.autoenablesItems = NO;
     [_appMenu removeAllItems];
-    for (NSString *key in @[@"search",@"new",@"chat",@"ssh",@"security",@"automations",@"settings",@"share",@"glass",@"notify"]) {
+    BOOL isWork = [_state[@"work"] boolValue];
+    [_appMenu addItem:[self item:@"search" label:nil]];
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *workItem = [self item:@"work" label:nil];
+    workItem.state = isWork ? NSControlStateValueOn : NSControlStateValueOff;
+    [_appMenu addItem:workItem];
+    NSMenuItem *opsItem = [self item:@"ops" label:nil];
+    opsItem.state = !isWork ? NSControlStateValueOn : NSControlStateValueOff;
+    [_appMenu addItem:opsItem];
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    for (NSString *key in @[@"new",@"chat",@"ssh",@"security",@"automations"]) {
+        [_appMenu addItem:[self item:key label:nil]];
+    }
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *sideItem = [self item:@"sidebar" label:nil];
+    sideItem.enabled = !isWork && [_state[@"hasSide"] boolValue];
+    sideItem.state = (!isWork && [_state[@"sidebar"] boolValue]) ? NSControlStateValueOn : NSControlStateValueOff;
+    [_appMenu addItem:sideItem];
+    [_appMenu addItem:[self item:@"share" label:nil]];
+    NSMenuItem *settingsItem = [self item:@"settings" label:nil];
+    settingsItem.keyEquivalent = @",";
+    settingsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    [_appMenu addItem:settingsItem];
+    [_appMenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *themeRoot = [[NSMenuItem alloc] initWithTitle:self.labels[@"theme"] action:nil keyEquivalent:@""];
+    themeRoot.image = [self icon:@"theme"];
+    NSMenu *themeMenu = [[NSMenu alloc] initWithTitle:self.labels[@"theme"]];
+    for (NSArray *pair in @[@[@"system",_zh?@"跟随系统":@"System"],@[@"light",_zh?@"浅色":@"Light"],@[@"dark",_zh?@"深色":@"Dark"]]) {
+        NSMenuItem *ti = [self item:[NSString stringWithFormat:@"theme:%@",pair[0]] label:pair[1]];
+        ti.state = [_state[@"theme"] isEqual:pair[0]] ? NSControlStateValueOn : NSControlStateValueOff;
+        [themeMenu addItem:ti];
+    }
+    themeRoot.submenu = themeMenu;
+    [_appMenu addItem:themeRoot];
+    for (NSString *key in @[@"glass",@"pin",@"notify"]) {
         NSMenuItem *i = [self item:key label:nil];
-        if ([@[@"glass",@"notify"] containsObject:key]) i.state = [_state[key] boolValue];
+        i.state = [_state[key] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
         [_appMenu addItem:i];
     }
 

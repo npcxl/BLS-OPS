@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { Loader2, Plug } from "@/components/icons";
 import { Checkbox } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
+import { choiceMenu } from "@/platform/macos/controls";
 import { useMcpChecks } from "../mcp-events";
 import { SelectAvailableSkills, SkillChoice } from "./SkillChoice";
 import { ComposerMenu } from "../ComposerMenu";
@@ -178,6 +179,89 @@ export function ComposerMcpMenu({
     );
   };
 
+  const openNativeMenu = (button: HTMLButtonElement) => {
+    const uncheckedAvailable = builtins.filter((row) => row.available && !row.enabled && row.status !== "bound-away");
+    const choices: Parameters<typeof choiceMenu>[1] = [];
+    if (problems.length > 0) {
+      choices.push({
+        label: `${t("异常连接")} · ${problems.length}`,
+        symbol: "exclamationmark.triangle",
+        disabled: true,
+        select: () => {},
+      });
+      for (const row of problems) {
+        const id = row.id.slice(4);
+        const err = row.status === "off" ? undefined : state.checkErrors?.[id];
+        choices.push({
+          label: t(row.name),
+          subtitle: err || statusText(row, t),
+          checked: row.enabled,
+          symbol: "exclamationmark.triangle",
+          disabled: row.status === "bound-away",
+          select: () => state.toggle(row.id, !row.enabled),
+        });
+      }
+    }
+    builtins.forEach((row, index) => {
+      choices.push({
+        label: t(row.name),
+        subtitle: statusText(row, t),
+        checked: row.enabled,
+        symbol: "sparkles",
+        separatorBefore: index === 0 && problems.length > 0,
+        disabled: row.status === "bound-away",
+        select: () => state.toggle(row.id, !row.enabled),
+      });
+    });
+    if (uncheckedAvailable.length > 0) {
+      choices.push({
+        label: t("全选可用技能"),
+        symbol: "checkmark.circle",
+        select: () => {
+          for (const row of uncheckedAvailable) state.toggle(row.id, true);
+        },
+      });
+    }
+    choices.push({
+      label: t("重新检测"),
+      symbol: "arrow.clockwise",
+      disabled: state.probing || builtins.every((row) => row.status === "disconnected"),
+      select: () => (state.refreshProbe ?? state.refresh)(),
+    });
+    otherConnections.forEach((row, index) => {
+      const id = row.id.slice(4);
+      const err = row.status === "off" ? undefined : state.checkErrors?.[id];
+      choices.push({
+        label: t(row.name),
+        subtitle: err || statusText(row, t),
+        checked: row.enabled,
+        symbol: "puzzlepiece.extension",
+        separatorBefore: index === 0,
+        disabled: row.status === "bound-away",
+        select: () => state.toggle(row.id, !row.enabled),
+      });
+    });
+    choices.push({
+      label: state.checkingMcp ? t("检测中…") : t("检测连接"),
+      symbol: "network",
+      separatorBefore: otherConnections.length === 0,
+      disabled: state.checkingMcp,
+      select: () => void state.checkMcp?.(),
+    });
+    choices.push({
+      label: t("打开 MCP 市场"),
+      symbol: "storefront",
+      separatorBefore: true,
+      select: onOpenMarket,
+    });
+    choices.push({
+      label: t("管理连接"),
+      symbol: "gearshape",
+      select: onManage,
+    });
+    return choiceMenu(button, choices, () => setOpen(true));
+  };
+
   return (
     <>
       <button
@@ -188,7 +272,10 @@ export function ComposerMcpMenu({
         title={summary}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (!open && anchorRef.current && openNativeMenu(anchorRef.current)) return;
+          setOpen((value) => !value);
+        }}
         className={cn(
           "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-10 transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-accent",
           problems.length > 0 || state.probeFailed || state.serversError

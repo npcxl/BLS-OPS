@@ -11,21 +11,48 @@ static NSImage *symbol(NSString *name, NSString *text) {
     if (@available(macOS 11, *)) return [NSImage imageWithSystemSymbolName:name accessibilityDescription:text];
     return nil;
 }
+static BOOL hasNativeGlass(BOOL transparent) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26, *)) {
+        return transparent && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
+    }
+#endif
+    return NO;
+}
+static NSImage *roundedMask(CGFloat radius) {
+    CGFloat edge = radius * 2 + 2;
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(edge, edge) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [NSColor.blackColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] fill];
+        return YES;
+    }];
+    image.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
+    image.resizingMode = NSImageResizingModeStretch;
+    return image;
+}
 static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
     NSView *v = content;
     if (transparent && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         if (@available(macOS 26, *)) {
+            content.wantsLayer = YES;
+            content.layer.cornerRadius = radius;
+            content.layer.masksToBounds = YES;
             NSGlassEffectView *g = [[NSGlassEffectView alloc] initWithFrame:content.frame];
             g.cornerRadius = radius;
+            g.wantsLayer = YES;
+            g.layer.cornerRadius = radius;
+            g.layer.masksToBounds = YES;
+            g.layer.backgroundColor = NSColor.clearColor.CGColor;
             g.contentView = content;
             return g;
         }
 #endif
         NSVisualEffectView *effect = [[NSVisualEffectView alloc] initWithFrame:content.frame];
-        effect.material = NSVisualEffectMaterialSidebar;
+        effect.material = radius >= 14 ? NSVisualEffectMaterialPopover : NSVisualEffectMaterialSidebar;
         effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         effect.state = NSVisualEffectStateFollowsWindowActiveState;
+        if (radius > 0) effect.maskImage = roundedMask(radius);
         [effect addSubview:content];
         v = effect;
     } else {
@@ -422,7 +449,8 @@ static OpsShell *shell;
     _panel.releasedWhenClosed = NO;
     _panel.opaque = NO;
     _panel.backgroundColor = NSColor.clearColor;
-    _panel.hasShadow = YES;
+    // macOS 26 NSGlassEffectView 自带圆角玻璃描边与投影；再开窗口级 hasShadow 会在圆角外画出方形灰框。
+    _panel.hasShadow = !hasNativeGlass(_glass);
     _panel.appearance = _window.appearance;
     _panel.animationBehavior = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? NSWindowAnimationBehaviorNone : NSWindowAnimationBehaviorUtilityWindow;
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0,0,w,h)];
@@ -482,6 +510,7 @@ static OpsShell *shell;
     hint.alignment = NSTextAlignmentRight;
     hint.frame = NSMakeRect(164,11,w-186,17);
     _panel.contentView = material(content,20,_glass);
+    [_panel invalidateShadow];
     [_window addChildWindow:_panel ordered:NSWindowAbove];
     [_panel makeKeyAndOrderFront:nil];
     [_panel makeFirstResponder:_field];
@@ -717,7 +746,7 @@ static OpsShell *shell;
     banner.releasedWhenClosed = NO;
     banner.opaque = NO;
     banner.backgroundColor = NSColor.clearColor;
-    banner.hasShadow = YES;
+    banner.hasShadow = !hasNativeGlass(YES);
     banner.ignoresMouseEvents = YES;
     banner.hidesOnDeactivate = NO;
     banner.appearance = _window.appearance;
@@ -752,9 +781,12 @@ static OpsShell *shell;
     }
 
     NSView *shellView = material(content, 14, YES);
-    shellView.layer.borderWidth = 0.5;
-    shellView.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.5].CGColor;
+    if (!hasNativeGlass(YES)) {
+        shellView.layer.borderWidth = 0.5;
+        shellView.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.5].CGColor;
+    }
     banner.contentView = shellView;
+    [banner invalidateShadow];
     banner.alphaValue = 0;
 
     _banner = banner;

@@ -47,7 +47,8 @@ import { AiBrand } from "@/workbench/ai-brand";
 import { ChatModelMenu } from "@/workbench/ai-models";
 import { FreeBadge } from "@/workbench/free-model-catalog";
 import { ConnectPreset } from "@/workbench/settings-ai";
-import type { ProviderSetup } from "@/workbench/ai-provider-presets";
+import { presetFor, type ProviderSetup } from "@/workbench/ai-provider-presets";
+import { cachedModels, catalogKey, useCatalogRevision } from "@/stores/ai-model-catalog";
 import { useFreeIds } from "@/stores/free-models";
 
 export interface ComposerPanelProps {
@@ -334,10 +335,62 @@ export function ComposerPanel({
       }
     : undefined;
 
-  const models = useMemo<PromptBarModel[]>(
-    () => providers.map((item) => ({ key: item.id, name: formatModelName(item.model), tag: item.name })),
-    [providers],
-  );
+  const catalogRevision = useCatalogRevision();
+  const { models, modelTargets, activeModelKey } = useMemo(() => {
+    const list: PromptBarModel[] = [];
+    const targets = new Map<string, { providerId: string; model: string; configuredModel?: string }>();
+    const makeKey = (id: string, model: string) => `${id}::${model}`;
+
+    if (provider) {
+      const liveCatalog = cachedModels(
+        catalogKey(provider.id, provider.baseUrl ?? "", provider.updatedAt),
+        provider.catalog,
+      );
+      const presetModels = presetFor(provider.baseUrl)?.models ?? [];
+      const siblingIds = Array.from(
+        new Set([
+          provider.model,
+          ...(provider.configuredModel ? [provider.configuredModel] : []),
+          ...(liveCatalog?.length ? liveCatalog : presetModels),
+        ]),
+      );
+      for (const modelId of siblingIds) {
+        const key = makeKey(provider.id, modelId);
+        targets.set(key, {
+          providerId: provider.id,
+          model: modelId,
+          configuredModel: provider.configuredModel,
+        });
+        list.push({
+          key,
+          name: formatModelName(modelId),
+          tag: provider.name,
+        });
+      }
+    }
+
+    const others = providers.filter((item) => item.id !== provider?.id);
+    others.forEach((item, index) => {
+      const key = makeKey(item.id, item.model);
+      targets.set(key, {
+        providerId: item.id,
+        model: item.model,
+        configuredModel: item.configuredModel,
+      });
+      list.push({
+        key,
+        name: formatModelName(item.model),
+        tag: item.name,
+        separatorBefore: list.length > 0 && index === 0,
+      });
+    });
+
+    return {
+      models: list,
+      modelTargets: targets,
+      activeModelKey: provider ? makeKey(provider.id, provider.model) : "",
+    };
+  }, [provider, providers, catalogRevision]);
 
   // 思考强度：模型支持的档位 + 「默认」（= 不传 reasoning_effort）。
   const effortChoices = useMemo(() => {
@@ -746,11 +799,11 @@ export function ComposerPanel({
           }}
           models={models}
           onModelChange={item => {
-            const chosen = providers.find(p => p.id === item.key);
-            if (chosen) onProviderChange(chosen.id, chosen.model === chosen.configuredModel ? undefined : chosen.model);
+            const target = modelTargets.get(item.key);
+            if (target) onProviderChange(target.providerId, target.model === target.configuredModel ? undefined : target.model);
           }}
-          defaultModel={providerId ?? provider?.id ?? ""}
-          modelValue={providerId ?? provider?.id ?? ""}
+          defaultModel={activeModelKey}
+          modelValue={activeModelKey}
           modelIcon={provider ? <AiBrand baseUrl={provider.baseUrl} model={provider.model} size={20} /> : undefined}
           modelBadge={provider && freeIds.includes(provider.model) ? <FreeBadge /> : null}
           renderModelMenu={(close) => (

@@ -101,6 +101,7 @@ export interface PromptBarModel {
   key: string;
   name: string;
   tag?: string;
+  separatorBefore?: boolean;
 }
 
 export interface PromptBarSendDetail {
@@ -1089,6 +1090,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   modelButtonRef.current,
                   [...models.map(item => ({
                     label: item.name, subtitle: item.tag, checked: model?.key === item.key,
+                    separatorBefore: item.separatorBefore,
                     select: () => {
                       if (modelValue === undefined) setModelKey(item.key);
                       latest.current.onModelChange?.(item);

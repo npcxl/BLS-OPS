@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { native } from "./bridge";
+import { MacSegmentedControl, MacSegmentGroup } from "@/components/ui/mac-controls";
 import { NativeSegments, selectSegment, syncSegments, TerminalSegments } from "./segments";
 
 vi.mock("./bridge", () => ({
@@ -82,6 +83,57 @@ it("hosts multiple independent AppKit segment slots with small size and disabled
     selectSegment(tokenA, "2");
     expect(first).toHaveBeenCalledWith(2);
     expect(second).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it("wires fullWidth JSX MacSegmentedControl and MacSegmentGroup onto AppKit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.mocked(native).mockClear();
+  const pickModel = vi.fn();
+  const pickFilter = vi.fn();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(12, 24, 360, 40));
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(null);
+    await act(async () =>
+      root.render(
+        <>
+          <MacSegmentedControl
+            fullWidth
+            value="saved"
+            aria-label="模型分类"
+            onChange={pickModel}
+            options={[
+              { value: "saved", label: <span>已接入<span>1</span></span>, nativeLabel: "已接入 1" },
+              { value: "preset", label: <span>预设<span>16</span></span>, nativeLabel: "预设 16" },
+              { value: "free", label: <span>当前免费<span>24</span></span>, nativeLabel: "当前免费 24" },
+            ]}
+          />
+          <MacSegmentGroup value="all">
+            <button type="button" aria-pressed onClick={() => pickFilter("all")}><span>全部</span><span>5</span></button>
+            <button type="button" aria-pressed={false} onClick={() => pickFilter("run")}><span>运行中</span><span>2</span></button>
+          </MacSegmentGroup>
+        </>,
+      ),
+    );
+    const slots = host.querySelectorAll("[data-mac-segment-slot]");
+    let idx = 0;
+    hit.mockImplementation(() => slots[Math.floor(idx++ / 6)] ?? null);
+    await act(async () => syncSegments());
+    const calls = vi.mocked(native).mock.calls.filter(([kind, payload]) => kind === "segments" && Boolean((payload as { labels?: string[] })?.labels));
+    expect(calls.length).toBe(2);
+    expect(calls[0][1]).toMatchObject({ fullWidth: true, labels: ["已接入 1", "预设 16", "当前免费 24"], selected: 0 });
+    expect(calls[1][1]).toMatchObject({ small: true, labels: ["全部 5", "运行中 2"], selected: 0 });
+    idx = 0;
+    selectSegment(String((calls[0][1] as { token: string }).token), "2");
+    idx = 6;
+    selectSegment(String((calls[1][1] as { token: string }).token), "1");
+    expect(pickModel).toHaveBeenCalledWith("free");
+    expect(pickFilter).toHaveBeenCalledWith("run");
   } finally {
     act(() => root.unmount());
     host.remove();

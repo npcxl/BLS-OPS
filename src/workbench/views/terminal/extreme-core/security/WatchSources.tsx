@@ -33,6 +33,7 @@ export function WatchSources({ busy, children, database, initial }: {
       className="flex-wrap"
       options={sources.map(({ id, title }) => ({
         value: id,
+        nativeLabel: t(title),
         label: (
           <>
             <SecurityIcon kind={id} size={15} />

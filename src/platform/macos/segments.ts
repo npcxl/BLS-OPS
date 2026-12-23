@@ -14,6 +14,7 @@ export type NativeSegmentsProps = {
   labels: string[];
   selected: number;
   small?: boolean;
+  fullWidth?: boolean;
   disabled?: boolean[];
   onSelect: (index: number) => void;
   slotAttr?: "data-terminal-switch-slot" | "data-mac-segment-slot";
@@ -66,7 +67,7 @@ function MacNativeSegments(props: NativeSegmentsProps) {
   useLayoutEffect(() => {
     latest.current = props;
     syncSegments();
-  }, [props.label, labelsKey, props.selected, props.small, disabledKey, props.onSelect]);
+  }, [props.label, labelsKey, props.selected, props.small, props.fullWidth, disabledKey, props.onSelect]);
 
   useLayoutEffect(() => {
     const slot = ref.current;
@@ -76,7 +77,7 @@ function MacNativeSegments(props: NativeSegmentsProps) {
     const sync = () => {
       if (!registry.has(token)) return;
       const box = frame(slot);
-      const { labels, label, selected, small, disabled, reserveSpace } = latest.current;
+      const { labels, label, selected, small, fullWidth, disabled, reserveSpace } = latest.current;
       const data = box && {
         ...box,
         token,
@@ -84,7 +85,8 @@ function MacNativeSegments(props: NativeSegmentsProps) {
         label,
         selected,
         ...(small ? { small: true } : {}),
-        ...(reserveSpace ? { center: true } : {}),
+        ...(fullWidth ? { fullWidth: true } : {}),
+        ...(reserveSpace && !fullWidth ? { center: true } : {}),
         ...(disabled?.some(Boolean) ? { disabled } : {}),
       };
       const key = data ? JSON.stringify(data) : "";
@@ -129,13 +131,23 @@ function MacNativeSegments(props: NativeSegmentsProps) {
   }, []);
 
   const attr = props.slotAttr ?? "data-mac-segment-slot";
+  const slotClass = props.fullWidth
+    ? "flex w-full items-center"
+    : props.reserveSpace
+      ? "inline-flex shrink-0 items-center justify-center"
+      : undefined;
+  const slotStyle = installed && props.reserveSpace
+    ? props.fullWidth
+      ? { height: reserved?.height }
+      : reserved
+    : undefined;
   return createElement(
     "div",
     {
       ref,
       [attr]: "",
-      className: props.reserveSpace ? "inline-flex shrink-0 items-center justify-center" : undefined,
-      style: installed && props.reserveSpace ? reserved : undefined,
+      className: slotClass,
+      style: slotStyle,
     },
     installed ? null : props.children,
   );

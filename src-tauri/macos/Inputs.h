@@ -47,12 +47,15 @@ static BOOL opsIcons(NSDictionary *data) {
     _dateOnly = [data[@"dateOnly"] boolValue];
     self.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.alignment = NSLayoutAttributeCenterX;
-    self.spacing = 10;
+    self.spacing = 14;
+    self.edgeInsets = NSEdgeInsetsMake(6, 12, 6, 12);
     _picker = [NSDatePicker new];
     _picker.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
     _picker.datePickerElements = _dateOnly
         ? NSDatePickerElementFlagYearMonthDay
         : (NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinute);
+    if (@available(macOS 11, *)) _picker.controlSize = NSControlSizeLarge;
+    _picker.font = [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightMedium];
     _picker.locale = [NSLocale localeWithLocaleIdentifier:data[@"locale"]];
     _picker.timeZone = NSTimeZone.localTimeZone;
     _picker.dateValue = [NSDate dateWithTimeIntervalSince1970:[data[@"value"] doubleValue]/1000];
@@ -61,6 +64,8 @@ static BOOL opsIcons(NSDictionary *data) {
     _calendar = [NSDatePicker new];
     _calendar.datePickerStyle = NSDatePickerStyleClockAndCalendar;
     _calendar.datePickerElements = NSDatePickerElementFlagYearMonthDay;
+    if (@available(macOS 11, *)) _calendar.controlSize = NSControlSizeLarge;
+    _calendar.font = [NSFont systemFontOfSize:13.5];
     _calendar.locale = _picker.locale;
     _calendar.timeZone = _picker.timeZone;
     _calendar.dateValue = _picker.dateValue;
@@ -79,6 +84,7 @@ static BOOL opsIcons(NSDictionary *data) {
     if (!_dateOnly && [shortcuts isKindOfClass:NSArray.class] && shortcuts.count) {
         NSSegmentedControl *quick = [NSSegmentedControl segmentedControlWithLabels:shortcuts
             trackingMode:NSSegmentSwitchTrackingMomentary target:self action:@selector(offset:)];
+        if (@available(macOS 11, *)) quick.controlSize = NSControlSizeRegular;
         [quick sizeToFit];
         [self addArrangedSubview:quick];
     }

@@ -25,10 +25,11 @@ export function ModelCategories({ value, onChange, saved, presets }: {
   ] as const;
   return (
     <MacSegmentedControl value={value} aria-label={t("模型分类")}
+      fullWidth
       onChange={(next) => onChange(next as ModelCategory)}
       className="@container flex w-full gap-1 p-1 [&>button]:min-w-0 [&>button]:flex-1 [&>button]:px-1"
       options={groups.map((g) => ({
-        value: g.id, ariaLabel: g.label,
+        value: g.id, ariaLabel: g.label, nativeLabel: `${g.label} ${g.count}`,
         label: (
           <span className="flex h-9 items-center justify-center gap-1.5 whitespace-nowrap text-13">
             <HugeiconsIcon icon={g.icon} size={16} strokeWidth={1.8}

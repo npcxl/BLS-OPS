@@ -86,6 +86,7 @@
         return NO;
     }
     BOOL small = [data[@"small"] boolValue];
+    BOOL fullWidth = [data[@"fullWidth"] boolValue];
     NSArray *disabled = [data[@"disabled"] isKindOfClass:NSArray.class] ? data[@"disabled"] : nil;
     NSSegmentedControl *existing = _segmentControls[token];
     NSSegmentedControl *control = [self updateSwitch:existing labels:labels identifier:token selected:index small:small disabled:disabled];
@@ -93,13 +94,21 @@
     if ([data[@"label"] isKindOfClass:NSString.class] && [data[@"label"] length]) {
         [control setAccessibilityLabel:data[@"label"]];
     }
+    if (@available(macOS 10.13, *)) {
+        control.segmentDistribution = fullWidth ? NSSegmentDistributionFillEqually : NSSegmentDistributionFit;
+    }
+    [control sizeToFit];
     NSSize size = control.frame.size;
     if (size.width > width + 2 || size.height > height + 2) {
         [self removeSegmentControl:token];
         return NO;
     }
+    if (fullWidth) {
+        size.width = round(width);
+        [control setFrameSize:size];
+    }
     CGFloat x = [data[@"x"] doubleValue];
-    if ([data[@"center"] boolValue]) x += MAX(0, (width - size.width) / 2);
+    if (!fullWidth && [data[@"center"] boolValue]) x += MAX(0, (width - size.width) / 2);
     CGFloat midY = [data[@"y"] doubleValue] + height / 2;
     if (!parent.flipped) midY = NSHeight(parent.bounds) - midY;
     [control setFrameOrigin:NSMakePoint(round(x), round(midY - size.height / 2))];

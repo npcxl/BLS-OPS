@@ -1,8 +1,8 @@
 import { nativeReady, onMac } from "@/platform/macos/bridge";
 import { useSegmentMotion } from "@/platform/macos/appearance";
 import { NativeSegments } from "@/platform/macos/segments";
-import { useRef } from "react";
-import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+import { Children, isValidElement, useRef } from "react";
+import type { HTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Minus, Search, X } from "@/components/icons";
 import { cn } from "@/lib/cn";
@@ -133,6 +133,8 @@ export interface MacSegmentedControlProps extends Omit<HTMLAttributes<HTMLDivEle
   options: Array<{
     value: string;
     label: ReactNode;
+    /** 纯文本标签（用于 macOS 原生 AppKit NSSegmentedControl，label 为图标/徽章 JSX 时必填）。 */
+    nativeLabel?: string;
     disabled?: boolean;
     /** 读屏器与自动化测试用的名字；不传则沿用可见文字。 */
     ariaLabel?: string;
@@ -141,6 +143,32 @@ export interface MacSegmentedControlProps extends Omit<HTMLAttributes<HTMLDivEle
     /** 悬停提示（图标型分段控件常用）。 */
     title?: string;
   }>;
+}
+
+function extractSegmentText(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) {
+    return node.map(extractSegmentText).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  }
+  if (isValidElement(node)) {
+    const props = node.props as { children?: ReactNode };
+    if (props && "children" in props) return extractSegmentText(props.children);
+  }
+  return "";
+}
+
+type SegmentButtonProps = {
+  children?: ReactNode;
+  disabled?: boolean;
+  onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  "aria-pressed"?: boolean | "true" | "false";
+  "aria-selected"?: boolean | "true" | "false";
+  "aria-checked"?: boolean | "true" | "false";
+};
+
+function isSelectedAttr(val: boolean | "true" | "false" | undefined) {
+  return val === true || val === "true";
 }
 
 /** Share the segment track with filters that own their buttons, counters and events. */
@@ -152,11 +180,45 @@ export function MacSegmentGroup({ value, children, fullWidth = false }: {
   const ref = useRef<HTMLDivElement>(null);
   useSegmentMotion(ref, value);
   if (!onMac()) return <>{children}</>;
-  return (
+  const fallback = (
     <div ref={ref} data-mac-segmented="sm"
       className={cn("mac-segments inline-flex max-w-full flex-wrap items-center", fullWidth && "w-full")}>
       {children}
     </div>
+  );
+  if (!nativeReady()) return fallback;
+  const items = Children.toArray(children).filter(
+    (child): child is ReactElement<SegmentButtonProps> => isValidElement(child),
+  );
+  const labels = items.map((child) => extractSegmentText(child.props.children));
+  const selectedIndex = items.findIndex((child) =>
+    isSelectedAttr(child.props["aria-pressed"]) ||
+    isSelectedAttr(child.props["aria-selected"]) ||
+    isSelectedAttr(child.props["aria-checked"]),
+  );
+  const canUseAppKit =
+    items.length >= 2 &&
+    items.length <= 6 &&
+    selectedIndex >= 0 &&
+    labels.every(Boolean);
+  if (!canUseAppKit) return fallback;
+  return (
+    <NativeSegments
+      labels={labels}
+      selected={selectedIndex}
+      small={!fullWidth}
+      fullWidth={fullWidth}
+      disabled={items.map((child) => Boolean(child.props.disabled))}
+      reserveSpace
+      onSelect={(index) => {
+        const target = items[index];
+        if (target && !target.props.disabled) {
+          target.props.onClick?.({ preventDefault() {}, stopPropagation() {} } as React.MouseEvent<HTMLButtonElement>);
+        }
+      }}
+    >
+      {fallback}
+    </NativeSegments>
   );
 }
 
@@ -175,13 +237,15 @@ export function MacSegmentedControl({
   useSegmentMotion(ref, value);
   const isRadio = selectionRole === "radio";
   const selectedIndex = options.findIndex((o) => o.value === value);
+  const nativeLabels = options.map((o) =>
+    o.nativeLabel ?? (typeof o.label === "string" ? o.label : extractSegmentText(o.label)),
+  );
   const canUseAppKit =
     nativeReady() &&
-    !fullWidth &&
     selectedIndex >= 0 &&
     options.length >= 2 &&
     options.length <= 6 &&
-    options.every((o) => typeof o.label === "string");
+    nativeLabels.every(Boolean);
 
   const fallback = (
     <div
@@ -234,9 +298,10 @@ export function MacSegmentedControl({
   return (
     <NativeSegments
       label={props["aria-label"]}
-      labels={options.map((o) => o.label as string)}
+      labels={nativeLabels}
       selected={selectedIndex}
       small={size === "sm"}
+      fullWidth={fullWidth}
       disabled={options.map((o) => Boolean(disabled || o.disabled))}
       reserveSpace
       onSelect={(index) => {

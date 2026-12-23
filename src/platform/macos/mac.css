@@ -180,17 +180,6 @@
   min-height: 34px;
 }
 
-/* Keep dialogs free of harsh fallback focus rings while preserving soft keyboard focus on inputs. */
-:root[data-ops-mac="ready"] [role="dialog"][aria-modal="true"],
-:root[data-ops-mac="ready"] [role="dialog"][aria-modal="true"]:focus,
-:root[data-ops-mac="ready"] [role="dialog"][aria-modal="true"]:focus-visible {
-  outline: none;
-}
-:root[data-ops-mac="ready"] input[type="checkbox"]:focus-visible {
-  outline: 2px solid rgb(var(--fg) / 0.25);
-  outline-offset: 2px;
-}
-
 /* Remaining native <select> elements keep WebKit's native macOS pop-up button look. */
 :root[data-ops-mac="ready"] select {
   appearance: auto;

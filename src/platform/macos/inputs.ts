@@ -3,6 +3,7 @@ import { nativeReady, request } from "./bridge";
 
 type Input = { title: string; hint: string; confirm: string; cancel: string };
 type DateInput = Input & { value: number; locale: string; clear?: string; shortcuts: string[] };
+type CalendarDateInput = Input & { value: number; locale: string; clear?: string; min?: number };
 
 // Don't apply a late sheet response to a different form or a closed editor.
 export function useDateInput() {
@@ -22,6 +23,32 @@ export function useDateInput() {
       const value = Number(reply.slice(3));
       if (!/^ok:\d+$/.test(reply) || !Number.isFinite(new Date(value).getTime()) ||
           (value !== 0 && value <= Date.now()) || (!value && !input.clear)) return fallback();
+      apply(value);
+    });
+  };
+}
+
+/** Calendar date-only native NSDatePicker sheet (allows past or future dates). */
+export function useCalendarDateInput() {
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return (button: HTMLButtonElement, input: CalendarDateInput, apply: (value: number) => void, fallback?: () => void) => {
+    if (!nativeReady()) return fallback?.();
+    if (pending.current) return;
+    pending.current = true;
+    void request("dateInput", { ...input, dateOnly: true, shortcuts: [] }).then(reply => {
+      pending.current = false;
+      if (!mounted.current || !button.isConnected || button.disabled || reply === "cancel") return;
+      const value = Number(reply.slice(3));
+      if (!/^ok:\d+$/.test(reply) || !Number.isFinite(new Date(value).getTime()) ||
+          (!value && !input.clear) || (value !== 0 && input.min != null && value < input.min)) {
+        fallback?.();
+        return;
+      }
       apply(value);
     });
   };

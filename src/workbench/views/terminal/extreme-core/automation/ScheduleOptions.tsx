@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AutomationSpec, Frequency } from "@/api/work-automation";
 import { notifications, type NotifyChannel } from "@/api/security-center";
-import { Checkbox, Input } from "@/components/ui/input";
+import { Checkbox, CONTROL_HEIGHT, CONTROL_TEXT, controlBase, Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
+import { nativeReady } from "@/platform/macos/bridge";
+import { useCalendarDateInput } from "@/platform/macos/inputs";
 import { ChannelPicker } from "../security/NotificationPanel";
 import { useExtremeStore } from "@/stores/extreme-store";
 import { frequencyNames, frequencyOf, upcoming } from "./schedule";
@@ -18,6 +20,7 @@ export function ScheduleOptions({spec, patch, time, creating}:{
   spec: AutomationSpec; patch: (v:Partial<AutomationSpec>)=>void; time:number; creating:boolean;
 }) {
   const {t,i18n}=useTranslation();
+  const openCalendarDate=useCalendarDateInput();
   const [channels,setChannels]=useState<NotifyChannel[]>([]);
   const [error,setError]=useState("");
   const frequency=frequencyOf(spec.schedule);
@@ -51,8 +54,38 @@ export function ScheduleOptions({spec, patch, time, creating}:{
             onChange={(value)=>patch({schedule:{...rule,frequency:value as Frequency,until:value==="once"?0:rule.until}})} />
         </Field>
         {frequency!=="once" && <Field label={t("截止日期（可选）")}>
-          <Input type="date" min={day(time)} value={day(rule.until)}
-            onChange={(e)=>patch({schedule:{...rule,until:e.target.value?new Date(e.target.value+"T23:59:59.999").getTime():0}})} />
+          {nativeReady() ? (
+            <button
+              type="button"
+              className={`${controlBase} ${CONTROL_HEIGHT.md} ${CONTROL_TEXT.md} flex w-full cursor-pointer items-center justify-between px-2.5 text-left tabular-nums`}
+              onClick={(e)=>{
+                const minDay = time ? new Date(time) : null;
+                const minMs = minDay ? new Date(minDay.getFullYear(), minDay.getMonth(), minDay.getDate()).getTime() : undefined;
+                openCalendarDate(e.currentTarget, {
+                  title: t("截止日期（可选）"),
+                  hint: "",
+                  locale: i18n.language,
+                  value: rule.until || minMs || Date.now(),
+                  min: minMs,
+                  confirm: t("确定"),
+                  cancel: t("取消"),
+                  clear: rule.until ? t("清空") : undefined,
+                }, (selected)=>{
+                  if (!selected) {
+                    patch({schedule:{...rule,until:0}});
+                    return;
+                  }
+                  const picked = new Date(selected);
+                  patch({schedule:{...rule,until:new Date(picked.getFullYear(),picked.getMonth(),picked.getDate(),23,59,59,999).getTime()}});
+                });
+              }}
+            >
+              <span className={rule.until ? "text-fg" : "text-fg-subtle"}>{day(rule.until) || "—"}</span>
+            </button>
+          ) : (
+            <Input type="date" min={day(time)} value={day(rule.until)}
+              onChange={(e)=>patch({schedule:{...rule,until:e.target.value?new Date(e.target.value+"T23:59:59.999").getTime():0}})} />
+          )}
         </Field>}
         {frequency==="interval" && <Field label={t("间隔分钟数（5 至 10080）")}>
           <Input type="number" min={5} max={10080} value={rule.minutes||""} onChange={(e)=>patch({schedule:{...rule,minutes:Number(e.target.value)}})} />

@@ -38,17 +38,21 @@ static BOOL opsIcons(NSDictionary *data) {
 
 @interface OpsDateInput : NSStackView
 @property(strong) NSDatePicker *picker, *calendar;
+@property BOOL dateOnly;
 - (instancetype)initWithData:(NSDictionary *)data;
 @end
 @implementation OpsDateInput
 - (instancetype)initWithData:(NSDictionary *)data {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    _dateOnly = [data[@"dateOnly"] boolValue];
     self.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.alignment = NSLayoutAttributeCenterX;
     self.spacing = 10;
     _picker = [NSDatePicker new];
     _picker.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
-    _picker.datePickerElements = NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinute;
+    _picker.datePickerElements = _dateOnly
+        ? NSDatePickerElementFlagYearMonthDay
+        : (NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinute);
     _picker.locale = [NSLocale localeWithLocaleIdentifier:data[@"locale"]];
     _picker.timeZone = NSTimeZone.localTimeZone;
     _picker.dateValue = [NSDate dateWithTimeIntervalSince1970:[data[@"value"] doubleValue]/1000];
@@ -60,25 +64,35 @@ static BOOL opsIcons(NSDictionary *data) {
     _calendar.locale = _picker.locale;
     _calendar.timeZone = _picker.timeZone;
     _calendar.dateValue = _picker.dateValue;
+    if ([data[@"min"] isKindOfClass:NSNumber.class]) {
+        NSDate *minDate = [NSDate dateWithTimeIntervalSince1970:[data[@"min"] doubleValue]/1000];
+        _picker.minDate = minDate;
+        _calendar.minDate = minDate;
+    }
     _calendar.target = self;
     _calendar.action = @selector(sync:);
     [_calendar sizeToFit];
     [self addArrangedSubview:_calendar];
     [_picker sizeToFit];
     [self addArrangedSubview:_picker];
-    NSSegmentedControl *quick = [NSSegmentedControl segmentedControlWithLabels:data[@"shortcuts"]
-        trackingMode:NSSegmentSwitchTrackingMomentary target:self action:@selector(offset:)];
-    [quick sizeToFit];
-    [self addArrangedSubview:quick];
+    NSArray *shortcuts = data[@"shortcuts"];
+    if (!_dateOnly && [shortcuts isKindOfClass:NSArray.class] && shortcuts.count) {
+        NSSegmentedControl *quick = [NSSegmentedControl segmentedControlWithLabels:shortcuts
+            trackingMode:NSSegmentSwitchTrackingMomentary target:self action:@selector(offset:)];
+        [quick sizeToFit];
+        [self addArrangedSubview:quick];
+    }
     [self setFrameSize:self.fittingSize];
     return self;
 }
 - (void)sync:(NSDatePicker *)source {
-    if (source == _calendar) {
+    if (source == _calendar && !_dateOnly) {
         NSCalendar *cal = NSCalendar.currentCalendar;
         NSDateComponents *time = [cal components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:_picker.dateValue];
         NSDate *date = [cal dateBySettingHour:time.hour minute:time.minute second:0 ofDate:_calendar.dateValue options:0];
         if (date) _picker.dateValue = date;
+    } else if (source == _calendar) {
+        _picker.dateValue = _calendar.dateValue;
     }
     _calendar.dateValue = _picker.dateValue;
 }

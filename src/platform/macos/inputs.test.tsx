@@ -6,6 +6,7 @@ import { NamePromptModal } from "@/workbench/views/remote-file/NamePromptModal";
 import { AutomationTimePicker } from "@/workbench/views/terminal/extreme-core/automation/AutomationTimePicker";
 import { request, nativeReady } from "./bridge";
 import { iconKey, useTypeIcon } from "./type-icons";
+import { useCalendarDateInput } from "./inputs";
 import { transferSummary } from "./transfers";
 
 vi.mock("./bridge", async original => ({
@@ -86,4 +87,30 @@ it("weights transfers by bytes, ignores completed items and never fabricates unk
   expect(transferSummary([a,{...a,total:300}]).progress).toBe(0.25);
   expect(transferSummary([{...a,state:"completed"}]).progress).toBe(-1);
   expect(transferSummary([a,{...a,size_known:false}]).unknown).toBe(true);
+});
+it("allows past dates and clearing in dateOnly calendar sheet while honoring min", async () => {
+  const past = new Date(2024, 0, 15).getTime();
+  const min = new Date(2024, 0, 10).getTime();
+  const tooEarly = new Date(2024, 0, 5).getTime();
+  const apply = vi.fn();
+  const fallback = vi.fn();
+  function Field() {
+    const open = useCalendarDateInput();
+    return (
+      <button
+        type="button"
+        onClick={(e) =>
+          open(e.currentTarget, { title: "Date", hint: "", locale: "zh-CN", value: past, min, confirm: "OK", cancel: "Cancel", clear: "Clear" }, apply, fallback)
+        }
+      />
+    );
+  }
+  await act(async () => root.render(<Field />));
+  for (const reply of ["cancel", "ok:" + tooEarly, "ok:" + past, "ok:0"]) {
+    vi.mocked(request).mockResolvedValueOnce(reply);
+    await act(async () => host.querySelector("button")!.click());
+  }
+  expect(request).toHaveBeenCalledWith("dateInput", expect.objectContaining({ dateOnly: true, shortcuts: [], min }));
+  expect(fallback).toHaveBeenCalledTimes(1);
+  expect(apply.mock.calls).toEqual([[past], [0]]);
 });

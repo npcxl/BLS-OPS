@@ -45,6 +45,8 @@ import { Checkbox, Input, Textarea } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useActionError } from "@/hooks/use-action-error";
 import { cn } from "@/lib/cn";
+import { nativeReady } from "@/platform/macos/bridge";
+import { useCalendarDateInput } from "@/platform/macos/inputs";
 
 type Props = {
   applicationId: string;
@@ -127,7 +129,8 @@ function fromDateInput(value: string): number | null {
 }
 
 export function KnowledgePanel({ applicationId, environmentId }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const openCalendarDate = useCalendarDateInput();
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [filter, setFilter] = useState<"all" | KnowledgeScope>("all");
   const [category, setCategory] = useState<KnowledgeCategory | "">("");
@@ -531,19 +534,59 @@ export function KnowledgePanel({ applicationId, environmentId }: Props) {
                 />
                 <label className="flex items-center gap-1.5 text-11 text-fg-muted">
                   {t("Last verified")}
-                  <Input
-                    type="date"
-                    size="sm"
-                    data-testid="knowledge-verified"
-                    aria-label={t("Last verified")}
-                    value={toDateInput(selected.last_verified_at)}
-                    onChange={(event) =>
-                      setSelected({
-                        ...selected,
-                        last_verified_at: fromDateInput(event.target.value),
-                      })
-                    }
-                  />
+                  {nativeReady() ? (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      data-testid="knowledge-verified"
+                      aria-label={t("Last verified")}
+                      onClick={(event) => {
+                        openCalendarDate(
+                          event.currentTarget,
+                          {
+                            title: t("Last verified"),
+                            hint: "",
+                            locale: i18n.language,
+                            value: selected.last_verified_at ?? Date.now(),
+                            confirm: t("确定"),
+                            cancel: t("取消"),
+                            clear: selected.last_verified_at != null ? t("清空") : undefined,
+                          },
+                          (value) => {
+                            if (!value) {
+                              setSelected({ ...selected, last_verified_at: null });
+                              return;
+                            }
+                            const picked = new Date(value);
+                            setSelected({
+                              ...selected,
+                              last_verified_at: new Date(
+                                picked.getFullYear(),
+                                picked.getMonth(),
+                                picked.getDate(),
+                              ).getTime(),
+                            });
+                          },
+                        );
+                      }}
+                    >
+                      {toDateInput(selected.last_verified_at) || "—"}
+                    </Button>
+                  ) : (
+                    <Input
+                      type="date"
+                      size="sm"
+                      data-testid="knowledge-verified"
+                      aria-label={t("Last verified")}
+                      value={toDateInput(selected.last_verified_at)}
+                      onChange={(event) =>
+                        setSelected({
+                          ...selected,
+                          last_verified_at: fromDateInput(event.target.value),
+                        })
+                      }
+                    />
+                  )}
                 </label>
                 <Input
                   size="sm"

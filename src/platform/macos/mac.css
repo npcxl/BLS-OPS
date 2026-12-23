@@ -320,3 +320,8 @@
   width: min(180px, 100%);
   min-height: 36px;
 }
+
+/* Remaining native <select> elements keep WebKit's native macOS pop-up button look. */
+:root[data-ops-mac="ready"] select {
+  appearance: auto;
+}

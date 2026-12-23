@@ -1003,15 +1003,15 @@ pub fn desktop_menu_present(
                 .is_none_or(|b| b.as_ref().is_none_or(|f| f.request_id != request_id)));
     if need_backdrop {
         if let Some(pixels) =
-            capture_backdrop(geometry.0.0, geometry.0.1, geometry.1.0, geometry.1.1)
+            capture_backdrop(geometry.0 .0, geometry.0 .1, geometry.1 .0, geometry.1 .1)
         {
             let seq = BACKDROP_SEQ.fetch_add(1, Ordering::Relaxed);
             if let Ok(mut guard) = BACKDROP.lock() {
                 *guard = Some(BackdropFrame {
                     request_id: request_id.clone(),
                     seq,
-                    width: geometry.1.0,
-                    height: geometry.1.1,
+                    width: geometry.1 .0,
+                    height: geometry.1 .1,
                     scale: plan.scale as f32,
                     pixels: Arc::new(pixels),
                 });

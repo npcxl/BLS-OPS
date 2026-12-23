@@ -80,8 +80,8 @@ pub fn reveal_attachment_data(
     name: String,
     data_url: String,
 ) -> crate::ops_error::OpsResult<String> {
-    use base64::Engine as _;
     use crate::ops_error::OpsError;
+    use base64::Engine as _;
 
     let raw_b64 = data_url
         .split_once(",")

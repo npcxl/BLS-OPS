@@ -1,6 +1,6 @@
 use super::*;
-use std::net::IpAddr;
 use std::collections::HashSet;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
@@ -90,13 +90,17 @@ struct PollGuard(ActivePolls, String);
 impl PollGuard {
     fn claim(active: &ActivePolls, id: &str) -> Option<Self> {
         let mut ids = active.lock().unwrap_or_else(|e| e.into_inner());
-        ids.insert(id.to_owned()).then(|| Self(active.clone(), id.to_owned()))
+        ids.insert(id.to_owned())
+            .then(|| Self(active.clone(), id.to_owned()))
     }
 }
 
 impl Drop for PollGuard {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
     }
 }
 
@@ -195,7 +199,8 @@ struct Observation {
 
 fn record(c: &Connection, j: &Job, event: Sample, now: i64) -> Result<bool> {
     let Sample(signal, ip, basis, site, route, reference, slot, amount) = event;
-    let health = j.source == "database" || signal.starts_with("collection_") || service_source(&j.source);
+    let health =
+        j.source == "database" || signal.starts_with("collection_") || service_source(&j.source);
     let previous = c
         .query_row(
             "SELECT id,count,severity,evidence,muted_until,baseline FROM security_incident
@@ -294,15 +299,31 @@ fn record(c: &Connection, j: &Job, event: Sample, now: i64) -> Result<bool> {
 fn save_database(c: &Connection, j: &Job, report: Result<Value>, now: i64) -> Result<()> {
     let mut h: database::History = serde_json::from_str(&j.cursor)?;
     if let Err(e) = h.verify(c) {
-        c.execute("UPDATE security_watch SET issue=?2 WHERE id=?1", params![j.id,e.to_string()])?;
+        c.execute(
+            "UPDATE security_watch SET issue=?2 WHERE id=?1",
+            params![j.id, e.to_string()],
+        )?;
         return Ok(());
     }
     let mut point: database::Point = match report {
         Ok(v) => serde_json::from_value(v)?,
         Err(e) => {
             if h.failed_at > 0 && (1..=105000).contains(&(now - h.failed_at)) {
-                record(c, j, Sample("database_collection".into(), String::new(), String::new(),
-                    "连接与可用性".into(), String::new(), "采集失败，状态未知".into(), now / 60000 * 60, 1), now)?;
+                record(
+                    c,
+                    j,
+                    Sample(
+                        "database_collection".into(),
+                        String::new(),
+                        String::new(),
+                        "连接与可用性".into(),
+                        String::new(),
+                        "采集失败，状态未知".into(),
+                        now / 60000 * 60,
+                        1,
+                    ),
+                    now,
+                )?;
             }
             h.failed_at = now;
             c.execute("UPDATE security_watch SET issue=?2,cursor=?3,last_event=coalesce((SELECT max(last_seen) FROM security_incident WHERE watch_id=?1),0) WHERE id=?1",
@@ -310,8 +331,11 @@ fn save_database(c: &Connection, j: &Job, report: Result<Value>, now: i64) -> Re
             return Ok(());
         }
     };
-    let continuous = j.issue.is_empty() && h.failed_at == 0 && h.history.last()
-        .is_some_and(|p| (1..=105000).contains(&(now - p.at)));
+    let continuous = j.issue.is_empty()
+        && h.failed_at == 0
+        && h.history
+            .last()
+            .is_some_and(|p| (1..=105000).contains(&(now - p.at)));
     if continuous {
         c.execute("UPDATE security_incident SET status='recovered' WHERE watch_id=?1 AND signal='database_collection' AND status IN ('open','ack')",[&j.id])?;
     }
@@ -319,14 +343,31 @@ fn save_database(c: &Connection, j: &Job, report: Result<Value>, now: i64) -> Re
     point.at = now;
     for (metric, breach) in h.update(point, continuous) {
         if let Some(reference) = breach {
-            record(c, j, Sample("database_threshold".into(), String::new(), String::new(),
-                metric, String::new(), reference, now / 60000 * 60, 1), now)?;
+            record(
+                c,
+                j,
+                Sample(
+                    "database_threshold".into(),
+                    String::new(),
+                    String::new(),
+                    metric,
+                    String::new(),
+                    reference,
+                    now / 60000 * 60,
+                    1,
+                ),
+                now,
+            )?;
         } else {
             c.execute("UPDATE security_incident SET status='recovered' WHERE watch_id=?1 AND signal='database_threshold' AND site=?2 AND status IN ('open','ack')",
                 params![j.id,metric])?;
         }
     }
-    h.faults = c.query_row("SELECT count(*) FROM security_incident WHERE watch_id=?1 AND status IN ('open','ack')", [&j.id], |r| r.get(0))?;
+    h.faults = c.query_row(
+        "SELECT count(*) FROM security_incident WHERE watch_id=?1 AND status IN ('open','ack')",
+        [&j.id],
+        |r| r.get(0),
+    )?;
     c.execute("UPDATE security_watch SET cursor=?2,last_read=?3,issue='',last_event=coalesce((SELECT max(last_seen) FROM security_incident WHERE watch_id=?1),0) WHERE id=?1",
         params![j.id,serde_json::to_string(&h)?,now])?;
     Ok(())
@@ -336,23 +377,39 @@ fn save_database(c: &Connection, j: &Job, report: Result<Value>, now: i64) -> Re
 pub(super) fn verify_database_polls(c: &mut Connection) -> Result<()> {
     let sample = |n| Ok(json!({"values":{"latency":1.0,"tables":n}}));
     let failure = || Err(anyhow::anyhow!("test"));
-    let count = |c: &Connection, signal: &str| c.query_row(
-        "SELECT count(*) FROM security_incident WHERE signal=?1 AND status='open'", [signal], |r| r.get::<_,i64>(0));
+    let count = |c: &Connection, signal: &str| {
+        c.query_row(
+            "SELECT count(*) FROM security_incident WHERE signal=?1 AND status='open'",
+            [signal],
+            |r| r.get::<_, i64>(0),
+        )
+    };
     let now = AppDb::now();
     assert!(scheduled(c)?.is_empty());
-    for (i,(report,alerts,failures)) in [
-        (sample(1),1,0), (failure(),1,0), (failure(),1,1),
-        (sample(0),1,1), (Ok(json!({"values":{"latency":1.0}})),1,0),
-        (sample(0),1,0), (sample(0),0,0),
-    ].into_iter().enumerate() {
+    for (i, (report, alerts, failures)) in [
+        (sample(1), 1, 0),
+        (failure(), 1, 0),
+        (failure(), 1, 1),
+        (sample(0), 1, 1),
+        (Ok(json!({"values":{"latency":1.0}})), 1, 0),
+        (sample(0), 1, 0),
+        (sample(0), 0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         c.execute("UPDATE security_watch SET last_attempt=0", [])?;
         let job = scheduled(c)?.pop().unwrap();
-        save_database(c, &job, report, now + (i as i64 + 1)*60000)?;
-        assert_eq!(count(c,"database_threshold")?, alerts);
-        assert_eq!(count(c,"database_collection")?, failures);
+        save_database(c, &job, report, now + (i as i64 + 1) * 60000)?;
+        assert_eq!(count(c, "database_threshold")?, alerts);
+        assert_eq!(count(c, "database_collection")?, failures);
         assert!(!save(c, &job, sample(1))?);
     }
-    assert_eq!(c.query_row("SELECT count(*) FROM notify_job",[],|r| r.get::<_,i64>(0))?, 0);
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM notify_job", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     Ok(())
 }
 
@@ -593,7 +650,8 @@ mod tests {
     fn retry_only_advances_idle_enabled_watches_at_the_expected_revision() {
         let (c, _) = fixture();
         let polls = ActivePolls::default();
-        c.execute("UPDATE security_watch SET last_attempt=?1", [AppDb::now()]).unwrap();
+        c.execute("UPDATE security_watch SET last_attempt=?1", [AppDb::now()])
+            .unwrap();
         let running = PollGuard::claim(&polls, "w").unwrap();
         assert!(PollGuard::claim(&polls, "w").is_none());
         retry(&c, &polls, "w", "rev").unwrap();
@@ -604,7 +662,8 @@ mod tests {
         retry(&c, &polls, "w", "rev").unwrap();
         assert_eq!(scheduled(&c).unwrap().len(), 1);
         assert_eq!(count(&c, "SELECT count(*) FROM security_audit"), 1);
-        c.execute("UPDATE security_watch SET enabled=0", []).unwrap();
+        c.execute("UPDATE security_watch SET enabled=0", [])
+            .unwrap();
         assert!(retry(&c, &polls, "w", "rev").is_err());
     }
 
@@ -616,7 +675,9 @@ mod tests {
         let row = watch_rows(&c).unwrap().pop().unwrap();
         assert_eq!(row["lastLogAt"], row["lastRead"]);
         assert_eq!(row["lastEvent"], 0);
-        j.cursor = c.query_row("SELECT cursor FROM security_watch", [], |r| r.get(0)).unwrap();
+        j.cursor = c
+            .query_row("SELECT cursor FROM security_watch", [], |r| r.get(0))
+            .unwrap();
         save(&mut c, &j, Ok(report(0))).unwrap();
         assert_eq!(watch_rows(&c).unwrap()[0]["lastLogAt"], row["lastLogAt"]);
         assert_eq!(count(&c, "SELECT count(*) FROM security_incident"), 0);

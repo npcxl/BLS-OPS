@@ -17,7 +17,7 @@ import {
 import type { i18n as I18n } from "i18next";
 import { opsApi } from "@/api/ops-api";
 import type { AgentApproval, AgentStep } from "@/api/types/agent";
-import { paneScope, useExtremeStore } from "@/stores/extreme-store";
+import { paneKind, paneScope, useExtremeStore } from "@/stores/extreme-store";
 import type {
   ExtremeAttachment,
   ExtremeMessage,
@@ -1156,10 +1156,10 @@ export function useAsk(deps: AskDeps) {
        */
       const terminalTail =
         shouldAttachTerminalTail(scopeAtRequest.prefs.context, scopeAtRequest.prefs.picked) &&
-        ((stateBefore.workspaceId === workspaceAtRequest && stateBefore.paneTab.startsWith("terminal:")) ||
+        ((stateBefore.workspaceId === workspaceAtRequest && paneKind(stateBefore.paneTab) === "terminal") ||
           /终端|命令行|刚才的输出|\b(?:terminal|shell output)\b/i.test(text)) &&
         workspaceAtRequest
-          ? await manualShellTail(stateBefore.workspaceId === workspaceAtRequest && stateBefore.paneTab.startsWith("terminal:")
+          ? await manualShellTail(stateBefore.workspaceId === workspaceAtRequest && paneKind(stateBefore.paneTab) === "terminal"
             ? paneScope(workspaceAtRequest, stateBefore.paneTab) : workspaceAtRequest, 32)
           : "";
       let memories: Awaited<ReturnType<typeof opsApi.extremeMemoryList>> = [];

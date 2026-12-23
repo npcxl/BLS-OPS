@@ -3254,4 +3254,9 @@ export default {
   "缩小": "Zoom out",
   "放大": "Zoom in",
   "重置缩放": "Reset zoom",
+  "搜索模型…": "Search models…",
+  "选择模型": "Choose model",
+  "全部模型与配置…": "All models & settings…",
+  "仅显示前 {{shown}} / 共 {{total}} 个，请输入关键词筛选": "Showing first {{shown}} of {{total}}; type to filter",
+  "部署来源": "Deployment source",
 } as const;

@@ -131,6 +131,7 @@ it("终端输出：当前会话自动带；仅本条不带；手动加入后带�
     await act(async () => root.render(<ExtremeCoreView />));
 
     // 1) 默认「当前会话」：终端输出属于这段对话的上下文，跟着发。
+    await act(async () => useExtremeStore.getState().openPane("terminal", "manual"));
     await submit(holder, "看看磁盘");
     await flush();
     expect(payload(run, 0)).toContain("TAIL-MARKER-1234");

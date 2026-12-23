@@ -920,10 +920,10 @@ it("写操作先挂起：确认前不发命令，点「允许执行」才回后�
     expect(holder.querySelector('.extreme-core-step-approval [data-testid="agent-approval"]')).not.toBeNull();
     expect(holder.textContent).toContain("跳到待确认操作");
 
-    // 首屏：操作 · 服务器 + 一行真实影响；命令要展开「查看命令与影响」才出现。
+    // 首屏：操作 · 服务器 + 一行真实影响 + 单行命令预览；脚本包装仍在「查看命令与影响」里。
     expect(holder.textContent).toContain("重启服务 nginx");
     expect(holder.textContent).toContain("停止系统服务，访问会短暂中断");
-    expect(holder.textContent).not.toContain("systemctl restart nginx");
+    expect(holder.querySelector("[data-approval-command]")?.textContent).toContain("systemctl restart nginx");
     expect(approve).not.toHaveBeenCalled();
 
     const details = Array.from(holder.querySelectorAll("button")).find((button) =>
@@ -1395,15 +1395,18 @@ it("shows the latest request context and the task totals in the usage popover", 
     // 菜单走 portal，挂在 document.body 上。
     const text = document.body.textContent ?? "";
     /*
-     * 口径是**任务对话**（裁剪前 16000），不是"这一轮发了多少"（12500）：
-     * 16000 / 32768 ≈ 48.8%。
+     * 未压缩时圆环与明细总量取裁剪前的 16000，未发送部分单列一行（16000 - 12500 = 3500）。
      */
-    expect(text).toContain("任务对话 16,000 / 32,768 token");
-    expect(text).toContain("已占 48.8%");
-    expect(text).toContain("本轮实际发送 12,500");
-    expect(text).toContain("本任务累计");
+    expect(text).toContain("≈ 16,000 / 32,768 Token");
+    expect(document.querySelectorAll(".context-meter__row")).toHaveLength(4);
+    expect(text).toContain("本轮未发送3,500");
+    expect(text).toContain("用户目标");
     expect(text).toContain("查一下当前跑了哪些服务");
-    expect(text).toContain("L1 瘦身 2 条");
+    expect(text).toContain("本次材料");
+    expect(text).toContain("工具调用 4 次");
+    expect(text).toContain("上下文裁剪");
+    expect(text).not.toContain("L1 瘦身");
+    expect(text).toContain("本任务累计");
     expect(text).toContain("3 次请求");
     expect(text).toContain("输入 39K");
 
@@ -1439,6 +1442,13 @@ it("shows the latest request context and the task totals in the usage popover", 
     expect(panel.querySelectorAll("article")).toHaveLength(1);
     expect(run).toHaveBeenCalledTimes(1);
   } finally {
+    // 无论断言在哪一步失败，都让挂起的运行收尾并停掉 waitForAgentRun 轮询，避免跨用例泄漏。
+    if (run.mock.calls.length > 0) {
+      const pendingTaskId = run.mock.calls[0][0].taskId;
+      await act(async () => finish(snapshot({ taskId: pendingTaskId, status: "success", content: "ok" })));
+      await emitAgent({ taskId: pendingTaskId, kind: "finished", content: "ok", model: "test-model" });
+      await flushAgent();
+    }
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
@@ -1855,10 +1865,10 @@ it("重进时接回运行中的任务：进度、待确认都能恢复", async (
     expect(card.steps).toHaveLength(2);
     // 有一部在等确认：卡片必须是"等你确认"，不能显示成还在跑。
     expect(card.status).toBe("confirming");
-    // 首屏只有「摘要 · 服务器 + 影响」，命令进详情。
+    // 首屏有「摘要 · 服务器 + 影响」与命令预览，完整脚本仍在详情里。
     expect(holder.textContent).toContain("重启服务 nginx");
     expect(holder.textContent).toContain("停止系统服务");
-    expect(holder.textContent).not.toContain("systemctl restart nginx");
+    expect(holder.querySelector("[data-approval-command]")?.textContent).toContain("systemctl restart nginx");
 
     const allow = Array.from(holder.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("允许本次"),
@@ -1892,12 +1902,18 @@ it.each(["重进", "继续执行", "更换连接", "并发恢复"])("%s 时按�
     runtimePhase: "model_requesting",
     steps: [agentStep(), agentStep({ index: 1, callId: "second", command: "pwd" })],
   });
-  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockResolvedValue(live);
+  const click = scenario === "继续执行" || scenario === "并发恢复";
+  let pendingNulls = scenario === "并发恢复" ? 2 : click ? 1 : 0;
+  const snap = vi.spyOn(opsApi, "aiAgentSnapshot").mockImplementation(async (id: string) => {
+    if (id !== taskId) return null;
+    if (pendingNulls > 0) {
+      pendingNulls -= 1;
+      return null;
+    }
+    return live;
+  });
   const ssh = vi.spyOn(opsApi, "sshStatus").mockResolvedValue(true);
   const resume = vi.spyOn(opsApi, "aiAgentResume").mockRejectedValue(new Error("这条任务还在执行"));
-  const click = scenario === "继续执行" || scenario === "并发恢复";
-  if (click) snap.mockResolvedValueOnce(null);
-  if (scenario === "并发恢复") snap.mockResolvedValueOnce(null);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -2287,7 +2303,7 @@ it.each(["重试", "再试一次", "retry"])("输入 %s 原样发送，不重放
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
-  const sessionId = "extreme-retry-test";
+  const sessionId = `extreme-retry-test-${text}`;
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   channels.clear();
@@ -2342,7 +2358,7 @@ it.each(["重试", "再试一次", "retry"])("输入 %s 原样发送，不重放
   }
 });
 
-it("执行中重复提交「重试」：只起一次，并说明任务仍在执行", async () => {
+it("执行中重复提交「重试」：同一 tick 第二次被同步锁拦截，只重试一次并提示稍候", async () => {
   let finishRetry!: (value: AgentSnapshot) => void;
   const run = vi
     .spyOn(opsApi, "aiAgentRun")
@@ -2389,17 +2405,17 @@ it("执行中重复提交「重试」：只起一次，并说明任务仍在执�
     });
     await flushAgent();
 
-    // 失败那次 + 一次重试 = 2；重复提交没有起第三次。
+    // 失败那次 + 一次重试 = 2；同一 tick 的第二次提交被同步锁直接拦下，不重入也不入队。
     expect(run).toHaveBeenCalledTimes(2);
     // 「重试」只出现一条气泡（被挡下的那次不重复上屏）。
     const retryBubbles = useExtremeStore.getState().messages.filter(
       (message) => message.role === "user" && message.text === "重试",
     );
     expect(retryBubbles).toHaveLength(1);
-    // 被挡下的那次收进补充队列，而不是静默吞掉。
     expect(
       useExtremeStore.getState().queuedSends.filter((item) => item.text === "重试"),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
+    expect(useExtremeStore.getState().notice).toContain("上一条消息正在发送：请稍候。");
 
     // 收尾。
     const taskId = run.mock.calls[1][0].taskId;
@@ -2530,6 +2546,14 @@ it("重试只重跑当前对话的失败任务，不会去重跑另一台服务�
   const snap = vi
     .spyOn(opsApi, "aiAgentSnapshot")
     .mockResolvedValue(snapshot({ status: "running" }));
+  const ssh = vi.spyOn(opsApi, "sshStatus").mockResolvedValue(true);
+  const previousServers = useDomainStore.getState().servers;
+  useDomainStore.setState({
+    servers: [
+      { ...emptyServer(), id: "srv-a", name: "生产", host: "10.0.0.1" },
+      { ...emptyServer(), id: "srv-b", name: "测试", host: "10.0.0.2" },
+    ],
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
@@ -2570,6 +2594,8 @@ it("重试只重跑当前对话的失败任务，不会去重跑另一台服务�
     await act(async () => root.unmount());
     holder.remove();
     useExtremeStore.getState().exit();
+    useDomainStore.setState({ servers: previousServers });
+    ssh.mockRestore();
     run.mockRestore();
     snap.mockRestore();
     vi.unstubAllGlobals();
@@ -3420,14 +3446,26 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     expect(composer.querySelector('button[aria-label="权限"]')).toBeTruthy();
     expect(composer.querySelector('button[aria-label="选择思考强度"]')).toBeTruthy();
 
-    // 模型：组件自带的选择器，只列启用的配置。
+    // 模型：默认打开 QuickModelPicker 快捷列表，进入「全部模型与配置…」后是 ChatModelMenu。
     const modelButton = () => composer.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')!;
+    const options = () => Array.from(composer.querySelectorAll<HTMLElement>('[role="option"]'));
+    const openAllModels = async () => {
+      await act(async () => {
+        if (!composer.querySelector('[data-kind="model"]')) modelButton().click();
+      });
+      if (!composer.querySelector("[data-model-picker]")) {
+        const more = Array.from(composer.querySelectorAll("button")).find(
+          (node) => node.textContent?.includes("全部模型与配置"),
+        );
+        expect(more).toBeTruthy();
+        await act(async () => more!.click());
+      }
+    };
     expect(modelButton().textContent).toContain("DeepSeek-Chat");
-    await act(async () => modelButton().click());
+    await openAllModels();
     // DOM click() 会绕过鼠标命中测试，需另查弹层是否把点击穿透到下方输入框。
     const menu = composer.querySelector<HTMLElement>('[data-kind="model"]')!;
     expect(getComputedStyle(menu).pointerEvents).not.toBe("none");
-    const options = () => Array.from(composer.querySelectorAll<HTMLElement>('[role="option"]'));
     const chooseProvider = async (id: string) => act(async () => {
       composer.querySelector<HTMLButtonElement>(`button[data-provider="${id}"]`)!.click();
     });
@@ -3474,7 +3512,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     await flushAgent();
 
     // 切回 DeepSeek：自己带 300K / 600K / 1M 档位。
-    await act(async () => modelButton().click());
+    await openAllModels();
     await chooseProvider("p1");
     await act(async () =>
       options().find((option) => option.textContent?.includes("DeepSeek-Chat"))!.click(),
@@ -3524,7 +3562,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
       context_budgets: [300 * 1024], reasoning_efforts: ["high","max"],
     } as never);
     try {
-      await act(async () => modelButton().click());
+      await openAllModels();
       await chooseProvider("p1");
       await act(async () => options().find((option) => option.textContent?.includes("DeepSeek-V4-Pro"))!.click());
       expect(modelButton().textContent).toContain("DeepSeek-V4-Pro");
@@ -3601,6 +3639,9 @@ it("发送即锁定模型：A 等终端输出时切到 B，A 的请求仍用 A �
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
+
+    // 打开普通终端标签，让「当前会话」自动附带 pending 的 manualShell.tail。
+    await act(async () => useExtremeStore.getState().openPane("terminal", "manual"));
 
     // A 发送：请求会卡在“读取终端输出”上。
     await submit(holder, "A 的问题");

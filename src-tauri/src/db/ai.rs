@@ -8,8 +8,8 @@
 //!    提供方没了，历史任务仍然能读（审计要能说清"当时的模型是谁"）。
 //! 3. **任务表不存提示词原文与答复原文**：只存状态、耗时、次数与脱敏错误。
 
-use anyhow::Result;
 use crate::deployment::ai::ModelCatalog;
+use anyhow::Result;
 use rusqlite::{params, Connection};
 
 use crate::deployment::ai::model::{AiProviderConfig, AiProviderKind, AiReviewTask, AiTaskStatus};
@@ -45,7 +45,8 @@ fn json_list<T: serde::de::DeserializeOwned>(value: Option<String>) -> Option<Ve
 
 fn provider_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiProviderConfig> {
     Ok(AiProviderConfig {
-        catalog: row.get::<_, Option<String>>("model_catalog")?
+        catalog: row
+            .get::<_, Option<String>>("model_catalog")?
             .and_then(|raw| serde_json::from_str::<ModelCatalog>(&raw).ok())
             .filter(|catalog| !catalog.ids.is_empty())
             .map(std::sync::Arc::new),
@@ -138,7 +139,12 @@ pub(crate) fn save_model_catalog(
     let changed = conn.execute(
         "UPDATE ai_providers SET model_catalog = ?1
          WHERE id = ?2 AND base_url = ?3 AND updated_at = ?4",
-        params![serde_json::to_string(catalog)?, config.id, config.base_url, config.updated_at],
+        params![
+            serde_json::to_string(catalog)?,
+            config.id,
+            config.base_url,
+            config.updated_at
+        ],
     )?;
     anyhow::ensure!(changed == 1, "模型连接已变更，请重新获取列表");
     Ok(())
@@ -360,11 +366,16 @@ mod tests {
         let catalog: ModelCatalog = serde_json::from_value(serde_json::json!({
             "ids": ["remote-b", "remote-a"], "fetched_at": 12,
             "info": { "remote-a": { "window": 32768, "reasoning": true } }
-        })).unwrap();
+        }))
+        .unwrap();
         save_model_catalog(&conn, &first, &catalog).unwrap();
         let read = || get_provider(&conn, "catalog-a").unwrap().unwrap();
         assert_eq!(read().catalog.as_deref(), Some(&catalog));
-        assert!(get_provider(&conn, &second.id).unwrap().unwrap().catalog.is_none());
+        assert!(get_provider(&conn, &second.id)
+            .unwrap()
+            .unwrap()
+            .catalog
+            .is_none());
         let selected = read().for_model(Some("remote-a")).unwrap();
         let view = crate::deployment::ai::model::AiProviderView::from_config(&selected, true);
         assert_eq!(view.model_ids, catalog.ids);

@@ -57,10 +57,11 @@ pub const MIN_INPUT_TOKENS: u32 = 16 * 1024;
 /// （`deepseek-chat`、`deepseek-v3.2`、`deepseek-reasoner`），这些都走同一套
 /// 参数；相反，认不出来的名字**绝不猜**。
 fn builtin_modalities(name: &str) -> (Option<bool>, Option<bool>) {
-    let video_capable = (name.starts_with("gemini") && !name.contains("embedding") && !name.contains("imagen"))
-        || (name.contains("qwen") && name.contains("-vl"))
-        || name.starts_with("qvq")
-        || name.contains("doubao-seed");
+    let video_capable =
+        (name.starts_with("gemini") && !name.contains("embedding") && !name.contains("imagen"))
+            || (name.contains("qwen") && name.contains("-vl"))
+            || name.starts_with("qvq")
+            || name.contains("doubao-seed");
     if video_capable {
         return (Some(true), Some(true));
     }

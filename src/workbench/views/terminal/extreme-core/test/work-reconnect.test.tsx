@@ -76,19 +76,19 @@ it("网络失败按上限重试，停止后可手动连接且保留原草稿", a
   const connect = vi.spyOn(opsApi, "sshConnectMonitor").mockRejectedValue(new Error("连接超时"));
   const owner = useExtremeStore.getState().workspaceId;
   await act(async () => root.render(<Harness />));
-  await advance(20000);
-  expect(connect).toHaveBeenCalledTimes(3);
+  await advance(30000);
+  expect(connect).toHaveBeenCalledTimes(5);
   expect(api.error).toContain("超时");
   connect.mockImplementation(async (input) => connected(input.sessionId));
   await act(async () => api.reconnect());
-  expect(connect).toHaveBeenCalledTimes(4);
+  expect(connect).toHaveBeenCalledTimes(6);
   const input = holder.querySelector("textarea")!;
   expect(document.activeElement).toBe(input);
   expect(input.selectionStart).toBe(input.value.length);
   expect(input.selectionEnd).toBe(input.value.length);
   expect(useExtremeStore.getState()).toMatchObject({
     workspaceId: owner,
-    sessionId: connect.mock.calls[3][0].sessionId,
+    sessionId: connect.mock.calls[5][0].sessionId,
     draft: "保留草稿",
   });
 });

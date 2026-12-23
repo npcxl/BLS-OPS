@@ -16,7 +16,10 @@ pub(super) fn estimate_text_tokens(text: &str) -> usize {
 /// 估算一条消息的 token 数（正文、`tool_calls` 参数一起算）。
 pub(crate) fn estimate_tokens(value: &Value) -> usize {
     // On Responses turns the native items replace the compatibility fields on the wire.
-    if let Some(items) = value.get("_response_items").filter(|items| items.is_array()) {
+    if let Some(items) = value
+        .get("_response_items")
+        .filter(|items| items.is_array())
+    {
         return estimate_tokens(items);
     }
     match value {
@@ -264,7 +267,9 @@ pub(super) fn summary_line(messages: &[Value], start_no: usize, end_no: usize) -
                 }
             }
             extracted = if has_media {
-                format!("{} [媒体附件]", text_buf.join(" ")).trim().to_string()
+                format!("{} [媒体附件]", text_buf.join(" "))
+                    .trim()
+                    .to_string()
             } else {
                 text_buf.join(" ")
             };
@@ -869,7 +874,13 @@ pub(super) fn context_breakdown(messages: &[Value]) -> ContextBreakdown {
             "system" => out.system += cost,
             "tool" => out.tools += cost,
             "assistant" if has_tool_calls(message) => out.tools += cost,
-            "user" if message["content"].as_str().is_some_and(|s| s.starts_with("<tool_result ") && s.ends_with("</tool_result>")) => out.tools += cost,
+            "user"
+                if message["content"].as_str().is_some_and(|s| {
+                    s.starts_with("<tool_result ") && s.ends_with("</tool_result>")
+                }) =>
+            {
+                out.tools += cost
+            }
             _ => out.history += cost,
         }
     }

@@ -283,7 +283,11 @@ impl AiProviderView {
         let limits = super::catalog::limits(config, catalog.clone());
         let capability = super::capability::resolve_capability(&config.model, limits.as_ref());
         Self {
-            model_ids: config.catalog.as_ref().map(|c| c.ids.clone()).unwrap_or_default(),
+            model_ids: config
+                .catalog
+                .as_ref()
+                .map(|c| c.ids.clone())
+                .unwrap_or_default(),
             catalog_fetched_at: config.catalog.as_ref().map(|c| c.fetched_at),
             id: config.id.clone(),
             name: config.name.clone(),
@@ -435,7 +439,10 @@ impl AiProviderError {
                 format!("模型服务返回 HTTP {status}：{detail}")
             }
             AiProviderError::ResponseTooLarge => "模型响应体过大，已放弃解析".to_string(),
-            AiProviderError::OutputLimit { .. } => "模型本次输出已被服务商截断，未执行这条回复中的操作。可从已完成的步骤继续。".to_string(),
+            AiProviderError::OutputLimit { .. } => {
+                "模型本次输出已被服务商截断，未执行这条回复中的操作。可从已完成的步骤继续。"
+                    .to_string()
+            }
             AiProviderError::RejectedContent { reason, .. } => reason.clone(),
             AiProviderError::Cancelled => "AI 复核已取消".to_string(),
         }

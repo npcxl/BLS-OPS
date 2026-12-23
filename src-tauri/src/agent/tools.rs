@@ -1100,7 +1100,9 @@ fn parse_words(text: &str, allow_patterns: bool) -> Option<Vec<String>> {
                     words.push(std::mem::take(&mut current));
                 }
             }
-            '$' | '`' | '*' | '?' | '[' | ']' | '~' | '<' | '>' | ';' | '|' | '&' if !allow_patterns => {
+            '$' | '`' | '*' | '?' | '[' | ']' | '~' | '<' | '>' | ';' | '|' | '&'
+                if !allow_patterns =>
+            {
                 return None;
             }
             _ => current.push(ch),
@@ -4140,8 +4142,8 @@ pub fn plan_tool_for_locale(
                 let mut impact = match &parsed_unknown {
                     Some(_) => Some(tr(
                         lang,
-                        "命令中有部分内容无法静态解析，将按当前权限处理",
-                        "Parts of the command could not be parsed. The current permission policy applies.",
+                        "影响无法判断：命令中有部分内容无法静态解析，将按当前权限处理",
+                        "Impact cannot be determined: parts of the command could not be parsed. The current permission policy applies.",
                     )),
                     None => archive
                         .as_ref()
@@ -4152,7 +4154,9 @@ pub fn plan_tool_for_locale(
                     Some(fragment) => Some(tr(
                         lang,
                         format!("无法判断 `{fragment}` 的全部影响（按写入处理）"),
-                        format!("Cannot determine the full effect of `{fragment}` (treated as a write)"),
+                        format!(
+                            "Cannot determine the full effect of `{fragment}` (treated as a write)"
+                        ),
                     )),
                     None => archive
                         .as_ref()
@@ -5123,9 +5127,15 @@ mod shell_risk_tests {
         assert!(!requires_confirmation(&routine, true));
 
         // 备份脚本对目录走 `[ -d ]` 校验，绝不对目录执行 `cmp -s`。
-        assert!(routine.command.contains("elif [ -d "), "{}", routine.command);
         assert!(
-            routine.command.contains("&& [ -d '/opt/app/dist.bls-bak.1' ]"),
+            routine.command.contains("elif [ -d "),
+            "{}",
+            routine.command
+        );
+        assert!(
+            routine
+                .command
+                .contains("&& [ -d '/opt/app/dist.bls-bak.1' ]"),
             "{}",
             routine.command
         );

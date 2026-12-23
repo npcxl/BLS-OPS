@@ -29,7 +29,8 @@ it("carries answered choices and actual outcomes, isolated by workspace and serv
   expect(sessionFacts(history, { t: task }, "w", "different")).not.toContain("docker ps");
   const largeTask = { ...task, steps: [{ ...task.steps[0], stdout: "x".repeat(9000) }] } as TaskCardModel;
   const largeFacts = sessionFacts(history, { t: largeTask }, "w", "s");
-  expect(largeFacts).toContain("x".repeat(8000));
+  expect(largeFacts).toContain("x".repeat(240));
+  expect(largeFacts).not.toContain("x".repeat(8000));
   expect(largeFacts).toContain("输出已截断");
 
   const withInternal = {

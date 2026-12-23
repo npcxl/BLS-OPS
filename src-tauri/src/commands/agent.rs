@@ -14,10 +14,9 @@ use serde::Deserialize;
 use tauri::{AppHandle, Emitter as _, State};
 
 use crate::agent::{
-    normalize_carried_steps, spawn_agent, AgentContentPart, AgentInput,
-    AgentPlan, AgentServerRef, AgentSnapshot, AgentStep, AgentTurn, FileChangeDetail,
-    FileChangeSummary, FileSnapshot, Lang, NetChangeSet, OperationRecord, PermissionMode,
-    StepCategory, StoredChange, TokenUsage,
+    normalize_carried_steps, spawn_agent, AgentContentPart, AgentInput, AgentPlan, AgentServerRef,
+    AgentSnapshot, AgentStep, AgentTurn, FileChangeDetail, FileChangeSummary, FileSnapshot, Lang,
+    NetChangeSet, OperationRecord, PermissionMode, StepCategory, StoredChange, TokenUsage,
 };
 
 fn default_true() -> bool {

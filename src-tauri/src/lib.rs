@@ -42,10 +42,12 @@ pub mod extreme_chat_archive;
 mod extreme_chat_archive_servers;
 #[cfg(test)]
 mod extreme_chat_archive_tests;
+mod git_access;
 /// journald log querying (P3-1.2).
 pub mod journal;
-mod git_access;
 mod keyring;
+#[cfg(target_os = "macos")]
+mod mac_shell;
 /// MCP 服务管理 + 最小客户端（stdio / HTTP JSON-RPC）。
 pub mod mcp;
 /// 本机 MCP 运行环境解析（uv / uvx / Node / npx / Docker），检测与启动共用。
@@ -86,8 +88,6 @@ pub mod transfer;
 pub mod trash;
 /// 系统托盘：点 X 隐藏窗口到托盘（不退出），托盘恢复/退出。
 mod tray;
-#[cfg(target_os = "macos")]
-mod mac_shell;
 /// 原生窗口材质（Acrylic）与网页主题的同步，以及不可用时的实色回退。
 pub mod window_material;
 /// 实例业务分类器：应用服务 / 基础设施 / 系统组件 / 待归类 四个互斥集合。

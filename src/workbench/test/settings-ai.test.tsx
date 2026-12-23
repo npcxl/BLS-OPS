@@ -458,6 +458,11 @@ describe("设置页 AI 模型", () => {
         context_window: 600 * 1024,
         context_budgets: [300 * 1024, 600 * 1024],
         reasoning_efforts: ["low", "high"],
+        capability_override: {
+          context_window: 600 * 1024,
+          budgets: [300 * 1024, 600 * 1024],
+          efforts: ["low", "high"],
+        },
       }),
     ]);
     saveMock.mockResolvedValue(provider());

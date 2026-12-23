@@ -500,7 +500,8 @@ fn a_gateway_that_rejects_response_format_gets_a_second_chance_without_it() {
 
 #[test]
 fn an_oversized_response_is_refused_instead_of_being_read_whole() {
-    let huge = chat_body(&"x".repeat(200 * 1024));
+    let max_response_bytes = AiRequestBudget::default().max_response_bytes;
+    let huge = chat_body(&"x".repeat(max_response_bytes));
     let server = MockServer::spawn(vec![Reply::Json(200, huge)]);
     let advisor = advisor(&server, "sk-x");
     let error = run(&advisor).expect_err("必须拒绝超大响应");

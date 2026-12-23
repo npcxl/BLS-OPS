@@ -44,4 +44,5 @@ export default {
   "请在服务器上安装 Git 2.31 或更新版本。": "Install Git 2.31 or later on the server.",
   "服务器无法读取仓库，请检查网络、仓库地址及令牌权限。": "The server cannot read the repository. Check the network, repository URL and token permissions.",
   "无法操作 Git 授权，请稍后重试。": "Unable to manage Git access. Try again later.",
+  "认证方式": "Authentication method",
 } as const;

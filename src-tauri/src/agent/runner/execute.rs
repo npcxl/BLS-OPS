@@ -151,10 +151,7 @@ pub(super) async fn execute_call(
         let mut reconnect_event = AgentEvent::new(&input.task_id, "context_usage");
         reconnect_event.runtime_phase = Some("ssh_reconnecting".to_string());
         io.emit(reconnect_event);
-        if let Some(rebound) = io
-            .wait_for_reconnect(handle, Duration::from_secs(25))
-            .await
-        {
+        if let Some(rebound) = io.wait_for_reconnect(handle, Duration::from_secs(25)).await {
             active_session = rebound;
             handle.update(|snapshot| {
                 snapshot.runtime_phase = Some("executing".to_string());

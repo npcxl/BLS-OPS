@@ -371,7 +371,7 @@ it("shows execution receipts and replies without inventing an author label", asy
     ));
     expect(holder.textContent).toContain("上传完成");
     expect(holder.textContent).toContain("历史回复");
-    expect(holder.textContent).toMatch(/(?:模型|Model)：example-model/);
+    expect(holder.textContent).toMatch(/(?:模型|Model)：Example-Model/);
     expect(holder.textContent).not.toMatch(/本机提示|Local note/);
   } finally {
     await act(async () => root.unmount());

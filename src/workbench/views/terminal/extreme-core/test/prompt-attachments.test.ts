@@ -84,7 +84,9 @@ it("preserves conversation text, selections and operation outcomes in chronologi
   const history = turns.find((turn) => turn.role === "assistant")?.content ?? "";
   expect(history.indexOf("先检查。")).toBeLessThan(history.indexOf("操作记录"));
   expect(history.indexOf("操作记录")).toBeLessThan(history.indexOf("已经确认。"));
-  expect(history).toContain("x".repeat(500));
+  expect(history).toContain("x".repeat(240));
+  expect(history).not.toContain("x".repeat(500));
+  expect(history).toContain("输出已截断");
   expect(history).toContain("用户选择：选哪个？ → 服务 A");
 });
 
@@ -159,7 +161,7 @@ describe("buildMessages：同名新旧包只认本次勾选", () => {
 });
 
 describe("buildMessages：本条消息的附件", () => {
-  it("用户轮次明确指代新附件，焦点不再沿用上一轮", () => {
+  it("用户轮次明确指代新附件，正文只放当前文件，未点名旧附件只进清单", () => {
     const oldFile = attachment(
       "att-old",
       "index.html",
@@ -191,13 +193,10 @@ describe("buildMessages：本条消息的附件", () => {
     expect(user?.context).toContain("pydistutils.cfg");
 
     const system = messages[messages.length - 1]?.context ?? "";
-    // 附件正文块里，本条消息的焦点文件排在第一（旧文件不会抢额度）。
+    // 附件正文区只放本次焦点文件的正文块；未点名的旧附件只进清单、不进正文。
     const blocks = system.slice(system.indexOf("用户上传的附件"));
     expect(blocks).toContain("--- pydistutils.cfg");
-    expect(blocks).toContain("--- index.html");
-    expect(blocks.indexOf("--- pydistutils.cfg")).toBeLessThan(
-      blocks.indexOf("--- index.html"),
-    );
+    expect(blocks).not.toContain("--- index.html");
   });
 
   it("多文字转成的会话内 .txt 片段完整附在用户轮次且不冒充服务器文件，历史轮次与快照也可读", () => {

@@ -392,7 +392,12 @@ pub(crate) async fn run_loop(
                         base_delta(delta, phase);
                     });
                 match io
-                    .chat(request.clone(), schemas.clone(), handle.cancel(), attempt_delta)
+                    .chat(
+                        request.clone(),
+                        schemas.clone(),
+                        handle.cancel(),
+                        attempt_delta,
+                    )
                     .await
                 {
                     Ok(reply) => break Some(reply),
@@ -431,8 +436,8 @@ pub(crate) async fn run_loop(
                             } => secs.clamp(1, 30).max(base_wait),
                             _ => base_wait,
                         };
-                        let remaining_secs = MAX_TOTAL_SECONDS
-                            .saturating_sub(started.elapsed().as_secs());
+                        let remaining_secs =
+                            MAX_TOTAL_SECONDS.saturating_sub(started.elapsed().as_secs());
                         if remaining_secs <= wait_secs {
                             return Err(StopReason::Failed(error.user_message()));
                         }
@@ -568,9 +573,9 @@ pub(crate) async fn run_loop(
              */
             let snapshot = handle.snapshot();
             let has_pending_plan = snapshot.plan.as_ref().is_some_and(|plan| {
-                plan.steps
-                    .iter()
-                    .any(|step| !step.superseded && matches!(step.state.as_str(), "pending" | "running"))
+                plan.steps.iter().any(|step| {
+                    !step.superseded && matches!(step.state.as_str(), "pending" | "running")
+                })
             });
             let should_continue_work = !summary_only
                 && !query_only
@@ -627,9 +632,8 @@ pub(crate) async fn run_loop(
                 .rev()
                 .find(|step| step.state == "success" && !step.stale && step.risk != "read")
                 .map(|step| step.index);
-            let nudge_target = latest_write_index.or_else(|| {
-                (!unverified_actions.is_empty()).then_some(u32::MAX)
-            });
+            let nudge_target =
+                latest_write_index.or_else(|| (!unverified_actions.is_empty()).then_some(u32::MAX));
             if (needs_verification || !unverified_actions.is_empty())
                 && verification_nudges < 3
                 && nudge_target.is_some()

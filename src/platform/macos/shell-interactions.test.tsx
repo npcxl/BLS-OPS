@@ -42,7 +42,7 @@ it("opens one sheet per cycle across StrictMode, label changes and fresh callbac
   const show = (title: string) => act(async () => root.render(<StrictMode><Sheet title={title} /></StrictMode>));
   await show("first");
   await show("second");
-  expect(confirm).toHaveBeenCalledWith("alert", expect.objectContaining({ title: "first" }));
+  expect(confirm).toHaveBeenCalledWith("alert", expect.objectContaining({ title: "first" }), expect.any(AbortSignal));
   await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
   await act(async () => finish("ok"));
   expect(submit).toHaveBeenCalledWith("second");

@@ -401,12 +401,20 @@ pub(super) fn incident(c: &Connection, id: &str, phase: &str) -> Result<()> {
         format!("{watch}:{site}:{route}:{signal}:{phase}")
     };
     let summary = if source == "database" {
-        let reason = if signal == "database_collection" { "连续采集失败，状态未知" } else { "连续超限" };
-        format!("数据库值守 {server}\n事件 {id}\n{site} · {reason} · {phase} · 请在安全中心核对读数")
-    } else { format!(
+        let reason = if signal == "database_collection" {
+            "连续采集失败，状态未知"
+        } else {
+            "连续超限"
+        };
+        format!(
+            "数据库值守 {server}\n事件 {id}\n{site} · {reason} · {phase} · 请在安全中心核对读数"
+        )
+    } else {
+        format!(
         "服务器 {server}\n事件 {id}\n信号 {signal} · 至少 {count} 次\n{} · 请在安全中心核对证据",
         chrono::Utc::now().to_rfc3339()
-    ) };
+    )
+    };
     queue(c, &ids, &watch, id, phase, &summary, &dedup)
 }
 

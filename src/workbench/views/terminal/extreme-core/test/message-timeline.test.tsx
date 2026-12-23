@@ -107,7 +107,7 @@ it("回复的模型名与时间靠右，操作按钮保留在左侧，用户消�
     expect(meta.classList.contains("self-stretch")).toBe(true);
     expect(meta.firstElementChild?.classList.contains("extreme-core-actions")).toBe(true);
     expect(meta.lastElementChild?.classList.contains("ms-auto")).toBe(true);
-    expect(meta.lastElementChild?.textContent).toContain("deepseek-chat");
+    expect(meta.lastElementChild?.textContent).toContain("DeepSeek-Chat");
     expect(meta.lastElementChild?.textContent).toMatch(/\d{1,2}:\d{2}/);
     expect(view.holder.querySelector('[data-message-id="ask"] .extreme-core-message-meta .ms-auto')).toBeNull();
   } finally {
@@ -270,6 +270,7 @@ it.each(["task-1", undefined])("旧记录只在命令片段关联任务时不再
     ] },
   ]);
   try {
+    await act(async () => view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!.click());
     expect(view.holder.querySelectorAll("[data-step-part]")).toHaveLength(1);
     expect(view.holder.querySelector("[data-turn-receipt]")).toBeNull();
   } finally {
@@ -316,7 +317,7 @@ it("renders prose → command → prose in the order they happened", async () =>
   }
 });
 
-it("执行前说明与内部纠错默认不上屏，详细模式才显示", async () => {
+it("执行前说明作为阶段标题显示，内部纠错默认不上屏，详细模式才显示", async () => {
   const language = i18n.language;
   await i18n.changeLanguage("zh-CN");
   const parts: MessagePart[] = [
@@ -324,12 +325,12 @@ it("执行前说明与内部纠错默认不上屏，详细模式才显示", asyn
     { kind: "step", id: "s0", taskId: "task-1", stepIndex: 0, groupId: "g1" },
     { kind: "step", id: "s1", taskId: "task-1", stepIndex: 1, internal: true, label: "内部调整：参数不合法" },
   ];
-  // 默认（collapsed）：模型自己的说明与平台内部纠错都不出现在正文里。
+  // 默认（collapsed）：执行前说明作为阶段操作说明显示，平台内部纠错不出现在正文里。
   useExtremeSettingsStore.setState({ toolDetails: "collapsed" });
   const view = await render([{ id: "a1", role: "assistant", text: "", parts }]);
   try {
     const text = view.holder.textContent ?? "";
-    expect(text).not.toContain("我先检查一下 Nginx 是否在运行");
+    expect(text).toContain("我先检查一下 Nginx 是否在运行");
     expect(text).not.toContain("内部调整");
     // 真实执行的操作可以从摘要展开。
     await act(async () => view.holder.querySelector<HTMLButtonElement>(".extreme-core-step-group-head")!.click());

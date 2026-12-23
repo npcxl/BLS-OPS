@@ -1601,14 +1601,17 @@ mod tests {
             "CREATE TABLE ai_providers(id TEXT PRIMARY KEY, model TEXT NOT NULL);
              INSERT INTO ai_providers VALUES ('saved', 'old-model');
              PRAGMA user_version=37;",
-        ).unwrap();
+        )
+        .unwrap();
         migrate(&conn).unwrap();
         migrate(&conn).unwrap();
-        let model: String = conn.query_row(
-            "SELECT model FROM ai_providers WHERE id='saved' AND model_catalog IS NULL",
-            [],
-            |row| row.get(0),
-        ).unwrap();
+        let model: String = conn
+            .query_row(
+                "SELECT model FROM ai_providers WHERE id='saved' AND model_catalog IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(model, "old-model");
     }
 

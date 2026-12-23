@@ -2588,7 +2588,12 @@ mod loop_tests {
             .unwrap();
         assert_eq!(retry.state, "skipped");
         assert_eq!(retry.category, Some(crate::agent::StepCategory::Internal));
-        let feedback = serde_json::to_string(&io.last_messages()).unwrap();
+        let non_system: Vec<_> = io
+            .last_messages()
+            .into_iter()
+            .filter(|message| message["role"] != "system")
+            .collect();
+        let feedback = serde_json::to_string(&non_system).unwrap();
         assert!(feedback.contains("frobnicate"), "{feedback}");
         assert!(!feedback.contains("WRITE_REQUEST"), "{feedback}");
     }
@@ -2608,7 +2613,12 @@ mod loop_tests {
         assert!(io.executed().is_empty());
         assert!(!io.kinds().contains(&"approval_required".to_string()));
         // 被拦下的写操作要作为请求回到主 Agent，不能静默少做一步。
-        let returned = serde_json::to_string(&io.last_messages()).unwrap();
+        let non_system: Vec<_> = io
+            .last_messages()
+            .into_iter()
+            .filter(|message| message["role"] != "system")
+            .collect();
+        let returned = serde_json::to_string(&non_system).unwrap();
         assert!(returned.contains("WRITE_REQUEST"), "{returned}");
     }
 
@@ -4413,9 +4423,14 @@ mod loop_tests {
 
     #[tokio::test]
     async fn long_tool_run_refreshes_stages_and_reviews_the_plan_once() {
-        let mut replies = vec![READ_CALL; 9];
-        replies.push("完成。");
-        let io = FakeIo::new(&replies);
+        let mut replies: Vec<String> = (0..9)
+            .map(|index| {
+                format!(r#"<tool name="run_shell">{{"command":"ls /tmp/step-{index}"}}</tool>"#)
+            })
+            .collect();
+        replies.push("完成。".to_string());
+        let reply_refs: Vec<&str> = replies.iter().map(String::as_str).collect();
+        let io = FakeIo::new(&reply_refs);
         let handle = AgentHandle::new(loop_snapshot(), AiCancel::new());
         run_loop(&handle, &loop_input(None), &io, None, None)
             .await

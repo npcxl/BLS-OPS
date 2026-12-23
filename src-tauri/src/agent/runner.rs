@@ -45,8 +45,8 @@ use super::changes::{
 };
 use super::protocol::{
     looks_like_tool_call, merge_plan, parse_tool_calls, plan_status_block, preamble_text, redact,
-    reply_language_rule, strip_tool_calls, tail_truncate, AgentEvent, AgentOutcome, AgentPlan, AgentStep,
-    AskUserDraft, Lang, PendingApproval, PendingQuestion, PlanDraft, QuestionAnswer,
+    reply_language_rule, strip_tool_calls, tail_truncate, AgentEvent, AgentOutcome, AgentPlan,
+    AgentStep, AskUserDraft, Lang, PendingApproval, PendingQuestion, PlanDraft, QuestionAnswer,
     QuestionOption, StepCategory, ToolCall, ToolRisk, APPROVAL_SECONDS, MAX_ROUNDS,
     MAX_TOTAL_SECONDS, MODEL_OUTPUT_LIMIT, STEP_OUTPUT_LIMIT,
 };
@@ -73,6 +73,8 @@ use children::{
     carried_child_results, child_cache_key, parse_child_batch, parse_child_specs,
     resolve_child_server, ChildSpec,
 };
+#[cfg(test)]
+pub(crate) use context::prune_conversation;
 pub use context::PruneReport;
 use context::{
     acquire_resource, context_breakdown, conversation_tokens, conversation_units,
@@ -80,8 +82,6 @@ use context::{
     task_goal,
 };
 pub(crate) use context::{child_slot, estimate_tokens, is_query_only};
-#[cfg(test)]
-pub(crate) use context::prune_conversation;
 use conversation::conversation;
 use io::{emit, ChildIo, LiveIo, PendingCall};
 pub(crate) use io::{AgentIo, ChildModel, IoFuture};

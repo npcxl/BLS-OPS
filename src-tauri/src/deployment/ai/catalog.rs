@@ -1,9 +1,9 @@
 //! 已保存连接的模型目录。只缓存已验证的数字和白名单枚举，不存响应体或凭据。
 use super::capability::{CapabilityOverride, MIN_INPUT_TOKENS};
 use super::model::AiProviderConfig;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ModelInfo {

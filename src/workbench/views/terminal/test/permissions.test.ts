@@ -91,8 +91,8 @@ describe("权限说明", () => {
     expect(PERMISSION_HINT.readonly).toContain("只读");
     expect(PERMISSION_HINT.ask).toContain("确认");
     expect(PERMISSION_HINT.full).toContain("删除");
-    // 完全访问也要说清备份标记与严重操作仍确认。
+    // 完全访问也要说清备份标记与高风险操作仍需确认。
     expect(PERMISSION_HINT.full).toContain(BACKUP_MARK);
-    expect(PERMISSION_HINT.full).toContain("严重操作");
+    expect(PERMISSION_HINT.full).toContain("仍需确认");
   });
 });

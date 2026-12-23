@@ -2123,8 +2123,11 @@ pub(crate) async fn registry_candidates(keyword: &str) -> Result<Vec<String>> {
         .flatten()
         .filter_map(|item| item["registryName"].as_str())
         .filter(|name| {
-            !name.is_empty() && name.len() <= 128
-                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            !name.is_empty()
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
         })
         .take(5)
         .map(str::to_owned)
@@ -2141,8 +2144,7 @@ async fn registry_request(
     if !probe_runtimes {
         client = client.redirect(reqwest::redirect::Policy::none());
     }
-    let client = client.build()
-        .context("初始化 MCP Registry 客户端失败")?;
+    let client = client.build().context("初始化 MCP Registry 客户端失败")?;
     /*
      * 运行环境探测与网络请求并行：探测最多几百毫秒（Docker 服务没起时可能更久），
      * 不应把搜索结果压在这后面。探测失败也不影响搜索本身。

@@ -147,10 +147,7 @@ pub(super) async fn prepare_call(
         };
         let mut active_session = handle.session_id();
         if !io.connected(&active_session).await {
-            if let Some(rebound) = io
-                .wait_for_reconnect(handle, Duration::from_secs(25))
-                .await
-            {
+            if let Some(rebound) = io.wait_for_reconnect(handle, Duration::from_secs(25)).await {
                 active_session = rebound;
             } else {
                 tool_messages.push(tool_error_message(
@@ -326,9 +323,7 @@ pub(super) async fn prepare_call(
             }
             let mut active_session = handle.session_id();
             if !io.connected(&active_session).await {
-                if let Some(rebound) = io
-                    .wait_for_reconnect(handle, Duration::from_secs(25))
-                    .await
+                if let Some(rebound) = io.wait_for_reconnect(handle, Duration::from_secs(25)).await
                 {
                     active_session = rebound;
                 } else {

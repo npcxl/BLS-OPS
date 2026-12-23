@@ -90,7 +90,9 @@ fn request_input(messages: Vec<Value>) -> Vec<Value> {
         // Plain conversation history, including turns from a different provider.
         let calls = message.get("tool_calls").and_then(Value::as_array);
         if calls.is_none() || has_nonempty_content(&message["content"]) {
-            input.push(json!({"role":message["role"],"content":responses_content(&message["content"])}));
+            input.push(
+                json!({"role":message["role"],"content":responses_content(&message["content"])}),
+            );
         }
         for call in calls.into_iter().flatten() {
             input.push(json!({
@@ -232,7 +234,8 @@ impl OpenAiCompatibleAdvisor {
                     _ = cancel.cancelled() => return Err(AiProviderError::Cancelled),
                     result = self.read_limited(response) => result?,
                 };
-                let value = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid_response"))?;
+                let value =
+                    serde_json::from_slice(&bytes).map_err(|_| invalid("invalid_response"))?;
                 return completed(value);
             }
             let mut emitted_any = false;

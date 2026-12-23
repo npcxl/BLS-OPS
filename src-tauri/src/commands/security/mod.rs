@@ -586,7 +586,12 @@ pub fn security_action(
         let t = c.transaction()?;
         let now = AppDb::now();
         if action == "retry" {
-            worker::retry(&t, &state.watch_polls, &id, revision.as_deref().context("缺少值守版本")?)?;
+            worker::retry(
+                &t,
+                &state.watch_polls,
+                &id,
+                revision.as_deref().context("缺少值守版本")?,
+            )?;
         } else if matches!(action.as_str(), "pause" | "remove") {
             let server: String = t.query_row(
                 "SELECT server_id FROM security_watch WHERE id=?1",
@@ -680,7 +685,8 @@ pub fn security_snapshot(state: State<'_, AppState>) -> Result<Value, String> {
         {
             let active = state.watch_polls.lock().unwrap_or_else(|e| e.into_inner());
             for watch in &mut watches {
-                watch["collecting"] = json!(active.contains(watch["id"].as_str().unwrap_or_default()));
+                watch["collecting"] =
+                    json!(active.contains(watch["id"].as_str().unwrap_or_default()));
             }
         }
         let incidents=rows(&c,"SELECT json_object('id',i.id,'serverId',i.server_id,'watchId',i.watch_id,

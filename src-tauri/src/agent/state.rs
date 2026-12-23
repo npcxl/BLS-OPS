@@ -585,7 +585,12 @@ impl AgentRegistry {
         }
     }
 
-    pub fn rebind_server_session(&self, server_id: Option<&str>, server: &str, session_id: &str) -> usize {
+    pub fn rebind_server_session(
+        &self,
+        server_id: Option<&str>,
+        server: &str,
+        session_id: &str,
+    ) -> usize {
         let Ok(runs) = self.runs.lock() else {
             return 0;
         };

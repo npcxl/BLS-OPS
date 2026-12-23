@@ -75,8 +75,8 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     const intro = holder.querySelector(".extreme-core-intro")!;
     expect(intro.textContent).toContain("订单库");
     expect(intro.querySelector("h1")?.textContent).toContain("下一步，交给超能。");
-    expect(holder.querySelector(".extreme-core-composer-meta [data-db-engine]")).toBeTruthy();
-    expect(intro.querySelector("button")?.textContent).toContain("打开查询工作区（可选）");
+    expect(intro.querySelector("[data-db-engine]")).toBeTruthy();
+    expect(Array.from(intro.querySelectorAll("button")).some(b => b.textContent?.includes("打开查询工作区（可选）"))).toBe(true);
     expect(holder.querySelector('aside[aria-label="查询工作区"]')).toBeNull();
     expect(holder.querySelector('[data-testid="rail-pane-terminal"]')).toBeNull();
     for (const tab of ["query", "objects", "history", "monitor", "connection"]) {

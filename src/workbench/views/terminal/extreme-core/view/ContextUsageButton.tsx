@@ -9,6 +9,7 @@ import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import { ComposerMenu } from "../ComposerMenu";
 import type { ComposerPanelProps } from "../ComposerPanel";
 import { formatTokens } from "../model-choice";
+import { UsageSource } from "./UsageSource";
 
 type Props = Pick<ComposerPanelProps,
   "contextUsage" | "running" | "busy" | "attachmentNames" | "planSteps" | "contextMode" |
@@ -22,7 +23,7 @@ type Props = Pick<ComposerPanelProps,
 
 export function ContextUsageButton({
   budgets = [], budget, contextWindow, onBudgetChange,
-  contextUsage, running, busy, contextMode,
+  contextUsage, running, busy, attachmentNames = [], planSteps = 0, contextMode,
   onContextModeChange, onNewWorkspace, onClearContext, hasContext,
 }: Props) {
   const { t } = useTranslation();
@@ -31,28 +32,48 @@ export function ContextUsageButton({
   const usageAnchorRef = useRef<HTMLButtonElement | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const usage = contextUsage && contextUsage.budget > 0 ? contextUsage : null;
+  const compaction = usage?.compaction;
+  const database = usage?.source === "database";
   const historyOnly = usage?.source === "database-history";
-  // The ring and all slices describe one input, after compaction. Old snapshots
-  // can contain a pre-trim breakdown, which cannot be split accurately.
-  const total = usage?.report.afterTokens ?? 0;
+  const taskTokens = usage ? usage.report.beforeTokens : 0;
+  const sentTokens = usage ? usage.report.afterTokens : 0;
+  const trimmed = Boolean(
+    usage &&
+      (sentTokens < taskTokens ||
+        usage.report.slimmed > 0 ||
+        usage.report.folded > 0 ||
+        usage.report.droppedUnits > 0),
+  );
+  const total = usage ? (compaction || database || historyOnly ? sentTokens : taskTokens) : 0;
   const usagePercent = usage ? (total / usage.budget) * 100 : 0;
-  const usageTone = usagePercent >= 92 ? "rgb(var(--danger))"
-    : usagePercent >= 75 ? "rgb(var(--warning))" : undefined;
+  const usageTone = !usage
+    ? undefined
+    : usagePercent >= 92
+      ? "rgb(var(--danger))"
+      : usagePercent >= 75 || (trimmed && !compaction)
+        ? "rgb(var(--warning))"
+        : undefined;
   const usageSummary = usage
     ? t(historyOnly ? "历史消息约 {{used}} / {{budget}} Token（{{percent}}%）" : "当前上下文约 {{used}} / {{budget}} Token（{{percent}}%）", {
         used: total.toLocaleString(), budget: usage.budget.toLocaleString(),
         percent: usagePercent > 0 && usagePercent < 0.1 ? "<0.1" : usagePercent.toFixed(1),
       })
     : t(running ? "正在计算上下文用量…" : "暂无上下文用量");
+
   const details = usage?.breakdown;
+  const omitted = !compaction && taskTokens > sentTokens ? taskTokens - sentTokens : 0;
+  const breakdownItems = details ? [
+    { label: t("会话历史"), tokens: details.history, color: "rgb(var(--accent))" },
+    ...(!historyOnly ? [{ label: t("系统提示"), tokens: details.system, color: "rgb(var(--success))" }] : []),
+    { label: t(historyOnly ? "结果摘要" : "工具调用与结果"), tokens: details.tools, color: "rgb(var(--warning))" },
+    ...(omitted > 0 ? [{ label: t("本轮未发送"), tokens: omitted, color: "rgb(var(--fg-subtle))" }] : []),
+  ] : [];
   const data = usage && {
     limit: usage.budget,
     total,
-    items: details && details.history + details.system + details.tools === total ? [
-      { label: t("会话历史"), tokens: details.history, color: "rgb(var(--accent))" },
-      ...(!historyOnly ? [{ label: t("系统提示"), tokens: details.system, color: "rgb(var(--success))" }] : []),
-      { label: t(historyOnly ? "结果摘要" : "工具调用与结果"), tokens: details.tools, color: "rgb(var(--warning))" },
-    ] : [{ label: t("上下文用量"), tokens: total, color: "rgb(var(--accent))" }],
+    items: breakdownItems.length > 0 && breakdownItems.reduce((sum, item) => sum + item.tokens, 0) === total
+      ? breakdownItems
+      : [{ label: t("上下文用量"), tokens: total, color: "rgb(var(--accent))" }],
   };
 
   return (
@@ -74,8 +95,8 @@ export function ContextUsageButton({
                 ...(usage ? [(total > usage.budget ? t("超出输入预算") : t("剩余输入预算")) + " · " + Math.abs(usage.budget-total).toLocaleString()] : []),
                 ...(historyOnly ? [t("仅估算当前预算内保留的对话和结果摘要，不含当时的系统提示和完整工具返回。")] : []),
                 ...(usage && !historyOnly ? [t("工具调用 {{n}} 次", { n: usage.toolCalls })] : []),
-                ...(usage && !historyOnly && usage.report.beforeTokens > total ?
-                  [t("本轮压缩节省约 {{n}} Token", { n:(usage.report.beforeTokens-total).toLocaleString() })] : []),
+                ...(usage && !historyOnly && usage.report.beforeTokens > sentTokens ?
+                  [t("本轮压缩节省约 {{n}} Token", { n:(usage.report.beforeTokens-sentTokens).toLocaleString() })] : []),
               ],
               percent: usage ? usagePercent : undefined,
               scope: t("上下文范围"), length: t("上下文长度"),
@@ -123,12 +144,81 @@ export function ContextUsageButton({
         {historyOnly && <p className="px-2 py-1.5 text-11 text-fg-muted">
           {t("仅估算当前预算内保留的对话和结果摘要，不含当时的系统提示和完整工具返回。")}
         </p>}
-        {usage && !historyOnly && (
-          <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-11 text-fg-muted">
-            <span>{t("工具调用 {{n}} 次", { n: usage.toolCalls })}</span>
-            {usage.report.beforeTokens > total && (
-              <span>{t("本轮压缩节省约 {{n}} Token", { n: (usage.report.beforeTokens - total).toLocaleString() })}</span>
+        {contextUsage && !historyOnly && (
+          <div className="space-y-2 px-2 py-1.5 text-11">
+            {database ? (
+              <div className="text-fg-muted">
+                {t("按最近一次数据库请求的输入估算。")} {t("工具调用 {{n}} 次", { n: contextUsage.toolCalls })}
+              </div>
+            ) : (
+              <>
+                <div>
+                  <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
+                    {t("用户目标")}
+                  </p>
+                  <p className="mt-0.5 line-clamp-2 text-12 text-fg">
+                    {contextUsage.goal || t("未记录")}
+                  </p>
+                </div>
+                <div className="border-t border-line/60 pt-1.5">
+                  <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
+                    {t("本次材料")}
+                  </p>
+                  <ul className="mt-1 space-y-0.5 text-fg-muted">
+                    <li>
+                      {t("附件 {{n}} 个（内容已计入历史）", { n: attachmentNames.length })}
+                      {attachmentNames.length > 0 && (
+                        <span className="block truncate text-10 text-fg-subtle">
+                          {attachmentNames.join("、")}
+                        </span>
+                      )}
+                    </li>
+                    <li>{t("计划步骤 {{n}} 步", { n: planSteps })}</li>
+                    <li>{t("工具调用 {{n}} 次", { n: contextUsage.toolCalls })}</li>
+                  </ul>
+                </div>
+                <div className="border-t border-line/60 pt-1.5">
+                  <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
+                    {compaction ? t("自动压缩") : t("上下文裁剪")}
+                    {(trimmed || !!compaction?.count) && (
+                      <span className="ml-2 rounded-full bg-fg/[.06] px-1.5 py-0.5 text-fg-muted">{t("已压缩")}</span>
+                    )}
+                  </p>
+                  {compaction ? (
+                    <div className="mt-1 space-y-1 text-fg-muted">
+                      {compaction.count > 0 && (
+                        <p>{t("已压缩 {{n}} 次，最近一次约 {{before}} → {{after}} Token", {
+                          n: compaction.count,
+                          before: compaction.lastBefore.toLocaleString(),
+                          after: compaction.lastAfter.toLocaleString(),
+                        })}</p>
+                      )}
+                      <p>{t("下次达到约 {{tokens}} Token 时检查是否需要压缩。", {
+                        tokens: compaction.trigger.toLocaleString(),
+                      })}</p>
+                      <p className="text-10 text-fg-subtle">{t("仅整理发给模型的历史和工具结果，原始对话保留。")}</p>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-10 text-fg-subtle">{t("仅整理发给模型的历史和工具结果，原始对话保留。")}</p>
+                  )}
+                  {contextUsage.report.droppedUnits > 0 && <p className="mt-1 text-warning">
+                    {t("本轮受输入预算限制，另有 {{n}} 组历史未发送。", { n: contextUsage.report.droppedUnits })}
+                  </p>}
+                </div>
+              </>
             )}
+            <div className="border-t border-line/60 pt-1.5">
+              <p className="text-10 font-medium tracking-wide text-fg-subtle uppercase">
+                {t("本任务累计")} · <UsageSource usage={contextUsage.cumulative} />
+              </p>
+              <p className="mt-1 text-fg-muted">
+                {t("{{requests}} 次请求 · 输入 {{input}} · 输出 {{output}}", {
+                  requests: contextUsage.cumulative.requests,
+                  input: formatTokens(contextUsage.cumulative.inputTokens),
+                  output: formatTokens(contextUsage.cumulative.outputTokens),
+                })}
+              </p>
+            </div>
           </div>
         )}
         <div className="space-y-2 border-t border-line/60 px-2 py-2 text-11 text-fg-muted">

@@ -150,8 +150,13 @@ it("先暂存附件，传递核实的路径，旧上传标记不触发重复传�
   channels.clear();
   useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "198.51.100.21");
   useExtremeStore.getState().setAttachments(() => attachments());
+  useExtremeStore.getState().ensureWorkspace();
   try {
     await act(async () => root.render(<ExtremeCoreView />));
+    await act(async () => useExtremeStore.getState().openPane("attachments"));
+    for (const name of ["index.html", "app.js", "style.css"]) {
+      await act(async () => holder.querySelector<HTMLInputElement>(`input[aria-label="选择 ${name}"]`)!.click());
+    }
     await submit(holder, "把这三个文件传到服务器上");
 
     const taskId = run.mock.calls[0][0].taskId;
@@ -219,8 +224,13 @@ it("上传失败：步骤自己写清原因，用户正在输入的草稿不动"
   channels.clear();
   useExtremeStore.getState().enter(`server-${sessionId}`, "server", sessionId, "198.51.100.22");
   useExtremeStore.getState().setAttachments(() => attachments());
+  useExtremeStore.getState().ensureWorkspace();
   try {
     await act(async () => root.render(<ExtremeCoreView />));
+    await act(async () => useExtremeStore.getState().openPane("attachments"));
+    for (const name of ["index.html", "app.js", "style.css"]) {
+      await act(async () => holder.querySelector<HTMLInputElement>(`input[aria-label="选择 ${name}"]`)!.click());
+    }
     await submit(holder, "把这三个文件传到服务器上");
     await flush();
     expect(write).toHaveBeenCalled();

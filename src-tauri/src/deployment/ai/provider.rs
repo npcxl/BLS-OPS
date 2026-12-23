@@ -153,20 +153,27 @@ fn text_tool_fallback(
     tools: &serde_json::Value,
 ) -> Vec<serde_json::Value> {
     let Some(items) = tools.as_array().filter(|items| {
-        items.iter().any(|tool| tool["function"]["name"] == "load_tools")
+        items
+            .iter()
+            .any(|tool| tool["function"]["name"] == "load_tools")
     }) else {
         return messages;
     };
     let mut signatures = serde_json::Map::new();
     for tool in items {
         let f = &tool["function"];
-        let Some(name) = f["name"].as_str() else { continue };
+        let Some(name) = f["name"].as_str() else {
+            continue;
+        };
         let params = &f["parameters"];
         let signature = if name == "load_tools" {
             serde_json::json!({"names":params["properties"]["names"]["items"]["enum"]})
         } else {
-            let keys: Vec<_> = params["properties"].as_object().into_iter()
-                .flat_map(|props| props.keys()).collect();
+            let keys: Vec<_> = params["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|props| props.keys())
+                .collect();
             serde_json::json!({"fields":keys,"required":params["required"]})
         };
         signatures.insert(name.into(), signature);
@@ -256,8 +263,7 @@ impl OpenAiCompatibleAdvisor {
     }
 
     fn official_endpoint(base: &str) -> bool {
-        base
-            .trim_end_matches('/')
+        base.trim_end_matches('/')
             .eq_ignore_ascii_case("https://api.openai.com/v1")
     }
 
@@ -277,7 +283,11 @@ impl OpenAiCompatibleAdvisor {
             return;
         }
         if let Some(fields) = body.as_object_mut() {
-            if fields.get("tools").and_then(serde_json::Value::as_array).is_some_and(Vec::is_empty) {
+            if fields
+                .get("tools")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(Vec::is_empty)
+            {
                 fields.remove("tools");
                 fields.remove("tool_choice");
             }
@@ -311,7 +321,9 @@ impl OpenAiCompatibleAdvisor {
     }
 
     fn strip_media_from_messages(body: &mut serde_json::Value) -> bool {
-        let Some(messages) = body.get_mut("messages").and_then(serde_json::Value::as_array_mut)
+        let Some(messages) = body
+            .get_mut("messages")
+            .and_then(serde_json::Value::as_array_mut)
         else {
             return false;
         };
@@ -641,10 +653,14 @@ impl OpenAiCompatibleAdvisor {
         max_output_tokens: Option<u32>,
         effort: Option<&str>,
     ) -> Result<String, AiProviderError> {
-        let limit = max_output_tokens.map(|n| n.clamp(
-            super::model::MIN_MAX_OUTPUT_TOKENS,
-            super::model::MAX_MAX_OUTPUT_TOKENS,
-        )).unwrap_or(self.budget.max_output_tokens);
+        let limit = max_output_tokens
+            .map(|n| {
+                n.clamp(
+                    super::model::MIN_MAX_OUTPUT_TOKENS,
+                    super::model::MAX_MAX_OUTPUT_TOKENS,
+                )
+            })
+            .unwrap_or(self.budget.max_output_tokens);
         self.text_completion(messages, cancel, Some(limit), effort)
             .await
             .map(|(content, _)| content)
@@ -730,7 +746,12 @@ impl OpenAiCompatibleAdvisor {
                 status: 400 | 422, ..
             }) => {
                 let (content, usage) = self
-                    .text_completion(text_tool_fallback(fallback, &tools), cancel, max_output_tokens, None)
+                    .text_completion(
+                        text_tool_fallback(fallback, &tools),
+                        cancel,
+                        max_output_tokens,
+                        None,
+                    )
                     .await?;
                 return Ok(ToolReply {
                     usage,
@@ -828,7 +849,14 @@ impl OpenAiCompatibleAdvisor {
 
         if self.is_openai_api() {
             return self
-                .responses_tools(messages, tools, cancel, max_output_tokens, reasoning_effort, on_delta)
+                .responses_tools(
+                    messages,
+                    tools,
+                    cancel,
+                    max_output_tokens,
+                    reasoning_effort,
+                    on_delta,
+                )
                 .await;
         }
         let fallback = messages.clone();
@@ -1386,7 +1414,10 @@ impl OpenAiCompatibleAdvisor {
         if let Some(limit) = max_tokens {
             payload["max_tokens"] = serde_json::json!(limit);
         }
-        if let Some(effort) = body.get("reasoning_effort").filter(|_| self.is_openai_api()) {
+        if let Some(effort) = body
+            .get("reasoning_effort")
+            .filter(|_| self.is_openai_api())
+        {
             payload["reasoning_effort"] = effort.clone();
         }
         if strict_json {
@@ -1481,7 +1512,11 @@ impl OpenAiCompatibleAdvisor {
         };
         match status {
             401 | 403 => AiProviderError::Auth(format!("HTTP {status}：{detail}")),
-            429 if matches!(detail.as_str(), "insufficient_quota" | "billing_hard_limit_reached") => {
+            429 if matches!(
+                detail.as_str(),
+                "insufficient_quota" | "billing_hard_limit_reached"
+            ) =>
+            {
                 AiProviderError::Http { status, detail }
             }
             429 => AiProviderError::RateLimited {
@@ -1521,8 +1556,15 @@ fn provider_error_code(body: &[u8]) -> Option<String> {
         ("tools" | "tool_choice", _) | (_, "invalid_function_parameters") => {
             Some("invalid_tool_definition".into())
         }
-        ("reasoning_effort" | "temperature" | "max_tokens" | "max_completion_tokens"
-        | "messages" | "model", _) => Some(format!("invalid_param_{field}")),
+        (
+            "reasoning_effort"
+            | "temperature"
+            | "max_tokens"
+            | "max_completion_tokens"
+            | "messages"
+            | "model",
+            _,
+        ) => Some(format!("invalid_param_{field}")),
         _ => None,
     }
 }

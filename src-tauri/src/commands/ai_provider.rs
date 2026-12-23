@@ -114,9 +114,15 @@ pub async fn ai_provider_models(
     let client =
         OpenAiCompatibleAdvisor::new(config.clone(), key).map_err(|e| invalid(e.user_message()))?;
     if !saved {
-        return client.list_models().await.map_err(|e| OpsError::new("io", e.code()));
+        return client
+            .list_models()
+            .await
+            .map_err(|e| OpsError::new("io", e.code()));
     }
-    let catalog = client.list_saved_models().await.map_err(|e| OpsError::new("io", e.code()))?;
+    let catalog = client
+        .list_saved_models()
+        .await
+        .map_err(|e| OpsError::new("io", e.code()))?;
     let conn = state.db.open().map_err(store_error)?;
     db::save_model_catalog(&conn, &config, &catalog).map_err(store_error)?;
     Ok(catalog.ids)
@@ -237,7 +243,10 @@ pub async fn ai_provider_save(
     if !config.enabled {
         config.is_default = false;
     }
-    let new_key = request.api_key.as_deref().is_some_and(|key| !key.trim().is_empty());
+    let new_key = request
+        .api_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty());
     db::save_provider_config(&conn, &config, new_key).map_err(store_error)?;
     if config.is_default {
         db::set_default_provider(&conn, &config.id).map_err(store_error)?;

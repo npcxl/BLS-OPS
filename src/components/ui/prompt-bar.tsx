@@ -1,3 +1,5 @@
+import { nativeReady } from "@/platform/macos/bridge";
+import { pickRows } from "@/platform/macos/pickers";
 /*
  * 官方 React Bits Prompt Bar（PromptBar-TS-TW）。
  * https://reactbits.dev/micro/prompt-bar
@@ -1085,6 +1087,14 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
                 setDismissed(true);
+                if (!modelOpen && renderModelMenu && nativeReady() && pickRows(
+                  modelButtonRef.current, t("搜索模型…"),
+                  models.map(item => ({
+                    label: item.name, hint: item.tag, checked: model?.key === item.key,
+                    keywords: item.key.split("::").pop(),
+                    select: () => { latest.current.onModelChange?.(item); focusInput(); },
+                  })), [{label: t("全部模型与配置…"), select: () => setModelOpen(true)}],
+                )) return;
                 if (!modelOpen && !renderModelMenu && models.length && choiceMenu(
                   modelButtonRef.current,
                   models.map(item => ({

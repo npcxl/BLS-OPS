@@ -1,9 +1,11 @@
+import { onMac } from "@/platform/macos/bridge";
 import type { ComponentProps } from "react";
 import { Notification } from "konsta/react";
 import { cn } from "@/lib/cn";
 
 /** Konsta notification layout, hosted by the caller at its existing position. */
 export function NotificationSurface({ className, ...props }: ComponentProps<"div">) {
+  if (onMac()) return <div className={className} {...props} />;
   return (
     <Notification
       {...{ ios: true }}

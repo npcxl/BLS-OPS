@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useNameInput } from "@/platform/macos/inputs";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Field, Modal, fieldClass } from "@/components/ui/modal";
@@ -22,6 +23,15 @@ export function SaveQueryDialog({
     if (open) setName(initialName);
   }, [initialName, open]);
 
+  const identity = useMemo(() => open ? {initialName} : null, [open,initialName]);
+  const sheet = useNameInput(identity, {
+    title: t("保存查询"), hint: t("查询名称"), confirm: t("保存"), cancel: t("取消"), value: initialName,
+  }, async value => {
+    if (!value.trim() || value.length > 120) { setName(value.slice(0,120)); return false; }
+    onConfirm(value.trim());
+    return true;
+  },onCancel);
+  if (sheet) return null;
   const submit = () => {
     const trimmed = name.trim();
     if (trimmed) onConfirm(trimmed);

@@ -1,3 +1,4 @@
+import { watchFind, findEvent } from "./find";
 import { useActivityStore } from "@/stores/activity-store";
 import { selectSegment, sizeSegment } from "./segments";
 import { watchTransfers } from "./transfers";
@@ -48,7 +49,9 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   const hasSide = work || hasContextSidebar(module);
   const zh = locale.startsWith("zh");
   const handle = useRef<(value: string) => void>(() => {});
+  useEffect(watchFind, []);
   handle.current = (value) => {
+    if (value.startsWith("findQuery:") || value.startsWith("findClose:")) return findEvent(value);
     const [key, arg, motion, accent] = value.split(":");
     const ops = useWorkbenchStore.getState(),
       chat = useExtremeStore.getState();

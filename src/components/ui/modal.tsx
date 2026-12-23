@@ -1,3 +1,4 @@
+import { onMac } from "@/platform/macos/bridge";
 import { NotificationSurface } from "@/components/ui/notification-surface";
 import { useCallback, useId, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -143,7 +144,7 @@ export function Modal({
           "rounded-panel",
           bare ? "dialog-plain" : "glass-panel-strong",
           className,
-          exiting
+          onMac() ? undefined : exiting
             ? "opacity-0 translate-y-2 scale-[0.985] transition-[opacity,transform] duration-150 ease-out"
             : "overlay-enter",
         )}

@@ -64,13 +64,14 @@ export function useCalendarDateInput() {
   };
 }
 
-export function useNameInput(identity: object, input: Input & { value: string },
+export function useNameInput(identity: object | null, input: Input & { value: string },
   accept: (text: string) => Promise<boolean>, cancel: () => void) {
   const [fallback, setFallback] = useState(false);
   const current = useRef({ input, accept, cancel });
   current.current = { input, accept, cancel };
-  const enabled = nativeReady() && !fallback;
+  const enabled = !!identity && nativeReady() && !fallback;
   useEffect(() => {
+    if (!identity) setFallback(false);
     if (!enabled) return;
     let alive = true;
     void Promise.resolve().then(async () => {

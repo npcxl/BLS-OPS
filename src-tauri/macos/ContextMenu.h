@@ -20,14 +20,7 @@
         if ([r[@"symbol"] length]) i.image = symbol(r[@"symbol"], i.title);
 
         i.state = [r[@"checked"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
-        if (danger && title.length) {
-            NSColor *color = disabled ? NSColor.tertiaryLabelColor : NSColor.systemRedColor;
-            NSDictionary *attrs = @{
-                NSForegroundColorAttributeName: color,
-                NSFontAttributeName: [NSFont menuFontOfSize:0],
-            };
-            i.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:attrs];
-        }
+        if (danger && !i.image) i.image = symbol(@"exclamationmark.triangle", title);
         if ([r[@"children"] count]) i.submenu = [self popupItems:r[@"children"]];
         [menu addItem:i];
     }

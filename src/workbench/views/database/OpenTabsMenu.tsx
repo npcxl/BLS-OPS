@@ -1,3 +1,4 @@
+import { pickRows } from "@/platform/macos/pickers";
 /**
  * 标签条右侧的「更多」（⋯）入口。
  *
@@ -106,6 +107,10 @@ export function OpenTabsMenu({
   };
 
   const openPanel = () => {
+    if (pickRows(buttonRef.current, t("标签列表"), items.map(item => ({
+      label: item.title, hint: item.database ?? undefined, keywords: item.objectName,
+      checked: item.id === activeId, select: () => choose(item),
+    })), [{ label:t("新建查询"), select:onNewQuery }])) return;
     setSearch("");
     const index = items.findIndex((item) => item.id === activeId);
     setCursor(index >= 0 ? index : 0);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { macMenu, menuEvent, native, nativeReady } from "./bridge";
+import { pickRows } from "./pickers";
+import { deliver, macMenu, menuEvent, native, nativeReady } from "./bridge";
 import { watchLayout } from "./layout";
 import { fileKey, mayPreview } from "./files";
 import { updateMonitor } from "./monitor";
@@ -117,13 +118,30 @@ describe("native UI isolation", () => {
       nav.remove();
     }
   });
-  it("leaves permission descriptions and danger options in React", () => {
+  it("sends descriptions, warnings and menu state to AppKit without React nodes", () => {
     platform("Macintosh");
     const button = document.createElement("button");
-    for (const option of [{ description: "scope" }, { tone: "danger" as const }]) {
-      expect(simpleMenu(button, [{ value: "a", label: "A", ...option }], "a", vi.fn(), vi.fn())).toBe(false);
-    }
-    expect(invoke).not.toHaveBeenCalled();
+    expect(simpleMenu(button, [
+      {value:"a",label:"A",description:"scope",icon:"moon"},
+      {value:"b",label:"B",tone:"danger",disabled:true,separatorBefore:true},
+    ], "a", vi.fn(), vi.fn())).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("mac_ui", {payload:expect.objectContaining({kind:"context", rows:[
+      expect.objectContaining({subtitle:"scope",checked:true}),
+      expect.objectContaining({separator:true}),
+      expect.objectContaining({disabled:true, danger:true, symbol:"exclamationmark.triangle"}),
+    ]})});
+  });
+  it("ignores delayed native picker actions for unmounted controls", async () => {
+    platform("Macintosh");
+    const choose = vi.fn();
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    expect(pickRows(anchor, "Find", [{label:"Model",select:choose}], [])).toBe(true);
+    const args = vi.mocked(invoke).mock.calls[0][1] as {payload:{token:string}};
+    anchor.remove();
+    deliver(args.payload.token + ":0");
+    await Promise.resolve();
+    expect(choose).not.toHaveBeenCalled();
   });
   it("delivers a native menu selection once and never dispatches disabled actions", async () => {
     platform("Macintosh");

@@ -51,16 +51,19 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @implementation OpsPanel
 - (BOOL)canBecomeKeyWindow { return YES; }
 @end
+#import "Pickers.h"
+#import "FindBar.h"
 @interface OpsShell : NSObject <NSToolbarDelegate,NSSearchFieldDelegate,NSTableViewDataSource,NSTableViewDelegate,NSWindowDelegate,NSMenuDelegate>
 @property(weak) NSWindow *window;
 @property(strong) OpsRail *rail;
+@property(strong) OpsFindBar *find;
 @property(strong) NSMutableDictionary<NSString *, NSSegmentedControl *> *segmentControls;
 @property(strong) NSMutableDictionary<NSString *, NSView *> *segmentHosts;
 @property(strong) OpsSelectionMenu *selection;
 @property(strong) NSStatusItem *status;
 @property(copy) NSDictionary *state, *monitor;
 @property(strong) NSPanel *panel, *preview;
-@property(strong) NSPopover *banner;
+@property(strong) NSPopover *banner, *picker;
 @property(strong) NSTimer *bannerTimer;
 @property(strong) NSSearchField *field;
 @property(strong) NSTextField *countLabel, *emptyLabel;
@@ -807,6 +810,20 @@ static OpsShell *shell;
 }
 - (BOOL)update:(NSDictionary *)d {
     NSString *kind = d[@"kind"];
+    if ([kind isEqual:@"findStart"]) {
+        if (_window.attachedSheet || _panel || ![d[@"token"] length]) return NO;
+        [_find closeFind];
+        _find = [OpsFindBar new];
+        [_find open:_window data:d chinese:_zh];
+        return YES;
+    }
+    if ([kind isEqual:@"findCount"]) { [_find result:d]; return YES; }
+    if ([kind isEqual:@"findEnd"] && [_find.token isEqual:d[@"token"]]) { [_find closeFind]; return YES; }
+    if ([kind isEqual:@"picker"]) {
+        [_picker close];
+        _picker = opsPresentPicker(_window,d);
+        return _picker != nil;
+    }
     if ([kind isEqual:@"state"]) {
         _state = d;
         _window.documentEdited = [d[@"edited"] boolValue];

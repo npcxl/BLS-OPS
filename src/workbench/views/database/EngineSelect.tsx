@@ -1,3 +1,4 @@
+import { choiceMenu } from "@/platform/macos/controls";
 /**
  * 数据库类型选择卡（连接表单顶部）。
  *
@@ -130,7 +131,15 @@ export function EngineSelect({
           aria-expanded={open}
           aria-haspopup="listbox"
           aria-controls={open ? listId : undefined}
-          onClick={onToggle}
+          onClick={() => {
+            if (!open && choiceMenu(buttonRef.current, choices.map(choice => ({
+              label: [choice.product,versionBadge(choice)].filter(Boolean).join(" "),
+              checked: choice.id === engine, subtitle: t(choice.note),
+              symbol: choice.implementation === "implemented" ? "cylinder" : "clock",
+              select: () => { onSelect(choice.id); buttonRef.current?.focus(); },
+            })), onToggle)) return;
+            onToggle();
+          }}
           className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left hover:bg-surface-hover/60"
         >
           <span className="grid size-8 shrink-0 place-items-center rounded-[8px] border border-line bg-surface-1">

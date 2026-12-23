@@ -1,3 +1,5 @@
+import { pickUsage } from "@/platform/macos/pickers";
+import { nativeReady } from "@/platform/macos/bridge";
 import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -65,6 +67,31 @@ export function ContextUsageButton({
           aria-haspopup="menu"
           onClick={(event) => {
             event.stopPropagation();
+            if (nativeReady() && pickUsage(event.currentTarget, {
+              lines: [
+                usageSummary,
+                ...(data?.items.map(item => item.label + " · " + item.tokens.toLocaleString()) ?? []),
+                ...(usage ? [(total > usage.budget ? t("超出输入预算") : t("剩余输入预算")) + " · " + Math.abs(usage.budget-total).toLocaleString()] : []),
+                ...(historyOnly ? [t("仅估算当前预算内保留的对话和结果摘要，不含当时的系统提示和完整工具返回。")] : []),
+                ...(usage && !historyOnly ? [t("工具调用 {{n}} 次", { n: usage.toolCalls })] : []),
+                ...(usage && !historyOnly && usage.report.beforeTokens > total ?
+                  [t("本轮压缩节省约 {{n}} Token", { n:(usage.report.beforeTokens-total).toLocaleString() })] : []),
+              ],
+              percent: usage ? usagePercent : undefined,
+              scope: t("上下文范围"), length: t("上下文长度"),
+              modes: (["session","only","picked"] as const).map(mode => ({
+                label: mode === "session" ? t("当前会话") : mode === "only" ? t("仅本条") : t("自选"),
+                checked: contextMode === mode, select: () => onContextModeChange(mode),
+              })),
+              budgets: onBudgetChange ? [null,...budgets].map(value => ({
+                label: value ? formatTokens(value) : t("自动") + (contextWindow ? " · " + formatTokens(contextWindow) : ""),
+                checked: (budget ?? null) === value, select: () => onBudgetChange(value),
+              })) : [],
+              extra: [
+                ...(onNewWorkspace && !busy ? [{label:t("新开干净上下文"), select:onNewWorkspace}] : []),
+                ...(onClearContext && hasContext && !busy ? [{label:t("清空对话"), select:onClearContext}] : []),
+              ],
+            })) return;
             keyboard.current = event.detail === 0;
             setUsageOpen((value) => !value);
           }}

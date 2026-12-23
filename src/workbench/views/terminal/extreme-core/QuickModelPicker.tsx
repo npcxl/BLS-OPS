@@ -1,3 +1,4 @@
+import { nativeReady } from "@/platform/macos/bridge";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronRight } from "@/components/icons";
@@ -103,7 +104,7 @@ export function QuickModelPicker({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [mode, setMode] = useState<"quick" | "all">("quick");
+  const [mode, setMode] = useState<"quick" | "all">(() => nativeReady() ? "all" : "quick");
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
   const searchWrapRef = useRef<HTMLDivElement>(null);

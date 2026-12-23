@@ -1,3 +1,4 @@
+import { pickRows } from "@/platform/macos/pickers";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { CredentialRecord } from "@/api/ops-api";
@@ -123,7 +124,16 @@ export function CredentialPicker({value, username, host, label, noneLabel, onCha
           <button type="button" aria-label={label ?? t("Credential")} aria-haspopup="dialog"
             aria-expanded={open} disabled={draft!==null}
             title={selected ? `${selected.name} · ${selected.username}` : undefined}
-            onClick={()=>{setQuery("");setOpen(true);}}
+            onClick={event => {
+              if (pickRows(event.currentTarget, t("Select credential"), choices.map(c => ({
+                label: c.name, hint: [c.username, t(c.credential_type === "private_key" ? "Private key" : "Password")].join(" · "),
+                checked: c.id === value, select: () => choose(c.id),
+              })), [
+                {label: noneLabel ?? t("No credential"), select: () => choose("")},
+                {label: t("Enter now and save credential"), select: create},
+              ])) return;
+              setQuery(""); setOpen(true);
+            }}
             className={cn(controlBase,"flex h-[30px] items-center gap-2 border-line px-2 text-left text-12")}>
             <KeyRound size={13} className="shrink-0 text-fg-subtle" />
             <span className={cn("min-w-0 flex-1 truncate",!selected&&"text-fg-subtle")}>

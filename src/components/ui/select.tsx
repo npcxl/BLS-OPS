@@ -299,7 +299,7 @@ export function Select({
   const openMenu = () => {
     if (disabled) return;
     if (permissionChoices && permissionMenu(buttonRef.current, options, value, i => choose(i), openWebMenu)) return;
-    if (!renderValue && tone === "default" && simpleMenu(buttonRef.current, options, value, i => choose(i), openWebMenu)) return;
+    if (simpleMenu(buttonRef.current, options, value, i => choose(i), openWebMenu)) return;
     openWebMenu();
   };
   const openWebMenu = () => {

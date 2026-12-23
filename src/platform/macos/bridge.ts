@@ -26,7 +26,7 @@ export function request(kind: string, data = {}): Promise<string> {
       requests.delete(token);
       resolve(reply);
     };
-    const timer = ["alert", "updateAlert", "dateInput", "nameInput"].includes(kind) ? undefined : window.setTimeout(() => done(""), 60000);
+    const timer = ["alert", "updateAlert", "dateInput", "nameInput", "picker"].includes(kind) ? undefined : window.setTimeout(() => done(""), 60000);
     requests.set(token, done);
     void native(kind, { ...data, token }).then((ok) => {
       if (!ok) done("");

@@ -9,7 +9,14 @@ export function materialDescription() {
     : "Use system materials and respect Reduce Transparency.";
 }
 
-// Rich descriptions, model/brand icons, and permission warnings stay in the existing picker.
+// React elements never cross IPC. Use semantic symbols where available.
+function optionSymbol(o: SelectOption) {
+  if (o.tone === "danger" || o.tone === "warning") return "exclamationmark.triangle";
+  if (!o.icon) return undefined;
+  const symbols: Record<string,string> = { system:"desktopcomputer", dark:"moon", light:"sun.max",
+    readonly:"lock", full:"exclamationmark.shield", ask:"shield", manage:"gearshape" };
+  return symbols[o.value];
+}
 export function simpleMenu(
   button: HTMLElement | null,
   options: readonly SelectOption[],
@@ -17,22 +24,16 @@ export function simpleMenu(
   choose: (index: number) => void,
   fallback: () => void,
 ) {
-  if (
-    !nativeReady() ||
-    !button ||
-    !options.length ||
-    options.some(
-      (o) => o.icon || o.description || (o.tone && o.tone !== "default"),
-    )
-  )
-    return false;
+  if (!nativeReady() || !button || !options.length) return false;
   const rect = button.getBoundingClientRect();
   void macMenu(
     options.flatMap((o, index) => [
       ...(o.separatorBefore ? [{ separator: true }] : []),
       {
         label: o.label,
-        subtitle: o.hint,
+        subtitle: [o.description, o.hint].filter(Boolean).join(" · "),
+        danger: o.tone === "danger",
+        symbol: optionSymbol(o),
         disabled: o.disabled,
         checked: o.value === selected,
         onSelect: () => {

@@ -1,3 +1,4 @@
+import { choiceMenu } from "@/platform/macos/controls";
 import {
   useCallback,
   useEffect,
@@ -61,6 +62,13 @@ export function WorkspaceOpenTabsButton({
     }
     const activeIndex = tabs.findIndex((item) => item.id === activeTab);
     setCursor(activeIndex >= 0 ? activeIndex : 0);
+    const closable = tabs.filter(item => item.onClose);
+    if (choiceMenu(buttonRef.current, [
+      ...tabs.map(item => ({ label: item.label, checked: item.id === activeTab,
+        disabled: item.disabled, subtitle: item.title, select: () => choose(item.id) })),
+      ...closable.map((item,i) => ({label: t("关闭标签") + " · " + item.label, symbol: "xmark",
+        separatorBefore: i === 0, select: () => item.onClose?.()})),
+    ], () => setOpen(true))) return;
     setOpen(true);
   };
 

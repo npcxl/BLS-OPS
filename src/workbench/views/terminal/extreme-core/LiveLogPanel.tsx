@@ -1,3 +1,4 @@
+import { onMac } from "@/platform/macos/bridge";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Pause, Play, Search, Square } from "@/components/icons";
@@ -143,6 +144,7 @@ export function LiveLogPanel({
 
       <div
         ref={listRef}
+        data-mac-log={onMac() ? "" : undefined}
         role="log"
         data-selectable=""
         aria-live={paused ? "off" : "polite"}

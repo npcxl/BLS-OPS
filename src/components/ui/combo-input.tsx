@@ -1,3 +1,4 @@
+import { choiceMenu } from "@/platform/macos/controls";
 /**
  * 可输入下拉（combobox）：文本输入框 + 候选列表。
  *
@@ -154,6 +155,15 @@ export function ComboInput({
 
   const openMenu = (nextFilter: string) => {
     if (disabled) return;
+    if (!nextFilter && choiceMenu(inputRef.current, options.map(option => ({
+      label: option.label, checked: option.value === value,
+      subtitle: typeof option.hint === "string" ? option.hint : option.title,
+      select: () => {
+        if (onPick) onPick(option);
+        else onChange(option.value);
+        inputRef.current?.focus();
+      },
+    })), () => setOpen(true))) return;
     setFilter(nextFilter);
     const index = options.findIndex(
       (option) =>

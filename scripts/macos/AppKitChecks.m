@@ -227,7 +227,7 @@ int main() {
     ]];
     NSMenu *outputMenu = taskMenu.itemArray.firstObject.submenu;
     assert(outputMenu.itemArray.firstObject.state == NSControlStateValueOn);
-    assert(taskMenu.itemArray[1].separatorItem && taskMenu.itemArray.lastObject.attributedTitle.length);
+    assert(taskMenu.itemArray[1].separatorItem && [taskMenu.itemArray.lastObject.title isEqual:@"删除对话"]);
     [outputMenu performActionForItemAtIndex:0];
     assert([events.lastObject isEqual:@"context:task:2"]);
     assert(([shell update:@{@"kind":@"search",@"token":@"test",@"rows":@[@{@"id":@"settings",@"title":@"设置",@"category":@"OPS",@"match":@"设置"}]}]));
@@ -337,6 +337,36 @@ int main() {
     assert(w.firstResponder == previous);
     [shell.bannerTimer fire];
     assert(!shell.banner && !shell.bannerTimer);
+    assert(([shell update:@{@"kind":@"picker",@"token":@"pick",@"x":@100,@"y":@110,@"width":@60,@"height":@32,
+        @"search":@"Search",@"empty":@"None", @"rows":@[@{@"id":@"0",@"label":@"First",@"match":@"First"},
+        @{@"id":@"1",@"label":@"Second",@"match":@"Second 第二"}],@"buttons":@[@{@"id":@"all",@"label":@"All"}]}]));
+    OpsPicker *vc = (id)shell.picker.contentViewController;
+    assert([vc.table isKindOfClass:NSTableView.class] && vc.table.numberOfRows == 2);
+    assert(NSWidth(vc.view.frame) > 325 && NSHeight(vc.view.frame) > 120);
+    vc.field.stringValue = @"第二";
+    [vc controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:vc.field]];
+    assert(vc.table.numberOfRows == 1 && vc.table.selectedRow == 0);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    [vc chooseRow:nil];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    assert([events containsObject:@"reply:pick:1"]);
+    assert(([shell update:@{@"kind":@"picker",@"token":@"meter",@"x":@220,@"y":@250,@"width":@24,@"height":@24,
+        @"lines":@[@"Budget"],@"percent":@26,@"modes":@[@"A",@"B",@"C"],@"mode":@1,@"scope":@"Scope"}]));
+    OpsPicker *usage = (id)shell.picker.contentViewController;
+    assert([usage.view.subviews.lastObject isKindOfClass:NSSegmentedControl.class]);
+    [shell.picker close];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    assert([events containsObject:@"reply:meter:cancel"]);
+    NSUInteger accessories = w.titlebarAccessoryViewControllers.count;
+    assert(([shell update:@{@"kind":@"findStart",@"token":@"testFind"}]));
+    assert(w.titlebarAccessoryViewControllers.count == accessories+1);
+    shell.find.search.stringValue = @"test";
+    [shell.find request:0];
+    assert([events containsObject:@"findQuery:testFind:1:0:test"]);
+    [shell.find result:@{@"token":@"testFind",@"revision":@1,@"index":@1,@"total":@3}];
+    assert([shell.find.counter.stringValue isEqual:@"1 / 3"]);
+    [shell.find closeFind];
+    assert(w.titlebarAccessoryViewControllers.count == accessories);
     checkSwitch(w);
     [w orderOut:nil];
     NSLog(@"AppKit checks complete");

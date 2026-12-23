@@ -20,7 +20,10 @@ import { updateMonitor } from "./monitor";
 import { watchLayout } from "./layout";
 import { monitorSearch, registerActions, searchEvent } from "./search";
 import type { PaletteAction } from "@/workbench/command-palette";
+import type { NavModule } from "@/workbench/types";
 import "./mac.css";
+
+const GO_MODULES = new Set<NavModule>(["ssh", "services", "logs", "database", "projects"]);
 
 export function MacShell({ actions }: { actions: PaletteAction[] }) {
   const [listening, setListening] = useState(false);
@@ -64,6 +67,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         "settings",
         "history",
         "ssh",
+        "go",
         "monitor",
         "sidebar",
         "panel",
@@ -134,6 +138,12 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
       case "ssh":
         exit();
         ops.openTab({ id: crypto.randomUUID(), type: "terminal", title: zh ? "新建终端" : "New Terminal" });
+        break;
+      case "go":
+        if (GO_MODULES.has(arg as NavModule)) {
+          exit();
+          ops.openModuleTab(arg as NavModule);
+        }
         break;
       case "monitor":
         monitorSearch();

@@ -73,6 +73,8 @@ export default {
   'No entries under "Servers" on the left yet — add a server first.':
     "左侧“服务器”下还没有条目 —— 请先添加一台服务器。",
   "Preview failed": "预览失败",
+  "Quick Look": "快速查看",
+  Share: "共享",
 
   "Discovering…": "发现中…",
   "Project categories": "项目分类",

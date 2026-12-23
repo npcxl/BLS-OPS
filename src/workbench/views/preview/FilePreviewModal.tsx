@@ -5,10 +5,14 @@ import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   Download,
+  Eye,
   Loader2,
   Pencil,
+  Upload,
   X,
 } from "@/components/icons";
+import { native, nativeReady } from "@/platform/macos/bridge";
+import { mayPreview, previewRemoteFile } from "@/platform/macos/files";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
@@ -200,6 +204,21 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
   const kind = fileKind({ name, kind: "file" });
   /** 本地文件的"路径"就是它自己的名字；远程才有绝对路径。 */
   const location = remote?.path ?? t("本地文件（未上传）");
+  const isMacNative = nativeReady();
+  const quickLookEntry = remote
+    ? {
+        name,
+        path: remote.path,
+        kind: "file" as const,
+        size,
+        hidden: name.startsWith("."),
+      }
+    : null;
+  const canQuickLook = Boolean(isMacNative && remote && quickLookEntry && mayPreview(quickLookEntry));
+  const shareText =
+    isMacNative && state.status === "ready" && state.result.model.kind === "text" && state.result.model.text.length > 0
+      ? state.result.model.text
+      : null;
 
   return createPortal(
     <div
@@ -234,6 +253,26 @@ export default function FilePreviewModal({ sessionId, target, source, onClose, o
               {location} · {formatSize(size)} · {t(kind.label)}
             </p>
           </div>
+          {canQuickLook && remote && quickLookEntry && (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void previewRemoteFile(remote.sessionId, quickLookEntry)}
+            >
+              <Eye size={12} />
+              {t("Quick Look")}
+            </Button>
+          )}
+          {shareText && (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void native("share", { text: shareText })}
+            >
+              <Upload size={12} />
+              {t("Share")}
+            </Button>
+          )}
           {/* 本地文件已经在用户机器上，没有"下载"这回事。 */}
           {remote && (
             <Button

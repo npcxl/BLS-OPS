@@ -21,7 +21,7 @@ export function mayPreview(file: RemoteFileEntry) {
 }
 const label = (en: string, zh: string) => (i18n.language.startsWith("zh") ? zh : en);
 let reading = false;
-async function preview(sessionId: string, file: RemoteFileEntry) {
+export async function previewRemoteFile(sessionId: string, file: RemoteFileEntry) {
   if (reading) return;
   const unavailable = () =>
     pushToast(
@@ -94,7 +94,7 @@ export function fileKey(
   if (!file) return false;
   if (!event.metaKey && key === " ") {
     event.preventDefault();
-    if (!event.repeat && !blocked()) void preview(sessionId, file);
+    if (!event.repeat && !blocked()) void previewRemoteFile(sessionId, file);
     return true;
   }
   if (event.metaKey && key === "i") {

@@ -16,6 +16,7 @@ import {
 import { createPortal } from "react-dom";
 import { OVERLAY_Z } from "@/components/ui/overlay";
 import { cn } from "@/lib/cn";
+import { nativeReady } from "@/platform/macos/bridge";
 
 export type TooltipSide = "top" | "bottom" | "left" | "right";
 
@@ -81,7 +82,20 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   }
 }
 
-export function Tooltip({
+export function Tooltip(props: TooltipProps) {
+  if (
+    nativeReady() &&
+    typeof props.label === "string" &&
+    props.label.length > 0 &&
+    isValidElement(props.children)
+  ) {
+    const child = props.children as ReactElement<{ title?: string }>;
+    return cloneElement(child, { title: child.props.title ?? props.label });
+  }
+  return <DomTooltip {...props} />;
+}
+
+function DomTooltip({
   label,
   side = "top",
   children,

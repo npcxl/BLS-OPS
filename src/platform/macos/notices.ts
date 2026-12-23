@@ -13,8 +13,9 @@ export function dismissMacNotice(id?: string) {
   void native("dismissNotice", id ? { id } : {});
 }
 export function macNotice(payload: DesktopNotificationPayload, fallback: () => void) {
-  if (!nativeReady() || !payload.id.startsWith("extreme-")) return false;
+  if (!nativeReady()) return false;
   const zh = i18n.language.startsWith("zh");
+  const isExtreme = payload.id.startsWith("extreme-");
   const approval = payload.id.startsWith("extreme-approval-");
   const actionable = payload.buttons?.some(b => b.key === "allow") && payload.buttons.some(b => b.key === "deny");
   dismissMacNotice(payload.id);
@@ -24,10 +25,13 @@ export function macNotice(payload: DesktopNotificationPayload, fallback: () => v
   deliveries.set(payload.id, { token, payload, fallback });
   // Don't put command output, passwords, or entire AI responses on the lock screen.
   const status = payload.tone === "danger" ? (zh ? "任务失败" : "Task failed") : (zh ? "任务已完成" : "Task completed");
+  if (!document.hasFocus() && (isExtreme || approval || payload.tone === "danger")) {
+    void native("attention");
+  }
   void native("notice", {
     id: payload.id, token, zh, approval,
-    title: approval ? payload.title : status,
-    body: approval ? payload.body : payload.title,
+    title: approval || !isExtreme ? payload.title : status,
+    body: approval || !isExtreme ? (payload.body ?? "") : payload.title,
   }).then(ok => { if (!ok) noticeAction("fallback", token); });
   return true;
 }

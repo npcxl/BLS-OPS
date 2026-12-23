@@ -97,7 +97,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @property(strong) NSURL *cache;
 @property(strong) QLPreviewView *quick;
 @property(strong) NSMutableDictionary<NSString *,NSView *> *surfaces;
-@property(strong) NSMenu *appMenu;
+@property(strong) NSMenu *appMenu, *viewMenu, *goMenu;
 @property(copy) NSDictionary *frames;
 @property BOOL paused;
 @property BOOL ready;
@@ -158,7 +158,8 @@ static OpsShell *shell;
     }
     if ([key isEqual:@"pause"]) { _paused = !_paused; return; }
     if ([key isEqual:@"quit"]) { emitOps(key); return; }
-    if ([key isEqual:@"show"] || [@[@"chat",@"monitor",@"ssh",@"security",@"automations",@"new",@"search",@"settings",@"work",@"ops"] containsObject:key]) emitOps(@"show");
+    if ([key isEqual:@"fullscreen"]) { [_window toggleFullScreen:nil]; return; }
+    if ([key isEqual:@"show"] || [key hasPrefix:@"go:"] || [@[@"chat",@"monitor",@"ssh",@"security",@"automations",@"new",@"search",@"settings",@"work",@"ops"] containsObject:key]) emitOps(@"show");
     if ([key isEqual:@"show"]) return;
     if ([key isEqual:@"pin"]) {
         _window.level = _window.level == NSFloatingWindowLevel ? NSNormalWindowLevel : NSFloatingWindowLevel;
@@ -391,6 +392,92 @@ static OpsShell *shell;
     NSMenuItem *guard = [self item:@"protect" label:_zh?@"敏感操作验证身份":@"Verify Identity for Sensitive Actions"];
     guard.state = [NSUserDefaults.standardUserDefaults boolForKey:protectionKey];
     [_appMenu addItem:guard];
+
+    if (NSApp.mainMenu) {
+        if (!_viewMenu) {
+            _viewMenu = [NSMenu new];
+            _viewMenu.title = _zh ? @"显示" : @"View";
+            NSMenuItem *viewRoot = [[NSMenuItem alloc] initWithTitle:_viewMenu.title action:nil keyEquivalent:@""];
+            viewRoot.submenu = _viewMenu;
+            [NSApp.mainMenu insertItem:viewRoot atIndex:MIN(3, NSApp.mainMenu.numberOfItems)];
+        }
+        _viewMenu.title = _zh ? @"显示" : @"View";
+        _viewMenu.autoenablesItems = NO;
+        [_viewMenu removeAllItems];
+        NSMenuItem *sbItem = [self item:@"sidebar" label:[_state[@"sidebar"] boolValue]
+            ? [self text:@"Hide Sidebar" zh:@"收起侧栏"]
+            : [self text:@"Show Sidebar" zh:@"展开侧栏"]];
+        sbItem.keyEquivalent = @"s";
+        sbItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+        sbItem.enabled = [_state[@"hasSide"] boolValue];
+        [_viewMenu addItem:sbItem];
+        NSMenuItem *panelItem = [self item:@"panel" label:[_state[@"panel"] boolValue]
+            ? [self text:@"Hide Right Panel" zh:@"收起右侧面板"]
+            : [self text:@"Show Right Panel" zh:@"展开右侧面板"]];
+        panelItem.keyEquivalent = @"p";
+        panelItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+        panelItem.enabled = [_state[@"hasPanel"] boolValue];
+        [_viewMenu addItem:panelItem];
+        [_viewMenu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *viewThemeRoot = [[NSMenuItem alloc] initWithTitle:self.labels[@"theme"] action:nil keyEquivalent:@""];
+        viewThemeRoot.image = [self icon:@"theme"];
+        NSMenu *viewThemeMenu = [[NSMenu alloc] initWithTitle:self.labels[@"theme"]];
+        for (NSArray *pair in @[@[@"system",_zh?@"跟随系统":@"System"],@[@"light",_zh?@"浅色":@"Light"],@[@"dark",_zh?@"深色":@"Dark"]]) {
+            NSMenuItem *ti = [self item:[NSString stringWithFormat:@"theme:%@",pair[0]] label:pair[1]];
+            ti.state = [_state[@"theme"] isEqual:pair[0]] ? NSControlStateValueOn : NSControlStateValueOff;
+            [viewThemeMenu addItem:ti];
+        }
+        viewThemeRoot.submenu = viewThemeMenu;
+        [_viewMenu addItem:viewThemeRoot];
+        for (NSString *key in @[@"glass",@"pin"]) {
+            NSMenuItem *i = [self item:key label:nil];
+            i.state = [_state[key] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+            [_viewMenu addItem:i];
+        }
+        [_viewMenu addItem:NSMenuItem.separatorItem];
+        BOOL isFull = (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        NSMenuItem *fsItem = [self item:@"fullscreen" label:isFull
+            ? [self text:@"Exit Full Screen" zh:@"退出全屏幕"]
+            : [self text:@"Enter Full Screen" zh:@"进入全屏幕"]];
+        fsItem.keyEquivalent = @"f";
+        fsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+        [_viewMenu addItem:fsItem];
+
+        if (!_goMenu) {
+            _goMenu = [NSMenu new];
+            _goMenu.title = _zh ? @"前往" : @"Go";
+            NSMenuItem *goRoot = [[NSMenuItem alloc] initWithTitle:_goMenu.title action:nil keyEquivalent:@""];
+            goRoot.submenu = _goMenu;
+            [NSApp.mainMenu insertItem:goRoot atIndex:MIN(4, NSApp.mainMenu.numberOfItems)];
+        }
+        _goMenu.title = _zh ? @"前往" : @"Go";
+        _goMenu.autoenablesItems = NO;
+        [_goMenu removeAllItems];
+        NSMenuItem *goWork = [self item:@"work" label:nil];
+        goWork.state = isWork ? NSControlStateValueOn : NSControlStateValueOff;
+        [_goMenu addItem:goWork];
+        NSMenuItem *goOps = [self item:@"ops" label:nil];
+        goOps.state = !isWork ? NSControlStateValueOn : NSControlStateValueOff;
+        [_goMenu addItem:goOps];
+        [_goMenu addItem:NSMenuItem.separatorItem];
+        NSArray *goRows = @[
+            @[@"go:ssh", _zh?@"终端":@"Terminal", @"1"],
+            @[@"go:services", _zh?@"服务":@"Services", @"2"],
+            @[@"go:logs", _zh?@"日志":@"Logs", @"3"],
+            @[@"go:database", _zh?@"数据库":@"Database", @"4"],
+            @[@"go:projects", _zh?@"项目":@"Projects", @"5"]
+        ];
+        for (NSArray *row in goRows) {
+            NSMenuItem *gi = [self item:row[0] label:row[1]];
+            gi.keyEquivalent = row[2];
+            gi.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+            [_goMenu addItem:gi];
+        }
+        [_goMenu addItem:NSMenuItem.separatorItem];
+        for (NSString *key in @[@"new",@"chat",@"security",@"automations",@"search"]) {
+            [_goMenu addItem:[self item:key label:nil]];
+        }
+    }
 
 }
 - (void)refreshAppearance {
@@ -823,7 +910,7 @@ static OpsShell *shell;
     } completionHandler:nil];
 
     BOOL isError = [tone isEqual:@"error"] || [tone isEqual:@"warning"];
-    NSTimeInterval ttl = isError ? 5.5 : 3.2;
+    NSTimeInterval ttl = [d[@"brief"] boolValue] ? 1.5 : (isError ? 5.5 : 3.2);
     __weak OpsShell *weakSelf = self;
     _bannerTimer = [NSTimer scheduledTimerWithTimeInterval:ttl repeats:NO block:^(NSTimer *timer) {
         OpsShell *strong = weakSelf;
@@ -863,6 +950,32 @@ static OpsShell *shell;
     }
     [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
         NSString *res = (response == NSAlertFirstButtonReturn) ? @"ok" : @"cancel";
+        emitOps([NSString stringWithFormat:@"alert:%@:%@", token, res]);
+    }];
+}
+- (void)showUpdateAlert:(NSDictionary *)d {
+    if (!_window) {
+        emitOps([NSString stringWithFormat:@"alert:%@:later", d[@"token"] ?: @""]);
+        return;
+    }
+    NSString *token = [d[@"token"] isKindOfClass:NSString.class] ? d[@"token"] : @"";
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
+    alert.informativeText = [d[@"description"] isKindOfClass:NSString.class] ? d[@"description"] : @"";
+    NSString *installTitle = [d[@"install"] isKindOfClass:NSString.class] && [d[@"install"] length]
+        ? d[@"install"] : (_zh ? @"立即下载安装" : @"Download and install");
+    NSString *laterTitle = [d[@"later"] isKindOfClass:NSString.class] && [d[@"later"] length]
+        ? d[@"later"] : (_zh ? @"稍后提醒" : @"Remind me later");
+    NSString *notesTitle = [d[@"notes"] isKindOfClass:NSString.class] && [d[@"notes"] length]
+        ? d[@"notes"] : (_zh ? @"查看更新日志" : @"Release notes");
+    [alert addButtonWithTitle:installTitle];
+    NSButton *laterBtn = [alert addButtonWithTitle:laterTitle];
+    [alert addButtonWithTitle:notesTitle];
+    laterBtn.keyEquivalent = @"\033";
+    [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        NSString *res = response == NSAlertFirstButtonReturn ? @"install"
+            : response == NSAlertThirdButtonReturn ? @"notes" : @"later";
         emitOps([NSString stringWithFormat:@"alert:%@:%@", token, res]);
     }];
 }
@@ -985,6 +1098,9 @@ static OpsShell *shell;
         [picker showRelativeToRect:NSMakeRect(NSMidX(_window.contentView.bounds),NSMidY(_window.contentView.bounds),1,1) ofView:_window.contentView preferredEdge:NSRectEdgeMaxY];
     } else if ([kind isEqual:@"toast"]) [self showToast:d];
     else if ([kind isEqual:@"alert"]) [self showAlert:d];
+    else if ([kind isEqual:@"updateAlert"]) [self showUpdateAlert:d];
+    else if ([kind isEqual:@"attention"]) [NSApp requestUserAttention:NSInformationalRequest];
+    else if ([kind isEqual:@"edited"]) { if (_window) _window.documentEdited = [d[@"edited"] boolValue]; }
     else if ([kind isEqual:@"typeIcons"]) return opsIcons(d);
     else if ([kind isEqual:@"nameInput"] || [kind isEqual:@"dateInput"]) return opsInput(_window,d);
     else return systemAction(d,_zh);

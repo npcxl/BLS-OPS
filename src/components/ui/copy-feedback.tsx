@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CopyNoticeSurface } from "@/components/ui/copy-notice-surface";
+import { i18n } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
+import { native, nativeReady } from "@/platform/macos/bridge";
 
 /**
  * 复制反馈 —— 所有"点一下就复制"的结果视图共用这一份，**绝不各自写计时器**。
@@ -44,6 +46,14 @@ export function useCopyFeedback(timeoutMs: number = COPY_NOTICE_MS) {
   const notify = useCallback(
     (ok: boolean) => {
       clearTimer(); // 连续复制 → 重新计时
+      if (nativeReady()) {
+        void native("haptic", { align: false });
+        void native("toast", {
+          title: i18n.t(ok ? COPY_NOTICE_TEXT.ok : COPY_NOTICE_TEXT.error),
+          tone: ok ? "success" : "error",
+          brief: true,
+        });
+      }
       setStatus(ok ? "ok" : "error");
       timerRef.current = window.setTimeout(() => {
         setStatus("idle");
@@ -87,6 +97,7 @@ export function CopyNotice({
   label?: string;
 }) {
   const { t } = useTranslation();
+  if (nativeReady()) return null;
   return (
     <div
       aria-live="polite"

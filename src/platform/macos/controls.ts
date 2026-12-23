@@ -22,20 +22,24 @@ export function simpleMenu(
     !button ||
     !options.length ||
     options.some(
-      (o) => o.icon || o.description || o.hint || o.separatorBefore || (o.tone && o.tone !== "default"),
+      (o) => o.icon || o.description || (o.tone && o.tone !== "default"),
     )
   )
     return false;
   const rect = button.getBoundingClientRect();
   void macMenu(
-    options.map((o, index) => ({
-      label: o.label,
-      disabled: o.disabled,
-      checked: o.value === selected,
-      onSelect: () => {
-        if (button.isConnected) choose(index);
+    options.flatMap((o, index) => [
+      ...(o.separatorBefore ? [{ separator: true }] : []),
+      {
+        label: o.label,
+        subtitle: o.hint,
+        disabled: o.disabled,
+        checked: o.value === selected,
+        onSelect: () => {
+          if (button.isConnected) choose(index);
+        },
       },
-    })),
+    ]),
     { x: rect.left, y: rect.bottom + 3 },
   ).then((ok) => {
     if (!ok && button.isConnected) fallback();

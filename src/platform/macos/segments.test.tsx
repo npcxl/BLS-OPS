@@ -16,40 +16,63 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("dispatches terminal selection once and ignores stale or covered segments", async () => {
+it("keeps TerminalSegments, MacSegmentedControl, MacSegmentGroup and PageTabs unified with Windows", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const select = vi.fn();
-  function Switch() {
-    return <TerminalSegments labels={["输出", "终端"]} label="终端内容" onChange={select} value="output">
-      <div role="tablist" />
-    </TerminalSegments>;
-  }
+  const pickModel = vi.fn();
+  const pickFilter = vi.fn();
+  const chooseTab = vi.fn();
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   try {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 132, 28));
-    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation(() => host.querySelector("[data-terminal-switch-slot]"));
-    await act(async () => root.render(<Switch />));
-    expect(host.querySelector('[role="tablist"]')).toBeNull();
-    const [kind, data] = vi.mocked(native).mock.calls[0];
-    expect(kind).toBe("segments");
-    expect(data).toMatchObject({ labels: ["输出", "终端"], selected: 0 });
-    const token = String(data?.token);
-    selectSegment("old", "1");
-    selectSegment(token, "1");
-    hit.mockReturnValue(document.body);
-    await act(async () => syncSegments());
-    selectSegment(token, "1");
-    expect(host.querySelector('[role="tablist"]')).toBeNull();
-    expect(select).toHaveBeenCalledWith("manual");
-    expect(select).toHaveBeenCalledOnce();
+    await act(async () =>
+      root.render(
+        <>
+          <TerminalSegments labels={["输出", "终端"]} label="终端内容" onChange={vi.fn()} value="output">
+            <div role="tablist" data-terminal-tab />
+          </TerminalSegments>
+          <MacSegmentedControl
+            fullWidth
+            value="saved"
+            aria-label="模型分类"
+            onChange={pickModel}
+            options={[
+              { value: "saved", label: <span>已接入<span>1</span></span>, nativeLabel: "已接入 1" },
+              { value: "preset", label: <span>预设<span>16</span></span>, nativeLabel: "预设 16" },
+            ]}
+          />
+          <MacSegmentGroup value="all">
+            <button type="button" data-filter="run" aria-pressed={false} onClick={() => pickFilter("run")}>运行中</button>
+          </MacSegmentGroup>
+          <PageTabs
+            label="Scope"
+            value="all"
+            panelId="tasks"
+            onChange={chooseTab}
+            items={[{ id: "all", label: "All", count: 4 }, { id: "server", label: "Server" }]}
+          />
+        </>,
+      ),
+    );
+    expect(host.querySelector("[data-mac-segment-slot]")).toBeNull();
+    expect(host.querySelector("[data-terminal-switch-slot]")).toBeNull();
+    expect(host.querySelector("[data-terminal-tab]")).not.toBeNull();
+    expect(native).not.toHaveBeenCalled();
+
+    host.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1].click();
+    expect(pickModel).toHaveBeenCalledExactlyOnceWith("preset");
+
+    host.querySelector<HTMLButtonElement>('[data-filter="run"]')!.click();
+    expect(pickFilter).toHaveBeenCalledExactlyOnceWith("run");
+
+    host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click();
+    expect(chooseTab).toHaveBeenCalledExactlyOnceWith("server");
   } finally {
     act(() => root.unmount());
     host.remove();
   }
 });
 
-it("hosts multiple independent AppKit segment slots with disabled segments", async () => {
+it("keeps the NativeSegments bridge working for independent AppKit slots", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.mocked(native).mockClear();
   const first = vi.fn();
@@ -85,113 +108,6 @@ it("hosts multiple independent AppKit segment slots with disabled segments", asy
     selectSegment(tokenA, "2");
     expect(first).toHaveBeenCalledWith(2);
     expect(second).not.toHaveBeenCalled();
-  } finally {
-    act(() => root.unmount());
-    host.remove();
-  }
-});
-
-it("wires fullWidth JSX MacSegmentedControl and MacSegmentGroup onto AppKit", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.mocked(native).mockClear();
-  const pickModel = vi.fn();
-  const pickFilter = vi.fn();
-  const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
-  try {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(12, 24, 360, 40));
-    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(null);
-    await act(async () =>
-      root.render(
-        <>
-          <MacSegmentedControl
-            fullWidth
-            value="saved"
-            aria-label="模型分类"
-            onChange={pickModel}
-            options={[
-              { value: "saved", label: <span>已接入<span>1</span></span>, nativeLabel: "已接入 1" },
-              { value: "preset", label: <span>预设<span>16</span></span>, nativeLabel: "预设 16" },
-              { value: "free", label: <span>当前免费<span>24</span></span>, nativeLabel: "当前免费 24" },
-            ]}
-          />
-          <MacSegmentGroup value="all">
-            <button type="button" aria-pressed onClick={() => pickFilter("all")}><span>全部</span><span>5</span></button>
-            <button type="button" aria-pressed={false} onClick={() => pickFilter("run")}><span>运行中</span><span>2</span></button>
-          </MacSegmentGroup>
-        </>,
-      ),
-    );
-    const slots = host.querySelectorAll("[data-mac-segment-slot]");
-    let idx = 0;
-    hit.mockImplementation(() => slots[Math.floor(idx++ / 6)] ?? null);
-    await act(async () => syncSegments());
-    const calls = vi.mocked(native).mock.calls.filter(([kind, payload]) => kind === "segments" && Boolean((payload as { labels?: string[] })?.labels));
-    expect(calls.length).toBe(2);
-    expect(calls[0][1]).toMatchObject({ fullWidth: true, labels: ["已接入 1", "预设 16", "当前免费 24"], selected: 0 });
-    expect(calls[1][1]).toMatchObject({ labels: ["全部 5", "运行中 2"], selected: 0 });
-    idx = 0;
-    selectSegment(String((calls[0][1] as { token: string }).token), "2");
-    idx = 6;
-    selectSegment(String((calls[1][1] as { token: string }).token), "1");
-    expect(pickModel).toHaveBeenCalledWith("free");
-    expect(pickFilter).toHaveBeenCalledWith("run");
-  } finally {
-    act(() => root.unmount());
-    host.remove();
-  }
-});
-
-it("keeps seven choices native in narrow slots, even after IPC rejection", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
-  const pick = vi.fn();
-  try {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 90, 34));
-    vi.spyOn(document, "elementFromPoint").mockImplementation(() => host.firstElementChild);
-    vi.mocked(native).mockResolvedValueOnce(false);
-    const options = Array.from({ length: 7 }, (_, i) => ({ label: String(i), value: String(i), disabled: i === 2 }));
-    await act(async () => root.render(<MacSegmentedControl options={options} value="0" onChange={pick} />));
-    expect(host.querySelector("button")).toBeNull();
-    await act(async () => syncSegments());
-    const data = vi.mocked(native).mock.calls.slice(-1)[0]?.[1];
-    expect(data?.labels).toHaveLength(7);
-    selectSegment(String(data?.token), "2");
-    selectSegment(String(data?.token), "6");
-    expect(pick).toHaveBeenCalledExactlyOnceWith("6");
-    await act(async () => root.render(<MacSegmentedControl options={options.slice(0, 1)} value="" onChange={pick} />));
-    expect(vi.mocked(native).mock.calls.slice(-1)[0]?.[1]).toMatchObject({ selected: -1, labels: ["0"] });
-    selectSegment(String(data?.token), "0");
-    expect(pick).toHaveBeenCalledOnce();
-  } finally {
-    act(() => root.unmount());
-    host.remove();
-  }
-});
-
-it("waits for the shell without web tabs and leaves non-Mac interactions intact", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
-  const choose = vi.fn();
-  const tabs = () => <PageTabs label="Scope" value="all" panelId="tasks" onChange={choose}
-    items={[{ id: "all", label: "All", count: 4 }, { id: "server", label: "Server" }]} />;
-  try {
-    vi.mocked(nativeReady).mockReturnValue(false);
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 260, 34));
-    vi.spyOn(document, "elementFromPoint").mockImplementation(() => host.querySelector("[data-mac-segment-slot]"));
-    await act(async () => root.render(tabs()));
-    expect(host.querySelector("button")).toBeNull();
-    expect(native).not.toHaveBeenCalled();
-    vi.mocked(nativeReady).mockReturnValue(true);
-    await act(async () => syncSegments());
-    expect(native).toHaveBeenCalledWith("segments", expect.objectContaining({ labels: ["All 4", "Server"] }));
-    vi.mocked(onMac).mockReturnValue(false);
-    await act(async () => root.render(tabs()));
-    expect(host.querySelector("[data-mac-segment-slot]")).toBeNull();
-    host.querySelectorAll("button")[1].click();
-    expect(choose).toHaveBeenCalledExactlyOnceWith("server");
   } finally {
     vi.mocked(nativeReady).mockReturnValue(true);
     vi.mocked(onMac).mockReturnValue(true);

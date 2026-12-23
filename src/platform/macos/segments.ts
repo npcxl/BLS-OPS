@@ -159,12 +159,5 @@ export function TerminalSegments(options: {
   onChange: (value: TerminalPane) => void;
   children: ReactElement;
 }) {
-  return createElement(NativeSegments, {
-    label: options.label,
-    labels: options.labels,
-    selected: options.value === "manual" ? 1 : 0,
-    onSelect: (index) => options.onChange(index === 1 ? "manual" : "output"),
-    slotAttr: "data-terminal-switch-slot",
-    children: options.children,
-  });
+  return options.children;
 }

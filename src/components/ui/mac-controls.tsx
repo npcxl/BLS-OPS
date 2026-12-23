@@ -1,7 +1,4 @@
-import { onMac } from "@/platform/macos/bridge";
-import { NativeSegments } from "@/platform/macos/segments";
-import { Children, isValidElement } from "react";
-import type { HTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode } from "react";
+import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Minus, Search, X } from "@/components/icons";
 import { cn } from "@/lib/cn";
@@ -144,61 +141,13 @@ export interface MacSegmentedControlProps extends Omit<HTMLAttributes<HTMLDivEle
   }>;
 }
 
-function extractSegmentText(node: ReactNode): string {
-  if (node == null || typeof node === "boolean") return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) {
-    return node.map(extractSegmentText).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-  }
-  if (isValidElement(node)) {
-    const props = node.props as { children?: ReactNode };
-    if (props && "children" in props) return extractSegmentText(props.children);
-  }
-  return "";
-}
-
-type SegmentButtonProps = {
-  children?: ReactNode;
-  disabled?: boolean;
-  onClick?: () => void;
-  "aria-label"?: string;
-  "aria-description"?: string;
-  title?: string;
-  "aria-pressed"?: boolean | "true" | "false";
-  "aria-selected"?: boolean | "true" | "false";
-  "aria-checked"?: boolean | "true" | "false";
-};
-
-function isSelectedAttr(val: boolean | "true" | "false" | undefined) {
-  return val === true || val === "true";
-}
-
 /** Share the segment track with filters that own their buttons, counters and events. */
-export function MacSegmentGroup({ children, fullWidth = false }: {
+export function MacSegmentGroup({ children }: {
   value: string;
   children: ReactNode;
   fullWidth?: boolean;
 }) {
-  if (!onMac()) return <>{children}</>;
-  const items = Children.toArray(children).filter(
-    (child): child is ReactElement<SegmentButtonProps> => isValidElement(child),
-  );
-  const labels = items.map(({ props }) => extractSegmentText(props.children) || props["aria-label"] || props.title || "");
-  const selectedIndex = items.findIndex((child) =>
-    isSelectedAttr(child.props["aria-pressed"]) ||
-    isSelectedAttr(child.props["aria-selected"]) ||
-    isSelectedAttr(child.props["aria-checked"]),
-  );
-  return (
-    <NativeSegments
-      labels={labels}
-      selected={selectedIndex}
-      fullWidth={fullWidth}
-      hints={items.map(({ props }) => props.title || props["aria-description"] || "")}
-      disabled={items.map(({ props }) => Boolean(props.disabled))}
-      onSelect={(index) => items[index]?.props.onClick?.()}
-    />
-  );
+  return <>{children}</>;
 }
 
 export function MacSegmentedControl({
@@ -212,19 +161,6 @@ export function MacSegmentedControl({
   className,
   ...props
 }: MacSegmentedControlProps) {
-  if (onMac()) {
-    return (
-      <NativeSegments
-        label={props["aria-label"]}
-        labels={options.map(o => o.nativeLabel || extractSegmentText(o.label) || o.ariaLabel || o.title || o.value)}
-        hints={options.map(o => o.title || o.ariaDescription || o.ariaLabel || "")}
-        selected={options.findIndex(o => o.value === value)}
-        fullWidth={fullWidth}
-        disabled={options.map(o => Boolean(disabled || o.disabled))}
-        onSelect={index => onChange(options[index].value)}
-      />
-    );
-  }
   const isRadio = selectionRole === "radio";
   return (
     <div

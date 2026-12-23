@@ -5,8 +5,6 @@ import { Toggle } from "@/components/ui/toggle";
  * 所有开关都立即落到本地配置；发起任务时随请求快照发给后端，由执行器
  * 真正校验（只读拦截 / 审批 / 备份失败取消），这里只管收集。
  */
-import { onMac } from "@/platform/macos/bridge";
-import { MacSegmentedControl } from "@/components/ui/mac-controls";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, Check, Layers, Plug, ShieldCheck } from "@/components/icons";
@@ -46,28 +44,17 @@ const MODE_LABEL: Record<PermissionMode, string> = {
 
 const modes: PermissionMode[] = ["readonly", "ask", "full"];
 
-function ModeGroup({ label, value, onChange, disabled }: {
+function ModeGroup({ label, value, onChange }: {
   label: string;
   value: PermissionMode;
   onChange: (mode: PermissionMode) => void;
   disabled?: boolean;
 }) {
-  const { t } = useTranslation();
-  if (!onMac()) return (
+  return (
     <div className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row" role="radiogroup" aria-label={label}>
       {modes.map(mode => (
         <ModeCard key={mode} mode={mode} selected={value === mode} onSelect={() => onChange(mode)} />
       ))}
-    </div>
-  );
-  return (
-    <div className="mt-1.5">
-      <MacSegmentedControl fullWidth aria-label={label} value={value} disabled={disabled}
-        onChange={mode => onChange(mode as PermissionMode)}
-        options={modes.map(mode => ({ value: mode, label: t(MODE_LABEL[mode]), title: t(PERMISSION_HINT[mode]) }))} />
-      <div className="mt-1 grid gap-2 text-10 leading-4 text-fg-subtle sm:grid-cols-3">
-        {modes.map(mode => <p key={mode}>{t(PERMISSION_HINT[mode])}</p>)}
-      </div>
     </div>
   );
 }

@@ -11,6 +11,7 @@ import AeroShards from "@/components/backgrounds/aero-shards";
 import Galaxy from "@/components/backgrounds/galaxy";
 import { toAppError } from "@/lib/app-error";
 import { cn } from "@/lib/cn";
+import { isMacOS } from "@/lib/platform";
 import {
   effectiveModelSetting,
   mergedModelSettings,
@@ -3477,13 +3478,17 @@ export function ExtremeCoreView() {
           />
         <div className="extreme-core-content relative flex min-h-0 min-w-0 flex-1">
       {/*
-       * 背景按主题分工：深色用官方 **Galaxy**，浅色用官方 **Aero Shards**。
-       *
-       * 两个都是 canvas 组件，互斥挂载，任何时刻只初始化一个。这里只改公开
-       * 参数：颜色取应用主色（蓝），密度 / 亮度压到"从空白处透出来"的强度；
-       * 星层、点击曲速、鼠标斥力全部走官方实现。
+       * 背景按平台与主题分工：
+       * - macOS：纯净 iOS 风格动态渐变，不挂载任何 WebGL/Canvas 背景；
+       * - 其余平台：深色用 **Galaxy**，浅色用 **Aero Shards**。
        */}
-      {welcome && !mainView && (dark ? (
+      {welcome && !mainView && (isMacOS() ? (
+        <div
+          className="extreme-core-mac-gradient"
+          data-theme={dark ? "dark" : "light"}
+          aria-hidden="true"
+        />
+      ) : dark ? (
         <div className="extreme-core-background" aria-hidden="true">
           <Galaxy
             data-testid="galaxy"

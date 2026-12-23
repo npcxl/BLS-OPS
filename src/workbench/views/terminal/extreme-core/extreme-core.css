@@ -1979,6 +1979,90 @@
 }
 
 /*
+ * macOS 新任务欢迎页：纯净 iOS 风格动态柔和渐变（无 Canvas/粒子背景）。
+ * 仅做 GPU 合成层位移与缩放，保持 60fps 且正文与输入框清晰可读。
+ */
+.extreme-core-mac-gradient {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(62% 52% at 22% 18%, rgba(125, 190, 255, 0.24), transparent 70%),
+    radial-gradient(56% 48% at 80% 24%, rgba(196, 165, 255, 0.2), transparent 72%),
+    radial-gradient(60% 54% at 52% 86%, rgba(255, 196, 214, 0.16), transparent 74%);
+}
+
+.extreme-core-mac-gradient::before,
+.extreme-core-mac-gradient::after {
+  content: "";
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.extreme-core-mac-gradient::before {
+  background:
+    radial-gradient(46% 42% at 28% 30%, rgba(56, 189, 248, 0.22), transparent 68%),
+    radial-gradient(44% 40% at 74% 66%, rgba(167, 139, 250, 0.2), transparent 70%);
+  filter: blur(48px);
+  animation: extreme-mac-gradient-drift-a 18s ease-in-out infinite alternate;
+}
+
+.extreme-core-mac-gradient::after {
+  background:
+    radial-gradient(42% 38% at 72% 24%, rgba(244, 168, 210, 0.18), transparent 68%),
+    radial-gradient(48% 44% at 32% 76%, rgba(96, 165, 250, 0.18), transparent 70%);
+  filter: blur(56px);
+  animation: extreme-mac-gradient-drift-b 24s ease-in-out infinite alternate;
+}
+
+.extreme-core-mac-gradient[data-theme="dark"] {
+  background:
+    radial-gradient(64% 54% at 24% 18%, rgba(59, 130, 246, 0.22), transparent 72%),
+    radial-gradient(58% 50% at 78% 24%, rgba(139, 92, 246, 0.19), transparent 74%),
+    radial-gradient(62% 54% at 52% 84%, rgba(45, 212, 191, 0.12), transparent 76%);
+}
+
+.extreme-core-mac-gradient[data-theme="dark"]::before {
+  background:
+    radial-gradient(46% 42% at 28% 30%, rgba(56, 189, 248, 0.18), transparent 68%),
+    radial-gradient(44% 40% at 74% 66%, rgba(129, 140, 248, 0.2), transparent 70%);
+}
+
+.extreme-core-mac-gradient[data-theme="dark"]::after {
+  background:
+    radial-gradient(42% 38% at 72% 24%, rgba(236, 72, 153, 0.11), transparent 68%),
+    radial-gradient(48% 44% at 32% 76%, rgba(59, 130, 246, 0.16), transparent 70%);
+}
+
+@keyframes extreme-mac-gradient-drift-a {
+  0% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(2%, -4%, 0) scale(1.02);
+  }
+}
+
+@keyframes extreme-mac-gradient-drift-b {
+  0% {
+    transform: translate3d(4%, 3%, 0) scale(1.04);
+  }
+  50% {
+    transform: translate3d(-3%, -4%, 0) scale(0.98);
+  }
+  100% {
+    transform: translate3d(-4%, 2%, 0) scale(1.05);
+  }
+}
+
+/*
  * 动效偏好：设置页显式“减弱动效”，或“跟随系统”且系统开启 reduce。
  * 只压缩动画 / 过渡时长，保留最终状态，不影响功能与阅读顺序。
  */

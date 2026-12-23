@@ -1,3 +1,4 @@
+import { usesMacPresentation } from "@/platform/macos/presentation";
 /**
  * 右侧断连悬浮弹窗：统一承接「服务器未连接 / 连接中 / 重连失败 / 重连成功」反馈。
  *
@@ -20,7 +21,7 @@ import {
 import { NotificationSurface } from "@/components/ui/notification-surface";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { native, nativeReady } from "@/platform/macos/bridge";
+import { native } from "@/platform/macos/bridge";
 
 export interface ServerConnectionPopoverProps {
   /** 是否未连接且当前对话绑定了服务器。 */
@@ -55,7 +56,7 @@ export function ServerConnectionPopover({
 }: ServerConnectionPopoverProps) {
   const { t } = useTranslation();
   const notifiedReconnectRef = useRef<string | null>(null);
-  const macNativeToast = !disconnected && Boolean(reconnectedName) && nativeReady();
+  const macNativeToast = !disconnected && Boolean(reconnectedName) && usesMacPresentation();
 
   useEffect(() => {
     if (!macNativeToast || !reconnectedName) {
@@ -115,7 +116,9 @@ export function ServerConnectionPopover({
         centered ? "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" : "right-3 top-3",
       )}
     >
-      <NotificationSurface>
+      <NotificationSurface className={usesMacPresentation()
+        ? "rounded-panel border border-line bg-[Canvas] p-3 shadow-sm"
+        : undefined}>
       <div className="flex items-start gap-2.5">
         <span
           className={cn(

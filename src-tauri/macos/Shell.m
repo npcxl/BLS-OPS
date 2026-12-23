@@ -45,6 +45,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 #import "Search.h"
 #import "Selection.h"
 #import "Inputs.h"
+#import "CreationSheet.h"
 
 @interface OpsPanel : NSPanel
 @end
@@ -605,7 +606,8 @@ static OpsShell *shell;
     NSAlert *alert = [NSAlert new];
     alert.messageText = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
     alert.informativeText = [d[@"description"] isKindOfClass:NSString.class] ? d[@"description"] : @"";
-    BOOL danger = [d[@"danger"] boolValue];
+    NSString *phrase = [d[@"phrase"] isKindOfClass:NSString.class] ? d[@"phrase"] : nil;
+    BOOL danger = [d[@"danger"] boolValue] || phrase.length > 0;
     alert.alertStyle = danger ? NSAlertStyleCritical : NSAlertStyleInformational;
     NSString *confirmTitle = [d[@"confirm"] isKindOfClass:NSString.class] && [d[@"confirm"] length]
         ? d[@"confirm"] : (_zh ? @"确定" : @"Confirm");
@@ -613,6 +615,29 @@ static OpsShell *shell;
         ? d[@"cancel"] : (_zh ? @"取消" : @"Cancel");
     NSButton *confirmBtn = [alert addButtonWithTitle:confirmTitle];
     NSButton *cancelBtn = [alert addButtonWithTitle:cancelTitle];
+    alert.window.identifier = token;
+    OpsPhraseField *field = nil;
+    if (phrase.length) {
+        NSString *hint = d[@"phraseLabel"] ?: phrase;
+        alert.informativeText = [NSString stringWithFormat:@"%@\n\n%@",alert.informativeText,hint];
+        field = [[OpsPhraseField alloc] initWithFrame:NSMakeRect(0,0,340,26)];
+        field.phrase = phrase;
+        field.placeholderString = phrase;
+        [field setAccessibilityLabel:hint];
+        field.cell.usesSingleLineMode = YES;
+        field.confirm = confirmBtn;
+        field.delegate = field;
+        confirmBtn.enabled = NO;
+        alert.window.initialFirstResponder = field;
+    }
+    NSArray *rows = d[@"summaryRows"];
+    if (!field && [rows isKindOfClass:NSArray.class] && rows.count) {
+        alert.accessoryView = opsSummaryView(rows, _window);
+    } else {
+        NSString *detail = alert.informativeText;
+        alert.informativeText = @"";
+        opsAlertText(alert, detail, field);
+    }
     if (danger) {
         if (@available(macOS 11, *)) {
             confirmBtn.hasDestructiveAction = YES;
@@ -622,7 +647,9 @@ static OpsShell *shell;
         cancelBtn.keyEquivalent = @"\r";
     }
     [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
-        NSString *res = (response == NSAlertFirstButtonReturn) ? @"ok" : @"cancel";
+        NSString *res = @"cancel";
+        if (response == NSAlertFirstButtonReturn && (!field || field.matches))
+            res = field ? [@"ok:" stringByAppendingString:field.phrase] : @"ok";
         emitOps([NSString stringWithFormat:@"alert:%@:%@", token, res]);
     }];
 }
@@ -658,6 +685,12 @@ static OpsShell *shell;
     if (dialog && [@[@"context",@"picker",@"nameInput",@"dateInput",@"creation",@"alert",
                       @"cancelSheet",@"messageSheet",@"updateAlert",@"toast",@"preview",@"attachmentImage"] containsObject:kind]) {
         return [dialog update:d];
+    }
+    if ([kind isEqual:@"creation"]) return [[OpsCreationSheet new] present:d parent:_window];
+    if ([kind isEqual:@"cancelSheet"]) {
+        NSWindow *sheet = _window.attachedSheet;
+        if (sheet && [sheet.identifier isEqual:d[@"token"]]) [_window endSheet:sheet returnCode:NSModalResponseCancel];
+        return YES;
     }
     if ([kind isEqual:@"preferences"]) {
         if (_window.attachedSheet) return NO;

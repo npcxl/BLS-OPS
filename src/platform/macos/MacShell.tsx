@@ -296,6 +296,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   useEffect(() => {
     if (!ready) return;
     document.documentElement.dataset.opsMac = "ready";
+    window.dispatchEvent(new Event("ops-mac-ready"));
     const close = watchLayout();
     return () => {
       close();

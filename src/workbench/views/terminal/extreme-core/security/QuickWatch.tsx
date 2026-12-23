@@ -243,6 +243,16 @@ export function QuickWatch({ center, target, busy, setBusy, report }: {
     </div>
     {showSettings && <Modal open title={t("通知渠道")} width={600} onClose={()=>setSettings(false)}><NotificationPanel center={center}/></Modal>}
     <ConfirmDialog open={confirm} title={t("确认开启值守")} onConfirm={()=>void execute(false)} onCancel={()=>setConfirm(false)}
+      summaryRows={confirm ? [
+        ...ids.map(id => {
+          const paths = pending.filter(r => r.serverId === id).map(r => r.path);
+          const state = status(id);
+          return { label: name(id), value: state || paths.join("\n") || t("已跳过"), path: !state && !!paths.length };
+        }),
+        { label: t("桌面在线值守"), value: t("首次从文件末尾开始，恢复后从上次位置继续。") },
+        { label: t("AI 研判"), value: ai ? center.data.model || "—" : t("此来源未授权 AI") },
+        { label: t("通知渠道"), value: routes.length ? routes.map(ch => ch.name).join("、") + " · P1–P" + level : t("未选择渠道，仅在应用内记录。") },
+      ] : undefined}
       description={<div className="space-y-2 break-words text-12">
         {ids.map((id)=><p key={id}>{name(id)} · {status(id) || pending.filter(r=>r.serverId===id).map(r=>r.path).join("、") || t("已跳过")}</p>)}
         <p>{t("桌面在线值守")} · {t("首次从文件末尾开始，恢复后从上次位置继续。")}</p>

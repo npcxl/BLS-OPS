@@ -121,6 +121,91 @@ static BOOL opsIcons(NSDictionary *data) {
 }
 @end
 
+// Bind the destructive button to the actual field while editing. Check the phrase
+// again at completion, including for accessibility or programmatic actions.
+@interface OpsPhraseField : NSTextField <NSTextFieldDelegate>
+@property(copy) NSString *phrase;
+@property(weak) NSButton *confirm;
+- (BOOL)matches;
+@end
+@implementation OpsPhraseField
+- (BOOL)matches {
+    return [[self.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+        isEqualToString:_phrase];
+}
+- (void)controlTextDidChange:(NSNotification *)note {
+    _confirm.enabled = self.matches && ![(NSTextView *)self.currentEditor hasMarkedText];
+}
+@end
+
+// Keep paths selectable and aligned with their source. The alert buttons
+// stay outside the scroller, including on a short display.
+static NSView *opsSummaryView(NSArray *rows, NSWindow *parent) {
+    CGFloat width = MIN(462, MAX(260, NSWidth(parent.contentLayoutRect)-88));
+    CGFloat labelWidth = floor(width * 0.30);
+    NSGridView *grid = [NSGridView new];
+    grid.rowSpacing = 9;
+    grid.columnSpacing = 14;
+    grid.yPlacement = NSGridCellPlacementTop;
+    for (NSDictionary *row in rows) {
+        NSTextField *caption = [NSTextField wrappingLabelWithString:row[@"label"]];
+        caption.alignment = NSTextAlignmentRight;
+        caption.textColor = NSColor.secondaryLabelColor;
+        caption.preferredMaxLayoutWidth = labelWidth;
+        [caption.widthAnchor constraintEqualToConstant:labelWidth].active = YES;
+        NSTextField *value = [NSTextField wrappingLabelWithString:row[@"value"]];
+        value.selectable = YES;
+        if ([row[@"path"] boolValue]) {
+            value.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+            value.lineBreakMode = NSLineBreakByCharWrapping;
+        } else if (grid.numberOfRows == 0) {
+            value.font = [NSFont systemFontOfSize:NSFont.systemFontSize weight:NSFontWeightSemibold];
+        }
+        CGFloat valueWidth = width - labelWidth - grid.columnSpacing;
+        value.preferredMaxLayoutWidth = valueWidth;
+        [value.widthAnchor constraintEqualToConstant:valueWidth].active = YES;
+        [grid addRowWithViews:@[caption,value]];
+    }
+    CGFloat height = ceil(grid.fittingSize.height);
+    grid.frame = NSMakeRect(0,0,width,height);
+    CGFloat limit = MIN(330, MAX(110,NSHeight(parent.contentLayoutRect)-240));
+    if (height <= limit) return grid;
+    CGFloat gutter = NSScroller.preferredScrollerStyle == NSScrollerStyleLegacy
+        ? [NSScroller scrollerWidthForControlSize:NSControlSizeRegular scrollerStyle:NSScrollerStyleLegacy] : 0;
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,width+gutter+8,limit)];
+    scroll.drawsBackground = NO;
+    scroll.hasVerticalScroller = YES;
+    scroll.documentView = grid;
+    [scroll.contentView scrollToPoint:NSMakePoint(0,grid.flipped ? 0 : height-limit)];
+    return scroll;
+}
+
+// Keep the actions reachable even for long lists, host keys or server errors.
+static void opsAlertText(NSAlert *alert, NSString *body, NSView *field) {
+    if (body.length > 480 || [body componentsSeparatedByString:@"\n"].count > 5) {
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,360,154)];
+        scroll.hasVerticalScroller = YES;
+        NSTextView *text = [[NSTextView alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,154)];
+        text.editable = NO;
+        text.selectable = YES;
+        text.verticallyResizable = YES;
+        text.autoresizingMask = NSViewWidthSizable;
+        text.textContainer.widthTracksTextView = YES;
+        text.string = body;
+        scroll.documentView = text;
+        if (field) {
+            NSStackView *stack = [NSStackView stackViewWithViews:@[scroll, field]];
+            stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+            [scroll.widthAnchor constraintEqualToConstant:360].active = YES;
+            [scroll.heightAnchor constraintEqualToConstant:154].active = YES;
+            [field.widthAnchor constraintEqualToConstant:360].active = YES;
+            alert.accessoryView = stack;
+        } else alert.accessoryView = scroll;
+    } else {
+        alert.informativeText = body ?: @"";
+        if (field) alert.accessoryView = field;
+    }
+}
 static BOOL opsInput(NSWindow *window, NSDictionary *data) {
     NSString *token = data[@"token"];
     if (!window || window.attachedSheet || !token.length) return NO;
@@ -144,6 +229,7 @@ static BOOL opsInput(NSWindow *window, NSDictionary *data) {
         [name setAccessibilityLabel:data[@"hint"]];
         alert.accessoryView = name;
     }
+    alert.window.identifier = token;
     alert.window.initialFirstResponder = date ? (NSView *)time.picker : name;
     [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
         if (date && response == NSAlertThirdButtonReturn) inputReply(token,@"ok:0");

@@ -1,3 +1,5 @@
+import { useCreationSheet } from "@/platform/macos/creation";
+import { frequencyNames } from "./schedule";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AutomationSpec } from "@/api/work-automation";
@@ -85,6 +87,52 @@ export function AutomationEditor({ initial, controller }: {
       <Input value={spec[key]} placeholder={hint} onChange={(event) => patch({ [key]: event.target.value })} />
     </Field>
   );
+  const reviewSchedule = !!(spec.additional?.length || spec.schedule?.until || spec.channels?.length);
+  const nativeForm = useCreationSheet(!initial.original, {
+    title:t("新建自动化任务"), primaryOpensDetails:deploy || reviewSchedule, explicit:true, cancel:() => controller.edit(null),
+    detail:t("Schedule and Deployment…"), primary:deploy ? t("Configure deployment…") : reviewSchedule ? t("Schedule and Deployment…") : t("确认并定时巡检"),
+    test:t("保存草稿"),
+    hint:error || (deploy ? t("请补充发布内容") :
+      [t("使用默认 AI 模型，只读执行。"), t("请保持应用运行和 SSH 在线，超时 5 分钟不补跑。")].join(" ")),
+    fields:[
+      { key:"title", label:t("任务名称"), value:spec.title, required:true },
+      { key:"target", label:t("服务器与对话"), type:"choice", value:bound?.id ?? "", required:true,
+        options:[["",t("请选择服务器对话")], ...workspaces.filter(w => w.serverId).map(w =>
+          [w.id,[w.server,w.host,w.title || t("新聊天")].filter(Boolean).join(" · ")])] },
+      { key:"time", label:t("选择日期和时间"), type:"time", value:String(time || Math.ceil((Date.now()+600000)/60000)*60000) },
+      ...(!deploy ? [{ key:"repeat", label:t("重复方式"), type:"choice" as const, value:spec.schedule?.frequency || "once",
+        options:Object.entries(frequencyNames).map(([id,name]) => [id,t(name)]) },
+        { key:"minutes", label:t("间隔分钟数（5 至 10080）"), value:String(spec.schedule?.minutes ?? 60) }] : []),
+      { key:"prompt", label:deploy ? t("任务说明") : t("巡检内容"), type:"memo", value:spec.prompt },
+    ],
+    apply:v => {
+      const target = workspaces.find(w => w.id === v.target);
+      const changed = spec.workspaceId !== v.target;
+      const frequency = v.repeat as NonNullable<AutomationSpec["schedule"]>["frequency"];
+      setTime(Number(v.time));
+      setError("");
+      patch({ title:v.title, prompt:v.prompt, workspaceId:v.target, serverId:target?.serverId ?? "",
+        ...(changed ? {additional:[], attachmentId:"", fileName:"", path:"", sha256:"", target:"", health:""} : {}),
+        ...(!deploy ? {schedule:{ ...spec.schedule, frequency, minutes:frequency === "interval" ? Number(v.minutes) : 60,
+          until:spec.schedule?.until ?? 0 }} : {}) });
+    },
+    run:async action => {
+      if (spec.schedule?.frequency === "interval" && (!Number.isInteger(spec.schedule.minutes) ||
+          spec.schedule.minutes < 5 || spec.schedule.minutes > 10080)) {
+        setError(t("间隔分钟数（5 至 10080）"));
+        return;
+      }
+      if (action === "test") return save(false);
+      // Deployment always needs the full source/target review and explicit approval.
+      if (deploy || spec.kind !== "check") return;
+      if (!bound || !Number.isFinite(time) || time <= Date.now() || !spec.title.trim()) {
+        setError(!bound ? t("请先建立服务器对话，再选择执行目标。") : t("请选择将来的执行时间"));
+        return;
+      }
+      return save(true);
+    },
+  });
+  if (nativeForm) return null;
   return (
     <Modal open title={initial.original ? t("编辑自动化任务") : t("新建自动化任务")} width={600}
       headerPrefix={<Workflow size={17} aria-hidden="true" />} busy={busy} onClose={() => controller.edit(null)}

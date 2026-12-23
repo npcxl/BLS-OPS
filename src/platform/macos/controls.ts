@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { presentationFailed, usesMacPresentation } from "./presentation";
+import { Fragment, isValidElement, useEffect, useRef } from "react";
 import type { SelectOption } from "@/components/ui/select";
 import { macMenu, nativeReady, request } from "./bridge";
 import { i18n } from "@/i18n";
@@ -48,7 +49,36 @@ export function simpleMenu(
   return true;
 }
 
+// Convert formatting only. A control, link or custom component needs the live WebKit form.
+export function alertText(node: unknown): string | undefined {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) {
+    const parts = node.map(alertText);
+    if (parts.includes(undefined)) return;
+    return parts.reduce<string>((s, part) => {
+      if (!part) return s;
+      return s + (s.endsWith("\n") && part.startsWith("\n") ? part.slice(1) : part);
+    }, "");
+  }
+  if (!isValidElement<Record<string, unknown>>(node)) return;
+  const { type, props } = node;
+  if (Object.keys(props).some(key => /^on[A-Z]/.test(key)) || props.dangerouslySetInnerHTML) return;
+  if (type === Fragment) return alertText(props.children);
+  if (type === "br") return "\n";
+  if (typeof type !== "string" || !/^(div|p|span|strong|em|b|i|small|code|ul|li|pre)$/.test(type)) return;
+  const content = alertText(props.children);
+  if (content === undefined) return;
+  if (type === "p" || type === "pre") return "\n" + content + "\n";
+  return (type === "li" ? "• " : "") + content + (/^(div|li)$/.test(type) ? "\n" : "");
+}
+
+export type SummaryRow = { label: string; value: string; path?: boolean };
+
 interface Confirmation {
+  summaryRows?: SummaryRow[];
+  identity?: unknown;
+  irreversible?: string;
   enabled: boolean;
   title: string;
   description: unknown;
@@ -56,48 +86,44 @@ interface Confirmation {
   cancel: string;
   danger?: boolean;
   consequences?: string[];
-  submit: () => void;
+  phrase?: string;
+  phraseLabel?: string;
+  pending?: boolean;
+  error?: string;
+  submit: (phrase?: string) => void;
   close: () => void;
 }
-/**
- * macOS 原生确认 Sheet（NSAlert beginSheetModalForWindow）：
- * 统一接管普通确认与危险删除确认（支持原生红色破坏性按钮与安全默认焦点）。
- * 仅含复杂自定义表单 / 输入确认词的弹窗留在 DOM 中。
- */
+/** A rejected or cancelled native alert must never confirm an action or open a second UI. */
 export function useSimpleSheet(input: Confirmation) {
-  const [fallback, setFallback] = useState(false);
   const current = useRef(input);
   current.current = input;
-  const cycle = useRef<symbol | null>(null);
-  const enabled = input.enabled && nativeReady() && typeof input.description === "string" && !fallback;
+  const text = input.enabled && usesMacPresentation() ? alertText(input.description) : undefined;
+  const enabled = text !== undefined;
   useEffect(() => {
-    if (!input.enabled) setFallback(false);
-    if (!enabled || cycle.current) return;
-    const { title, description, confirm, cancel, consequences, danger } = current.current;
-    if (typeof description !== "string") return;
-    const id = Symbol();
-    cycle.current = id;
-    const detail = consequences?.length
-      ? `${description}\n\n${consequences.map((item) => `• ${item}`).join("\n")}`
-      : description;
-    // StrictMode can unmount the first effect before the request is dispatched.
-    void Promise.resolve()
-      .then(() => cycle.current === id
-        ? request("alert", { title, description: detail, confirm, cancel, danger: Boolean(danger) })
-        : "")
-      .then((reply) => {
-        if (cycle.current !== id || !current.current.enabled) return;
-        if (reply === "ok") current.current.submit();
-        else if (reply === "cancel") current.current.close();
-        else setFallback(true);
-      })
-      .catch(() => {
-        if (cycle.current === id) setFallback(true);
-      });
-    return () => {
-      cycle.current = null;
-    };
-  }, [enabled, input.enabled]);
+    if (!enabled || input.pending) return;
+    const owner = new AbortController();
+    const { signal } = owner;
+    void Promise.resolve().then(async () => {
+      if (signal.aborted) return;
+      const { title, irreversible, confirm, cancel, consequences, danger, phrase, phraseLabel, error } = current.current;
+      const summaryRows = phrase ? undefined : current.current.summaryRows;
+      const detail = [summaryRows?.length ? undefined : text?.trim(), irreversible, consequences?.map(item => "• " + item).join("\n"), error]
+        .filter(Boolean).join("\n\n");
+      const reply = await request("alert", {
+        title, description: detail, summaryRows, confirm, cancel, danger: Boolean(danger), phrase, phraseLabel,
+      }, signal);
+      if (signal.aborted || !current.current.enabled || current.current.pending || current.current.identity !== input.identity) return;
+      if (phrase === current.current.phrase && (phrase ? reply === "ok:" + phrase : reply === "ok")) {
+        current.current.submit(phrase);
+      } else {
+        if (reply !== "cancel") presentationFailed();
+        current.current.close();
+      }
+    }).catch(() => {
+      if (!signal.aborted) { presentationFailed(); current.current.close(); }
+    });
+    return () => owner.abort();
+  }, [enabled, input.identity, input.pending, input.phrase, input.error]);
   return enabled;
 }
 

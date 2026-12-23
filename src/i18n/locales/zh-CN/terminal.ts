@@ -21,6 +21,8 @@ export default {
   "Paste multiple lines?": "粘贴多行文本？",
   "Tab to complete · Enter to run · Shift+Enter for a new line": "Tab 补全 · 回车执行 · Shift+回车换行",
   "This terminal may execute pasted lines immediately.": "当前终端可能会立即执行粘贴的命令。",
+  "Schedule and Deployment…": "计划与发布设置…",
+  "Configure deployment…": "配置发布…",
   "Split Vertically": "垂直分栏",
   "Split Horizontally": "水平分栏",
   "Clear Screen": "清空屏幕",

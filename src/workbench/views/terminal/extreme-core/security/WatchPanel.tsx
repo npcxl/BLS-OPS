@@ -370,6 +370,19 @@ function WatchForm({ center, server, mode, existing, busy, setBusy, close, repor
     </Modal>}
     <ConfirmDialog open={!!confirm} pending={busy} error={error || undefined}
       title={confirm === "apply" ? applyLabel : saving}
+      summaryRows={confirm === "watch" ? [
+        { label: t("服务器"), value: [host.name, host.host].filter(Boolean).join(" · ") },
+        ...(multiple ? batch.pending : [form]).map(({ source, path }) => ({
+          label: label(source), value: describeTarget(source, path), path: !isService(source),
+        })),
+        ...(hasServices ? [{ label: t("服务状态"), value: t("连续两次确认同一异常才产生 P2 事件。") }] : []),
+        ...(hasLogs ? [
+          { label: t("告警阈值"), value: t("同一事件累计 {{n}} 次时升级为 P2", { n: form.threshold }) },
+          { label: t("桌面在线值守"), value: t("首次从文件末尾开始，恢复后从上次位置继续。") },
+        ] : []),
+        { label: t("AI 研判"), value: form.ai ? data.model || "—" : t("此来源未授权 AI") },
+        { label: t("通知渠道"), value: form.mail > 0 ? (recipients || "—") + " · P1–P" + form.mail : t("不通知") },
+      ] : undefined}
       description={<div className="break-words text-13 leading-6">
         <b>{host.name} · {host.host}</b>
         {confirm === "apply" && preview ? <>

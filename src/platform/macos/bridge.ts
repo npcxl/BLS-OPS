@@ -18,15 +18,52 @@ export function deliver(message: string) {
   const colon = message.indexOf(":");
   requests.get(message.slice(0, colon))?.(message.slice(colon + 1));
 }
-export function request(kind: string, data = {}): Promise<string> {
+const sheets = new Set(["creation", "alert", "messageSheet", "updateAlert", "dateInput", "nameInput"]);
+let sheetQueue = Promise.resolve();
+
+// Wait for the action listener before opening anything that needs a reply.
+// Do not hold an open sheet on a timer. Dismissal belongs to the owner.
+async function waitForShell() {
+  if (nativeReady() || !onMac()) return nativeReady();
+  return new Promise<boolean>(resolve => {
+    const done = () => {
+      window.removeEventListener("ops-mac-ready", done);
+      window.clearTimeout(timer);
+      resolve(nativeReady());
+    };
+    const timer = window.setTimeout(done, 5000);
+    window.addEventListener("ops-mac-ready", done);
+  });
+}
+
+export function request(kind: string, data = {}, signal?: AbortSignal): Promise<string> {
+  if (!sheets.has(kind)) {
+    if (kind === "picker" && !nativeReady()) return Promise.resolve("");
+    return dispatchRequest(kind, data);
+  }
+  const run = async () => {
+    if (signal?.aborted || !(await waitForShell()) || signal?.aborted) return "";
+    return dispatchRequest(kind, data, signal);
+  };
+  const result = sheetQueue.then(run);
+  sheetQueue = result.then(() => {}, () => {});
+  return result;
+}
+
+function dispatchRequest(kind: string, data: object, signal?: AbortSignal): Promise<string> {
   const token = crypto.randomUUID();
   return new Promise((resolve) => {
     const done = (reply: string) => {
+      signal?.removeEventListener("abort", cancel);
       clearTimeout(timer);
       requests.delete(token);
       resolve(reply);
     };
-    const timer = ["alert", "updateAlert", "dateInput", "nameInput", "picker"].includes(kind) ? undefined : window.setTimeout(() => done(""), 60000);
+    const cancel = () => {
+      void native("cancelSheet", { token }).then(() => done("cancel"));
+    };
+    const timer = sheets.has(kind) || kind === "picker" ? undefined : window.setTimeout(() => done(""), 60000);
+    signal?.addEventListener("abort", cancel, { once:true });
     requests.set(token, done);
     void native(kind, { ...data, token }).then((ok) => {
       if (!ok) done("");

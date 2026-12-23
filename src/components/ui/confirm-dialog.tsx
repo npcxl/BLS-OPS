@@ -1,5 +1,5 @@
-import { nativeReady } from "@/platform/macos/bridge";
-import { useSimpleSheet } from "@/platform/macos/controls";
+import { onMac } from "@/platform/macos/bridge";
+import { useSimpleSheet, type SummaryRow } from "@/platform/macos/controls";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Loader2 } from "@/components/icons";
@@ -37,6 +37,8 @@ interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description: React.ReactNode;
+  /** Label/value presentation for the native confirmation sheet. */
+  summaryRows?: SummaryRow[];
   confirmLabel?: string;
   cancelLabel?: string;
   /** 历史 API：等价于 `risk="danger"`。 */
@@ -63,6 +65,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  summaryRows,
   confirmLabel,
   cancelLabel,
   danger = false,
@@ -99,8 +102,8 @@ export function ConfirmDialog({
   /** 错误统一走 AppError：结构化错误不再被 String() 成 [object Object]。 */
   const errorInfo = error === undefined || error === null ? null : toAppError(error);
 
-  const submit = () => {
-    if (pending || !phraseOk) return;
+  const submit = (nativePhrase?: string) => {
+    if (pending || !(nativePhrase === undefined ? phraseOk : nativePhrase === confirmPhrase)) return;
     const now = Date.now();
     if (now - lastSubmitAt.current < SUBMIT_GUARD_MS) return;
     lastSubmitAt.current = now;
@@ -115,9 +118,16 @@ export function ConfirmDialog({
    * - 处理器挂在弹窗内容上，不挂 window：背景里的另一个弹窗收不到。
    */
   const sheet = useSimpleSheet({
-    enabled: open && !pending && !errorInfo && !confirmPhrase && !children,
+    enabled: open && !children,
+    pending,
+    phrase: confirmPhrase,
+    phraseLabel: confirmPhrase ? t("Type {{phrase}} to confirm", { phrase: confirmPhrase }) : undefined,
+    error: errorInfo ? [errorInfo.stage && stageLabel(errorInfo.stage), errorInfo.message,
+      errorInfo.hint, errorInfo.detail].filter(Boolean).join("\n") : undefined,
     title,
     description,
+    summaryRows,
+    irreversible: level === "irreversible" ? t("This action cannot be undone.") : undefined,
     confirm: confirmText,
     cancel: cancelText,
     danger: destructive,
@@ -128,7 +138,7 @@ export function ConfirmDialog({
   if (sheet) return null;
   const onContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-    if (destructive && nativeReady()) {
+    if (destructive && onMac()) {
       if (!(event.target as HTMLElement).closest("button,textarea,[contenteditable=true]")) event.preventDefault();
       return;
     }
@@ -242,7 +252,7 @@ export function ConfirmDialog({
             disabled={pending || !phraseOk}
             aria-busy={pending || undefined}
             data-autofocus={destructive ? undefined : true}
-            onClick={submit}
+            onClick={() => submit()}
             className={
               destructive
                 ? "text-danger hover:bg-danger/12 hover:text-danger"

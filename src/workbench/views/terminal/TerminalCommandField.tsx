@@ -7,7 +7,7 @@ import { isMacOS } from "@/lib/platform";
 
 type TextAreaProps = ComponentProps<"textarea">;
 
-const MIN_HEIGHT = 24;
+const MIN_HEIGHT = 28;
 const MAX_HEIGHT = 120;
 /** 13px 等宽字每字符保守宽度上限，用于单行快速跳过 scrollHeight 布局读取。 */
 const CONSERVATIVE_CHAR_PX = 9;
@@ -301,8 +301,8 @@ export const TerminalCommandField = memo(function TerminalCommandField({
   };
 
   // 使用与终端相同的 --font-terminal 与真实 13px（而非 --text-13 映射后的 14px），
-  // 镜像层、输入框与补全灰字共用同一字号行高，避免光标错位与偏大。
-  const textStyle = "p-0 [font-family:var(--font-terminal)] text-[13px] leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]";
+  // 镜像层、输入框与补全灰字共用同一字号、行高与上下内边距，确保与 $ 及发送按钮居中对齐且光标不偏移。
+  const textStyle = "px-0 py-1 [font-family:var(--font-terminal)] text-[13px] leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]";
   return (
     <form
       className="flex min-w-0 items-end gap-2 rounded-panel border border-line bg-surface-2/75 px-3 py-2 shadow-[var(--field-shadow)] transition-[border-color,background-color,box-shadow] focus-within:border-accent/45 focus-within:bg-surface-1 focus-within:ring-2 focus-within:ring-accent/12"
@@ -310,11 +310,11 @@ export const TerminalCommandField = memo(function TerminalCommandField({
     >
       <span
         aria-hidden="true"
-        className="mb-0.5 shrink-0 select-none [font-family:var(--font-terminal)] text-[13px] font-semibold leading-5 text-accent/75"
+        className="inline-flex h-7 shrink-0 items-center select-none [font-family:var(--font-terminal)] text-[13px] font-semibold leading-none text-accent/75"
       >
         $
       </span>
-      <div className="relative min-w-0 flex-1 self-center overflow-hidden">
+      <div className="relative min-w-0 flex-1 overflow-hidden">
         <textarea
           ref={input}
           data-terminal-composer=""
@@ -328,7 +328,7 @@ export const TerminalCommandField = memo(function TerminalCommandField({
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
-          className={`block min-h-6 w-full resize-none border-0 bg-transparent text-fg outline-none placeholder:[font-family:var(--font-ui)] placeholder:text-[12.5px] placeholder:leading-5 placeholder:text-fg-subtle ${textStyle}`}
+          className={`block min-h-7 w-full resize-none border-0 bg-transparent text-fg outline-none placeholder:[font-family:var(--font-ui)] placeholder:text-[12.5px] placeholder:leading-5 placeholder:text-fg-subtle ${textStyle}`}
           onChange={(event) => {
             // 先上报最新 caret 再交 onChange，单次事件里 text 与 caret 同步合批。
             const index = event.target.selectionStart;

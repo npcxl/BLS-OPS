@@ -1,3 +1,4 @@
+import { useNativeSearch } from "@/platform/macos/search";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -72,7 +73,20 @@ function highlight(text: string, term: string) {
   </mark>{visible.slice(pos + term.length)}</>;
 }
 
-export function ChatSearch({ entries, currentId, onOpen, onClose }: Props) {
+export function ChatSearch(props: Props) {
+  const native = useNativeSearch(true, props.onClose, term =>
+    matches(props.entries, term).map(row => ({
+      id: "conversation-" + row.entry.id,
+      title: row.title || row.server,
+      description: row.excerpt,
+      category: row.server || "Work",
+      onSelect: () => props.onOpen(row.entry.id, row.messageId),
+    })),
+  );
+  return native ? null : <WebChatSearch {...props} />;
+}
+
+function WebChatSearch({ entries, currentId, onOpen, onClose }: Props) {
   const { t } = useTranslation();
   const layer = useOverlayLayer(true, "chat-search");
   const panelRef = useRef<HTMLDivElement>(null);

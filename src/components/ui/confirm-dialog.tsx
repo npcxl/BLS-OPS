@@ -1,3 +1,4 @@
+import { useSimpleSheet } from "@/platform/macos/controls";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Loader2 } from "@/components/icons";
@@ -112,6 +113,11 @@ export function ConfirmDialog({
    * - 焦点在多行文本 / 下拉 / 按钮里 → 交给控件自己处理；
    * - 处理器挂在弹窗内容上，不挂 window：背景里的另一个弹窗收不到。
    */
+  const sheet = useSimpleSheet({
+    enabled: open && level === "normal" && !pending && !errorInfo && !confirmPhrase && !children && !consequences?.length,
+    title, description, confirm: confirmText, cancel: cancelText, submit, close: onCancel,
+  });
+  if (sheet) return null;
   const onContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
     const target = event.target as HTMLElement | null;

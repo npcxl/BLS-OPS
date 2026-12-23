@@ -14,11 +14,7 @@
         "maximizable": true,
         "fullscreen": false,
         "decorations": true,
-        "titleBarStyle": "Overlay",
-        "trafficLightPosition": {
-          "x": 14,
-          "y": 24
-        },
+        "titleBarStyle": "Visible",
         "hiddenTitle": true,
         "transparent": false,
         "shadow": true,

@@ -86,6 +86,8 @@ pub mod transfer;
 pub mod trash;
 /// 系统托盘：点 X 隐藏窗口到托盘（不退出），托盘恢复/退出。
 mod tray;
+#[cfg(target_os = "macos")]
+mod mac_shell;
 /// 原生窗口材质（Acrylic）与网页主题的同步，以及不可用时的实色回退。
 pub mod window_material;
 /// 实例业务分类器：应用服务 / 基础设施 / 系统组件 / 待归类 四个互斥集合。
@@ -228,7 +230,12 @@ pub fn run() {
                 let menu = build_macos_menu(app)?;
                 app.set_menu(menu)?;
             }
+            #[cfg(not(target_os = "macos"))]
             tray::init(app)?;
+            #[cfg(target_os = "macos")]
+            if !mac_shell::install(app) {
+                tray::init(app)?;
+            }
             Ok(())
         })
         // 点 X = 隐藏到托盘（SSH 会话保持），**绝不退出**；真正的退出只走
@@ -261,6 +268,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            mac_shell::mac_ui,
             // diagnostics
             commands::app_info,
             commands::latest_release_notes,

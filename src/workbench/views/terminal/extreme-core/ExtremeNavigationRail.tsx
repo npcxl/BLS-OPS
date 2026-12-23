@@ -1,6 +1,6 @@
 import type { MouseEventHandler } from "react";
 import { useTranslation } from "react-i18next";
-import { BrandAiStudioIcon, GearIcon, House, Lock, PanelRight, Plug } from "@/components/icons";
+import { BrandAiStudioIcon, GearIcon, House, Lock, Plug, type IconProps } from "@/components/icons";
 import { useIsDarkTheme } from "@/hooks/use-theme";
 import { isMacOS } from "@/lib/platform";
 import { useExtremeStore } from "@/stores/extreme-store";
@@ -13,6 +13,35 @@ import { PrimaryNavigationRail, type NavigationRailItem } from "@/workbench/Navi
 
 export type ExtremeManagementPage = "settings" | "permissions" | "mcp" | "memory" | "automations" | "security";
 export type ExtremeNavigationPage = "home" | Exclude<ExtremeManagementPage, "automations" | "security">;
+
+function SidebarIcon({ expand, size, className, color }: IconProps & { expand: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="3.5" width="20" height="17" rx="3" />
+      {!expand && <path d="M8 4v16" />}
+      <path
+        d={expand ? "M10.5 8l4 4-4 4" : "M17 8l-4 4 4 4"}
+        className={expand
+          ? "motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:translate-x-px"
+          : "motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:-translate-x-px"}
+      />
+    </svg>
+  );
+}
+
+const ExpandSidebar = (props: IconProps) => <SidebarIcon {...props} expand />;
+const CollapseSidebar = (props: IconProps) => <SidebarIcon {...props} expand={false} />;
 
 const ITEMS: readonly NavigationRailItem<ExtremeNavigationPage>[] = [
   { id: "home", label: "Home", icon: House },
@@ -63,7 +92,7 @@ export function ExtremeNavigationRail({
       hideTooltipFor={homePreview ? "home" : null}
       bottomAction={showSidebarToggle ? {
         label: collapsed ? "展开会话列表" : "收起侧栏",
-        icon: PanelRight,
+        icon: collapsed ? ExpandSidebar : CollapseSidebar,
         expanded: !collapsed,
         onClick: () => setRailCollapsed(!collapsed),
       } : undefined}

@@ -521,57 +521,32 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
     }
   });
 
-  it("macOS 将 Logo 移至左下导航栏，顶栏不重复绘制，且超能模式左下电光 Logo 与顶栏渐变文字同拍接力；Windows 保持原位", async () => {
-    vi.useFakeTimers();
-    try {
-      await i18n.changeLanguage("zh-CN");
-      useExtremeStore.getState().openExtremeMode();
+  it("macOS 使用系统模式选择器和动态侧栏标志，Windows 保留顶栏标志", async () => {
+    await i18n.changeLanguage("zh-CN");
+    useExtremeStore.getState().openExtremeMode();
+    const renderShell = () => root.render(
+      <>
+        <AppTopBar />
+        <ExtremeNavigationRail activePage="home" onOpenPage={() => {}} onItemMouseDown={() => {}} />
+        <NavigationRail />
+      </>,
+    );
+    await act(async () => renderShell());
+    expect(holder.querySelector('header [data-testid="extreme-logo-electric"]')).not.toBeNull();
+    expect(holder.querySelector('[data-testid="mac-rail-logo"]')).toBeNull();
 
-      // Windows：Logo 在顶栏，左下导航栏不放 Logo
-      await act(async () => {
-        root.render(
-          <>
-            <AppTopBar />
-            <ExtremeNavigationRail activePage="home" onOpenPage={() => {}} onItemMouseDown={() => {}} />
-            <NavigationRail />
-          </>,
-        );
-      });
-      expect(holder.querySelector('header [data-testid="extreme-logo-electric"]')).not.toBeNull();
-      expect(holder.querySelector('[data-testid="mac-rail-logo"]')).toBeNull();
-
-      // macOS：顶栏无 Logo，左下导航栏展示 Logo（超能模式为电光 Logo，普通导航栏为静态 Logo），且颜色与顶栏「超能模式」同步轮换
-      setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15");
-      await act(async () => {
-        root.render(
-          <>
-            <AppTopBar />
-            <ExtremeNavigationRail activePage="home" onOpenPage={() => {}} onItemMouseDown={() => {}} />
-            <NavigationRail />
-          </>,
-        );
-      });
-
-      expect(holder.querySelector('header img[src="/logo.png"]')).toBeNull();
-      expect(holder.querySelector('header [data-testid="extreme-logo-electric"]')).toBeNull();
-
-      const railLogos = holder.querySelectorAll('[data-testid="mac-rail-logo"]');
-      expect(railLogos).toHaveLength(2);
-      const electricLogo = () =>
-        holder.querySelector<HTMLElement>('[data-testid="mac-rail-logo"] [data-testid="extreme-logo-electric"]')!;
-      const label = () => holder.querySelector<HTMLElement>('[data-testid="extreme-mode-label"]')!;
-      expect(electricLogo()).not.toBeNull();
-      expect(holder.querySelector('[data-testid="mac-rail-logo"] img[src="/logo.png"]')).not.toBeNull();
-      expect(electricLogo().dataset.color).toBe(label().dataset.logoColor);
-
-      const nextExpected = label().dataset.nextLogoColor!;
-      await act(async () => {
-        vi.advanceTimersByTime(14000);
-      });
-      expect(electricLogo().dataset.color).toBe(nextExpected);
-      expect(label().dataset.logoColor).toBe(nextExpected);
-    } finally {
-      vi.useRealTimers();
-    }
+    setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15");
+    await act(async () => renderShell());
+    expect(holder.querySelector('header img[src="/logo.png"]')).toBeNull();
+    expect(holder.querySelector('header [data-testid="extreme-logo-electric"]')).toBeNull();
+    expect(holder.querySelector('[data-testid="mac-rail-logo"] [data-testid="extreme-logo-electric"]')).not.toBeNull();
+    expect(holder.querySelector('[data-testid="mac-rail-logo"] img[src="/logo.png"]')).not.toBeNull();
+    const mode = holder.querySelector<HTMLSelectElement>('select[data-testid="app-mode-select"]')!;
+    expect(mode.value).toBe("extreme");
+    await act(async () => {
+      mode.value = "normal";
+      mode.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(useExtremeStore.getState().active).toBe(false);
   });
 });

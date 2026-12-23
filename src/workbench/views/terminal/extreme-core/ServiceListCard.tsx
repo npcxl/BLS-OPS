@@ -147,20 +147,6 @@ function statusTone(status: ServiceStatus): string {
   }
 }
 
-function statusDotTone(status: ServiceStatus): string {
-  switch (status) {
-    case "running":
-      return "bg-success";
-    case "failed":
-      return "bg-danger";
-    case "restarting":
-    case "degraded":
-      return "bg-warning";
-    default:
-      return "bg-fg-subtle/50";
-  }
-}
-
 function actionLabel(action: ServiceActionKind, t: (k: string) => string): string {
   switch (action) {
     case "detail":
@@ -1085,12 +1071,8 @@ export const ServiceListCard = memo(function ServiceListCard({
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
                   <span
-                    className={cn("size-1.5 shrink-0 rounded-full", statusDotTone(item.status))}
-                    aria-hidden="true"
-                  />
-                  <span
                     title={item.name}
-                    className="min-w-0 max-w-[calc(100%-14px)] truncate font-mono text-12 font-semibold text-fg select-text"
+                    className="min-w-0 max-w-full truncate font-mono text-12 font-semibold text-fg select-text"
                   >
                     {item.name}
                   </span>
@@ -1099,7 +1081,7 @@ export const ServiceListCard = memo(function ServiceListCard({
                   </span>
                   <span
                     className={cn(
-                      "max-w-full truncate rounded-full px-2 py-0.5 text-11 font-medium",
+                      "max-w-full truncate rounded-[6px] px-2 py-0.5 text-11 font-medium",
                       statusTone(item.status),
                     )}
                     title={serviceStatusLabel(item.status, item.statusText, t)}

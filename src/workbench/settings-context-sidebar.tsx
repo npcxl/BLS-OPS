@@ -1,3 +1,5 @@
+import { nativeReady } from "@/platform/macos/bridge";
+import { materialDescription } from "@/platform/macos/controls";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, KeyRound, Monitor, Moon, Plus, Sun, Trash2 } from "@/components/icons";
@@ -135,7 +137,7 @@ export function SettingsContextSidebar({ category }: { category?: SettingsCatego
   const material = useWindowMaterial();
   // 系统层面的原因（版本过低 / 系统关闭透明效果）不归用户开关管：开关要灰掉。
   const materialReason =
-    material && material.reason !== "user_disabled" ? material.reason : null;
+    !nativeReady() && material && material.reason !== "user_disabled" ? material.reason : null;
   const materialBlocked =
     materialReason === "os_unsupported" ||
     materialReason === "system_transparency_off" ||
@@ -225,7 +227,7 @@ export function SettingsContextSidebar({ category }: { category?: SettingsCatego
             <div className="min-w-0">
               <div className="text-12 text-fg">{t("Window transparency")}</div>
               <div className="text-11 leading-relaxed text-fg-subtle">
-                {materialReason
+                {nativeReady() ? materialDescription() : materialReason
                   ? materialReasonText(t, materialReason)
                   : t("Acrylic blur behind the window. Turn off for a solid background.")}
               </div>

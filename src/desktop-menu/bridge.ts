@@ -1,3 +1,4 @@
+import { nativeReady, macMenu } from "@/platform/macos/bridge";
 /**
  * 主窗口 ↔ 菜单窗口的桥。
  *
@@ -420,6 +421,7 @@ export async function openDesktopMenu(
 ): Promise<boolean> {
   if (!isTauri()) return false;
   if (items.length === 0) return true;
+  if (nativeReady() && await macMenu(items, anchor)) return true;
 
   const generation = ++openGeneration;
   await ensureBridge();

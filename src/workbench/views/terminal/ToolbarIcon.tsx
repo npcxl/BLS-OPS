@@ -22,6 +22,7 @@ export function ToolbarIcon({
       <button
         type="button"
         aria-label={label}
+        aria-pressed={active}
         data-tauri-drag-region="false"
         disabled={disabled}
         onClick={onClick}
@@ -31,7 +32,7 @@ export function ToolbarIcon({
           disabled && "pointer-events-none opacity-40",
         )}
       >
-        <Icon size={13} strokeWidth={1.75} />
+        <Icon size={15} strokeWidth={1.7} aria-hidden="true" />
       </button>
     </Tooltip>
   );

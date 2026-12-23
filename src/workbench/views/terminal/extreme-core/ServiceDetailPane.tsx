@@ -98,17 +98,17 @@ function kindMeta(
     case "helm":
       return { label: "Helm", icon: Box, iconTone: "bg-accent/10 text-accent" };
     case "nginx_instance":
-      return { label: t("Nginx 实例"), icon: Globe, iconTone: "bg-success/12 text-success" };
+      return { label: t("Nginx 实例"), icon: Globe, iconTone: "text-fg-muted" };
     case "nginx_site":
-      return { label: t("Nginx 站点"), icon: Globe, iconTone: "bg-success/12 text-success" };
+      return { label: t("Nginx 站点"), icon: Globe, iconTone: "text-fg-muted" };
     case "caddy":
-      return { label: "Caddy", icon: Globe, iconTone: "bg-success/12 text-success" };
+      return { label: "Caddy", icon: Globe, iconTone: "text-fg-muted" };
     case "apache":
-      return { label: "Apache", icon: Globe, iconTone: "bg-success/12 text-success" };
+      return { label: "Apache", icon: Globe, iconTone: "text-fg-muted" };
     case "haproxy":
-      return { label: "HAProxy", icon: Globe, iconTone: "bg-success/12 text-success" };
+      return { label: "HAProxy", icon: Globe, iconTone: "text-fg-muted" };
     case "traefik":
-      return { label: "Traefik", icon: Globe, iconTone: "bg-success/12 text-success" };
+      return { label: "Traefik", icon: Globe, iconTone: "text-fg-muted" };
     case "supervisor":
       return { label: "Supervisor", icon: Server, iconTone: "bg-accent/10 text-accent" };
     case "pm2":
@@ -126,18 +126,18 @@ function kindMeta(
   }
 }
 
-function statusPillTone(status: ServiceStatus): { pill: string; dot: string } {
+function statusPillTone(status: ServiceStatus): string {
   switch (status) {
     case "running":
     case "enabled":
-      return { pill: "bg-success/12 text-success", dot: "bg-success" };
+      return "bg-success/12 text-success";
     case "failed":
-      return { pill: "bg-danger/12 text-danger", dot: "bg-danger" };
+      return "bg-danger/12 text-danger";
     case "restarting":
     case "degraded":
-      return { pill: "bg-warning/14 text-warning", dot: "bg-warning" };
+      return "bg-warning/14 text-warning";
     default:
-      return { pill: "bg-fg/[0.06] text-fg-muted", dot: "bg-fg-subtle/50" };
+      return "bg-fg/[0.06] text-fg-muted";
   }
 }
 
@@ -911,7 +911,7 @@ export function ServiceDetailPane({
             )}
             aria-hidden="true"
           >
-            <KindIcon size={15} />
+            <KindIcon size={KindIcon === Globe ? 19 : 15} />
           </span>
           <div className="min-w-0 flex-1">
             <h3
@@ -923,11 +923,10 @@ export function ServiceDetailPane({
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               <span
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-10 font-medium",
-                  statusStyle.pill,
+                  "inline-flex items-center rounded-[6px] px-2 py-0.5 text-10 font-medium",
+                  statusStyle,
                 )}
               >
-                <span className={cn("size-1.5 rounded-full", statusStyle.dot)} aria-hidden="true" />
                 {serviceStatusLabel(resolvedStatus, resolvedStatusText, t)}
               </span>
               <span className="rounded-[6px] bg-fg/[0.055] px-1.5 py-0.5 text-10 font-medium text-fg-muted">
@@ -1018,7 +1017,7 @@ export function ServiceDetailPane({
         {(quickActions.length > 0 || (logSource && onOpenLogs) || canCheck) && (
           <div
             data-testid="service-detail-quick-actions"
-            className="mt-2.5 flex flex-wrap items-center gap-1.5"
+            className="service-detail-quick-actions mt-2.5 flex flex-wrap items-center gap-1.5"
           >
             {quickActions.map((spec) => {
               const disabled = actionBusy || !spec.enabled;

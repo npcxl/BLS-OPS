@@ -1,3 +1,5 @@
+import { useMacWork } from "@/platform/macos/work";
+import { statusLabel as macJobStatus } from "./automation/use-automations";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConfigProvider } from "antd";
 import { useTranslation } from "react-i18next";
@@ -3233,6 +3235,18 @@ export function ExtremeCoreView() {
     clearSelectedAttachmentsFor, textCardsByWorkspace, setTextCardsByWorkspace, pastedDrafts,
     sendingByWorkspaceRef, stagingWorkspacesRef, sendSeqRef, updateAttachmentSendState,
     workActions, captureGitGrant, securityCenter, openContentPage, automations, ask,
+  });
+  useMacWork({
+    jobs: automations.jobs,
+    label: status => macJobStatus(status as (typeof automations.jobs)[number]["status"]),
+    incidents: securityCenter.ready && !securityCenter.error
+      ? securityCenter.data.incidents.filter(i => i.status === "open" || i.status === "ack").length : null,
+    automation: openAutomations,
+    open: page => {
+      if (!page) { setMainView(null); return; }
+      if (page === "security") { securityCenter.select(null); securityCenter.setTab("events"); }
+      openContentPage(page);
+    },
   });
   const toolJobCount = taskTools.jobs.filter(job => ["armed", "missed", "failed"].includes(job.state)).length;
   if (!active) return null;

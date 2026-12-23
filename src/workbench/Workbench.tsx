@@ -1,3 +1,6 @@
+import { MacShell } from "@/platform/macos/MacShell";
+import { onMac } from "@/platform/macos/bridge";
+import { useNativeSearch } from "@/platform/macos/search";
 import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
@@ -324,8 +327,10 @@ export function Workbench({ hidden = false }: { hidden?: boolean } = {}) {
     t,
   ]);
 
+  const nativePalette = useNativeSearch(commandPaletteOpen, () => setCommandPaletteOpen(false));
   return (
     <div className="flex h-full min-h-0 flex-col text-fg">
+      {onMac() && <MacShell actions={actions} />}
       <div
         className={cn("flex min-h-0 flex-1", hidden && "invisible pointer-events-none")}
         aria-hidden={hidden || undefined}
@@ -334,7 +339,7 @@ export function Workbench({ hidden = false }: { hidden?: boolean } = {}) {
         <ContextSidebar />
         <Workspace />
       </div>
-      <CommandPalette open={commandPaletteOpen} actions={actions} onClose={() => setCommandPaletteOpen(false)} />
+      <CommandPalette open={commandPaletteOpen && !nativePalette} actions={actions} onClose={() => setCommandPaletteOpen(false)} />
       <HostKeyDialog />
       <UpdateNotification />
       <ToastHost />

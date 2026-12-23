@@ -1,3 +1,4 @@
+import { fileKey } from "@/platform/macos/files";
 import {
   Suspense,
   lazy,
@@ -957,6 +958,7 @@ function RemoteFilePanelImpl({
     // 焦点在编辑框 / 代码编辑器里：按键归它们。不放行的话 Backspace 删不了字，
     // 还会把面板退回上一级 —— 看起来就是"编辑时按退格在回退"。
     if (isEditableTarget(event.target)) return;
+    if (connected && fileKey(event, selectedEntry, sessionId, uploadFiles, cwd ?? "", blockedByInspection)) return;
     const combo = comboFromKey(event);
     if (!combo) return;
     if (combo === shortcutKeys.file_up) {

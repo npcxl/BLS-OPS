@@ -161,10 +161,9 @@ export function AppTopBar() {
   const prefersReducedMotion = usePrefersReducedMotion();
 
   const extremeActive = useExtremeStore((s) => s.active);
-  const extremeColorCycle = useExtremeColorCycle(extremeActive && !prefersReducedMotion, isDark);
+  const extremeColorCycle = useExtremeColorCycle(!mac && extremeActive && !prefersReducedMotion, isDark);
   const extremeWorkspaceId = useExtremeStore((s) => s.workspaceId);
   const extremePaneView = useExtremeStore((s) => s.paneView);
-  const extremeRailCollapsed = useExtremeStore((s) => s.railCollapsed);
   const setHistoryOpen = useExtremeStore((s) => s.setHistoryOpen);
   const requestPaneToggle = useExtremeStore((s) => s.requestPaneToggle);
 
@@ -230,49 +229,54 @@ export function AppTopBar() {
         )}
 
         <div data-tauri-drag-region="false" className="shrink-0">
-          <Select
-            variant="menu"
-            className="shrink-0"
-            value={mode}
-            ariaLabel={t("切换模式")}
-            testId="app-mode-select"
-            menuMinWidth={148}
-            options={modeOptions}
-            renderValue={
-              extremeActive
-                ? (selected) => (
-                    <span
-                      data-testid="extreme-mode-label"
-                      data-grad-from={extremeColorCycle.textFrom}
-                      data-grad-to={extremeColorCycle.textTo}
-                      data-logo-color={extremeColorCycle.logoColor}
-                      data-next-logo-color={extremeColorCycle.nextLogoColor}
-                      className="extreme-mode-label-gradient min-w-0 truncate"
-                      style={
-                        {
-                          "--extreme-grad-from": extremeColorCycle.textFrom,
-                          "--extreme-grad-to": extremeColorCycle.textTo,
-                        } as CSSProperties
-                      }
-                    >
-                      {selected.label}
-                    </span>
-                  )
-                : undefined
-            }
-            onChange={handleModeChange}
-          />
-        </div>
-
-        {extremeActive && extremeRailCollapsed && (
-          <div data-tauri-drag-region="false" className="shrink-0">
-            <ToolbarIcon
-              label={t("展开会话列表")}
-              icon={PanelRight}
-              onClick={() => useExtremeStore.getState().setRailCollapsed(false)}
+          {mac ? (
+            <select
+              aria-label={t("切换模式")}
+              data-testid="app-mode-select"
+              value={mode}
+              onChange={(event) => handleModeChange(event.currentTarget.value)}
+              className="h-7 cursor-pointer rounded-control bg-transparent px-1 text-13 font-medium text-fg hover:bg-fg/8 focus-visible:outline-2 focus-visible:outline-accent"
+              style={{ appearance: "auto", colorScheme: isDark ? "dark" : "light" }}
+            >
+              {modeOptions.map(({ value, label }) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          ) : (
+            <Select
+              variant="menu"
+              className="shrink-0"
+              value={mode}
+              ariaLabel={t("切换模式")}
+              testId="app-mode-select"
+              menuMinWidth={148}
+              options={modeOptions}
+              renderValue={
+                extremeActive
+                  ? (selected) => (
+                      <span
+                        data-testid="extreme-mode-label"
+                        data-grad-from={extremeColorCycle.textFrom}
+                        data-grad-to={extremeColorCycle.textTo}
+                        data-logo-color={extremeColorCycle.logoColor}
+                        data-next-logo-color={extremeColorCycle.nextLogoColor}
+                        className="extreme-mode-label-gradient min-w-0 truncate"
+                        style={
+                          {
+                            "--extreme-grad-from": extremeColorCycle.textFrom,
+                            "--extreme-grad-to": extremeColorCycle.textTo,
+                          } as CSSProperties
+                        }
+                      >
+                        {selected.label}
+                      </span>
+                    )
+                  : undefined
+              }
+              onChange={handleModeChange}
             />
-          </div>
-        )}
+          )}
+        </div>
 
         {canExpandSidebar && (
           <div data-tauri-drag-region="false" className="shrink-0">

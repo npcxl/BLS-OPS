@@ -1,3 +1,4 @@
+import { onMac } from "@/platform/macos/bridge";
 import type { MouseEventHandler, PointerEventHandler, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useIsDarkTheme } from "@/hooks/use-theme";
@@ -66,7 +67,7 @@ function RailButton({
   hideTooltip,
   expanded,
 }: {
-  item: Pick<NavigationRailItem<string>, "icon" | "label">;
+  item: Pick<NavigationRailItem<string>, "icon" | "label"> & { id?: string };
   active: boolean;
   onClick: () => void;
   onMouseDown?: MouseEventHandler<HTMLButtonElement>;
@@ -85,6 +86,8 @@ function RailButton({
       onMouseDown={onMouseDown}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
+      data-mac-item={onMac() ? item.id ?? (expanded ? "collapse" : "expand") : undefined}
+      title={onMac() && !hideTooltip ? label : undefined}
       aria-label={label}
       aria-current={active ? "page" : undefined}
       aria-expanded={expanded}
@@ -133,7 +136,7 @@ export function PrimaryNavigationRail<T extends string>({
   };
 }) {
   return (
-    <nav
+    <nav data-mac-rail={onMac() ? "" : undefined}
       className="relative z-30 flex w-[52px] shrink-0 flex-col items-center gap-1 py-2"
       aria-label={label}
     >

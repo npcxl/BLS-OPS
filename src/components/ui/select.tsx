@@ -1,3 +1,4 @@
+import { simpleMenu } from "@/platform/macos/controls";
 /**
  * 应用内统一的下拉选择器。
  *
@@ -295,6 +296,10 @@ export function Select({
 
   const openMenu = () => {
     if (disabled) return;
+    if (!renderValue && tone === "default" && simpleMenu(buttonRef.current, options, value, i => choose(i), openWebMenu)) return;
+    openWebMenu();
+  };
+  const openWebMenu = () => {
     const index = options.findIndex((option) => option.value === value);
     setActiveIndex(index >= 0 ? index : options.findIndex((option) => !option.disabled));
     setOpen(true);

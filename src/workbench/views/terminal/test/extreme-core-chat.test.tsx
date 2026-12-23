@@ -3329,16 +3329,19 @@ it("保留模型加载前的输入焦点，并在返回同一对话时恢复光�
     const sidebarToggle = rail.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     if (useExtremeStore.getState().railCollapsed) await act(async () => sidebarToggle.click());
     expect(sidebarToggle.getAttribute("aria-label")).toBe("收起侧栏");
+    const collapseIcon = sidebarToggle.querySelector("svg")!.innerHTML;
     await act(async () => sidebarToggle.click());
     expect(taskSidebar.hasAttribute("hidden")).toBe(true);
     expect(sidebarToggle.getAttribute("aria-label")).toBe("展开会话列表");
     expect(sidebarToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(sidebarToggle.querySelector("svg")!.innerHTML).not.toBe(collapseIcon);
     await act(async () => home.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
     expect(taskSidebar.getAttribute("data-floating")).toBe("true");
     expect(taskSidebar.hasAttribute("hidden")).toBe(false);
     await act(async () => sidebarToggle.click());
     expect(useExtremeStore.getState().railCollapsed).toBe(false);
     expect(sidebarToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(sidebarToggle.querySelector("svg")!.innerHTML).toBe(collapseIcon);
     expect(taskSidebar.hasAttribute("data-floating")).toBe(false);
   } finally {
     await act(async () => root.unmount());

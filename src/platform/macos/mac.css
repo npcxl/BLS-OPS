@@ -1,0 +1,75 @@
+:root[data-ops-mac="ready"] {
+  color-scheme: light;
+}
+:root[data-ops-mac="ready"][data-theme="dark"] {
+  color-scheme: dark;
+}
+:root[data-ops-mac="ready"] .app-shell > header[data-platform="mac"] {
+  display: none;
+}
+:root[data-ops-mac="ready"] .app-shell {
+  box-shadow: none;
+  background: rgb(var(--shell));
+}
+:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll) {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+:root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll)::-webkit-scrollbar {
+  width: revert;
+  height: revert;
+}
+:root[data-mac-rail="on"] [data-mac-item] > svg {
+  visibility: hidden;
+}
+:root[data-mac-rail="on"] [data-mac-item] {
+  background: transparent;
+}
+:root[data-mac-rail="on"] [data-mac-item] .ops-tooltip {
+  display: none;
+}
+:root[data-ops-mac="ready"] .extreme-core-task-rail [data-active="true"] {
+  background-color: rgb(var(--mac-accent) / 0.14);
+}
+:root[data-ops-mac="ready"] .extreme-core-task-rail,
+:root[data-ops-mac="ready"] [data-extreme-right-pane],
+:root[data-ops-mac="ready"] .extreme-core-composer {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+:root[data-ops-mac="ready"][data-mac-glass="1"]
+  .app-shell:not([data-extreme-appearance="eye-comfort"], [data-extreme-appearance="gradient"]),
+:root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core,
+:root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core-task-rail:not([data-floating]),
+:root[data-ops-mac="ready"][data-mac-glass="1"] [data-extreme-right-pane]:not([data-pane-overlay]) {
+  background: transparent;
+}
+:root[data-ops-mac="ready"][data-mac-motion="0"] [data-mac-item] svg {
+  transition: none;
+  transform: none;
+}
+
+:root[data-ops-mac="ready"] [data-mac-item]:focus-visible {
+  outline: 2px solid rgb(var(--mac-accent));
+  outline-offset: 1px;
+}
+:root[data-ops-mac="ready"][data-mac-motion="0"] .extreme-core-task-item {
+  transition: none;
+}
+
+/* Keep the service actions in balanced rows as the inspector narrows. */
+:root[data-ops-mac="ready"] .service-detail-quick-actions > button {
+  flex: 1 0 86px;
+  max-width: 154px;
+  min-width: min-content;
+  height: auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  justify-content: center;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+:root[data-ops-mac="ready"] .service-detail-quick-actions > button > svg {
+  flex-shrink: 0;
+}

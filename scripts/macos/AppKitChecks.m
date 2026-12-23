@@ -81,7 +81,7 @@ int main() {
         terminal[@"hover"] = @YES;
         terminal[@"pressed"] = @YES;
         assert(([shell update:@{@"kind":@"rail",@"items":@[home,terminal]}]));
-        assert(!shell.rail.hover.hidden);
+        assert(shell.rail.hover.hidden);
         NSImageView *pressed = shell.rail.pictures[@"terminal"];
         assert(pressed.imageAlignment == NSImageAlignCenter);
         assert(NSMidX(pressed.frame)==26 && NSMidY(pressed.frame)==72);

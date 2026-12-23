@@ -16,7 +16,8 @@
 :root[data-mac-rail="on"] [data-mac-item] > svg {
   visibility: hidden;
 }
-:root[data-mac-rail="on"] [data-mac-item] {
+:root[data-mac-rail="on"] [data-mac-item],
+:root[data-mac-rail="on"] [data-mac-item]:hover {
   background: transparent;
 }
 :root[data-ops-mac="ready"] .extreme-core-task-rail,

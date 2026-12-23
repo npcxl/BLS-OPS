@@ -52,7 +52,7 @@
         _hover.hidden = YES;
         if (!glass) _selection.layer.backgroundColor = [tint colorWithAlphaComponent:0.15].CGColor;
         _selection.alphaValue = focused ? 1 : 0.65;
-        _hover.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.055].CGColor;
+        _hover.layer.backgroundColor = NSColor.clearColor.CGColor;
         NSMutableSet *unused = [NSMutableSet setWithArray:_pictures.allKeys];
         for (NSUInteger n=0; n<items.count; n++) {
             NSDictionary *row = items[n];
@@ -87,7 +87,6 @@
                 }
             } else if ([row[@"hover"] boolValue]) {
                 _hover.frame = cell;
-                _hover.hidden = NO;
             }
             picture.image = images[n];
             picture.contentTintColor = active ? tint :

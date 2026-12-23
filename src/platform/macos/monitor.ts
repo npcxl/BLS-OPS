@@ -1,3 +1,4 @@
+import { approvalRows } from "./approvals";
 import { useMonitorStore } from "@/stores/monitor-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useExtremeStore } from "@/stores/extreme-store";
@@ -96,9 +97,13 @@ export function updateMonitor(zh: boolean) {
     text("Recent failures", "最近失败") + "  " + (failed.length || "0"),
     ...failed.slice(0, 3).map((t) => "    " + t.title.slice(0, 65)),
   );
+  rows.push(
+    text("Waiting for confirmation", "待确认") + "  " + waiting.length,
+    ...waiting.slice(0,6).map(t => "    " + t.title.slice(0,65)),
+  );
   const badge = waiting.length + Object.values(work.unread).filter(Boolean).length;
   return native("monitor", {
-    rows,
+    rows, reviews: approvalRows(),
     time: now / 1000,
     badge: badge ? String(badge) : "",
   });

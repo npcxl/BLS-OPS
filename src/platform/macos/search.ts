@@ -10,6 +10,14 @@ import { i18n } from "@/i18n";
 
 let actions: PaletteAction[] = [];
 let monitorOnly = false;
+let external: {global:boolean; query:string} | undefined;
+export function externalSearch(global: boolean, query = "") {
+  if (session || useWorkbenchStore.getState().commandPaletteOpen) return;
+  external = {global,query};
+  const chat = useExtremeStore.getState();
+  if (chat.active) chat.setChatSearchOpen(true);
+  else useWorkbenchStore.getState().setCommandPaletteOpen(true);
+}
 export function monitorSearch() {
   const ops = useWorkbenchStore.getState();
   if (session) {
@@ -200,7 +208,9 @@ export function useNativeSearch(open: boolean, close: () => void, find?: Finder)
       },
     };
     session = owner;
-    void native("search", { token, rows: rows("") }).then((ok) => {
+    const launch = external;
+    external = undefined;
+    void native("search", { token, ...launch, rows: rows("") }).then((ok) => {
       if (!ok && session === owner) setFailed(true);
     });
     return () => {

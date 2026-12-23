@@ -77,7 +77,7 @@ function MacNativeSegments(props: NativeSegmentsProps) {
       const box = frame(slot);
       const { labels, label, selected, fullWidth, disabled, hints } = latest.current;
       const data = box && { ...box, token, labels, label, selected, fullWidth, disabled, hints };
-      const key = data ? JSON.stringify(data) : "";
+      const key = data ? JSON.stringify([document.documentElement.dataset.macGlass, data]) : "";
       if (last === key) return;
       last = key;
       pending = true;

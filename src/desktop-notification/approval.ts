@@ -1,3 +1,4 @@
+import { syncMacApprovals } from "@/platform/macos/approvals";
 /**
  * 审批 → 桌面通知。
  *
@@ -315,6 +316,7 @@ export function syncApprovalNotifications(
   const wanted = new Map<string, ApprovalNotice>();
   for (const notice of notices) wanted.set(notificationId(notice.taskId, notice.callId), notice);
   current = wanted;
+  syncMacApprovals(current, isActive);
 
   // 已经不在列表里的：立刻收起（撤回 / 任务结束）。
   for (const id of [...shown.keys()]) {
@@ -465,6 +467,7 @@ export function installApprovalNotifications(next: ApprovalHandlers, t: Translat
     if (handlers === next) handlers = null;
     installed = false;
     current = new Map();
+    syncMacApprovals(current, isActive);
     shown = new Map();
     background = false;
     pushedInCycle = new Map();

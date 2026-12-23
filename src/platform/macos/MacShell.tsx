@@ -1,3 +1,8 @@
+import { assistantDecision } from "./approvals";
+import { terminalPanelEvent } from "./terminal";
+import { printSnapshot } from "./desktop";
+import { useExtremePermissionsStore } from "@/stores/extreme-permissions-store";
+import { applyToolChoice } from "./work";
 import { watchFind, findEvent } from "./find";
 import { useActivityStore } from "@/stores/activity-store";
 import { selectSegment, sizeSegment } from "./segments";
@@ -21,7 +26,7 @@ import { pushToast } from "@/components/ui/toast";
 import { native, deliver, goWork, menuEvent } from "./bridge";
 import { updateMonitor } from "./monitor";
 import { watchLayout } from "./layout";
-import { monitorSearch, registerActions, searchEvent } from "./search";
+import { externalSearch, monitorSearch, registerActions, searchEvent } from "./search";
 import type { PaletteAction } from "@/workbench/command-palette";
 import type { NavModule } from "@/workbench/types";
 import "./mac.css";
@@ -35,6 +40,8 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   const keys = useMacKeys();
   useMacNavigation(ready);
   const [pin, setPin] = useState(false);
+  const permission = useExtremePermissionsStore(s => s.defaultMode);
+  const memory = useExtremeSettingsStore(s => s.memoryEnabled);
   const notify = useExtremeSettingsStore((s) => s.notifications.enabled);
   const [theme, setTheme] = useThemeMode();
   const [glass, setGlass] = useWindowTransparency();
@@ -104,6 +111,9 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
       case "dragEnd":
         void receiveDrop(arg, key === "drop" ? value.slice(6 + arg.length) : undefined);
         break;
+      case "review":
+        assistantDecision(arg,motion);
+        break;
       case "notice":
         noticeAction(arg, motion);
         break;
@@ -133,6 +143,43 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         else ops.setCommandPaletteOpen(true);
         break;
       case "settings":
+        void native("preferences");
+        break;
+      case "tool":
+        applyToolChoice(arg, motion === "1");
+        break;
+      case "permission":
+        if (arg === "readonly" || arg === "ask" || arg === "full")
+          useExtremePermissionsStore.getState().setDefaultMode(arg);
+        break;
+      case "memory": {
+        const store = useExtremeSettingsStore.getState();
+        store.update({memoryEnabled: !store.memoryEnabled});
+        break;
+      }
+      case "terminalFont":
+      case "terminalColor":
+        void native(key);
+        break;
+      case "color":
+      case "font":
+      case "resetTerminal":
+        terminalPanelEvent(key, value.slice(key.length+1));
+        break;
+      case "print":
+        if (prepareNavigation(key)) void printSnapshot(zh);
+        break;
+      case "inspect":
+      case "globalSearch":
+        if (prepareNavigation(key)) externalSearch(key === "globalSearch",key === "inspect" ? value.slice(8) : "");
+        break;
+      case "advanced":
+        if (!prepareNavigation(key)) break;
+        if (arg === "permissions" || arg === "memory" || arg === "mcp") {
+          enter();
+          goWork(arg);
+          break;
+        }
         if (chat.active) goWork("settings");
         else ops.openModuleTab("settings");
         break;
@@ -231,7 +278,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   useEffect(() => {
     if (!listening) return;
     void native("state", {
-      edited,
+      edited, memory, permission,
       work,
       keys: keys.split(""),
       theme,
@@ -245,7 +292,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
       hasSide,
       sidebar: !collapsed,
     }).then(setReady);
-  }, [listening, edited, work, keys, theme, glass, pin, notify, locale, locales, panel, hasPanel, hasSide, collapsed]);
+  }, [listening, memory, permission, edited, work, keys, theme, glass, pin, notify, locale, locales, panel, hasPanel, hasSide, collapsed]);
   useEffect(() => {
     if (!ready) return;
     document.documentElement.dataset.opsMac = "ready";

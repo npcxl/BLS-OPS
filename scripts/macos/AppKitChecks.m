@@ -68,7 +68,7 @@ int main() {
         assert(([shell update:@{@"kind":@"caption",@"title":@"OPS",@"subtitle":@"test"}]));
         assert([w.title isEqual:@"OPS"]);
         assert(w.titleVisibility == NSWindowTitleHidden);
-        if (@available(macOS 11,*)) assert(!w.subtitle.length);
+        if (@available(macOS 11,*)) assert([w.subtitle isEqual:@"test"]);
         assert((w.toolbar && [w standardWindowButton:NSWindowCloseButton]));
         NSArray *expected = mode.boolValue
           ? @[@"mode", NSToolbarFlexibleSpaceItemIdentifier, @"theme", NSToolbarSpaceItemIdentifier,
@@ -367,6 +367,27 @@ int main() {
     assert([shell.find.counter.stringValue isEqual:@"1 / 3"]);
     [shell.find closeFind];
     assert(w.titlebarAccessoryViewControllers.count == accessories);
+    assert(([shell update:@{@"kind":@"preferences"}]));
+    OpsPreferences *preferences = shell.preferences;
+    assert(preferences.window != w && preferences.window.toolbar.items.count == 5);
+    for (NSString *page in @[@"settings",@"permissions",@"memory",@"mcp",@"terminal"]) {
+        [preferences display:page];
+        assert([preferences.window.toolbar.selectedItemIdentifier isEqual:page]);
+        NSScrollView *scroll = (id)preferences.window.contentView;
+        assert([scroll.documentView isKindOfClass:NSStackView.class] && scroll.documentView.subviews.count > 1);
+    }
+    [preferences.window orderOut:nil];
+    assert(([shell update:@{@"kind":@"search",@"global":@YES,@"token":@"global",@"rows":@[]}]));
+    assert((shell.panel.styleMask & NSWindowStyleMaskNonactivatingPanel) && !shell.panel.parentWindow);
+    [shell closeSearch];
+    shell.overview = [NSTextView new];
+    shell.assistant = [NSPopover new];
+    shell.monitor = @{@"time":@(NSDate.date.timeIntervalSince1970),@"rows":@[@"test"]};
+    [shell refreshAssistant];
+    assert([shell.overview.string isEqual:@"test"]);
+    shell.paused = YES;
+    [shell refreshAssistant];
+    assert(![shell.overview.string isEqual:@"test"]);
     checkSwitch(w);
     [w orderOut:nil];
     NSLog(@"AppKit checks complete");

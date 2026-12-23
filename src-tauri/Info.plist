@@ -2,6 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Send to Ops Workbench for Inspection</string><key>zh-Hans</key><string>发送到 Ops Workbench 排查</string></dict>
+      <key>NSMessage</key><string>inspectText</string>
+      <key>NSPortName</key><string>Ops Workbench</string>
+      <key>NSSendTypes</key><array><string>public.utf8-plain-text</string></array>
+    </dict>
+  </array>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

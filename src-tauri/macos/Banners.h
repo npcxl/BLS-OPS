@@ -33,6 +33,9 @@
                          ofView:anchor preferredEdge:anchor.flipped ? NSMaxYEdge : NSMinYEdge];
     if (!popover.shown) return NO;
     _banner = popover;
+    if ([data[@"copy"] boolValue] && NSApp.active && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)
+        [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternGeneric
+            performanceTime:NSHapticFeedbackPerformanceTimeNow];
     NSAccessibilityPostNotificationWithUserInfo(_window, NSAccessibilityAnnouncementRequestedNotification,
         @{NSAccessibilityAnnouncementKey:text, NSAccessibilityPriorityKey:@(NSAccessibilityPriorityLow)});
     __weak OpsShell *owner = self;

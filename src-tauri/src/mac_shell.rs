@@ -6,6 +6,7 @@ use std::{
 use tauri::{Emitter, EventTarget, Manager, Webview};
 
 static MAIN: OnceLock<tauri::AppHandle> = OnceLock::new();
+#[link(name = "Carbon", kind = "framework")]
 extern "C" {
     fn ops_install(window: *mut c_void, callback: extern "C" fn(*const c_char)) -> bool;
     fn ops_update(payload: *const c_char) -> bool;

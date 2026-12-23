@@ -1,3 +1,4 @@
+import { terminalAppearance } from "@/platform/macos/terminal";
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
@@ -136,6 +137,7 @@ export function useTerminalSession(host: TerminalSessionHost): void {
     const fit = new FitAddon();
     instance.loadAddon(fit);
     instance.open(container);
+    const mac = terminalAppearance(container, instance, fit);
     fit.fit();
     hostRef.current.terminalRef.current = instance;
     hostRef.current.fitRef.current = fit;
@@ -143,6 +145,7 @@ export function useTerminalSession(host: TerminalSessionHost): void {
     // Follow the app theme live (system theme can change while running).
     const themeObserver = new MutationObserver(() => {
       instance.options.theme = terminalTheme(document.documentElement.dataset.theme === "dark");
+      mac?.theme();
     });
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
@@ -409,6 +412,7 @@ export function useTerminalSession(host: TerminalSessionHost): void {
         flushTimer = null;
       }
       resizeObserver.disconnect();
+      mac?.dispose();
       themeObserver.disconnect();
       viewport?.removeEventListener("scroll", onViewportScroll);
       dataSubscription.dispose();

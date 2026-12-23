@@ -61,7 +61,7 @@ function move(step: number) {
 
 export function useMacKeys() {
   const bindings = useShortcutBindings();
-  return [",", "n", "w", "[", "]"].filter(key =>
+  return [",", "n", "w", "[", "]", "p"].filter(key =>
     key === "w" ? bindings.close_tab === "ctrl+w" : !Object.values(bindings).includes("ctrl+" + key),
   ).join("");
 }
@@ -77,10 +77,12 @@ export function useMacNavigation(ready: boolean) {
   });
   const db = useDatabaseStore(s => s.profiles.find(p => p.id === (active ? profile : tab?.profileId)));
   const saved = useDomainStore(s => s.servers.find(r => r.id === tab?.serverId));
+  const remoteHost = useExtremeStore(s => s.workspaces.find(w => w.id === s.workspaceId)?.host);
+  const subtitle = active ? remoteHost : tab?.subtitle;
   const title = db?.name || (active ? server : saved?.name || tab?.title);
   useEffect(() => {
-    if (ready) void native("caption", { title: title?.slice(0, 60) || "" });
-  }, [ready, title]);
+    if (ready) void native("caption", { title: title?.slice(0, 60) || "", subtitle: subtitle?.slice(0,80) || "" });
+  }, [ready, title, subtitle]);
   useEffect(() => {
     if (!ready) return;
     const key = currentLocation();

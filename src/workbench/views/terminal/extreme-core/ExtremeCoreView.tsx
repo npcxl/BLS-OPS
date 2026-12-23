@@ -3238,6 +3238,7 @@ export function ExtremeCoreView() {
     workActions, captureGitGrant, securityCenter, openContentPage, automations, ask,
   });
   useMacWork({
+    tools: mcpCapabilities,
     jobs: automations.jobs,
     label: status => macJobStatus(status as (typeof automations.jobs)[number]["status"]),
     incidents: securityCenter.ready && !securityCenter.error

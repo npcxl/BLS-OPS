@@ -122,43 +122,74 @@ export function MacToolbar({ children, divided: _divided = false, className, ...
 export interface MacSegmentedControlProps extends Omit<HTMLAttributes<HTMLDivElement>, "onChange"> {
   value: string;
   onChange: (value: string) => void;
+  size?: "sm" | "md";
+  fullWidth?: boolean;
+  /** 全部禁用（例如提交中）。 */
+  disabled?: boolean;
+  /** "radio"（默认）使用 radiogroup/aria-checked；"button" 使用 group/aria-pressed 以兼容筛选按钮组。 */
+  selectionRole?: "radio" | "button";
   options: Array<{
     value: string;
     label: ReactNode;
     disabled?: boolean;
     /** 读屏器与自动化测试用的名字；不传则沿用可见文字。 */
     ariaLabel?: string;
+    ariaDescription?: string;
+    testId?: string;
     /** 悬停提示（图标型分段控件常用）。 */
     title?: string;
   }>;
 }
 
-export function MacSegmentedControl({ value, onChange, options, className, ...props }: MacSegmentedControlProps) {
+export function MacSegmentedControl({
+  value,
+  onChange,
+  options,
+  size = "md",
+  fullWidth = false,
+  disabled = false,
+  selectionRole = "radio",
+  className,
+  ...props
+}: MacSegmentedControlProps) {
   const ref = useRef<HTMLDivElement>(null);
   useSegmentMotion(ref, value);
+  const isRadio = selectionRole === "radio";
   return (
     <div
       ref={ref}
-      role="radiogroup"
-      className={cn("mac-segments inline-flex min-h-7 rounded-[10px] bg-fg/[0.06] p-0.5", className)}
+      role={isRadio ? "radiogroup" : "group"}
+      data-mac-segmented={size}
+      className={cn(
+        "mac-segments inline-flex shrink-0 items-center gap-[2px] rounded-full border border-fg/[0.06] bg-fg/[0.06] p-[2px]",
+        size === "sm" ? "min-h-6" : "min-h-7",
+        fullWidth && "flex w-full",
+        className,
+      )}
       {...props}
     >
       {options.map((option) => {
         const selected = option.value === value;
+        const isDisabled = disabled || option.disabled;
         return (
           <button
             key={option.value}
             type="button"
-            role="radio"
-            aria-checked={selected}
+            role={isRadio ? "radio" : undefined}
+            aria-checked={isRadio ? selected : undefined}
+            aria-pressed={!isRadio ? selected : undefined}
             aria-label={option.ariaLabel}
+            aria-description={option.ariaDescription}
+            data-testid={option.testId}
             title={option.title}
-            disabled={option.disabled}
+            disabled={isDisabled}
             className={cn(
-              "cursor-pointer rounded-[8px] px-2.5 text-11 font-medium transition-[background-color,box-shadow,color] duration-150",
+              "inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-full font-medium transition-[background-color,box-shadow,color] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
               "disabled:pointer-events-none disabled:opacity-45",
+              size === "sm" ? "h-5 px-2 text-10 leading-none" : "h-6 px-2.5 text-11 leading-none",
+              fullWidth && "flex-1",
               selected
-                ? "bg-surface-1 text-fg shadow-[0_1px_3px_rgb(0_0_0/0.12)]"
+                ? "bg-surface-1 text-fg shadow-[0_1px_2.5px_rgb(0_0_0/0.14),0_0_0_0.5px_rgb(0_0_0/0.04)]"
                 : "text-fg-muted hover:text-fg",
             )}
             onClick={() => onChange(option.value)}

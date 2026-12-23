@@ -5,6 +5,7 @@ import type { GitGrant, GitGrantSuggestion } from "@/api/types/git-grants";
 import { GitLogoIcon, LoaderCircle, Plus, Trash2 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Input } from "@/components/ui/input";
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
 import { Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import { useDomainStore } from "@/stores/domain-store";
@@ -86,17 +87,25 @@ export function GrantForm({ grant, suggestion, onClose, onSaved }: {
       <form id="git-grant-form" className="flex flex-col gap-4 text-13" autoComplete="off"
         onSubmit={e => { e.preventDefault(); void submit(); }}>
         {suggestion && <p className="text-12 text-fg-muted">{t("请核对当前服务器和仓库信息。保存授权不会连接仓库或修改服务器。")}</p>}
-        <div className="flex gap-1 rounded-lg bg-fg/5 p-1">
-          {[false, true].map(mode => <button key={String(mode)} type="button" aria-pressed={ssh === mode}
-            className="flex-1 rounded-md px-2 py-1.5 text-12 aria-pressed:bg-content aria-pressed:shadow-sm"
-            disabled={busy || !!grant} onClick={() => {
-              if (ssh === mode) return;
-              setSsh(mode);
-              setRepository(value => gitGrantUrl(value, mode));
-              setPush(false);
-              setError("");
-            }}>{mode ? t("服务器 SSH 密钥") : t("HTTPS 令牌")}</button>)}
-        </div>
+        <MacSegmentedControl
+          aria-label={t("认证方式")}
+          selectionRole="button"
+          fullWidth
+          disabled={busy || !!grant}
+          value={ssh ? "ssh" : "https"}
+          onChange={(next) => {
+            const mode = next === "ssh";
+            if (ssh === mode) return;
+            setSsh(mode);
+            setRepository((value) => gitGrantUrl(value, mode));
+            setPush(false);
+            setError("");
+          }}
+          options={[
+            { value: "https", label: t("HTTPS 令牌") },
+            { value: "ssh", label: t("服务器 SSH 密钥") },
+          ]}
+        />
         <div className="flex flex-col gap-1.5">
           <label htmlFor="git-server">{t("授权服务器")}</label>
           <Select id="git-server" ariaLabel={t("授权服务器")} value={serverId} onChange={id => {

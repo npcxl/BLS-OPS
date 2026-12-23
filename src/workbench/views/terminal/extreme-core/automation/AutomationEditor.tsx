@@ -4,6 +4,7 @@ import type { AutomationSpec } from "@/api/work-automation";
 import { ShieldCheck, Workflow } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
 import { Field, Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import { useExtremeStore } from "@/stores/extreme-store";
@@ -137,18 +138,24 @@ export function AutomationEditor({ initial, controller }: {
             {textField("target", t("线上静态目录"), "/opt/my-app/dist")}
             {!inline && textField("output", t("产物目录（相对路径）"), "dist")}
           </div>
-          <div className="flex gap-1 rounded-lg bg-fg/[0.045] p-1">
-            {(["file", "git", "html"] as const).map((source) => (
-              <button type="button" key={source} aria-pressed={(inline ? "html" : spec.source) === source}
-                className="flex-1 cursor-pointer rounded-md py-1.5 text-12 text-fg-muted aria-pressed:bg-content aria-pressed:text-fg aria-pressed:shadow-sm"
-                onClick={() => {
-                  setInline(source === "html");
-                  patch(source === "html"
-                    ? { source: "file", output: ".", repo: "", attachmentId: "", fileName: "", path: "", sha256: "" }
-                    : { source });
-                }}>{source === "html" ? t("HTML 单页") : source === "file" ? t("ZIP 部署包") : t("Git 仓库")}</button>
-            ))}
-          </div>
+          <MacSegmentedControl
+            aria-label={t("部署来源")}
+            selectionRole="button"
+            fullWidth
+            value={inline ? "html" : spec.source}
+            onChange={(next) => {
+              const source = next as "file" | "git" | "html";
+              setInline(source === "html");
+              patch(source === "html"
+                ? { source: "file", output: ".", repo: "", attachmentId: "", fileName: "", path: "", sha256: "" }
+                : { source });
+            }}
+            options={[
+              { value: "file", label: t("ZIP 部署包") },
+              { value: "git", label: t("Git 仓库") },
+              { value: "html", label: t("HTML 单页") },
+            ]}
+          />
           {inline ? <>
             <Field label="index.html">
               <Textarea rows={5} className="font-mono" value={html} placeholder={t("粘贴完整 HTML，或使用测试页")}

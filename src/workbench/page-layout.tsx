@@ -173,6 +173,8 @@ export function PageTabs<T extends string>({
   );
 }
 
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
+
 export interface SegmentedItem<T extends string> {
   id: T;
   label: ReactNode;
@@ -180,8 +182,8 @@ export interface SegmentedItem<T extends string> {
 }
 
 /**
- * Mutually exclusive display modes (filters, row views, theme choice). It is
- * not a tab list: no panel is controlled and the state is a single value.
+ * Mutually exclusive display modes (filters, row views, theme choice).
+ * 统一委托给 MacSegmentedControl，保证全应用分段器与左上角 Work/OPS 风格一致。
  */
 export function SegmentedControl<T extends string>({
   value,
@@ -197,19 +199,18 @@ export function SegmentedControl<T extends string>({
   className?: string;
 }) {
   return (
-    <div className={cn("page-segmented", className)} role="group" aria-label={label}>
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          aria-pressed={value === item.id}
-          disabled={item.disabled}
-          onClick={() => onChange(item.id)}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
+    <MacSegmentedControl
+      value={value}
+      onChange={(next) => onChange(next as T)}
+      selectionRole="button"
+      aria-label={label}
+      className={className}
+      options={items.map((item) => ({
+        value: item.id,
+        label: item.label,
+        disabled: item.disabled,
+      }))}
+    />
   );
 }
 

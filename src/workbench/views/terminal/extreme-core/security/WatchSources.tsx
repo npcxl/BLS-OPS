@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { SecurityIcon } from "./SecurityIcon";
-import { Button } from "@/components/ui/button";
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
 
 const sources = [
   { id: "server", title: "服务器值守" },
@@ -19,15 +19,28 @@ export function WatchSources({ busy, children, database, initial }: {
   const [visited, setVisited] = useState<Source[]>([initial]);
   const [source, setSource] = useState<Source>(initial);
   return <>
-    <div role="group" aria-label={t("值守来源")} className="flex flex-wrap gap-1 rounded-xl bg-fg/[0.045] p-1">
-      {sources.map(({ id, title }) => (
-        <Button key={id} disabled={busy} aria-pressed={source === id}
-          className="h-9 flex-1 whitespace-nowrap px-2 aria-pressed:bg-surface-1 aria-pressed:text-fg aria-pressed:shadow-sm"
-          onClick={() => { if (!visited.includes(id)) setVisited([...visited, id]); setSource(id); }}>
-          <SecurityIcon kind={id} size={18} />{t(title)}
-        </Button>
-      ))}
-    </div>
+    <MacSegmentedControl
+      aria-label={t("值守来源")}
+      selectionRole="button"
+      fullWidth
+      disabled={busy}
+      value={source}
+      onChange={(next) => {
+        const id = next as Source;
+        if (!visited.includes(id)) setVisited([...visited, id]);
+        setSource(id);
+      }}
+      className="flex-wrap"
+      options={sources.map(({ id, title }) => ({
+        value: id,
+        label: (
+          <>
+            <SecurityIcon kind={id} size={15} />
+            <span>{t(title)}</span>
+          </>
+        ),
+      }))}
+    />
     {visited.includes("server") && <div className={source === "server" ? "contents" : "hidden"} hidden={source !== "server"}>
       {children}
     </div>}

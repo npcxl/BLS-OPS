@@ -1,4 +1,4 @@
-import { useSegmentMotion } from "@/platform/macos/appearance";
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
 import { itemCommand } from "@/platform/macos/keys";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -311,8 +311,6 @@ function TaskSidebarInner({
   );
   // 数量归零时保留用户选中的状态，只有主动收起侧栏才清除隐藏筛选。
   const effectiveTaskFilter = collapsed ? "all" : taskFilter;
-  const filters = useRef<HTMLDivElement>(null);
-  useSegmentMotion(filters, effectiveTaskFilter);
   const showActive = activeCount > 0 || effectiveTaskFilter === "active";
   const showAttention = attentionCount > 0 || effectiveTaskFilter === "attention";
   const { folded: foldedServers, toggle: toggleServer } =
@@ -585,37 +583,30 @@ function TaskSidebarInner({
             onSelect={onOpenSecurity} />}
           {(showActive || showAttention) && (
             <div className="flex shrink-0 px-2 pb-2">
-              <div
-                ref={filters}
-                className="mac-task-filters inline-flex flex-wrap items-center gap-0.5 rounded-[7px] bg-fg/[0.04] p-0.5"
-                role="group"
+              <MacSegmentedControl
+                size="sm"
+                selectionRole="button"
                 aria-label={t("任务状态筛选")}
-              >
-                {(
+                className="max-w-full flex-wrap"
+                value={effectiveTaskFilter}
+                onChange={(key) => setTaskFilter(key as typeof effectiveTaskFilter)}
+                options={(
                   [
                     ["all", t("全部"), entries.length],
                     ...(showActive ? [["active", t("运行中"), activeCount] as const] : []),
                     ...(showAttention ? [["attention", t("待关注"), attentionCount] as const] : []),
                   ] as const
-                ).map(([key, label, count]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    data-testid={`task-filter-${key}`}
-                    aria-pressed={effectiveTaskFilter === key}
-                    onClick={() => setTaskFilter(key)}
-                    className={cn(
-                      "inline-flex h-5 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 text-10 leading-none transition-colors",
-                      effectiveTaskFilter === key
-                        ? "bg-surface-2 font-medium text-fg shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                        : "text-fg-subtle hover:text-fg",
-                    )}
-                  >
-                    <span>{label}</span>
-                    <span className="tabular-nums opacity-65">{count}</span>
-                  </button>
-                ))}
-              </div>
+                ).map(([key, label, count]) => ({
+                  value: key,
+                  testId: `task-filter-${key}`,
+                  label: (
+                    <>
+                      <span>{label}</span>
+                      <span className="tabular-nums opacity-65">{count}</span>
+                    </>
+                  ),
+                }))}
+              />
             </div>
           )}
         </>

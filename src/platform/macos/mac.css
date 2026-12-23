@@ -104,6 +104,31 @@
   transition: none;
 }
 
+/* 与左上角 macOS Work/OPS NSSegmentedControl 一致的胶囊分段控件样式 */
+:root[data-ops-mac="ready"] [data-mac-segmented] {
+  border-radius: 9999px;
+  background: rgb(var(--fg) / 0.065);
+  border: 0.5px solid rgb(var(--fg) / 0.08);
+  padding: 2px;
+  gap: 2px;
+}
+:root[data-ops-mac="ready"] [data-mac-segmented] > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow:
+    0 1px 2.5px rgba(0, 0, 0, 0.14),
+    0 0 0 0.5px rgba(0, 0, 0, 0.05);
+}
+:root[data-ops-mac="ready"][data-theme="dark"] [data-mac-segmented] {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+:root[data-ops-mac="ready"][data-theme="dark"] [data-mac-segmented] > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 1px 2.5px rgba(0, 0, 0, 0.35),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08) inset;
+}
 /* Keep the service actions in balanced rows as the inspector narrows. */
 :root[data-ops-mac="ready"] .service-detail-quick-actions > button {
   flex: 1 0 86px;

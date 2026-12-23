@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { Incident, SecuritySnapshot, Watch } from "@/api/security-center";
 import { Select } from "@/components/ui/select";
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
 import { SecurityIcon } from "./SecurityIcon";
 
 export type SecurityScope = "all" | "server" | "database";
@@ -41,15 +42,25 @@ export function SecurityTypes({ scope, entries, target, servers, databases, onSc
   }
   const mixed = scope === "all" && databases.length > 0;
   return <div className="mb-3 mt-1 flex flex-wrap items-center justify-between gap-2">
-    <div role="group" aria-label={t("值守类型")} className="page-segmented max-w-full flex-wrap">
-      {scopes.map(({ id, title, label, icon }) => (
-        <button type="button" key={id} aria-label={t(label)} aria-pressed={scope === id}
-          aria-description={t("共 {{n}} 条", { n: counts[id] })} onClick={() => onScope(id)}>
-          <SecurityIcon kind={icon} size={15} /><span className="text-12">{t(title)}</span>
-          <span className="ml-0.5 tabular-nums opacity-70">{counts[id]}</span>
-        </button>
-      ))}
-    </div>
+    <MacSegmentedControl
+      aria-label={t("值守类型")}
+      selectionRole="button"
+      value={scope}
+      onChange={(next) => onScope(next as SecurityScope)}
+      className="max-w-full flex-wrap"
+      options={scopes.map(({ id, title, label, icon }) => ({
+        value: id,
+        ariaLabel: t(label),
+        ariaDescription: t("共 {{n}} 条", { n: counts[id] }),
+        label: (
+          <>
+            <SecurityIcon kind={icon} size={14} />
+            <span>{t(title)}</span>
+            <span className="ml-0.5 tabular-nums opacity-70">{counts[id]}</span>
+          </>
+        ),
+      }))}
+    />
     {options.length > 0 && <Select className="w-[226px] max-w-full" value={target}
       ariaLabel={t(mixed ? "选择值守目标" : scope === "database" ? "选择数据库" : "选择服务器")}
       options={[{ value: "", label: t(mixed ? "全部目标" : scope === "database" ? "全部数据库" : "全部服务器") }, ...options]}

@@ -189,7 +189,7 @@ export function WorkspaceTabs({
   return (
     <div
       className={cn(
-        "flex h-[var(--page-toolbar-height)] shrink-0 items-center gap-1.5 border-b border-line px-[var(--page-inline)] transition-colors",
+        "flex h-[var(--page-toolbar-height)] shrink-0 items-center gap-1.5 px-[var(--page-inline)] transition-colors",
         split && !focused ? "bg-fg/[0.02]" : "bg-transparent",
       )}
     >

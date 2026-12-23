@@ -46,7 +46,6 @@
  */
 
 import { choiceMenu } from "@/platform/macos/controls";
-import { i18n } from "@/i18n";
 import React, {
   isValidElement,
   useCallback,
@@ -799,7 +798,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           className="absolute inset-x-0 bottom-[calc(100%+8px)] max-w-full data-[kind=model]:overflow-y-auto data-[kind=effort]:overflow-y-auto z-[2] origin-bottom rounded-xl p-1 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.35),0_1px_2px_rgba(0,0,0,0.08)] [animation:prompt-bar-pop_180ms_cubic-bezier(0.23,1,0.32,1)_both] [background:var(--pb-menu)] data-[kind=model]:right-auto data-[kind=model]:w-[232px] data-[kind=model]:origin-bottom-left data-[kind=effort]:right-auto data-[kind=effort]:w-[248px] data-[kind=effort]:origin-bottom-left data-[kind=effort]:px-3.5 data-[kind=effort]:pt-3 data-[kind=effort]:pb-3.5 motion-reduce:[animation:none]"
           role={open === 'effort' || (open === 'model' && renderModelMenu) ? 'dialog' : 'listbox'}
           style={open === 'model' && renderModelMenu ? {
-            width: 688, background: 'transparent', boxShadow: 'none', padding: 0,
+            width: 'auto', background: 'transparent', boxShadow: 'none', padding: 0,
             overflow: 'visible',
           } : undefined}
           onKeyDown={(event) => {
@@ -1086,9 +1085,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
                 setDismissed(true);
-                if (!modelOpen && (!renderModelMenu || onModelChange) && models.length && choiceMenu(
+                if (!modelOpen && !renderModelMenu && models.length && choiceMenu(
                   modelButtonRef.current,
-                  [...models.map(item => ({
+                  models.map(item => ({
                     label: item.name, subtitle: item.tag, checked: model?.key === item.key,
                     separatorBefore: item.separatorBefore,
                     select: () => {
@@ -1096,10 +1095,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                       latest.current.onModelChange?.(item);
                       focusInput();
                     },
-                  })), ...(renderModelMenu ? [{
-                    label: i18n.language.startsWith("zh") ? "全部模型与配置…" : "All Models and Setup…",
-                    symbol: "ellipsis.circle", separatorBefore: true, select: () => setModelOpen(true),
-                  }] : [])], () => setModelOpen(true),
+                  })), () => setModelOpen(true),
                 )) return;
                 setModelOpen(v => !v);
                 focusInput();

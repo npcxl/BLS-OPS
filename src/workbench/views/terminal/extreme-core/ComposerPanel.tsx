@@ -16,7 +16,6 @@ import { databaseHistoryPreview } from "./database-context-usage";
 import { useExtremeSettingsStore } from "@/stores/extreme-settings-store";
 import PromptBar, {
   type PromptBarCommand,
-  type PromptBarModel,
   type PromptBarSendDetail,
   type PromptBarSource,
 } from "@/components/ui/prompt-bar";
@@ -44,11 +43,11 @@ import {
   type ProviderChoice,
 } from "./model-choice";
 import { AiBrand } from "@/workbench/ai-brand";
-import { ChatModelMenu } from "@/workbench/ai-models";
+import { QuickModelPicker, buildQuickModels } from "./QuickModelPicker";
 import { FreeBadge } from "@/workbench/free-model-catalog";
 import { ConnectPreset } from "@/workbench/settings-ai";
-import { presetFor, type ProviderSetup } from "@/workbench/ai-provider-presets";
-import { cachedModels, catalogKey, useCatalogRevision } from "@/stores/ai-model-catalog";
+import type { ProviderSetup } from "@/workbench/ai-provider-presets";
+import { useCatalogRevision } from "@/stores/ai-model-catalog";
 import { useFreeIds } from "@/stores/free-models";
 
 export interface ComposerPanelProps {
@@ -336,61 +335,12 @@ export function ComposerPanel({
     : undefined;
 
   const catalogRevision = useCatalogRevision();
-  const { models, modelTargets, activeModelKey } = useMemo(() => {
-    const list: PromptBarModel[] = [];
-    const targets = new Map<string, { providerId: string; model: string; configuredModel?: string }>();
-    const makeKey = (id: string, model: string) => `${id}::${model}`;
-
-    if (provider) {
-      const liveCatalog = cachedModels(
-        catalogKey(provider.id, provider.baseUrl ?? "", provider.updatedAt),
-        provider.catalog,
-      );
-      const presetModels = presetFor(provider.baseUrl)?.models ?? [];
-      const siblingIds = Array.from(
-        new Set([
-          provider.model,
-          ...(provider.configuredModel ? [provider.configuredModel] : []),
-          ...(liveCatalog?.length ? liveCatalog : presetModels),
-        ]),
-      );
-      for (const modelId of siblingIds) {
-        const key = makeKey(provider.id, modelId);
-        targets.set(key, {
-          providerId: provider.id,
-          model: modelId,
-          configuredModel: provider.configuredModel,
-        });
-        list.push({
-          key,
-          name: formatModelName(modelId),
-          tag: provider.name,
-        });
-      }
-    }
-
-    const others = providers.filter((item) => item.id !== provider?.id);
-    others.forEach((item, index) => {
-      const key = makeKey(item.id, item.model);
-      targets.set(key, {
-        providerId: item.id,
-        model: item.model,
-        configuredModel: item.configuredModel,
-      });
-      list.push({
-        key,
-        name: formatModelName(item.model),
-        tag: item.name,
-        separatorBefore: list.length > 0 && index === 0,
-      });
-    });
-
-    return {
-      models: list,
-      modelTargets: targets,
-      activeModelKey: provider ? makeKey(provider.id, provider.model) : "",
-    };
-  }, [provider, providers, catalogRevision]);
+  const { models, modelTargets, activeModelKey } = useMemo(
+    () => buildQuickModels(providers, provider),
+    // catalogRevision 变化时重新读取缓存目录。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [provider, providers, catalogRevision],
+  );
 
   // 思考强度：模型支持的档位 + 「默认」（= 不传 reasoning_effort）。
   const effortChoices = useMemo(() => {
@@ -807,14 +757,27 @@ export function ComposerPanel({
           modelIcon={provider ? <AiBrand baseUrl={provider.baseUrl} model={provider.model} size={20} /> : undefined}
           modelBadge={provider && freeIds.includes(provider.model) ? <FreeBadge /> : null}
           renderModelMenu={(close) => (
-            <ChatModelMenu providers={providers} active={provider} onSetup={(item) => {
-              close();
-              setSetup(item);
-            }} onPick={(id, model) => {
-              const chosen = providers.find((p) => p.id === id);
-              onProviderChange(id, model === chosen?.configuredModel ? undefined : model);
-              close();
-            }} />
+            <QuickModelPicker
+              models={models}
+              activeKey={activeModelKey}
+              onPickModel={(item) => {
+                const target = modelTargets.get(item.key);
+                if (target) onProviderChange(target.providerId, target.model === target.configuredModel ? undefined : target.model);
+                close();
+              }}
+              providers={providers}
+              active={provider}
+              onSetup={(item) => {
+                close();
+                setSetup(item);
+              }}
+              onPickProvider={(id, model) => {
+                const chosen = providers.find((p) => p.id === id);
+                onProviderChange(id, model === chosen?.configuredModel ? undefined : model);
+                close();
+              }}
+              onClose={close}
+            />
           )}
           efforts={effortChoices.map((choice) => choice.label)}
           effortHint={provider?.supportsReasoning

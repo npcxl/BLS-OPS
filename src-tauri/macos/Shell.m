@@ -269,7 +269,8 @@ static OpsShell *shell;
     _prepared = YES;
     BOOL fullScreen = (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
     _window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
-    _window.titlebarAppearsTransparent = NO;
+    // 透明标题栏配合 NSTitlebarSeparatorStyleNone，彻底去掉顶部标题栏底下的系统分隔线。
+    _window.titlebarAppearsTransparent = YES;
     _window.titleVisibility = NSWindowTitleHidden;
     if (@available(macOS 11,*)) {
         _window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;

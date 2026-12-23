@@ -54,7 +54,7 @@ export const TerminalToolbar = memo(function TerminalToolbar({
   const { t } = useTranslation();
 
   return (
-    <PageToolbar className="border-b border-line">
+    <PageToolbar>
       <ToolbarIcon label={t("Split Vertically")} icon={Columns2} onClick={() => onSplit("horizontal")} />
       <ToolbarIcon label={t("Split Horizontally")} icon={Rows2} onClick={() => onSplit("vertical")} />
       <ToolbarIcon label={t("Clear Screen")} icon={Eraser} onClick={onClear} />

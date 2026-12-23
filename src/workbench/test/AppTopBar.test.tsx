@@ -122,7 +122,7 @@ describe("AppTopBar 侧边栏展开入口", () => {
     expect(logo?.className).toContain("pointer-events-none");
   });
 
-  it("keeps the Mac sidebar toggle below the logo and out of the header in both modes", async () => {
+  it("keeps the Mac sidebar toggle at the bottom of the rail without a dynamic logo", async () => {
     setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)");
     useWorkbenchStore.setState({ activeModule: "ssh", sidebarCollapsed: true });
     useExtremeStore.setState({ railCollapsed: true });
@@ -132,7 +132,8 @@ describe("AppTopBar 侧边栏展开入口", () => {
         {work ? <ExtremeNavigationRail activePage="home" onOpenPage={() => {}} onItemMouseDown={() => {}} />
           : <NavigationRail />}
       </>));
-      const button = holder.querySelector<HTMLButtonElement>('nav [data-testid="mac-rail-logo"] + div button')!;
+      expect(holder.querySelector('[data-testid="mac-rail-logo"]')).toBeNull();
+      const button = holder.querySelector<HTMLButtonElement>('nav button[aria-expanded]')!;
       expect(holder.querySelector('header [aria-label="Expand sidebar"]')).toBeNull();
       expect(button.getAttribute("aria-expanded")).toBe("false");
       await act(async () => button.click());
@@ -542,7 +543,7 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
     }
   });
 
-  it("macOS 使用系统模式选择器和动态侧栏标志，Windows 保留顶栏标志", async () => {
+  it("macOS 使用系统模式选择器且不渲染左下角动态标志，Windows 保留顶栏标志", async () => {
     await i18n.changeLanguage("zh-CN");
     useExtremeStore.getState().openExtremeMode();
     const renderShell = () => root.render(
@@ -560,8 +561,7 @@ describe("AppTopBar 统一模式切换、Logo 与上下文入口", () => {
     await act(async () => renderShell());
     expect(holder.querySelector('header img[src="/logo.png"]')).toBeNull();
     expect(holder.querySelector('header [data-testid="extreme-logo-electric"]')).toBeNull();
-    expect(holder.querySelector('[data-testid="mac-rail-logo"] [data-testid="extreme-logo-electric"]')).not.toBeNull();
-    expect(holder.querySelector('[data-testid="mac-rail-logo"] img[src="/logo.png"]')).not.toBeNull();
+    expect(holder.querySelector('[data-testid="mac-rail-logo"]')).toBeNull();
     const mode = holder.querySelector<HTMLSelectElement>('select[data-testid="app-mode-select"]')!;
     expect(mode.value).toBe("extreme");
     await act(async () => {

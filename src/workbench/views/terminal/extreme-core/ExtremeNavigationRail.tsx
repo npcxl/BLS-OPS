@@ -1,14 +1,8 @@
 import type { MouseEventHandler } from "react";
 import { useTranslation } from "react-i18next";
 import { BrandAiStudioIcon, GearIcon, House, Lock, Plug, type IconProps } from "@/components/icons";
-import { useIsDarkTheme } from "@/hooks/use-theme";
 import { isMacOS } from "@/lib/platform";
 import { useExtremeStore } from "@/stores/extreme-store";
-import {
-  BrandLogoMark,
-  useExtremeColorCycle,
-  usePrefersReducedMotion,
-} from "@/workbench/brand-logo";
 import { PrimaryNavigationRail, type NavigationRailItem } from "@/workbench/NavigationRail";
 
 export type ExtremeManagementPage = "settings" | "permissions" | "mcp" | "memory" | "automations" | "security";
@@ -70,16 +64,9 @@ export function ExtremeNavigationRail({
 }) {
   const { t } = useTranslation();
   const mac = isMacOS();
-  const isDark = useIsDarkTheme();
-  const prefersReducedMotion = usePrefersReducedMotion();
-  const extremeActive = useExtremeStore((s) => s.active);
   const collapsed = useExtremeStore((s) => s.railCollapsed);
   const hidden = !showSidebarToggle || collapsed;
   const setRailCollapsed = useExtremeStore((s) => s.setRailCollapsed);
-  const extremeColorCycle = useExtremeColorCycle(
-    mac && extremeActive && !prefersReducedMotion,
-    isDark,
-  );
 
   return (
     <PrimaryNavigationRail
@@ -100,15 +87,6 @@ export function ExtremeNavigationRail({
           setRailCollapsed(!hidden);
         },
       } : undefined}
-      footer={
-        mac ? (
-          <BrandLogoMark
-            animated={extremeActive && !prefersReducedMotion}
-            color={extremeColorCycle.logoColor}
-            isDark={isDark}
-          />
-        ) : undefined
-      }
     />
   );
 }

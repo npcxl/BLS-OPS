@@ -27,7 +27,8 @@
             if (!image) { self.hidden = YES; return NO; }
             // Keep the cell fixed and let NSImageView center a smaller symbol.
             // Transforming its backing layer can also move the drawing origin.
-            CGFloat size = animate && [row[@"pressed"] boolValue] ? 18 * 0.92 : 18;
+            CGFloat baseSize = [name isEqual:@"sidebar.left"] ? 16 : 18;
+            CGFloat size = animate && [row[@"pressed"] boolValue] ? baseSize * 0.92 : baseSize;
             NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightRegular];
             [images addObject:[image imageWithSymbolConfiguration:config] ?: image];
         }

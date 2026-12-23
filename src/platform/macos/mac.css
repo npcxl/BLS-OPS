@@ -1,5 +1,7 @@
 :root[data-ops-mac="ready"] {
   color-scheme: light;
+  --page-toolbar-height: 34px;
+  --page-toolbar-height-secondary: 30px;
 }
 :root[data-ops-mac="ready"][data-theme="dark"] {
   color-scheme: dark;
@@ -69,6 +71,10 @@
     0 0 0 0.5px rgba(255, 255, 255, 0.04) inset;
 }
 /* OPS 模式侧栏与标签页选中态统一跟随 macOS 系统强调色。 */
+:root[data-ops-mac="ready"] [data-ops-workspace] [role="tab"] {
+  height: 24px;
+  font-size: 12px;
+}
 :root[data-ops-mac="ready"] [data-ops-sidebar] .page-tree-row[aria-selected="true"],
 :root[data-ops-mac="ready"] [data-ops-workspace] [role="tab"][aria-selected="true"] {
   background-color: rgb(var(--mac-accent) / 0.14);

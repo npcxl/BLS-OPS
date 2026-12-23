@@ -2,13 +2,11 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { onMac } from "@/platform/macos/bridge";
 import type { MouseEventHandler, PointerEventHandler, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useIsDarkTheme } from "@/hooks/use-theme";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { NavModule } from "@/workbench/types";
 import { cn } from "@/lib/cn";
 import { isMacOS } from "@/lib/platform";
 import { hasContextSidebar } from "./module-server-sidebar";
-import { BrandLogoMark } from "./brand-logo";
 import {
   ChevronRight,
   PanelLeftOpen,
@@ -188,7 +186,6 @@ export function PrimaryNavigationRail<T extends string>({
 export function NavigationRail() {
   const activeModule = useWorkbenchStore((s) => s.activeModule);
   const openModuleTab = useWorkbenchStore((s) => s.openModuleTab);
-  const isDark = useIsDarkTheme();
   const mac = isMacOS();
   const collapsed = useWorkbenchStore((s) => mac && s.sidebarCollapsed);
 
@@ -204,7 +201,6 @@ export function NavigationRail() {
         expanded: !collapsed,
         onClick: () => useWorkbenchStore.getState().setSidebarCollapsed(!collapsed),
       } : undefined}
-      footer={mac ? <BrandLogoMark animated={false} color="" isDark={isDark} /> : undefined}
     />
   );
 }

@@ -172,6 +172,15 @@ static OpsShell *shell;
     [self configure:item];
     return item;
 }
+- (NSImage *)toolbarIcon:(NSString *)key {
+    NSImage *img = [self icon:key];
+    if (!img) return nil;
+    if (@available(macOS 11, *)) {
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:NSFontWeightRegular];
+        return [img imageWithSymbolConfiguration:cfg] ?: img;
+    }
+    return img;
+}
 - (void)configure:(NSToolbarItem *)item {
     NSString *key = item.itemIdentifier;
     NSString *label = self.labels[key];
@@ -184,6 +193,8 @@ static OpsShell *shell;
             control = [NSSegmentedControl segmentedControlWithLabels:@[@"Work",@"OPS"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(act:)];
             control.identifier = key;
             control.segmentStyle = NSSegmentStyleTexturedRounded;
+            control.controlSize = NSControlSizeSmall;
+            control.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
             [control sizeToFit];
             item.view = control;
         }
@@ -194,7 +205,7 @@ static OpsShell *shell;
         NSMenuToolbarItem *dropdown = (NSMenuToolbarItem *)item;
         dropdown.bordered = YES;
         dropdown.showsIndicator = YES;
-        dropdown.image = [self icon:key];
+        dropdown.image = [self toolbarIcon:key];
         NSMenu *menu = [[NSMenu alloc] initWithTitle:label];
         NSArray *options = [key isEqual:@"theme"] ? @[@[@"system",_zh?@"跟随系统":@"System"],@[@"light",_zh?@"浅色":@"Light"],@[@"dark",_zh?@"深色":@"Dark"]] : _state[@"languages"];
         for (NSArray *pair in options) {
@@ -206,12 +217,14 @@ static OpsShell *shell;
         return;
     }
     NSButton *button = (id)item.view;
-    NSImage *icon = [self icon:key];
+    NSImage *icon = [self toolbarIcon:key];
     BOOL toggle = [@[@"panel",@"pin"] containsObject:key];
     if (!button) {
         button = icon ? [NSButton buttonWithImage:icon target:self action:@selector(act:)] :
             [NSButton buttonWithTitle:label target:self action:@selector(act:)];
         button.bezelStyle = NSBezelStyleTexturedRounded;
+        button.controlSize = NSControlSizeSmall;
+        button.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
         button.identifier = key;
         if (toggle) [button setButtonType:NSButtonTypePushOnPushOff];
         [button sizeToFit];
@@ -230,7 +243,7 @@ static OpsShell *shell;
         _window.titlebarAppearsTransparent = NO;
         _window.titleVisibility = NSWindowTitleHidden;
         if (@available(macOS 11,*)) {
-            _window.toolbarStyle = NSWindowToolbarStyleUnified;
+            _window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
             _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
         }
     }

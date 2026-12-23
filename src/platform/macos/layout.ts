@@ -15,7 +15,7 @@ const symbols: Record<string, [string, string]> = {
   ai: ["bubble.left.and.bubble.right", "bubble.left"],
   tasks: ["checklist", "list.bullet"],
   deploy: ["shippingbox", "arrow.up"],
-  expand: ["chevron.right", "chevron.right"],
+  expand: ["sidebar.left", "chevron.right"],
   collapse: ["sidebar.left", "chevron.left"],
 };
 

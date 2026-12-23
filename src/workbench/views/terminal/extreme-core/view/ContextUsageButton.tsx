@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ContextMeter, { CompactContextMeter } from "@/components/reactbits/ContextMeter";
@@ -105,23 +106,27 @@ export function ContextUsageButton({
         )}
         <div className="space-y-2 border-t border-line/60 px-2 py-2 text-11 text-fg-muted">
           <div role="group" aria-label={t("上下文范围")} className="flex gap-1">
-            {(["session", "only", "picked"] as const).map(mode => (
-              <button key={mode} type="button" aria-pressed={contextMode === mode}
-                className="flex-1 rounded-md px-2 py-1 hover:bg-surface-hover aria-pressed:bg-surface-2 aria-pressed:text-fg"
-                onClick={() => { onContextModeChange(mode); setUsageOpen(false); }}>
-                {mode === "session" ? t("当前会话") : mode === "only" ? t("仅本条") : t("自选")}
-              </button>
-            ))}
+            <MacSegmentGroup value={contextMode} fullWidth>
+              {(["session", "only", "picked"] as const).map(mode => (
+                <button key={mode} type="button" aria-pressed={contextMode === mode}
+                  className="flex-1 rounded-md px-2 py-1 hover:bg-surface-hover aria-pressed:bg-surface-2 aria-pressed:text-fg"
+                  onClick={() => { onContextModeChange(mode); setUsageOpen(false); }}>
+                  {mode === "session" ? t("当前会话") : mode === "only" ? t("仅本条") : t("自选")}
+                </button>
+              ))}
+            </MacSegmentGroup>
           </div>
           {onBudgetChange && <div role="group" aria-label={t("上下文长度")} className="flex flex-wrap items-center gap-1">
             <span className="mr-1">{t("上下文长度")}</span>
-            {[null, ...budgets].map(value => (
-              <button key={value ?? "auto"} type="button" aria-pressed={(budget ?? null) === value}
-                className="rounded-md px-2 py-1 hover:bg-surface-hover aria-pressed:bg-surface-2 aria-pressed:text-fg"
-                onClick={() => { onBudgetChange(value); setUsageOpen(false); }}>
-                {value ? formatTokens(value) : t("自动") + (contextWindow ? " · " + formatTokens(contextWindow) : "")}
-              </button>
-            ))}
+            <MacSegmentGroup value={String(budget ?? "auto")}>
+              {[null, ...budgets].map(value => (
+                <button key={value ?? "auto"} type="button" aria-pressed={(budget ?? null) === value}
+                  className="rounded-md px-2 py-1 hover:bg-surface-hover aria-pressed:bg-surface-2 aria-pressed:text-fg"
+                  onClick={() => { onBudgetChange(value); setUsageOpen(false); }}>
+                  {value ? formatTokens(value) : t("自动") + (contextWindow ? " · " + formatTokens(contextWindow) : "")}
+                </button>
+              ))}
+            </MacSegmentGroup>
           </div>}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 px-2 pb-1.5">

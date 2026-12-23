@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Incident, Watch } from "@/api/security-center";
@@ -59,8 +60,10 @@ export function EventsPanel({ center, incidents, watches, name, onChat, onManage
     </div>
     {!!incidents.length && <div className="mb-3 flex flex-wrap items-center gap-2">
       <div className="mr-auto flex gap-1">
-        <Button size="sm" aria-pressed={!archive} variant={!archive ? "secondary" : "ghost"} onClick={() => setArchive(false)}>{t("未解决")}</Button>
-        <Button size="sm" aria-pressed={archive} variant={archive ? "secondary" : "ghost"} onClick={() => setArchive(true)}>{t("历史记录")}</Button>
+        <MacSegmentGroup value={String(archive)}>
+          <Button size="sm" aria-pressed={!archive} variant={!archive ? "secondary" : "ghost"} onClick={() => setArchive(false)}>{t("未解决")}</Button>
+          <Button size="sm" aria-pressed={archive} variant={archive ? "secondary" : "ghost"} onClick={() => setArchive(true)}>{t("历史记录")}</Button>
+        </MacSegmentGroup>
       </div>
       <Select className="w-[110px]" size="sm" ariaLabel={t("优先级")} value={priority} onChange={setPriority}
         options={["", "1", "2", "3"].map((v) => ({ value: v, label: v ? "P" + v : t("全部级别") }))} />

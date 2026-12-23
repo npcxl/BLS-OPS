@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Activity, Clock, History, ListTodo, ScrollText, Workflow } from "@/components/icons";
@@ -64,17 +65,19 @@ export function TaskToolsPanel({ tools }: { tools: TaskTools }) {
         <Modal open title={l("任务工具", "Task tools")} size="xl" onClose={close}>
           <div className="sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-surface-1 pb-2"
             role="group" aria-label={l("任务工具", "Task tools")}>
-            {tabs.map(([tab, label, Icon]) => (
-              <button
-                key={tab}
-                type="button"
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-13 text-fg-muted hover:bg-fg/[0.04] aria-pressed:bg-fg/[0.07] aria-pressed:font-medium aria-pressed:text-fg"
-                aria-pressed={panel.tab === tab}
-                onClick={() => open(tab)}
-              >
-                <Icon size={15} aria-hidden="true" />{label}
-              </button>
-            ))}
+            <MacSegmentGroup value={panel.tab}>
+              {tabs.map(([tab, label, Icon]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-13 text-fg-muted hover:bg-fg/[0.04] aria-pressed:bg-fg/[0.07] aria-pressed:font-medium aria-pressed:text-fg"
+                  aria-pressed={panel.tab === tab}
+                  onClick={() => open(tab)}
+                >
+                  <Icon size={15} aria-hidden="true" />{label}
+                </button>
+              ))}
+            </MacSegmentGroup>
           </div>
           <div key={panel.tab} className="mt-4 min-h-[min(44vh,320px)] space-y-3 text-13 leading-relaxed text-fg">
             {panel.tab === "tasks" && <Overview tools={tools} />}

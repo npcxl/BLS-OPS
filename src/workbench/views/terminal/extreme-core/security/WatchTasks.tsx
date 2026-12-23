@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import { securityApi, type Incident, type ScanResult, type Watch } from "@/api/security-center";
@@ -130,13 +131,15 @@ export function WatchList({ center, watches, name, hasServers, create, query, se
   return <>
     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap gap-1" role="group" aria-label={t("任务状态")}>
-        {(Object.keys(filters) as (keyof typeof filters)[]).map(key => {
-          const count = totals.get(key) ?? 0;
-          return (count || key === "all" || key === filter) ? <Button key={key} size="sm" aria-pressed={key === filter}
-            className="aria-pressed:bg-fg/[0.07] aria-pressed:text-fg" onClick={() => setFilter(key)}>
-            {t(filters[key])}<span className="text-11 tabular-nums opacity-65">{count}</span>
-          </Button> : null;
-        })}
+        <MacSegmentGroup value={typeof filter === "string" ? filter : "gap"}>
+          {(Object.keys(filters) as (keyof typeof filters)[]).map(key => {
+            const count = totals.get(key) ?? 0;
+            return (count || key === "all" || key === filter) ? <Button key={key} size="sm" aria-pressed={key === filter}
+              className="aria-pressed:bg-fg/[0.07] aria-pressed:text-fg" onClick={() => setFilter(key)}>
+              {t(filters[key])}<span className="text-11 tabular-nums opacity-65">{count}</span>
+            </Button> : null;
+          })}
+        </MacSegmentGroup>
       </div>
       <SearchField value={query} onChange={setQuery} containerClassName="min-w-0 flex-1 basis-48 max-w-72"
         aria-label={t(databaseOnly ? "搜索数据库或引擎" : includesDatabase ? "搜索目标、服务或日志" : "搜索服务器、服务或日志")} placeholder={t(databaseOnly ? "搜索数据库或引擎" : includesDatabase ? "搜索目标、服务或日志" : "搜索服务器、服务或日志")} />
@@ -167,12 +170,14 @@ export function WatchList({ center, watches, name, hasServers, create, query, se
       </div>
     </div>
     {gapReason !== null && <div role="group" aria-label={t("缺口原因")} className="my-2 flex flex-wrap gap-1">
-      {Array.from(gapCounts, ([reason, count]) => (
-        <Button key={reason || "all"} size="xs" aria-pressed={gapReason === reason}
-          variant={gapReason === reason ? "secondary" : "ghost"} onClick={() => setFilter({ gap: reason })}>
-          {t(reason || "全部缺口")} <span className="tabular-nums opacity-65">{count}</span>
-        </Button>
-      ))}
+      <MacSegmentGroup value={gapReason}>
+        {Array.from(gapCounts, ([reason, count]) => (
+          <Button key={reason || "all"} size="xs" aria-pressed={gapReason === reason}
+            variant={gapReason === reason ? "secondary" : "ghost"} onClick={() => setFilter({ gap: reason })}>
+            {t(reason || "全部缺口")} <span className="tabular-nums opacity-65">{count}</span>
+          </Button>
+        ))}
+      </MacSegmentGroup>
     </div>}
     {gapReason !== null && <WatchRetry key={JSON.stringify([center.scope, center.server, query, gapReason])}
       center={center} watches={items.map(item => item.watch)} />}

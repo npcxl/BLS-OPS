@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Automation } from "@/api/work-automation";
@@ -135,12 +136,14 @@ export function AutomationPage({ controller, onChat, onNew }: {
             </div> : <>
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1" role="group" aria-label={t("任务状态")}>
-                  {filters.filter((f) => f.count || f.key === filter || f.key === "all").map(({ key, label, count }) => (
-                    <Button key={key} size="sm" aria-pressed={filter === key} onClick={() => setFilter(key)}
-                      className="gap-1.5 aria-pressed:bg-fg/[0.07] aria-pressed:text-fg">
-                      {label}<span className="text-11 tabular-nums opacity-65">{count}</span>
-                    </Button>
-                  ))}
+                  <MacSegmentGroup value={filter}>
+                    {filters.filter((f) => f.count || f.key === filter || f.key === "all").map(({ key, label, count }) => (
+                      <Button key={key} size="sm" aria-pressed={filter === key} onClick={() => setFilter(key)}
+                        className="gap-1.5 aria-pressed:bg-fg/[0.07] aria-pressed:text-fg">
+                        {label}<span className="text-11 tabular-nums opacity-65">{count}</span>
+                      </Button>
+                    ))}
+                  </MacSegmentGroup>
                 </div>
                 <SearchField containerClassName="min-w-0 flex-1 basis-48 max-w-72" value={query}
                   onChange={setQuery} aria-label={t("搜索任务、服务器或发布目录")} placeholder={t("搜索任务、服务器或发布目录")} />

@@ -1,3 +1,4 @@
+import { TerminalSegments } from "@/platform/macos/segments";
 import { nativeReady } from "@/platform/macos/bridge";
 import { alignSplit, alignmentFeedback, useMacCloseTab } from "@/platform/macos/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -647,17 +648,24 @@ export function WorkspacePanel({
       {activeTab === "terminal" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="px-3 pt-1.5">
-            <PaneTabBar
-              className="extreme-terminal-switch"
-              size="sm"
-              tabs={[
-                { id: "output", label: t("输出") },
-                { id: "manual", label: t("终端") },
-              ]}
+            <TerminalSegments
+              label={t("终端内容")}
+              labels={[t("输出"), t("终端")]}
               value={terminalTab}
-              onChange={(id) => onTerminalTabChange(id as TerminalPane)}
-              ariaLabel={t("终端内容")}
-            />
+              onChange={onTerminalTabChange}
+            >
+              <PaneTabBar
+                className="extreme-terminal-switch"
+                size="sm"
+                tabs={[
+                  { id: "output", label: t("输出") },
+                  { id: "manual", label: t("终端") },
+                ]}
+                value={terminalTab}
+                onChange={(id) => onTerminalTabChange(id as TerminalPane)}
+                ariaLabel={t("终端内容")}
+              />
+            </TerminalSegments>
           </div>
           {/*
            * 真实终端的输出**不自动进请求**（只有「当前会话」范围才会自动带），

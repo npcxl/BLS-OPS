@@ -1,3 +1,4 @@
+import { syncSegments } from "./segments";
 import { native } from "./bridge";
 
 // IDs are shared with the two existing primary navigation tables. No SF asset is bundled.
@@ -40,6 +41,7 @@ export function watchLayout(onWorkSidebar?: (available: boolean) => void) {
   });
   function measure() {
     frame = 0;
+    syncSegments();
     const seen = new Set<Element>();
     const visible = (selector: string) =>
       Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
@@ -91,7 +93,7 @@ export function watchLayout(onWorkSidebar?: (available: boolean) => void) {
     for (const [id, selector] of Object.entries({
       navigation: "nav[data-mac-rail]",
       tasks: ".extreme-core-task-rail, nav[data-mac-rail] + aside",
-      tools: "[data-extreme-right-pane]",
+      tools: '[data-extreme-right-pane][data-pane-view="split"]:not([data-pane-overlay])',
       composer: "[data-extreme-composer]",
     })) {
       const node = visible(selector);

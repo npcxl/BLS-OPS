@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { nativeReady } from "@/platform/macos/bridge";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -282,35 +283,39 @@ export function TaskHistoryPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-3 py-2">
-          {KINDS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={kind === id}
-              onClick={() => setKind(id)}
-              className={cn(
-                "rounded-full px-2 py-0.5 text-11",
-                kind === id ? "bg-surface-2 text-fg" : "text-fg-muted hover:bg-surface-hover",
-              )}
-            >
-              {t(KIND_LABEL[id])}
-            </button>
-          ))}
+          <MacSegmentGroup value={kind}>
+            {KINDS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={kind === id}
+                onClick={() => setKind(id)}
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-11",
+                  kind === id ? "bg-surface-2 text-fg" : "text-fg-muted hover:bg-surface-hover",
+                )}
+              >
+                {t(KIND_LABEL[id])}
+              </button>
+            ))}
+          </MacSegmentGroup>
           <span className="mx-1 h-4 w-px bg-line" />
-          {STATUSES.map((id) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={status === id}
-              onClick={() => setStatus(id)}
-              className={cn(
-                "rounded-full px-2 py-0.5 text-11",
-                status === id ? "bg-surface-2 text-fg" : "text-fg-muted hover:bg-surface-hover",
-              )}
-            >
-              {t(STATUS_LABEL[id])}
-            </button>
-          ))}
+          <MacSegmentGroup value={status}>
+            {STATUSES.map((id) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={status === id}
+                onClick={() => setStatus(id)}
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-11",
+                  status === id ? "bg-surface-2 text-fg" : "text-fg-muted hover:bg-surface-hover",
+                )}
+              >
+                {t(STATUS_LABEL[id])}
+              </button>
+            ))}
+          </MacSegmentGroup>
           {servers.length > 0 && (
             <Select
               variant="menu"

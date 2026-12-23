@@ -80,10 +80,12 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @interface OpsShell : NSObject <NSToolbarDelegate,NSSearchFieldDelegate,NSTableViewDataSource,NSTableViewDelegate,NSWindowDelegate,NSMenuDelegate>
 @property(weak) NSWindow *window;
 @property(strong) OpsRail *rail;
+@property(strong) NSSegmentedControl *terminalSwitch;
 @property(strong) OpsSelectionMenu *selection;
 @property(strong) NSStatusItem *status;
 @property(copy) NSDictionary *state, *monitor;
-@property(strong) NSPanel *panel, *preview, *banner;
+@property(strong) NSPanel *panel, *preview;
+@property(strong) NSPopover *banner;
 @property(strong) NSTimer *bannerTimer;
 @property(strong) NSSearchField *field;
 @property(strong) NSTextField *countLabel, *emptyLabel;
@@ -117,6 +119,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 static OpsShell *shell;
 
 @implementation OpsShell
+#include "Segments.h"
 - (NSString *)text:(NSString *)en zh:(NSString *)zh { return _zh ? zh : en; }
 - (NSDictionary *)labels {
     return _zh ? @{@"mode":@"模式",@"work":@"超能模式",@"ops":@"运维工作台",@"search":@"全局搜索",@"new":@"新建任务",@"theme":@"外观",@"language":@"语言",
@@ -218,17 +221,9 @@ static OpsShell *shell;
     item.label = item.paletteLabel = item.toolTip = label;
     item.enabled = ![key isEqual:@"panel"] || [_state[@"hasPanel"] boolValue];
     if ([key isEqual:@"mode"]) {
-        NSSegmentedControl *control = (id)item.view;
-        if (!control) {
-            control = [NSSegmentedControl segmentedControlWithLabels:@[@"Work",@"OPS"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(act:)];
-            control.identifier = key;
-            control.segmentStyle = NSSegmentStyleTexturedRounded;
-            control.controlSize = NSControlSizeSmall;
-            control.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
-            [control sizeToFit];
-            item.view = control;
-        }
-        control.selectedSegment = [_state[@"work"] boolValue] ? 0 : 1;
+        NSSegmentedControl *control = [self updateSwitch:(id)item.view labels:@[@"Work", @"OPS"]
+                                             identifier:key selected:[_state[@"work"] boolValue] ? 0 : 1];
+        if (item.view != control) item.view = control;
         return;
     }
     if ([item isKindOfClass:NSMenuToolbarItem.class]) {
@@ -787,142 +782,7 @@ static OpsShell *shell;
     return YES;
 }
 #include "ContextMenu.h"
-- (void)closeBanner {
-    [_bannerTimer invalidate];
-    _bannerTimer = nil;
-    if (!_banner) return;
-    [_window removeChildWindow:_banner];
-    [_banner orderOut:nil];
-    _banner = nil;
-}
-- (void)notify:(NSDictionary *)d {
-    if (![NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) { emitOps(@"notify:unsupported"); return; }
-    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL ok, NSError *err) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!ok) { emitOps(@"notify:denied"); return; }
-            if (!d[@"body"]) { emitOps(@"notify:enabled"); return; }
-            UNMutableNotificationContent *msg = [UNMutableNotificationContent new];
-            msg.title = [d[@"title"] isKindOfClass:NSString.class] && [d[@"title"] length] ? d[@"title"] : @"Ops Workbench";
-            msg.body = d[@"body"];
-            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:msg trigger:nil] withCompletionHandler:nil];
-        });
-    }];
-}
-- (void)showToast:(NSDictionary *)d {
-    NSString *title = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
-    NSString *body = [d[@"body"] isKindOfClass:NSString.class] ? d[@"body"] : @"";
-    NSString *tone = [d[@"tone"] isKindOfClass:NSString.class] ? d[@"tone"] : @"info";
-    if (!title.length && !body.length) return;
-    if (!title.length) { title = body; body = @""; }
-    // 应用未聚焦且为 .app 包时，同时发系统通知中心。
-    if ([_state[@"notify"] boolValue] && !NSApp.active && [NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) {
-        [self notify:@{ @"title": title, @"body": body.length ? body : title }];
-    }
-    if (!_window) return;
-    [self closeBanner];
-
-    CGFloat w = 316;
-    CGFloat padX = 14, padY = 11, iconSize = 18, gap = 10;
-    CGFloat textW = w - padX * 2 - iconSize - gap;
-
-    NSTextField *titleLabel = [NSTextField wrappingLabelWithString:title];
-    titleLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-    titleLabel.textColor = NSColor.labelColor;
-    titleLabel.maximumNumberOfLines = 2;
-    titleLabel.preferredMaxLayoutWidth = textW;
-    NSSize titleSize = [titleLabel sizeThatFits:NSMakeSize(textW, 44)];
-
-    NSTextField *bodyLabel = nil;
-    NSSize bodySize = NSZeroSize;
-    if (body.length) {
-        bodyLabel = [NSTextField wrappingLabelWithString:body];
-        bodyLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
-        bodyLabel.textColor = NSColor.secondaryLabelColor;
-        bodyLabel.maximumNumberOfLines = 3;
-        bodyLabel.preferredMaxLayoutWidth = textW;
-        bodySize = [bodyLabel sizeThatFits:NSMakeSize(textW, 56)];
-    }
-
-    CGFloat contentH = titleSize.height + (bodyLabel ? (3 + bodySize.height) : 0);
-    CGFloat h = MAX(46, ceil(contentH + padY * 2));
-
-    NSRect win = _window.frame;
-    CGFloat topInset = _window.toolbar ? 64 : 44;
-    NSRect frame = NSMakeRect(NSMaxX(win) - w - 16, NSMaxY(win) - topInset - h, w, h);
-
-    NSPanel *banner = [[NSPanel alloc] initWithContentRect:frame
-                                                 styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                                                   backing:NSBackingStoreBuffered
-                                                     defer:NO];
-    banner.releasedWhenClosed = NO;
-    banner.opaque = NO;
-    banner.backgroundColor = NSColor.clearColor;
-    banner.hasShadow = !hasNativeGlass(YES);
-    banner.ignoresMouseEvents = YES;
-    banner.hidesOnDeactivate = NO;
-    banner.appearance = _window.appearance;
-
-    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
-    NSString *symName = [tone isEqual:@"success"] ? @"checkmark.circle.fill"
-        : [tone isEqual:@"error"] ? @"xmark.circle.fill"
-        : [tone isEqual:@"warning"] ? @"exclamationmark.triangle.fill"
-        : @"info.circle.fill";
-    NSColor *tint = [tone isEqual:@"success"] ? NSColor.systemGreenColor
-        : [tone isEqual:@"error"] ? NSColor.systemRedColor
-        : [tone isEqual:@"warning"] ? NSColor.systemOrangeColor
-        : NSColor.controlAccentColor;
-
-    NSImage *img = symbol(symName, title);
-    if (@available(macOS 11, *)) {
-        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium];
-        img = [img imageWithSymbolConfiguration:cfg] ?: img;
-    }
-    NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(padX, h - padY - iconSize, iconSize, iconSize)];
-    iconView.image = img;
-    iconView.contentTintColor = tint;
-    [content addSubview:iconView];
-
-    CGFloat textX = padX + iconSize + gap;
-    CGFloat titleY = h - padY - titleSize.height;
-    titleLabel.frame = NSMakeRect(textX, titleY, textW, titleSize.height);
-    [content addSubview:titleLabel];
-    if (bodyLabel) {
-        bodyLabel.frame = NSMakeRect(textX, titleY - 3 - bodySize.height, textW, bodySize.height);
-        [content addSubview:bodyLabel];
-    }
-
-    NSView *shellView = material(content, 14, YES);
-    if (!hasNativeGlass(YES)) {
-        shellView.layer.borderWidth = 0.5;
-        shellView.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.5].CGColor;
-    }
-    banner.contentView = shellView;
-    [banner invalidateShadow];
-    banner.alphaValue = 0;
-
-    _banner = banner;
-    [_window addChildWindow:banner ordered:NSWindowAbove];
-    [banner orderFront:nil];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-        ctx.duration = 0.16;
-        banner.animator.alphaValue = 1;
-    } completionHandler:nil];
-
-    BOOL isError = [tone isEqual:@"error"] || [tone isEqual:@"warning"];
-    NSTimeInterval ttl = [d[@"brief"] boolValue] ? 1.5 : (isError ? 5.5 : 3.2);
-    __weak OpsShell *weakSelf = self;
-    _bannerTimer = [NSTimer scheduledTimerWithTimeInterval:ttl repeats:NO block:^(NSTimer *timer) {
-        OpsShell *strong = weakSelf;
-        if (!strong || strong.banner != banner) return;
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-            ctx.duration = 0.2;
-            banner.animator.alphaValue = 0;
-        } completionHandler:^{
-            if (strong.banner == banner) [strong closeBanner];
-        }];
-    }];
-}
+#include "Banners.h"
 - (void)showAlert:(NSDictionary *)d {
     if (!_window) {
         emitOps([NSString stringWithFormat:@"alert:%@:cancel", d[@"token"] ?: @""]);
@@ -1004,6 +864,7 @@ static OpsShell *shell;
         if (@available(macOS 11,*)) _window.subtitle = @"";
     } else if ([kind isEqual:@"drag"]) return beginPromise(_window,d);
     else if ([kind isEqual:@"dropResult"]) [promises[d[@"token"]] finish:[d[@"ok"] boolValue]];
+    else if ([kind isEqual:@"segments"]) return [self syncSegments:d];
     else if ([kind isEqual:@"rail"]) {
         NSView *parent = _window.contentView;
         if (!_rail) {
@@ -1096,7 +957,7 @@ static OpsShell *shell;
         if (![d[@"text"] length]) return NO;
         NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[d[@"text"]]];
         [picker showRelativeToRect:NSMakeRect(NSMidX(_window.contentView.bounds),NSMidY(_window.contentView.bounds),1,1) ofView:_window.contentView preferredEdge:NSRectEdgeMaxY];
-    } else if ([kind isEqual:@"toast"]) [self showToast:d];
+    } else if ([kind isEqual:@"toast"]) return [self showToast:d];
     else if ([kind isEqual:@"alert"]) [self showAlert:d];
     else if ([kind isEqual:@"updateAlert"]) [self showUpdateAlert:d];
     else if ([kind isEqual:@"attention"]) [NSApp requestUserAttention:NSInformationalRequest];

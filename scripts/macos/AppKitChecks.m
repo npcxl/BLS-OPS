@@ -17,6 +17,7 @@ int main() {
        backing:NSBackingStoreBuffered defer:NO];
     shell.window = w;
     shell.appMenu = [NSMenu new];
+    [shell prepareWindow];
     CGFloat initialHeight = NSHeight(w.frame);
     for (NSString *theme in @[@"light",@"dark",@"system"]) {
       for (NSNumber *mode in @[@YES,@NO]) {
@@ -114,6 +115,34 @@ int main() {
     assert(!shell.selection);
     NSMenu *menu=[shell popupItems:@[@{@"title":@"Open",@"id":@"one",@"disabled":@YES}]];
     assert((!menu.itemArray.firstObject.enabled));
+    NSDictionary *segments = @{@"kind":@"segments", @"token":@"test", @"label":@"终端内容",
+        @"labels":@[@"输出", @"终端"], @"selected":@0, @"width":@132, @"height":@36, @"x":@700, @"y":@80};
+    assert([shell update:segments]);
+    NSSegmentedControl *control = shell.terminalSwitch;
+    assert([control isKindOfClass:NSSegmentedControl.class] && [control isDescendantOf:w.contentView]);
+    assert(control.superview == w.contentView);
+    assert(control.segmentCount == 2 && control.selectedSegment == 0 && control.frame.size.height > 0);
+    NSSegmentedControl *modeControl = (id)w.toolbar.items.firstObject.view;
+    assert([modeControl isKindOfClass:NSSegmentedControl.class]);
+    assert(control.segmentStyle == modeControl.segmentStyle && control.action == modeControl.action);
+    assert(control.target == modeControl.target && control.trackingMode == modeControl.trackingMode);
+    assert([control.selectedSegmentBezelColor isEqual:modeControl.selectedSegmentBezelColor]);
+    assert(NSWidth(control.frame) < 132 && NSMinX([control convertRect:control.bounds toView:w.contentView]) == 700);
+    NSMutableDictionary *english = [segments mutableCopy];
+    english[@"width"] = @180;
+    english[@"labels"] = @[@"Output", @"Terminal"];
+    assert([shell update:english] && shell.terminalSwitch == control);
+    assert([[control labelForSegment:1] isEqual:@"Terminal"] && NSWidth(control.frame) <= 180);
+    assert([shell update:segments]);
+    control.selectedSegment = 1;
+    [control sendAction:control.action to:control.target];
+    assert([events.lastObject isEqual:@"segment:test:1"]);
+    assert([shell update:segments] && shell.terminalSwitch == control && control.selectedSegment == 0);
+    assert(![shell update:@{@"kind":@"segments"}] && !control.superview);
+    shell.glass = YES;
+    assert([shell update:segments]);
+    assert(shell.terminalSwitch.superview == w.contentView);
+    assert(![shell update:@{@"kind":@"segments"}] && !shell.terminalSwitch);
     NSMenu *taskMenu = [shell popupItems:@[
         @{@"title":@"输出偏好", @"id":@"task:1", @"children":@[
             @{@"title":@"自动", @"id":@"task:2", @"checked":@YES}
@@ -216,6 +245,15 @@ int main() {
     [w endSheet:w.attachedSheet returnCode:NSAlertFirstButtonReturn];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
     assert([events containsObject:@"reply:name:ok:新建:文件.txt"]);
+    [w orderFront:nil];
+    NSResponder *previous = w.firstResponder;
+    assert(([shell update:@{@"kind":@"toast",@"title":@"已复制",@"copy":@YES}]));
+    assert([shell.banner isKindOfClass:NSPopover.class] && shell.banner.shown);
+    assert(shell.banner.contentSize.width < 140 && shell.banner.contentSize.height > 16);
+    assert(w.firstResponder == previous);
+    [shell.bannerTimer fire];
+    assert(!shell.banner && !shell.bannerTimer);
+    [w orderOut:nil];
     NSLog(@"AppKit checks complete");
   }
 }

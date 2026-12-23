@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "@/components/icons";
@@ -142,20 +143,22 @@ export function ServerPanel({
       </div>
 
       <div className="flex items-center gap-1 border-b border-line/70 px-2 py-1">
-        {tabs.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={tab === id}
-            onClick={() => onTabChange(id)}
-            className={cn(
-              "rounded-[6px] px-1.5 py-0.5 text-11",
-              tab === id ? "bg-surface-2 text-fg" : "text-fg-muted hover:bg-surface-hover",
-            )}
-          >
-            {label}
-          </button>
-        ))}
+        <MacSegmentGroup value={tab}>
+          {tabs.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={tab === id}
+              onClick={() => onTabChange(id)}
+              className={cn(
+                "rounded-[6px] px-1.5 py-0.5 text-11",
+                tab === id ? "bg-surface-2 text-fg" : "text-fg-muted hover:bg-surface-hover",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </MacSegmentGroup>
       </div>
 
       {!sessionId && (

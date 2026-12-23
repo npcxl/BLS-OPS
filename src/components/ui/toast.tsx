@@ -167,15 +167,19 @@ export function pushToast(
   tone: ToastTone = "info",
   options: ToastOptions = {},
 ): void {
-  // macOS 下将无自定义交互按钮的应用内提示统一交给原生 AppKit 通知条。
-  if (nativeReady() && !options.actions?.length) {
-    const title = options.title?.trim() || message;
-    const body = options.title?.trim()
-      ? [message, options.detail].filter(Boolean).join("\n")
-      : (options.detail ?? "");
-    void native("toast", { title, body, tone, persist: Boolean(options.persist) });
+  // Short feedback uses AppKit. Preserve retry, details and persistent errors.
+  if (nativeReady() && (tone === "info" || tone === "success") &&
+      !options.actions?.length && !options.persist && !options.outcomeUnknown &&
+      !options.label && !options.detail && !options.copyText) {
+    const title = options.title?.trim();
+    void native("toast", { title: title || message, body: title ? message : "", copy: options.variant === "copy" })
+      .then(shown => { if (!shown) enqueueToast(message, tone, options); });
     return;
   }
+  enqueueToast(message, tone, options);
+}
+
+function enqueueToast(message: string, tone: ToastTone, options: ToastOptions) {
   const persist = options.persist ?? tone === "error";
   const next: ToastItem = {
     variant: options.variant,

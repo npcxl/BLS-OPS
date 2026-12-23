@@ -30,9 +30,17 @@
   .app-shell:not([data-extreme-appearance="eye-comfort"], [data-extreme-appearance="gradient"]),
 :root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core,
 :root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core-task-rail:not([data-floating]),
-:root[data-ops-mac="ready"][data-mac-glass="1"] [data-extreme-right-pane]:not([data-pane-overlay]),
+:root[data-ops-mac="ready"][data-mac-glass="1"] [data-extreme-right-pane][data-pane-view="split"]:not([data-pane-overlay]),
 :root[data-ops-mac="ready"][data-mac-glass="1"] [data-ops-sidebar] {
   background: transparent;
+}
+
+/* An overlapping panel must occlude the conversation, including its sticky tools. */
+:root[data-ops-mac="ready"] [data-extreme-right-pane]:is([data-pane-view="expanded"], [data-pane-overlay]) {
+  background: rgb(var(--content));
+}
+:root[data-ops-mac="ready"] .extreme-core-content:has(> [data-extreme-right-pane]:is([data-pane-view="expanded"], [data-pane-overlay])) > .extreme-core-main {
+  isolation: isolate;
 }
 
 /* The docked inspector shares the conversation canvas. Preserve the drag
@@ -104,26 +112,29 @@
   transition: none;
 }
 
-/* 与左上角 macOS Work/OPS NSSegmentedControl 一致的胶囊分段控件样式 */
-:root[data-ops-mac="ready"] [data-mac-segmented] {
+/* Shared WebView segments. AppKit switches are hosted separately. */
+:root[data-ops-mac="ready"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) > :is(button, [role="tab"]) {
+  border-radius: inherit;
+}
+:root[data-ops-mac="ready"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) {
   border-radius: 9999px;
   background: rgb(var(--fg) / 0.065);
   border: 0.5px solid rgb(var(--fg) / 0.08);
   padding: 2px;
   gap: 2px;
 }
-:root[data-ops-mac="ready"] [data-mac-segmented] > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
+:root[data-ops-mac="ready"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
   border-radius: 9999px;
   background: #fff;
   box-shadow:
     0 1px 2.5px rgba(0, 0, 0, 0.14),
     0 0 0 0.5px rgba(0, 0, 0, 0.05);
 }
-:root[data-ops-mac="ready"][data-theme="dark"] [data-mac-segmented] {
+:root[data-ops-mac="ready"][data-theme="dark"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.08);
 }
-:root[data-ops-mac="ready"][data-theme="dark"] [data-mac-segmented] > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
+:root[data-ops-mac="ready"][data-theme="dark"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
   background: rgba(255, 255, 255, 0.18);
   box-shadow:
     0 1px 2.5px rgba(0, 0, 0, 0.35),
@@ -175,13 +186,13 @@
 :root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll, .select-menu, .cm-scroller, .overflow-y-auto, .overflow-auto)::-webkit-scrollbar-thumb {
   all: revert;
 }
-:root[data-ops-mac="ready"] :is(.mac-task-filters, .extreme-core-pane-tabs [role="tablist"], .mac-segments) {
+:root[data-ops-mac="ready"] .mac-segments:not([data-mac-segmented]) {
   border-radius: 10px;
   background: rgb(var(--fg) / 0.045);
   padding: 2px;
   gap: 2px;
 }
-:root[data-ops-mac="ready"] :is(.mac-task-filters, .extreme-core-pane-tabs [role="tablist"], .mac-segments)
+:root[data-ops-mac="ready"] :is(.extreme-core-pane-tabs [role="tablist"], .mac-segments)
   > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
   position: relative;
   isolation: isolate;
@@ -189,16 +200,20 @@
   box-shadow: none;
   color: rgb(var(--fg));
 }
-:root[data-ops-mac="ready"] :is(.mac-task-filters, .extreme-core-pane-tabs [role="tablist"], .mac-segments)
+:root[data-ops-mac="ready"] :is(.extreme-core-pane-tabs [role="tablist"], .mac-segments)
   > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
+  transform-origin: left center;
+}
+/* Only the multi-line permission cards keep their rectangular selection. */
+:root[data-ops-mac="ready"] .mac-segments:not([data-mac-segmented])
+  > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
   border-radius: 8px;
   background: rgb(var(--content));
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
-  transform-origin: left center;
 }
 
 /* Larger targets for settings and the watch sheet without expanding compact toolbars. */
@@ -298,4 +313,10 @@
   box-shadow:
     0 28px 72px rgba(0, 0, 0, 0.56),
     0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+/* Layout only. AppKit owns the control and its hit target. */
+:root[data-ops-mac="ready"] [data-terminal-switch-slot] {
+  width: min(180px, 100%);
+  min-height: 36px;
 }

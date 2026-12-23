@@ -44,6 +44,34 @@ describe("native UI isolation", () => {
     menuEvent(`context:${payload.token}:2`);
     expect(choose).toHaveBeenCalledTimes(1);
   });
+  it("only places glass under a docked tools pane", async () => {
+    platform("Macintosh");
+    const pane = document.body.appendChild(document.createElement("aside"));
+    pane.dataset.extremeRightPane = "";
+    pane.dataset.paneView = "split";
+    pane.style.visibility = "visible";
+    vi.spyOn(pane, "offsetWidth", "get").mockReturnValue(360);
+    const stop = watchLayout();
+    const hasTools = async () => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const updates = vi.mocked(invoke).mock.calls.map(([, args]) =>
+        (args as { payload: { kind: string; frames: Record<string, number[]> } }).payload
+      ).filter(p => p.kind === "frames");
+      return Boolean(updates[updates.length - 1]?.frames.tools);
+    };
+    try {
+      expect(await hasTools()).toBe(true);
+      pane.dataset.paneView = "expanded";
+      expect(await hasTools()).toBe(false);
+      pane.dataset.paneView = "split";
+      expect(await hasTools()).toBe(true);
+      pane.dataset.paneOverlay = "true";
+      expect(await hasTools()).toBe(false);
+    } finally {
+      stop();
+      pane.remove();
+    }
+  });
   it("never invokes the Apple bridge on Windows, even with a stray data attribute", async () => {
     platform("Windows NT 10.0; Win64");
     expect(nativeReady()).toBe(false);

@@ -1,3 +1,4 @@
+import { MacSegmentGroup } from "@/components/ui/mac-controls";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { securityApi, type CollectorPreview, type LogKind, type ScanResult, type Watch, type WatchRequest } from "@/api/security-center";
@@ -72,15 +73,17 @@ export function WatchPanel({ center, editing, onAddServer }: {
     </Field> : <Button variant="contrast" onClick={() => { close(); onAddServer(); }}>{t("新建服务器")}</Button>}
     {!watch && host && <div role="group" aria-label={t("值守类别")}
       className="sticky -top-3 z-10 flex flex-wrap items-center gap-1 bg-surface-1 py-2">
-      {(Object.keys(modes) as Mode[]).map(key =>
-        <Button key={key} size="sm" variant={mode === key ? "secondary" : "ghost"} disabled={busy}
-          className="min-w-0 grow gap-1 px-1.5" aria-label={t(modes[key])}
-          aria-description={counts[key] ? t("已选 {{n}} 个", { n: counts[key] }) : undefined}
-          aria-pressed={mode === key} onClick={() => navigate(key)}>
-          {t(modes[key])}
-          {!!counts[key] && <span className={"min-w-4 rounded-full px-1 text-center text-11 tabular-nums " +
-            (mode === key ? "bg-fg text-surface-1" : "bg-fg/[0.07] text-fg-muted")}>{counts[key]}</span>}
-        </Button>)}
+      <MacSegmentGroup value={mode} fullWidth>
+        {(Object.keys(modes) as Mode[]).map(key =>
+          <Button key={key} size="sm" variant={mode === key ? "secondary" : "ghost"} disabled={busy}
+            className="min-w-0 grow gap-1 px-1.5" aria-label={t(modes[key])}
+            aria-description={counts[key] ? t("已选 {{n}} 个", { n: counts[key] }) : undefined}
+            aria-pressed={mode === key} onClick={() => navigate(key)}>
+            {t(modes[key])}
+            {!!counts[key] && <span className={"min-w-4 rounded-full px-1 text-center text-11 tabular-nums " +
+              (mode === key ? "bg-fg text-surface-1" : "bg-fg/[0.07] text-fg-muted")}>{counts[key]}</span>}
+          </Button>)}
+      </MacSegmentGroup>
     </div>}
     {host ? panes.map(key =>
       <div key={target + ":" + paneKey(key)} hidden={key !== mode} inert={key !== mode}

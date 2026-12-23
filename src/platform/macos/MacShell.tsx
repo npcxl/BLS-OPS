@@ -1,3 +1,4 @@
+import { selectSegment } from "./segments";
 import { watchTransfers } from "./transfers";
 import { selectionAction } from "./selection-bubble";
 import { accentText } from "./appearance";
@@ -186,6 +187,9 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         settings.setNotification({ enabled: !settings.notifications.enabled });
         break;
       }
+      case "segment":
+        selectSegment(arg, motion);
+        break;
       case "context":
       case "contextEnd":
         menuEvent(value);

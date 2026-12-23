@@ -1,3 +1,4 @@
+import { onMac } from "@/platform/macos/bridge";
 import { useSegmentMotion } from "@/platform/macos/appearance";
 import { useRef } from "react";
 import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
@@ -139,6 +140,23 @@ export interface MacSegmentedControlProps extends Omit<HTMLAttributes<HTMLDivEle
     /** 悬停提示（图标型分段控件常用）。 */
     title?: string;
   }>;
+}
+
+/** Share the segment track with filters that own their buttons, counters and events. */
+export function MacSegmentGroup({ value, children, fullWidth = false }: {
+  value: string;
+  children: ReactNode;
+  fullWidth?: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useSegmentMotion(ref, value);
+  if (!onMac()) return <>{children}</>;
+  return (
+    <div ref={ref} data-mac-segmented="sm"
+      className={cn("mac-segments inline-flex max-w-full flex-wrap items-center", fullWidth && "w-full")}>
+      {children}
+    </div>
+  );
 }
 
 export function MacSegmentedControl({

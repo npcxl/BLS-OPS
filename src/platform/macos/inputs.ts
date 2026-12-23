@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { nativeReady, request } from "./bridge";
+import { native, nativeReady, onMac, request } from "./bridge";
 
 type Input = { title: string; hint: string; confirm: string; cancel: string };
 type DateInput = Input & { value: number; locale: string; clear?: string; shortcuts: string[] };
 type CalendarDateInput = Input & { value: number; locale: string; clear?: string; min?: number };
+
+export function dateInputError(locale: string, future = false) {
+  const zh = locale.startsWith("zh");
+  const title = future
+    ? (zh ? "请选择将来的执行时间" : "Choose a future execution time")
+    : (zh ? "日期选择器暂时不可用，请重试" : "The date picker is unavailable. Please try again.");
+  void native("toast", { title });
+}
 
 // Don't apply a late sheet response to a different form or a closed editor.
 export function useDateInput() {
@@ -14,7 +22,7 @@ export function useDateInput() {
     return () => { mounted.current = false; };
   }, []);
   return (button: HTMLButtonElement, input: DateInput, apply: (value: number) => void, fallback: () => void) => {
-    if (!nativeReady()) return fallback();
+    if (!nativeReady()) return onMac() ? dateInputError(input.locale) : fallback();
     if (pending.current) return;
     pending.current = true;
     void request("dateInput", input).then(reply => {
@@ -22,7 +30,8 @@ export function useDateInput() {
       if (!mounted.current || !button.isConnected || button.disabled || reply === "cancel") return;
       const value = Number(reply.slice(3));
       if (!/^ok:\d+$/.test(reply) || !Number.isFinite(new Date(value).getTime()) ||
-          (value !== 0 && value <= Date.now()) || (!value && !input.clear)) return fallback();
+          (!value && !input.clear)) return dateInputError(input.locale);
+      if (value !== 0 && value <= Date.now()) return dateInputError(input.locale, true);
       apply(value);
     });
   };
@@ -37,7 +46,7 @@ export function useCalendarDateInput() {
     return () => { mounted.current = false; };
   }, []);
   return (button: HTMLButtonElement, input: CalendarDateInput, apply: (value: number) => void, fallback?: () => void) => {
-    if (!nativeReady()) return fallback?.();
+    if (!nativeReady()) return onMac() ? dateInputError(input.locale) : fallback?.();
     if (pending.current) return;
     pending.current = true;
     void request("dateInput", { ...input, dateOnly: true, shortcuts: [] }).then(reply => {
@@ -46,7 +55,8 @@ export function useCalendarDateInput() {
       const value = Number(reply.slice(3));
       if (!/^ok:\d+$/.test(reply) || !Number.isFinite(new Date(value).getTime()) ||
           (!value && !input.clear) || (value !== 0 && input.min != null && value < input.min)) {
-        fallback?.();
+        if (!onMac() && fallback) fallback();
+        else dateInputError(input.locale);
         return;
       }
       apply(value);

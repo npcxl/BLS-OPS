@@ -66,28 +66,6 @@
   width: revert;
   height: revert;
 }
-/* OPS 模式主工作区卡片：与左侧原生毛玻璃侧栏形成清晰层次，符合 macOS 内嵌纸面规范。 */
-:root[data-ops-mac="ready"] [data-ops-workspace] {
-  border: 0.5px solid rgb(var(--fg) / 0.08);
-  box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.05),
-    0 0 0 0.5px rgba(255, 255, 255, 0.5) inset;
-}
-:root[data-ops-mac="ready"][data-theme="dark"] [data-ops-workspace] {
-  border-color: rgba(255, 255, 255, 0.1);
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.28),
-    0 0 0 0.5px rgba(255, 255, 255, 0.04) inset;
-}
-/* OPS 模式侧栏与标签页选中态统一跟随 macOS 系统强调色。 */
-:root[data-ops-mac="ready"] [data-ops-workspace] [role="tab"] {
-  height: 24px;
-  font-size: 12px;
-}
-:root[data-ops-mac="ready"] [data-ops-sidebar] .page-tree-row[aria-selected="true"],
-:root[data-ops-mac="ready"] [data-ops-workspace] [role="tab"][aria-selected="true"] {
-  background-color: rgb(var(--mac-accent) / 0.14);
-}
 /* OPS 模式侧栏分隔拖拽条：去掉厚重手柄图标，仅保留细线悬停反馈。 */
 :root[data-ops-mac="ready"] [data-ops-resizer] > svg {
   display: none;
@@ -113,34 +91,6 @@
   transition: none;
 }
 
-/* Shared WebView segments. AppKit switches are hosted separately. */
-:root[data-ops-mac="ready"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) > :is(button, [role="tab"]) {
-  border-radius: inherit;
-}
-:root[data-ops-mac="ready"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) {
-  border-radius: 9999px;
-  background: rgb(var(--fg) / 0.065);
-  border: 0.5px solid rgb(var(--fg) / 0.08);
-  padding: 2px;
-  gap: 2px;
-}
-:root[data-ops-mac="ready"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
-  border-radius: 9999px;
-  background: #fff;
-  box-shadow:
-    0 1px 2.5px rgba(0, 0, 0, 0.14),
-    0 0 0 0.5px rgba(0, 0, 0, 0.05);
-}
-:root[data-ops-mac="ready"][data-theme="dark"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-:root[data-ops-mac="ready"][data-theme="dark"] :is([data-mac-segmented], .extreme-core-pane-tabs [role="tablist"]) > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
-  background: rgba(255, 255, 255, 0.18);
-  box-shadow:
-    0 1px 2.5px rgba(0, 0, 0, 0.35),
-    0 0 0 0.5px rgba(255, 255, 255, 0.08) inset;
-}
 /* Keep the service actions in balanced rows as the inspector narrows. */
 :root[data-ops-mac="ready"] .service-detail-quick-actions > button {
   flex: 1 0 86px;
@@ -187,36 +137,6 @@
 :root[data-ops-mac="ready"] :is(.ops-scroll, .page-scroll, .select-menu, .cm-scroller, .overflow-y-auto, .overflow-auto)::-webkit-scrollbar-thumb {
   all: revert;
 }
-:root[data-ops-mac="ready"] .mac-segments:not([data-mac-segmented]) {
-  border-radius: 10px;
-  background: rgb(var(--fg) / 0.045);
-  padding: 2px;
-  gap: 2px;
-}
-:root[data-ops-mac="ready"] :is(.extreme-core-pane-tabs [role="tablist"], .mac-segments)
-  > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
-  position: relative;
-  isolation: isolate;
-  background: transparent;
-  box-shadow: none;
-  color: rgb(var(--fg));
-}
-:root[data-ops-mac="ready"] :is(.extreme-core-pane-tabs [role="tablist"], .mac-segments)
-  > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  transform-origin: left center;
-}
-/* Only the multi-line permission cards keep their rectangular selection. */
-:root[data-ops-mac="ready"] .mac-segments:not([data-mac-segmented])
-  > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"])::after {
-  border-radius: 8px;
-  background: rgb(var(--content));
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
-}
-
 /* Larger targets for settings and the watch sheet without expanding compact toolbars. */
 :root[data-ops-mac="ready"] .page-form-row > .settings-control:has([aria-haspopup="listbox"]) {
   width: clamp(236px, 41%, 280px);
@@ -240,11 +160,11 @@
   scroll-padding-block: 56px 76px;
   overscroll-behavior: contain;
 }
-:root[data-ops-mac="ready"] .watch-sheet input[type="checkbox"] {
+:root[data-ops-mac="ready"] .watch-sheet input[type="checkbox"]:not([switch]) {
   width: 18px;
   height: 18px;
 }
-:root[data-ops-mac="ready"] .watch-sheet label:has(> input[type="checkbox"]) {
+:root[data-ops-mac="ready"] .watch-sheet label:has(> input[type="checkbox"]:not([switch])) {
   min-height: 30px;
   gap: 9px;
   font-size: 14px;
@@ -255,15 +175,8 @@
   gap: 10px;
   padding: 7px 10px;
   margin: 3px -6px;
-  border-radius: 9px;
   cursor: pointer;
   overflow-wrap: anywhere;
-}
-:root[data-ops-mac="ready"] .watch-source:has(:checked) {
-  background: rgb(var(--accent) / 0.07);
-}
-:root[data-ops-mac="ready"] .watch-source:hover:not(:has(:disabled)) {
-  background: rgb(var(--accent) / 0.13);
 }
 :root[data-ops-mac="ready"] .watch-actions {
   position: sticky;
@@ -276,12 +189,6 @@
 }
 :root[data-ops-mac="ready"] .watch-actions button {
   min-height: 34px;
-}
-
-/* Layout only. AppKit owns the control and its hit target. */
-:root[data-ops-mac="ready"] [data-terminal-switch-slot] {
-  width: min(180px, 100%);
-  min-height: 36px;
 }
 
 /* Remaining native <select> elements keep WebKit's native macOS pop-up button look. */

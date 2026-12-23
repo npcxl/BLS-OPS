@@ -45,7 +45,7 @@ import { Checkbox, Input, Textarea } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useActionError } from "@/hooks/use-action-error";
 import { cn } from "@/lib/cn";
-import { nativeReady } from "@/platform/macos/bridge";
+import { onMac } from "@/platform/macos/bridge";
 import { useCalendarDateInput } from "@/platform/macos/inputs";
 
 type Props = {
@@ -534,7 +534,7 @@ export function KnowledgePanel({ applicationId, environmentId }: Props) {
                 />
                 <label className="flex items-center gap-1.5 text-11 text-fg-muted">
                   {t("Last verified")}
-                  {nativeReady() ? (
+                  {onMac() ? (
                     <Button
                       size="xs"
                       variant="secondary"

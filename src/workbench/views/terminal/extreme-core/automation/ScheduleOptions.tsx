@@ -5,7 +5,7 @@ import { notifications, type NotifyChannel } from "@/api/security-center";
 import { Checkbox, CONTROL_HEIGHT, CONTROL_TEXT, controlBase, Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
-import { nativeReady } from "@/platform/macos/bridge";
+import { onMac } from "@/platform/macos/bridge";
 import { useCalendarDateInput } from "@/platform/macos/inputs";
 import { ChannelPicker } from "../security/NotificationPanel";
 import { useExtremeStore } from "@/stores/extreme-store";
@@ -54,7 +54,7 @@ export function ScheduleOptions({spec, patch, time, creating}:{
             onChange={(value)=>patch({schedule:{...rule,frequency:value as Frequency,until:value==="once"?0:rule.until}})} />
         </Field>
         {frequency!=="once" && <Field label={t("截止日期（可选）")}>
-          {nativeReady() ? (
+          {onMac() ? (
             <button
               type="button"
               className={`${controlBase} ${CONTROL_HEIGHT.md} ${CONTROL_TEXT.md} flex w-full cursor-pointer items-center justify-between px-2.5 text-left tabular-nums`}

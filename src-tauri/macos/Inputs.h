@@ -47,7 +47,7 @@ static BOOL opsIcons(NSDictionary *data) {
     _dateOnly = [data[@"dateOnly"] boolValue];
     self.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.alignment = NSLayoutAttributeCenterX;
-    self.spacing = 14;
+    self.spacing = 16;
     self.edgeInsets = NSEdgeInsetsMake(6, 12, 6, 12);
     _picker = [NSDatePicker new];
     _picker.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
@@ -55,7 +55,7 @@ static BOOL opsIcons(NSDictionary *data) {
         ? NSDatePickerElementFlagYearMonthDay
         : (NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinute);
     if (@available(macOS 11, *)) _picker.controlSize = NSControlSizeLarge;
-    _picker.font = [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightMedium];
+    _picker.font = [NSFont monospacedDigitSystemFontOfSize:20 weight:NSFontWeightMedium];
     _picker.locale = [NSLocale localeWithLocaleIdentifier:data[@"locale"]];
     _picker.timeZone = NSTimeZone.localTimeZone;
     _picker.dateValue = [NSDate dateWithTimeIntervalSince1970:[data[@"value"] doubleValue]/1000];
@@ -77,14 +77,24 @@ static BOOL opsIcons(NSDictionary *data) {
     _calendar.target = self;
     _calendar.action = @selector(sync:);
     [_calendar sizeToFit];
-    [self addArrangedSubview:_calendar];
+    // The graphical NSDatePicker has a fixed intrinsic grid. Scale the parent
+    // coordinate system so AppKit also maps clicks and accessibility frames.
+    NSSize grid = _calendar.frame.size;
+    CGFloat scale = 1.80;
+    NSSize enlarged = NSMakeSize(ceil(grid.width*scale),ceil(grid.height*scale));
+    NSView *host = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint,enlarged}];
+    host.bounds = (NSRect){NSZeroPoint,grid};
+    [host addSubview:_calendar];
+    [host.widthAnchor constraintEqualToConstant:enlarged.width].active = YES;
+    [host.heightAnchor constraintEqualToConstant:enlarged.height].active = YES;
+    [self addArrangedSubview:host];
     [_picker sizeToFit];
     [self addArrangedSubview:_picker];
     NSArray *shortcuts = data[@"shortcuts"];
     if (!_dateOnly && [shortcuts isKindOfClass:NSArray.class] && shortcuts.count) {
         NSSegmentedControl *quick = [NSSegmentedControl segmentedControlWithLabels:shortcuts
             trackingMode:NSSegmentSwitchTrackingMomentary target:self action:@selector(offset:)];
-        if (@available(macOS 11, *)) quick.controlSize = NSControlSizeRegular;
+        if (@available(macOS 11, *)) quick.controlSize = NSControlSizeLarge;
         [quick sizeToFit];
         [self addArrangedSubview:quick];
     }

@@ -5,8 +5,9 @@ import { Toggle } from "@/components/ui/toggle";
  * 所有开关都立即落到本地配置；发起任务时随请求快照发给后端，由执行器
  * 真正校验（只读拦截 / 审批 / 备份失败取消），这里只管收集。
  */
-import { useSegmentMotion } from "@/platform/macos/appearance";
-import { useEffect, useRef, useState } from "react";
+import { onMac } from "@/platform/macos/bridge";
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, Check, Layers, Plug, ShieldCheck } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -42,6 +43,34 @@ const MODE_LABEL: Record<PermissionMode, string> = {
   ask: "按需确认",
   full: "完全访问",
 };
+
+const modes: PermissionMode[] = ["readonly", "ask", "full"];
+
+function ModeGroup({ label, value, onChange, disabled }: {
+  label: string;
+  value: PermissionMode;
+  onChange: (mode: PermissionMode) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!onMac()) return (
+    <div className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row" role="radiogroup" aria-label={label}>
+      {modes.map(mode => (
+        <ModeCard key={mode} mode={mode} selected={value === mode} onSelect={() => onChange(mode)} />
+      ))}
+    </div>
+  );
+  return (
+    <div className="mt-1.5">
+      <MacSegmentedControl fullWidth aria-label={label} value={value} disabled={disabled}
+        onChange={mode => onChange(mode as PermissionMode)}
+        options={modes.map(mode => ({ value: mode, label: t(MODE_LABEL[mode]), title: t(PERMISSION_HINT[mode]) }))} />
+      <div className="mt-1 grid gap-2 text-10 leading-4 text-fg-subtle sm:grid-cols-3">
+        {modes.map(mode => <p key={mode}>{t(PERMISSION_HINT[mode])}</p>)}
+      </div>
+    </div>
+  );
+}
 
 function ModeCard({
   mode,
@@ -144,12 +173,7 @@ export function ExtremePermissionsPage({
   const serverEffective = serverId && byServer[serverId] ? byServer[serverId] : defaultMode;
   const overridden = Boolean(workspaceId && byWorkspace[workspaceId]);
   const current = effectivePermission({ defaultMode, byServer, byWorkspace }, workspaceId, serverId);
-  const defaultsRef = useRef<HTMLDivElement>(null);
-  const serverRef = useRef<HTMLDivElement>(null);
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  useSegmentMotion(defaultsRef, defaultMode);
-  useSegmentMotion(serverRef, serverEffective);
-  useSegmentMotion(workspaceRef, current);
+
   const retention = backup.retentionDays;
 
   const submitProtectedPath = () => {
@@ -250,20 +274,7 @@ export function ExtremePermissionsPage({
               </p>
 
               <p className="text-11 text-fg-muted">{t("新任务默认值")}</p>
-              <div
-                ref={defaultsRef} className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row"
-                role="radiogroup"
-                aria-label={t("新任务默认值")}
-              >
-                {(["readonly", "ask", "full"] as PermissionMode[]).map((mode) => (
-                  <ModeCard
-                    key={mode}
-                    mode={mode}
-                    selected={defaultMode === mode}
-                    onSelect={() => setDefaultMode(mode)}
-                  />
-                ))}
-              </div>
+              <ModeGroup label={t("新任务默认值")} value={defaultMode} onChange={setDefaultMode} />
 
               {serverId && (
                 <div className="mt-4 border-t border-line/50 pt-3">
@@ -282,20 +293,7 @@ export function ExtremePermissionsPage({
                       </Button>
                     )}
                   </div>
-                  <div
-                    ref={serverRef} className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row"
-                    role="radiogroup"
-                    aria-label={t("当前服务器默认")}
-                  >
-                    {(["readonly", "ask", "full"] as PermissionMode[]).map((mode) => (
-                      <ModeCard
-                        key={mode}
-                        mode={mode}
-                        selected={serverEffective === mode}
-                        onSelect={() => setServerMode(serverId, mode)}
-                      />
-                    ))}
-                  </div>
+                  <ModeGroup label={t("当前服务器默认")} value={serverEffective} onChange={(mode) => setServerMode(serverId, mode)} />
                   <p className="mt-2 text-10 leading-4 text-fg-subtle">
                     {serverOverridden
                       ? t("这台服务器的新任务默认使用上面的权限；生产环境建议设为只读或按需确认。")
@@ -320,20 +318,7 @@ export function ExtremePermissionsPage({
                     </Button>
                   )}
                 </div>
-                <div
-                  ref={workspaceRef} className="mac-segments mt-1.5 flex flex-col gap-1.5 sm:flex-row"
-                  role="radiogroup"
-                  aria-label={t("当前任务覆盖")}
-                >
-                  {(["readonly", "ask", "full"] as PermissionMode[]).map((mode) => (
-                    <ModeCard
-                      key={mode}
-                      mode={mode}
-                      selected={current === mode}
-                      onSelect={() => workspaceId && setWorkspaceMode(workspaceId, mode)}
-                    />
-                  ))}
-                </div>
+                <ModeGroup label={t("当前任务覆盖")} value={current} onChange={(mode) => workspaceId && setWorkspaceMode(workspaceId, mode)} disabled={!workspaceId} />
                 <p className="mt-2 text-10 leading-4 text-fg-subtle">
                   {overridden
                     ? t("这条对话使用上面的覆盖值；新任务仍使用默认值。")

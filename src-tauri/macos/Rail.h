@@ -3,7 +3,6 @@
 @interface OpsRail : NSView
 @property(strong) NSMutableDictionary<NSString *,NSImageView *> *pictures;
 @property(strong) NSView *selection;
-@property(strong) NSView *hover;
 @property BOOL glass;
 - (BOOL)render:(NSArray *)items glass:(BOOL)glass;
 @end
@@ -34,10 +33,6 @@
         }
         if (!_pictures) {
             _pictures = [NSMutableDictionary dictionary];
-            _hover = [NSView new];
-            _hover.wantsLayer = YES;
-            _hover.layer.cornerRadius = 11;
-            [self addSubview:_hover];
         }
         if (!_selection || _glass != glass) {
             [_selection removeFromSuperview];
@@ -49,10 +44,7 @@
             animate = NO;
         }
         BOOL found = NO;
-        _hover.hidden = YES;
-        if (!glass) _selection.layer.backgroundColor = [tint colorWithAlphaComponent:0.15].CGColor;
         _selection.alphaValue = focused ? 1 : 0.65;
-        _hover.layer.backgroundColor = NSColor.clearColor.CGColor;
         NSMutableSet *unused = [NSMutableSet setWithArray:_pictures.allKeys];
         for (NSUInteger n=0; n<items.count; n++) {
             NSDictionary *row = items[n];
@@ -85,8 +77,6 @@
                         } completionHandler:nil];
                     } else _selection.frame = cell;
                 }
-            } else if ([row[@"hover"] boolValue]) {
-                _hover.frame = cell;
             }
             picture.image = images[n];
             picture.contentTintColor = active ? tint :

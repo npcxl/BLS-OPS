@@ -1,3 +1,5 @@
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
+import { onMac } from "@/platform/macos/bridge";
 import { Fragment, useId, type HTMLAttributes, type ReactNode, type Ref } from "react";
 import { cn } from "@/lib/cn";
 
@@ -127,6 +129,23 @@ export function PageTabs<T extends string>({
   className?: string;
 }) {
   const instance = useId();
+  if (onMac()) {
+    return (
+      <div className={cn("flex min-w-0 shrink-0 items-center gap-2", className)}>
+        <MacSegmentedControl
+          aria-label={label}
+          value={value}
+          onChange={next => onChange(next as T)}
+          options={items.map(item => ({
+            value: item.id,
+            label: <>{item.label}{item.count != null && <span>{item.count}</span>}</>,
+            disabled: item.disabled,
+          }))}
+        />
+        {trailing && <div className="ml-auto shrink-0">{trailing}</div>}
+      </div>
+    );
+  }
   return (
     <div
       className={cn("page-tabs", variant === "segmented" && "page-tabs--segmented", className)}
@@ -173,7 +192,6 @@ export function PageTabs<T extends string>({
   );
 }
 
-import { MacSegmentedControl } from "@/components/ui/mac-controls";
 
 export interface SegmentedItem<T extends string> {
   id: T;

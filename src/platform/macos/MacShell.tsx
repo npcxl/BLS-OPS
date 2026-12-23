@@ -1,4 +1,5 @@
-import { selectSegment } from "./segments";
+import { useActivityStore } from "@/stores/activity-store";
+import { selectSegment, sizeSegment } from "./segments";
 import { watchTransfers } from "./transfers";
 import { selectionAction } from "./selection-bubble";
 import { accentText } from "./appearance";
@@ -28,6 +29,7 @@ const GO_MODULES = new Set<NavModule>(["ssh", "services", "logs", "database", "p
 
 export function MacShell({ actions }: { actions: PaletteAction[] }) {
   const [listening, setListening] = useState(false);
+  const edited = useActivityStore(s => Object.values(s.tickets).some(ticket => ticket.kind === "editor"));
   const [ready, setReady] = useState(false);
   const keys = useMacKeys();
   useMacNavigation(ready);
@@ -187,6 +189,9 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         settings.setNotification({ enabled: !settings.notifications.enabled });
         break;
       }
+      case "segmentSize":
+        sizeSegment(arg, motion, accent);
+        break;
       case "segment":
         selectSegment(arg, motion);
         break;
@@ -223,6 +228,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
   useEffect(() => {
     if (!listening) return;
     void native("state", {
+      edited,
       work,
       keys: keys.split(""),
       theme,
@@ -236,7 +242,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
       hasSide,
       sidebar: !collapsed,
     }).then(setReady);
-  }, [listening, work, keys, theme, glass, pin, notify, locale, locales, panel, hasPanel, hasSide, collapsed]);
+  }, [listening, edited, work, keys, theme, glass, pin, notify, locale, locales, panel, hasPanel, hasSide, collapsed]);
   useEffect(() => {
     if (!ready) return;
     document.documentElement.dataset.opsMac = "ready";

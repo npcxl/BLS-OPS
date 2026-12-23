@@ -20,16 +20,6 @@
     self.imageView.frame = NSMakeRect(13,floor((h-18)/2),18,18);
 }
 @end
-@interface OpsSearchRow : NSTableRowView
-@end
-@implementation OpsSearchRow
-- (void)drawSelectionInRect:(NSRect)dirty {
-    if (self.selectionHighlightStyle == NSTableViewSelectionHighlightStyleNone) return;
-    [[NSColor.controlAccentColor colorWithAlphaComponent:0.16] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,1,1) xRadius:9 yRadius:9] fill];
-}
-- (NSBackgroundStyle)interiorBackgroundStyle { return NSBackgroundStyleNormal; }
-@end
 static NSString *resultIcon(NSString *key) {
     NSDictionary *icons = @{@"connect":@"terminal", @"recent":@"clock", @"monitor":@"waveform.path.ecg",
         @"logs":@"doc.text",@"service":@"server.rack",@"db":@"cylinder",@"open":@"house",

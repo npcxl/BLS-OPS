@@ -1,7 +1,36 @@
 #import "Shell.m"
 #include <assert.h>
+@interface OpsDelegateProbe : NSResponder <NSApplicationDelegate>
+@end
+@implementation OpsDelegateProbe
+@end
 static NSMutableArray *events;
 static void record(const char *key) { [events addObject:[NSString stringWithUTF8String:key]]; }
+#import <WebKit/WebKit.h>
+
+static void checkSwitch(NSWindow *window) {
+    WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(0,0,260,80)];
+    [window.contentView addSubview:web];
+    [web loadHTMLString:@"<meta name='color-scheme' content='light dark'><input type=checkbox switch id=s><input type=checkbox switch id=d disabled>" baseURL:nil];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+    while (web.loading && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    for (NSString *name in @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]) {
+        web.appearance = [NSAppearance appearanceNamed:name];
+        __block NSDictionary *result;
+        [web evaluateJavaScript:@"(() => { s.focus(); d.click(); return {native:s.switch===true, width:s.offsetWidth,height:s.offsetHeight, focused:document.activeElement===s, disabled:d.disabled&&!d.checked,aligned:s.offsetTop===d.offsetTop} })()"
+              completionHandler:^(id value,NSError *error){assert(!error);result = value;}];
+        while (!result && deadline.timeIntervalSinceNow > 0)
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        NSLog(@"WebKit %@ %@",name,result);
+        assert([result[@"disabled"] boolValue] && [result[@"aligned"] boolValue] && [result[@"focused"] boolValue]);
+        if (@available(macOS 14.4,*)) {
+            assert([result[@"native"] boolValue] && [result[@"width"] doubleValue] > [result[@"height"] doubleValue]);
+        }
+    }
+    [web removeFromSuperview];
+}
+
 int main() {
   @autoreleasepool {
     [NSApplication sharedApplication];
@@ -20,11 +49,18 @@ int main() {
     shell.window = w;
     shell.appMenu = [NSMenu new];
     [shell prepareWindow];
+    OpsDelegateProbe *probe = [OpsDelegateProbe new];
+    assert(opsRegisterDock(probe) && opsRegisterDock(probe));
+    assert(([shell update:@{@"kind":@"state",@"edited":@YES,@"language":@"zh-CN"}] && w.documentEdited));
+    NSMenu *dock = [probe applicationDockMenu:NSApp];
+    assert(dock.numberOfItems == 3);
+    [dock performActionForItemAtIndex:0];
+    assert([events.lastObject isEqual:@"ssh"]);
     CGFloat initialHeight = NSHeight(w.frame);
     for (NSString *theme in @[@"light",@"dark",@"system"]) {
       for (NSNumber *mode in @[@YES,@NO]) {
         NSDictionary *state = @{@"kind":@"state",@"theme":theme,@"work":mode,@"glass":mode,@"language":@"zh-CN",@"languages":@[@[@"zh-CN",@"中文"],@[@"en",@"English"]],@"keys":@[@",",@"w",@"n",@"[",@"]"],@"hasPanel":mode,@"hasSide":@YES,@"sidebar":mode,@"notify":mode};
-        assert(([shell update:state]));
+        assert(([shell update:state] && !w.documentEdited));
         assert([shell.appMenu itemWithTitle:mode.boolValue ? @"收起侧栏" : @"展开侧栏"]);
         assert([shell.appMenu itemWithTitle:@"任务通知"].state == mode.boolValue);
         assert(w.toolbar.allowsUserCustomization);
@@ -81,13 +117,13 @@ int main() {
         terminal[@"hover"] = @YES;
         terminal[@"pressed"] = @YES;
         assert(([shell update:@{@"kind":@"rail",@"items":@[home,terminal]}]));
-        assert(shell.rail.hover.hidden);
+        assert([shell.rail.pictures[@"terminal"].contentTintColor isEqual:NSColor.labelColor]);
         NSImageView *pressed = shell.rail.pictures[@"terminal"];
         assert(pressed.imageAlignment == NSImageAlignCenter);
         assert(NSMidX(pressed.frame)==26 && NSMidY(pressed.frame)==72);
         home[@"dimmed"] = @YES;
         assert(([shell update:@{@"kind":@"rail",@"items":@[home,buttons[1]]}]));
-        assert(shell.rail.hover.hidden);
+        assert([pressed.contentTintColor isEqual:NSColor.secondaryLabelColor]);
         assert(shell.rail.pictures[@"house"].alphaValue < 0.5 && !shell.rail.selection.hidden);
         home[@"obscured"] = @YES;
         assert(([shell update:@{@"kind":@"rail",@"items":@[home,buttons[1]]}]));
@@ -122,13 +158,17 @@ int main() {
     assert([shell update:segments]);
     NSSegmentedControl *control = shell.segmentControls[@"test"];
     assert([control isKindOfClass:NSSegmentedControl.class] && [control isDescendantOf:w.contentView]);
-    assert(control.superview == (shell.segmentHosts[@"test"] ?: w.contentView));
+    assert([control isDescendantOf:(shell.segmentHosts[@"test"] ?: w.contentView)]);
     assert(control.segmentCount == 2 && control.selectedSegment == 0 && control.frame.size.height > 0);
     NSSegmentedControl *modeControl = (id)w.toolbar.items.firstObject.view;
     assert([modeControl isKindOfClass:NSSegmentedControl.class]);
     assert(control.segmentStyle == modeControl.segmentStyle && control.action == modeControl.action);
     assert(control.target == modeControl.target && control.trackingMode == modeControl.trackingMode);
-    assert([control.selectedSegmentBezelColor isEqual:modeControl.selectedSegmentBezelColor]);
+    NSSegmentedControl *standard = [NSSegmentedControl segmentedControlWithLabels:segments[@"labels"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:nil action:nil];
+    assert(control.segmentStyle == standard.segmentStyle);
+    assert(control.selectedSegmentBezelColor == standard.selectedSegmentBezelColor ||
+        [control.selectedSegmentBezelColor isEqual:standard.selectedSegmentBezelColor]);
     assert(NSWidth(control.frame) < 132 && NSMinX([control convertRect:control.bounds toView:w.contentView]) == 700);
     NSMutableDictionary *english = [segments mutableCopy];
     english[@"width"] = @180;
@@ -140,11 +180,43 @@ int main() {
     [control sendAction:control.action to:control.target];
     assert([events.lastObject isEqual:@"segment:test:1"]);
     assert([shell update:segments] && shell.segmentControls[@"test"] == control && control.selectedSegment == 0);
+    NSMutableDictionary *filters = [segments mutableCopy];
+    filters[@"token"] = @"status";
+    filters[@"labels"] = @[@"全部", @"运行中", @"等待中", @"中断", @"已成功", @"失败", @"已取消"];
+    filters[@"disabled"] = @[@NO,@YES];
+    filters[@"selected"] = @6;
+    filters[@"width"] = @110;
+    assert([shell update:filters]);
+    NSSegmentedControl *status = shell.segmentControls[@"status"];
+    assert(status.segmentCount == 7 && ![status isEnabledForSegment:1]);
+    assert(status.enclosingScrollView && status.enclosingScrollView.contentView.bounds.origin.x > 0);
+    assert(status.controlSize == control.controlSize && control.superview);
+    [status sendAction:status.action to:status.target];
+    assert([events.lastObject isEqual:@"segment:status:6"]);
+    filters[@"width"] = @690;
+    assert([shell update:filters] && [status isDescendantOf:(shell.segmentHosts[@"status"] ?: w.contentView)] && !status.enclosingScrollView);
+    filters[@"labels"] = @[@"全部"];
+    filters[@"selected"] = @(-1);
+    assert([shell update:filters] && status.segmentCount == 1 && status.selectedSegment == -1);
     assert(![shell update:@{@"kind":@"segments"}] && !control.superview);
     shell.glass = YES;
     assert([shell update:segments]);
     assert([shell.segmentControls[@"test"] isDescendantOf:w.contentView]);
-    assert(shell.segmentControls[@"test"].superview == (shell.segmentHosts[@"test"] ?: w.contentView));
+    assert([shell.segmentControls[@"test"] isDescendantOf:(shell.segmentHosts[@"test"] ?: w.contentView)]);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26,*)) {
+        if (hasNativeGlass(YES)) {
+            NSGlassEffectView *material = (id)shell.segmentHosts[@"test"];
+            assert([material isKindOfClass:NSGlassEffectView.class]);
+            assert(material.contentView == shell.segmentControls[@"test"] && material.superview == w.contentView);
+        }
+    }
+#endif
+    shell.glass = NO;
+    assert([shell update:segments] && !shell.segmentHosts.count);
+    assert(shell.segmentControls[@"test"].superview == w.contentView);
+    shell.glass = YES;
+    assert([shell update:segments]);
     assert(![shell update:@{@"kind":@"segments"}] && !shell.segmentControls.count && !shell.segmentHosts.count);
     NSMenu *taskMenu = [shell popupItems:@[
         @{@"title":@"输出偏好", @"id":@"task:1", @"children":@[
@@ -232,13 +304,22 @@ int main() {
         @"value":@1893456000000,@"title":@"When",@"hint":@"Local time",@"confirm":@"OK",@"cancel":@"Cancel",
         @"kind":@"dateInput",@"token":@"date"};
     OpsDateInput *date = [[OpsDateInput alloc] initWithData:values];
-    assert(date.frame.size.width > 150 && date.frame.size.height > 30);
+    assert(date.picker.font.pointSize >= 20 && date.frame.size.height > 300);
+    [date layoutSubtreeIfNeeded];
+    NSView *host = date.calendar.superview;
+    NSRect grid = [date.calendar convertRect:date.calendar.bounds toView:date];
+    assert(NSWidth(grid) >= 1.7 * NSWidth(date.calendar.bounds));
+    NSPoint center = [date convertPoint:NSMakePoint(NSMidX(grid), NSMidY(grid)) toView:host.superview];
+    NSView *hit = [host hitTest:center];
+    assert(hit == date.calendar || [hit isDescendantOf:date.calendar]);
     assert(date.picker.dateValue.timeIntervalSince1970 == 1893456000);
     date.calendar.dateValue = [date.picker.dateValue dateByAddingTimeInterval:86400];
     [date sync:date.calendar];
     assert(date.picker.dateValue.timeIntervalSince1970 == 1893542400);
     assert([shell update:values]);
     assert(w.attachedSheet && ![shell update:values]);
+    assert([shell update:filters] && [shell update:segments]);
+    assert(shell.segmentControls.count == 2);
     [w endSheet:w.attachedSheet returnCode:NSAlertFirstButtonReturn];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
     assert([events containsObject:@"reply:date:ok:1893456000000"]);
@@ -256,6 +337,7 @@ int main() {
     assert(w.firstResponder == previous);
     [shell.bannerTimer fire];
     assert(!shell.banner && !shell.bannerTimer);
+    checkSwitch(w);
     [w orderOut:nil];
     NSLog(@"AppKit checks complete");
   }

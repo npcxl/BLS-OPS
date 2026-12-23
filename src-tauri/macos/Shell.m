@@ -19,31 +19,12 @@ static BOOL hasNativeGlass(BOOL transparent) {
 #endif
     return NO;
 }
-static NSImage *roundedMask(CGFloat radius) {
-    CGFloat edge = radius * 2 + 2;
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(edge, edge) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        [NSColor.blackColor setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] fill];
-        return YES;
-    }];
-    image.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
-    image.resizingMode = NSImageResizingModeStretch;
-    return image;
-}
 static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
     NSView *v = content;
     if (transparent && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         if (@available(macOS 26, *)) {
-            content.wantsLayer = YES;
-            content.layer.cornerRadius = radius;
-            content.layer.masksToBounds = YES;
             NSGlassEffectView *g = [[NSGlassEffectView alloc] initWithFrame:content.frame];
-            g.cornerRadius = radius;
-            g.wantsLayer = YES;
-            g.layer.cornerRadius = radius;
-            g.layer.masksToBounds = YES;
-            g.layer.backgroundColor = NSColor.clearColor.CGColor;
             g.contentView = content;
             return g;
         }
@@ -52,16 +33,9 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
         effect.material = radius >= 14 ? NSVisualEffectMaterialPopover : NSVisualEffectMaterialSidebar;
         effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         effect.state = NSVisualEffectStateFollowsWindowActiveState;
-        if (radius > 0) effect.maskImage = roundedMask(radius);
         [effect addSubview:content];
         v = effect;
-    } else {
-        content.wantsLayer = YES;
-        content.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
     }
-    v.wantsLayer = YES;
-    v.layer.cornerRadius = radius;
-    v.layer.masksToBounds = YES;
     return v;
 }
 
@@ -111,6 +85,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 
 @property(strong) NSProgressIndicator *progress;
 
+- (NSMenuItem *)item:(NSString *)key label:(NSString *)title;
 - (void)prepareWindow;
 - (void)updateToolbar;
 - (void)refreshAppearance;
@@ -118,6 +93,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 - (void)closePreview;
 @end
 static OpsShell *shell;
+#import "Dock.h"
 
 @implementation OpsShell
 #include "Segments.h"
@@ -248,7 +224,6 @@ static OpsShell *shell;
     if (!button) {
         button = icon ? [NSButton buttonWithImage:icon target:self action:@selector(act:)] :
             [NSButton buttonWithTitle:label target:self action:@selector(act:)];
-        button.bezelStyle = NSBezelStyleTexturedRounded;
         button.controlSize = NSControlSizeSmall;
         button.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
         button.identifier = key;
@@ -557,15 +532,10 @@ static OpsShell *shell;
     _panel.releasedWhenClosed = NO;
     _panel.opaque = NO;
     _panel.backgroundColor = NSColor.clearColor;
-    // macOS 26 NSGlassEffectView 自带圆角玻璃描边与投影；再开窗口级 hasShadow 会在圆角外画出方形灰框。
-    _panel.hasShadow = !hasNativeGlass(_glass);
     _panel.appearance = _window.appearance;
-    _panel.animationBehavior = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? NSWindowAnimationBehaviorNone : NSWindowAnimationBehaviorUtilityWindow;
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0,0,w,h)];
     _field = [[NSSearchField alloc] initWithFrame:NSMakeRect(14,0,w-28,34)];
     if (@available(macOS 11,*)) _field.controlSize = NSControlSizeLarge;
-    _field.font = [NSFont systemFontOfSize:16];
-    _field.focusRingType = NSFocusRingTypeNone;
     _field.placeholderString = _zh ? @"搜索服务器、任务、文件与操作" : @"Search servers, tasks, files and actions";
     _field.delegate = self;
     // Preserve the native search cell's icon, cancel button and text insets.
@@ -625,11 +595,6 @@ static OpsShell *shell;
     [self filter];
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _results.count; }
-- (NSTableRowView *)tableView:(NSTableView *)table rowViewForRow:(NSInteger)row {
-    OpsSearchRow *view = [table makeViewWithIdentifier:@"result" owner:self];
-    if (!view) { view = [OpsSearchRow new]; view.identifier = @"result"; }
-    return view;
-}
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     OpsSearchCell *cell = [table makeViewWithIdentifier:column.identifier owner:self];
     if (!cell) {
@@ -844,6 +809,7 @@ static OpsShell *shell;
     NSString *kind = d[@"kind"];
     if ([kind isEqual:@"state"]) {
         _state = d;
+        _window.documentEdited = [d[@"edited"] boolValue];
         _zh = [d[@"language"] hasPrefix:@"zh"];
         [self updateToolbar];
         [self refreshAppearance];
@@ -987,6 +953,7 @@ bool ops_install(void *handle, Action callback) {
     sendAction = callback;
     shell = [OpsShell new];
     shell.window = (__bridge NSWindow *)handle;
+    if (!opsRegisterDock(NSApp.delegate)) NSLog(@"OPS: Dock menu delegate unavailable");
     __block CGFloat travelX = 0, travelY = 0;
     __block NSTimeInterval lastSwipe = -1;
     dragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskSwipe | NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *e){

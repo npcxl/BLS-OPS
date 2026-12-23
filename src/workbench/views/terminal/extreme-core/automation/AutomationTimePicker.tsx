@@ -1,4 +1,4 @@
-import { useDateInput } from "@/platform/macos/inputs";
+import { dateInputError, useDateInput } from "@/platform/macos/inputs";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -196,7 +196,7 @@ export function AutomationTimePicker({ value, now, onChange, trigger, recurring 
         shortcuts: [10, 30].map(minutes => t("{{minutes}} 分钟后", { minutes })).concat(t("1 小时后")),
       }, selected => {
         const next = selected && toTimestamp({ ...draftAt(selected), source: value });
-        if (selected && (!Number.isFinite(next) || next <= Date.now())) return fallback();
+        if (selected && (!Number.isFinite(next) || next <= Date.now())) return dateInputError(i18n.language, true);
         if (next !== value) onChange(next);
       }, fallback);
     },

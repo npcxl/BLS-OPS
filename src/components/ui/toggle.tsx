@@ -1,11 +1,11 @@
 import { Toggle as KonstaToggle } from "konsta/react";
 import { cn } from "@/lib/cn";
-import { nativeReady } from "@/platform/macos/bridge";
+import { onMac } from "@/platform/macos/bridge";
 
 const supportsNativeSwitch = () =>
-  nativeReady() && typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
+  typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
 
-/** Shared switch: real native WebKit/AppKit switch on macOS 14.4+, Konsta Toggle elsewhere. */
+/** Shared switch: WebKit switch or system checkbox on Mac, existing Konsta Toggle elsewhere. */
 export function Toggle({ checked, onChange, label, disabled, className }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
@@ -13,11 +13,11 @@ export function Toggle({ checked, onChange, label, disabled, className }: {
   disabled?: boolean;
   className?: string;
 }) {
-  if (supportsNativeSwitch()) {
+  if (onMac()) {
     return (
       <input
         type="checkbox"
-        {...({ switch: "" } as Record<string, string>)}
+        {...(supportsNativeSwitch() ? { switch: "" } : {})}
         aria-label={label}
         checked={checked}
         disabled={disabled}

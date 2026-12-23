@@ -1,3 +1,5 @@
+import { MacSegmentedControl } from "@/components/ui/mac-controls";
+import { onMac } from "@/platform/macos/bridge";
 import { useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Database, X, ShieldCheck, RefreshCw, Maximize2, ChevronsLeft, Activity, FileCode2 } from "@/components/icons";
@@ -250,8 +252,12 @@ export function DatabasePane({ task, width, overlay, expanded, onQuote }: {
       </span>
     </div>}
     <div className="extreme-core-pane-tabs shrink-0 border-b border-line/60 px-2 pb-1">
-      <PaneTabBar tabs={tabs} value={task.pane} onChange={selectTab} ariaLabel={t("查询工作区标签")}
-        trailing={<WorkspaceOpenTabsButton tabs={tabs} activeTab={task.pane} onSelect={selectTab}/>}/>
+      {onMac() ? <div className="flex min-w-0 items-center gap-1">
+        <MacSegmentedControl aria-label={t("查询工作区标签")} value={task.pane} onChange={selectTab}
+          options={tabs.map(tab => ({ value: tab.id, label: tab.badge ? tab.label + " •" : tab.label }))}/>
+        <WorkspaceOpenTabsButton tabs={tabs} activeTab={task.pane} onSelect={selectTab}/>
+      </div> : <PaneTabBar tabs={tabs} value={task.pane} onChange={selectTab} ariaLabel={t("查询工作区标签")}
+        trailing={<WorkspaceOpenTabsButton tabs={tabs} activeTab={task.pane} onSelect={selectTab}/>}/>}
     </div>
     <div className="ops-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
       {task.review && <p role="alert" className="break-all text-warning">{task.review}

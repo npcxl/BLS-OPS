@@ -51,10 +51,15 @@
 
 - (void)removeSegmentControl:(NSString *)token {
     if (!token.length) return;
+    NSView *host = _segmentHosts[token];
     NSSegmentedControl *control = _segmentControls[token];
     if (control) {
         [control removeFromSuperview];
         [_segmentControls removeObjectForKey:token];
+    }
+    if (host) {
+        [host removeFromSuperview];
+        [_segmentHosts removeObjectForKey:token];
     }
 }
 
@@ -63,10 +68,15 @@
         [control removeFromSuperview];
     }
     [_segmentControls removeAllObjects];
+    for (NSView *host in _segmentHosts.allValues) {
+        [host removeFromSuperview];
+    }
+    [_segmentHosts removeAllObjects];
 }
 
 - (BOOL)syncSegments:(NSDictionary *)data {
     if (!_segmentControls) _segmentControls = [NSMutableDictionary dictionary];
+    if (!_segmentHosts) _segmentHosts = [NSMutableDictionary dictionary];
     NSString *token = [data[@"token"] isKindOfClass:NSString.class] ? data[@"token"] : @"";
     if (!token.length) {
         [self removeAllSegmentControls];
@@ -90,6 +100,13 @@
     NSArray *disabled = [data[@"disabled"] isKindOfClass:NSArray.class] ? data[@"disabled"] : nil;
     NSSegmentedControl *existing = _segmentControls[token];
     NSSegmentedControl *control = [self updateSwitch:existing labels:labels identifier:token selected:index small:small disabled:disabled];
+    if (existing && existing != control) {
+        NSView *staleHost = _segmentHosts[token];
+        if (staleHost) {
+            [staleHost removeFromSuperview];
+            [_segmentHosts removeObjectForKey:token];
+        }
+    }
     _segmentControls[token] = control;
     if ([data[@"label"] isKindOfClass:NSString.class] && [data[@"label"] length]) {
         [control setAccessibilityLabel:data[@"label"]];
@@ -111,7 +128,39 @@
     if (!fullWidth && [data[@"center"] boolValue]) x += MAX(0, (width - size.width) / 2);
     CGFloat midY = [data[@"y"] doubleValue] + height / 2;
     if (!parent.flipped) midY = NSHeight(parent.bounds) - midY;
-    [control setFrameOrigin:NSMakePoint(round(x), round(midY - size.height / 2))];
+    NSRect frame = NSMakeRect(round(x), round(midY - size.height / 2), size.width, size.height);
+    NSView *host = _segmentHosts[token];
+    BOOL useGlass = hasNativeGlass(_glass);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (useGlass) {
+        if (@available(macOS 26, *)) {
+            if (!host) {
+                [control removeFromSuperview];
+                NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
+                glass.wantsLayer = YES;
+                glass.layer.masksToBounds = YES;
+                glass.layer.backgroundColor = NSColor.clearColor.CGColor;
+                glass.contentView = control;
+                host = glass;
+                _segmentHosts[token] = host;
+            }
+            CGFloat radius = floor(size.height / 2.0);
+            NSGlassEffectView *glass = (NSGlassEffectView *)host;
+            glass.cornerRadius = radius;
+            glass.layer.cornerRadius = radius;
+            glass.frame = frame;
+            control.frame = NSMakeRect(0, 0, size.width, size.height);
+            if (!glass.superview) [parent addSubview:glass positioned:NSWindowAbove relativeTo:nil];
+            return YES;
+        }
+    }
+#endif
+    if (host) {
+        [control removeFromSuperview];
+        [host removeFromSuperview];
+        [_segmentHosts removeObjectForKey:token];
+    }
+    control.frame = frame;
     if (!control.superview) [parent addSubview:control positioned:NSWindowAbove relativeTo:nil];
     return YES;
 }

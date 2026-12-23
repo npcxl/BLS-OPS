@@ -81,6 +81,7 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @property(weak) NSWindow *window;
 @property(strong) OpsRail *rail;
 @property(strong) NSMutableDictionary<NSString *, NSSegmentedControl *> *segmentControls;
+@property(strong) NSMutableDictionary<NSString *, NSView *> *segmentHosts;
 @property(strong) OpsSelectionMenu *selection;
 @property(strong) NSStatusItem *status;
 @property(copy) NSDictionary *state, *monitor;
@@ -1015,6 +1016,7 @@ bool ops_install(void *handle, Action callback) {
     shell.recent = [NSMutableArray array];
     shell.surfaces = [NSMutableDictionary dictionary];
     shell.segmentControls = [NSMutableDictionary dictionary];
+    shell.segmentHosts = [NSMutableDictionary dictionary];
     shell.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     shell.status.button.image = [shell icon:@"monitor"];
     if (!shell.status.button.image) shell.status.button.title = @"OPS";

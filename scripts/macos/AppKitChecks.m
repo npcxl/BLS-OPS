@@ -13,6 +13,7 @@ int main() {
     shell.recent = [NSMutableArray array];
     shell.surfaces = [NSMutableDictionary dictionary];
     shell.segmentControls = [NSMutableDictionary dictionary];
+    shell.segmentHosts = [NSMutableDictionary dictionary];
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,980,620)
        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
        backing:NSBackingStoreBuffered defer:NO];
@@ -121,7 +122,7 @@ int main() {
     assert([shell update:segments]);
     NSSegmentedControl *control = shell.segmentControls[@"test"];
     assert([control isKindOfClass:NSSegmentedControl.class] && [control isDescendantOf:w.contentView]);
-    assert(control.superview == w.contentView);
+    assert(control.superview == (shell.segmentHosts[@"test"] ?: w.contentView));
     assert(control.segmentCount == 2 && control.selectedSegment == 0 && control.frame.size.height > 0);
     NSSegmentedControl *modeControl = (id)w.toolbar.items.firstObject.view;
     assert([modeControl isKindOfClass:NSSegmentedControl.class]);
@@ -142,8 +143,9 @@ int main() {
     assert(![shell update:@{@"kind":@"segments"}] && !control.superview);
     shell.glass = YES;
     assert([shell update:segments]);
-    assert(shell.segmentControls[@"test"].superview == w.contentView);
-    assert(![shell update:@{@"kind":@"segments"}] && !shell.segmentControls.count);
+    assert([shell.segmentControls[@"test"] isDescendantOf:w.contentView]);
+    assert(shell.segmentControls[@"test"].superview == (shell.segmentHosts[@"test"] ?: w.contentView));
+    assert(![shell update:@{@"kind":@"segments"}] && !shell.segmentControls.count && !shell.segmentHosts.count);
     NSMenu *taskMenu = [shell popupItems:@[
         @{@"title":@"输出偏好", @"id":@"task:1", @"children":@[
             @{@"title":@"自动", @"id":@"task:2", @"checked":@YES}

@@ -101,12 +101,14 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @property(copy) NSDictionary *frames;
 @property BOOL paused;
 @property BOOL ready;
+@property BOOL prepared;
 @property(copy) NSString *layoutID;
 @property BOOL zh;
 @property BOOL glass;
 
 @property(strong) NSProgressIndicator *progress;
 
+- (void)prepareWindow;
 - (void)updateToolbar;
 - (void)refreshAppearance;
 - (void)closeSearch;
@@ -262,43 +264,65 @@ static OpsShell *shell;
     button.enabled = item.enabled;
     if (toggle) button.state = [_state[key] boolValue];
 }
-- (void)updateToolbar {
-    NSRect frame = _window.frame;
+- (void)prepareWindow {
+    if (_prepared || !_window) return;
+    _prepared = YES;
     BOOL fullScreen = (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
-    if (!_ready) {
-        _window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
-        _window.titlebarAppearsTransparent = NO;
-        _window.titleVisibility = NSWindowTitleHidden;
-        if (@available(macOS 11,*)) {
-            _window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
-            _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
-        }
+    _window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+    _window.titlebarAppearsTransparent = NO;
+    _window.titleVisibility = NSWindowTitleHidden;
+    if (@available(macOS 11,*)) {
+        _window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
+        _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     }
-    // Separate autosave keys prevent mode-specific buttons from replacing the
-    // other mode's layout. Never rebuild a customized toolbar on state updates.
-    NSString *variant = [_state[@"work"] boolValue] ? ([_state[@"hasPanel"] boolValue]?@"work":@"start") :
-        @"ops";
-    if (![_layoutID isEqual:variant]) {
-        _layoutID = variant;
-        NSToolbar *bar = [[NSToolbar alloc] initWithIdentifier:[@"com.bls.ops.toolbar.grouped." stringByAppendingString:variant]];
+    if (!_window.toolbar) {
+        NSToolbar *bar = [[NSToolbar alloc] initWithIdentifier:@"com.bls.ops.toolbar.compact"];
         bar.delegate = self;
         bar.displayMode = NSToolbarDisplayModeIconOnly;
         bar.allowsUserCustomization = YES;
-        bar.autosavesConfiguration = NSApp.activationPolicy != NSApplicationActivationPolicyProhibited;
+        bar.autosavesConfiguration = NO;
         _window.toolbar = bar;
-        if (!fullScreen && _window.screen) {
-            NSRect visible = _window.screen.visibleFrame;
-            frame.size.height = MIN(frame.size.height, NSHeight(visible));
-            frame.origin.y = MAX(NSMinY(visible), MIN(frame.origin.y, NSMaxY(visible) - NSHeight(frame)));
-            [_window setFrame:frame display:YES];
-        }
-    } else if (!_window.toolbar.customizationPaletteIsRunning) {
-        for (NSToolbarItem *i in _window.toolbar.items) [self configure:i];
     }
-    if (!_ready && !fullScreen && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) {
+    // 在首帧绘制前一次性恢复并钳制窗口尺寸，避免先以默认尺寸闪现再突然放大。
+    if (!fullScreen && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) {
         NSString *key = [NSString stringWithFormat:@"OPSMain-%@",NSBundle.mainBundle.bundleIdentifier ?: @"dev"];
         [_window setFrameUsingName:key];
+        NSRect frame = _window.frame;
+        if (_window.screen) {
+            NSRect visible = _window.screen.visibleFrame;
+            CGFloat minW = MAX(980, _window.minSize.width);
+            CGFloat minH = MAX(620, _window.minSize.height);
+            frame.size.width = MIN(MAX(frame.size.width, minW), NSWidth(visible));
+            frame.size.height = MIN(MAX(frame.size.height, minH), NSHeight(visible));
+            frame.origin.x = MAX(NSMinX(visible), MIN(frame.origin.x, NSMaxX(visible) - NSWidth(frame)));
+            frame.origin.y = MAX(NSMinY(visible), MIN(frame.origin.y, NSMaxY(visible) - NSHeight(frame)));
+            [_window setFrame:frame display:NO];
+        }
         [_window setFrameAutosaveName:key];
+    }
+}
+- (void)updateToolbar {
+    [self prepareWindow];
+    // 复用同一个 NSToolbar 实例，按模式原地增删按钮；不再销毁重建 toolbar 或强制改写窗口 frame，
+    // 彻底消除切换 Work / OPS / 展开右栏时窗口忽大忽小或跳动的问题。
+    NSString *variant = [_state[@"work"] boolValue] ? ([_state[@"hasPanel"] boolValue]?@"work":@"start") : @"ops";
+    NSToolbar *toolbar = _window.toolbar;
+    if (toolbar && !toolbar.customizationPaletteIsRunning) {
+        if (![_layoutID isEqual:variant]) {
+            _layoutID = variant;
+            NSArray *desired = [self toolbarDefaultItemIdentifiers:toolbar];
+            NSArray *current = [toolbar.items valueForKey:@"itemIdentifier"];
+            if (![current isEqualToArray:desired]) {
+                while (toolbar.items.count) [toolbar removeItemAtIndex:toolbar.items.count - 1];
+                for (NSString *key in desired) {
+                    [toolbar insertItemWithItemIdentifier:key atIndex:toolbar.items.count];
+                }
+            } else {
+                for (NSToolbarItem *i in toolbar.items) [self configure:i];
+            }
+        } else {
+            for (NSToolbarItem *i in toolbar.items) [self configure:i];
+        }
     }
     if (!_appMenu && NSApp.mainMenu) {
         _appMenu = [NSMenu new];
@@ -1017,6 +1041,7 @@ bool ops_install(void *handle, Action callback) {
     shell.status.button.toolTip = @"Ops Workbench";
     shell.status.menu = [NSMenu new];
     shell.status.menu.delegate = shell;
+    [shell prepareWindow];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:shell selector:@selector(appearanceChanged:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(terminate:) name:NSApplicationWillTerminateNotification object:nil];

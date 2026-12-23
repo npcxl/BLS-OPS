@@ -33,12 +33,52 @@
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _visible.count; }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)col row:(NSInteger)row {
     NSDictionary *r = _visible[row];
-    NSString *label = r[@"label"];
-    if ([r[@"hint"] length]) label = [NSString stringWithFormat:@"%@ — %@",label,r[@"hint"]];
-    NSTextField *cell = [NSTextField labelWithString:label];
-    cell.lineBreakMode = NSLineBreakByTruncatingTail;
-    cell.toolTip = label;
-    return cell;
+    NSString *title = [r[@"label"] isKindOfClass:NSString.class] ? r[@"label"] : @"";
+    NSString *hint = [r[@"hint"] isKindOfClass:NSString.class] ? r[@"hint"] : @"";
+    BOOL checked = [r[@"checked"] boolValue];
+
+    NSTextField *label = [NSTextField labelWithString:title];
+    label.font = [NSFont systemFontOfSize:13 weight:checked ? NSFontWeightMedium : NSFontWeightRegular];
+    label.textColor = NSColor.labelColor;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSStackView *rowView = [NSStackView new];
+    rowView.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    rowView.alignment = NSLayoutAttributeCenterY;
+    rowView.spacing = 8;
+    rowView.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
+    [rowView addArrangedSubview:label];
+
+    NSView *spacer = [NSView new];
+    [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [rowView addArrangedSubview:spacer];
+
+    if (hint.length) {
+        NSTextField *hintLabel = [NSTextField labelWithString:hint];
+        hintLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        hintLabel.textColor = NSColor.secondaryLabelColor;
+        hintLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [hintLabel setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [rowView addArrangedSubview:hintLabel];
+    }
+
+    if (checked) {
+        NSImage *img = symbol(@"checkmark", nil);
+        if (@available(macOS 11, *)) {
+            NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightSemibold];
+            img = [img imageWithSymbolConfiguration:cfg] ?: img;
+        }
+        if (img) {
+            NSImageView *check = [NSImageView imageViewWithImage:img];
+            check.contentTintColor = NSColor.controlAccentColor;
+            [check setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [rowView addArrangedSubview:check];
+        }
+    }
+
+    rowView.toolTip = hint.length ? [NSString stringWithFormat:@"%@ (%@)", title, hint] : title;
+    return rowView;
 }
 - (void)chooseRow:(id)sender {
     NSInteger i = sender ? _table.clickedRow : _table.selectedRow;
@@ -76,14 +116,22 @@
 }
 - (void)loadRows:(NSStackView *)stack {
     _field = [NSSearchField new];
+    _field.focusRingType = NSFocusRingTypeNone;
     _field.placeholderString = _data[@"search"];
     [_field setAccessibilityLabel:_field.placeholderString];
     _field.delegate = self;
     [stack addArrangedSubview:_field];
     NSScrollView *scroll = [NSScrollView new];
+    scroll.drawsBackground = NO;
+    scroll.borderType = NSNoBorder;
     scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
     _table = [NSTableView new];
     _table.headerView = nil;
+    _table.backgroundColor = NSColor.clearColor;
+    _table.intercellSpacing = NSZeroSize;
+    _table.rowHeight = 30;
+    if (@available(macOS 11, *)) _table.style = NSTableViewStyleInset;
     NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"title"];
     column.width = 320;
     [_table addTableColumn:column];
@@ -94,14 +142,21 @@
     _table.action = @selector(chooseRow:);
     scroll.documentView = _table;
     [stack addArrangedSubview:scroll];
-    [scroll.heightAnchor constraintEqualToConstant:MIN(275,MAX(84,[_data[@"rows"] count]*28))].active = YES;
+    NSInteger shownRows = MIN(10, (NSInteger)[_data[@"rows"] count]);
+    [scroll.heightAnchor constraintEqualToConstant:MIN(300,MAX(84,shownRows*30))].active = YES;
     _empty = [NSTextField labelWithString:_data[@"empty"]];
+    _empty.textColor = NSColor.secondaryLabelColor;
+    _empty.alignment = NSTextAlignmentCenter;
+    _empty.font = [NSFont systemFontOfSize:12];
     [stack addArrangedSubview:_empty];
     [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_field]];
 }
 - (void)loadUsage:(NSStackView *)stack {
-    for (NSString *value in _data[@"lines"]) {
-        NSTextField *label = [NSTextField wrappingLabelWithString:value];
+    NSArray *lines = _data[@"lines"];
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        NSTextField *label = [NSTextField wrappingLabelWithString:lines[i]];
+        label.font = [NSFont systemFontOfSize:i == 0 ? 13 : 11.5 weight:i == 0 ? NSFontWeightSemibold : NSFontWeightRegular];
+        label.textColor = i == 0 ? NSColor.labelColor : NSColor.secondaryLabelColor;
         label.preferredMaxLayoutWidth = 336;
         [stack addArrangedSubview:label];
     }
@@ -112,14 +167,11 @@
         [meter setAccessibilityLabel:_data[@"lines"][0]];
         [stack addArrangedSubview:meter];
     }
-    NSSegmentedControl *modes = [NSSegmentedControl segmentedControlWithLabels:_data[@"modes"]
-        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(segment:)];
-    modes.identifier = @"mode";
-    [modes setAccessibilityLabel:_data[@"scope"]];
-    modes.selectedSegment = [_data[@"mode"] integerValue];
-    [stack addArrangedSubview:modes];
     if ([_data[@"budgets"] count]) {
-        [stack addArrangedSubview:[NSTextField labelWithString:_data[@"length"]]];
+        NSTextField *budgetTitle = [NSTextField labelWithString:_data[@"length"]];
+        budgetTitle.font = [NSFont systemFontOfSize:11.5];
+        budgetTitle.textColor = NSColor.secondaryLabelColor;
+        [stack addArrangedSubview:budgetTitle];
         NSPopUpButton *budgets = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         [budgets addItemsWithTitles:_data[@"budgets"]];
         [budgets selectItemAtIndex:[_data[@"budget"] integerValue]];
@@ -128,18 +180,45 @@
         budgets.action = @selector(budget:);
         [stack addArrangedSubview:budgets];
     }
+    NSSegmentedControl *modes = [NSSegmentedControl segmentedControlWithLabels:_data[@"modes"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(segment:)];
+    modes.identifier = @"mode";
+    [modes setAccessibilityLabel:_data[@"scope"]];
+    modes.selectedSegment = [_data[@"mode"] integerValue];
+    [stack addArrangedSubview:modes];
 }
 - (void)loadView {
     NSStackView *stack = [NSStackView new];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
-    stack.edgeInsets = NSEdgeInsetsMake(12,12,12,12);
+    stack.spacing = 8;
+    stack.edgeInsets = NSEdgeInsetsMake(10,10,10,10);
     if (_data[@"rows"]) [self loadRows:stack];
     else [self loadUsage:stack];
-    for (NSDictionary *row in _data[@"buttons"]) {
-        NSButton *button = [NSButton buttonWithTitle:row[@"label"] target:self action:@selector(action:)];
-        button.identifier = row[@"id"];
-        [stack addArrangedSubview:button];
+    NSArray *buttons = _data[@"buttons"];
+    if (buttons.count) {
+        NSBox *sep = [NSBox new];
+        sep.boxType = NSBoxSeparator;
+        [stack addArrangedSubview:sep];
+        for (NSDictionary *row in buttons) {
+            NSButton *button = [NSButton buttonWithTitle:row[@"label"] target:self action:@selector(action:)];
+            button.identifier = row[@"id"];
+            button.bordered = NO;
+            button.alignment = NSTextAlignmentLeft;
+            button.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+            button.contentTintColor = NSColor.secondaryLabelColor;
+            NSImage *chevron = symbol(@"chevron.right", nil);
+            if (@available(macOS 11, *)) {
+                NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightMedium];
+                chevron = [chevron imageWithSymbolConfiguration:cfg] ?: chevron;
+            }
+            if (chevron) {
+                button.image = chevron;
+                button.imagePosition = NSImageRight;
+            }
+            [button.heightAnchor constraintEqualToConstant:28].active = YES;
+            [stack addArrangedSubview:button];
+        }
     }
     for (NSView *child in stack.arrangedSubviews)
         [child.widthAnchor constraintEqualToConstant:336].active = YES;

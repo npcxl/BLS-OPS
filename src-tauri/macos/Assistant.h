@@ -20,9 +20,14 @@
     NSViewController *vc = [NSViewController new];
     NSStackView *stack = [NSStackView new];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.spacing = 8;
     stack.edgeInsets = NSEdgeInsetsMake(12,12,12,12);
     NSScrollView *scroll = [NSTextView scrollableTextView];
+    scroll.drawsBackground = NO;
+    scroll.borderType = NSNoBorder;
     _overview = scroll.documentView;
+    _overview.drawsBackground = NO;
+    _overview.backgroundColor = NSColor.clearColor;
     _overview.editable = NO;
     _overview.richText = NO;
     [_overview setAccessibilityLabel:_zh?@"运行概览":@"System overview"];

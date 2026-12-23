@@ -109,23 +109,20 @@
         if (@available(macOS 26,*)) {
             if (hasNativeGlass(_glass)) {
                 NSRect frame = NSMakeRect(x,y,size.width,size.height);
+                CGFloat pad = 3;
+                NSRect glassFrame = NSInsetRect(frame, -pad, -pad);
                 if (!host) {
                     [control removeFromSuperview];
-                    NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
-                    glass.wantsLayer = YES;
-                    glass.layer.masksToBounds = YES;
-                    glass.layer.backgroundColor = NSColor.clearColor.CGColor;
+                    NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:glassFrame];
                     glass.contentView = control;
                     host = glass;
                     _segmentHosts[token] = host;
                     [parent addSubview:host positioned:NSWindowAbove relativeTo:nil];
                 }
-                CGFloat radius = floor(size.height / 2.0);
                 NSGlassEffectView *glass = (NSGlassEffectView *)host;
-                glass.cornerRadius = radius;
-                glass.layer.cornerRadius = radius;
-                host.frame = frame;
-                control.frame = NSMakeRect(0,0,size.width,size.height);
+                glass.cornerRadius = NSHeight(glassFrame) / 2.0;
+                host.frame = glassFrame;
+                control.frame = NSMakeRect(pad, pad, size.width, size.height);
                 return YES;
             }
         }

@@ -60,8 +60,8 @@ export function DatabasePermissions({ task }: { task?: DatabaseConversation }) {
   </>;
 }
 
-export function DatabaseStatus({ task, toggle, welcome = false, paneShown }: {
-  task?: DatabaseConversation; toggle: () => void; welcome?: boolean; paneShown: boolean;
+export function DatabaseStatus({ task, toggle, welcome = false, paneShown, trailing }: {
+  task?: DatabaseConversation; toggle: () => void; welcome?: boolean; paneShown: boolean; trailing?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   return <div className={"flex min-w-0 max-w-full shrink-0 items-center text-12 text-fg-muted " +
@@ -77,6 +77,7 @@ export function DatabaseStatus({ task, toggle, welcome = false, paneShown }: {
       {welcome && <FileCode2 size={14}/>}
       {t(welcome ? paneShown ? "收起查询工作区" : "打开查询工作区（可选）" : "查询工作区")}
     </Button>
+    {!welcome && trailing}
   </div>;
 }
 

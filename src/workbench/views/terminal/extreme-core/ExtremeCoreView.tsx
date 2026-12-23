@@ -3400,16 +3400,6 @@ export function ExtremeCoreView() {
             onPreviewLeave={closeSidebarPreviewSoon}
             onShowChat={() => setMainView(null)}
             onOpenHistory={() => setHistoryOpen(true)}
-            taskTools={!mainView && (!databaseOpen || database) && (
-              <TaskToolsButton
-                expanded={databaseOpen ? Boolean(database && databaseToolsOwner === database.owner) : !!taskTools.panel}
-                count={databaseOpen ? 0 : toolJobCount}
-                onClick={() => {
-                  if (databaseOpen && database) setDatabaseToolsOwner(database.owner);
-                  else taskTools.open(toolJobCount ? "library" : "tasks");
-                }}
-              />
-            )}
             onOpenAutomations={openAutomations}
             automationOpen={automationOpen}
             automationJobs={automations.jobs}
@@ -3530,24 +3520,53 @@ export function ExtremeCoreView() {
            */}
           <div ref={chatContentRef} className={cn("extreme-core-chat-content relative flex min-h-0 min-w-0 w-full flex-1 flex-col", mainView && "hidden")}>
           {/*
-           * 断连与重连反馈：新任务居中展示，已有对话置于右上角。
+           * 断连与重连反馈：新任务居中展示，已有对话置于右上角；任务工具统一放在右上角。
            */}
           {databaseOpen ? (
-            !welcome && <DatabaseStatus task={database} toggle={togglePane} paneShown={paneShown}/>
-          ) : <ServerConnectionPopover
-            centered={welcome}
-            disconnected={!sessionId && !reconnecting && Boolean(workspaceId || serverId)}
-            reconnectedName={workConnection.success}
-            serverExists={boundServerExists}
-            serverName={servers.find(item => item.id === serverId)?.name ?? server}
-            reconnecting={reconnecting}
-            reconnectError={workConnection.error}
-            cancelled={workConnection.cancelled}
-            onEdit={workConnection.onEdit}
-            onCredential={workConnection.onCredential}
-            onReconnect={reconnect}
-            onSelectServer={() => openContentPage("new-task")}
-          />}
+            !welcome && (
+              <DatabaseStatus
+                task={database}
+                toggle={togglePane}
+                paneShown={paneShown}
+                trailing={
+                  !mainView && database ? (
+                    <TaskToolsButton
+                      expanded={databaseToolsOwner === database.owner}
+                      count={0}
+                      onClick={() => setDatabaseToolsOwner(database.owner)}
+                    />
+                  ) : null
+                }
+              />
+            )
+          ) : (
+            <ServerConnectionPopover
+              centered={welcome}
+              disconnected={!sessionId && !reconnecting && Boolean(workspaceId || serverId)}
+              reconnectedName={workConnection.success}
+              serverExists={boundServerExists}
+              serverName={servers.find(item => item.id === serverId)?.name ?? server}
+              reconnecting={reconnecting}
+              reconnectError={workConnection.error}
+              cancelled={workConnection.cancelled}
+              onEdit={workConnection.onEdit}
+              onCredential={workConnection.onCredential}
+              onReconnect={reconnect}
+              onSelectServer={() => openContentPage("new-task")}
+            />
+          )}
+          {!mainView && (!databaseOpen || welcome) && (!databaseOpen || database) && (
+            <div className="pointer-events-auto absolute right-3 top-2.5 z-20">
+              <TaskToolsButton
+                expanded={databaseOpen ? Boolean(database && databaseToolsOwner === database.owner) : !!taskTools.panel}
+                count={databaseOpen ? 0 : toolJobCount}
+                onClick={() => {
+                  if (databaseOpen && database) setDatabaseToolsOwner(database.owner);
+                  else taskTools.open(toolJobCount ? "library" : "tasks");
+                }}
+              />
+            </div>
+          )}
           {/*
            * 本地历史保存失败（配额满 / 被禁用）：明确告诉用户"现在能看，重启后
            * 可能没有"。以前这个错误被吞掉，最容易出现"聊了一下午，重开全没了"。

@@ -114,8 +114,15 @@ export function ConfirmDialog({
    * - 处理器挂在弹窗内容上，不挂 window：背景里的另一个弹窗收不到。
    */
   const sheet = useSimpleSheet({
-    enabled: open && level === "normal" && !pending && !errorInfo && !confirmPhrase && !children && !consequences?.length,
-    title, description, confirm: confirmText, cancel: cancelText, submit, close: onCancel,
+    enabled: open && !pending && !errorInfo && !confirmPhrase && !children,
+    title,
+    description,
+    confirm: confirmText,
+    cancel: cancelText,
+    danger: destructive,
+    consequences,
+    submit,
+    close: onCancel,
   });
   if (sheet) return null;
   const onContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {

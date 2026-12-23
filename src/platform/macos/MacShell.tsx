@@ -144,6 +144,7 @@ export function MacShell({ actions }: { actions: PaletteAction[] }) {
         menuEvent(value);
         break;
       case "files":
+      case "alert":
         deliver(value.slice(key.length + 1));
         break;
       default:

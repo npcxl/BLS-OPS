@@ -57,6 +57,7 @@ export async function macMenu(
         id: token + ":" + index,
         title: item.label ?? "",
         checked: "checked" in item && item.checked,
+        danger: !!item.danger,
         separator: !!item.separator,
         disabled: !!item.disabled,
         reason: item.reason ?? item.hint,
@@ -67,7 +68,7 @@ export async function macMenu(
   menus.set(token, handlers);
   const ok = await native("context", { token, ...point, rows: rows(items) });
   if (!ok) menus.delete(token);
-  else window.setTimeout(() => menus.delete(token), 5000);
+  else window.setTimeout(() => menus.delete(token), 120000);
   return ok;
 }
 

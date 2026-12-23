@@ -35,6 +35,7 @@ import { OVERLAY_Z } from "@/components/ui/overlay";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
 import { canRetry, formatErrorForCopy, stageLabel, toAppError } from "@/lib/app-error";
+import { native, nativeReady } from "@/platform/macos/bridge";
 
 export type ToastTone = "info" | "success" | "warning" | "error";
 
@@ -166,6 +167,15 @@ export function pushToast(
   tone: ToastTone = "info",
   options: ToastOptions = {},
 ): void {
+  // macOS 下将无自定义交互按钮的应用内提示统一交给原生 AppKit 通知条。
+  if (nativeReady() && !options.actions?.length) {
+    const title = options.title?.trim() || message;
+    const body = options.title?.trim()
+      ? [message, options.detail].filter(Boolean).join("\n")
+      : (options.detail ?? "");
+    void native("toast", { title, body, tone, persist: Boolean(options.persist) });
+    return;
+  }
   const persist = options.persist ?? tone === "error";
   const next: ToastItem = {
     variant: options.variant,

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SelectOption } from "@/components/ui/select";
-import { macMenu, nativeReady } from "./bridge";
+import { macMenu, nativeReady, request } from "./bridge";
 import { i18n } from "@/i18n";
 
 export function materialDescription() {
@@ -49,35 +49,56 @@ interface Confirmation {
   description: unknown;
   confirm: string;
   cancel: string;
+  danger?: boolean;
+  consequences?: string[];
   submit: () => void;
   close: () => void;
 }
-// Use a sheet only for simple non-destructive confirmations. Any extra requirements
-// (validation, consequences, nested controls, errors) use the existing guarded modal.
+/**
+ * macOS 原生确认 Sheet（NSAlert beginSheetModalForWindow）：
+ * 统一接管普通确认与危险删除确认（支持原生红色破坏性按钮与安全默认焦点）。
+ * 仅含复杂自定义表单 / 输入确认词的弹窗留在 DOM 中。
+ */
 export function useSimpleSheet(input: Confirmation) {
   const [fallback, setFallback] = useState(false);
   const current = useRef(input);
   current.current = input;
-  const { title, description, confirm, cancel } = input;
+  const activeTokenRef = useRef(0);
+  const { title, description, confirm, cancel, danger, consequences } = input;
   const enabled = input.enabled && nativeReady() && typeof description === "string" && !fallback;
   useEffect(() => {
-    if (!input.enabled) setFallback(false);
+    if (!input.enabled) {
+      activeTokenRef.current += 1;
+      setFallback(false);
+      return;
+    }
     if (!enabled || typeof description !== "string") return;
-    let alive = true;
-    void import("@tauri-apps/plugin-dialog")
-      .then(async (dialog) => {
-        if (!alive) return;
-        const yes = await dialog.confirm(description, { title, okLabel: confirm, cancelLabel: cancel });
-        if (!alive || !current.current.enabled) return;
-        if (yes) current.current.submit();
-        else current.current.close();
+    const runId = ++activeTokenRef.current;
+    const detail = consequences?.length
+      ? `${description}\n\n${consequences.map((item) => `• ${item}`).join("\n")}`
+      : description;
+    void request("alert", {
+      title,
+      description: detail,
+      confirm,
+      cancel,
+      danger: Boolean(danger),
+    })
+      .then((reply) => {
+        if (runId !== activeTokenRef.current || !current.current.enabled) return;
+        if (reply === "ok") {
+          current.current.submit();
+        } else if (reply === "cancel") {
+          current.current.close();
+        } else {
+          setFallback(true);
+        }
       })
       .catch(() => {
-        if (alive) setFallback(true);
+        if (runId === activeTokenRef.current) setFallback(true);
       });
-    return () => {
-      alive = false;
-    };
-  }, [enabled, input.enabled, title, description, confirm, cancel]);
+    // 仅在弹窗打开周期触发一次，避免父组件重渲染导致叠弹多个原生确认框。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, input.enabled]);
   return enabled;
 }

@@ -51,7 +51,8 @@ static NSView *material(NSView *content, CGFloat radius, BOOL transparent) {
 @property(strong) OpsRail *rail;
 @property(strong) NSStatusItem *status;
 @property(copy) NSDictionary *state, *monitor;
-@property(strong) NSPanel *panel, *preview;
+@property(strong) NSPanel *panel, *preview, *banner;
+@property(strong) NSTimer *bannerTimer;
 @property(strong) NSSearchField *field;
 @property(strong) NSTableView *table;
 @property(copy) NSArray *results, *catalog;
@@ -462,7 +463,7 @@ static OpsShell *shell;
             if (!ok) { emitOps(@"notify:denied"); return; }
             if (!d[@"body"]) { emitOps(@"notify:enabled"); return; }
             UNMutableNotificationContent *msg = [UNMutableNotificationContent new];
-            msg.title = @"Ops Workbench";
+            msg.title = [d[@"title"] isKindOfClass:NSString.class] && [d[@"title"] length] ? d[@"title"] : @"Ops Workbench";
             msg.body = d[@"body"];
             [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:msg trigger:nil] withCompletionHandler:nil];
         });
@@ -473,14 +474,174 @@ static OpsShell *shell;
     menu.autoenablesItems = NO;
     for (NSDictionary *r in rows) {
         if ([r[@"separator"] boolValue]) { [menu addItem:NSMenuItem.separatorItem]; continue; }
-        NSMenuItem *i = [self item:[@"context:" stringByAppendingString:r[@"id"]] label:r[@"title"]];
-        i.enabled = ![r[@"disabled"] boolValue];
+        NSString *title = [r[@"title"] isKindOfClass:NSString.class] ? r[@"title"] : @"";
+        NSMenuItem *i = [self item:[@"context:" stringByAppendingString:r[@"id"]] label:title];
+        BOOL disabled = [r[@"disabled"] boolValue];
+        BOOL danger = [r[@"danger"] boolValue];
+        i.enabled = !disabled;
         i.toolTip = r[@"reason"];
         i.state = [r[@"checked"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+        if (danger && title.length) {
+            NSColor *color = disabled ? NSColor.tertiaryLabelColor : NSColor.systemRedColor;
+            NSDictionary *attrs = @{
+                NSForegroundColorAttributeName: color,
+                NSFontAttributeName: [NSFont menuFontOfSize:0],
+            };
+            i.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:attrs];
+        }
         if ([r[@"children"] count]) i.submenu = [self popupItems:r[@"children"]];
         [menu addItem:i];
     }
     return menu;
+}
+- (void)closeBanner {
+    [_bannerTimer invalidate];
+    _bannerTimer = nil;
+    if (!_banner) return;
+    [_window removeChildWindow:_banner];
+    [_banner orderOut:nil];
+    _banner = nil;
+}
+- (void)showToast:(NSDictionary *)d {
+    NSString *title = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
+    NSString *body = [d[@"body"] isKindOfClass:NSString.class] ? d[@"body"] : @"";
+    NSString *tone = [d[@"tone"] isKindOfClass:NSString.class] ? d[@"tone"] : @"info";
+    if (!title.length && !body.length) return;
+    if (!title.length) { title = body; body = @""; }
+    // 应用未聚焦且为 .app 包时，同时发系统通知中心。
+    if (!NSApp.active && [NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) {
+        [self notify:@{ @"title": title, @"body": body.length ? body : title }];
+    }
+    if (!_window) return;
+    [self closeBanner];
+
+    CGFloat w = 316;
+    CGFloat padX = 14, padY = 11, iconSize = 18, gap = 10;
+    CGFloat textW = w - padX * 2 - iconSize - gap;
+
+    NSTextField *titleLabel = [NSTextField wrappingLabelWithString:title];
+    titleLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    titleLabel.textColor = NSColor.labelColor;
+    titleLabel.maximumNumberOfLines = 2;
+    titleLabel.preferredMaxLayoutWidth = textW;
+    NSSize titleSize = [titleLabel sizeThatFits:NSMakeSize(textW, 44)];
+
+    NSTextField *bodyLabel = nil;
+    NSSize bodySize = NSZeroSize;
+    if (body.length) {
+        bodyLabel = [NSTextField wrappingLabelWithString:body];
+        bodyLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+        bodyLabel.textColor = NSColor.secondaryLabelColor;
+        bodyLabel.maximumNumberOfLines = 3;
+        bodyLabel.preferredMaxLayoutWidth = textW;
+        bodySize = [bodyLabel sizeThatFits:NSMakeSize(textW, 56)];
+    }
+
+    CGFloat contentH = titleSize.height + (bodyLabel ? (3 + bodySize.height) : 0);
+    CGFloat h = MAX(46, ceil(contentH + padY * 2));
+
+    NSRect win = _window.frame;
+    CGFloat topInset = _window.toolbar ? 64 : 44;
+    NSRect frame = NSMakeRect(NSMaxX(win) - w - 16, NSMaxY(win) - topInset - h, w, h);
+
+    NSPanel *banner = [[NSPanel alloc] initWithContentRect:frame
+                                                 styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                   backing:NSBackingStoreBuffered
+                                                     defer:NO];
+    banner.releasedWhenClosed = NO;
+    banner.opaque = NO;
+    banner.backgroundColor = NSColor.clearColor;
+    banner.hasShadow = YES;
+    banner.ignoresMouseEvents = YES;
+    banner.hidesOnDeactivate = NO;
+    banner.appearance = _window.appearance;
+
+    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    NSString *symName = [tone isEqual:@"success"] ? @"checkmark.circle.fill"
+        : [tone isEqual:@"error"] ? @"xmark.circle.fill"
+        : [tone isEqual:@"warning"] ? @"exclamationmark.triangle.fill"
+        : @"info.circle.fill";
+    NSColor *tint = [tone isEqual:@"success"] ? NSColor.systemGreenColor
+        : [tone isEqual:@"error"] ? NSColor.systemRedColor
+        : [tone isEqual:@"warning"] ? NSColor.systemOrangeColor
+        : NSColor.controlAccentColor;
+
+    NSImage *img = symbol(symName, title);
+    if (@available(macOS 11, *)) {
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium];
+        img = [img imageWithSymbolConfiguration:cfg] ?: img;
+    }
+    NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(padX, h - padY - iconSize, iconSize, iconSize)];
+    iconView.image = img;
+    iconView.contentTintColor = tint;
+    [content addSubview:iconView];
+
+    CGFloat textX = padX + iconSize + gap;
+    CGFloat titleY = h - padY - titleSize.height;
+    titleLabel.frame = NSMakeRect(textX, titleY, textW, titleSize.height);
+    [content addSubview:titleLabel];
+    if (bodyLabel) {
+        bodyLabel.frame = NSMakeRect(textX, titleY - 3 - bodySize.height, textW, bodySize.height);
+        [content addSubview:bodyLabel];
+    }
+
+    NSView *shellView = material(content, 14, YES);
+    shellView.layer.borderWidth = 0.5;
+    shellView.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.5].CGColor;
+    banner.contentView = shellView;
+    banner.alphaValue = 0;
+
+    _banner = banner;
+    [_window addChildWindow:banner ordered:NSWindowAbove];
+    [banner orderFront:nil];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.16;
+        banner.animator.alphaValue = 1;
+    } completionHandler:nil];
+
+    BOOL isError = [tone isEqual:@"error"] || [tone isEqual:@"warning"];
+    NSTimeInterval ttl = isError ? 5.5 : 3.2;
+    __weak OpsShell *weakSelf = self;
+    _bannerTimer = [NSTimer scheduledTimerWithTimeInterval:ttl repeats:NO block:^(NSTimer *timer) {
+        OpsShell *strong = weakSelf;
+        if (!strong || strong.banner != banner) return;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.2;
+            banner.animator.alphaValue = 0;
+        } completionHandler:^{
+            if (strong.banner == banner) [strong closeBanner];
+        }];
+    }];
+}
+- (void)showAlert:(NSDictionary *)d {
+    if (!_window) {
+        emitOps([NSString stringWithFormat:@"alert:%@:cancel", d[@"token"] ?: @""]);
+        return;
+    }
+    NSString *token = [d[@"token"] isKindOfClass:NSString.class] ? d[@"token"] : @"";
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
+    alert.informativeText = [d[@"description"] isKindOfClass:NSString.class] ? d[@"description"] : @"";
+    BOOL danger = [d[@"danger"] boolValue];
+    alert.alertStyle = danger ? NSAlertStyleCritical : NSAlertStyleInformational;
+    NSString *confirmTitle = [d[@"confirm"] isKindOfClass:NSString.class] && [d[@"confirm"] length]
+        ? d[@"confirm"] : (_zh ? @"确定" : @"Confirm");
+    NSString *cancelTitle = [d[@"cancel"] isKindOfClass:NSString.class] && [d[@"cancel"] length]
+        ? d[@"cancel"] : (_zh ? @"取消" : @"Cancel");
+    NSButton *confirmBtn = [alert addButtonWithTitle:confirmTitle];
+    NSButton *cancelBtn = [alert addButtonWithTitle:cancelTitle];
+    if (danger) {
+        if (@available(macOS 11, *)) {
+            confirmBtn.hasDestructiveAction = YES;
+        }
+        // 危险删除确认框：默认回车落在「取消」，防止误按回车直接删除。
+        confirmBtn.keyEquivalent = @"";
+        cancelBtn.keyEquivalent = @"\r";
+    }
+    [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        NSString *res = (response == NSAlertFirstButtonReturn) ? @"ok" : @"cancel";
+        emitOps([NSString stringWithFormat:@"alert:%@:%@", token, res]);
+    }];
 }
 - (BOOL)update:(NSDictionary *)d {
     NSString *kind = d[@"kind"];
@@ -555,11 +716,13 @@ static OpsShell *shell;
         NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[d[@"text"]]];
         [picker showRelativeToRect:NSMakeRect(NSMidX(_window.contentView.bounds),NSMidY(_window.contentView.bounds),1,1) ofView:_window.contentView preferredEdge:NSRectEdgeMaxY];
     } else if ([kind isEqual:@"notify"]) [self notify:d];
+    else if ([kind isEqual:@"toast"]) [self showToast:d];
+    else if ([kind isEqual:@"alert"]) [self showAlert:d];
     else return NO;
     return YES;
 }
 - (void)appearanceChanged:(NSNotification *)note { if (_ready) [self refreshAppearance]; }
-- (void)terminate:(NSNotification *)note { [self closePreview]; }
+- (void)terminate:(NSNotification *)note { [self closePreview]; [self closeBanner]; }
 @end
 
 bool ops_install(void *handle, Action callback) {

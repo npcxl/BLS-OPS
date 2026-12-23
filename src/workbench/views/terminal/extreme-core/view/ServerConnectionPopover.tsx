@@ -6,6 +6,7 @@
  * - 点击「重新连接」后就地呈现旋转加载、失败原因重试或连接成功短暂回执；
  * - 断开期间始终保留重新连接或选择服务器的入口。
  */
+import { useEffect, useRef } from "react";
 import { authenticationProblem } from "./use-work-reconnect";
 import { useTranslation } from "react-i18next";
 import {
@@ -19,6 +20,7 @@ import {
 import { NotificationSurface } from "@/components/ui/notification-surface";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { native, nativeReady } from "@/platform/macos/bridge";
 
 export interface ServerConnectionPopoverProps {
   /** 是否未连接且当前对话绑定了服务器。 */
@@ -52,7 +54,25 @@ export function ServerConnectionPopover({
   onSelectServer,
 }: ServerConnectionPopoverProps) {
   const { t } = useTranslation();
+  const notifiedReconnectRef = useRef<string | null>(null);
+  const macNativeToast = !disconnected && Boolean(reconnectedName) && nativeReady();
+
+  useEffect(() => {
+    if (!macNativeToast || !reconnectedName) {
+      notifiedReconnectRef.current = null;
+      return;
+    }
+    if (notifiedReconnectRef.current === reconnectedName) return;
+    notifiedReconnectRef.current = reconnectedName;
+    void native("toast", {
+      title: t("已重新连接到 {{name}}", { name: reconnectedName }),
+      body: t("已连接，可以继续发送与执行"),
+      tone: "success",
+    });
+  }, [macNativeToast, reconnectedName, t]);
+
   if (!disconnected && !reconnectedName) return null;
+  if (macNativeToast) return null;
 
   // 重连成功短暂回执：由上层定时器自动收起。
   if (!disconnected && reconnectedName) {

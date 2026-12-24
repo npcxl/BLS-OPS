@@ -90,6 +90,8 @@ pub mod trash;
 mod tray;
 /// 原生窗口材质（Acrylic）与网页主题的同步，以及不可用时的实色回退。
 pub mod window_material;
+#[cfg(target_os = "windows")]
+mod windows_main;
 /// 实例业务分类器：应用服务 / 基础设施 / 系统组件 / 待归类 四个互斥集合。
 /// 只在后端做判定，React 只展示结果。纯逻辑，零 I/O。
 pub mod workload_class;
@@ -156,6 +158,23 @@ pub fn run() {
     // rustls 因“没有默认 provider”而 panic。重复安装返回 Err，忽略即可。
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    let context = {
+        let mut context = context;
+        // 创建时就隐藏，避免先显示透明的 WebView2 宿主再调整大小。
+        if let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+        {
+            main.visible = false;
+        }
+        context
+    };
+
     tauri::Builder::default()
         // Native open/save dialogs: the file panel needs "upload" to work from
         // a click, not only from a drag & drop.
@@ -180,10 +199,7 @@ pub fn run() {
         // Only used to relaunch the app once an update has been installed.
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            // 窗口毛玻璃（Windows Acrylic）由 `window_material` 统一负责：
-            // 主题同步、染色、以及"系统关闭透明效果"时的实色回退都在那里判断。
-            // 这里只做启动时的默认应用（亮色 + 透明开），前端挂载后会按真实
-            // 主题纠正一次 —— 首帧不能等前端，否则会闪一下没有材质的黑窗口。
+            // Windows 在首次显示前由 initTheme 按用户设置应用材质，避免重复切换。
             {
                 use tauri::Manager;
                 if let Some(window) = app.get_webview_window("main") {
@@ -200,16 +216,20 @@ pub fn run() {
                             1440.0_f64.min((work.size.width as f64 / scale - 32.0).max(980.0));
                         let height =
                             820.0_f64.min((work.size.height as f64 / scale - 32.0).max(620.0));
-                        let _ = window.set_size(tauri::LogicalSize::new(width, height));
-                        let _ = window.center();
+                        let target = tauri::LogicalSize::new(width, height);
+                        if !cfg!(target_os = "windows")
+                            || window.inner_size().ok() != Some(target.to_physical(scale))
+                        {
+                            let _ = window.set_size(target);
+                            let _ = window.center();
+                        }
                     }
-                    let state = window_material::apply(&window, "light", true);
-                    eprintln!(
-                        "[setup] window material: {} ({:?}, build {})",
-                        state.material, state.reason, state.os_build
-                    );
+                    #[cfg(not(target_os = "windows"))]
+                    window_material::apply(&window, "light", true);
                 }
             }
+            #[cfg(target_os = "windows")]
+            windows_main::prepare(app.handle());
             let base_dir = dirs::data_local_dir()
                 .or_else(dirs::data_dir)
                 .unwrap_or_else(|| {
@@ -241,6 +261,8 @@ pub fn run() {
         // 点 X = 隐藏到托盘（SSH 会话保持），**绝不退出**；真正的退出只走
         // 托盘菜单 Quit（tray.rs → app.exit）。这是用户裁决的交互，勿回退。
         .on_window_event(|window, event| {
+            #[cfg(target_os = "windows")]
+            windows_main::on_event(window, event);
             // 来源窗口关闭 / 销毁 → 收起菜单，避免留下没有主人的浮窗。
             if window.label() != desktop_menu::MENU_LABEL {
                 desktop_menu::on_source_event(window.app_handle(), window.label(), event);
@@ -268,6 +290,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "windows")]
+            windows_main::windows_main_ready,
             #[cfg(target_os = "macos")]
             mac_shell::mac_ui,
             #[cfg(target_os = "macos")]
@@ -756,7 +780,7 @@ pub fn run() {
             commands::db_redis_subscribe,
             commands::db_redis_unsubscribe,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             // macOS：窗口隐藏后点 Dock 图标也要能把主窗口唤回来

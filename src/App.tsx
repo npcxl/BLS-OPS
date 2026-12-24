@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { SplashScreen } from "@/components/ui/SplashScreen";
 import { useTrayLabels } from "@/hooks/use-tray-labels";
+import { useWindowsFirstFrame } from "@/hooks/use-windows-first-frame";
 import { AppTopBar } from "@/workbench/AppTopBar";
 import { Workbench } from "@/workbench/Workbench";
 import { ExtremeCoreView } from "@/workbench/views/terminal/extreme-core/ExtremeCoreView";
@@ -24,6 +25,7 @@ export default function App() {
 }
 
 function MainApp() {
+  useWindowsFirstFrame();
   // 托盘菜单文案跟随界面语言（点 X 隐藏到托盘，托盘里恢复/退出）。
   useTrayLabels();
   // 开屏动画盖在主窗口上：主工作台照常挂载加载数据，动画结束淡出

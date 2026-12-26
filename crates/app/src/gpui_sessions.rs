@@ -124,6 +124,7 @@ impl DesktopApp {
         self.workspace.input_usage.remove(&id);
         self.config.ui.pinned.remove(&id);
         self.config.ui.targets.remove(&id);
+        self.config.ui.chat_models.remove(&id);
         self.config.ui.single_turn.remove(&id);
         self.config.ui.history_limit.remove(&id);
         self.persist_config();
@@ -203,21 +204,23 @@ impl DesktopApp {
             self.queue_chat(window, cx);
             return;
         }
-        if self.local_command(&content, window, cx) || self.schedule_from_chat(&content, window, cx)
+        let original = content.clone();
+        if !self.collect_attachments(&mut content, cx)
+            || self.local_command(&original, window, cx)
+            || self.schedule_from_chat(&original, window, cx)
         {
             return;
         }
-        if let Some((name, text)) = self
-            .chat
-            .current_session
-            .and_then(|id| self.workspace.attachments.get(&id))
-        {
-            content.push_str(&format!(
-                "\n\n--- {} · {name} ---\n{text}",
-                lang.pick("附件", "Attachment")
-            ));
-        }
-        match self.default_provider.as_ref() {
+        let provider = self.chat_provider();
+        match provider.as_ref() {
+            None if self.chat_choice().is_some() => {
+                self.notify_error(lang.pick(
+                    "当前对话的模型连接已移除或停用，请选择其他模型。",
+                    "Choose another model. This provider is unavailable.",
+                ));
+                self.open_picker(Picker::Models, window, cx);
+                return;
+            }
             None => {
                 self.runtime.events().notify(
                     NoticeLevel::Error,
@@ -244,6 +247,9 @@ impl DesktopApp {
             }
             Some(_) => {}
         }
+        if self.connect_before_send(cx) {
+            return;
+        }
         let user_record = match self.chat.stage_user_message(&content) {
             Ok(record) => record,
             Err(error) => {
@@ -255,10 +261,11 @@ impl DesktopApp {
         let store_for_user = self.store.clone();
         let workspace_id = self.chat.workspace_id;
         let persisted_record = user_record.clone();
+        let (saved, wait) = tokio::sync::oneshot::channel();
         run_background(
             cx,
             async move {
-                store_for_user
+                let write = store_for_user
                     .append_message_with_id(
                         persisted_record.id,
                         persisted_record.session_id,
@@ -266,7 +273,9 @@ impl DesktopApp {
                         &persisted_record.content,
                         "",
                     )
-                    .map_err(|error| format!("保存用户消息失败：{error}"))?;
+                    .map_err(|error| format!("保存用户消息失败：{error}"));
+                let _ = saved.send(write.is_ok());
+                write?;
                 let sessions = match workspace_id {
                     Some(workspace_id) => store_for_user
                         .list_sessions(workspace_id)
@@ -282,8 +291,7 @@ impl DesktopApp {
                 }
             },
         );
-        let model_label = self
-            .default_provider
+        let model_label = provider
             .as_ref()
             .map(|provider| provider.model.clone())
             .unwrap_or_default();
@@ -309,6 +317,7 @@ impl DesktopApp {
             turns.drain(1..turns.len() - limit);
         }
         let request = ChatRequest {
+            provider,
             session_id,
             assistant_message_id: message_id,
             turns,
@@ -321,7 +330,12 @@ impl DesktopApp {
                     server_id,
                 }),
         };
-        match chat_task::spawn_chat(self.runtime.scheduler(), self.store.clone(), request) {
+        match chat_task::spawn_saved_chat(
+            self.runtime.scheduler(),
+            self.store.clone(),
+            request,
+            wait,
+        ) {
             Ok(task_id) => {
                 self.chat.register_reply(task_id, session_id, message_id);
                 self.workspace.attachments.remove(&session_id);

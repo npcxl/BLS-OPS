@@ -51,7 +51,7 @@ fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
         _ => (Icon::Output, l.pick("操作", "Action")),
     }
 }
-fn describe(steps: &[AgentToolStep], live: bool, l: Language) -> String {
+fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> String {
     if let [s] = steps {
         if s.status == AgentToolStatus::Succeeded {
             match s.tool.as_str() {
@@ -67,6 +67,8 @@ fn describe(steps: &[AgentToolStep], live: bool, l: Language) -> String {
         }
     }
     let mut buckets = [0usize; 5];
+    let mut blocked = 0;
+    let mut unapproved = 0;
     let mut failed = 0;
     let mut unfinished = 0;
     for step in steps {
@@ -78,13 +80,15 @@ fn describe(steps: &[AgentToolStep], live: bool, l: Language) -> String {
             _ => 4,
         }] += 1;
         match step.status {
+            AgentToolStatus::Blocked => blocked += 1,
+            AgentToolStatus::Unapproved => unapproved += 1,
             AgentToolStatus::Failed => failed += 1,
             AgentToolStatus::Running => unfinished += 1,
             _ => (),
         }
     }
     let mut items = Vec::new();
-    let current = unfinished > 0 && live;
+    let current = unfinished > 0 && live && !pending && steps.len() == unfinished;
     for (i, n) in buckets.into_iter().enumerate() {
         if n == 0 {
             continue;
@@ -94,19 +98,34 @@ fn describe(steps: &[AgentToolStep], live: bool, l: Language) -> String {
         items.push(if l == Language::En {
             format!(
                 "{} {n} {}",
-                if current { "Running" } else { "Processed" },
+                if current { "Running" } else { "Total" },
                 ["subtasks", "commands", "files", "directories", "actions"][i]
             )
         } else if current {
             format!("正在{verb} {n} {noun}")
-        } else if failed > 0 || unfinished > 0 {
+        } else if failed + unfinished + blocked + unapproved > 0 {
             format!("{n} {noun}")
         } else {
             format!("{verb}了 {n} {noun}")
         });
     }
+    if blocked > 0 {
+        items.push(format!(
+            "{blocked} {}",
+            l.pick("项受权限限制", "blocked by policy")
+        ))
+    }
+    if unapproved > 0 {
+        items.push(format!(
+            "{unapproved} {}",
+            l.pick("项未获批准", "not approved")
+        ))
+    }
     if failed > 0 {
         items.push(format!("{failed} {}", l.pick("项失败", "failed")))
+    }
+    if unfinished > 0 && live && !current && !pending {
+        items.push(format!("{unfinished} {}", l.pick("项进行中", "running")))
     }
     if unfinished > 0 && !live {
         items.push(format!("{unfinished} {}", l.pick("项未完成", "unfinished")))
@@ -270,7 +289,7 @@ impl Timeline<'_> {
                 div()
                     .min_w(px(0.))
                     .truncate()
-                    .child(describe(steps, m.streaming, l)),
+                    .child(describe(steps, m.streaming, pending, l)),
             )
             .on_click(move |_: &ClickEvent, _, cx| toggle(&owner, msg, key, false, cx));
         if let Some(step) = running {
@@ -324,6 +343,8 @@ impl Timeline<'_> {
                 (p.warning, l.pick("待确认", "Approval"))
             }
             AgentToolStatus::Running => (p.ai, l.pick("执行中", "Running")),
+            AgentToolStatus::Blocked => (p.warning, l.pick("权限限制", "Blocked")),
+            AgentToolStatus::Unapproved => (p.fg_muted, l.pick("未获批准", "Not approved")),
             AgentToolStatus::Failed => (p.danger, l.pick("失败", "Failed")),
             AgentToolStatus::Succeeded => (p.success, l.pick("完成", "Done")),
         };
@@ -450,12 +471,22 @@ mod tests {
         );
     }
     #[test]
+    fn denied_actions_are_not_reported_as_executed_or_failed() {
+        let mut refused = step(0);
+        refused.status = AgentToolStatus::Unapproved;
+        let mut blocked = step(0);
+        blocked.status = AgentToolStatus::Blocked;
+        let line = describe(&[refused, blocked], false, false, Language::Zh);
+        assert!(line.contains("未获批准") && line.contains("权限限制"));
+        assert!(!line.contains("执行了") && !line.contains("失败"));
+    }
+    #[test]
     fn old_and_interrupted_replies_do_not_show_false_progress() {
         let mut child = step(0);
         child.tool = "parallel_inspections".into();
         child.status = AgentToolStatus::Running;
         let group = [child, step(1)];
-        assert!(describe(&group, false, Language::Zh).contains("未完成"));
+        assert!(describe(&group, false, false, Language::Zh).contains("未完成"));
         assert!(matches!(
             &parts("结果", &group)[..],
             [Part::Activity(_), Part::Text(_)]

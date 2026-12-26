@@ -1,5 +1,5 @@
 //! Provider selection. Cache successful replies by account and endpoint only.
-use crate::gpui_app::{run_background, DesktopApp, SettingsTab};
+use crate::gpui_app::{DesktopApp, SettingsTab};
 use anyhow::{ensure, Result};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight};
 use rust_ops_ai::{AiClientConfig, OpenAiClient};
@@ -37,7 +37,7 @@ pub struct Catalog {
     errors: HashMap<ProviderId, String>,
 }
 impl Catalog {
-    fn models(&self, p: &AiProviderRecord) -> Vec<String> {
+    pub(crate) fn models(&self, p: &AiProviderRecord) -> Vec<String> {
         if let Some((url, models)) = self.cache.get(&p.id) {
             if url == &p.base_url && !models.is_empty() {
                 return models.clone();
@@ -141,7 +141,7 @@ impl DesktopApp {
     }
     pub(crate) fn open_catalog(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self
-            .default_provider
+            .chat_provider()
             .as_ref()
             .map(|p| p.id)
             .or_else(|| self.providers.iter().find(|p| p.enabled).map(|p| p.id))
@@ -231,32 +231,41 @@ impl DesktopApp {
         })
         .detach();
     }
-    fn use_model(&mut self, id: ProviderId, model: String, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        run_background(
-            cx,
-            async move {
-                let mut p = store
-                    .get_provider(id)?
-                    .ok_or_else(|| anyhow::anyhow!("配置已移除"))?;
-                ensure!(p.enabled, "服务商已停用");
-                p.model = model;
-                p.is_default = true;
-                store.save_provider(&p)?;
-                Ok::<_, anyhow::Error>((store.list_providers()?, store.default_provider()?))
-            },
-            |a, r, _| match r {
-                Ok((ps, current)) => {
-                    a.providers = ps;
-                    a.default_provider = current;
-                }
-                Err(e) => a.notify_error(e.to_string()),
-            },
-        );
+    pub(crate) fn submit_model(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(v) = self
+            .providers
+            .iter()
+            .find(|p| p.enabled && Some(p.id) == self.workspace.native.catalog.active)
+        else {
+            return;
+        };
+        let input = self.workspace.input.read(cx).text().trim().to_owned();
+        if input.is_empty() {
+            return;
+        }
+        let rows = self.workspace.native.catalog.models(v);
+        let exact = rows.iter().find(|m| **m == input);
+        let matches = rows
+            .iter()
+            .filter(|m| m.to_lowercase().contains(&input.to_lowercase()))
+            .collect::<Vec<_>>();
+        let model = if let Some(exact) = exact {
+            exact.clone()
+        } else {
+            match matches.as_slice() {
+                [one] => (*one).clone(),
+                [] if crate::conversation_model::valid_model(&input) => input,
+                _ => return,
+            }
+        };
+        self.use_model(v.id, model, cx);
+        self.close_picker(w, cx);
     }
     pub(crate) fn model_popup(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let c = &self.workspace.native.catalog;
+        let current = self.chat_provider();
+        let l = self.lang();
         let mut left = div()
             .id("provider-list")
             .flex()
@@ -283,7 +292,14 @@ impl DesktopApp {
                     .gap(px(9.))
                     .when(c.active == Some(id), |el| el.bg(p.active))
                     .hover(move |s| s.bg(p.hover))
-                    .motion_icon(Icon::Model, 16., p.icon())
+                    .child(Icon::Model.tinted(
+                        16.,
+                        if c.active == Some(id) {
+                            p.ai
+                        } else {
+                            p.fg_muted
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -302,7 +318,7 @@ impl DesktopApp {
                                     .child(provider.model.clone()),
                             ),
                     )
-                    .motion_icon(Icon::Next, 12., p.icon())
+                    .child(Icon::Next.tinted(12., p.fg_subtle))
                     .on_hover(cx.listener(move |a, over: &bool, _, cx| {
                         if *over && a.workspace.native.catalog.active != Some(id) {
                             a.fetch_models(id, false, cx)
@@ -316,7 +332,8 @@ impl DesktopApp {
         let mut right = div().flex().flex_col().flex_1().min_w(px(0.)).gap(px(9.));
         if let Some(v) = self.providers.iter().find(|v| Some(v.id) == c.active) {
             let id = v.id;
-            let q = self.workspace.input.read(cx).text().trim().to_lowercase();
+            let raw = self.workspace.input.read(cx).text().trim().to_owned();
+            let q = raw.to_lowercase();
             let mut items = div()
                 .id(format!("models-{id}"))
                 .flex()
@@ -329,8 +346,28 @@ impl DesktopApp {
             if !q.is_empty() {
                 rows.retain(|m| m.to_lowercase().contains(&q))
             }
+            if rows.is_empty() && crate::conversation_model::valid_model(&raw) {
+                items = items.child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("custom-model")
+                        .child(div().truncate().child(format!(
+                            "{} {raw}",
+                            l.pick("使用自定义型号", "Use model ID")
+                        )))
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            a.use_model(id, raw.clone(), cx);
+                            a.close_picker(w, cx);
+                        })),
+                );
+            } else if rows.is_empty() {
+                items = items.child(
+                    div()
+                        .text_color(p.fg_muted)
+                        .child(l.pick("没有匹配的型号", "No matching model")),
+                );
+            }
             for (i, m) in rows.into_iter().enumerate() {
-                let selected = v.is_default && m == v.model;
+                let selected = current.as_ref().is_some_and(|p| p.id == id && p.model == m);
                 items = items.child(
                     div()
                         .id(("model", i))
@@ -420,7 +457,20 @@ impl DesktopApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child("已接入")
+                            .child(l.pick("当前对话", "Current chat"))
+                            .child(
+                                button(&p, ButtonKind::Ghost)
+                                    .id("model-default")
+                                    .child(if self.chat_choice().is_some() {
+                                        l.pick("恢复默认模型", "Use default")
+                                    } else {
+                                        l.pick("✓ 跟随默认模型", "✓ Using default")
+                                    })
+                                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                        a.follow_default_model(cx);
+                                        a.close_picker(w, cx)
+                                    })),
+                            )
                             .child(
                                 button(&p, ButtonKind::Secondary)
                                     .id("preset-manage")

@@ -196,7 +196,7 @@ impl DesktopApp {
         let mut menu = Menu::at(point);
         menu.add(
             Icon::Paperclip,
-            l.pick("添加文本附件", "Attach a text file"),
+            l.pick("添加附件", "Attach files"),
             "",
             true,
             |a, _, cx| a.choose_attachment(cx),

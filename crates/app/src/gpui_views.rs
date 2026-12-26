@@ -568,6 +568,21 @@ fn render_session_row(
                     })),
             )
         })
+        .when(
+            app.config
+                .ui
+                .targets
+                .get(&session_id)
+                .is_some_and(|id| app.workspace.native.health.is_reconnecting(*id)),
+            |row| {
+                row.child(
+                    div()
+                        .text_color(p.ai)
+                        .text_size(p.text(11.))
+                        .child(lang.pick("重连中", "Reconnecting")),
+                )
+            },
+        )
         .when(app.chat.active_for(session_id).is_some(), |row| {
             if app.workspace.native.approvals.waiting(session_id) {
                 row.child(

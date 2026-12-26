@@ -22,6 +22,8 @@ use std::{
 #[derive(Default)]
 pub(crate) struct NoticeUi {
     pub unread: usize,
+    pub current_chat: std::collections::HashSet<rust_ops_common::ids::TaskId>,
+    pub reported: std::collections::HashSet<rust_ops_common::ids::TaskId>,
     recent: VecDeque<(NoticeLevel, String, String)>,
     banner: Option<(NoticeLevel, String)>,
     timer: Option<gpui::Task<()>>,
@@ -110,6 +112,17 @@ impl DesktopApp {
         let (level, message) = match &envelope.event {
             AppEvent::Notice { level, message } => (*level, redact_str(message)),
             AppEvent::TaskFinished { task_id, outcome } => {
+                if self.workspace.notices.reported.remove(task_id) {
+                    return;
+                }
+                let foreground = self.workspace.notices.current_chat.remove(task_id);
+                if foreground
+                    && !self.workspace.notices.hidden
+                    && !self.settings_open
+                    && self.workspace.native.page.is_none()
+                {
+                    return;
+                }
                 let title = self
                     .model
                     .task(*task_id)

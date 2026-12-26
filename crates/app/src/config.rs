@@ -124,6 +124,8 @@ pub struct UiConfig {
     pub right_panel_width: f32,
     /// Stable task metadata. Never infer a target from server display order.
     pub targets: HashMap<SessionId, ServerId>,
+    pub(crate) last_chat: Option<SessionId>,
+    pub(crate) chat_models: HashMap<SessionId, crate::conversation_model::Choice>,
     pub pinned: HashSet<SessionId>,
     pub single_turn: HashSet<SessionId>,
     pub history_limit: HashMap<SessionId, usize>,
@@ -156,6 +158,8 @@ impl Default for UiConfig {
             right_panel_visible: false,
             right_panel_width: DEFAULT_RIGHT_PANEL_WIDTH,
             targets: HashMap::new(),
+            last_chat: None,
+            chat_models: HashMap::new(),
             pinned: HashSet::new(),
             single_turn: HashSet::new(),
             history_limit: HashMap::new(),

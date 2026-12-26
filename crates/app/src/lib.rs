@@ -2,12 +2,15 @@
 
 mod alerts;
 mod approval;
+mod attachments;
 mod browser;
 mod catalog;
 pub mod chat_state;
 pub mod chat_task;
+mod checkpoint;
 pub mod config;
 mod config_writer;
+mod conversation_model;
 mod data_tools;
 pub mod display;
 pub mod gpui_app;
@@ -120,6 +123,13 @@ pub fn run() -> anyhow::Result<()> {
 
     let config_store = ConfigStore::new(paths.config_file(UI_STATE_FILE));
     let config = config_store.load();
+    if let Some(id) = config
+        .ui
+        .last_chat
+        .filter(|id| Some(*id) != chat.current_session && chat.sessions.iter().any(|s| s.id == *id))
+    {
+        chat.select_session(&store, id);
+    }
 
     let events = EventBus::new();
     // Subscribe before any task can start so no event is missed.

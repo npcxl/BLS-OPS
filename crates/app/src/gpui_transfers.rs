@@ -213,7 +213,9 @@ impl DesktopApp {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some(path))) => app.schedule_file(owner, path, name, false, cx),
+                    Ok(Ok(Some(path))) => {
+                        app.schedule_file(owner, path, name, false, cx);
+                    }
                     Ok(Ok(None)) => return,
                     _ => {
                         app.workspace.files.error = Some(
@@ -229,23 +231,19 @@ impl DesktopApp {
         .detach();
     }
 
-    fn schedule_file(
+    pub(crate) fn schedule_file(
         &mut self,
         owner: Target,
         local: PathBuf,
         name: String,
         upload: bool,
         cx: &mut Context<Self>,
-    ) {
-        let Some(folder) = self.workspace.files.folder.clone() else {
-            return;
-        };
+    ) -> Option<TaskId> {
+        let folder = self.workspace.files.folder.clone()?;
         if self.file_target() != Some(owner) || self.workspace.files.target != Some(owner) {
-            return;
+            return None;
         }
-        let Some(server) = self.servers.iter().find(|s| s.id == owner.1) else {
-            return;
-        };
+        let server = self.servers.iter().find(|s| s.id == owner.1)?;
         let l = self.lang();
         let action = if upload {
             l.pick("上传", "Upload")
@@ -299,6 +297,7 @@ impl DesktopApp {
                 );
                 Ok(())
             });
+        let started = task.as_ref().ok().copied();
         match task {
             Ok(id) => {
                 let recent = &mut self.workspace.transfers.recent;
@@ -319,6 +318,7 @@ impl DesktopApp {
             Err(e) => self.workspace.files.error = Some(e.to_string()),
         }
         cx.notify();
+        started
     }
 
     pub(crate) fn refresh_after_upload(&mut self, id: TaskId, cx: &mut Context<Self>) {

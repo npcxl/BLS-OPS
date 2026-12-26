@@ -190,6 +190,25 @@ impl DesktopApp {
                         .text_size(p.text(12.))
                         .child(format!("本次采集未找到 {} 的匹配记录，状态待核实。", key.3)),
                 );
+            } else if let Some(previous) = state.previous_state.as_deref() {
+                let l = self.lang();
+                let actual = rows[0].state;
+                let comparison = if previous == actual {
+                    format!("{} · {} {actual}", key.3, l.pick("状态未变", "Unchanged"))
+                } else {
+                    format!("{} · {previous} → {actual}", key.3)
+                };
+                let tone = match actual {
+                    "failed" | "dead" => p.danger,
+                    "running" | "active" => p.success,
+                    _ => p.fg_muted,
+                };
+                view = view.child(
+                    div()
+                        .text_size(p.text(12.))
+                        .text_color(tone)
+                        .child(comparison),
+                );
             }
         }
         let empty = rows.is_empty();
@@ -252,6 +271,7 @@ impl DesktopApp {
                             )
                             .child(if open { "收起" } else { "详情" })
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.workspace.native.data.previous_state = None;
                                 a.workspace.native.data.detail =
                                     if open { None } else { Some(key.clone()) };
                                 cx.notify();

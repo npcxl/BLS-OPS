@@ -580,50 +580,6 @@ impl AuxTab {
 }
 impl DesktopApp {
     fn attachment_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let l = self.lang();
-        let attachment = self
-            .chat
-            .current_session
-            .and_then(|id| self.workspace.attachments.get(&id));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(self.composer_notices(&p, cx))
-            .when(attachment.is_none(), |b| {
-                b.child(empty_hint(
-                    &p,
-                    l.pick(
-                        "当前草稿没有附件。可添加一个不超过 64 KiB 的 UTF-8 文本文件。",
-                        "No attachment. Choose one UTF-8 file up to 64 KiB.",
-                    ),
-                ))
-            })
-            .child(
-                button(&p, ButtonKind::Secondary)
-                    .id("panel-attach")
-                    .motion_icon(Icon::Paperclip, 15., p.icon())
-                    .child(if attachment.is_some() {
-                        l.pick("替换附件", "Replace file")
-                    } else {
-                        l.pick("添加附件", "Attach file")
-                    })
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.choose_attachment(cx)),
-                    ),
-            )
-            .when_some(attachment, |b, (_, text)| {
-                b.child(
-                    div()
-                        .p(px(10.))
-                        .bg(p.code_bg)
-                        .rounded_md()
-                        .font(mono_font())
-                        .text_size(p.text(12.))
-                        .child(text.clone()),
-                )
-            })
-            .into_any_element()
+        self.file_panel(cx)
     }
 }

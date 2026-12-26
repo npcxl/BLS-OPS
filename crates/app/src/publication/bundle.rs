@@ -145,41 +145,38 @@ impl Bundle {
         }
     }
     pub fn validate(&self, src: &str, dst: &str, url: Option<&str>) -> Result<()> {
-        if src.starts_with('/') {
-            ensure!(
-                safe_path(src) && src.ends_with(".zip"),
-                "请输入服务器上 ZIP 文件的绝对路径"
-            );
-            ensure!(
-                !src.starts_with(&format!("{dst}/")),
-                "压缩包不能放在待替换的站点内"
-            );
-        } else {
-            ensure!(
-                repo_ok(src),
-                "请指定无凭据的 HTTPS 或 git@ 仓库地址，或已上传的 ZIP 文件路径"
-            );
-            ensure!(
-                self.branch.len() <= 200
-                    && self
-                        .branch
-                        .split('/')
-                        .all(|s| segment(s) && !s.ends_with(".lock")),
-                "请指定 Git 分支，例如「分支 main」"
+        let mut issues = Vec::new();
+        let zip = src.starts_with('/');
+        if zip {
+            if !safe_path(src) || !src.ends_with(".zip") {
+                issues.push("请输入服务器上 ZIP 文件的绝对路径。");
+            }
+        } else if !repo_ok(src) {
+            issues.push("请指定无凭据的 HTTPS 或 git@ 仓库地址，或已上传的 ZIP 文件路径。");
+        } else if self.branch.len() > 200
+            || !self
+                .branch
+                .split('/')
+                .all(|s| segment(s) && !s.ends_with(".lock"))
+        {
+            issues.push("请指定 Git 分支，例如「分支 main」。");
+        }
+        if self.output != "." && !self.output.split('/').all(segment) {
+            issues.push(
+                "请指定已构建的产物目录，如「产物目录 dist」。使用根目录请填「产物目录 .」。",
             );
         }
-        ensure!(
-            self.output == "." || self.output.split('/').all(segment),
-            "请指定已构建的产物目录，如「产物目录 dist」。使用根目录请填「产物目录 .」"
-        );
-        ensure!(
-            safe_path(dst)
-                && dst.matches('/').count() >= 3
-                && ["/opt/", "/srv/", "/var/www/", "/home/", "/data/", "/www/"]
-                    .iter()
-                    .any(|p| dst.starts_with(p)),
-            "请指定独立的现有站点目录，例如「目标 /srv/site/dist」"
-        );
+        let allowed = ["/opt/", "/srv/", "/var/www/", "/home/", "/data/", "/www/"];
+        if dst.is_empty() {
+            issues.push("请指定现有站点目录，例如「目标 /srv/site/dist」。");
+        } else if !safe_path(dst) || !allowed.iter().any(|p| dst.starts_with(p)) {
+            issues.push("目标须为 /opt、/srv、/var/www、/home、/data 或 /www 下的独立站点绝对路径，仅使用英文、数字、点、下划线和短横线。");
+        } else if dst.matches('/').count() < 3 {
+            issues.push("目标目录层级过浅。为避免替换整个项目，请指定至少三级的站点目录，如「目标 /srv/site/dist」。");
+        } else if zip && (src == dst || src.starts_with(&format!("{dst}/"))) {
+            issues.push("压缩包不能放在待替换的站点内。");
+        }
+        ensure!(issues.is_empty(), "{}", issues.join("\n"));
         if let Some(raw) = url {
             let u = super::site::address(raw)?;
             ensure!(
@@ -306,6 +303,27 @@ impl Publication {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zip_hints_report_missing_fields_together_without_a_false_collision() {
+        let b = Bundle::default();
+        let source = "/home/demo/publish.zip";
+        let hint = b.validate(source, "", None).unwrap_err().to_string();
+        assert!(hint.contains("产物目录") && hint.contains("目标"));
+        assert!(!hint.contains("不能放在"));
+        let hint = b
+            .validate(source, "/srv/demo", None)
+            .unwrap_err()
+            .to_string();
+        assert!(hint.contains("层级过浅"));
+        let b = Bundle {
+            output: ".".into(),
+            ..Default::default()
+        };
+        assert!(b
+            .validate("/srv/demo/live/publish.zip", "/srv/demo/live", None)
+            .is_err());
+        assert!(b.validate(source, "/srv/demo/live", None).is_ok());
+    }
     #[test]
     fn git_and_zip_require_explicit_static_target() {
         let mut b = Bundle::default();

@@ -340,22 +340,22 @@ async fn run_loop(
                 status: AgentToolStatus::Running,
                 output: String::new(),
             });
+            let mut failure = AgentToolStatus::Failed;
             let outcome = match evaluate_invocation(permission, &invocation) {
                 Decision::Allow => executor.execute(invocation).await,
                 Decision::Deny(reason) => {
+                    failure = AgentToolStatus::Blocked;
                     ToolOutcome::failure(format!("操作被权限策略拒绝：{reason}"))
                 }
                 Decision::Confirm(reason) => {
                     let approved = tokio::select! {
-                        _=cancel.cancelled()=>return Err(AgentError::Ai(AiError::Cancelled)),
+                        _=cancel.cancelled()=>false,
                         result=executor.confirm(&invocation,reason)=>result
                     };
-                    if cancel.is_cancelled() {
-                        return Err(AgentError::Ai(AiError::Cancelled));
-                    }
-                    if approved {
+                    if approved && !cancel.is_cancelled() {
                         executor.execute(invocation).await
                     } else {
+                        failure = AgentToolStatus::Unapproved;
                         ToolOutcome::failure("本次操作未获批准，已跳过，请勿重复请求同一操作")
                     }
                 }
@@ -369,7 +369,7 @@ async fn run_loop(
                 status: if outcome.success {
                     AgentToolStatus::Succeeded
                 } else {
-                    AgentToolStatus::Failed
+                    failure
                 },
                 output: tail_truncate(
                     &outcome.content,
@@ -380,6 +380,9 @@ async fn run_loop(
                     },
                 ),
             });
+            if cancel.is_cancelled() {
+                return Err(AgentError::Ai(AiError::Cancelled));
+            }
             let content = if outcome.success {
                 outcome.content
             } else {
@@ -743,7 +746,7 @@ mod tests {
         .expect("agent reply");
         assert_eq!(reply.content, "该操作在只读模式下被拒绝");
         assert!(executor.calls.lock().expect("calls").is_empty());
-        assert_eq!(observer.steps[0].status, AgentToolStatus::Failed);
+        assert_eq!(observer.steps[0].status, AgentToolStatus::Blocked);
         assert!(observer.steps[0].output.contains("只读模式"));
         let captured = requests.lock().expect("requests");
         assert!(captured[1].contains("操作被权限策略拒绝"));

@@ -1,7 +1,10 @@
 //! Watch transports opened by this process. Never connect on startup or repeat a command.
 use crate::gpui_app::DesktopApp;
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, Window};
-use rust_ops_common::{events::ServerConnectionState as State, ids::ServerId};
+use rust_ops_common::{
+    events::ServerConnectionState as State,
+    ids::{ServerId, SessionId, TaskId},
+};
 use rust_ops_ui::widgets::{button, ButtonKind};
 use std::{collections::HashMap, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -13,8 +16,27 @@ pub(crate) struct Health {
     probing: bool,
     focus: Option<ServerId>,
     cycles: u8,
+    manual: HashMap<ServerId, TaskId>,
+    send: Option<AfterConnect>,
+}
+struct AfterConnect {
+    server: ServerId,
+    session: SessionId,
+    draft: String,
+    scope: crate::gpui_chat::pending::Scope,
+    files: Vec<uuid::Uuid>,
 }
 impl Health {
+    pub fn manual(&mut self, id: ServerId, task: TaskId) {
+        self.manual.insert(id, task);
+    }
+    pub fn cancel_send(&mut self) {
+        self.send = None;
+    }
+    pub fn is_reconnecting(&self, id: ServerId) -> bool {
+        self.pending.contains_key(&id)
+    }
+
     pub fn stop(&mut self, id: ServerId) {
         *self.versions.entry(id).or_default() += 1;
         if let Some(token) = self.pending.remove(&id) {
@@ -28,6 +50,14 @@ impl Health {
         *self.versions.entry(id).or_default() += 1;
         if !matches!(state, State::Connecting) {
             self.pending.remove(&id);
+            self.manual.remove(&id);
+            if matches!(
+                state,
+                State::Failed { .. } | State::Disconnected | State::HostKeyChanged { .. }
+            ) && self.send.as_ref().is_some_and(|s| s.server == id)
+            {
+                self.send = None;
+            }
             self.focus = matches!(state, State::Connected { .. }).then_some(id);
         }
     }
@@ -36,6 +66,71 @@ impl Health {
     }
 }
 impl DesktopApp {
+    pub(crate) fn offline(&self) -> bool {
+        self.selected_server
+            .is_some_and(|id| !matches!(self.server_states.get(&id), Some(State::Connected { .. })))
+    }
+    pub(crate) fn connect_before_send(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(server), Some(session)) = (self.selected_server, self.chat.current_session)
+        else {
+            return false;
+        };
+        if !self.offline() {
+            return false;
+        }
+        if matches!(
+            self.server_states.get(&server),
+            Some(State::HostKeyChanged { .. } | State::HostKeyUnknown { .. })
+        ) {
+            self.workspace.native.health.cancel_send();
+            self.show_inspector(crate::gpui_app::AuxTab::Server, cx);
+            return true;
+        }
+        let send = AfterConnect {
+            server,
+            session,
+            draft: self.composer.read(cx).text(),
+            scope: self.send_scope(),
+            files: self.draft_file_keys(session),
+        };
+        self.spawn_connect_server(server, cx);
+        if self.connecting() {
+            self.workspace.native.health.send = Some(send)
+        }
+        true
+    }
+    fn matches_connect_request(&self, s: &AfterConnect, cx: &Context<Self>) -> bool {
+        self.chat.current_session == Some(s.session)
+            && self.selected_server == Some(s.server)
+            && self.send_scope() == s.scope
+            && self.draft_file_keys(s.session) == s.files
+            && self.composer.read(cx).text() == s.draft
+            && !self.chat.active_in_current()
+            && !self.settings_open
+            && !self.server_form_visible
+            && self.workspace.native.page.is_none()
+            && self.workspace.picker.is_none()
+            && !self.palette_open
+    }
+    pub(crate) fn sync_connected_send(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let Some(req) = self.workspace.native.health.send.as_ref() else {
+            return;
+        };
+        if !self.matches_connect_request(req, cx) {
+            self.workspace.native.health.cancel_send();
+            return;
+        }
+        if self.offline() {
+            return;
+        }
+        if let Some(send) = self.workspace.native.health.send.take() {
+            cx.defer_in(w, move |app, w, cx| {
+                if app.matches_connect_request(&send, cx) && !app.offline() {
+                    app.send_message(w, cx)
+                }
+            });
+        }
+    }
     pub(crate) fn restore_chat_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.native.health.focus.take() else {
             return;
@@ -101,6 +196,7 @@ impl DesktopApp {
     fn lost_transport(&mut self, id: ServerId, cx: &mut Context<Self>) {
         self.workspace.native.health.stop(id);
         self.workspace.native.approvals.invalidate(id);
+        self.workspace.native.data.invalidate_samples(id);
         self.workspace.native.terminals.close(id);
         self.workspace.logs.remove_server(id);
         if self.selected_server == Some(id) {
@@ -218,27 +314,78 @@ impl DesktopApp {
                     ),
             );
         }
-        match self.server_states.get(&id)? {
-            State::Connecting => Some(row.child(l.pick("正在连接服务器…", "Connecting…"))),
-            State::Failed { .. } | State::Disconnected => Some(
-                row.child(l.pick("服务器未连接", "Server offline"))
-                    .child(div().flex_1())
-                    .child(
-                        button(&p, ButtonKind::Ghost)
-                            .id("fix-credential")
-                            .child(l.pick("编辑连接", "Edit"))
-                            .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                                a.edit_server(id, w, cx)
+        let health = &self.workspace.native.health;
+        let sending = health.send.as_ref().is_some_and(|s| s.server == id);
+        match self.server_states.get(&id).unwrap_or(&State::Disconnected) {
+            State::Connecting => Some(
+                row.child(if sending {
+                    l.pick("正在连接，成功后发送…", "Connecting before sending…")
+                } else {
+                    l.pick("正在连接服务器…", "Connecting…")
+                })
+                .child(div().flex_1())
+                .when(health.manual.contains_key(&id), |row| {
+                    row.child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("stop-connection")
+                            .child(l.pick("取消连接", "Cancel connection"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.workspace.native.health.cancel_send();
+                                if let Some(task) = a.workspace.native.health.manual.remove(&id) {
+                                    a.cancel_task(task, cx)
+                                }
                             })),
                     )
+                }),
+            ),
+            State::HostKeyUnknown { .. } | State::HostKeyChanged { .. } => Some(
+                row.child(l.pick("请核对主机指纹", "Verify the host key"))
+                    .child(div().flex_1())
+                    .when(sending, |row| {
+                        row.child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("cancel-trust-send")
+                                .child(l.pick("取消发送", "Cancel send"))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    a.workspace.native.health.cancel_send();
+                                    cx.notify()
+                                })),
+                        )
+                    })
                     .child(
                         button(&p, ButtonKind::Secondary)
-                            .id("try-again")
-                            .child(l.pick("重新连接", "Reconnect"))
-                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                a.spawn_connect_server(id, cx)
+                            .id("review-host")
+                            .child(l.pick("查看指纹", "Review"))
+                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                a.show_inspector(crate::gpui_app::AuxTab::Server, cx)
                             })),
                     ),
+            ),
+            State::Failed { .. } | State::Disconnected => Some(
+                row.child(div().flex_1().min_w(px(0.)).truncate().child(
+                    match self.server_states.get(&id) {
+                        Some(State::Failed { message }) => {
+                            rust_ops_common::redact::redact_str(message)
+                        }
+                        _ => l.pick("服务器未连接", "Server offline").into(),
+                    },
+                ))
+                .child(
+                    button(&p, ButtonKind::Ghost)
+                        .id("fix-credential")
+                        .child(l.pick("编辑连接", "Edit"))
+                        .on_click(
+                            cx.listener(move |a, _: &ClickEvent, w, cx| a.edit_server(id, w, cx)),
+                        ),
+                )
+                .child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("try-again")
+                        .child(l.pick("连接", "Connect"))
+                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                            a.spawn_connect_server(id, cx)
+                        })),
+                ),
             ),
             _ => None,
         }

@@ -214,6 +214,9 @@ impl DesktopApp {
         }
         let added = new_len - old_len;
         self.chat_list.splice(old_len..old_len, added);
+        if old_len > 0 {
+            self.chat_list.remeasure_items(old_len - 1..old_len);
+        }
         if self.chat_list.is_following_tail() {
             self.chat_list.scroll_to_end();
         }
@@ -496,10 +499,17 @@ impl DesktopApp {
         }
         let compact = width < 580. * p.scale;
         let model = self
-            .default_provider
+            .chat_provider()
             .as_ref()
             .map(|v| v.model.clone())
-            .unwrap_or_else(|| lang.pick("配置模型", "Set up model").to_owned());
+            .unwrap_or_else(|| {
+                if self.chat_choice().is_some() {
+                    lang.pick("重新选择模型", "Reselect model")
+                } else {
+                    lang.pick("配置模型", "Set up model")
+                }
+                .to_owned()
+            });
         let model_button = div()
             .id("composer-model")
             .flex()
@@ -530,7 +540,7 @@ impl DesktopApp {
                 }
             }));
         let active = self.chat.active_in_current();
-        let ready = self.workspace.has_draft;
+        let ready = self.workspace.has_draft && !self.waiting_for_files();
         let changes = self.changed_file_count();
         let action = if active {
             div()
@@ -569,6 +579,14 @@ impl DesktopApp {
         } else {
             div()
                 .id(if large { "send-welcome" } else { "send-docked" })
+                .tooltip(crate::gpui_chrome::hint(
+                    p,
+                    if self.offline() {
+                        lang.pick("连接服务器并发送", "Connect and send")
+                    } else {
+                        lang.pick("发送", "Send")
+                    },
+                ))
                 .size(px(24.))
                 .rounded_full()
                 .flex_none()
@@ -864,7 +882,14 @@ fn render_message_item(
         reduce,
     };
     let inner = if message.is_user() {
-        view.user()
+        let mut user = view.user();
+        if message.role == "user"
+            && !app.chat.active_in_current()
+            && app.chat.messages.last().is_some_and(|m| m.id == message.id)
+        {
+            user = user.child(view.orphaned());
+        }
+        user
     } else {
         let mut body = view.render();
         if let Some(plan) = message.plan.as_ref().filter(|_| !message.streaming) {

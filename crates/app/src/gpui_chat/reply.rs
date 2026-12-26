@@ -243,6 +243,36 @@ impl timeline::Timeline<'_> {
                     .group_hover(group, |s| s.opacity(1.)),
             )
     }
+    pub fn orphaned(&self) -> Div {
+        let p = self.p;
+        let l = self.lang;
+        let id = self.message.id;
+        let owner = self.owner.clone();
+        let prompt=format!("继续之前的任务。先只读核对现场，上次没有留下完成记录，不要直接重放变更。原请求如下\n{}",self.message.content);
+        div()
+            .w_full()
+            .flex()
+            .gap(px(8.))
+            .items_center()
+            .text_size(p.text(12.))
+            .text_color(p.fg_muted)
+            .child(div().flex_1().min_w(px(0.)).child(l.pick(
+                "上次没有收到完整回复，执行结果待核对。",
+                "No final reply was saved. Verify the result before retrying.",
+            )))
+            .child(
+                button(p, ButtonKind::Secondary)
+                    .id(format!("verify-last-{id}"))
+                    .child(l.pick("继续核对", "Resume"))
+                    .on_click(move |_: &ClickEvent, w, cx| {
+                        let _ = owner.update(cx, |a, cx| {
+                            if a.chat.messages.last().is_some_and(|m| m.id == id) {
+                                draft(a, &prompt, w, cx)
+                            }
+                        });
+                    }),
+            )
+    }
     pub fn interrupted(&self) -> Div {
         let m = self.message;
         let p = self.p;
@@ -303,6 +333,8 @@ impl timeline::Timeline<'_> {
                             match s.status {
                                 AgentToolStatus::Succeeded => "已完成",
                                 AgentToolStatus::Failed => "未成功",
+                                AgentToolStatus::Blocked => "受权限限制，未执行",
+                                AgentToolStatus::Unapproved => "未获批准，不重复请求",
                                 AgentToolStatus::Running => "结果未知",
                             }
                         )

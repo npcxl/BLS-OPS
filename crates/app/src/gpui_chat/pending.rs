@@ -6,7 +6,7 @@ use rust_ops_agent::PermissionMode;
 use rust_ops_common::ids::{ProviderId, ServerId, SessionId};
 
 #[derive(PartialEq, Clone)]
-struct Scope {
+pub(crate) struct Scope {
     server: Option<(ServerId, String, u16, String)>,
     model: Option<(ProviderId, String, String, i64)>,
     mode: PermissionMode,
@@ -18,8 +18,16 @@ pub(crate) struct Pending {
     scope: Scope,
     ready: bool,
 }
+fn pauses_queue(s: &rust_ops_common::events::AgentToolStep) -> bool {
+    use rust_ops_common::events::AgentToolStatus;
+    s.tool == rust_ops_agent::question::NAME
+        || matches!(
+            s.status,
+            AgentToolStatus::Unapproved | AgentToolStatus::Blocked
+        )
+}
 impl DesktopApp {
-    fn send_scope(&self) -> Scope {
+    pub(crate) fn send_scope(&self) -> Scope {
         Scope {
             server: self
                 .servers
@@ -27,7 +35,7 @@ impl DesktopApp {
                 .find(|s| Some(s.id) == self.selected_server)
                 .map(|s| (s.id, s.host.clone(), s.port, s.username.clone())),
             model: self
-                .default_provider
+                .chat_provider()
                 .as_ref()
                 .map(|m| (m.id, m.model.clone(), m.base_url.clone(), m.updated_at)),
             mode: self.access(),
@@ -71,13 +79,11 @@ impl DesktopApp {
         {
             p.ready = success
                 && Some(session) == self.chat.current_session
-                && self.chat.messages.last().is_some_and(|m| {
-                    m.id == after
-                        && !m
-                            .steps
-                            .iter()
-                            .any(|s| s.tool == rust_ops_agent::question::NAME)
-                });
+                && self
+                    .chat
+                    .messages
+                    .last()
+                    .is_some_and(|m| m.id == after && !m.steps.iter().any(pauses_queue));
         }
     }
     pub(crate) fn sync_pending(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -108,9 +114,7 @@ impl DesktopApp {
                         || m.streaming
                         || m.cancelled
                         || m.error.is_some()
-                        || m.steps
-                            .iter()
-                            .any(|s| s.tool == rust_ops_agent::question::NAME)
+                        || m.steps.iter().any(pauses_queue)
                 })
                 || a.selected_server.is_some_and(|id| {
                     !matches!(

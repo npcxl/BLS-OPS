@@ -56,11 +56,7 @@ impl timeline::Timeline<'_> {
                     .id(format!("live-services-{key}"))
                     .child(lang.pick("查看当前状态", "Live view"))
                     .on_click(move |_: &ClickEvent, _, cx| {
-                        let _ = owner.update(cx, |a, cx| {
-                            if a.selected_server == Some(server) {
-                                a.show_inspector(crate::gpui_app::AuxTab::Services, cx)
-                            }
-                        });
+                        let _ = owner.update(cx, |a, cx| a.open_live_services(server, cx));
                     }),
             );
         }
@@ -196,12 +192,13 @@ impl timeline::Timeline<'_> {
         );
         if self.app.selected_server == Some(server) {
             let target = (server, item.kind, item.identity.clone(), item.name);
+            let previous = item.state;
             actions = actions.child(
                 button(p, ButtonKind::Secondary)
                     .id(format!("recheck-{key}"))
                     .child(self.lang.pick("重新核验", "Recheck"))
                     .on_click(move |_: &ClickEvent, _, cx| {
-                        let _ = owner.update(cx, |a, cx| a.recheck_service(&target, cx));
+                        let _ = owner.update(cx, |a, cx| a.recheck_service(&target, &previous, cx));
                     }),
             );
         }

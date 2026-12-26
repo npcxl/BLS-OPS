@@ -53,7 +53,7 @@ impl DesktopApp {
                 match mode {
                     Picker::Rename(_) => l.pick("输入对话名称", "Chat name"),
                     Picker::History => l.pick("搜索任务或服务器…", "Find a task or server…"),
-                    Picker::Models => l.pick("搜索模型…", "Search models…"),
+                    Picker::Models => l.pick("搜索或输入模型 ID…", "Search or enter a model ID…"),
                     _ => l.pick("搜索名称、地址或分组…", "Search servers or groups…"),
                 },
                 cx,

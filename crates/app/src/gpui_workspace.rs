@@ -4,7 +4,7 @@ use crate::{
     gpui_inspector::FilesState,
     gpui_picker::Picker,
 };
-use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Entity, PathPromptOptions};
+use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Entity};
 use rust_ops_common::ids::{ServerId, SessionId};
 use rust_ops_ui::{
     icons::{Icon, MotionIcon},
@@ -46,7 +46,7 @@ pub(crate) struct WorkspaceUi {
     pub editors: crate::gpui_editor::EditorBook,
     pub transfers: crate::gpui_transfers::Transfers,
     pub logs: crate::gpui_logs::LogTabs,
-    pub attachments: HashMap<SessionId, (String, String)>,
+    pub attachments: HashMap<SessionId, crate::attachments::Files>,
     pub drafts: HashMap<SessionId, String>,
     pub error: Option<String>,
 }
@@ -98,6 +98,7 @@ impl WorkspaceUi {
 impl DesktopApp {
     pub(crate) fn bind_target(&mut self, target: Option<ServerId>) {
         if self.selected_server != target {
+            self.workspace.native.health.cancel_send();
             if let Some(session) = self.chat.current_session {
                 self.workspace.logs.forget(session);
             }
@@ -123,6 +124,8 @@ impl DesktopApp {
             if old == id {
                 return;
             }
+            self.workspace.native.health.cancel_send();
+            self.cancel_send_intent(old);
             self.workspace
                 .drafts
                 .insert(old, self.composer.read(cx).text());
@@ -135,6 +138,7 @@ impl DesktopApp {
         self.workspace.show_output.clear();
         self.workspace.expanded_text.clear();
         self.workspace.expanded_services.clear();
+        self.workspace.native.data.reset_service_selection();
         self.workspace.expanded_plans.clear();
         self.workspace.error = None;
         self.workspace.logs.clear_filter(cx);
@@ -150,49 +154,9 @@ impl DesktopApp {
         self.server_error = None;
         self.server_notice = None;
         self.chat.begin_select_session(id);
+        self.config.ui.last_chat = Some(id);
+        self.persist_config();
         self.refresh_inspector(cx);
-    }
-
-    pub(crate) fn composer_notices(&self, p: &OpsPalette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(id) = self.chat.current_session else {
-            return div().into_any_element();
-        };
-        let mut options = div().w_full().flex().flex_col().gap(px(4.));
-        if let Some((name, text)) = self.workspace.attachments.get(&id) {
-            options = options.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .bg(p.surface2)
-                    .rounded_md()
-                    .px(px(6.))
-                    .child(Icon::File.tinted(15., p.fg_muted))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(format!(
-                        "{} · {} B",
-                        name,
-                        text.len()
-                    )))
-                    .child(
-                        icon_button(p)
-                            .id("clear-attachment")
-                            .motion_icon(Icon::Close, 15., p.icon())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.workspace.attachments.remove(&id);
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        if let Some(error) = &self.workspace.error {
-            options = options.child(
-                div()
-                    .text_size(p.text(12.))
-                    .text_color(p.danger)
-                    .child(error.clone()),
-            );
-        }
-        options.into_any_element()
     }
 
     pub(crate) fn composer_options(
@@ -254,92 +218,8 @@ impl DesktopApp {
             )
             .into_any_element()
     }
-
-    pub(crate) fn attach_dropped_text(
-        &mut self,
-        paths: &gpui::ExternalPaths,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = self.chat.current_session else {
-            return;
-        };
-        let l = self.lang();
-        let [file] = paths.paths() else {
-            self.workspace.error = Some(
-                l.pick("请一次拖入一个文本文件", "Drop one text file at a time")
-                    .to_owned(),
-            );
-            cx.notify();
-            return;
-        };
-        self.read_text_attachment(id, file.clone(), cx);
-    }
-
-    fn read_text_attachment(
-        &mut self,
-        id: SessionId,
-        file: std::path::PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        let l = self.lang();
-        crate::gpui_app::run_background(
-            cx,
-            async move { read_attachment(&file, l) },
-            move |a, result, _| {
-                if a.chat.current_session != Some(id) {
-                    return;
-                }
-                a.workspace.error = None;
-                match result {
-                    Ok(data) => {
-                        a.workspace.attachments.insert(id, data);
-                    }
-                    Err(err) => a.workspace.error = Some(err),
-                }
-            },
-        );
-    }
-
-    pub(crate) fn choose_attachment(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.chat.current_session else {
-            return;
-        };
-        let lang = self.lang();
-        let path = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(
-                lang.pick(
-                    "添加 UTF-8 文本 · 随消息发送",
-                    "Attach UTF-8 text to next message",
-                )
-                .into(),
-            ),
-        });
-        cx.spawn(async move |this, cx| {
-            let file = match path.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Ok(None)) => return,
-                _ => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.workspace.error = Some(
-                            lang.pick("无法打开文件选择器", "Cannot open file picker")
-                                .to_owned(),
-                        );
-                        cx.notify();
-                    });
-                    return;
-                }
-            };
-            let Some(file) = file else { return };
-            let _ = this.update(cx, |app, cx| app.read_text_attachment(id, file, cx));
-        })
-        .detach();
-    }
 }
-
-fn read_attachment(
+pub(crate) fn read_attachment(
     path: &std::path::Path,
     l: rust_ops_ui::theme::Language,
 ) -> Result<(String, String), String> {

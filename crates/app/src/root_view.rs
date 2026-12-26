@@ -111,8 +111,8 @@ impl Render for DesktopApp {
             self.composer.update(cx, |input, cx| {
                 input.set_placeholder(
                     language.pick(
-                        "描述要做什么，或把文本文件拖到这里",
-                        "Describe a task or drop a text file here",
+                        "描述要做什么，或把文件拖到这里",
+                        "Describe a task or drop files here",
                     ),
                     cx,
                 )

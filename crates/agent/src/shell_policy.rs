@@ -758,9 +758,11 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
                 executable,
                 "rm" | "mkfs" | "fdisk" | "parted" | "shred" | "dd"
             ) {
-                severe_write(format!("{executable} 是破坏性写入命令，只读模式禁止执行"))
+                severe_write(format!(
+                    "{executable} 可能删除数据或影响系统运行，请核对目标和影响范围。"
+                ))
             } else {
-                write(format!("{executable} 是修改类命令，只读模式禁止执行"))
+                write(format!("{executable} 会修改服务器上的数据，请核对目标。"))
             }
         }
         "reboot" | "shutdown" | "poweroff" | "halt" | "init" | "telinit" => {

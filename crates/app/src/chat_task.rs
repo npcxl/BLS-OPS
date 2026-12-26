@@ -42,6 +42,8 @@ impl std::fmt::Debug for ServerBinding {
 /// Inputs for one assistant reply.
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
+    /// Snapshot captured when the user submitted the message. No key material.
+    pub provider: Option<rust_ops_storage::AiProviderRecord>,
     /// Session receiving the reply.
     pub session_id: SessionId,
     /// Identifier assigned to the assistant message.
@@ -63,6 +65,36 @@ pub fn spawn_chat(
     })
 }
 
+/// Do not start a potentially mutating run before its originating request
+/// is durably recorded. Completion callbacks on the UI thread are not needed.
+pub(crate) fn spawn_saved_chat(
+    scheduler: &TaskScheduler,
+    store: Store,
+    request: ChatRequest,
+    ready: tokio::sync::oneshot::Receiver<bool>,
+) -> Result<TaskId, ScheduleError> {
+    scheduler.spawn(CHAT_TASK_TITLE, move |ctx| async move {
+        if !matches!(ready.await, Ok(true)) {
+            return Err(fail_reply(
+                &ctx,
+                request.session_id,
+                request.assistant_message_id,
+                "消息未能保存，本次没有发送请求。".into(),
+            ));
+        }
+        if ctx.is_cancelled() {
+            ctx.publish(AppEvent::ChatCompleted {
+                session_id: request.session_id,
+                message_id: request.assistant_message_id,
+                outcome: ChatOutcome::Cancelled {
+                    partial: String::new(),
+                },
+            });
+            return Ok(());
+        }
+        run_chat(ctx, store, request).await
+    })
+}
 fn fail_reply(
     ctx: &TaskContext,
     session_id: SessionId,
@@ -83,8 +115,28 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
     let session_id = request.session_id;
     let message_id = request.assistant_message_id;
 
-    let provider = match store.default_provider() {
-        Ok(Some(provider)) => provider,
+    let Some(provider) = request.provider.clone() else {
+        return Err(fail_reply(
+            &ctx,
+            session_id,
+            message_id,
+            "还没有配置 AI 模型，请先在设置中添加模型。".into(),
+        ));
+    };
+    match store.get_provider(provider.id) {
+        Ok(Some(current))
+            if current.enabled
+                && current.base_url == provider.base_url
+                && current.api_key_ref == provider.api_key_ref
+                && current.allow_insecure_http == provider.allow_insecure_http => {}
+        Ok(Some(_)) => {
+            return Err(fail_reply(
+                &ctx,
+                session_id,
+                message_id,
+                "模型连接配置已变化，请重新选择模型。".into(),
+            ))
+        }
         Ok(None) => {
             return Err(fail_reply(
                 &ctx,
@@ -365,6 +417,14 @@ async fn run_agent_reply(
             Ok(())
         }
         Err(AgentError::Ai(AiError::Cancelled)) => {
+            crate::checkpoint::save(
+                &store,
+                session_id,
+                message_id,
+                client.model(),
+                &observer.steps,
+                None,
+            );
             ctx.publish(AppEvent::ChatCompleted {
                 session_id,
                 message_id,
@@ -379,6 +439,14 @@ async fn run_agent_reply(
                 AgentError::Ai(ai) => ai.user_message(),
                 other => other.to_string(),
             };
+            crate::checkpoint::save(
+                &store,
+                session_id,
+                message_id,
+                client.model(),
+                &observer.steps,
+                Some(&message),
+            );
             ctx.publish(AppEvent::ChatCompleted {
                 session_id,
                 message_id,
@@ -420,6 +488,7 @@ mod tests {
             runtime.scheduler(),
             store.clone(),
             ChatRequest {
+                provider: None,
                 session_id: session.id,
                 assistant_message_id: message_id,
                 turns: vec![ChatTurn::new("user", "hello")],
@@ -572,6 +641,7 @@ mod tests {
             runtime.scheduler(),
             store.clone(),
             ChatRequest {
+                provider: store.default_provider().unwrap(),
                 session_id,
                 assistant_message_id: message_id,
                 turns: chat.prompt_turns(),

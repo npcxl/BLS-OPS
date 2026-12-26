@@ -46,6 +46,8 @@ impl Native {
 impl DesktopApp {
     pub(crate) fn sync_native(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.restore_chat_focus(w, cx);
+        self.sync_connected_send(w, cx);
+        self.sync_file_send(w, cx);
         self.sync_pending(w, cx);
         self.init_job_loop(cx);
         self.sync_browser(w);

@@ -118,6 +118,15 @@ impl DesktopApp {
                 } => {
                     self.workspace.compacting.remove(message_id);
                     if let AppEvent::ChatCompleted { outcome, .. } = &envelope.event {
+                        if self.chat.current_session == Some(*session_id) {
+                            if let Some(active) = self
+                                .chat
+                                .active_for(*session_id)
+                                .filter(|v| v.message_id == *message_id)
+                            {
+                                self.workspace.notices.current_chat.insert(active.task_id);
+                            }
+                        }
                         self.release_queue(
                             *session_id,
                             *message_id,
@@ -159,8 +168,23 @@ impl DesktopApp {
                     self.refresh_after_upload(*task_id, cx);
                 }
                 AppEvent::ServerState { server_id, state } => {
+                    if self.selected_server == Some(*server_id) {
+                        if let Some(id) = self.chat.current_session {
+                            self.cancel_send_intent(id)
+                        }
+                    }
                     self.workspace.native.health.transition(*server_id, state);
+                    if self.selected_server == Some(*server_id)
+                        && matches!(
+                            state,
+                            ServerConnectionState::HostKeyUnknown { .. }
+                                | ServerConnectionState::HostKeyChanged { .. }
+                        )
+                    {
+                        self.show_inspector(crate::gpui_app::AuxTab::Server, cx);
+                    }
                     self.workspace.native.approvals.invalidate(*server_id);
+                    self.workspace.native.data.invalidate_samples(*server_id);
                     self.workspace.native.terminals.close(*server_id);
                     self.workspace.logs.remove_server(*server_id);
                     if self.selected_server == Some(*server_id) {
@@ -186,6 +210,7 @@ impl DesktopApp {
             self.model.apply_snapshot(snapshot);
             refresh = ChatRefresh::All;
         }
+        self.settle_uploads();
         match refresh {
             ChatRefresh::All => self.sync_chat_after_completion(),
             ChatRefresh::One(id) => self.sync_message_snapshot(id),

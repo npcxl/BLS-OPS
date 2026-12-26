@@ -365,6 +365,16 @@ pub(crate) fn render(
                 ("选择服务器", Action::Select)
             }
         } else if missing.is_some() {
+            if plan.kind == Kind::Site
+                && plan.source.ends_with(".zip")
+                && plan.bundle.as_ref().is_some_and(|b| b.output.is_empty())
+            {
+                actions = actions.child(btn(
+                    "使用压缩包根目录",
+                    Action::ArchiveRoot,
+                    ButtonKind::Secondary,
+                ));
+            }
             ("补充信息", Action::Input)
         } else if readonly {
             ("查看权限", Action::Access)

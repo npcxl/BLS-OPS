@@ -33,9 +33,9 @@ pub struct ChatMessageView {
     pub created_at: i64,
     /// Whether deltas are still arriving.
     pub streaming: bool,
-    /// Whether the reply was cancelled and kept only in memory.
+    /// Whether the reply was cancelled. Unfinished text stays in memory.
     pub cancelled: bool,
-    /// Failure summary kept in memory for an inline error card.
+    /// Failure summary for the inline error card.
     pub error: Option<String>,
     /// Visible tool execution steps for this reply.
     pub steps: Vec<AgentToolStep>,
@@ -43,15 +43,26 @@ pub struct ChatMessageView {
 
 impl From<ChatMessageRecord> for ChatMessageView {
     fn from(record: ChatMessageRecord) -> Self {
+        let stopped = record.role == "work_stopped";
+        let failed = record.role == "work_failed";
+        let checkpoint = stopped || failed;
         Self {
             id: record.id,
-            role: record.role,
-            content: record.content,
+            role: if checkpoint {
+                "assistant".into()
+            } else {
+                record.role
+            },
+            error: failed.then(|| record.content.clone()),
+            content: if checkpoint {
+                String::new()
+            } else {
+                record.content
+            },
             model: record.model,
             created_at: record.created_at,
             streaming: false,
-            cancelled: false,
-            error: None,
+            cancelled: stopped,
             steps: Vec::new(),
         }
     }
@@ -164,6 +175,10 @@ impl ChatState {
             )
         {
             if let Some(existing) = self.messages.iter_mut().find(|item| item.id == view.id) {
+                if existing.cancelled || existing.error.is_some() {
+                    *existing = view.clone();
+                    continue;
+                }
                 // Persisted messages keep their authoritative content but pick
                 // up in-memory tool steps when the database copy has none.
                 if existing.steps.is_empty() && !view.steps.is_empty() {
@@ -176,6 +191,7 @@ impl ChatState {
         overlays.sort_by_key(|(created_at, _)| *created_at);
         self.messages
             .extend(overlays.into_iter().map(|(_, view)| view));
+        self.messages.sort_by_key(|v| v.created_at);
     }
 
     /// Reloads session metadata from the database.

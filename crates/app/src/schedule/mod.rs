@@ -37,6 +37,7 @@ enum Action {
     Select,
     Bind,
     Basic,
+    ArchiveRoot,
     Provider,
     View,
     Access,
@@ -108,14 +109,29 @@ impl DesktopApp {
             self.composer.update(cx, |i, cx| i.clear(w, cx));
             return self.schedule_draft(text, w, cx);
         }
-        if self
-            .chat
-            .current_session
-            .is_some_and(|id| self.workspace.attachments.contains_key(&id))
-        {
-            self.notify_error("请先移除附件。静态页面发布可使用服务器上的文件或内置测试页。");
-            return true;
+        let mut attached = None;
+        if let Some(id) = self.chat.current_session {
+            match self.schedule_attachment(id) {
+                Ok(None) => (),
+                Ok(Some(path))
+                    if matches!(cmd, Command::New | Command::Change)
+                        && ["发布", "部署", "上线", "/release"]
+                            .iter()
+                            .any(|s| text.contains(s)) =>
+                {
+                    attached = Some(format!("{text}，压缩包 {path}"));
+                }
+                Ok(Some(_)) => {
+                    self.notify_error("请先移除附件，或明确说明要使用附件发布。");
+                    return true;
+                }
+                Err(reason) => {
+                    self.notify_error(reason);
+                    return true;
+                }
+            }
         }
+        let text = attached.as_deref().unwrap_or(text);
         if text.len() > 16384
             || rust_ops_common::redact::redact_str(text) != text
             || !plan::safe_urls(text)
@@ -123,7 +139,18 @@ impl DesktopApp {
             self.notify_error("请使用简短的任务描述，移除密钥、账号和网页链接中的查询参数。");
             return true;
         }
+        if attached.is_some() {
+            self.composer
+                .update(cx, |i, cx| i.set_text(text.to_owned(), w, cx));
+        }
         self.handle_schedule(cmd, Some(text.to_owned()), w, cx);
+        if attached.is_some() {
+            if let Some(id) = self.chat.current_session {
+                if self.composer.read(cx).is_empty() {
+                    self.workspace.attachments.remove(&id);
+                }
+            }
+        }
         true
     }
 
@@ -185,6 +212,14 @@ impl DesktopApp {
             Action::Cancel => self.handle_schedule(Command::Cancel, None, w, cx),
             Action::Bind => {
                 self.handle_schedule(Command::Change, Some("使用当前服务器".into()), w, cx)
+            }
+            Action::ArchiveRoot => {
+                if p.kind == Kind::Site
+                    && p.source.ends_with(".zip")
+                    && p.bundle.as_ref().is_some_and(|b| b.output.is_empty())
+                {
+                    self.handle_schedule(Command::Change, Some("产物目录 .".into()), w, cx)
+                }
             }
             Action::Basic => {
                 self.handle_schedule(Command::Change, Some("改用基础巡检".into()), w, cx)

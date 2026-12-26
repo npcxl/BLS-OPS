@@ -238,10 +238,48 @@ impl DesktopApp {
             self.open_picker(Picker::Servers, w, cx);
             return true;
         }
+        if matches!(t.as_str(), "恢复默认模型" | "跟随默认模型" | "使用默认模型")
+        {
+            clear(self, w, cx);
+            self.follow_default_model(cx);
+            return true;
+        }
         if let Some(name) = strip(
             &t,
-            &["默认模型改为", "把默认模型改成", "切换模型到", "切换到模型"],
+            &[
+                "切换模型到",
+                "切换到模型",
+                "当前对话使用模型",
+                "本次对话使用模型",
+            ],
         ) {
+            let mut matches = Vec::new();
+            for p in self.providers.iter().filter(|p| p.enabled) {
+                if p.name.eq_ignore_ascii_case(name) {
+                    matches.push((p.id, p.model.clone()));
+                } else if let Some(model) = self
+                    .workspace
+                    .native
+                    .catalog
+                    .models(p)
+                    .into_iter()
+                    .find(|m| m.eq_ignore_ascii_case(name))
+                {
+                    matches.push((p.id, model));
+                }
+            }
+            clear(self, w, cx);
+            if let [(provider, model)] = matches.as_slice() {
+                self.use_model(*provider, model.clone(), cx)
+            } else {
+                self.open_picker(Picker::Models, w, cx);
+                self.workspace
+                    .input
+                    .update(cx, |i, cx| i.set_text(name.to_owned(), w, cx));
+            }
+            return true;
+        }
+        if let Some(name) = strip(&t, &["默认模型改为", "把默认模型改成"]) {
             let matches = self
                 .providers
                 .iter()

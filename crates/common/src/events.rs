@@ -87,8 +87,12 @@ pub enum AgentToolStatus {
     Running,
     /// Tool returned a result.
     Succeeded,
-    /// Tool failed or was rejected (the message is in the step output).
+    /// Invocation failed or could not be parsed.
     Failed,
+    /// Permission policy denied this invocation before dispatch.
+    Blocked,
+    /// Approval was declined, cancelled or expired before dispatch.
+    Unapproved,
 }
 
 /// One visible tool execution step inside an assistant reply.

@@ -400,6 +400,12 @@ impl DesktopApp {
     }
 
     pub(crate) fn spawn_connect_server(&mut self, id: ServerId, cx: &mut Context<Self>) {
+        if matches!(
+            self.server_states.get(&id),
+            Some(rust_ops_common::events::ServerConnectionState::Connecting)
+        ) {
+            return;
+        }
         self.workspace.native.health.stop(id);
         let service = self.server_service.clone();
         let lang = self.lang();
@@ -410,7 +416,17 @@ impl DesktopApp {
             .runtime
             .scheduler()
             .spawn(title, move |ctx| async move {
-                match service.connect(id).await {
+                let cancel = ctx.cancellation_token();
+                let outcome = tokio::select! {
+                    biased;
+                    _=cancel.cancelled()=>{service.disconnect(id).await;return Ok(())}
+                    out=service.connect(id)=>out,
+                };
+                if cancel.is_cancelled() {
+                    service.disconnect(id).await;
+                    return Ok(());
+                }
+                match outcome {
                     Ok(outcome) => {
                         match &outcome {
                             ConnectOutcome::Connected { .. } => {
@@ -429,6 +445,14 @@ impl DesktopApp {
                     }
                 }
             });
+        if let Ok(task) = &result {
+            self.workspace.native.health.manual(id, *task);
+            self.workspace.notices.reported.insert(*task);
+            self.server_states.insert(
+                id,
+                rust_ops_common::events::ServerConnectionState::Connecting,
+            );
+        }
         if let Err(error) = result {
             self.server_error = Some(format!(
                 "{}: {error}",

@@ -68,7 +68,9 @@ impl AgentObserver for Observer {
         match step.status {
             AgentToolStatus::Succeeded if step.tool != "server_info" => self.success += 1,
             AgentToolStatus::Succeeded => {}
-            AgentToolStatus::Failed => self.failed += 1,
+            AgentToolStatus::Blocked | AgentToolStatus::Unapproved | AgentToolStatus::Failed => {
+                self.failed += 1
+            }
             AgentToolStatus::Running => {}
         }
     }

@@ -47,7 +47,9 @@ impl AgentObserver for Evidence {
             AgentToolStatus::Running => return,
             AgentToolStatus::Succeeded if step.tool != "server_info" => self.passed += 1,
             AgentToolStatus::Succeeded => return,
-            AgentToolStatus::Failed => self.rejected += 1,
+            AgentToolStatus::Blocked | AgentToolStatus::Unapproved | AgentToolStatus::Failed => {
+                self.rejected += 1
+            }
         }
         if self.output.len() == 4 {
             self.output.remove(0);

@@ -30,7 +30,9 @@ use uuid::Uuid;
 
 #[derive(Default)]
 struct Sample {
+    request: Uuid,
     busy: bool,
+    refresh_again: bool,
     last: Option<Instant>,
     result: String,
     issue: Option<String>,
@@ -63,10 +65,45 @@ pub struct DataTools {
     pub(crate) raw: bool,
     pub(crate) limit: usize,
     pub(crate) detail: Option<crate::resources::Identity>,
+    pub(crate) previous_state: Option<String>,
     interval: usize,
     values: HashMap<(ServerId, bool), Sample>,
 }
 impl DataTools {
+    pub(crate) fn reset_service_selection(&mut self) {
+        self.detail = None;
+        self.previous_state = None;
+        self.raw = false;
+        self.limit = 0;
+    }
+    pub(crate) fn invalidate_samples(&mut self, id: ServerId) {
+        self.values.remove(&(id, true));
+        self.values.remove(&(id, false));
+        if self.detail.as_ref().is_some_and(|v| v.0 == id) {
+            self.reset_service_selection();
+        }
+    }
+    fn finish_sample(
+        &mut self,
+        id: ServerId,
+        services: bool,
+        request: Uuid,
+        issue: Option<String>,
+        result: String,
+    ) -> bool {
+        let Some(s) = self
+            .values
+            .get_mut(&(id, services))
+            .filter(|s| s.busy && s.request == request)
+        else {
+            return false;
+        };
+        s.busy = false;
+        s.issue = issue;
+        s.result = result;
+        s.last = Some(Instant::now());
+        std::mem::take(&mut s.refresh_again)
+    }
     pub fn new(_p: &OpsPalette, _cx: &mut Context<DesktopApp>) -> Self {
         Self {
             interval: 5,
@@ -421,9 +458,18 @@ impl DesktopApp {
             self.sample(services, cx)
         }
     }
+    pub(crate) fn open_live_services(&mut self, server: ServerId, cx: &mut Context<Self>) {
+        if self.selected_server != Some(server) {
+            return;
+        }
+        self.workspace.native.data.reset_service_selection();
+        self.show_inspector(AuxTab::Services, cx);
+        self.sample(true, cx);
+    }
     pub(crate) fn recheck_service(
         &mut self,
         target: &crate::resources::Identity,
+        previous: &str,
         cx: &mut Context<Self>,
     ) {
         if self.selected_server != Some(target.0) {
@@ -438,6 +484,7 @@ impl DesktopApp {
             return;
         }
         self.workspace.native.data.detail = Some(target.clone());
+        self.workspace.native.data.previous_state = Some(previous.to_owned());
         self.show_inspector(AuxTab::Services, cx);
         self.sample(true, cx);
     }
@@ -456,8 +503,11 @@ impl DesktopApp {
             .entry((id, services))
             .or_default();
         if state.busy {
+            state.refresh_again = true;
             return;
         }
+        let request = Uuid::new_v4();
+        state.request = request;
         state.busy = true;
         let ssh = self.server_service.clone();
         let cmd = if services { SERVICES } else { METRICS };
@@ -515,15 +565,14 @@ impl DesktopApp {
                 Err(e) => e.to_string(),
             };
             let _ = weak.update(cx, |a, cx| {
-                a.workspace.native.data.values.insert(
-                    (id, services),
-                    Sample {
-                        busy: false,
-                        last: Some(Instant::now()),
-                        issue,
-                        result,
-                    },
-                );
+                let refresh = a
+                    .workspace
+                    .native
+                    .data
+                    .finish_sample(id, services, request, issue, result);
+                if refresh && a.file_target().is_some_and(|(_, current)| current == id) {
+                    a.sample(services, cx);
+                }
                 cx.notify()
             });
         })
@@ -655,5 +704,43 @@ mod tests {
         assert!(result.partial);
         assert!(query(None, "CREATE TABLE t(v)".into()).is_err());
         assert!(query(None, "SELECT 1; SELECT 2".into()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::*;
+    #[test]
+    fn late_report_cannot_overwrite_a_new_connection() {
+        let mut d = DataTools::default();
+        let id = ServerId::new();
+        let old = Uuid::new_v4();
+        let new = Uuid::new_v4();
+        d.values.insert(
+            (id, true),
+            Sample {
+                request: old,
+                busy: true,
+                ..Default::default()
+            },
+        );
+        d.detail = Some((id, "systemd".into(), "a.service".into(), "a.service".into()));
+        d.previous_state = Some("failed".into());
+        d.invalidate_samples(id);
+        assert!(d.detail.is_none() && d.previous_state.is_none());
+        d.values.insert(
+            (id, true),
+            Sample {
+                request: new,
+                busy: true,
+                refresh_again: true,
+                ..Default::default()
+            },
+        );
+        assert!(!d.finish_sample(id, true, old, None, "old".into()));
+        assert!(d.values[&(id, true)].busy);
+        assert!(d.finish_sample(id, true, new, None, "fresh".into()));
+        assert_eq!(d.values[&(id, true)].result, "fresh");
+        assert!(!d.values[&(id, true)].refresh_again);
     }
 }

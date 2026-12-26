@@ -199,8 +199,8 @@ impl DesktopApp {
         let composer = cx.new(|cx| {
             TextArea::new(
                 lang.pick(
-                    "描述要做什么，或把文本文件拖到这里",
-                    "Describe a task or drop a text file here",
+                    "描述要做什么，或把文件拖到这里",
+                    "Describe a task or drop files here",
                 ),
                 fg,
                 palette.text(14.),
@@ -770,6 +770,8 @@ impl DesktopApp {
         if let Some(mode) = self.workspace.picker {
             if let crate::gpui_picker::Picker::Rename(id) = mode {
                 self.finish_rename(id, window, cx);
+            } else if mode == crate::gpui_picker::Picker::Models {
+                self.submit_model(window, cx);
             }
         } else if self.palette_open {
             self.confirm_palette(window, cx);

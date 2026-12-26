@@ -167,6 +167,52 @@ impl DesktopApp {
                 .child("请先在 Work 中选择服务器和对话")
                 .into_any_element();
         }
+        if self.offline() {
+            let l = self.lang();
+            let Some((_, server)) = bound else {
+                return col.into_any_element();
+            };
+            let review = matches!(
+                self.server_states.get(&server),
+                Some(
+                    rust_ops_common::events::ServerConnectionState::HostKeyUnknown { .. }
+                        | rust_ops_common::events::ServerConnectionState::HostKeyChanged { .. }
+                )
+            );
+            col = col.child(div().p(px(12.)).text_color(p.fg_muted).child(l.pick(
+                "连接后可以为本次会话设置权限。重新连接后恢复只读。",
+                "Connect before choosing access. Reconnecting resets access to read only.",
+            )));
+            if self.connecting() {
+                return col
+                    .child(l.pick("正在连接…", "Connecting…"))
+                    .into_any_element();
+            }
+            return col
+                .child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("connect-access")
+                        .child(if review {
+                            l.pick("查看指纹", "Review host key")
+                        } else {
+                            l.pick("连接服务器", "Connect")
+                        })
+                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                            if a.chat.current_session.zip(a.selected_server) != bound
+                                || !a.offline()
+                                || a.connecting()
+                            {
+                                return;
+                            }
+                            if review {
+                                a.show_inspector(crate::gpui_app::AuxTab::Server, cx)
+                            } else {
+                                a.spawn_connect_server(server, cx)
+                            }
+                        })),
+                )
+                .into_any_element();
+        }
         for (value, title, help) in [
             (PermissionMode::ReadOnly, "只读", "仅允许检查，拒绝修改。"),
             (
@@ -204,6 +250,9 @@ impl DesktopApp {
                             .child(help),
                     )
                     .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                        if a.offline() || a.chat.current_session.zip(a.selected_server) != bound {
+                            return;
+                        }
                         if a.chat.active_in_current() {
                             a.notify_error("请先停止当前任务再更改权限");
                             return;

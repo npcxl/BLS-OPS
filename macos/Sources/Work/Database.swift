@@ -135,11 +135,11 @@ struct DatabaseView: View {
             Text(profiles[i]["name"].text).tag(profiles[i]["id"].text)
           }
         }.labelsHidden().disabled(store.chat?.database != nil)
-        Button("添加", systemImage: "plus") { adding = true }.labelStyle(.iconOnly)
+        Button("添加", systemImage: "plus") { adding = true }.labelStyle(.iconOnly).help("添加数据库连接")
       }
-      Picker("", selection: $tab) {
+      Picker("数据库视图", selection: $tab) {
         ForEach(["查询", "对象", "历史", "监听", "连接"], id: \.self) { Text($0) }
-      }.labelsHidden().pickerStyle(.segmented)
+      }.pickerStyle(.menu).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
       if tab == "连接" {
         List(profiles.indices, id: \.self) { i in
           let p = profiles[i]
@@ -426,7 +426,7 @@ struct ConnectionForm: View {
         if !readOnly { Text("新增、修改、删除与维护需要在对话中单独开启权限，每次执行前仍会请求确认。").foregroundStyle(.orange) }
       }
       if let latency { Label(latency, systemImage: "checkmark.circle").foregroundStyle(.green) }
-      Text(issue).foregroundStyle(.red).textSelection(.enabled)
+      WorkIssue(issue).textSelection(.enabled)
       HStack {
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
         if busy { ProgressView().controlSize(.small) }

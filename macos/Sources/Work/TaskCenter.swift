@@ -5,6 +5,7 @@ struct WorkTaskCenter: View {
   @Environment(\.dismiss) var dismiss
   @State private var query = ""
   @State private var section = 0
+  @State private var reportTarget = ""
   @State private var template = ""
   @State private var scheduled = ""
   @AppStorage("workTemplates") private var encoded = Data()
@@ -23,68 +24,77 @@ struct WorkTaskCenter: View {
     }
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    let tasks = store.loadedTasks
+    VStack(alignment: .leading, spacing: 14) {
       HStack {
         Text("任务工具").font(.headline)
+        Picker("工具", selection: $section) {
+          ForEach(tabs.indices, id: \.self) { i in Label(tabs[i].0, systemImage: tabs[i].1).tag(i) }
+        }.labelsHidden().pickerStyle(.menu).fixedSize().onChange(of: section) {
+          _, page in
+          query = ""
+          if page != 1 { reportTarget = "" }
+        }
         Spacer()
-        Button("关闭", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).buttonStyle(.plain)
+        Button("关闭", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).help("关闭")
           .keyboardShortcut(.cancelAction)
       }
-      Picker("工具", selection: $section) {
-        ForEach(tabs.indices, id: \.self) { i in Label(tabs[i].0, systemImage: tabs[i].1).tag(i) }
-      }.labelsHidden().pickerStyle(.segmented).onChange(of: section) { _, _ in query = "" }
       Divider()
       switch section {
-      case 0: overview
-      case 1: CallReport(store: store)
-      case 2: templatesPanel
-      default: timeline
+      case 0:
+        if tasks.isEmpty {
+          Text("当前没有任务").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 120)
+        } else {
+          overview(tasks).frame(
+            height: min(380, CGFloat(tasks.count * 38 + Set(tasks.map(\.group)).count * 40 + 16)))
+        }
+      case 1: CallReport(store: store, target: $reportTarget).frame(height: 355)
+      case 2: templatesPanel.frame(height: 355)
+      default: timeline.frame(height: 355)
       }
-    }.padding(20).frame(width: 830, height: 455)
+    }.padding(20).frame(width: 760, alignment: .topLeading)
   }
-  var overview: some View {
-    List {
-      ForEach(Array(Set(store.chats.map(\.serverId))).sorted(), id: \.self) { id in
-        let rows = store.chats.filter { $0.serverId == id }
-        let name =
-          store.servers.first { $0.id == id }?.name
-          ?? (rows.first?.isDemo == true ? "演示服务器" : rows.first?.database?.name ?? "已存档")
+  func overview(_ tasks: [LoadedTask]) -> some View {
+    let groups = Dictionary(grouping: tasks, by: \.group)
+    let order = tasks.map(\.group).reduce(into: [String]()) {
+      if !$0.contains($1) { $0.append($1) }
+    }
+    return List {
+      ForEach(order, id: \.self) { key in
+        let rows = groups[key] ?? []
         Section {
           ForEach(rows) { row in
             Button {
-              store.choose(row.id)
-              dismiss()
+              if store.selected == row.owner {
+                reportTarget = row.id
+                section = 1
+              } else {
+                store.choose(row.owner)
+                dismiss()
+              }
             } label: {
               HStack {
-                Image(systemName: row.pinned ? "pin" : "bubble.left")
-                Text(row.title)
+                Text(row.goal).lineLimit(1)
                 Spacer()
-                Text(row.current?.statusTitle ?? "新聊天").foregroundStyle(.secondary)
-                if let turn = row.current, !turn.planSteps.isEmpty {
-                  Text(turn.planProgress).monospacedDigit()
-                }
+                Text(row.progress).foregroundStyle(.secondary).monospacedDigit()
               }.contentShape(Rectangle()).padding(.vertical, 5)
             }.buttonStyle(.plain)
           }
         } header: {
           HStack {
-            Text(name)
+            Text(rows.first?.name ?? key)
             Spacer()
             Text(
-              "进行中 \(rows.filter{$0.current?.active==true}.count)  ·  失败 \(rows.filter{$0.current?.status=="failed"}.count)  ·  总计 \(rows.count)"
+              "进行中 \(rows.filter(\.active).count)  ·  失败 \(rows.filter(\.failed).count)  ·  总计 \(rows.count)"
             )
           }
         }
-      }
-    }.overlay {
-      if store.chats.isEmpty {
-        ContentUnavailableView("没有任务", systemImage: "checklist", description: Text("从新聊天开始创建任务"))
       }
     }
   }
   var timeline: some View {
     VStack {
-      TextField("搜索当前对话", text: $query).textFieldStyle(.roundedBorder)
+      WorkSearchField("搜索当前对话", text: $query)
       List(turns) { turn in
         VStack(alignment: .leading, spacing: 7) {
           HStack {
@@ -132,7 +142,11 @@ struct WorkTaskCenter: View {
         }.padding(.vertical, 5)
       }.overlay {
         if turns.isEmpty {
-          ContentUnavailableView("没有匹配的对话记录", systemImage: "text.magnifyingglass")
+          if query.isEmpty {
+            ContentUnavailableView("当前没有对话记录", systemImage: "text.bubble")
+          } else {
+            ContentUnavailableView.search(text: query)
+          }
         }
       }
     }
@@ -259,7 +273,7 @@ struct CallSummary {
 struct CallReport: View {
   let store: Workspace
   @State private var query = ""
-  @State private var target = ""
+  @Binding var target: String
   @State private var mcp = false
   @State private var notice = ""
   @Environment(\.dismiss) private var dismiss
@@ -272,7 +286,7 @@ struct CallReport: View {
           Text("当前对话全部任务").tag("")
           ForEach(turns) { turn in Text(String(turn.prompt.prefix(34))).tag(turn.id) }
         }.labelsHidden().frame(maxWidth: 220)
-        TextField("查找工具或操作", text: $query)
+        WorkSearchField("查找工具或操作", text: $query)
         Toggle("仅 MCP", isOn: $mcp)
         Button("导出报告", systemImage: "square.and.arrow.up") {
           Task {
@@ -321,5 +335,39 @@ struct CallReport: View {
         }
       }
     }
+  }
+}
+
+struct LoadedTask: Identifiable {
+  let id, group, owner, name, goal, progress: String
+  let active, failed: Bool
+  let updated: Int64
+}
+
+extension Workspace {
+  // The overview indexes runtime tasks. A persisted conversation by itself is not a live task.
+  var loadedTasks: [LoadedTask] {
+    chats.flatMap { row in
+      row.turns.compactMap { turn -> LoadedTask? in
+        let snapshot = snapshots[turn.id]
+        guard snapshot != nil || turn.active else { return nil }
+        let name =
+          servers.first { $0.id == row.serverId }?.name ?? row.database?.name ?? snapshot?.server
+          ?? (row.isDemo ? "演示服务器" : row.serverId)
+        let group =
+          row.serverId.isEmpty
+          ? (snapshot.flatMap { $0.sessionId.isEmpty ? nil : $0.sessionId } ?? turn.id)
+          : row.serverId
+        let done = turn.steps.filter {
+          ["success", "failed", "done", "skipped"].contains($0.liveState)
+        }.count
+        let progress = "\(turn.statusTitle) · \(done)/\(turn.steps.count)"
+        return LoadedTask(
+          id: turn.id, group: group, owner: row.id, name: name,
+          goal: turn.prompt.isEmpty ? row.title : turn.prompt, progress: progress,
+          active: turn.active, failed: turn.status == "failed",
+          updated: snapshot?.updatedAt ?? row.updatedAt)
+      }
+    }.sorted { $0.active != $1.active ? $0.active : $0.updated > $1.updated }
   }
 }

@@ -84,17 +84,26 @@ struct SideChat: View {
           store.inspector = false
         }.labelStyle(.iconOnly).help("关闭并清空侧边聊天")
       }
-      Text("仅发送这里最近 10 轮对话和新问题。不读取主对话，不执行命令。").font(.callout).foregroundStyle(.secondary)
+      let scope = Text("仅发送这里最近 10 轮对话和新问题。不读取主对话，不执行命令。")
+        .font(.callout).foregroundStyle(.secondary)
+      if !thread.turns.isEmpty { scope }
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 13) {
             ForEach(thread.turns) { turn in
-              Text(turn.prompt).fontWeight(.medium).textSelection(.enabled)
+              Text(turn.prompt)
+                .textSelection(.enabled)
+                .padding(.horizontal, 13).padding(.vertical, 8)
+                .background(Color(nsColor: WorkChatColor.prompt), in: .rect(cornerRadius: 16))
+                .padding(.leading, 28)
+                .frame(maxWidth: .infinity, alignment: .trailing)
               Text(turn.answer.isEmpty ? "正在思考…" : turn.answer).textSelection(.enabled)
               if !turn.active { Button("复制") { copyText(turn.answer) }.buttonStyle(.link) }
-              Divider().id(turn.id)
+              Spacer(minLength: 0).frame(height: 2).id(turn.id)
             }
           }.frame(maxWidth: .infinity, alignment: .leading)
+        }.overlay {
+          if thread.turns.isEmpty { scope.multilineTextAlignment(.center).padding(.horizontal, 14) }
         }.onChange(of: thread.turns.last?.answer) { _, _ in
           if let id = thread.turns.last?.id { proxy.scrollTo(id, anchor: .bottom) }
         }

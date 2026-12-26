@@ -8,6 +8,7 @@ struct ResultTable: NSViewRepresentable {
   func makeNSView(context: Context) -> NSScrollView {
     let table = GridView()
     let source = context.coordinator
+    table.setAccessibilityLabel("查询结果")
     table.allowsMultipleSelection = true
     table.target = source
     table.doubleAction = #selector(DataSource.openRow)
@@ -119,6 +120,8 @@ struct ResultTable: NSViewRepresentable {
       field.isSelectable = true
       field.lineBreakMode = .byTruncatingTail
       field.stringValue = result.rows[order[row]][index]
+      field.toolTip = field.stringValue
+      field.setAccessibilityLabel(column.title)
       return field
     }
   }

@@ -48,27 +48,40 @@ struct Services: View {
                 }
               }
             } else {
-              Button("在对话中发现服务") { store.appendDraft("请查看所有服务并展示经过核验的服务清单。") }
+              Button("在对话中发现服务", systemImage: "magnifyingglass") {
+                store.appendDraft("请查看所有服务并展示经过核验的服务清单。")
+              }.frame(maxWidth: .infinity).listRowSeparator(.hidden)
             }
           }
-          Section("系统监控") {
+          Section {
             if !monitorFailure.isEmpty {
               Text(monitorFailure).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if monitor["supported"].flag {
-              LabeledContent("CPU", value: percent(monitor["cpu"]["usage_percent"]))
-              LabeledContent("内存", value: percent(monitor["memory"]["usage_percent"]))
-              ForEach(monitor["disks"].list.indices, id: \.self) { i in
-                let disk = monitor["disks"].list[i]
-                LabeledContent(disk["mount_point"].text, value: percent(disk["usage_percent"]))
+              MonitorOverview(snapshot: monitor).listRowSeparator(.hidden)
+            } else if monitor == .null {
+              if monitorFailure.isEmpty {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
               }
             } else {
-              Text(monitor["unsupported_reason"].text)
+              Text(monitor["unsupported_reason"].text).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity)
             }
-            Button("刷新") { store.perform { try await refresh() } }
+          } header: {
+            HStack {
+              Text("系统监控")
+              Spacer()
+              Button("刷新", systemImage: "arrow.clockwise") { store.perform { try await refresh() } }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("刷新系统监控和 Docker")
+            }
           }
           Section("Docker") {
-            if !docker["available"].flag { Text(docker["unavailable_reason"].text) }
+            if !docker["available"].flag && !docker["unavailable_reason"].text.isEmpty {
+              Text(docker["unavailable_reason"].text).multilineTextAlignment(.center)
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            } else if docker["available"].flag && docker["containers"].list.isEmpty {
+              Text("暂无容器").foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            }
             ForEach(docker["containers"].list.indices, id: \.self) { i in
               let c = docker["containers"].list[i]
               ContainerCard(store: store, session: session, item: c, refresh: refresh).id(
@@ -89,16 +102,93 @@ struct Services: View {
       }
     }
   }
-  func percent(_ n: JSON) -> String {
-    guard let x = Double(n.text) else { return "—" }
-    return String(format: "%.1f%%", x)
-  }
   func refresh() async throws {
     let args: Args = ["sessionId": .string(session)]
     monitor = try await store.runtime.call("monitor_snapshot", args)
     try Task.checkCancellation()
     docker = try await store.runtime.call("docker_snapshot", args)
     monitorFailure = ""
+  }
+}
+
+/// Display each mount independently. A Docker overlay may report the same
+/// capacity as its backing filesystem, so the percentages must not be added.
+struct MonitorOverview: View {
+  let snapshot: JSON
+  @State private var expanded = false
+  var root: JSON? { snapshot["disks"].list.first { $0["mount_point"] == "/" } }
+  var mounts: [JSON] { snapshot["disks"].list.filter { $0["mount_point"] != "/" } }
+  static func usage(_ value: JSON) -> Double? {
+    guard let number = Double(value["usage_percent"].text), number.isFinite, number >= 0 else {
+      return nil
+    }
+    return number
+  }
+  static func percent(_ number: Double) -> String {
+    String(format: "%.1f%%", number)
+  }
+  var body: some View {
+    let disks = mounts
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 8) {
+        meter("CPU", snapshot["cpu"], .blue)
+        meter("内存", snapshot["memory"], .purple)
+        if let root { meter("根分区", root, .teal) }
+      }.padding(.top, 4)
+      if !disks.isEmpty {
+        Button {
+          expanded.toggle()
+        } label: {
+          HStack {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+              .imageScale(.small).foregroundStyle(.secondary).frame(width: 11)
+              .accessibilityHidden(true)
+            Text(root == nil ? "磁盘挂载点" : "其他挂载点")
+            Text(String(disks.count)).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if let highest = disks.compactMap(Self.usage).max() {
+              Text("最高 " + Self.percent(highest)).font(.callout).foregroundStyle(.secondary)
+            }
+          }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
+        if expanded {
+          VStack(spacing: 9) {
+            ForEach(disks.indices, id: \.self) { index in
+              let disk = disks[index]
+              let path = disk["mount_point"].text
+              HStack(spacing: 6) {
+                Text(path).lineLimit(1).truncationMode(.middle)
+                  .textSelection(.enabled).help(path)
+                Spacer(minLength: 0)
+                Text(Self.usage(disk).map(Self.percent) ?? "—").monospacedDigit().fixedSize()
+                Button("复制路径", systemImage: "doc.on.doc") { copyText(path) }
+                  .buttonStyle(.borderless).labelStyle(.iconOnly).help("复制挂载路径")
+                  .disabled(path.isEmpty)
+              }
+            }
+          }.font(.callout).padding(.top, 6)
+        }
+      }
+    }.padding(.vertical, 5)
+  }
+
+  private func meter(_ title: String, _ item: JSON, _ tint: Color) -> some View {
+    let number = Self.usage(item)
+    let value = number.map(Self.percent) ?? "—"
+    return VStack(spacing: 5) {
+      if let number {
+        Gauge(value: min(number, 100), in: 0...100) {
+          Text(title)
+        } currentValueLabel: {
+          Text(value).font(.caption.monospacedDigit()).minimumScaleFactor(0.75).lineLimit(1)
+        }.gaugeStyle(.accessoryCircularCapacity).tint(tint)
+      } else {
+        Text("—").foregroundStyle(.secondary).frame(height: 44)
+      }
+      Text(title).font(.callout)
+    }.frame(maxWidth: .infinity)
+      .accessibilityElement(children: .ignore).accessibilityLabel(title)
+      .accessibilityValue(number == nil ? "暂无数据" : value)
   }
 }
 
@@ -179,19 +269,25 @@ struct ServiceInspector: View {
               }
             }
             if !result.execution.isEmpty { Text(result.execution) }
-            if !result.error.isEmpty { Text(result.error).foregroundStyle(.red) }
+            if !result.error.isEmpty { WorkIssue(result.error) }
             if !result.verification.isEmpty { Text(result.verification) }
           }
           if !panel.live(original, store) {
-            Text(
-              store.isDemo
-                ? "本地演示，仅展示样例数据。" : store.session == nil ? "历史记录，连接后可重新核验。" : "历史记录，操作前请重新核验。"
-            ).foregroundStyle(.secondary)
+            if !store.isDemo && store.session == nil {
+              WorkIssue("目标服务器连接已断开，无法读取实时详情")
+            } else {
+              Text(store.isDemo ? "本地演示，仅展示样例数据。" : "历史记录，操作前请重新核验。")
+                .foregroundStyle(.secondary)
+            }
           }
           HStack {
-            Button("重新核验", systemImage: "arrow.clockwise") {
-              panel.run(original, action: "verify", store: store)
-            }.disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
+            if store.session == nil && !store.isDemo, let server = store.server {
+              Button("重新连接") { store.perform { _ = try await store.connect(server) } }
+            } else {
+              Button("重新核验", systemImage: "arrow.clockwise") {
+                panel.run(original, action: "verify", store: store)
+              }.disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
+            }
             if panel.live(original, store) {
               Button("刷新详情") { panel.run(original, action: "detail", store: store) }
                 .disabled(

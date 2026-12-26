@@ -29,7 +29,8 @@ extension Turn {
   static func stepLabel(_ state: String) -> String {
     [
       "success": "已完成", "running": "执行中", "done": "已完成", "failed": "失败", "waiting": "待确认",
-      "pending": "待开始", "skipped": "已跳过",
+      "pending": "待开始", "skipped": "已跳过", "paused": "已暂停", "verifying": "核验中",
+      "not_executed": "未执行", "superseded": "已替代",
     ][state] ?? state
   }
 }
@@ -38,16 +39,31 @@ struct UsageDetails: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
       Text("上下文用量").font(.headline)
-      let used = Double(context["used"].text) ?? 0
-      let budget = max(1, Double(context["budget"].text) ?? 1)
-      ProgressView(value: min(used, budget), total: budget)
-      Text("\(context["used"].text) / \(context["budget"].text) tokens").foregroundStyle(.secondary)
+      let reading = ContextReading(context)
+      if reading.budget > 0 {
+        ProgressView(value: min(1, reading.ratio))
+        Text(reading.summary).foregroundStyle(.secondary)
+        LabeledContent(
+          reading.total > reading.budget ? "超出输入预算" : "剩余输入预算",
+          value: abs(reading.budget - reading.total).formatted())
+        ForEach(reading.parts, id: \.label) { item in
+          LabeledContent(item.label, value: item.count.formatted())
+        }
+        if reading.before > reading.after {
+          Text("本轮压缩节省约 \((reading.before-reading.after).formatted()) Token").foregroundStyle(
+            .secondary)
+        }
+      }
+      if !context["goal"].text.isEmpty {
+        Text("用户目标").fontWeight(.medium)
+        Text(context["goal"].text).lineLimit(2).help(context["goal"].text)
+      }
+      if context["toolCalls"] != .null { LabeledContent("工具调用", value: context["toolCalls"].text) }
       let totals = context["cumulative"]
       if totals != .null {
         LabeledContent("请求次数", value: totals["requests"].text)
         LabeledContent("累计输入", value: totals["inputTokens"].text)
         LabeledContent("累计输出", value: totals["outputTokens"].text)
-        LabeledContent("工具调用", value: context["toolCalls"].text)
       }
     }.font(.callout).monospacedDigit()
   }
@@ -154,7 +170,7 @@ struct TurnDetails: View {
 }
 struct HistoryPanel: View {
   @Bindable var store: Workspace
-  @FocusState var focus: Bool
+  @State var focus = false
   var body: some View {
     VStack(alignment: .leading, spacing: 13) {
       HStack {
@@ -162,7 +178,9 @@ struct HistoryPanel: View {
         Spacer()
         Button("完成") { store.history = false }.keyboardShortcut(.cancelAction)
       }
-      TextField("查找消息、命令、输出和文件…", text: $store.filter).focused($focus).onAppear { focus = true }
+      WorkSearchField(
+        "查找消息、命令、输出和文件", text: $store.filter, focus: $focus, cancel: { store.history = false }
+      ).onAppear { focus = true }
       List {
         ForEach((store.chat?.turns ?? []).reversed().filter(matches)) { turn in
           VStack(alignment: .leading, spacing: 6) {

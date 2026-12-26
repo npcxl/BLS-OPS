@@ -159,10 +159,13 @@ final class TranscriptScrollView: NSScrollView {
   }
   override func setFrameSize(_ newSize: NSSize) {
     let shouldFollow = restored && pinned && followsReplies && !updating
+    // AppKit may adjust the clip origin while reflowing a shorter viewport.
+    // A reader at the top must still see the first line after resizing.
+    let keepTop = restored && !pinned && offset <= 0.5 && !updating && !scrollingToEnd
     let old = updating
     updating = true
     super.setFrameSize(newSize)
-    if shouldFollow { move(maxOffset) }
+    if shouldFollow { move(maxOffset) } else if keepTop { move(0) }
     updating = old
     publish()
   }
@@ -187,6 +190,8 @@ final class TranscriptScrollView: NSScrollView {
     publish()
   }
   @objc func didScroll() {
+    transcript?.view?.hideControls()
+    transcript?.view?.highlightDisclosure(at: nil)
     guard !updating, restored, !scrollingToEnd else { return }
     if gap > 48 {
       pinned = false
@@ -222,39 +227,66 @@ struct TranscriptControls: View {
   let row: ExtremeWorkspace
   @State private var hovering = false
   @State private var hovered: String?
+  @FocusState private var focused: String?
   var body: some View {
     ZStack(alignment: .bottom) {
       if navigation.overflowing && row.turns.count > 1 {
-        HStack(spacing: 0) {
-          GeometryReader { proxy in
-            let count = min(row.turns.count, max(2, Int(proxy.size.height / 13)))
-            VStack(spacing: 0) {
-              ForEach(0..<count, id: \.self) { i in
-                let n = Int(
-                  (Double(i) * Double(row.turns.count - 1) / Double(max(count - 1, 1))).rounded())
-                let turn = row.turns[n]
-                Button {
-                  if turn.id == row.current?.id {
-                    navigation.latest()
-                  } else {
-                    store.turnFocus = turn.id
+        GeometryReader { proxy in
+          let active = hovering || focused != nil
+          HStack(spacing: 6) {
+            ScrollViewReader { scroll in
+              ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 0) {
+                  ForEach(Array(row.turns.enumerated()), id: \.element.id) { n, turn in
+                    Button {
+                      if turn.id == row.current?.id {
+                        navigation.latest()
+                      } else {
+                        store.turnFocus = turn.id
+                      }
+                    } label: {
+                      Image(systemName: navigation.active == turn.id ? "equal" : "minus")
+                        .imageScale(.small)
+                        .foregroundStyle(
+                          navigation.active == turn.id || hovered == turn.id
+                            ? Color.accentColor : .secondary
+                        )
+                        .frame(width: 22, height: 22).contentShape(Rectangle())
+                    }.id(turn.id).buttonStyle(.plain).focused($focused, equals: turn.id)
+                      .onHover { inside in
+                        if inside { hovered = turn.id } else if hovered == turn.id { hovered = nil }
+                      }
+                      .accessibilityLabel("第 \(n+1) 轮 " + String(turn.prompt.prefix(60)))
                   }
-                } label: {
-                  Image(systemName: "minus").font(
-                    .system(size: hovered == turn.id ? 15 : 10, weight: .semibold)
-                  )
-                  .foregroundStyle(
-                    navigation.active == turn.id || hovered == turn.id
-                      ? Color.accentColor : .secondary
-                  )
-                  .frame(width: 22, height: 12).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(String(turn.prompt.prefix(160)))
-                  .onHover { inside in hovered = inside ? turn.id : nil }
-                  .accessibilityLabel("第 \(n+1) 轮 " + String(turn.prompt.prefix(60)))
+                }
+              }.frame(
+                width: 22, height: min(proxy.size.height * 0.75, CGFloat(row.turns.count) * 22)
+              )
+              .onChange(of: navigation.active) { _, id in
+                if !hovering { scroll.scrollTo(id, anchor: .center) }
               }
-            }.frame(height: proxy.size.height).opacity(hovering ? 1 : 0.22)
-          }.frame(width: 22).contentShape(Rectangle()).onHover { hovering = $0 }
-          Spacer(minLength: 0)
+            }
+            if let key = hovered ?? focused, let turn = row.turns.first(where: { $0.id == key }) {
+              VStack(alignment: .leading, spacing: 6) {
+                Text(turn.prompt.isEmpty ? "新任务" : turn.prompt).lineLimit(2).font(
+                  .callout.weight(.medium))
+                if !turn.displayAnswer.isEmpty || turn.active {
+                  Text(turn.displayAnswer.isEmpty ? "回复中" : turn.displayAnswer).lineLimit(3).font(
+                    .caption
+                  ).foregroundStyle(.secondary)
+                }
+              }.padding(10).frame(width: min(240, proxy.size.width - 40), alignment: .leading)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .allowsHitTesting(false)
+            }
+          }.frame(maxHeight: .infinity).opacity(active ? 1 : 0)
+        }.onContinuousHover { phase in
+          if case .active(let point) = phase {
+            hovering = point.x <= 87
+          } else {
+            hovering = false
+            hovered = nil
+          }
         }
       }
       if navigation.away {
@@ -265,7 +297,7 @@ struct TranscriptControls: View {
           if running {
             Label("回到最新", systemImage: "arrow.down").font(.callout)
           } else {
-            Image(systemName: "arrow.down").frame(width: 18, height: 18)
+            Image(systemName: "arrow.down").frame(width: 24, height: 24)
           }
         }.buttonBorderShape(running ? .capsule : .circle).controlSize(.large).help("回到底部")
           .accessibilityLabel(running ? "回到最新" : "回到底部").accessibilityIdentifier("work.bottom")

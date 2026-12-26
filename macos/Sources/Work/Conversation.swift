@@ -7,13 +7,7 @@ import SwiftUI
 }
 extension Workspace {
   func inspect(_ tab: InspectorTab) {
-    lastTab[selected] = tab
-    var tabs = inspectorTabs[selected] ?? []
-    if !tabs.contains(tab) { tabs.append(tab) }
-    inspectorTabs[selected] = tabs
-    selectedTab = tab
-    inspector = true
-    page = .chat
+    selectPane(InspectorInstance(tab))
   }
 
   func choiceFor(_ row: ExtremeWorkspace) -> ChatModel {
@@ -32,11 +26,13 @@ extension Workspace {
     let fields = [
       (dbGrants[row.id] ?? []).sorted().joined(separator: ","), row.database?.id ?? "",
       row.serverId, s?.host ?? "", String(s?.port ?? 0), s?.username ?? "",
-      s?.credential_id ?? "",
+      s?.credential_id ?? "", row.database == nil ? sessions[row.serverId] ?? "" : "",
       choice.provider, providers.first(where: { $0.id == choice.provider })?.base_url ?? "",
-      choice.model, permission,
+      choice.model, effectiveMode(row), String(allowSudo),
       choice.effort, String(choice.budget ?? 0),
       enabledTools.sorted().joined(separator: "\n"), protectedPaths.serialized,
+      (row.disabledSkills ?? []).sorted().joined(separator: ","),
+      (skillChecks[sessions[row.serverId] ?? ""] ?? []).sorted().joined(separator: ","),
       row.preference ?? "自动",
       String(prefs.bool(forKey: "skipWriteBackup")), String(prefs.bool(forKey: "skipDeleteBackup")),
     ]
@@ -48,24 +44,39 @@ extension Workspace {
     guard let row = chat, !loading.contains(row.id), !uploading.contains(row.id) else { return }
     let attachments = override == nil && !resume ? media[row.id] ?? [] : []
     let typed = (override ?? row.draft).trimmingCharacters(in: .whitespacesAndNewlines)
-    let input = typed.isEmpty && !attachments.isEmpty ? "请分析所附媒体。" : typed
     let fromDraft = override == nil && !resume
+    let context = row.requestContext(nil, fromDraft: fromDraft)
+    let raw =
+      typed.isEmpty && !attachments.isEmpty
+      ? "请分析所附媒体。" : typed.isEmpty && context.hasMaterial ? "请分析所选材料。" : typed
+    let input = context.text(raw)
     guard resume || !input.isEmpty else { return }
     if row.current?.active == true {
       guard !resume else { return }
       if shouldQueue(row, option: alternate, hasMedia: !attachments.isEmpty) || override != nil {
         let entry = QueuedMessage(
-          text: input, policyKey: policyKey(row), filenames: attachments.map(\.name))
+          text: raw, policyKey: policyKey(row), context: context, filenames: attachments.map(\.name)
+        )
         if !attachments.isEmpty {
           queuedMedia[entry.id] = attachments
           media[row.id] = nil
         }
-        if row.queue.isEmpty { autoQueue.insert(row.id) }
+        if !row.isDemo, row.database == nil, sessions[row.serverId] == nil {
+          autoQueue.remove(row.id)
+        } else if row.queue.isEmpty {
+          autoQueue.insert(row.id)
+        }
+        var tray = trayStates[row.id] ?? TraySelection()
+        tray.enqueued()
+        trayStates[row.id] = tray
         let choice = choiceFor(row)
         edit(row.id) {
           if !$0.isDemo { $0.modelChoice = choice }
           $0.outbox = $0.queue + [entry]
-          if fromDraft { $0.draft = "" }
+          if fromDraft {
+            $0.draft = ""
+            $0.draftContext?.references = []
+          }
         }
       } else {
         steer(row, input, queued: nil)
@@ -83,7 +94,13 @@ extension Workspace {
         queuedMedia[old.id] = nil
       }
       row.outbox = list
-      if list.isEmpty { autoQueue.remove(id) }
+      if list.isEmpty {
+        autoQueue.remove(id)
+        trayStates[id]?.drained()
+      }
+      if let editor = queueEditing[id], !list.contains(where: { $0.id == editor.id }) {
+        queueEditing[id] = nil
+      }
     }
   }
 
@@ -101,36 +118,47 @@ extension Workspace {
     }
   }
   func advance(_ id: String) {
-    guard autoQueue.contains(id), !loading.contains(id), !uploading.contains(id),
+    guard !loading.contains(id), !uploading.contains(id),
       let row = chats.first(where: { $0.id == id }),
-      row.current?.status == "success", let entry = row.queue.first
+      row.current?.status == "success", let entry = row.queue.first,
+      queueEditing[id]?.id != entry.id, entry.error == nil
     else { return }
     guard policyKey(row) == entry.policyKey else {
       deliveryFailure(id, entry.id, "服务器、模型或权限配置已变化，请核对后重新发送。")
       return
     }
-    startTurn(row, input: entry.text, resume: false, queued: entry.id, fromDraft: false)
+    guard autoQueue.contains(id) else { return }
+    startTurn(row, input: entry.input, resume: false, queued: entry.id, fromDraft: false)
   }
 
   func sendQueued(_ entry: QueuedMessage) {
     guard let row = chat, !loading.contains(row.id), !pending else { return }
+    guard row.queue.contains(where: { $0.id == entry.id }), queueEditing[row.id]?.id != entry.id
+    else { return }
     if row.current?.active == true {
-      guard row.database == nil, row.current?.deployment != true, entry.filenames?.isEmpty != false
+      guard
+        queueConstraint(
+          row, hasMedia: entry.filenames?.isEmpty == false,
+          hasMaterial: entry.context?.hasMaterial == true) == nil
       else { return }
-      steer(row, entry.text, queued: entry.id)
+      steer(row, entry.input, queued: entry.id)
     } else {
-      startTurn(row, input: entry.text, resume: false, queued: entry.id, fromDraft: false)
+      startTurn(row, input: entry.input, resume: false, queued: entry.id, fromDraft: false)
     }
   }
 
-  func record(_ task: String, _ kind: String, _ title: String, _ detail: String) {
+  func record(
+    _ task: String, _ kind: String, _ title: String, _ detail: String, callID: String? = nil
+  ) {
     guard let row = chats.first(where: { $0.turns.contains(where: { $0.id == task }) }) else {
       return
     }
     edit(row.id) { c in
       guard let index = c.turns.firstIndex(where: { $0.id == task }) else { return }
+      if kind == "answer" { c.turns[index].questionDraft = nil }
       let note = TurnNote(
-        kind: kind, title: title, detail: detail, position: c.turns[index].steps.count)
+        kind: kind, title: title, detail: detail, position: c.turns[index].steps.count,
+        callID: callID)
       c.turns[index].notes = (c.turns[index].notes ?? []) + [note]
     }
   }
@@ -149,7 +177,7 @@ extension Workspace {
           guard ok.flag else { throw WorkError("当前步骤无法补充要求，可改为完成后发送。") }
         }
         self.record(task, "steer", "已补充要求", text)
-        if queued == nil { self.edit(row.id) { if $0.draft == row.draft { $0.draft = "" } } }
+        if queued == nil { self.consumeDraft(row) }
         self.accepted(row.id, queued)
       } catch { self.deliveryFailure(row.id, queued, error.localizedDescription) }
     }
@@ -164,12 +192,15 @@ extension Workspace {
     var title = ""
     var detail = ""
     if method == "approve" {
-      guard let approval, approval["callId"] == args["callId"] else { return }
+      guard let approval, !approval.expired(at: .now), approval["callId"] == args["callId"] else {
+        return
+      }
       title = args["allow"]?.flag == true ? "已允许本次操作" : "已拒绝本次操作"
       detail =
         approval["summary"].text.isEmpty ? approval["command"].text : approval["summary"].text
     } else if method == "answer" {
-      guard let question, question["questionId"] == args["questionId"] else { return }
+      guard let question, !question.expired(at: .now), question["questionId"] == args["questionId"]
+      else { return }
       title = question["question"].text
       let selected = args["selected"]?.list ?? []
       let labels = question["options"].list.filter { selected.contains($0["id"]) }.map {
@@ -182,6 +213,8 @@ extension Workspace {
     } else {
       return
     }
+    let replyID = (args["callId"] ?? args["questionId"])?.text
+    if let replyID, answered.contains(task + "/" + replyID) { return }
     cardFailures[task] = nil
     if row.current?.deployment == true {
       if method == "cancel" { composeRuns[task]?.cancel() }
@@ -192,7 +225,7 @@ extension Workspace {
       return
     }
     if row.isDemo {
-      if method != "cancel" { record(task, method, title, detail) }
+      if method != "cancel" { record(task, method, title, detail, callID: args["callId"]?.text) }
       demoDecision(method, args)
       return
     }
@@ -203,15 +236,25 @@ extension Workspace {
         let ok = try await self.runtime.call(
           "ai_agent_" + method, args.merging(["taskId": .string(task)]) { _, new in new })
         guard ok.flag else { throw WorkError("请求已失效，请检查最新状态。") }
-        if method != "cancel" { self.record(task, method, title, detail) }
-        if remember && method == "answer" {
+        if let replyID { self.answered.insert(task + "/" + replyID) }
+        if method != "cancel" {
+          self.record(task, method, title, detail, callID: args["callId"]?.text)
+        }
+        if remember && method == "answer" && !UserDefaults.standard.bool(forKey: "work.memoryOff") {
           let memory = ExtremeMemory(
             title: String(title.prefix(70)), content: title + "\n" + detail, scope: "global")
           do {
             try await self.runtime.call("extreme_memory_save", ["memory": try .encode(memory)])
           } catch { self.error = "回答已提交，保存记忆失败。" + error.localizedDescription }
         }
-      } catch { self.cardFailures[task] = error.localizedDescription }
+      } catch {
+        let live = self.snapshots[task]
+        if replyID == nil || live?.pendingApproval?["callId"].text == replyID
+          || live?.pendingQuestion?["questionId"].text == replyID
+        {
+          self.cardFailures[task] = error.localizedDescription
+        }
+      }
       await self.sync(task)
     }
   }

@@ -322,6 +322,9 @@ extension RuntimeTests {
     let row = ExtremeWorkspace(title: "队列测试", serverId: "local", turns: [turn])
     store.chats = [row]
     store.selected = row.id
+    // The app's default may already be "full". Exercise an actual change
+    // on this temporary chat without changing the user's default.
+    store.permission = "ask"
     store.draft = "下一个任务"
     store.submit()
     store.permission = "full"
@@ -520,7 +523,7 @@ extension RuntimeTests {
     store.startDemo()
     defer { store.exitDemo() }
     var sends = 0
-    let input = MessageInput(text: .constant(""), store: store, servers: []) { sends += 1 }
+    let input = MessageInput(text: .constant(""), store: store) { sends += 1 }
     let c = input.makeCoordinator()
     let editor = NSTextView()
     editor.setMarkedText(

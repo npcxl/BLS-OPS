@@ -12,8 +12,14 @@ extension Workspace {
     }
     guard let i = turn.steps.firstIndex(where: { $0["index"] == index }) else { return }
     var step = turn.steps[i].object
-    if event.kind == "tool_output", step["state"] != "running" { return }
+    if event.kind == "tool_output" || event.kind == "tool_started", step["state"] != "running" {
+      return
+    }
+    if let child = event.childRun { step["childRun"] = child }
+    if let ms = event.elapsedMs { step["elapsedMs"] = .int(Int64(ms)) }
     for (key, value) in [
+      ("planStepId", event.planStepId), ("groupId", event.groupId), ("category", event.category),
+      ("risk", event.risk), ("serverId", event.serverId), ("childId", event.childId),
       ("summary", event.summary), ("command", event.command), ("callId", event.callId),
       ("state", event.state), ("tool", event.tool), ("path", event.path),
     ] {

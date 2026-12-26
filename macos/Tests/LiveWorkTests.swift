@@ -69,6 +69,13 @@ import XCTest
         "fingerprint": challenge["fingerprint"], "fingerprintType": challenge["fingerprint_type"],
         "trust": true,
       ])
+    let beforeProbe = try await store.runtime.call("server_list")
+    let probe = try await store.runtime.call(
+      "server_test_connection", ["serverId": .null, "draft": try entry.connectionDraft()])
+    XCTAssertEqual(probe["status"], "connected")
+    let afterProbe = try await store.runtime.call("server_list")
+    XCTAssertEqual(beforeProbe.list.count, afterProbe.list.count)
+    XCTAssertTrue(store.sessions.isEmpty)
     let session = try await store.connect(endpoint)
     let credentialsBefore = try await store.runtime.call("credential_list")
     let once = try await store.runtime.call(
@@ -232,7 +239,7 @@ import XCTest
   host.layoutSubtreeIfNeeded()
   try await Task.sleep(for: .milliseconds(270))
   if let choice {
-    window.makeFirstResponder(nil)
+    try focusDecision(in: window)
     let codes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
     guard (1...9).contains(choice) else { throw WorkError("Invalid option") }
     try await press(String(choice), code: codes[choice - 1], in: window)

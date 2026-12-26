@@ -13,21 +13,40 @@ import XCTest
       contentRect: NSRect(x: 0, y: 0, width: 1120, height: 750),
       styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.contentView = view
+    view.frame = window.contentView!.bounds
+    view.autoresizingMask = [.width, .height]
+    window.contentView?.addSubview(view)
     view.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(160))
     return window
   }
   func testQuestionAndApprovalShortcuts() async throws {
     let store = Workspace()
+    store.sidebar = true
     let window = try await host(store)
     defer { window.close() }
-    window.makeFirstResponder(nil)
+    let search = NSSearchField(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+    window.contentView?.addSubview(search)
+    XCTAssertTrue(window.makeFirstResponder(search))
+    let event = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "2",
+        charactersIgnoringModifiers: "2", isARepeat: false, keyCode: 19))
+    XCTAssertFalse(window.performKeyEquivalent(with: event))
+    search.removeFromSuperview()
+    try focusDecision(in: window)
     try await press("2", code: 19, in: window)
     try await press("\r", code: 36, in: window, modifiers: .command)
     guard let approval = store.snapshot?.pendingApproval else { return XCTFail("No approval") }
     XCTAssertTrue(approval["command"].text.contains("rotate 30"))
+    window.contentView?.addSubview(search)
+    XCTAssertTrue(window.makeFirstResponder(search))
+    XCTAssertFalse(window.performKeyEquivalent(with: event))
+    search.removeFromSuperview()
+    try focusDecision(in: window)
     try await press("1", code: 18, in: window)
+    XCTAssertEqual(store.snapshot?.pendingApproval, approval)
     try await press("\r", code: 36, in: window, modifiers: .command)
     XCTAssertEqual(store.chat?.current?.status, "success")
     XCTAssertTrue(store.chat?.current?.answer.contains("未执行") == true)
@@ -35,17 +54,20 @@ import XCTest
 
   func testHidingSidebarReclaimsWidthAndReturnPreservesConversation() async throws {
     let store = Workspace()
+    store.sidebar = true
     let window = try await host(store)
     defer { window.close() }
     let current = store.selected
     let question = try XCTUnwrap(store.snapshot?.pendingQuestion)
     let editor = try XCTUnwrap(store.messageEditor)
     let visible = editor.convert(editor.bounds, to: nil).midX
+    defer { store.sidebar = true }
     store.sidebar = false
     try await Task.sleep(for: .milliseconds(160))
     window.contentView?.layoutSubtreeIfNeeded()
     let wider = try XCTUnwrap(store.messageEditor)
-    XCTAssertEqual(visible - wider.convert(wider.bounds, to: nil).midX, 275 / 2.0, accuracy: 3)
+    XCTAssertEqual(
+      visible - wider.convert(wider.bounds, to: nil).midX, WorkLayout.sidebar / 2.0, accuracy: 3)
     XCTAssertLessThanOrEqual(wider.bounds.width, 800)
     store.page = .permissions
     try await Task.sleep(for: .milliseconds(120))
@@ -190,4 +212,14 @@ extension NavigationTests {
     XCTAssertEqual(store.chats.last?.queue.count, 1)
     await store.shutdown()
   }
+}
+
+@MainActor func focusDecision(in window: NSWindow) throws {
+  func card(_ view: NSView?) -> CardHostingView? {
+    if let host = view as? CardHostingView, host.decision { return host }
+    for child in view?.subviews ?? [] { if let hit = card(child) { return hit } }
+    return nil
+  }
+  let host = try XCTUnwrap(card(window.contentView))
+  XCTAssertTrue(window.makeFirstResponder(host))
 }

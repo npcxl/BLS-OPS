@@ -2,6 +2,12 @@ import SwiftUI
 
 struct ChatView: View {
   @Bindable var store: Workspace
+  var windowWidth: CGFloat = 1280
+  var windowHeight: CGFloat = 800
+  var metrics: WorkChatMetrics {
+    WorkChatMetrics(
+      width: windowWidth, height: windowHeight, welcome: store.chat?.turns.isEmpty != false)
+  }
   @State private var navigation = ChatNavigation()
   @AppStorage("followLatest") private var followLatest = true
   @AppStorage("showInternal") private var showInternal = false
@@ -9,27 +15,11 @@ struct ChatView: View {
   var body: some View {
     VStack(spacing: 0) {
       if let row = store.chat {
-        if !row.turns.isEmpty {
-          HStack(spacing: 7) {
-            Text(store.displayServer).foregroundStyle(.secondary).lineLimit(1)
-            Text("/").foregroundStyle(.tertiary)
-            Text(row.title).fontWeight(.medium).lineLimit(1)
-            Spacer(minLength: 0)
-            if row.isDemo {
-              Menu("本地演示", systemImage: "play.circle") {
-                Button("重新演示") { store.startDemo() }
-                Button("体验服务卡片", systemImage: "server.rack") { store.startServiceDemo() }
-                Button("退出演示") { store.exitDemo() }
-              }.fixedSize().menuStyle(.borderlessButton).help("演示不会连接服务器")
-            }
-            Button("查找消息", systemImage: "text.magnifyingglass") { store.history = true }
-              .labelStyle(.iconOnly).keyboardShortcut("f").help("历史与产物 ⌘F")
-            Button("任务工具", systemImage: "list.bullet.rectangle") { store.taskTools = true }
-              .labelStyle(.iconOnly).help("任务工具")
-          }.buttonStyle(.plain).padding(.horizontal, 17).frame(height: 41)
-        }
+        ConversationHeader(store: store, row: row).id(row.id)
         VStack(spacing: 0) {
-          if let id = store.focusedHistory, id != row.current?.id, let turn = store.inspectedTurn {
+          if let id = store.focusedHistory, id != row.current?.id,
+            let turn = row.turns.first(where: { $0.id == id })
+          {
             HStack {
               Text("正在查看历史 · " + turn.prompt).lineLimit(1)
               Spacer()
@@ -42,57 +32,45 @@ struct ChatView: View {
             Welcome(store: store)
           } else {
             GeometryReader { area in
+              // The scroller belongs to the pane. Only the document contents share
+              // the composer's column width and side margins.
+              let margin = max(metrics.gutter, (area.size.width - metrics.column) / 2)
               Transcript(
-                turns: row.turns, store: store, focus: store.turnFocus, width: area.size.width,
+                turns: row.turns, store: store, focus: store.turnFocus,
+                columnWidth: area.size.width - 2 * margin, margin: margin,
                 decision: store.snapshot?.pendingApproval ?? store.snapshot?.pendingQuestion,
                 navigation: navigation, followLatest: followLatest, showInternal: showInternal,
                 fontSize: CGFloat(size)
-              ).id(row.id).overlay {
-                TranscriptControls(navigation: navigation, store: store, row: row)
-              }
+              ).id(row.id)
             }.frame(minHeight: 44, maxHeight: .infinity)
-          }
-          if let id = row.current?.id, row.current?.active != true, let result = store.dbReplies[id]
-          {
-            QueryResultCard(store: store, result: result).padding(.horizontal, 18)
           }
           if let current = row.current, current.active {
             if let problem = store.cardFailures[current.id] {
-              Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+              WorkIssue(problem)
                 .textSelection(.enabled)
             }
-          } else if let current = row.current,
-            ["failed", "cancelled", "interrupted"].contains(current.status)
-          {
-            HStack {
-              Label(current.status == "failed" ? "任务失败" : "任务已停止", systemImage: "pause.circle")
-                .foregroundStyle(.secondary)
-              Spacer()
-              Button("编辑") { store.draft = current.prompt }
-              if current.deployment != true && current.filenames?.isEmpty != false {
-                Button("重新发送") { store.submit(override: current.prompt) }
-              }
-              if (row.database == nil && current.deployment != true && current.archived != true
-                && !current.steps.isEmpty)
-                || row.isDemo
-              {
-                Button("从上一步继续", systemImage: "play") { store.submit(resume: true) }
-              }
-            }.padding(.horizontal, 22).disabled(store.loading.contains(row.id))
           }
-        }.frame(maxWidth: 852, maxHeight: .infinity, alignment: .top)
-        ComposerTray(store: store, row: row).id(row.id).frame(maxWidth: 836)
-        Composer(store: store, row: row).id(row.id).frame(maxWidth: 836)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).overlay {
+          if !row.turns.isEmpty {
+            TranscriptControls(navigation: navigation, store: store, row: row)
+          }
+        }
+        let tray = ComposerTray(store: store, row: row)
+        tray.id(row.id).frame(maxWidth: metrics.column).padding(.horizontal, metrics.gutter)
+        Composer(store: store, row: row, metrics: metrics).id(row.id).frame(
+          maxWidth: metrics.column
+        ).padding(.horizontal, metrics.gutter).padding(
+          .top, metrics.welcome ? 0 : (tray.tabs.isEmpty ? 8 : 6))
       } else {
         Welcome(store: store)
         Composer(
           store: store,
-          row: ExtremeWorkspace(id: "welcome", title: "", serverId: "", draft: store.initialDraft)
-        ).frame(maxWidth: 836)
+          row: ExtremeWorkspace(id: "welcome", title: "", serverId: "", draft: store.initialDraft),
+          metrics: metrics
+        ).frame(maxWidth: metrics.column).padding(.horizontal, metrics.gutter)
       }
     }
     .sheet(item: $store.composeReview) { ComposeReviewSheet(store: store, review: $0) }
-    .sheet(isPresented: $store.history) { HistoryPanel(store: store) }
     .sheet(item: $store.review) { turn in
       VStack(alignment: .leading) {
         HStack {
@@ -121,109 +99,48 @@ struct Welcome: View {
   let store: Workspace
   var body: some View {
     GeometryReader { area in
-      VStack(spacing: 14) {
-        Text("下一步，交给超能。").font(.system(size: area.size.width < 500 ? 28 : 38, weight: .semibold))
-        Text(
-          store.chat?.database != nil
-            ? "描述查询目标，核对语句后执行。"
-            : store.chat == nil ? "选择或添加一台服务器，开始你的第一个超能运维任务。" : "上传项目文件，或描述你想在这台服务器上完成的任务。"
-        ).foregroundStyle(.secondary).font(.system(size: 14)).multilineTextAlignment(.center)
-        if store.chat == nil {
-          Button("新建任务", systemImage: "plus") { store.creating = true }
-        } else if let db = store.chat?.database {
-          Button(db.engine == "redis" ? "列出 Redis 键" : "查看数据库列表", systemImage: "cylinder") {
-            store.draft = db.engine == "redis" ? "扫描 Redis 键，匹配模式 *" : "查看数据库列表"
+      ScrollView {
+        VStack(spacing: 12) {
+          Text("下一步，交给超能。").font(.largeTitle.bold())
+          Text(
+            store.chat?.database != nil
+              ? "描述查询目标，核对语句后执行。"
+              : store.chat == nil ? "选择或添加一台服务器，开始你的第一个超能运维任务。" : "上传项目文件，或描述你想在这台服务器上完成的任务。"
+          ).foregroundStyle(.secondary)
+          if store.chat == nil {
+            Button("新建任务", systemImage: "plus") { store.creating = true }.padding(.top, 4)
+          } else if let db = store.chat?.database {
+            Button(db.engine == "redis" ? "列出 Redis 键" : "查看数据库列表", systemImage: "cylinder") {
+              store.draft = db.engine == "redis" ? "扫描 Redis 键，匹配模式 *" : "查看数据库列表"
+            }
+            Button("打开查询编辑器") { store.inspect(.database) }
+          } else {
+            Button("选择本机文件夹（可选）", systemImage: "folder.badge.plus") {
+              store.pickUpload(folder: true)
+            }
           }
-          Button("打开查询编辑器") { store.inspect(.database) }
-        } else {
-          Button("选择本机文件夹（可选）", systemImage: "folder.badge.plus") { store.pickUpload(folder: true) }
         }
-      }.padding(.horizontal, 20).frame(maxWidth: .infinity).padding(
-        .top, max(26, area.size.height * 0.18))
+        .multilineTextAlignment(.center)
+        .padding(20)
+        .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .center)
+      }.scrollBounceBehavior(.basedOnSize)
     }
   }
 }
 
-struct SendQueue: View {
-  let store: Workspace
-  let row: ExtremeWorkspace
-  @State private var expanded = true
-  @State private var editing: QueuedMessage?
-  @State private var text = ""
-  var body: some View {
-    DisclosureGroup(isExpanded: $expanded) {
-      ScrollView {
-        ForEach(Array(row.queue.enumerated()), id: \.element.id) { i, entry in
-          HStack(spacing: 7) {
-            Text("\(i+1)").monospacedDigit().foregroundStyle(.secondary)
-            VStack(alignment: .leading) {
-              Text(entry.text).lineLimit(1)
-              if let names = entry.filenames, !names.isEmpty {
-                Text("\(names.count) 个附件").font(.caption)
-              }
-              if let error = entry.error { Text(error).foregroundStyle(.red).lineLimit(2) }
-            }
-            Spacer()
-            Button("上移", systemImage: "arrow.up") { move(entry, -1) }.disabled(i == 0).help("上移")
-            Button("下移", systemImage: "arrow.down") { move(entry, 1) }.disabled(
-              i == row.queue.count - 1
-            ).help("下移")
-            Button("编辑", systemImage: "pencil") {
-              text = entry.text
-              editing = entry
-            }.help("编辑")
-            Button("立即发送", systemImage: "paperplane") { store.sendQueued(entry) }.disabled(
-              store.pending
-                || (row.current?.active == true
-                  && (entry.filenames?.isEmpty == false || row.database != nil))
-            ).help(row.current?.active == true ? "补充给当前任务" : "重试发送")
-            Button("恢复到输入框", systemImage: "arrow.uturn.down") {
-              if let files = store.queuedMedia[entry.id] {
-                store.media[row.id, default: []] += files
-              }
-              store.appendDraft(entry.text)
-              store.updateQueue(row.id) { $0.removeAll { $0.id == entry.id } }
-            }.help("恢复到输入框")
-            Button("移除", systemImage: "xmark") {
-              store.updateQueue(row.id) { $0.removeAll { $0.id == entry.id } }
-            }.help("移除")
-          }.buttonStyle(.borderless).labelStyle(.iconOnly).disabled(store.loading.contains(row.id))
-            .padding(.vertical, 2)
-        }
-      }.frame(
-        height: min(
-          84,
-          CGFloat(row.queue.count) * 33 + (row.queue.contains(where: { $0.error != nil }) ? 20 : 0))
-      )
-    } label: {
-      Text("排队消息 · \(row.queue.count)" + (store.autoQueue.contains(row.id) ? "" : "   已暂停"))
-        .fontWeight(.medium)
-    }.font(.callout).padding(.horizontal, 22).onChange(of: row.queue.last?.id) { _, _ in
-      expanded = true
+extension Workspace {
+  func copyInChat(_ text: String) {
+    let board = NSPasteboard.general
+    board.clearContents()
+    guard board.setString(text, forType: .string) else {
+      error = "无法写入剪贴板。"
+      return
     }
-    .sheet(item: $editing) { entry in
-      VStack(alignment: .leading) {
-        Text("编辑排队消息").font(.headline)
-        TextEditor(text: $text).frame(height: 90).border(Color.secondary.opacity(0.25))
-        HStack {
-          Spacer()
-          Button("取消") { editing = nil }.keyboardShortcut(.cancelAction)
-          Button("保存") {
-            store.updateQueue(row.id) { items in
-              if let i = items.firstIndex(where: { $0.id == entry.id }) { items[i].text = text }
-            }
-            editing = nil
-          }.keyboardShortcut(.defaultAction).disabled(
-            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-      }.padding(18).frame(width: 420)
-    }
-  }
-  func move(_ entry: QueuedMessage, _ delta: Int) {
-    store.updateQueue(row.id) { list in
-      if let i = list.firstIndex(where: { $0.id == entry.id }), list.indices.contains(i + delta) {
-        list.swapAt(i, i + delta)
-      }
+    let nonce = UUID()
+    copiedInChat = (selected, nonce)
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(1400))
+      if self?.copiedInChat?.nonce == nonce { self?.copiedInChat = nil }
     }
   }
 }

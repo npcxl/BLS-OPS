@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct ServerEntry {
+struct ServerEntry: Equatable {
   enum Method: String, CaseIterable {
     case password = "密码"
     case privateKey = "私钥"
@@ -39,6 +39,20 @@ struct ServerEntry {
       method: s.credential_id == nil ? .password : .stored, credential: s.credential_id ?? "",
       jump: record["proxy_jump_id"].text, environment: record["environment"].text,
       remember: s.credential_id != nil)
+  }
+  func connectionDraft() throws -> JSON {
+    var args: Args = [
+      "host": .string(host.trimmingCharacters(in: .whitespacesAndNewlines)),
+      "port": .int(Int64(port)),
+      "username": .string(username.trimmingCharacters(in: .whitespacesAndNewlines)),
+    ]
+    if !jump.isEmpty { args["proxyJumpId"] = .string(jump) }
+    switch method {
+    case .stored: args["credentialId"] = .string(credential)
+    case .password: try SSHLogin.password(secret).apply(to: &args)
+    case .privateKey: try SSHLogin.key(secret, passphrase: passphrase).apply(to: &args)
+    }
+    return .object(args)
   }
   @MainActor func save(in store: Workspace) async throws -> Server {
     guard valid else { throw WorkError("请填写完整的服务器地址和认证信息。") }
@@ -115,7 +129,7 @@ struct ServerFields: View {
       TextField("用户名", text: $entry.username)
       Picker("认证方式", selection: $entry.method) {
         ForEach(ServerEntry.Method.allCases, id: \.self) { m in Text(m.rawValue).tag(m) }
-      }.pickerStyle(.segmented).onChange(of: entry.method) { _, _ in
+      }.pickerStyle(.menu).onChange(of: entry.method) { _, _ in
         entry.secret = ""
         entry.passphrase = ""
         entry.keyFile = ""

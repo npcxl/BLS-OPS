@@ -4,6 +4,7 @@ import UserNotifications
 
 enum Destination: String, CaseIterable, Identifiable {
   case chat = "首页"
+  case settings = "设置"
   case memory = "记忆"
   case permissions = "权限与备份"
   case mcp = "MCP"
@@ -13,6 +14,7 @@ enum Destination: String, CaseIterable, Identifiable {
   var symbol: String {
     switch self {
     case .chat: "house"
+    case .settings: "gearshape"
     case .memory: "brain"
     case .permissions: "lock.shield"
     case .mcp: "puzzlepiece.extension"
@@ -35,37 +37,92 @@ enum Destination: String, CaseIterable, Identifiable {
   var remoteFolder: (session: String, path: String)?
   var security: JSON = .null
   var jobs = [JSON]()
-  var sidebar = true
+  var section = 0
+  var blockedDelete: String?
+  var sidebar = !UserDefaults.standard.bool(forKey: "work.railCollapsed") {
+    didSet { if ready { UserDefaults.standard.set(!sidebar, forKey: "work.railCollapsed") } }
+  }
   var taskTools = false
   var initialDraft = ""
   var browserURLs = [String: URL]()
   var inspectorExpanded = false
-  var inspectorTabs = [String: [InspectorTab]]()
+  var paneOrder = [String: [InspectorInstance]]()
+  var paneRecent = [String: [InspectorInstance]]()
+  var inspectorTabs: [String: [InspectorTab]] { paneOrder.mapValues { $0.map(\.kind) } }
+  var outputTargets = [String: OutputTarget]()
+  var outputMode = Set<String>()
+  var fileFolders = [String: String]()
+  @ObservationIgnored var shells = [String: ShellSession]()
+  @ObservationIgnored var logSessions = [String: LogSession]()
   var lastTab = [String: InspectorTab]()
+  var paneVisibility = [String: Bool]()
   var inspector = false
   var search = false
+  var windowPinned = false
+  @ObservationIgnored weak var messageWindow: NSWindow?
+  var editingServer: String?
   var creating = false
   var importingHistory = false
   var error: String?
-  var permission = "ask"
+  var defaultMode = UserDefaults.standard.string(forKey: "work.defaultMode") ?? "ask" {
+    didSet { if ready { UserDefaults.standard.set(defaultMode, forKey: "work.defaultMode") } }
+  }
+  var serverModes =
+    (UserDefaults.standard.dictionary(forKey: "work.serverModes") as? [String: String]) ?? [:]
+  {
+    didSet { if ready { UserDefaults.standard.set(serverModes, forKey: "work.serverModes") } }
+  }
+  var allowSudo = UserDefaults.standard.object(forKey: "work.allowSudo") as? Bool ?? true {
+    didSet { if ready { UserDefaults.standard.set(allowSudo, forKey: "work.allowSudo") } }
+  }
+  var permission: String {
+    get { effectiveMode(chat) }
+    set {
+      if let chat { edit(chat.id) { $0.permissionMode = newValue } } else { defaultMode = newValue }
+    }
+  }
+  func effectiveMode(_ row: ExtremeWorkspace?) -> String {
+    let value = row?.permissionMode ?? row.flatMap { serverModes[$0.serverId] } ?? defaultMode
+    return ["readonly", "ask", "full"].contains(value) ? value : "ask"
+  }
   var locked = false
   var ready = false
   var failedToStart = false
   var mcp = [McpServer]()
+  var probing = Set<String>()
+  var failedChecks = Set<String>()
+  var skillChecks = [String: Set<String>]()
   var enabledTools = Set(UserDefaults.standard.stringArray(forKey: "enabledTools") ?? []) {
     didSet { UserDefaults.standard.set(Array(enabledTools), forKey: "enabledTools") }
   }
   var running = Set<String>()
   var loading = Set<String>()
+  static var interfaceLocale: String {
+    (UserDefaults.standard.string(forKey: "work.interfaceLanguage") ?? Locale.preferredLanguages
+      .first ?? "zh").hasPrefix("en") ? "en-US" : "zh-CN"
+  }
+  var answered = Set<String>()
   var deciding = Set<String>()
+  var copiedInChat: (owner: String, nonce: UUID)?
   var cardFailures = [String: String]()
+  var queueEditing = [String: QueuedMessage]()
+  var trayStates = [String: TraySelection]()
+  var pendingChange = [String: String]()
   var autoQueue = Set<String>()
   var connecting = Set<String>()
   @ObservationIgnored var readingPositions = [String: ReadingPosition]()
   @ObservationIgnored var expandedRows = [String: Set<String>]()
   @ObservationIgnored var servicePanels = [ServiceKey: ServicePanel]()
-  var servicePanel: ServicePanel?
-  var serviceLog: ServiceLog?
+  var selectedServicePanels = [String: ServicePanel]()
+  var selectedServiceLogs = [String: ServiceLog]()
+  var servicePanel: ServicePanel? {
+    get { selectedServicePanels[selected] }
+    set { selectedServicePanels[selected] = newValue }
+  }
+  var serviceLog: ServiceLog? {
+    get { selectedServiceLogs[selected] }
+    set { selectedServiceLogs[selected] = newValue }
+  }
   var focusedHistory: String?
   var queuedMedia = [String: [MediaPart]]()
   var budget: Int?
@@ -103,7 +160,6 @@ enum Destination: String, CaseIterable, Identifiable {
   var snapshot: AgentSnapshot? { snapshots[chat?.current?.id ?? ""] }
   @ObservationIgnored weak var messageEditor: NSTextView?
   var inputFocused = false
-  var answerDrafts = [String: (Set<String>, String, Bool)]()
   var dbReplies = [String: QueryResult]()
   var sideThreads = [String: SideThread]()
   var dbStreams = [String: String]()
@@ -149,6 +205,7 @@ enum Destination: String, CaseIterable, Identifiable {
     if ready && CommandLine.arguments.contains("--work-services") { startServiceDemo() }
   }
   func shutdown() async {
+    releaseTools()
     autoQueue.removeAll()
     demoTask?.cancel()
     for task in dbTasks.values { task.cancel() }
@@ -233,7 +290,7 @@ enum Destination: String, CaseIterable, Identifiable {
     jobs = try await runtime.call("work_automation_list").list
   }
   func newChat(_ server: Server) {
-    var row = ExtremeWorkspace(title: "新聊天", serverId: server.id)
+    var row = ExtremeWorkspace(title: "新任务", serverId: server.id)
     if !provider.isEmpty {
       row.modelChoice = ChatModel(provider: provider, model: model, effort: effort, budget: budget)
     }
@@ -250,11 +307,12 @@ enum Destination: String, CaseIterable, Identifiable {
   }
   func choose(_ id: String) {
     if selected != id { sideThreads[selected]?.stop(self) }
-    if selected != id {
-      servicePanel = nil
-      serviceLog = nil
-    }
+    if !selected.isEmpty && selected != id { paneVisibility[selected] = inspector }
+    let changed = selected != id
     selected = id
+    if changed {
+      inspector = paneVisibility[id] ?? UserDefaults.standard.bool(forKey: "work.openPane")
+    }
     focusedHistory = nil
     if let chosen = chat?.modelChoice,
       providers.contains(where: { $0.id == chosen.provider && $0.enabled })
@@ -266,6 +324,9 @@ enum Destination: String, CaseIterable, Identifiable {
     }
     inspectorExpanded = false
     selectedTab = lastTab[id] ?? (chat?.database != nil ? .database : isDemo ? .plan : .files)
+    if selectedTab == .services, let panel = servicePanel, selectedChatMatches(panel.key) {
+      focusedHistory = panel.key.turn
+    }
     if chat == nil { inspector = false }
     unread.remove(id)
     turnFocus = nil
@@ -300,13 +361,18 @@ enum Destination: String, CaseIterable, Identifiable {
     }
   }
   func remove(_ rows: [ExtremeWorkspace], clearOnly: Bool = false) {
-    guard let window = NSApp.keyWindow else { return }
+    if let row = rows.first(where: { deletionBlocked($0) }) {
+      blockedDelete = row.id
+      return
+    }
+    guard !rows.isEmpty, let window = NSApp.keyWindow else { return }
     let alert = NSAlert()
     alert.messageText =
       clearOnly ? "清空对话与附件？" : rows.count == 1 ? "删除「\(rows[0].title)」？" : "清空已结束的对话？"
-    alert.informativeText = "将删除本地对话和任务历史。此操作无法撤销。"
+    alert.informativeText =
+      clearOnly ? "将清空当前对话和附件。保留未发送的草稿、队列、任务记录和服务器文件。" : "将删除本地对话和任务历史。此操作无法撤销。"
     alert.alertStyle = .warning
-    alert.addButton(withTitle: "删除").hasDestructiveAction = true
+    alert.addButton(withTitle: clearOnly ? "清空" : "删除").hasDestructiveAction = true
     alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
     perform {
       guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
@@ -315,9 +381,16 @@ enum Destination: String, CaseIterable, Identifiable {
           current.current?.active != true, !self.loading.contains(row.id),
           !self.uploading.contains(row.id)
         else { continue }
+        if clearOnly {
+          self.clearConversation(current.id)
+          continue
+        }
         self.autoQueue.remove(row.id)
         self.sideThreads.removeValue(forKey: row.id)?.stop(self)
         self.media[row.id] = nil
+        self.queueEditing[row.id] = nil
+        self.trayStates[row.id] = nil
+        self.pendingChange[row.id] = nil
         self.dbGrants[row.id] = nil
         self.dbLastQuery[row.id] = nil
         self.dbSQL[row.id] = nil
@@ -325,8 +398,9 @@ enum Destination: String, CaseIterable, Identifiable {
         self.servicePanels = self.servicePanels.filter { $0.key.owner != row.id }
         self.readingPositions[row.id] = nil
         self.expandedRows[row.id] = nil
+        self.paneVisibility[row.id] = nil
         self.lastTab[row.id] = nil
-        self.inspectorTabs[row.id] = nil
+        self.releaseTools(row.id)
         self.composeProjects[row.id] = nil
         self.uploads[row.id] = nil
         for entry in row.queue { self.queuedMedia[entry.id] = nil }
@@ -343,14 +417,6 @@ enum Destination: String, CaseIterable, Identifiable {
             continue
           }
           try await self.runtime.call("extreme_task_delete", ["id": .string(turn.id)])
-        }
-        if clearOnly {
-          self.edit(row.id) {
-            $0.turns = []
-            $0.draft = ""
-            $0.outbox = nil
-          }
-          continue
         }
         try await self.runtime.call("extreme_native_workspace", ["id": .string(row.id)])
         self.chats.removeAll { $0.id == row.id }
@@ -399,31 +465,34 @@ enum Destination: String, CaseIterable, Identifiable {
         sessions[server.id] = id
         return id
       }
-      guard let window = NSApp.keyWindow,
-        ["host_key_unknown", "host_key_changed"].contains(status["status"].text)
-      else { break }
-      let alert = NSAlert()
-      alert.alertStyle = .warning
-      alert.messageText = status["status"] == "host_key_changed" ? "主机密钥已更改" : "首次连接此主机"
-      alert.informativeText =
-        "请通过可信渠道核对 \(status["challenge_host"].text):\(status["challenge_port"].text) 的指纹。\n\n\(status["fingerprint"].text)"
-      if !status["known_fingerprint"].text.isEmpty {
-        alert.informativeText += "\n\n原指纹\n" + status["known_fingerprint"].text
-      }
-      alert.addButton(withTitle: "取消")
-      alert.addButton(withTitle: "已核对，信任")
-      guard await alert.beginSheetModal(for: window) == .alertSecondButtonReturn else {
-        throw CancellationError()
-      }
-      try await runtime.call(
-        "known_host_trust",
-        [
-          "host": status["challenge_host"], "port": status["challenge_port"],
-          "fingerprint": status["fingerprint"], "fingerprintType": status["fingerprint_type"],
-          "trust": true,
-        ])
+      try await verifyHostIdentity(status)
     }
     throw WorkError("无法确认主机身份")
+  }
+  func verifyHostIdentity(_ status: JSON) async throws {
+    guard let window = NSApp.keyWindow,
+      ["host_key_unknown", "host_key_changed"].contains(status["status"].text)
+    else { throw WorkError("无法确认主机身份") }
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = status["status"] == "host_key_changed" ? "主机密钥已更改" : "首次连接此主机"
+    alert.informativeText =
+      "请通过可信渠道核对 \(status["challenge_host"].text):\(status["challenge_port"].text) 的指纹。\n\n\(status["fingerprint"].text)"
+    if !status["known_fingerprint"].text.isEmpty {
+      alert.informativeText += "\n\n原指纹\n" + status["known_fingerprint"].text
+    }
+    alert.addButton(withTitle: "取消")
+    alert.addButton(withTitle: "已核对，信任")
+    guard await alert.beginSheetModal(for: window) == .alertSecondButtonReturn else {
+      throw CancellationError()
+    }
+    try await runtime.call(
+      "known_host_trust",
+      [
+        "host": status["challenge_host"], "port": status["challenge_port"],
+        "fingerprint": status["fingerprint"], "fingerprintType": status["fingerprint_type"],
+        "trust": true,
+      ])
   }
   func startTurn(
     _ row: ExtremeWorkspace, input: String, resume: Bool, queued: String?, fromDraft: Bool
@@ -467,17 +536,20 @@ enum Destination: String, CaseIterable, Identifiable {
     }
     loading.insert(row.id)
     let prefs = UserDefaults.standard
+    let permission = effectiveMode(row)
     var request: Args = [
-      "reasoningEffort": .string(choice.effort), "planRequired": .bool(choice.effort == "max"),
+      "reasoningEffort": .string(choice.effort), "planRequired": .bool(resume && turn.needsPlan),
       "taskId": .string(turn.id), "serverId": .string(server.id), "server": .string(server.name),
       "workspaceId": .string(row.id), "providerId": .string(choice.provider),
       "model": .string(choice.model),
-      "permissionMode": .string(permission), "allowSudo": .bool(permission == "full"),
+      "permissionMode": .string(permission),
+      "allowSudo": .bool(allowSudo && permission != "readonly"),
       "autoApproveWrites": .bool(permission == "full"), "protectedPaths": protectedPaths,
       "backupBeforeWrite": .bool(!prefs.bool(forKey: "skipWriteBackup")),
       "backupBeforeDelete": .bool(!prefs.bool(forKey: "skipDeleteBackup")),
       "backupRetentionDays": .int(Int64(prefs.integer(forKey: "retention").nonzero ?? 30)),
-      "enabledMcpTools": .array(enabledTools.map(JSON.string)), "cwd": ".", "locale": "zh-CN",
+      "enabledMcpTools": .array(enabledTools.map(JSON.string)), "cwd": ".",
+      "locale": .string(Self.interfaceLocale),
     ]
     request["approvalTimeoutSeconds"] = .int(
       Int64(prefs.object(forKey: "approvalTimeout") as? Int ?? 300))
@@ -496,19 +568,17 @@ enum Destination: String, CaseIterable, Identifiable {
       do {
         let session = try await self.connect(server)
         request["sessionId"] = .string(session)
+        request["enabledBuiltins"] = .array(
+          row.builtins(self.skillChecks[session], input: input).map(JSON.string))
         if !resume {
-          let context = try await MemoryContext.load(
-            self.runtime, server: server.id, workspace: row.id, prompt: input)
-          var messages = row.turns.suffix(20).flatMap { turn -> [JSON] in
-            let additions = (turn.notes ?? []).filter { ["steer", "answer"].contains($0.kind) }.map
-            { $0.title + " · " + $0.detail }
-            let prompt = ([turn.prompt] + additions).joined(separator: "\n")
-            var history = [JSON.object(["role": "user", "content": .string(prompt)])]
-            if !turn.answer.isEmpty {
-              history.append(.object(["role": "assistant", "content": .string(turn.answer)]))
-            }
-            return history
-          }
+          let scope = row.requestContext(queued, fromDraft: fromDraft)
+          let memory =
+            scope.scope == .session
+            ? try await MemoryContext.load(
+              self.runtime, server: server.id, workspace: row.id, prompt: input) : ""
+          let context = [memory, scope.materialText].filter { !$0.isEmpty }.joined(
+            separator: "\n\n")
+          var messages = scope.messages(row, query: input)
           let instruction = style == "自动" ? "" : "\n用户希望本次回复采用" + style + "风格。"
           var user: Args = [
             "role": "user", "content": .string(input), "context": .string(context + instruction),
@@ -520,15 +590,19 @@ enum Destination: String, CaseIterable, Identifiable {
           messages.append(.object(user))
           request["messages"] = .array(messages)
           self.edit(row.id) { chat in
-            if chat.turns.isEmpty && chat.title == "新聊天" { chat.title = String(input.prefix(32)) }
+            if chat.turns.isEmpty && chat.customTitle != true
+              && ["新任务", "新聊天"].contains(chat.title)
+            {
+              chat.title = ExtremeWorkspace.automaticTitle(input)
+            }
             chat.turns.append(turn)
-            if fromDraft && chat.draft == row.draft { chat.draft = "" }
+
           }
         } else {
           await self.checkpoints[turn.id]?.value
           request["plan"] = turn.plan
           request["carryUsage"] = turn.usage?["cumulative"]
-          if turn.plan != nil { request["planRequired"] = true }
+          if turn.planSteps.isEmpty { request["plan"] = nil }
         }
         self.launching.insert(turn.id)
         self.snapshots.removeValue(forKey: turn.id)
@@ -538,7 +612,12 @@ enum Destination: String, CaseIterable, Identifiable {
             resume ? "ai_agent_resume" : "ai_agent_run", ["request": .object(request)],
             as: AgentSnapshot.self)
           self.accepted(row.id, queued)
-          if fromDraft && !parts.isEmpty { self.media[row.id] = nil }
+          if fromDraft {
+            self.consumeDraft(row)
+            if !parts.isEmpty {
+              self.media[row.id]?.removeAll { part in parts.contains { $0.id == part.id } }
+            }
+          }
           self.apply(first)
           self.launching.remove(turn.id)
           await self.sync(turn.id)
@@ -547,7 +626,7 @@ enum Destination: String, CaseIterable, Identifiable {
           if !resume {
             self.edit(row.id) {
               $0.turns.removeAll { $0.id == turn.id }
-              if fromDraft && $0.draft.isEmpty { $0.draft = row.draft }
+
             }
           }
           throw error
@@ -564,12 +643,27 @@ enum Destination: String, CaseIterable, Identifiable {
       guard running.contains(a.taskId),
         let i = chats.firstIndex(where: { $0.current?.id == a.taskId })
       else { return }
+      let currentIndex = chats[i].turns.count - 1
+      if let plan = a.plan { chats[i].turns[currentIndex].plan = plan }
+      if a.kind == "tool_batch_started" { chats[i].turns[currentIndex].batchOpen = true }
+      if a.kind == "tool_batch_finished" { chats[i].turns[currentIndex].batchOpen = false }
+      if a.kind == "text_delta" && ["analysis", "reasoning"].contains(a.phase ?? "") { return }
+      if a.kind == "text_delta" {
+        chats[i].turns[currentIndex].streamingText = true
+      } else if a.runtimePhase != nil
+        || ["tool_batch_started", "tool_started", "approval_required", "question_required"]
+          .contains(a.kind)
+      {
+        chats[i].turns[currentIndex].streamingText = false
+      }
       if ["tool_started", "approval_required", "question_required"].contains(a.kind),
         let index = a.stepIndex
       {
         let t = chats[i].turns.count - 1
         let prose = chats[i].turns[t].answer
-        if !prose.isEmpty {
+        if !prose.isEmpty
+          && chats[i].turns[t].preceding?.contains(where: { $0.before == index }) != true
+        {
           chats[i].turns[t].preceding =
             (chats[i].turns[t].preceding ?? []) + [StepText(before: index, text: prose)]
           chats[i].turns[t].answer = ""
@@ -636,6 +730,13 @@ enum Destination: String, CaseIterable, Identifiable {
       var turn = chats[i].current,
       (snapshots[s.taskId]?.updatedAt ?? -1) <= s.updatedAt
     else { return }
+    if let old = snapshots[s.taskId], !["running", "waiting"].contains(old.status),
+      ["running", "waiting"].contains(s.status)
+    {
+      return
+    }
+    for value in [s.pendingApproval?["callId"], s.pendingQuestion?["questionId"]].compactMap({ $0 })
+    where answered.contains(s.taskId + "/" + value.text) { return }
     if let old = snapshots[s.taskId], old.updatedAt == s.updatedAt, old.status == s.status,
       old.pendingApproval == s.pendingApproval, old.pendingQuestion == s.pendingQuestion,
       old.steps == s.steps, old.context == s.context, old.serviceLists == s.serviceLists,
@@ -643,16 +744,21 @@ enum Destination: String, CaseIterable, Identifiable {
     {
       return
     }
-    if (s.pendingApproval != nil || s.pendingQuestion != nil) && selected == chats[i].id
+    let changedCard =
+      s.pendingApproval?["callId"] != snapshots[s.taskId]?.pendingApproval?["callId"]
+      || s.pendingQuestion?["questionId"] != snapshots[s.taskId]?.pendingQuestion?["questionId"]
+    if changedCard { cardFailures[s.taskId] = nil }
+    if changedCard && (s.pendingApproval != nil || s.pendingQuestion != nil)
+      && selected == chats[i].id
       && chats[i].draft.isEmpty,
       let field = messageEditor, !field.hasMarkedText(), field.window?.firstResponder === field
     {
       field.window?.makeFirstResponder(nil)
     }
-    if let previous = snapshots[s.taskId]?.pendingQuestion?["questionId"],
-      previous != s.pendingQuestion?["questionId"]
+    if turn.questionDraft?.questionID != s.pendingQuestion?["questionId"].text
+      || s.status != "waiting"
     {
-      answerDrafts[s.taskId + "/" + previous.text] = nil
+      turn.questionDraft = nil
     }
     snapshots[s.taskId] = s
     let wasActive = turn.active
@@ -681,6 +787,12 @@ enum Destination: String, CaseIterable, Identifiable {
     let row = chats[i]
     save(row.id)
     if wasActive && !turn.active {
+      if ready, ["success", "failed"].contains(turn.status), !row.isDemo,
+        NSApp?.isActive != true || selected != row.id || page != .chat,
+        notified.insert(turn.id + "/finished").inserted
+      {
+        notify(row.title, workspace: row.id, kind: turn.status)
+      }
       if selected != row.id || page != .chat { unread.insert(row.id) }
       if turn.status == "success" { advance(row.id) } else { autoQueue.remove(row.id) }
     }
@@ -706,7 +818,10 @@ enum Destination: String, CaseIterable, Identifiable {
         try await runtime.call("extreme_task_save", ["task": .object(record)])
         if !turn.active {
           try await runtime.call("agent_task_changes_save", ["taskId": .string(s.taskId)])
-          if let observation = MemoryContext.learn(s, server: row.serverId, prompt: turn.prompt) {
+          if !UserDefaults.standard.bool(forKey: "work.memoryOff"),
+            !UserDefaults.standard.bool(forKey: "work.recoveryOff"),
+            let observation = MemoryContext.learn(s, server: row.serverId, prompt: turn.prompt)
+          {
             try await runtime.call("extreme_memory_save", ["memory": try .encode(observation)])
           }
         }
@@ -720,18 +835,21 @@ enum Destination: String, CaseIterable, Identifiable {
       && env["XCTestConfigurationFilePath"] == nil && env["XCTestBundlePath"] == nil
       && NSClassFromString("XCTestCase") == nil
   }
-  func notify(_ title: String, workspace: String) {
-    guard canNotify else { return }
+  func notify(_ title: String, workspace: String, kind: String = "approval") {
+    let prefs = UserDefaults.standard
+    guard canNotify, !prefs.bool(forKey: "work.notifyOff"),
+      !prefs.bool(forKey: "work.notifyOff." + kind)
+    else { return }
     Task {
       let center = UNUserNotificationCenter.current()
       guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
         return
       }
       let content = UNMutableNotificationContent()
-      content.title = "操作需要审批"
+      content.title = kind == "approval" ? "操作需要审批" : kind == "success" ? "任务已完成" : "任务失败"
       content.body = title
       content.userInfo = ["workspace": workspace]
-      content.sound = .default
+      if !prefs.bool(forKey: "work.mute") { content.sound = .default }
       try? await center.add(
         UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
@@ -742,13 +860,18 @@ enum Destination: String, CaseIterable, Identifiable {
     where job["status"] == "scheduled"
       && (Int64(job["dueAt"].text) ?? .max) <= Int64(Date.now.timeIntervalSince1970 * 1000)
     {
+      guard
+        let row = chats.first(where: {
+          $0.id == job["spec"]["workspaceId"].text && $0.serverId == job["spec"]["serverId"].text
+        })
+      else { continue }
       let session = sessions[job["spec"]["serverId"].text] ?? ""
       do {
         try await runtime.call(
           "work_automation_run",
           [
             "id": job["id"], "revision": job["revision"], "sessionId": .string(session),
-            "policy": policy,
+            "policy": automationPolicy(row),
           ])
       } catch { self.error = error.localizedDescription }
     }

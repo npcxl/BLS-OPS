@@ -98,7 +98,9 @@ extension Workspace {
     let task = turn.id
     let title = turn.prompt
     edit(row.id) {
-      if $0.turns.isEmpty && $0.title == "新聊天" { $0.title = String(title.prefix(42)) }
+      if $0.turns.isEmpty && $0.customTitle != true && ["新任务", "新聊天"].contains($0.title) {
+        $0.title = String(title.prefix(42))
+      }
       if let ref = uploads[row.id]?.reference, !ref.isEmpty {
         $0.draft = $0.draft.replacingOccurrences(of: ref + "\n", with: "")
       }

@@ -36,7 +36,7 @@ extension Workspace {
       servicePanels = servicePanels.filter { $0.key.owner != c.id }
       readingPositions[c.id] = nil
       expandedRows[c.id] = nil
-      servicePanel = nil
+      releaseTools(c.id)
       chats.removeAll(where: \.isDemo)
       autoQueue.remove(c.id)
       media[c.id] = nil
@@ -132,7 +132,10 @@ extension Workspace {
     }
     edit(row.id) {
       if !resume { $0.turns.append(Turn(prompt: input, model: "本地演示")) }
-      if fromDraft { $0.draft = "" }
+      if fromDraft {
+        $0.draft = ""
+        $0.draftContext?.references = []
+      }
     }
     accepted(row.id, queued)
     demoProgress(approval: false)

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct RemoteFiles: View {
   let store: Workspace
   let session: String
+  let scope: String
   @State var files = [RemoteFile]()
   @State var path = ""
   @State var busy = false
@@ -22,11 +23,11 @@ struct RemoteFiles: View {
     }.task {
       do {
         let root = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
-        if let target = store.remoteFolder, target.session == session {
+        if scope == store.selected, let target = store.remoteFolder, target.session == session {
           store.remoteFolder = nil
           load(target.path)
         } else {
-          load(root.text)
+          load(store.fileFolders[scope] ?? root.text)
         }
       } catch { store.error = error.localizedDescription }
     }
@@ -37,8 +38,10 @@ struct RemoteFiles: View {
       defer { busy = false }
       let data = try await store.runtime.call(
         "sftp_list_dir", ["sessionId": .string(session), "path": .string(folder)])
+      guard store.session == session && store.toolScope == scope else { return }
       files = try data["entries"].decode([RemoteFile].self)
       path = data["path"].text
+      store.fileFolders[scope] = path
     }
   }
 }
@@ -152,10 +155,12 @@ private struct FileList: NSViewRepresentable {
         ])
       }
       if name {
-        cell.imageView?.image = NSImage(
-          systemSymbolName: file.folder ? "folder.fill" : "doc",
-          accessibilityDescription: file.folder ? "目录" : "文件")
-        cell.imageView?.contentTintColor = file.folder ? .controlAccentColor : .secondaryLabelColor
+        let type: UTType =
+          file.folder
+          ? .folder : (UTType(filenameExtension: (file.name as NSString).pathExtension) ?? .data)
+        cell.imageView?.image = NSWorkspace.shared.icon(for: type)
+        cell.imageView?.setAccessibilityLabel(file.folder ? "目录" : "文件")
+        cell.toolTip = file.name
         cell.textField?.stringValue = file.name
       } else {
         cell.textField?.stringValue =
@@ -311,10 +316,7 @@ struct ChangesView: View {
       List(rows.indices, id: \.self) { i in
         let row = rows[i]
         Button {
-          store.perform {
-            detail = try await store.runtime.call(
-              "agent_file_change_detail", ["changeId": row["id"]])
-          }
+          store.pendingChange[store.selected] = row["id"].text
         } label: {
           HStack {
             Text(row["path"].text).lineLimit(1).truncationMode(.middle)
@@ -339,17 +341,42 @@ struct ChangesView: View {
           }.padding()
         }
       }
-    }.task(id: (store.inspectedTurn?.id ?? "") + String(store.snapshot?.updatedAt ?? 0)) {
-      guard let id = store.inspectedTurn?.id else { return }
+    }.task(id: [
+      store.selected, store.inspectedTurn?.id ?? "", store.pendingChange[store.selected] ?? "",
+      String(store.snapshot?.updatedAt ?? 0),
+    ]) {
+      let owner = store.selected
+      let change = store.pendingChange[owner]
+      guard let id = store.inspectedTurn?.id else {
+        rows = []
+        detail = .null
+        return
+      }
       do {
-        rows = try await store.runtime.call(
-          "agent_file_changes", ["workspaceId": .string(store.selected), "taskId": .string(id)]
+        let list = try await store.runtime.call(
+          "agent_file_changes", ["workspaceId": .string(owner), "taskId": .string(id)]
         ).list
-        if detail == .null, let first = rows.first {
-          detail = try await store.runtime.call(
-            "agent_file_change_detail", ["changeId": first["id"]])
+        try Task.checkCancellation()
+        guard owner == store.selected, store.inspectedTurn?.id == id,
+          change == store.pendingChange[owner]
+        else { return }
+        rows = list
+        guard let target = list.first(where: { $0["id"].text == change }) ?? list.first else {
+          detail = .null
+          return
         }
-      } catch is CancellationError {} catch { store.error = error.localizedDescription }
+        if detail["summary"]["id"] != target["id"] { detail = .null }
+        let value = try await store.runtime.call(
+          "agent_file_change_detail", ["changeId": target["id"]])
+        try Task.checkCancellation()
+        if owner == store.selected, store.inspectedTurn?.id == id,
+          change == store.pendingChange[owner]
+        {
+          detail = value
+        }
+      } catch is CancellationError {} catch {
+        if !Task.isCancelled { store.error = error.localizedDescription }
+      }
     }
   }
   var lines: [JSON] { detail["diff"]["hunks"].list.flatMap { $0["lines"].list } }
@@ -371,13 +398,13 @@ struct FileDiffLines: View {
                 .secondary)
               Text(line["newNo"].text).frame(minWidth: 24, alignment: .trailing).foregroundStyle(
                 .secondary)
-              Text(add ? "+" : del ? "−" : " ").foregroundStyle(tint)
+              Text(add ? "+" : del ? "−" : " ").foregroundStyle(tint).accessibilityLabel(
+                add ? "新增" : del ? "删除" : "未修改")
               Text(line["text"].text).fixedSize().textSelection(.enabled)
               Spacer(minLength: 2)
             }.font(.callout.monospaced()).padding(.horizontal, 5).padding(.vertical, 3)
               .frame(minWidth: area.size.width, alignment: .leading)
-              .background(tint.opacity(0.10))
-              .overlay(alignment: .leading) { tint.frame(width: 2) }
+
           }
         }
       }

@@ -12,6 +12,9 @@ import SwiftUI
   }
   enum Key: Hashable {
     case service(ServiceKey)
+    case result(String, UUID)
+    case end(String)
+    case wait(String, String)
     case approval(String, String)
     case question(String, String)
   }
@@ -40,6 +43,23 @@ import SwiftUI
       }
     }
   }
+  func feedback(_ turn: Turn, to doc: NSMutableAttributedString, co: Transcript.Coordinator) {
+    guard let store = co.store else { return }
+    insert(.end(turn.id), to: doc, co: co, revision: .string(turn.status + turn.answer)) { _ in
+      EndFeedback(store: store, turn: turn)
+    }
+  }
+  func result(_ turn: Turn, to doc: NSMutableAttributedString, co: Transcript.Coordinator) {
+    guard let store = co.store, let result = store.dbReplies[turn.id] else { return }
+    insert(.result(turn.id, result.id), to: doc, co: co) { _ in
+      QueryResultCard(store: store, result: result)
+    }
+  }
+  func wait(
+    _ turn: Turn, label: String, to doc: NSMutableAttributedString, co: Transcript.Coordinator
+  ) {
+    insert(.wait(turn.id, label), to: doc, co: co) { _ in TurnWait(label: label) }
+  }
   private func insert<Content: View>(
     _ key: Key, to doc: NSMutableAttributedString, co: Transcript.Coordinator,
     revision: JSON = .null, @ViewBuilder content: (CGFloat) -> Content
@@ -48,10 +68,7 @@ import SwiftUI
     guard used.insert(key).inserted else { return }
     let slot = slots[key] ?? Slot()
     slots[key] = slot
-    let width = max(
-      220,
-      (co.layoutWidth > 0 ? co.layoutWidth : view.bounds.width) - 2 * view.textContainerInset.width
-        - 10)
+    let width = max(220, co.columnWidth > 0 ? co.columnWidth : view.bounds.width - 10)
     if slot.host == nil || abs(width - slot.width) > 0.5 || slot.revision != revision {
       slot.revision = revision
       slot.width = width
@@ -70,7 +87,11 @@ import SwiftUI
       if let host = slot.host {
         host.rootView = body
       } else {
-        let host = NSHostingView(rootView: body)
+        let host = CardHostingView(rootView: body)
+        switch key {
+        case .approval, .question: host.decision = true
+        default: break
+        }
         host.sizingOptions = [.intrinsicContentSize]
         slot.host = host
         view.addSubview(host)
@@ -110,9 +131,78 @@ import SwiftUI
       guard index < manager.numberOfGlyphs else { continue }
       let rect = manager.lineFragmentRect(forGlyphAt: index, effectiveRange: nil)
       let frame = NSRect(
-        x: view.textContainerOrigin.x + 5, y: rect.minY + view.textContainerOrigin.y + 7,
+        x: view.textContainerOrigin.x + container.lineFragmentPadding,
+        y: rect.minY + view.textContainerOrigin.y + 7,
         width: slot.width, height: slot.height)
       slot.host?.frame = frame
     }
   }
+}
+
+// SwiftUI keyboard equivalents normally match throughout a window. Keep decision
+// keys local to this card, including when AppKit has a field editor or sheet up.
+@MainActor final class CardHostingView: NSHostingView<AnyView> {
+  var decision = false
+  weak var handler: DecisionKeys.Target?
+  override var acceptsFirstResponder: Bool { decision || super.acceptsFirstResponder }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    guard decision else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let window = self.window, window.attachedSheet == nil,
+        window.firstResponder === window, !self.isHiddenOrHasHiddenAncestor
+      else { return }
+      window.makeFirstResponder(self)
+    }
+  }
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if decision {
+      guard let window, window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor,
+        let view = window.firstResponder as? NSView,
+        view === self || view.isDescendant(of: self),
+        !(view is NSTextView), !event.isARepeat
+      else { return false }
+    }
+    if decision, let handler {
+      let flags = event.modifierFlags.intersection([.command, .control, .shift, .option])
+      if flags == .command || flags == .control {
+        if [36, 76].contains(event.keyCode) { return handler.handle(.submit) }
+      } else if flags.isEmpty {
+        if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(n) {
+          return handler.handle(.choice(n - 1))
+        }
+        if event.keyCode == 53 { return handler.handle(.escape) }
+        if event.keyCode == 125 || event.keyCode == 126 {
+          return handler.handle(.move(event.keyCode == 125 ? 1 : -1))
+        }
+      }
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+}
+
+struct DecisionKeys: NSViewRepresentable {
+  enum Action {
+    case choice(Int)
+    case move(Int)
+    case submit, escape
+  }
+  let handle: (Action) -> Bool
+  final class Target: NSView {
+    var handle: (Action) -> Bool = { _ in false }
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      var current = superview
+      while let view = current {
+        if let host = view as? CardHostingView {
+          host.handler = self
+          break
+        }
+        current = view.superview
+      }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+  func makeNSView(context: Context) -> Target { Target() }
+  func updateNSView(_ view: Target, context: Context) { view.handle = handle }
 }

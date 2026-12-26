@@ -6,11 +6,12 @@ struct NewChat: View {
   @State var query = ""
   @State var entry = ServerEntry()
   @State var issue = ""
+  @State private var tested = false
   @State var saving = false
   @State var addingDatabase = false
   @State var addingServer = false
   @State var databases = false
-  @FocusState private var searching: Bool
+  @State private var searching = false
   @State var databaseID = ""
   var profile: JSON? { store.databaseList.first { $0["id"].text == databaseID } }
   var server: Server? { store.servers.first { $0.id == serverID } }
@@ -22,44 +23,47 @@ struct NewChat: View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 14) {
         Text(databases ? "选择数据库" : "选择服务器").font(.headline)
-        TextField(databases ? "搜索数据库…" : "搜索服务器…", text: $query).textFieldStyle(.roundedBorder)
-          .focused($searching)
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 6) {
-            if !databases {
-              ForEach(store.servers.filter { match($0.name + " " + $0.host) }) { item in
-                Button {
-                  serverID = item.id
-                  databaseID = ""
-                  addingServer = false
-                  issue = ""
-                } label: {
-                  choice(
-                    item.name, item.username + "@" + item.host + ":" + String(item.port),
-                    "server.rack", serverID == item.id)
-                }.buttonStyle(.plain)
-                  .simultaneousGesture(
-                    TapGesture(count: 2).onEnded { if !saving { connect(item, create: true) } })
-              }
-            } else {
-              ForEach(store.databaseList.indices, id: \.self) { i in
-                let item = store.databaseList[i]
-                if match(item["name"].text + " " + item["engine"].text) {
-                  Button {
-                    databaseID = item["id"].text
-                    serverID = ""
-                    addingServer = false
-                    issue = ""
-                  } label: {
-                    choice(
-                      item["name"].text, item["engine"].text.uppercased(), "cylinder",
-                      databaseID == item["id"].text)
-                  }.buttonStyle(.plain)
-                }
+        WorkSearchField(
+          databases ? "搜索数据库" : "搜索服务器", text: $query, focus: $searching,
+          cancel: { if !saving { store.creating = false } })
+        let servers = store.servers.filter { match($0.name + " " + $0.host) }
+        let profiles = store.databaseList.filter {
+          match($0["name"].text + " " + $0["engine"].text)
+        }
+        .map { (id: $0["id"].text, item: $0) }
+        List(selection: selection) {
+          if !databases {
+            ForEach(servers) { item in
+              choice(
+                item.name, item.username + "@" + item.host + ":" + String(item.port), "server.rack"
+              )
+              .tag(item.id)
+            }
+          } else {
+            ForEach(profiles, id: \.id) { profile in
+              choice(
+                profile.item["name"].text, profile.item["engine"].text.uppercased(), "cylinder"
+              )
+              .tag(profile.id)
+            }
+          }
+        }.listStyle(.sidebar).scrollContentBackground(.hidden)
+          .accessibilityLabel(databases ? "数据库列表" : "服务器列表")
+          .contextMenu(forSelectionType: String.self) { _ in
+          } primaryAction: { ids in
+            guard !saving, !databases, let id = ids.first,
+              let item = servers.first(where: { $0.id == id })
+            else { return }
+            connect(item, create: true)
+          }
+          .overlay {
+            if !query.isEmpty && (databases ? profiles.isEmpty : servers.isEmpty) {
+              VStack {
+                Text("没有匹配结果").foregroundStyle(.secondary)
+                Button("清除筛选") { query = "" }
               }
             }
           }
-        }
         Group {
           Button("新增服务器", systemImage: "plus") {
             entry = ServerEntry()
@@ -84,50 +88,48 @@ struct NewChat: View {
             store.creating = false
             store.startDemo()
           }
-        }.buttonStyle(.plain).foregroundStyle(.secondary)
-      }.padding(15).frame(width: 275).disabled(saving)
+        }.buttonStyle(.borderless)
+      }.padding(15).frame(width: WorkLayout.sidebar).disabled(saving)
       VStack(alignment: .leading, spacing: 14) {
         HStack {
           Text("新建任务").font(.title3.weight(.semibold))
           Spacer()
-          Button("取消", systemImage: "xmark") { store.creating = false }.buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction).disabled(saving)
+          if !addingServer && server == nil && profile == nil {
+            Button("取消") { store.creating = false }.keyboardShortcut(.cancelAction).disabled(saving)
+          }
         }.padding(.bottom, 6)
-        Spacer(minLength: 0)
+        if !canStart && !addingServer { Spacer(minLength: 0) }
         VStack(alignment: .leading, spacing: 14) {
           if !addingServer && server == nil && profile == nil {
-            VStack(spacing: 14) {
-              Image(systemName: databases ? "cylinder" : "server.rack").font(.system(size: 25))
-                .foregroundStyle(.secondary)
-              Text(databases ? "选择数据库" : "选择服务器").foregroundStyle(.secondary)
-              if (!databases && store.servers.isEmpty) || (databases && store.databaseList.isEmpty)
-              {
+            ContentUnavailableView {
+              Label(
+                databases ? "选择数据库" : "选择服务器", systemImage: databases ? "cylinder" : "server.rack")
+            } actions: {
+              if databases ? store.databaseList.isEmpty : store.servers.isEmpty {
                 Button(databases ? "添加数据库" : "新增服务器", systemImage: "plus") {
                   if databases { addingDatabase = true } else { addingServer = true }
                 }
-              } else {
-                Button("取消") { store.creating = false }
               }
-            }.frame(maxWidth: .infinity)
+            }
           } else if let p = profile {
             Label(p["name"].text, systemImage: "cylinder").font(.title2.bold())
             LabeledContent("引擎", value: p["engine"].text.uppercased())
             LabeledContent("数据库", value: p["default_database"].text)
             Text("查询前会显示原文供你确认。默认只在本机展示结果，可逐次授权模型分析样本。").foregroundStyle(.secondary)
           } else if let server {
-            Label(server.name, systemImage: "server.rack").font(.title2.bold())
-            LabeledContent("主机地址", value: server.host)
-            LabeledContent("SSH 端口", value: String(server.port))
-            LabeledContent("用户名", value: server.username)
-            if server.credential_id == nil {
-              Label("使用一次性认证，重连时需要重新提供密码或私钥", systemImage: "key").font(.callout)
+            Text(server.name).font(.headline)
+            GroupBox {
+              VStack(spacing: 18) {
+                LabeledContent("主机", value: server.host)
+                LabeledContent("端口", value: String(server.port))
+                LabeledContent("用户名", value: server.username)
+              }.padding(12).frame(maxWidth: .infinity)
             }
-            Text("创建时连接服务器。首次连接请核对主机指纹。").foregroundStyle(.secondary)
             HStack {
               if let session = store.sessions[server.id] {
                 Button("断开连接") { disconnect(server, session) }
               } else {
-                Button("测试连接") { connect(server, create: false) }
+                Button("测试连接") { test(server) }
                 Button("编辑服务器") { edit(server) }
               }
             }.disabled(saving)
@@ -139,8 +141,9 @@ struct NewChat: View {
               .title2.bold())
             ServerFields(store: store, entry: $entry, issue: $issue).disabled(saving)
           }
+          if tested { Label("连接测试通过", systemImage: "checkmark.circle").foregroundStyle(.green) }
           if !issue.isEmpty {
-            ScrollView { Text(issue).foregroundStyle(.red).textSelection(.enabled) }.frame(
+            ScrollView { WorkIssue(issue).textSelection(.enabled) }.frame(
               maxHeight: 90)
           }
           HStack {
@@ -148,20 +151,31 @@ struct NewChat: View {
               ProgressView().controlSize(.small)
               Text("正在连接…")
             }
+            if addingServer { Button("测试连接") { test(nil) }.disabled(saving || !entry.valid) }
             Spacer()
             if profile != nil || server != nil || addingServer {
+              Button("取消") { store.creating = false }.keyboardShortcut(.cancelAction).disabled(
+                saving)
               Button(addingServer ? "保存并新建任务" : "新建任务") { create() }.keyboardShortcut(
                 .defaultAction
               ).disabled(saving || !canStart)
             }
           }
-        }.frame(maxWidth: 550).frame(maxWidth: .infinity)
+        }.frame(maxWidth: 680).frame(maxWidth: .infinity)
         Spacer(minLength: 0)
       }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor)).clipShape(
-          UnevenRoundedRectangle(topLeadingRadius: 14))
+        .background(Color(nsColor: .windowBackgroundColor))
     }
-    .onAppear { searching = true }
+    .onAppear {
+      searching = true
+      if let id = store.editingServer, let target = store.servers.first(where: { $0.id == id }) {
+        store.editingServer = nil
+        edit(target)
+      }
+    }
+    .onChange(of: serverID) { _, _ in tested = false }
+    .onChange(of: addingServer) { _, _ in tested = false }
+    .onChange(of: entry) { _, _ in tested = false }
     .sheet(isPresented: $addingDatabase) {
       ConnectionForm(store: store) {
         store.perform {
@@ -177,19 +191,30 @@ struct NewChat: View {
       }
     }
   }
-  func choice(_ name: String, _ detail: String, _ icon: String, _ chosen: Bool) -> some View {
-    HStack(spacing: 9) {
-      Image(systemName: icon).foregroundStyle(.secondary)
-      VStack(alignment: .leading, spacing: 3) {
+  private var selection: Binding<String?> {
+    Binding(
+      get: {
+        let id = databases ? databaseID : serverID
+        return id.isEmpty ? nil : id
+      },
+      set: { id in
+        guard !saving, let id else { return }
+        serverID = databases ? "" : id
+        databaseID = databases ? id : ""
+        addingServer = false
+        issue = ""
+      })
+  }
+  func choice(_ name: String, _ detail: String, _ icon: String) -> some View {
+    Label {
+      VStack(alignment: .leading) {
         Text(name).lineLimit(1)
-        Text(detail).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+        Text(detail).font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(1)
           .truncationMode(.middle)
       }
-      Spacer(minLength: 0)
-      if chosen { Image(systemName: "checkmark").foregroundStyle(.tint) }
-    }.padding(7).background(
-      chosen ? Color.accentColor.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 7)
-    ).contentShape(Rectangle())
+    } icon: {
+      Image(systemName: icon)
+    }.help(name + "\n" + detail)
   }
   func restoreDraft() {
     if !store.initialDraft.isEmpty {
@@ -251,6 +276,49 @@ struct NewChat: View {
         if store.sessions[server.id] == session { store.sessions[server.id] = nil }
         issue = ""
       } catch { issue = error.localizedDescription }
+    }
+  }
+  func test(_ server: Server?) {
+    saving = true
+    tested = false
+    issue = ""
+    Task {
+      defer { saving = false }
+      do {
+        let draft: JSON
+        if let server {
+          if server.credential_id != nil {
+            draft = .null
+          } else {
+            let login = try await SSHLogin.ask(server: server, runtime: store.runtime)
+            let record = try await store.runtime.call("server_get", ["id": .string(server.id)])
+            var fields: Args = [
+              "host": .string(server.host), "port": .int(Int64(server.port)),
+              "username": .string(server.username), "proxyJumpId": record["proxy_jump_id"],
+            ]
+            try login.apply(to: &fields)
+            draft = .object(fields)
+          }
+        } else {
+          draft = try entry.connectionDraft()
+        }
+        let id = server?.id ?? entry.id
+        for _ in 0..<3 {
+          let response = try await store.runtime.call(
+            "server_test_connection",
+            ["serverId": id.isEmpty ? .null : .string(id), "draft": draft])
+          let host = server?.host ?? draft["host"].text
+          guard response["host"].text == host,
+            response["port"].text == String(server?.port ?? entry.port)
+          else { throw WorkError("连接目标已变化，请重新核对。") }
+          if response["status"] == "connected" {
+            tested = true
+            return
+          }
+          try await store.verifyHostIdentity(response)
+        }
+        throw WorkError("无法确认主机身份")
+      } catch is CancellationError { issue = "已取消连接。" } catch { issue = error.localizedDescription }
     }
   }
   func connect(_ server: Server?, create: Bool) {

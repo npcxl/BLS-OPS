@@ -4,8 +4,12 @@ import UniformTypeIdentifiers
 struct Composer: View {
   @Bindable var store: Workspace
   let row: ExtremeWorkspace
-  @State var dragging = false
+  let metrics: WorkChatMetrics
+  @State private var blockedDraft: String?
+  @AppStorage("work.sendWithCommand") private var sendWithCommand = false
   @State var usage = false
+  @State private var choosingModel = false
+  @State private var configure: ProviderPreset?
   var active: Bool { row.current?.active == true }
   var queue: Bool {
     store.shouldQueue(row, option: false, hasMedia: store.media[row.id]?.isEmpty == false)
@@ -13,81 +17,86 @@ struct Composer: View {
   var welcome: Bool { row.id == "welcome" }
   var disconnected: Bool { !welcome && !row.isDemo && row.database == nil && store.session == nil }
   var busy: Bool { store.loading.contains(row.id) || store.uploading.contains(row.id) }
-  var empty: Bool { row.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  var empty: Bool {
+    row.context.references.isEmpty
+      && row.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
   var sendLabel: String { active ? (queue ? "完成后发送" : "补充给当前任务") : "发送" }
+  var reconnecting: Bool { !welcome && store.connecting.contains(row.serverId) }
+  var hasContent: Bool { !empty || store.media[row.id]?.isEmpty == false }
+  var blockedReason: String {
+    if welcome { return "未连接服务器：请先选择或添加一台服务器后再发送。" }
+    return "服务器未连接：请先重新连接服务器后再发送。"
+  }
+  func send(alternate: Bool = false) {
+    // AppKit can deliver Return in the same run loop as insertText.
+    // The rendered row may still contain the previous draft at that point.
+    let current = store.chat
+    guard welcome ? current == nil : current?.id == row.id, !busy, !reconnecting else { return }
+    guard
+      !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || current?.context.references.isEmpty == false || store.media[row.id]?.isEmpty == false
+    else { return }
+    if welcome || disconnected {
+      blockedDraft = store.draft
+      return
+    }
+    store.submit(alternate: current?.current?.active == true && alternate && !store.pending)
+  }
   var body: some View {
-    VStack(spacing: 8) {
-      if disconnected {
-        HStack {
-          Label(store.server == nil ? "服务器已删除" : "服务器未连接", systemImage: "bolt.slash")
-            .foregroundStyle(.secondary)
-          Spacer()
-          if let server = store.server {
-            Button(store.connecting.contains(server.id) ? "连接中…" : "重新连接") {
-              guard store.connecting.insert(server.id).inserted else { return }
-              store.perform {
-                defer { store.connecting.remove(server.id) }
-                _ = try await store.connect(server)
-              }
-            }.disabled(store.connecting.contains(server.id))
-          }
-          if store.providers.allSatisfy({ !$0.enabled }) {
-            SettingsLink { Label("配置模型", systemImage: "cpu") }
-          }
-        }.controlSize(.small)
-      }
-      AttachmentShelf(store: store, row: row)
-      ZStack(alignment: .topLeading) {
-        if row.draft.isEmpty {
-          Text(
-            store.pending
-              ? "可以继续输入，当前任务完成后发送…"
-              : active
-                ? (queue ? "排队发送下一条消息…" : "补充给当前任务…")
-                : row.isDemo ? "输入消息体验本地演示…" : "描述要做什么，或把文件拖到这里"
-          )
-          .font(.system(size: 14)).foregroundStyle(.secondary).padding(.leading, 5).padding(.top, 2)
-          .allowsHitTesting(false)
+    GroupBox {
+      VStack(spacing: WorkChatMetrics.toolGap) {
+        if blockedDraft == row.draft && (welcome || disconnected) && !reconnecting {
+          Text(blockedReason).font(.callout).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        MessageInput(
-          text: $store.draft, store: store,
-          servers: row.isDemo ? ["演示服务器"] : store.servers.map(\.name),
-          welcome: welcome || row.turns.isEmpty
-        ) {
-          guard !disconnected else { return }
-          if welcome {
-            store.creating = true
-            return
+        AttachmentShelf(store: store, row: row)
+        if !row.context.references.isEmpty { ReferenceStrip(store: store, row: row) }
+        ZStack(alignment: .topLeading) {
+          if row.draft.isEmpty {
+            Text(
+              row.database != nil
+                ? "描述数据库运维需求…"
+                : store.connecting.contains(row.serverId)
+                  ? "连接恢复后即可输入，草稿已保留" : row.isDemo ? "输入消息体验本地演示…" : "描述要做什么，或把文件拖到这里"
+            )
+            .font(.body).foregroundStyle(Color(nsColor: .placeholderTextColor)).padding(.top, 2)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
           }
-          store.submit(
-            alternate: NSApp.currentEvent?.modifierFlags.contains(.option) == true
-              && !store.pending)
-        }.disabled(busy)
-      }
-      GeometryReader { proxy in
-        toolbar(compact: proxy.size.width < 515)
-      }.frame(height: 25)
-    }.padding(12)
-      .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 15))
-      .overlay(
-        RoundedRectangle(cornerRadius: 15).strokeBorder(
-          dragging ? Color.accentColor : Color(nsColor: .separatorColor),
-          lineWidth: store.inputFocused ? 1.6 : 1)
-      )
-      .shadow(color: .black.opacity(0.045), radius: 5, y: 2)
-      .dropDestination(for: URL.self) { urls, _ in
-        guard !welcome, !row.isDemo, row.database == nil, !busy, !urls.isEmpty,
-          urls.allSatisfy(\.isFileURL)
-        else { return false }
-        store.confirmUpload(urls, row: row)
-        return true
-      } isTargeted: {
-        dragging = $0
-      }
-      .padding(.horizontal, 18).padding(.top, 6).padding(.bottom, 14)
+          MessageInput(
+            text: $store.draft, store: store,
+            welcome: metrics.welcome, maxRows: metrics.maxRows
+          ) {
+            send(alternate: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
+          }.disabled(busy || reconnecting)
+            .help(sendWithCommand ? "⌘↩ 发送，↩ 换行" : "↩ 发送，⇧↩ 换行")
+        }
+        GeometryReader { proxy in
+          toolbar(compact: proxy.size.width < 515)
+        }.frame(height: WorkChatMetrics.toolbar)
+      }.padding(WorkChatMetrics.editorInset)
+        .background {
+          Color.clear.contentShape(Rectangle()).onTapGesture {
+            guard !busy, !reconnecting, let field = store.messageEditor, !field.hasMarkedText()
+            else { return }
+            field.window?.makeFirstResponder(field)
+          }
+        }
+    }
+    .onChange(of: store.session) { blockedDraft = nil }
+    .onChange(of: row.draft) { if row.draft != blockedDraft { blockedDraft = nil } }
+    .dropDestination(for: URL.self) { urls, _ in
+      guard !welcome, !row.isDemo, row.database == nil, !busy, !urls.isEmpty,
+        urls.allSatisfy(\.isFileURL)
+      else { return false }
+      store.confirmUpload(urls, row: row)
+      return true
+    }
+    .padding(.bottom, metrics.bottom)
   }
   func toolbar(compact: Bool) -> some View {
-    HStack(spacing: 10) {
+    HStack(spacing: compact ? 3 : 4) {
       Menu {
         if welcome || row.isDemo {
           Button("新建任务", systemImage: "plus") { store.creating = true }
@@ -105,79 +114,46 @@ struct Composer: View {
         }
         Button("MCP 工具 · \(store.enabledTools.count) 已启用") { store.page = .mcp }
       } label: {
-        Image(systemName: "plus").font(.system(size: 15))
-      }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).help("添加附件与工具")
-        .disabled(busy)
+        Label("添加附件与工具", systemImage: "plus").labelStyle(.iconOnly)
+      }.menuStyle(.borderlessButton).fixedSize().frame(minWidth: 28, minHeight: 28).help(
+        "添加附件与工具"
+      )
+      .disabled(busy)
       modelPicker(compact: compact)
-      Button("任务工具", systemImage: "square.stack.3d.up") { store.taskTools = true }
-        .labelStyle(.iconOnly).buttonStyle(.plain).help("任务工具")
-      Menu {
-        Menu("上下文预算") {
-          ForEach([0, 16384, 32768, 65536, 131072, 262144], id: \.self) { n in
-            Button(((store.budget ?? 0) == n ? "✓  " : "") + (n == 0 ? "自动" : "\(n/1024)K")) {
-              store.budget = n == 0 ? nil : n
-              store.saveChoice()
-            }
-          }
-        }
-        Divider()
-        ForEach(["auto", "low", "medium", "high", "max"], id: \.self) { key in
-          Button((store.effort == key ? "✓  " : "") + effortLabel(key)) {
-            store.effort = key
-            store.saveChoice()
-          }
-        }
-      } label: {
-        Image(systemName: store.effort == "max" ? "list.bullet.clipboard.fill" : "brain")
-      }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 21).help(
-        "思考强度 · " + effortLabel(store.effort))
-      Spacer(minLength: 1)
-      if store.pending {
-        HStack(spacing: 3) {
-          Image(systemName: "exclamationmark.triangle")
-          if !compact { Text("等待确认").font(.caption) }
-        }.foregroundStyle(.orange)
+      Button("任务工具", systemImage: "point.3.connected.trianglepath.dotted") {
+        store.taskTools = true
       }
+      .labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 28, minHeight: 28).help(
+        "任务工具")
+      Spacer(minLength: 1)
       if row.database != nil {
         DatabasePermissions(store: store, row: row)
       } else {
         Menu {
-          Button("只读") { store.permission = "readonly" }
-          Button("按需确认") { store.permission = "ask" }
-          Button("完全访问") { store.permission = "full" }
+          Picker("权限模式", selection: $store.permission) {
+            Text("只读").tag("readonly")
+            Text("按需确认").tag("ask")
+            Text("完全访问").tag("full")
+          }.pickerStyle(.inline)
+          Divider()
+          Button("管理权限", systemImage: "lock") { store.navigate(.permissions) }
         } label: {
-          HStack(spacing: 4) {
+          HStack(spacing: 5) {
             Image(systemName: store.permission == "full" ? "lock.open" : "shield")
             if !compact {
               Text(store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
-                .font(.callout)
-            }
-            Image(systemName: "chevron.down").font(.system(size: 9))
-          }
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("权限模式")
-      }
-      if let context = store.snapshot?.context ?? row.current?.usage {
-        Button {
-          usage.toggle()
-        } label: {
-          let ratio =
-            (Double(context["used"].text) ?? 0) / max(1, Double(context["budget"].text) ?? 1)
-          HStack(spacing: 5) {
-            ZStack {
-              Circle().stroke(.tertiary, lineWidth: 2.5)
-              Circle().trim(from: 0, to: min(1, ratio)).stroke(Color.accentColor, lineWidth: 2.5)
-                .rotationEffect(.degrees(-90))
-            }.frame(width: 14, height: 14)
-            if !compact {
-              Text(ratio, format: .percent.precision(.fractionLength(0))).font(.caption)
+                .font(.body)
             }
           }
-        }.buttonStyle(.plain).help("上下文用量").popover(isPresented: $usage) {
-          UsageDetails(context: context).padding(16).frame(width: 240)
-        }
+        }.menuStyle(.borderlessButton).fixedSize()
+          .help("权限模式").accessibilityLabel("权限模式")
+          .accessibilityValue(
+            store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
       }
       if active {
-        if !store.pending && row.database == nil && row.current?.deployment != true {
+        if store.queueConstraint(
+          row, hasMedia: store.media[row.id]?.isEmpty == false, hasMaterial: row.context.hasMaterial
+        ) == nil {
           Menu {
             Button("补充给当前任务") { store.edit(row.id) { $0.queueWhileBusy = false } }
             Button("完成后发送") { store.edit(row.id) { $0.queueWhileBusy = true } }
@@ -185,52 +161,160 @@ struct Composer: View {
             Image(
               systemName: queue
                 ? "text.line.first.and.arrowtriangle.forward" : "arrow.turn.up.left")
-          }.menuStyle(.borderlessButton).frame(width: 33).help(sendLabel + " · ⌥↩ 立即补充")
+          }.menuStyle(.borderlessButton).frame(width: 33).accessibilityLabel("运行中发送方式")
+            .accessibilityValue(sendLabel).help(sendLabel + " · ⌥↩ 立即补充")
         }
+      }
+      Group {
+        let context = store.snapshot?.context ?? row.current?.usage ?? .null
+        let meter = ContextReading(context)
+        let provider = store.providers.first { $0.id == store.provider }
+        let options = ContextBudget.options(provider?.context_budgets ?? [])
+        Button {
+          usage.toggle()
+        } label: {
+          HStack(spacing: 4) {
+            if meter.budget > 0 {
+              Label {
+                Text(meter.percent).monospacedDigit()
+              } icon: {
+                Image(systemName: meter.symbol).foregroundStyle(meter.tint)
+              }.fixedSize()
+            } else {
+              Image(systemName: "gauge.with.dots.needle.0percent")
+            }
+          }.frame(minWidth: 32, minHeight: 28).contentShape(Rectangle())
+        }.buttonStyle(.borderless).accessibilityLabel("上下文用量").accessibilityValue(meter.summary)
+          .help(meter.budget == 0 && active ? "正在计算上下文用量…" : meter.summary).popover(
+            isPresented: $usage
+          ) {
+            VStack(alignment: .leading, spacing: 10) {
+              if meter.budget > 0 {
+                UsageDetails(context: context)
+              } else {
+                Text(active ? "正在计算上下文用量…" : "暂无上下文用量").foregroundStyle(.secondary)
+              }
+              Divider()
+              if !welcome {
+                Picker(
+                  "上下文范围",
+                  selection: Binding(
+                    get: { row.context.scope },
+                    set: { scope in
+                      store.edit(row.id) {
+                        var options = $0.context
+                        options.scope = scope
+                        $0.draftContext = options
+                      }
+                    })
+                ) {
+                  ForEach(HistoryScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if row.context.scope == .picked {
+                  if store.availableMaterials.isEmpty {
+                    Text("当前没有可选材料").foregroundStyle(.secondary)
+                  } else {
+                    Menu("选择材料") {
+                      ForEach(store.availableMaterials) { item in
+                        Button(item.label) { store.reference(item) }
+                      }
+                    }
+                  }
+                }
+              }
+              if !options.isEmpty {
+                Picker(
+                  "上下文长度",
+                  selection: Binding(
+                    get: { ContextBudget.match(store.budget, in: options) ?? 0 },
+                    set: {
+                      store.budget = $0 == 0 ? nil : $0
+                      store.saveChoice()
+                    }
+                  )
+                ) {
+                  Text(
+                    (provider?.context_window ?? 0) > 0
+                      ? "自动 · " + ContextBudget.label(provider?.context_window ?? 0) : "自动"
+                  ).tag(0)
+                  ForEach(options, id: \.self) { n in Text(ContextBudget.label(n)).tag(n) }
+                }
+              }
+              if !active && !busy {
+                Divider()
+                Button("新开干净上下文") {
+                  usage = false
+                  store.creating = true
+                }
+                if !row.isDemo && !welcome
+                  && (!row.turns.isEmpty || !row.context.references.isEmpty
+                    || store.media[row.id]?.isEmpty == false || store.uploads[row.id] != nil)
+                {
+                  Button("清空对话", role: .destructive) {
+                    usage = false
+                    Task { @MainActor in
+                      await Task.yield()
+                      guard row.id == store.selected else { return }
+                      store.remove([row], clearOnly: true)
+                    }
+                  }
+                }
+              }
+            }.padding(16).frame(width: 296)
+          }
+      }
+      if active {
         Button("停止", systemImage: "stop.circle.fill") { store.decide("cancel") }.labelStyle(
           .iconOnly
-        ).font(.system(size: 23)).buttonStyle(.plain)
+        ).buttonStyle(.borderless).imageScale(.large).controlSize(.large)
           .help("停止任务").disabled(store.deciding.contains(row.current?.id ?? ""))
       }
       if busy {
         ProgressView().controlSize(.small)
-      } else if !active || !empty || store.media[row.id]?.isEmpty == false {
+      } else if !active || (hasContent && !disconnected && !reconnecting) {
         Button(
           sendLabel, systemImage: active && queue ? "plus.circle.fill" : "arrow.up.circle.fill"
         ) {
-          if welcome { store.creating = true } else { store.submit() }
-        }.font(.system(size: 23)).buttonStyle(.plain).labelStyle(.iconOnly)
-          .disabled(disconnected || (empty && store.media[row.id]?.isEmpty != false)).help(
-            sendLabel)
+          send()
+        }.buttonStyle(.borderless).labelStyle(.iconOnly).imageScale(.large).controlSize(.large)
+          .disabled(!hasContent || reconnecting || disconnected || welcome)
+          .help(disconnected || welcome ? blockedReason : sendLabel)
       }
-    }.controlSize(.small)
+    }
   }
   func modelPicker(compact: Bool) -> some View {
-    Menu {
-      ForEach(store.providers.filter(\.enabled)) { provider in
-        ForEach(
-          provider.model_ids?.isEmpty == false ? provider.model_ids! : [provider.model], id: \.self
-        ) { m in
-          Button(provider.name + " · " + m) {
-            store.provider = provider.id
-            store.model = m
-            store.saveChoice()
-          }
+    let selected = store.providers.first { $0.id == store.provider }
+    let title = row.isDemo ? "本地演示" : store.model.isEmpty ? "选择模型" : ModelDisplay.name(store.model)
+    return Button {
+      choosingModel = true
+    } label: {
+      HStack(spacing: 6) {
+        if let icon = ModelSource.preset(for: selected?.base_url ?? "")?.icon {
+          ProviderBadge(icon: icon, size: 16)
+        } else {
+          Image(systemName: "cpu")
+        }
+        Text(title.shortened(to: compact ? 60 : 154, font: .preferredFont(forTextStyle: .body)))
+          .lineLimit(1).truncationMode(.middle)
+      }.frame(minHeight: 28).contentShape(Rectangle())
+    }.buttonStyle(.borderless).accessibilityIdentifier("work.modelPicker").help("切换模型 · " + title)
+      .accessibilityLabel("选择模型").accessibilityValue(title)
+      .popover(isPresented: $choosingModel, arrowEdge: .top) {
+        QuickModelPicker(store: store) { preset in
+          choosingModel = false
+          configure = preset
         }
       }
-      Divider()
-      SettingsLink { Text("管理模型…") }
-    } label: {
-      HStack(spacing: 4) {
-        Image(systemName: "cpu")
-        Text(row.isDemo ? "本地演示" : store.model.isEmpty ? "选择模型" : store.model)
-          .lineLimit(1).truncationMode(.middle).frame(maxWidth: compact ? 68 : 144)
-        Image(systemName: "chevron.down").font(.system(size: 9))
+      .sheet(item: $configure) { preset in
+        VStack {
+          HStack {
+            Text("添加模型").font(.headline)
+            Spacer()
+            Button("完成") { configure = nil }.keyboardShortcut(.cancelAction)
+          }
+          ModelsSettings(store: store, preset: preset, selectAfterSave: true)
+        }.padding(18).frame(width: 580, height: 490)
       }
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("切换模型")
-  }
-  func effortLabel(_ k: String) -> String {
-    ["auto": "自动", "low": "低", "medium": "中", "high": "高", "max": "MAX · 先制定计划"][k] ?? k
   }
 }
 

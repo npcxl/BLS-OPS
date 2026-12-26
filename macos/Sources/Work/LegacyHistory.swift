@@ -153,7 +153,7 @@ struct LegacyHistoryView: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("导入旧版 Work 对话").font(.title2.bold())
       Text("复制本机历史消息、草稿、计划和可用的操作记录。旧任务不会重新运行。未匹配到原连接的对话仅供查阅。").foregroundStyle(.secondary)
-      TextField("搜索对话或服务器", text: $query)
+      WorkSearchField("搜索对话或服务器", text: $query)
       List(selection: $selected) {
         ForEach(
           sources.filter {
@@ -179,7 +179,7 @@ struct LegacyHistoryView: View {
           ContentUnavailableView("没有可导入的旧版对话", systemImage: "clock")
         }
       }.disabled(busy)
-      if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+      if !issue.isEmpty { WorkIssue(issue) }
       HStack {
         Button("全选") {
           selected = Set(

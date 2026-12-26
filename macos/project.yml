@@ -24,7 +24,12 @@ targets:
   BLSWork:
     type: application
     platform: macOS
-    sources: [Sources/Work, ../src-tauri/icons/icon.icns]
+    sources:
+      - Sources/Work
+      - ../src-tauri/icons/icon.icns
+      - path: ../src/assets/ai-logos
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.npcxl.blswork

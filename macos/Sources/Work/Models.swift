@@ -81,6 +81,8 @@ struct Provider: Codable, Identifiable, Sendable {
   let id, name, model, base_url: String
   let enabled, is_default: Bool
   let model_ids: [String]?
+  var context_window: Int?
+  var context_budgets: [Int]?
 }
 struct ExtremeWorkspace: Codable, Identifiable, Sendable {
   var id = "native-" + UUID().uuidString
@@ -93,9 +95,13 @@ struct ExtremeWorkspace: Codable, Identifiable, Sendable {
   var draft = ""
   var database: DatabaseTarget?
   var preference: String?
+  var customTitle: Bool?
+  var permissionMode: String?
   var queueWhileBusy: Bool?
+  var disabledSkills: Set<String>?
   var modelChoice: ChatModel?
 
+  var draftContext: RequestContext?
   var outbox: [QueuedMessage]?
   var queue: [QueuedMessage] { outbox ?? [] }
   var isDemo: Bool { id == "local-walkthrough" }
@@ -118,9 +124,11 @@ struct Turn: Codable, Sendable, Identifiable {
   var finished: Int64?
   var notes: [TurnNote]?
   var preceding: [StepText]?
+  var planRequired, streamingText, batchOpen: Bool?
   var deployment: Bool?
   var archived: Bool?
   var filenames: [String]?
+  var questionDraft: QuestionDraft?
   var active: Bool { ["running", "waiting"].contains(status) }
 }
 struct AgentSnapshot: Codable, Sendable {
@@ -138,7 +146,9 @@ struct AgentEvent: Codable, Sendable {
   let content, message, callId: String?
   let context: JSON?
   var serviceList: JSON?
-  var stepIndex, exitCode: Int?
+  var stepIndex, exitCode, elapsedMs: Int?
+  var serverId, risk, planStepId, groupId, childId, category: String?
+  var childRun, plan: JSON?
   var stdout, stderr, tool, summary, command, path, state, phase, runtimePhase: String?
 }
 struct ExtremeMemory: Codable, Identifiable, Sendable {
@@ -174,11 +184,13 @@ struct TurnNote: Codable, Sendable, Identifiable {
   let title: String
   let detail: String
   var position: Int = 0
+  var callID: String?
 }
 struct QueuedMessage: Codable, Sendable, Identifiable {
   var id = UUID().uuidString
   var text: String
   var policyKey: String
+  var context: RequestContext?
   var filenames: [String]?
   var error: String?
 }

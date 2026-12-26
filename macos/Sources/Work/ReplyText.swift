@@ -5,15 +5,38 @@ import AppKit
   let size: CGFloat
   let normal: NSFont
   let code: NSFont
-  init(size: CGFloat) {
+  let padding: CGFloat
+  init(size: CGFloat, width: CGFloat = 800) {
+    padding = min(14, max(4, width * 0.016))
     self.size = size
     normal = .systemFont(ofSize: size)
     code = .monospacedSystemFont(ofSize: size * 0.85, weight: .regular)
   }
-  func render(_ prose: String) -> NSAttributedString {
+  func render(_ prose: String, afterPhase: Bool = false) -> NSAttributedString {
     let result = NSMutableAttributedString()
     var blank = false
-    for line in prose.components(separatedBy: "\n") {
+    let lines = prose.components(separatedBy: "\n")
+    var i = 0
+    while i < lines.count {
+      if let table = ReplyTable(lines, at: i) {
+        if result.length > 0 {
+          let last = (result.string as NSString).paragraphRange(
+            for: NSRange(location: result.length - 1, length: 1))
+          if let para = result.attribute(.paragraphStyle, at: last.location, effectiveRange: nil)
+            as? NSParagraphStyle,
+            let spaced = para.mutableCopy() as? NSMutableParagraphStyle
+          {
+            spaced.paragraphSpacing = size
+            result.addAttribute(.paragraphStyle, value: spaced, range: last)
+          }
+        }
+        result.append(table.render(self))
+        i = table.next
+        blank = true
+        continue
+      }
+      let line = lines[i]
+      i += 1
       let content = String(line.drop(while: { $0.isWhitespace }))
       if content.isEmpty {
         blank = true
@@ -33,18 +56,27 @@ import AppKit
       if ordered { source = String(numbered) + ".\t" + content.dropFirst(numbered.count + 2) }
       let native = inlineText(source, heading: heading ? depth : 0, quote: quote)
       let paragraph = NSMutableParagraphStyle()
-      paragraph.minimumLineHeight = size * 2
-      paragraph.paragraphSpacingBefore = blank && result.length > 0 ? size * 0.65 : 0
-      paragraph.paragraphSpacing = bullet || ordered ? size * 0.65 : 0
+      let headingSize =
+        heading && native.length > 0
+        ? (native.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize : nil
+      paragraph.minimumLineHeight = headingSize.map { $0 * 1.6 } ?? size * 2
+      paragraph.firstLineHeadIndent = padding
+      paragraph.headIndent = padding
+      paragraph.tailIndent = -padding
+      paragraph.paragraphSpacingBefore =
+        result.length == 0
+        ? (afterPhase ? 2.5 : 6.5) : (headingSize.map { $0 * 1.4 } ?? (blank ? size * 1.15 : 0))
+      paragraph.paragraphSpacing =
+        headingSize.map { $0 * 0.65 } ?? (bullet || ordered ? size * 0.65 : 0)
       if bullet || ordered {
-        let indent = CGFloat(level) * size + size * 0.65
+        let indent = padding + CGFloat(level) * size + size * 0.65
         let stop = indent + (ordered ? size * 1.9 : size * 1.3)
         paragraph.firstLineHeadIndent = indent
         paragraph.headIndent = stop
         paragraph.tabStops = [NSTextTab(textAlignment: .left, location: stop)]
       } else if quote {
-        paragraph.firstLineHeadIndent = size
-        paragraph.headIndent = size
+        paragraph.firstLineHeadIndent = padding + size
+        paragraph.headIndent = padding + size
       }
       native.append(NSAttributedString(string: "\n", attributes: [.font: normal]))
       native.addAttribute(
@@ -54,7 +86,9 @@ import AppKit
     }
     return result
   }
-  func inlineText(_ source: String, heading: Int, quote: Bool) -> NSMutableAttributedString {
+  func inlineText(_ source: String, heading: Int, quote: Bool)
+    -> NSMutableAttributedString
+  {
     let md =
       (try? AttributedString(
         markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
@@ -78,7 +112,9 @@ import AppKit
       let length = String(md[run.range].characters).utf16.count
       var font = normal
       if heading > 0 {
-        font = .systemFont(ofSize: size + (heading < 3 ? 3 : 1), weight: .semibold)
+        font = .systemFont(
+          ofSize: size + (heading == 1 ? 4 : heading == 2 ? 1.5 : heading == 3 ? 0.5 : 0),
+          weight: .semibold)
       } else if intent?.contains(.stronglyEmphasized) == true {
         font = .systemFont(ofSize: size, weight: .semibold)
       }
@@ -86,16 +122,17 @@ import AppKit
         font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
       }
       var attrs: [NSAttributedString.Key: Any] = [
-        .font: font, .foregroundColor: quote ? NSColor.secondaryLabelColor : NSColor.labelColor,
+        .font: font, .foregroundColor: quote ? WorkChatColor.muted : WorkChatColor.body,
       ]
       if intent?.contains(.code) == true {
         attrs[.font] = code
-        attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.065)
+        attrs[.backgroundColor] = NSColor.windowBackgroundColor
       }
       if intent?.contains(.strikethrough) == true {
         attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
       }
-      native.addAttributes(attrs, range: NSRange(location: start, length: length))
+      let range = NSRange(location: start, length: length)
+      native.addAttributes(attrs, range: range)
       start += length
     }
     return native
@@ -117,9 +154,7 @@ extension Turn {
       ).lowercased()
     }
     func fields(_ line: String) -> [String] {
-      let line = line.trimmingCharacters(in: .whitespaces).trimmingCharacters(
-        in: CharacterSet(charactersIn: "|"))
-      return line.split(separator: "|", omittingEmptySubsequences: false).map { clean(String($0)) }
+      ReplyTable.cells(line).map(clean)
     }
     let lines = answer.components(separatedBy: "\n")
     var kept = [String]()
@@ -127,7 +162,7 @@ extension Turn {
     var fence = false
     while index < lines.count {
       let current = lines[index]
-      if current.hasPrefix("```") { fence.toggle() }
+      if current.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fence.toggle() }
       let header = fields(current)
       if !fence, header.count == 2, index + 2 < lines.count,
         let name = header.firstIndex(where: names.contains),

@@ -43,12 +43,27 @@ enum WorkCommand: String, CaseIterable {
 }
 extension Workspace {
   func shouldQueue(_ row: ExtremeWorkspace, option: Bool, hasMedia: Bool = false) -> Bool {
+    if queueConstraint(row, hasMedia: hasMedia, hasMaterial: row.context.hasMaterial) != nil {
+      return true
+    }
+    return !option
+      && (row.queueWhileBusy ?? UserDefaults.standard.object(forKey: "sendQueue") as? Bool ?? true)
+  }
+  func queueConstraint(_ row: ExtremeWorkspace, hasMedia: Bool, hasMaterial: Bool) -> String? {
     let state = snapshots[row.current?.id ?? ""]
-    return row.database != nil || row.current?.deployment == true
-      || row.current?.status == "waiting" || state?.pendingQuestion != nil
-      || state?.pendingApproval != nil || hasMedia
-      || (!option
-        && (row.queueWhileBusy ?? UserDefaults.standard.object(forKey: "sendQueue") as? Bool ?? true))
+    if row.current?.status == "waiting" || state?.pendingQuestion != nil
+      || state?.pendingApproval != nil
+    {
+      return "等待确认或回答，暂不能补充"
+    }
+    if row.database != nil || row.current?.deployment == true { return "当前任务仅支持排队" }
+    if !row.isDemo, sessions[row.serverId] == nil,
+      servers.contains(where: { $0.id == row.serverId })
+    {
+      return "服务器连接已断开，请重连后再补充"
+    }
+    if hasMedia || hasMaterial { return "含附件或已选材料，请排队发送" }
+    return nil
   }
   func showHistory(_ turn: Turn, tab: InspectorTab? = nil) {
     guard chat?.turns.contains(where: { $0.id == turn.id }) == true else { return }

@@ -34,7 +34,10 @@ enum MemoryContext {
   static func load(_ runtime: OpsRuntime, server: String, workspace: String, prompt: String)
     async throws -> String
   {
-    let id = key(server: server, prompt: prompt)
+    guard !UserDefaults.standard.bool(forKey: "work.memoryOff") else { return "" }
+    let id =
+      UserDefaults.standard.bool(forKey: "work.recoveryOff")
+      ? nil : key(server: server, prompt: prompt)
     let matches = try await runtime.invoke(
       "extreme_memory_context",
       [

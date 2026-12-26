@@ -188,3 +188,105 @@ import XCTest
     XCTAssertTrue(reply.string.contains("•"))
   }
 }
+
+extension TranscriptTests {
+  func testConnectionHeaderKeepsFirstMessageClear() async throws {
+    let store = Workspace()
+    let server = Server(
+      id: "srv", name: "staging-web-01", host: "example.invalid", username: "ops", port: 22,
+      credential_id: nil)
+    let row = ExtremeWorkspace(
+      title: "发布验证页", serverId: server.id,
+      turns: [Turn(prompt: "检查当前版本", answer: "已检查。", status: "success")])
+    store.servers = [server]
+    store.chats = [row]
+    store.selected = row.id
+    store.ready = true
+    store.sidebar = true
+    let w = window(store)
+    defer { w.close() }
+    try await settle(w)
+    let scroll = try XCTUnwrap(findScroll(try XCTUnwrap(w.contentView)))
+    let header =
+      try XCTUnwrap(w.contentView).bounds.height - scroll.convert(scroll.bounds, to: nil).maxY
+    XCTAssertGreaterThanOrEqual(header, 40)
+    XCTAssertLessThan(header, 50)
+    store.sessions[server.id] = "local-test-session"
+    try await settle(w)
+    let connected =
+      try XCTUnwrap(w.contentView).bounds.height - scroll.convert(scroll.bounds, to: nil).maxY
+    XCTAssertEqual(connected, header, accuracy: 1)
+    store.sessions[server.id] = nil
+    w.setContentSize(NSSize(width: 920, height: 600))
+    store.inspect(.services)
+    try await settle(w)
+    let compact =
+      try XCTUnwrap(w.contentView).bounds.height - scroll.convert(scroll.bounds, to: nil).maxY
+    XCTAssertGreaterThan(compact, header)
+    XCTAssertLessThan(compact, 96)
+  }
+
+  func testScrollerTracksPaneEdgeAndKeepsCenteredContent() async throws {
+    _ = NSApplication.shared
+    let store = Workspace()
+    store.sidebar = false
+    store.ready = true
+    store.startServiceDemo()
+    let name = "TranscriptTests." + UUID().uuidString
+    let settings = try XCTUnwrap(UserDefaults(suiteName: name))
+    settings.set(370, forKey: "work.paneWidth")
+    let host = NSHostingView(rootView: WorkPanes(store: store).defaultAppStorage(settings))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1620, height: 720),
+      styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer {
+      window.close()
+      settings.removePersistentDomain(forName: name)
+    }
+    try await settle(window)
+    let scroll = try XCTUnwrap(findScroll(host))
+    let document = try XCTUnwrap(scroll.documentView as? TranscriptView)
+    let container = try XCTUnwrap(document.textContainer)
+    let scroller = try XCTUnwrap(scroll.verticalScroller)
+    func verify(paneWidth: CGFloat, column: CGFloat) throws {
+      let viewport = scroll.convert(scroll.bounds, to: host)
+      let bar = scroller.convert(scroller.bounds, to: host)
+      XCTAssertGreaterThan(scroll.maxOffset, 50)
+      XCTAssertEqual(viewport.minX, 0, accuracy: 1)
+      XCTAssertEqual(viewport.maxX, paneWidth, accuracy: 1)
+      XCTAssertEqual(bar.maxX, paneWidth, accuracy: 1)
+      XCTAssertGreaterThan(bar.width, 0)
+      let card = try XCTUnwrap(document.subviews.first { $0 is CardHostingView })
+      let rect = card.convert(card.bounds, to: host)
+      XCTAssertEqual(rect.midX, paneWidth / 2, accuracy: 1)
+      XCTAssertEqual(rect.width, column, accuracy: 1)
+      XCTAssertEqual(container.size.width - 2 * container.lineFragmentPadding, column, accuracy: 1)
+      XCTAssertEqual(
+        document.textContainerOrigin.x + container.lineFragmentPadding, rect.minX, accuracy: 1)
+      let editor = try XCTUnwrap(store.messageEditor)
+      XCTAssertEqual(editor.convert(editor.bounds, to: host).midX, rect.midX, accuracy: 1)
+    }
+    try verify(paneWidth: 1620, column: 864)
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: 90))
+    try await settle(window)
+    let position = try XCTUnwrap(scroll.position)
+    store.inspect(.plan)
+    try await settle(window)
+    try verify(paneWidth: 1250, column: 864)
+    XCTAssertEqual(scroll.position?.turn, position.turn)
+    XCTAssertEqual(try XCTUnwrap(scroll.position).offset, position.offset, accuracy: 2)
+    window.setContentSize(NSSize(width: 1120, height: 720))
+    try await settle(window)
+    try verify(paneWidth: 750, column: 718)
+    scroll.scrollerStyle = .legacy
+    try await settle(window)
+    try verify(paneWidth: 750, column: 718)
+    store.toggleInspector()
+    try await settle(window)
+    try verify(paneWidth: 1120, column: 800)
+    scroll.returnToLatest()
+    XCTAssertEqual(scroll.gap, 0, accuracy: 1)
+  }
+}

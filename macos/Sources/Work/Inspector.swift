@@ -17,18 +17,11 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 struct Inspector: View {
   @Bindable var store: Workspace
   @State private var connecting = false
-  @State private var openedShell: String?
   var body: some View {
     VStack(spacing: 0) {
       InspectorBar(store: store)
       Divider()
       ZStack {
-        if let id = store.session, store.selectedTab == .terminal || openedShell == id {
-          ShellView(store: store, session: id, visible: store.selectedTab == .terminal)
-            .id(id).onAppear { openedShell = id }
-            .allowsHitTesting(store.selectedTab == .terminal)
-            .accessibilityHidden(store.selectedTab != .terminal)
-        }
         if store.selectedTab == .changes,
           store.focusedHistory == nil || store.focusedHistory == store.chat?.current?.id,
           let approval = store.snapshot?.pendingApproval, !approval["changeId"].text.isEmpty
@@ -40,11 +33,12 @@ struct Inspector: View {
           VStack(spacing: 0) {
             HStack {
               if panel.selectedID != nil {
-                Button("返回", systemImage: "chevron.left") { panel.selectedID = nil }.buttonStyle(
-                  .plain)
+                Button("返回服务列表", systemImage: "chevron.left") { panel.selectedID = nil }
+                  .buttonStyle(
+                    .plain)
               }
               Spacer()
-              if let server = store.server, !store.isDemo {
+              if let server = store.server, !store.isDemo, panel.selectedID == nil {
                 Button("连接服务器") { store.perform { _ = try await store.connect(server) } }
               }
             }.padding(9)
@@ -62,7 +56,8 @@ struct Inspector: View {
             } else {
               Text("请先选择任务")
             }
-          case .browser: BrowserPreview(store: store)
+          case .browser: BrowserPreview(store: store).id(store.toolScope)
+          case .terminal: TerminalPane(store: store, scope: store.toolScope)
           case .database: DatabaseView(store: store)
           case .plan: PlanView(store: store)
           case .changes: ChangesView(store: store).id(store.inspectedTurn?.id)
@@ -70,13 +65,16 @@ struct Inspector: View {
             if let id = store.session {
               switch store.selectedTab {
               case .terminal: EmptyView()
-              case .files: RemoteFiles(store: store, session: id).id(id)
+              case .files:
+                RemoteFiles(store: store, session: id, scope: store.toolScope).id(
+                  id + store.toolScope)
               case .logs:
-                Logs(store: store, session: id).id(id + (store.serviceLog?.id.uuidString ?? ""))
+                Logs(store: store, session: id, scope: store.toolScope).id(
+                  id + store.toolScope + (store.serviceLog?.id.uuidString ?? ""))
               default: Services(store: store, session: id).id(id + (store.inspectedTurn?.id ?? ""))
               }
             } else if let server = store.server {
-              Button("连接 " + server.name, systemImage: "bolt") {
+              Button("连接 " + server.name) {
                 connecting = true
                 store.perform {
                   defer { connecting = false }
@@ -95,21 +93,9 @@ struct Inspector: View {
 struct ShellView: NSViewRepresentable {
   let store: Workspace
   let session: String
-  let visible: Bool
-  func makeCoordinator() -> TerminalCoordinator { TerminalCoordinator(store) }
-  func makeNSView(context: Context) -> TerminalView {
-    let v = TerminalView(frame: NSRect(x: 0, y: 0, width: 420, height: 620))
-    v.terminalDelegate = context.coordinator
-    context.coordinator.attach(v, session)
-    return v
-  }
-  func updateNSView(_ v: TerminalView, context: Context) {
-    if !visible, v.window?.firstResponder === v { v.window?.makeFirstResponder(nil) }
-    v.isHidden = !visible
-  }
-  static func dismantleNSView(_ v: TerminalView, coordinator: TerminalCoordinator) {
-    coordinator.stop()
-  }
+  let scope: String
+  func makeNSView(context: Context) -> TerminalView { store.shell(scope, session: session).view }
+  func updateNSView(_ v: TerminalView, context: Context) {}
 }
 @MainActor final class TerminalCoordinator: NSObject, @preconcurrency TerminalViewDelegate {
   let store: Workspace
@@ -188,38 +174,19 @@ struct ShellView: NSViewRepresentable {
   }
   func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
-struct Logs: View {
+@MainActor @Observable final class LogSession {
   let store: Workspace
   let session: String
-  @State var kind = "file"
-  @State var target = ""
-  @State var output = ""
-  @State var streamID = ""
-  @State var reader: Task<Void, Never>?
-  var body: some View {
-    VStack {
-      Picker("来源", selection: $kind) {
-        Text("文件").tag("file")
-        Text("服务").tag("journal")
-        Text("容器").tag("docker")
-        if kind == "k8s" { Text("Pod").tag("k8s") }
-      }.pickerStyle(.segmented)
-      HStack {
-        TextField(kind == "file" ? "日志绝对路径" : "名称", text: $target)
-        Button(streamID.isEmpty ? "跟踪" : "停止") { if streamID.isEmpty { start() } else { stop() } }
-          .disabled(target.isEmpty && streamID.isEmpty)
-      }
-      ScrollView {
-        Text(output).font(.caption.monospaced()).textSelection(.enabled).frame(
-          maxWidth: .infinity, alignment: .leading)
-      }.defaultScrollAnchor(.bottom)
-    }.padding(12).onDisappear { stop() }.onAppear {
-      if let source = store.serviceLog, source.session == session {
-        kind = source.kind
-        target = source.target
-        if streamID.isEmpty { start() }
-      }
-    }
+  var sourceID: UUID?
+  var namespace: String?
+  var kind = "file"
+  var target = ""
+  var output = ""
+  var streamID = ""
+  @ObservationIgnored var reader: Task<Void, Never>?
+  init(_ store: Workspace, _ session: String) {
+    self.store = store
+    self.session = session
   }
   func start() {
     let id = UUID().uuidString
@@ -233,9 +200,9 @@ struct Logs: View {
     if kind == "k8s" {
       source["container"] = nil
       source["pod"] = .string(target)
-      if let namespace = store.serviceLog?.namespace { source["namespace"] = .string(namespace) }
+      if let namespace { source["namespace"] = .string(namespace) }
     }
-    reader = Task {
+    reader = Task { [self] in
       do {
         try await store.runtime.call(
           "extreme_log_start",
@@ -277,7 +244,60 @@ struct Logs: View {
     let old = streamID
     streamID = ""
     if !old.isEmpty {
-      store.perform { try await store.runtime.call("extreme_log_stop", ["streamId": .string(old)]) }
+      store.perform { [store] in
+        try await store.runtime.call("extreme_log_stop", ["streamId": .string(old)])
+      }
+    }
+  }
+}
+struct Logs: View {
+  let store: Workspace
+  let session: String
+  let scope: String
+  @Bindable var log: LogSession
+  init(store: Workspace, session: String, scope: String) {
+    self.store = store
+    self.session = session
+    self.scope = scope
+    if let current = store.logSessions[scope], current.session == session {
+      log = current
+    } else {
+      store.logSessions[scope]?.stop()
+      let item = LogSession(store, session)
+      store.logSessions[scope] = item
+      log = item
+    }
+  }
+  var body: some View {
+    VStack {
+      Picker("来源", selection: $log.kind) {
+        Text("文件").tag("file")
+        Text("服务").tag("journal")
+        Text("容器").tag("docker")
+        if log.kind == "k8s" { Text("Pod").tag("k8s") }
+      }.pickerStyle(.menu).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
+      HStack {
+        TextField(log.kind == "file" ? "日志绝对路径" : "名称", text: $log.target)
+        Button(log.streamID.isEmpty ? "跟踪" : "停止") {
+          if log.streamID.isEmpty { log.start() } else { log.stop() }
+        }
+        .disabled(log.target.isEmpty && log.streamID.isEmpty)
+      }
+      ScrollView {
+        Text(log.output).font(.caption.monospaced()).textSelection(.enabled).frame(
+          maxWidth: .infinity, alignment: .leading)
+      }.defaultScrollAnchor(.bottom)
+    }.padding(12).onAppear {
+      if scope == store.selected, let source = store.serviceLog, source.session == session,
+        source.id != log.sourceID
+      {
+        log.stop()
+        log.sourceID = source.id
+        log.namespace = source.namespace
+        log.kind = source.kind
+        log.target = source.target
+        if log.streamID.isEmpty { log.start() }
+      }
     }
   }
 }
@@ -296,12 +316,12 @@ struct BrowserPreview: View {
   @State var address = ""
   @State var invalid = false
   @State var reload = 0
-  var target: URL? { store.browserURLs[store.selected] }
+  var target: URL? { store.browserURLs[store.toolScope] }
   var body: some View {
     VStack {
       HStack {
         TextField("https://", text: $address).onSubmit { navigate() }
-        Button("打开", systemImage: "arrow.right") { navigate() }.labelStyle(.iconOnly)
+        Button("打开", systemImage: "arrow.right") { navigate() }.labelStyle(.iconOnly).help("打开网址")
         if let target {
           Button("重新载入", systemImage: "arrow.clockwise") { reload += 1 }.labelStyle(.iconOnly).help(
             "重新载入")
@@ -310,7 +330,7 @@ struct BrowserPreview: View {
           ).help("在默认浏览器中打开")
         }
       }.padding(10)
-      if invalid { Text("请输入完整的 HTTP 或 HTTPS 网址").foregroundStyle(.red) }
+      if invalid { WorkIssue("请输入完整的 HTTP 或 HTTPS 网址") }
       if let target { IsolatedBrowser(url: target).id(reload) } else { Spacer() }
     }.onChange(of: target, initial: true) { _, value in
       address = value?.absoluteString ?? ""
@@ -325,7 +345,7 @@ struct BrowserPreview: View {
       return
     }
     invalid = false
-    store.browserURLs[store.selected] = u
+    store.browserURLs[store.toolScope] = u
   }
 }
 private struct IsolatedBrowser: NSViewRepresentable {
@@ -386,25 +406,10 @@ struct InspectorBar: View {
       store.chat?.database == nil
       ? [.services, .files, .terminal, .logs, .changes, .browser]
       : [.database, .browser, .sidechat]
-    return favorites.filter { allowed.contains($0) && !tabs.contains($0) }
+    return favorites.filter { allowed.contains($0) && !tabs.map(\.kind).contains($0) }
   }
-  var tabs: [InspectorTab] {
-    var opened = store.inspectorTabs[store.selected] ?? []
-    if !opened.contains(store.selectedTab) { opened.append(store.selectedTab) }
-    return opened
-  }
-  func close(_ t: InspectorTab) {
-    let remaining = tabs.filter { $0 != t }
-    store.inspectorTabs[store.selected] = remaining
-    if t == store.selectedTab {
-      if let next = remaining.last {
-        store.inspect(next)
-      } else {
-        store.inspector = false
-        store.inspectorExpanded = false
-      }
-    }
-  }
+  var tabs: [InspectorInstance] { store.panes }
+  func close(_ tab: InspectorInstance) { store.closePane(tab) }
   func quickBar(_ count: Int) -> some View {
     HStack(spacing: 10) {
       ForEach(quick.prefix(count)) { tab in
@@ -419,51 +424,49 @@ struct InspectorBar: View {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 5) {
             ForEach(tabs) { tab in
-              let active = tab == store.selectedTab
-              HStack(spacing: 6) {
-                Button {
-                  store.inspect(tab)
-                } label: {
-                  HStack(spacing: 5) {
-                    Image(systemName: tab.symbol)
-                    if active { Text(tab.rawValue) }
+              let active = tab == store.activePane
+              HStack(spacing: 2) {
+                Toggle(isOn: Binding(get: { active }, set: { _ in store.selectPane(tab) })) {
+                  if active {
+                    Label(tab.kind.rawValue, systemImage: tab.kind.symbol).fixedSize()
+                  } else {
+                    Label(tab.kind.rawValue, systemImage: tab.kind.symbol).labelStyle(.iconOnly)
                   }
-                }.help(tab.rawValue)
+                }.toggleStyle(.button).buttonStyle(.automatic).help(tab.kind.rawValue)
                 if active {
-                  Button("关闭标签", systemImage: "xmark") { close(tab) }.labelStyle(.iconOnly).font(
-                    .caption2
-                  ).help("关闭标签")
+                  Button("关闭标签", systemImage: "xmark") { close(tab) }.labelStyle(.iconOnly)
+                    .help("关闭标签").frame(minWidth: 20, minHeight: 20)
                 }
-              }.foregroundStyle(active ? Color.primary : .secondary).padding(.vertical, 5).padding(
-                .horizontal, 8
-              )
-              .background(
-                active ? Color.primary.opacity(0.065) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7)
-              )
+              }
               .contextMenu {
                 Button("关闭标签") { close(tab) }
                 Button("关闭其他标签") {
-                  store.inspectorTabs[store.selected] = [tab]
-                  store.inspect(tab)
+                  store.closePane(tab, others: true)
                 }
               }.id(tab)
             }
           }
-        }.frame(minWidth: 84).onChange(of: store.selectedTab) { _, tab in proxy.scrollTo(tab) }
+        }.frame(minWidth: 84).onChange(of: store.activePane) { _, tab in proxy.scrollTo(tab) }
       }
       Menu {
         ForEach(allowed) { tab in
-          Button(tab.rawValue, systemImage: tab.symbol) { store.inspect(tab) }
+          Button(tab.rawValue, systemImage: tab.symbol) {
+            if [.browser, .terminal, .files, .logs].contains(tab) {
+              store.selectPane(InspectorInstance(tab, instance: UUID()))
+            } else {
+              store.inspect(tab)
+            }
+          }
         }
       } label: {
-        Image(systemName: "plus")
-      }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).help("添加工具")
+        Label("添加工具", systemImage: "plus").labelStyle(.iconOnly)
+      }.menuStyle(.borderlessButton).fixedSize().frame(minWidth: 28).help("添加工具")
       if !quick.isEmpty {
         ViewThatFits(in: .horizontal) {
           quickBar(6)
           quickBar(3)
           quickBar(1)
+          Color.clear.frame(width: 0, height: 0)
         }
       }
       Button(
@@ -475,6 +478,6 @@ struct InspectorBar: View {
         store.inspector = false
         store.inspectorExpanded = false
       }.labelStyle(.iconOnly).help("收起检查器")
-    }.font(.callout).buttonStyle(.plain).padding(.horizontal, 11).frame(height: 41)
+    }.buttonStyle(.borderless).padding(.horizontal, 8).frame(minHeight: 41)
   }
 }

@@ -88,7 +88,7 @@ extension Workspace {
     let target = DatabaseTarget(profile)
     databaseList.removeAll { $0["id"] == profile["id"] }
     databaseList.append(profile)
-    let row = ExtremeWorkspace(title: "新聊天", serverId: "database-" + target.id, database: target)
+    let row = ExtremeWorkspace(title: "新任务", serverId: "database-" + target.id, database: target)
     chats.insert(row, at: 0)
     choose(row.id)
     save(row.id)
@@ -129,22 +129,28 @@ extension Workspace {
       + example
       + "。不要使用围栏包裹 JSON，不得编造结果。查询要经用户审批。输出偏好为" + (row.preference ?? "自动") + "。"
     var messages: [JSON] = [.object(["role": "system", "content": .string(prompt)])]
-    for prior in row.turns.suffix(16) where prior.status == "success" {
-      messages += [
-        .object(["role": "user", "content": .string(prior.prompt)]),
-        .object(["role": "assistant", "content": .string(prior.answer)]),
-      ]
-    }
-    messages.append(.object(["role": "user", "content": .string(input)]))
+    let context = row.requestContext(queued, fromDraft: fromDraft)
+    messages += context.messages(row, query: input)
+    messages.append(
+      .object([
+        "role": "user",
+        "content": .string(
+          [input, context.materialText].filter { !$0.isEmpty }.joined(separator: "\n\n")),
+      ]))
     let args: Args = [
       "taskId": .string(turn.id), "providerId": .string(choice.provider),
       "model": .string(choice.model),
       "messages": .array(messages), "effort": .string(choice.effort),
     ]
     edit(row.id) {
-      if $0.turns.isEmpty && $0.title == "新聊天" { $0.title = String(input.prefix(32)) }
+      if $0.turns.isEmpty && $0.customTitle != true && ["新任务", "新聊天"].contains($0.title) {
+        $0.title = ExtremeWorkspace.automaticTitle(input)
+      }
       $0.turns.append(turn)
-      if fromDraft { $0.draft = "" }
+      if fromDraft {
+        $0.draft = ""
+        $0.draftContext?.references = []
+      }
     }
     accepted(row.id, queued)
     dbDialogs[turn.id] = DatabaseDialog(args: args)

@@ -133,9 +133,12 @@ struct WorkSettingsMenu: View {
       }
       .padding(.horizontal, 10)
       .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(
+      WorkHoverCardButtonStyle(
+        cornerRadius: 6, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+        hoverBorderOpacity: 0))
+    .padding(.horizontal, 6)
     .help("设置与管理  ⌘,")
     .accessibilityIdentifier("work.settings")
   }
@@ -196,15 +199,13 @@ struct TaskSidebar: View {
         Spacer(minLength: 92)
         Button("上一个对话", systemImage: "chevron.left") { store.goBack() }
           .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
           .disabled(!store.canGoBack)
-          .frame(width: 24, height: 24)
           .help("上一个对话")
         Button("下一个对话", systemImage: "chevron.right") { store.goForward() }
           .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
           .disabled(!store.canGoForward)
-          .frame(width: 24, height: 24)
           .help("下一个对话")
       }
       .foregroundStyle(.secondary)
@@ -257,17 +258,11 @@ struct TaskSidebar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
-        .background(
-          RoundedRectangle(cornerRadius: 8)
-            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 8)
-            .stroke(Color.primary.opacity(0.11), lineWidth: 1)
-        )
-        .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(
+        WorkHoverCardButtonStyle(
+          cornerRadius: 8, fillOpacity: 0.04, hoverFillOpacity: 0.075, borderOpacity: 0.10,
+          hoverBorderOpacity: 0.22))
       .padding(.horizontal, 10)
       .help("全局搜索对话、服务器与设置  ⌘K")
       .accessibilityIdentifier("work.sidebarSearch")
@@ -279,9 +274,11 @@ struct TaskSidebar: View {
           Label("新聊天", systemImage: "square.and.pencil")
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             .padding(.horizontal, 8)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+          WorkHoverCardButtonStyle(
+            cornerRadius: 6, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+            hoverBorderOpacity: 0))
         .help("新聊天  ⌘N")
         .accessibilityIdentifier("work.newChat")
         ForEach([Destination.automation, .security]) { page in
@@ -301,13 +298,11 @@ struct TaskSidebar: View {
             }
             .padding(.horizontal, 8)
             .frame(minHeight: 28)
-            .background(
-              RoundedRectangle(cornerRadius: 6)
-                .fill(store.page == page ? Color.primary.opacity(0.08) : Color.clear)
-            )
-            .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
+          .buttonStyle(
+            WorkHoverCardButtonStyle(
+              cornerRadius: 6, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+              hoverBorderOpacity: 0, selected: store.page == page))
           .accessibilityAddTraits(store.page == page ? .isSelected : [])
         }
       }.padding(.horizontal, 6)
@@ -435,8 +430,9 @@ struct TaskSidebar: View {
       } else if key != "unlinked" {
         let action = row.database != nil ? "在此数据库新建任务" : "在此服务器新建任务"
         Button(action, systemImage: "plus") { store.newHere(row) }
-          .buttonStyle(.borderless).labelStyle(.iconOnly).help(action).frame(
-            minWidth: 20, minHeight: 20)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 20, height: 20, cornerRadius: 5))
+          .labelStyle(.iconOnly)
+          .help(action)
       }
     }
   }
@@ -485,7 +481,10 @@ struct TaskSidebar: View {
         }
       }.tag(row.id)
         .frame(minHeight: 28)
-        .contentShape(Rectangle()).onHover { hovered = $0 ? row.id : nil }
+        .contentShape(Rectangle())
+        .onHover { inside in
+          hovered = inside ? row.id : (hovered == row.id ? nil : hovered)
+        }
         .simultaneousGesture(TapGesture(count: 2).onEnded { rename(row) })
         .help(
           [

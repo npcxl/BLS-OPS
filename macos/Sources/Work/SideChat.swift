@@ -82,7 +82,11 @@ struct SideChat: View {
           thread.stop(store)
           store.sideThreads[owner] = nil
           store.inspector = false
-        }.labelStyle(.iconOnly).help("关闭并清空侧边聊天")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(WorkHoverIconButtonStyle())
+        .foregroundStyle(.secondary)
+        .help("关闭并清空侧边聊天")
       }
       let scope = Text("仅发送这里最近 10 轮对话和新问题。不读取主对话，不执行命令。")
         .font(.callout).foregroundStyle(.secondary)
@@ -98,7 +102,9 @@ struct SideChat: View {
                 .padding(.leading, 28)
                 .frame(maxWidth: .infinity, alignment: .trailing)
               Text(turn.answer.isEmpty ? "正在思考…" : turn.answer).textSelection(.enabled)
-              if !turn.active { Button("复制") { copyText(turn.answer) }.buttonStyle(.link) }
+              if !turn.active {
+                Button("复制") { store.copyInChat(turn.answer) }.buttonStyle(.link)
+              }
               Spacer(minLength: 0).frame(height: 2).id(turn.id)
             }
           }.frame(maxWidth: .infinity, alignment: .leading)
@@ -109,15 +115,28 @@ struct SideChat: View {
         }
       }
       if !thread.notice.isEmpty { Text(thread.notice).font(.caption).foregroundStyle(.secondary) }
-      HStack {
-        TextField("在这里提问…", text: $thread.draft, axis: .vertical).lineLimit(1...6)
+      HStack(alignment: .bottom, spacing: 8) {
+        TextField("在这里提问…", text: $thread.draft, axis: .vertical)
+          .textFieldStyle(.plain)
+          .lineLimit(1...6)
           .multilineTextAlignment(.leading)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+          .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12), lineWidth: 1))
           .onSubmit { thread.send(store) }
         if thread.pending != nil {
-          Button("停止回复", systemImage: "stop.fill") { thread.stop(store) }.labelStyle(.iconOnly)
+          Button("停止回复", systemImage: "stop.fill") { thread.stop(store) }
+            .labelStyle(.iconOnly)
+            .buttonStyle(WorkHoverIconButtonStyle(width: 28, height: 28, cornerRadius: 14))
+            .help("停止回复")
         } else {
-          Button("发送侧边消息", systemImage: "arrow.up") { thread.send(store) }.labelStyle(.iconOnly)
-            .disabled(thread.draft.isEmpty)
+          let canSend = !thread.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          Button("发送侧边消息", systemImage: "arrow.up") { thread.send(store) }
+            .labelStyle(.iconOnly)
+            .buttonStyle(WorkHoverIconButtonStyle(width: 28, height: 28, cornerRadius: 14))
+            .disabled(!canSend)
+            .help("发送  ↩")
         }
       }
     }.padding(16).onDisappear { thread.stop(store) }

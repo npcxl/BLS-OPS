@@ -232,9 +232,14 @@ struct ChatModelPicker: View {
           }
         }
       if busy { ProgressView().controlSize(.small) }
-      if !message.isEmpty && category != 2 { Text(message).font(.caption).textSelection(.enabled) }
+      if !message.isEmpty && category != 2 {
+        Text(message)
+          .font(.caption)
+          .foregroundStyle(message.hasPrefix("已获取") ? Color.secondary : Color.orange)
+          .textSelection(.enabled)
+      }
       ScrollView {
-        LazyVStack(spacing: 0) {
+        LazyVStack(spacing: 2) {
           ForEach(choices, id: \.self) { model in
             let current = store.provider == source.id && store.model == model
             Button {
@@ -250,11 +255,17 @@ struct ChatModelPicker: View {
                   Text(source.preset == nil ? "配置默认" : "推荐").font(.caption).foregroundStyle(
                     .secondary)
                 }
-                if current { Image(systemName: "checkmark") }
-              }.frame(height: 39).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : []).help(
-              model
-            )
+                if current { Image(systemName: "checkmark").foregroundStyle(.tint) }
+              }
+              .padding(.horizontal, 8)
+              .frame(height: 36)
+            }
+            .buttonStyle(
+              WorkHoverCardButtonStyle(
+                cornerRadius: 8, fillOpacity: current ? 0.09 : 0, hoverFillOpacity: 0.06,
+                borderOpacity: 0, hoverBorderOpacity: 0, selected: current))
+            .accessibilityAddTraits(current ? .isSelected : [])
+            .help(model)
             .onKeyPress(.leftArrow) {
               selected = nil
               focus = "sources"

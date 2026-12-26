@@ -134,7 +134,7 @@ struct AttachmentShelf: View {
           }
           .help("移除引用，保留已上传的文件")
           .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 18, height: 18, cornerRadius: 9))
           .font(.system(size: 10, weight: .semibold))
           .foregroundStyle(.secondary)
         }

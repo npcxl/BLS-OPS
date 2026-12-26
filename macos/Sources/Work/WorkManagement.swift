@@ -20,7 +20,9 @@ struct Automations: View {
         Text("自动化任务").font(.title3.weight(.semibold))
         Spacer()
         Button("刷新", systemImage: "arrow.clockwise") { store.perform { try await store.counts() } }
-          .labelStyle(.iconOnly).help("刷新")
+          .labelStyle(.iconOnly)
+          .buttonStyle(WorkHoverIconButtonStyle())
+          .help("刷新")
         Button("新建自动化任务", systemImage: "plus") { editing = .object([:]) }
       }
       if store.jobs.isEmpty {
@@ -242,7 +244,9 @@ struct SecurityView: View {
         Text("安全中心").font(.title3.weight(.semibold))
         Spacer()
         Button("刷新", systemImage: "arrow.clockwise") { store.perform { try await store.counts() } }
-          .labelStyle(.iconOnly).help("刷新")
+          .labelStyle(.iconOnly)
+          .buttonStyle(WorkHoverIconButtonStyle())
+          .help("刷新")
         Button("新建值守", systemImage: "plus") { editing = .object([:]) }
       }
       HStack {
@@ -588,18 +592,8 @@ struct WatchEditor: View {
                   }
                   .padding(.horizontal, 8)
                   .padding(.vertical, 4)
-                  .background(
-                    RoundedRectangle(cornerRadius: 7)
-                      .fill(active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
-                  )
-                  .overlay(
-                    RoundedRectangle(cornerRadius: 7)
-                      .stroke(
-                        active ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.10),
-                        lineWidth: 1)
-                  )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 7, fillOpacity: 0.04, selected: active))
                 .help(candidate.detail)
               }
             }

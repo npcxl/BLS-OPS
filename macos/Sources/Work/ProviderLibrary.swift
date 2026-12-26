@@ -170,9 +170,9 @@ struct ProviderLibrary: View {
                   Text(provider.model).foregroundStyle(.secondary)
                   Spacer()
                   if provider.is_default { Text("默认").foregroundStyle(.secondary) }
-                  Image(systemName: "chevron.right")
-                }.padding(8).contentShape(Rectangle())
-              }.buttonStyle(.plain)
+                  Image(systemName: "chevron.right").foregroundStyle(.secondary).imageScale(.small)
+                }.padding(.horizontal, 10).padding(.vertical, 8)
+              }.buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 10, fillOpacity: 0.035))
             }
           case 1:
             group("国内服务商", suggested.filter(\.domestic))
@@ -248,9 +248,10 @@ struct ProviderLibrary: View {
               }
               Spacer(minLength: 0)
               Image(systemName: "chevron.right").foregroundStyle(.secondary).imageScale(.small)
-            }.padding(.horizontal, 5).frame(maxWidth: .infinity, minHeight: 48).contentShape(
-              Rectangle())
-          }.controlSize(.large).help(item.models.joined(separator: " · "))
+            }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 52)
+          }
+          .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 10, fillOpacity: 0.04))
+          .help(item.models.joined(separator: " · "))
         }
       }
     }

@@ -215,7 +215,12 @@ struct Connections: View {
               }
             }.disabled(endpoint.isEmpty || name.isEmpty)
           }.disabled(checkingDraft)
-          Text(status).textSelection(.enabled)
+          if !status.isEmpty {
+            Text(status)
+              .font(.callout)
+              .foregroundStyle(status.contains("成功") ? Color.green : Color.secondary)
+              .textSelection(.enabled)
+          }
           if kind == "stdio" {
             Text("测试或保存并连接会在本机运行上述命令，首次运行可能下载依赖或镜像。").font(.caption).foregroundStyle(.secondary)
           }

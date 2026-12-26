@@ -60,7 +60,14 @@ struct ModelsSettings: View {
             !valid || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         if busy { ProgressView().controlSize(.small) }
-        if !feedback.isEmpty { Text(feedback).font(.callout).textSelection(.enabled) }
+        if !feedback.isEmpty {
+          let positive =
+            feedback.hasPrefix("已保存") || feedback.hasPrefix("连接成功") || feedback.hasPrefix("已获取")
+          Text(feedback)
+            .font(.callout)
+            .foregroundStyle(positive ? Color.green : Color.orange)
+            .textSelection(.enabled)
+        }
       }
     }.formStyle(.grouped).disabled(busy).onAppear {
       if let preset {
@@ -219,7 +226,15 @@ struct GitSettings: View {
           } catch { feedback = error.localizedDescription }
         }
       }.disabled(sid.isEmpty || repo.isEmpty)
-      Text(feedback)
+      if !feedback.isEmpty {
+        Text(feedback)
+          .font(.callout)
+          .foregroundStyle(feedback == "已完成" ? Color.secondary : Color.orange)
+          .textSelection(.enabled)
+      }
+      if grants.isEmpty {
+        Text("暂无 Git 只读授权").font(.callout).foregroundStyle(.secondary)
+      }
       ForEach(grants.indices, id: \.self) { i in
         let g = grants[i]
         HStack {
@@ -288,21 +303,15 @@ struct Permissions: View {
             TextField("输入绝对路径，例如 /etc/nginx 或 /srv/prod", text: $newPath)
               .textFieldStyle(.roundedBorder)
               .multilineTextAlignment(.leading)
-            Button("添加") {
-              var path = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
-              guard path.hasPrefix("/"), !path.contains("\n"), !path.contains("\r") else {
-                message = "请输入以 / 开头的绝对路径"
-                return
-              }
-              while path.count > 1 && path.last == "/" { path.removeLast() }
-              if !paths.components(separatedBy: "\n").contains(path) {
-                paths = ([paths, path].filter { !$0.isEmpty }).joined(separator: "\n")
-              }
-              newPath = ""
-              message = ""
-            }
+              .onSubmit { addProtectedPath() }
+            Button("添加") { addProtectedPath() }
+              .disabled(newPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
-          ForEach(paths.split(separator: "\n").map(String.init), id: \.self) { path in
+          let protectedList = paths.split(separator: "\n").map(String.init)
+          if protectedList.isEmpty {
+            Text("暂未设置受保护路径").font(.callout).foregroundStyle(.secondary)
+          }
+          ForEach(protectedList, id: \.self) { path in
             HStack {
               Text(path).textSelection(.enabled)
               Spacer()
@@ -379,6 +388,20 @@ struct Permissions: View {
   }
   func label(_ mode: String) -> String {
     ["readonly": "只读", "ask": "按需确认", "full": "完全访问"][mode] ?? "按需确认"
+  }
+  func addProtectedPath() {
+    var path = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !path.isEmpty else { return }
+    guard path.hasPrefix("/"), !path.contains("\n"), !path.contains("\r") else {
+      message = "请输入以 / 开头的绝对路径"
+      return
+    }
+    while path.count > 1 && path.last == "/" { path.removeLast() }
+    if !paths.components(separatedBy: "\n").contains(path) {
+      paths = ([paths, path].filter { !$0.isEmpty }).joined(separator: "\n")
+    }
+    newPath = ""
+    message = ""
   }
   func mode(_ title: String, _ value: Binding<String>) -> some View {
     VStack(alignment: .leading, spacing: 8) {

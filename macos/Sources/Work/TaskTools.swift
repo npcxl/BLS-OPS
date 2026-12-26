@@ -67,6 +67,9 @@ struct ChildRunCard: View {
             TextField("只补充给此子任务", text: $draft)
               .textFieldStyle(.roundedBorder)
               .multilineTextAlignment(.leading)
+              .onSubmit {
+                if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { act("steer") }
+              }
             Button("补充") { act("steer") }.disabled(
               draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("停止", role: .destructive) { act("stop") }
@@ -146,7 +149,12 @@ struct PlanStepRow: View {
         if !calls.isEmpty { Text("\(calls.count) 次调用").font(.caption).foregroundStyle(.secondary) }
         Text(status == "waiting" ? "等待你的确认" : Turn.stepLabel(status)).font(.caption)
           .foregroundStyle(.secondary)
-      }.frame(height: 30).contentShape(Rectangle())
-    }.buttonStyle(.plain)
+      }.padding(.horizontal, 6).frame(height: 30)
+    }
+    .buttonStyle(
+      WorkHoverCardButtonStyle(
+        cornerRadius: 6, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+        hoverBorderOpacity: 0))
+    .help(calls.isEmpty ? "在计划视图中查看" : "定位到执行步骤")
   }
 }

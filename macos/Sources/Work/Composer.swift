@@ -79,7 +79,7 @@ struct Composer: View {
       AttachmentShelf(store: store, row: row)
       if !row.context.references.isEmpty { ReferenceStrip(store: store, row: row) }
       ZStack(alignment: .topLeading) {
-        if row.draft.isEmpty {
+        if row.draft.isEmpty && !store.inputFocused {
           Text(
             row.database != nil
               ? "描述数据库运维需求…"

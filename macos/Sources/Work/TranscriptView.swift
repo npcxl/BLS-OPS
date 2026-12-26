@@ -258,15 +258,27 @@ final class TranscriptView: NSTextView {
       let isFile = storage.attribute(.workFilePill, at: chars.location, effectiveRange: nil) != nil
       let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
       guard glyphs.length > 0 else { return }
-      manager.enumerateEnclosingRects(
-        forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
-        in: container
-      ) { rect, _ in
-        guard !rect.isEmpty else { return }
-        let pill = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -3.5, dy: -1)
-        let path = NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5)
-        (isFile ? WorkChatColor.pillAccent : WorkChatColor.inlineCodeFill).setFill()
-        path.fill()
+      let font =
+        (storage.attribute(.font, at: chars.location, effectiveRange: nil) as? NSFont)
+        ?? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+      let fill = isFile ? WorkChatColor.pillAccent : WorkChatColor.inlineCodeFill
+      manager.enumerateLineFragments(forGlyphRange: glyphs) { lineRect, _, _, lineGlyphRange, _ in
+        let subGlyphs = NSIntersectionRange(lineGlyphRange, glyphs)
+        guard subGlyphs.length > 0 else { return }
+        let baselineY = origin.y + lineRect.minY + manager.location(forGlyphAt: subGlyphs.location).y
+        let topY = baselineY - font.ascender - 1.5
+        let height = font.ascender - font.descender + 3.0
+        manager.enumerateEnclosingRects(
+          forGlyphRange: subGlyphs,
+          withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+          in: container
+        ) { rect, _ in
+          guard !rect.isEmpty else { return }
+          let pill = NSRect(
+            x: origin.x + rect.minX - 3.5, y: topY, width: rect.width + 7.0, height: height)
+          fill.setFill()
+          NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
+        }
       }
     }
   }

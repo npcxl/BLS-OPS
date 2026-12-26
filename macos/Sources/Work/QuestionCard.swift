@@ -226,7 +226,7 @@ struct QuestionCard: View {
           }
           if other && draft.customActive {
             TextField("请输入具体内容…", text: $draft.custom)
-              .textFieldStyle(.roundedBorder).controlSize(.large).font(.body)
+              .textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).controlSize(.large).font(.body)
               .focused($editing).accessibilityLabel("自定义回答内容")
               .onAppear { editing = true }
               .onSubmit { submit() }

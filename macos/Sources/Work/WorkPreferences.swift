@@ -240,6 +240,8 @@ struct Memories: View {
       VStack(alignment: .leading, spacing: 12) {
         Text(editing ? "编辑记忆" : "添加记忆").font(.headline)
         TextField("记忆标题（留空时自动生成）", text: $draft.title)
+          .textFieldStyle(.roundedBorder)
+          .multilineTextAlignment(.leading)
         TextEditor(text: $draft.content).frame(height: 145)
         Picker(
           "范围",

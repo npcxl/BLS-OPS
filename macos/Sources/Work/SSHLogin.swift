@@ -26,6 +26,8 @@ enum SSHLogin: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
       "\(server.username)@\(server.host):\(server.port)\n输入密码，或填写可选的私钥口令后选择私钥文件。认证信息仅供本次连接使用。"
     let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 335, height: 25))
     field.placeholderString = "登录密码或私钥口令"
+    field.alignment = .left
+    field.baseWritingDirection = .leftToRight
     alert.accessoryView = field
     alert.addButton(withTitle: "密码登录")
     alert.addButton(withTitle: "选择私钥…")

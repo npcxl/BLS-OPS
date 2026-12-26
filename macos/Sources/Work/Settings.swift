@@ -30,21 +30,22 @@ struct ModelsSettings: View {
           Text("添加模型…").tag("")
           ForEach(store.providers) { p in Text(p.name + (p.is_default ? "（默认）" : "")).tag(p.id) }
         }.onChange(of: id) { _, v in load(v) }
-        TextField("名称", text: $name)
-        TextField("基础 URL", text: $url, prompt: Text("https://…/v1")).onChange(of: url) { _, new in
+        WorkFormField("名称", text: $name)
+        WorkFormField("基础 URL", text: $url, prompt: "https://…/v1").onChange(of: url) { _, new in
           if new != saved["base_url"].text && new != preset?.url { catalog = [] }
         }
-        SecureField("API 密钥", text: $key, prompt: Text(id.isEmpty ? "仅保存在本机加密凭据库" : "留空保留已有密钥"))
+        WorkFormSecureField(
+          "API 密钥", text: $key, prompt: id.isEmpty ? "仅保存在本机加密凭据库" : "留空保留已有密钥")
         LabeledContent("模型 ID") {
           ModelIDField(value: $model, options: catalog)
           Button("获取列表") { fetch() }.disabled(url.isEmpty)
         }
         DisclosureGroup("高级参数") {
-          TextField("请求超时（秒）", value: $timeout, format: .number.grouping(.never))
+          WorkFormNumberField("请求超时（秒）", value: $timeout)
           if !(1...3600).contains(timeout) {
             Text("请求超时需在 1 到 3600 秒之间。").foregroundStyle(.secondary)
           }
-          TextField("最大输出 Token", value: $tokens, format: .number.grouping(.never))
+          WorkFormNumberField("最大输出 Token", value: $tokens)
           if tokens <= 0 { Text("最大输出 Token 必须大于零。").foregroundStyle(.secondary) }
         }
       }
@@ -200,10 +201,10 @@ struct GitSettings: View {
   var body: some View {
     Form {
       Picker("服务器", selection: $sid) { ForEach(store.servers) { s in Text(s.name).tag(s.id) } }
-      TextField("仓库", text: $repo)
-      TextField("用户名", text: $username)
-      TextField("远端 SSH 私钥路径", text: $ssh)
-      SecureField("HTTPS 令牌", text: $token)
+      WorkFormField("仓库", text: $repo)
+      WorkFormField("用户名", text: $username)
+      WorkFormField("远端 SSH 私钥路径", text: $ssh)
+      WorkFormSecureField("HTTPS 令牌", text: $token)
       Button("添加只读授权") {
         Task {
           do {
@@ -285,6 +286,8 @@ struct Permissions: View {
         Section("受保护路径") {
           HStack {
             TextField("输入绝对路径，例如 /etc/nginx 或 /srv/prod", text: $newPath)
+              .textFieldStyle(.roundedBorder)
+              .multilineTextAlignment(.leading)
             Button("添加") {
               var path = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
               guard path.hasPrefix("/"), !path.contains("\n"), !path.contains("\r") else {
@@ -406,6 +409,8 @@ struct ModelIDField: NSViewRepresentable {
     let field = NSComboBox()
     field.setAccessibilityLabel("模型 ID")
     field.placeholderString = "输入或选择模型 ID"
+    field.alignment = .left
+    field.baseWritingDirection = .leftToRight
     field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     field.setContentHuggingPriority(.defaultLow, for: .horizontal)
     field.delegate = context.coordinator

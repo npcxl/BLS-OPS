@@ -111,6 +111,7 @@ struct SideChat: View {
       if !thread.notice.isEmpty { Text(thread.notice).font(.caption).foregroundStyle(.secondary) }
       HStack {
         TextField("在这里提问…", text: $thread.draft, axis: .vertical).lineLimit(1...6)
+          .multilineTextAlignment(.leading)
           .onSubmit { thread.send(store) }
         if thread.pending != nil {
           Button("停止回复", systemImage: "stop.fill") { thread.stop(store) }.labelStyle(.iconOnly)

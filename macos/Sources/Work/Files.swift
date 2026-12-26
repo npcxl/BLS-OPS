@@ -26,7 +26,9 @@ struct RemoteFiles: View {
         Button("上一级", systemImage: "arrow.up") {
           load((path as NSString).deletingLastPathComponent)
         }.labelStyle(.iconOnly)
-        TextField("远程目录", text: $path).onSubmit { load(path) }
+        TextField("远程目录", text: $path)
+          .multilineTextAlignment(.leading)
+          .onSubmit { load(path) }
         Button("刷新", systemImage: "arrow.clockwise") { load(path) }.labelStyle(.iconOnly)
       }.padding([.horizontal, .top], 12).disabled(busy)
       FileList(

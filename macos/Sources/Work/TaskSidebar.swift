@@ -60,6 +60,8 @@ extension Workspace {
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 290, height: 24))
     field.stringValue = row.renameText
     field.placeholderString = row.defaultTitle
+    field.alignment = .left
+    field.baseWritingDirection = .leftToRight
     alert.accessoryView = field
     alert.addButton(withTitle: "保存")
     alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
@@ -445,6 +447,8 @@ struct TaskSidebar: View {
   @ViewBuilder func item(_ row: ExtremeWorkspace) -> some View {
     if editing == row.id {
       TextField("输入对话名称（留空恢复默认）", text: $title)
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.leading)
         .focused($editFocus, equals: row.id).onSubmit { commit(row.id) }
         .onExitCommand {
           editing = nil

@@ -165,7 +165,7 @@ struct AgentApprovalCard: View {
           }
           if databaseDelete {
             TextField("输入连接名称「" + item["target"].text + "」确认删除", text: $confirmation)
-              .textFieldStyle(.roundedBorder).controlSize(.large)
+              .textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).controlSize(.large)
           }
           if item["canContinue"].flag {
             Toggle("将列名和最多 10 行结果发给模型继续分析", isOn: $analyze).font(.callout)

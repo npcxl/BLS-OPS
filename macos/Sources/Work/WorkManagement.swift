@@ -143,8 +143,8 @@ struct AutomationEditor: View {
                 .tag(row.id)
             }
           }.disabled(job["id"] != .null)
-          TextField("任务名称", text: $name)
-          TextField("只读巡检内容", text: $prompt, axis: .vertical).lineLimit(2...6)
+          WorkFormField("任务名称", text: $name)
+          WorkFormTextArea("只读巡检内容", text: $prompt, lines: 2...6)
           DatePicker("首次运行", selection: $date, in: Date.now...)
           Picker("重复", selection: $frequency) {
             Text("仅一次").tag("once")
@@ -377,7 +377,7 @@ struct WatchEditor: View {
               ], id: \.self
             ) { Text($0) }
           }
-          TextField("日志绝对路径或服务目标", text: $path)
+          WorkFormField("日志绝对路径或服务目标", text: $path)
         }.disabled(item["id"] != .null)
         Stepper("告警阈值 \(threshold)", value: $threshold, in: 1...10000)
         Toggle("允许模型分析值守事件", isOn: $ai).disabled(store.security["model"] == .null)

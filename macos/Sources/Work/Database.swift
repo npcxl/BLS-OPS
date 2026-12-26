@@ -160,6 +160,8 @@ struct DatabaseView: View {
         if tab == "查询" || tab == "监听" {
           if redis {
             TextField(tab == "监听" ? "订阅频道" : "键匹配模式", text: $channel)
+              .textFieldStyle(.roundedBorder)
+              .multilineTextAlignment(.leading)
           } else {
             TextEditor(text: $sql).font(.body.monospaced()).frame(height: 100)
           }
@@ -181,6 +183,8 @@ struct DatabaseView: View {
         } else if tab == "对象" {
           HStack {
             TextField("库名，留空列出全部库", text: $db)
+              .textFieldStyle(.roundedBorder)
+              .multilineTextAlignment(.leading)
             Button("查看") { browse() }
           }
         }
@@ -400,24 +404,30 @@ struct ConnectionForm: View {
         readOnly = true
         tls = kind == "mysql"
       }
-      TextField("连接名称", text: $name)
+      WorkFormField("连接名称", text: $name)
       if engine == "sqlite" {
-        HStack {
-          TextField("数据库路径", text: $host)
-          Button("选择…") {
-            let p = NSOpenPanel()
-            if p.runModal() == .OK, let url = p.url {
-              host = url.path
-              if name.isEmpty { name = url.deletingPathExtension().lastPathComponent }
+        LabeledContent("数据库路径") {
+          HStack(spacing: 6) {
+            TextField("数据库路径", text: $host)
+              .labelsHidden()
+              .textFieldStyle(.roundedBorder)
+              .multilineTextAlignment(.leading)
+              .frame(maxWidth: 200, alignment: .leading)
+            Button("选择…") {
+              let p = NSOpenPanel()
+              if p.runModal() == .OK, let url = p.url {
+                host = url.path
+                if name.isEmpty { name = url.deletingPathExtension().lastPathComponent }
+              }
             }
           }
         }
       } else {
-        TextField("主机", text: $host)
-        TextField("端口", value: $port, format: .number.grouping(.never))
-        TextField("用户名", text: $user)
-        SecureField("密码", text: $password)
-        TextField("默认库", text: $database)
+        WorkFormField("主机", text: $host)
+        WorkFormNumberField("端口", value: $port)
+        WorkFormField("用户名", text: $user)
+        WorkFormSecureField("密码", text: $password)
+        WorkFormField("默认库", text: $database)
         Toggle("TLS 身份验证", isOn: $tls).disabled(engine == "postgres")
         if !tls { Text("此连接未启用 TLS，仅适用于可信网络。").foregroundStyle(.orange) }
       }

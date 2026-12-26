@@ -170,10 +170,12 @@ struct Connections: View {
             Text("stdio").tag("stdio")
             Text("HTTP").tag("http")
           }
-          TextField("名称", text: $name)
-          TextField(kind == "stdio" ? "命令" : "URL", text: $endpoint)
-          if kind == "stdio" { TextField("参数，每行一个", text: $arguments, axis: .vertical) }
-          if kind == "http" { SecureField("Authorization（可选）", text: $authorization) }
+          WorkFormField("名称", text: $name)
+          WorkFormField(kind == "stdio" ? "命令" : "URL", text: $endpoint)
+          if kind == "stdio" {
+            WorkFormTextArea("参数，每行一个", text: $arguments, lines: 2...5)
+          }
+          if kind == "http" { WorkFormSecureField("Authorization（可选）", text: $authorization) }
           HStack {
             Button("取消") { clear() }
             Spacer()

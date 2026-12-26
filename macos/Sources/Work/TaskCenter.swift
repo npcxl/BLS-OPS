@@ -177,6 +177,7 @@ struct WorkTaskCenter: View {
         }
         TextField("输入可复用指令…", text: $template, axis: .vertical)
           .textFieldStyle(.plain)
+          .multilineTextAlignment(.leading)
           .lineLimit(2...4)
           .padding(8)
           .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))

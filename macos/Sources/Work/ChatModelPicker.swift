@@ -219,7 +219,9 @@ struct ChatModelPicker: View {
           Button("刷新模型") { Task { await reload(source) } }.disabled(busy)
         }
       }
-      TextField(catalogOnly ? "搜索模型" : "搜索或输入模型 ID", text: $search).textFieldStyle(.roundedBorder)
+      TextField(catalogOnly ? "搜索模型" : "搜索或输入模型 ID", text: $search)
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.leading)
         .focused($focus, equals: "models")
         .onSubmit {
           guard !needle.isEmpty else { return }

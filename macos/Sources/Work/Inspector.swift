@@ -279,6 +279,7 @@ struct Logs: View {
       }.pickerStyle(.menu).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
       HStack {
         TextField(log.kind == "file" ? "日志绝对路径" : "名称", text: $log.target)
+          .multilineTextAlignment(.leading)
         Button(log.streamID.isEmpty ? "跟踪" : "停止") {
           if log.streamID.isEmpty { log.start() } else { log.stop() }
         }
@@ -321,7 +322,9 @@ struct BrowserPreview: View {
   var body: some View {
     VStack {
       HStack {
-        TextField("https://", text: $address).onSubmit { navigate() }
+        TextField("https://", text: $address)
+          .multilineTextAlignment(.leading)
+          .onSubmit { navigate() }
         Button("打开", systemImage: "arrow.right") { navigate() }.labelStyle(.iconOnly).help("打开网址")
         if let target {
           Button("重新载入", systemImage: "arrow.clockwise") { reload += 1 }.labelStyle(.iconOnly).help(

@@ -83,3 +83,105 @@ struct WorkIssue: View {
     }
   }
 }
+
+/// Keep grouped macOS Form text inputs left-aligned inside clear bounded fields
+/// rather than floating flush-right with trailing cursor alignment.
+struct WorkFormField: View {
+  let label: String
+  @Binding var text: String
+  var prompt = ""
+  var width: CGFloat = 250
+
+  init(_ label: String, text: Binding<String>, prompt: String = "", width: CGFloat = 250) {
+    self.label = label
+    _text = text
+    self.prompt = prompt
+    self.width = width
+  }
+
+  var body: some View {
+    LabeledContent(label) {
+      TextField(label, text: $text, prompt: Text(prompt.isEmpty ? label : prompt))
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: width, alignment: .leading)
+    }
+  }
+}
+
+struct WorkFormSecureField: View {
+  let label: String
+  @Binding var text: String
+  var prompt = ""
+  var width: CGFloat = 250
+
+  init(_ label: String, text: Binding<String>, prompt: String = "", width: CGFloat = 250) {
+    self.label = label
+    _text = text
+    self.prompt = prompt
+    self.width = width
+  }
+
+  var body: some View {
+    LabeledContent(label) {
+      SecureField(label, text: $text, prompt: Text(prompt.isEmpty ? label : prompt))
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: width, alignment: .leading)
+    }
+  }
+}
+
+struct WorkFormNumberField: View {
+  let label: String
+  @Binding var value: Int
+  var width: CGFloat = 140
+
+  init(_ label: String, value: Binding<Int>, width: CGFloat = 140) {
+    self.label = label
+    _value = value
+    self.width = width
+  }
+
+  var body: some View {
+    LabeledContent(label) {
+      TextField(label, value: $value, format: .number.grouping(.never))
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: width, alignment: .leading)
+    }
+  }
+}
+
+struct WorkFormTextArea: View {
+  let label: String
+  @Binding var text: String
+  var prompt = ""
+  var lines: ClosedRange<Int> = 2...5
+
+  init(
+    _ label: String, text: Binding<String>, prompt: String = "", lines: ClosedRange<Int> = 2...5
+  ) {
+    self.label = label
+    _text = text
+    self.prompt = prompt
+    self.lines = lines
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(label)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+      TextField(prompt.isEmpty ? label : prompt, text: $text, axis: .vertical)
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.leading)
+        .lineLimit(lines)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.vertical, 2)
+  }
+}

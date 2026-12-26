@@ -123,10 +123,10 @@ struct ServerFields: View {
   @State private var credentials = [JSON]()
   var body: some View {
     Form {
-      TextField("名称", text: $entry.name)
-      TextField("主机地址", text: $entry.host)
-      TextField("SSH 端口", value: $entry.port, format: .number.grouping(.never))
-      TextField("用户名", text: $entry.username)
+      WorkFormField("名称", text: $entry.name)
+      WorkFormField("主机地址", text: $entry.host)
+      WorkFormNumberField("SSH 端口", value: $entry.port)
+      WorkFormField("用户名", text: $entry.username)
       Picker("认证方式", selection: $entry.method) {
         ForEach(ServerEntry.Method.allCases, id: \.self) { m in Text(m.rawValue).tag(m) }
       }.pickerStyle(.menu).onChange(of: entry.method) { _, _ in
@@ -135,14 +135,14 @@ struct ServerFields: View {
         entry.keyFile = ""
       }
       switch entry.method {
-      case .password: SecureField("密码", text: $entry.secret)
+      case .password: WorkFormSecureField("密码", text: $entry.secret)
       case .privateKey:
         LabeledContent("SSH 私钥") {
           Button("选择文件…") { selectKey() }
           Text(entry.keyFile.isEmpty ? "可按 ⇧⌘. 显示隐藏文件" : entry.keyFile)
             .foregroundStyle(.secondary).lineLimit(1)
         }
-        SecureField("私钥口令", text: $entry.passphrase, prompt: Text("可选"))
+        WorkFormSecureField("私钥口令", text: $entry.passphrase, prompt: "可选")
       case .stored:
         Picker("凭据", selection: $entry.credential) {
           Text(credentials.isEmpty ? "暂无已保存的凭据" : "请选择").tag("")

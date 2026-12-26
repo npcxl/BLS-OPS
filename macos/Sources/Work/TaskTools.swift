@@ -65,6 +65,8 @@ struct ChildRunCard: View {
         if step["state"] == "running" && store.running.contains(taskID) && !run["id"].text.isEmpty {
           HStack {
             TextField("只补充给此子任务", text: $draft)
+              .textFieldStyle(.roundedBorder)
+              .multilineTextAlignment(.leading)
             Button("补充") { act("steer") }.disabled(
               draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("停止", role: .destructive) { act("stop") }

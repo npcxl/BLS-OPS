@@ -196,7 +196,8 @@ struct SendQueue: View {
                     text: Binding(
                       get: { store.queueEditing[row.id]?.text ?? "" },
                       set: { store.queueEditing[row.id]?.text = $0 }), axis: .vertical
-                  ).lineLimit(2...5).focused($editing, equals: entry.id)
+                  ).lineLimit(2...5).textFieldStyle(.roundedBorder).multilineTextAlignment(.leading)
+                    .focused($editing, equals: entry.id)
                     .onAppear { editing = entry.id }
                     .onExitCommand { store.finishQueueEdit(row.id, save: false) }
                     .onSubmit { store.finishQueueEdit(row.id, save: true) }

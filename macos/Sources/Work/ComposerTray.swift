@@ -78,11 +78,20 @@ struct ComposerTray: View {
         }
         HStack(spacing: 12) {
           ForEach(tabs, id: \.self) { tab in
+            let runningStep =
+              row.current?.active == true
+              ? row.current?.planSteps.first(where: { ["running", "waiting"].contains($0["state"].text) })?[
+                "title"
+              ].text
+              : nil
+            let planTitle =
+              (row.current?.planHeading ?? "计划步骤")
+              + ((runningStep?.isEmpty == false) ? " · " + (runningStep ?? "") : "")
             let name =
               tab == .queue
               ? "队列消息 \(row.queue.count)"
               : tab == .changes
-                ? "变更文件 \(changes.count)" : row.current?.planHeading ?? "计划步骤"
+                ? "变更文件 \(changes.count)" : planTitle
             Toggle(
               name,
               isOn: Binding(

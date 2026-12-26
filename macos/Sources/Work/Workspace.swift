@@ -524,6 +524,9 @@ struct SendLaunchEffect: Equatable {
       }
       if status["status"] == "connected" {
         sessions[server.id] = id
+        if skillChecks[id] == nil {
+          Task { await self.probeSkills(for: id, host: server.id) }
+        }
         return id
       }
       try await verifyHostIdentity(status)
@@ -744,6 +747,10 @@ struct SendLaunchEffect: Equatable {
           chats[i].turns[t].answer = ""
         }
       }
+      if a.kind == "steer_applied" {
+        chats[i].turns[currentIndex].streamingText = false
+        chats[i].turns[currentIndex].phase = "executing"
+      }
       if a.kind == "service_list", let list = a.serviceList {
         let index = chats[i].turns.count - 1
         chats[i].turns[index].upsertServiceList(list)
@@ -813,6 +820,7 @@ struct SendLaunchEffect: Equatable {
     for value in [s.pendingApproval?["callId"], s.pendingQuestion?["questionId"]].compactMap({ $0 })
     where answered.contains(s.taskId + "/" + value.text) { return }
     if let old = snapshots[s.taskId], old.updatedAt == s.updatedAt, old.status == s.status,
+      old.error == s.error, old.outcome == s.outcome,
       old.pendingApproval == s.pendingApproval, old.pendingQuestion == s.pendingQuestion,
       old.steps == s.steps, old.context == s.context, old.serviceLists == s.serviceLists,
       old.runtimePhase == s.runtimePhase, old.plan == s.plan

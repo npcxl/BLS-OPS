@@ -1,277 +1,5 @@
 import SwiftUI
 
-final class TranscriptView: NSTextView {
-  // AppKit resets the text view's minimum size when the inspector resizes.
-  // Leave just enough room after the last reply to keep the visible filter still.
-  var serviceOffset: CGFloat?
-  override func setFrameSize(_ newSize: NSSize) {
-    var size = newSize
-    if let serviceOffset, let scroll = enclosingScrollView {
-      size.height = max(size.height, serviceOffset + scroll.contentSize.height)
-    }
-    super.setFrameSize(size)
-  }
-
-  var prompts = [NSRange]()
-  weak var store: Workspace?
-  var promptTurns = [Turn]()
-  private var hoverArea: NSTrackingArea?
-  private var hovered: Turn?
-  private var highlightedArrow: NSRange?
-  /// Reveal the disclosure only while hovering its link. A temporary color
-  /// avoids replacing TextKit runs or disturbing an existing selection.
-  func highlightDisclosure(at index: Int?) {
-    guard let storage = textStorage, let manager = layoutManager else { return }
-    var next: NSRange?
-    if let index, index >= 0, index < storage.length {
-      let line = (storage.string as NSString).paragraphRange(
-        for: NSRange(location: index, length: 0))
-      let tail = NSMaxRange(line) - 2
-      if tail >= line.location,
-        let key = storage.attribute(.link, at: tail, effectiveRange: nil) as? String,
-        key.hasPrefix("work:step")
-      {
-        next = NSRange(location: tail, length: 1)
-      }
-    }
-    if next == highlightedArrow { return }
-    if let old = highlightedArrow, NSMaxRange(old) <= storage.length {
-      manager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: old)
-    }
-    if let next {
-      manager.addTemporaryAttribute(
-        .foregroundColor, value: NSColor.labelColor, forCharacterRange: next)
-    }
-    highlightedArrow = next
-  }
-  private let stamp = NSTextField(labelWithString: "")
-  private lazy var controls = actionBar(forPrompt: true)
-  private lazy var responseControls = actionBar(forPrompt: false)
-  var responseFooters = [NSRange]()
-  private var hoveredReply: Turn?
-  private func actionBar(forPrompt: Bool) -> NSStackView {
-    let bar = NSStackView()
-    bar.spacing = 4
-    if forPrompt {
-      stamp.font = .preferredFont(forTextStyle: .subheadline)
-      stamp.textColor = .secondaryLabelColor
-      bar.addArrangedSubview(stamp)
-    }
-    let items: [(String, String, Int)] =
-      forPrompt
-      ? [("doc.on.doc", "复制", 0), ("pencil", "编辑", 1), ("arrow.clockwise", "重发", 2)]
-      : [("doc.on.doc", "复制", 3), ("text.quote", "引用", 4)]
-    for (iconName, title, tag) in items {
-      guard let icon = NSImage(systemSymbolName: iconName, accessibilityDescription: title)
-      else { continue }
-      let button = NSButton(image: icon, target: self, action: #selector(performPrompt(_:)))
-      button.tag = tag
-      button.toolTip = title
-      button.isBordered = true
-      button.bezelStyle = .accessoryBarAction
-      button.showsBorderOnlyWhileMouseInside = true
-      button.contentTintColor = .secondaryLabelColor
-      button.widthAnchor.constraint(equalToConstant: 23).isActive = true
-      button.heightAnchor.constraint(equalToConstant: 20).isActive = true
-      bar.addArrangedSubview(button)
-    }
-    bar.isHidden = true
-    addSubview(bar)
-    return bar
-  }
-  override func updateTrackingAreas() {
-    super.updateTrackingAreas()
-    if let hoverArea { removeTrackingArea(hoverArea) }
-    let area = NSTrackingArea(
-      rect: .zero,
-      options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
-      owner: self, userInfo: nil)
-    addTrackingArea(area)
-    hoverArea = area
-  }
-  override func mouseMoved(with event: NSEvent) {
-    super.mouseMoved(with: event)
-    let pt = convert(event.locationInWindow, from: nil)
-    guard let manager = layoutManager, let container = textContainer else { return }
-    let origin = textContainerOrigin
-    let length = textStorage?.length ?? 0
-    var replyIndex: Int?
-    let char = characterIndexForInsertion(at: pt)
-    highlightDisclosure(at: char)
-    for (i, prompt) in prompts.enumerated()
-    where NSMaxRange(prompt) <= length && i < promptTurns.count {
-      let turn = promptTurns[i]
-      if char >= NSMaxRange(prompt) { replyIndex = i }
-      let glyphs = manager.glyphRange(forCharacterRange: prompt, actualCharacterRange: nil)
-      var rect = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(
-        dx: origin.x, dy: origin.y)
-      let bottom = rect.maxY
-      rect.size.height += 27
-      if rect.insetBy(dx: -70, dy: -5).contains(pt) {
-        if hoveredReply != nil {
-          responseControls.isHidden = true
-          hoveredReply = nil
-        }
-        hovered = turn
-        stamp.stringValue = turn.chatTime
-        let width = controls.fittingSize.width
-        let right = origin.x + container.containerSize.width - container.lineFragmentPadding
-        controls.frame = NSRect(x: right - width, y: bottom + 10, width: width, height: 20)
-        controls.isHidden = false
-        return
-      }
-    }
-    if let i = replyIndex, i < responseFooters.count, i < promptTurns.count - 1,
-      responseFooters[i].length > 0, NSMaxRange(responseFooters[i]) <= length
-    {
-      let glyphs = manager.glyphRange(
-        forCharacterRange: responseFooters[i], actualCharacterRange: nil)
-      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(
-        dx: origin.x, dy: origin.y)
-      if pt.y <= rect.maxY + 4 {
-        if hovered != nil {
-          controls.isHidden = true
-          hovered = nil
-        }
-        hoveredReply = promptTurns[i]
-        let size = responseControls.fittingSize
-        responseControls.frame = NSRect(
-          x: origin.x + container.lineFragmentPadding, y: rect.midY - size.height / 2,
-          width: size.width, height: size.height)
-        responseControls.isHidden = false
-        return
-      }
-    }
-    hideControls()
-  }
-  func hideControls() {
-    if hovered != nil {
-      controls.isHidden = true
-      hovered = nil
-    }
-    if hoveredReply != nil {
-      responseControls.isHidden = true
-      hoveredReply = nil
-    }
-  }
-  override func mouseExited(with event: NSEvent) {
-    highlightDisclosure(at: nil)
-    hideControls()
-    super.mouseExited(with: event)
-  }
-  @objc private func performPrompt(_ sender: NSButton) {
-    guard let turn = sender.tag < 3 ? hovered : hoveredReply else { return }
-    switch sender.tag {
-    case 0: store?.copyInChat(turn.prompt)
-    case 1: store?.editPrompt(turn.prompt)
-    case 2:
-      if !turn.active && turn.deployment != true && store?.chat?.database == nil {
-        store?.submit(override: turn.prompt)
-      }
-    case 3: store?.copyInChat(turn.displayAnswer)
-    default:
-      store?.reference(
-        TextReference(id: "quote:" + turn.id, kind: "引用文本", text: turn.displayAnswer))
-    }
-  }
-  override func menu(for event: NSEvent) -> NSMenu? {
-    guard let menu = super.menu(for: event) else { return nil }
-    let range = selectedRange()
-    if range.length > 0, NSMaxRange(range) <= (string as NSString).length, let store {
-      let entry = NSMenuItem(
-        title: "引用选中文本", action: #selector(quoteSelection(_:)), keyEquivalent: "")
-      entry.target = self
-      entry.representedObject = (store.selected, (string as NSString).substring(with: range))
-      menu.insertItem(entry, at: 0)
-    }
-    return menu
-  }
-  @objc private func quoteSelection(_ sender: NSMenuItem) {
-    guard let store, let (owner, text) = sender.representedObject as? (String, String),
-      owner == store.selected
-    else { return }
-    store.reference(TextReference(kind: "引用文本", text: text), owner: owner)
-  }
-  override func draw(_ dirtyRect: NSRect) {
-    if let manager = layoutManager, let container = textContainer, let storage = textStorage {
-      let origin = textContainerOrigin
-      let visible = manager.glyphRange(
-        forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -16, dy: -16),
-        in: container)
-      let chars = manager.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
-      drawRichDecorations(in: chars, storage: storage, manager: manager, container: container)
-      drawEmptyCells(in: chars, storage: storage, manager: manager)
-    }
-    super.draw(dirtyRect)
-  }
-
-  private func drawRichDecorations(
-    in range: NSRange, storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer
-  ) {
-    manager.ensureLayout(for: container)
-    let origin = textContainerOrigin
-    let colLeft = origin.x + container.lineFragmentPadding
-    let colWidth = max(40, container.containerSize.width - 2 * container.lineFragmentPadding)
-
-    // 1. Code block rounded cards
-    storage.enumerateAttribute(.workCodeBlock, in: range) { mark, chars, _ in
-      guard mark != nil else { return }
-      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
-      guard glyphs.length > 0 else { return }
-      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
-      guard !rect.isEmpty else { return }
-      let topPad =
-        (storage.attribute(.paragraphStyle, at: chars.location, effectiveRange: nil)
-          as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
-      let trimTop = max(0, topPad - 5)
-      let box = NSRect(
-        x: colLeft, y: rect.minY + origin.y + trimTop, width: colWidth,
-        height: max(24, rect.height - trimTop + 2))
-      let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
-      WorkChatColor.codeFill.setFill()
-      path.fill()
-      WorkChatColor.bubbleBorder.setStroke()
-      path.lineWidth = 1
-      path.stroke()
-    }
-
-    // 2. Blockquote vertical bars
-    storage.enumerateAttribute(.workQuoteBar, in: range) { mark, chars, _ in
-      guard mark != nil else { return }
-      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
-      guard glyphs.length > 0 else { return }
-      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
-      guard !rect.isEmpty else { return }
-      let topPad =
-        (storage.attribute(.paragraphStyle, at: chars.location, effectiveRange: nil)
-          as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
-      let bar = NSRect(
-        x: colLeft + 4, y: rect.minY + origin.y + topPad + 2, width: 2.5,
-        height: max(8, rect.height - topPad - 4))
-      WorkChatColor.quoteBar.setFill()
-      NSBezierPath(roundedRect: bar, xRadius: 1.25, yRadius: 1.25).fill()
-    }
-
-    // 3. Inline code & Antigravity file pills
-    storage.enumerateAttribute(.workInlineCode, in: range) { mark, chars, _ in
-      guard mark != nil else { return }
-      let isFile = storage.attribute(.workFilePill, at: chars.location, effectiveRange: nil) != nil
-      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
-      guard glyphs.length > 0 else { return }
-      manager.enumerateEnclosingRects(
-        forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
-        in: container
-      ) { rect, _ in
-        guard !rect.isEmpty else { return }
-        let pill = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -3.5, dy: -1)
-        let path = NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5)
-        (isFile ? WorkChatColor.pillAccent : WorkChatColor.inlineCodeFill).setFill()
-        path.fill()
-      }
-    }
-  }
-}
-
 // A single selectable document keeps selection intact across turns and code.
 struct Transcript: NSViewRepresentable {
   let turns: [Turn]
@@ -809,7 +537,28 @@ struct Transcript: NSViewRepresentable {
               icon: header.icon,
               hint: header.tip, alert: ["待确认", "待核实", "失败"].contains(group.status(turn)),
               open: open, first: blockIndex == 0)
-            if !open { continue }
+            if !open {
+              if let liveIdx = indices.last(where: { turn.steps[$0].liveState == "running" }) {
+                let liveStep = turn.steps[liveIdx]
+                let preview = liveStep.livePreviewLine
+                if !preview.isEmpty {
+                  let liveStyle = NSMutableParagraphStyle()
+                  liveStyle.firstLineHeadIndent = 24
+                  liveStyle.headIndent = 24
+                  liveStyle.paragraphSpacing = 8
+                  let liveStart = doc.length
+                  add("▸ " + preview + "  ", mono, .secondaryLabelColor)
+                  if store?.chat?.database == nil {
+                    link("实时输出") { store?.showOutput(turn, turn.stepKey(liveIdx)) }
+                  }
+                  add("\n", small)
+                  doc.addAttribute(
+                    .paragraphStyle, value: liveStyle,
+                    range: NSRange(location: liveStart, length: doc.length - liveStart))
+                }
+              }
+              continue
+            }
             for (batch, section) in group.sections.enumerated() {
               if section.count > 1, group.sections.count > 1, let first = section.first {
                 let sectionKey = "work:step-section-" + turn.stepKey(first)
@@ -860,6 +609,9 @@ struct Transcript: NSViewRepresentable {
                     add("\n" + value + "\n", mono, name == "stderr" ? .systemRed : .labelColor)
                   }
                   if step["childRun"] != .null {
+                    for line in step.childSummaryLines {
+                      add("    " + line + "\n", small, .secondaryLabelColor)
+                    }
                     link("子任务详情与控制") { store?.review = turn }
                     add("\n", small)
                   }
@@ -900,16 +652,36 @@ struct Transcript: NSViewRepresentable {
           )
           continue
         }
-        if !failed, let outcome = turn.outcome, outcome["level"] != "verified",
-          !outcome["reason"].text.isEmpty
-        {
+        if !failed, let info = turn.outcomeDisplay() {
           let key = "work:step-result-" + turn.id
+          let shield = info.verified ? "checkmark.shield" : "exclamationmark.shield"
+          glyph(shield, "核验结论", key, dim: true)
           add(
-            (expanded.contains(key) ? "⌄  " : "›  ") + outcome["reason"].text + "\n", small,
-            extra: [.link: key])
+            " " + (expanded.contains(key) ? "⌄ " : "› ") + info.headline, small,
+            info.verified ? .secondaryLabelColor : .systemOrange, extra: [.link: key])
+          if !info.verified, turn.id == turns.last?.id,
+            store?.session != nil || store?.chat?.database != nil
+          {
+            add("   ", small)
+            link("继续只读核验") {
+              store?.submit(override: "请对刚才的操作与未核实项执行只读检查并验证结果。")
+            }
+          }
+          add("\n", small)
           if expanded.contains(key) {
-            for line in outcome["evidence"].list {
-              add("   " + line.text + "\n", mono, .secondaryLabelColor)
+            for line in info.evidence {
+              if let dest = turn.evidenceStepKey(from: line) {
+                add("   ", mono)
+                link(line) { [weak self] in
+                  guard let self else { return }
+                  self.expanded.insert(dest)
+                  self.render(force: true, target: dest)
+                  (self.view?.enclosingScrollView as? TranscriptScrollView)?.jump(dest)
+                }
+                add("\n", small)
+              } else {
+                add("   " + line + "\n", mono, .secondaryLabelColor)
+              }
             }
           }
         }

@@ -78,7 +78,9 @@ import SwiftUI
   func wait(
     _ turn: Turn, label: String, to doc: NSMutableAttributedString, co: Transcript.Coordinator
   ) {
-    insert(.wait(turn.id, label), to: doc, co: co) { _ in TurnWait(label: label) }
+    insert(.wait(turn.id, label), to: doc, co: co, revision: .int(Int64(turn.steps.count))) { _ in
+      TurnWait(label: label, turn: turn, store: co.store)
+    }
   }
   private func insert<Content: View>(
     _ key: Key, to doc: NSMutableAttributedString, co: Transcript.Coordinator,

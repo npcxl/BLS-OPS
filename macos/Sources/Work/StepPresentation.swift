@@ -226,3 +226,60 @@ extension TurnNote {
     }
   }
 }
+
+extension JSON {
+  var livePreviewLine: String {
+    let raw = [self["stderr"].text, self["stdout"].text].first { !$0.isEmpty } ?? ""
+    if let tail = raw.split(whereSeparator: \.isNewline)
+      .reversed()
+      .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+      .first(where: { !$0.isEmpty })
+    {
+      return String(tail.prefix(120))
+    }
+    let cmd = self["command"].text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !cmd.isEmpty {
+      return String(cmd.split(whereSeparator: \.isNewline).first?.prefix(100) ?? "")
+    }
+    return self["path"].text
+  }
+
+  var childSummaryLines: [String] {
+    guard self["childRun"] != .null else { return [] }
+    return self["childRun"]["activity"].list.compactMap { entry in
+      let title = entry["title"].text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !title.isEmpty else { return nil }
+      let state = Turn.stepLabel(entry["state"].text)
+      let excerpt =
+        entry["excerpt"].text.split(whereSeparator: \.isNewline)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .first { !$0.isEmpty } ?? ""
+      let suffix = excerpt.isEmpty ? "" : " — " + String(excerpt.prefix(80))
+      return state + " · " + title + suffix
+    }
+  }
+}
+
+extension Turn {
+  func evidenceStepKey(from line: String) -> String? {
+    guard line.hasPrefix("#") else { return nil }
+    let digits = line.dropFirst().prefix(while: \.isNumber)
+    guard let oneBased = Int(digits), oneBased > 0 else { return nil }
+    let target = oneBased - 1
+    if let matched = steps.firstIndex(where: { Int($0["index"].text) == target }) {
+      return stepKey(matched)
+    }
+    return steps.indices.contains(target) ? stepKey(target) : nil
+  }
+
+  func outcomeDisplay() -> (verified: Bool, headline: String, evidence: [String])? {
+    guard let outcome, !outcome["reason"].text.isEmpty else { return nil }
+    let verified = outcome["level"] == "verified"
+    let evidence = outcome["evidence"].list.map(\.text).filter { !$0.isEmpty }
+    let headline =
+      verified
+      ? (evidence.isEmpty ? "结论已通过实测核验" : "已通过实测核验 · \(evidence.count) 项证据")
+      : outcome["reason"].text
+    return (verified, headline, evidence)
+  }
+}

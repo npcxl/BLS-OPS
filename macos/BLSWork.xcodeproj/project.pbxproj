@@ -82,6 +82,7 @@
 		EB153E508A40A7608A0253D8 /* QuestionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0AA1196F58838A2E27BDCB7 /* QuestionCard.swift */; };
 		F2AAA39A63FD4630E400F1D6 /* NativeControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 315B5F606D42179B0AD5BF2A /* NativeControlsTests.swift */; };
 		F52B63EB8A55DE04468737C2 /* TextViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0658BCA3087D4C46A1FCB0 /* TextViews.swift */; };
+		D4E5F60123456789ABCDEF01 /* TranscriptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60123456789ABCDEF02 /* TranscriptView.swift */; };
 		F6688EFBFD0E1944A061AFAF /* TaskSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26F77112C0C18368BE53BEB6 /* TaskSidebar.swift */; };
 		F7067C74023C6CC72DF92F05 /* ModelDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 327DD9B87089274B37732709 /* ModelDisplay.swift */; };
 		F70ADFDE51C6BBE614536926 /* QuickModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C65E5A2ECEFEA6C0EB5A1C77 /* QuickModelPicker.swift */; };
@@ -180,6 +181,7 @@
 		F750342CB419AB77AAAC519F /* TranscriptRevision.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptRevision.swift; sourceTree = "<group>"; };
 		F9DC61A8A1E73D28EE895048 /* Management.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Management.swift; sourceTree = "<group>"; };
 		FC0658BCA3087D4C46A1FCB0 /* TextViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextViews.swift; sourceTree = "<group>"; };
+		D4E5F60123456789ABCDEF02 /* TranscriptView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -301,6 +303,7 @@
 				CE341E1F527C627717232384 /* TaskTools.swift */,
 				FC0658BCA3087D4C46A1FCB0 /* TextViews.swift */,
 				A86D8F4ED43F94675FD75487 /* TranscriptCards.swift */,
+				D4E5F60123456789ABCDEF02 /* TranscriptView.swift */,
 				F750342CB419AB77AAAC519F /* TranscriptRevision.swift */,
 				73BD4D41CDE5C0520F95095E /* TurnTimeline.swift */,
 				5EA8D8E5720D571F33E6CB39 /* WorkChatStyle.swift */,
@@ -489,6 +492,7 @@
 				22A93B72ED855E7907662A53 /* TaskTools.swift in Sources */,
 				F52B63EB8A55DE04468737C2 /* TextViews.swift in Sources */,
 				338503BEE6DDF3F290359948 /* TranscriptCards.swift in Sources */,
+				D4E5F60123456789ABCDEF01 /* TranscriptView.swift in Sources */,
 				80BF9F72D3EEB85769883E41 /* TranscriptRevision.swift in Sources */,
 				B2AC4B7F4CAE1C876805BB30 /* TurnTimeline.swift in Sources */,
 				911BB638ABCD8E0DC8477C7C /* WorkChatStyle.swift in Sources */,

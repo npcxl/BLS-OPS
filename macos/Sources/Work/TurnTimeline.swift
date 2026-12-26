@@ -195,6 +195,7 @@ extension Turn {
     case "model_reconnecting": return "正在重连模型服务…"
     case "ssh_reconnecting": return "服务器连接断开，正在重连…"
     case "queued": return "等待执行…"
+    case "executing": return steps.isEmpty ? "正在执行…" : nil
     default: break
     }
     if batchOpen == true { return phase == "model_requesting" ? "正在思考" : "正在处理…" }
@@ -215,15 +216,46 @@ extension Turn {
 }
 struct TurnWait: View {
   let label: String
+  var turn: Turn? = nil
+  var store: Workspace? = nil
   @State private var shown = false
+
   var body: some View {
-    HStack {
-      if shown {
-        ProgressView().controlSize(.small)
-        Text(label).foregroundStyle(.secondary)
+    TimelineView(.periodic(from: .now, by: 1)) { context in
+      let startedSec = turn?.started.map { max(0, Int((context.date.timeIntervalSince1970 * 1000 - Double($0)) / 1000)) }
+      let stepCount = turn?.steps.count ?? 0
+      HStack(spacing: 8) {
+        if shown {
+          ProgressView().controlSize(.small)
+          Text(label)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+          if stepCount > 0 {
+            Text("· 第 \(stepCount) 步")
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.tertiary)
+          }
+          if let startedSec, startedSec >= 2 {
+            Text("· \(startedSec)s")
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.tertiary)
+          }
+          if let store, let turn, let startedSec, startedSec >= 2,
+            !store.deciding.contains(turn.id), store.chat?.current?.id == turn.id
+          {
+            Button("停止") { store.decide("cancel") }
+              .buttonStyle(.borderless)
+              .controlSize(.small)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .help("停止当前任务")
+          }
+        }
+        Spacer(minLength: 0)
       }
-      Spacer()
-    }.task(id: label) {
+      .frame(minHeight: 20)
+    }
+    .task(id: label) {
       shown = false
       do {
         try await Task.sleep(for: .milliseconds(200))
@@ -236,35 +268,102 @@ struct EndFeedback: View {
   let store: Workspace
   let turn: Turn
   @State private var details = false
+
+  private var needsModelCheck: Bool {
+    let lower = turn.answer.lowercased()
+    return ["api key", "apikey", "unauthorized", "401", "403", "429", "rate", "quota", "密钥", "余额", "模型", "超时"]
+      .contains { lower.contains($0) }
+  }
+
+  private var statusIcon: String {
+    switch turn.status {
+    case "failed": return "xmark.octagon.fill"
+    case "interrupted": return "pause.circle.fill"
+    default: return "stop.circle"
+    }
+  }
+
+  private var statusTint: Color {
+    switch turn.status {
+    case "failed": return .red
+    case "interrupted": return .orange
+    default: return .secondary
+    }
+  }
+
   var body: some View {
     let reason = turn.outcome?["reason"].text ?? ""
     let offline = store.session == nil && store.chat?.database == nil
-    VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Label(turn.statusTitle, systemImage: "exclamationmark.circle")
-        if !reason.isEmpty && reason != turn.answer { Text(reason).lineLimit(2) }
-        Spacer()
-        Button("详情") { details.toggle() }
-      }
-      if details { Text(turn.answer).textSelection(.enabled) }
-      if turn.filenames?.isEmpty == false { Text("继续前请重新选择附件。") }
-      if store.chat?.current?.id == turn.id {
-        HStack {
-          Button("编辑") {
-            store.draft = turn.prompt
-            store.focusInput()
+    let resumable =
+      turn.deployment != true && turn.archived != true && !turn.steps.isEmpty
+      && store.chat?.database == nil && turn.filenames?.isEmpty != false
+    GroupBox {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 8) {
+          Image(systemName: statusIcon).foregroundStyle(statusTint)
+          Text(turn.statusTitle).font(.callout.weight(.semibold))
+          if !turn.elapsed.isEmpty {
+            Text("· " + turn.elapsed).font(.caption).foregroundStyle(.secondary)
           }
-          if offline, let server = store.server {
-            Button("重新连接") { store.perform { _ = try await store.connect(server) } }
-          } else if turn.deployment != true && turn.filenames?.isEmpty != false {
-            if store.chat?.database == nil && turn.archived != true && !turn.steps.isEmpty {
-              Button("从上一步继续") { store.submit(resume: true) }
-            } else if turn.steps.isEmpty {
-              Button("重新发送") { store.submit(override: turn.prompt) }
+          Spacer(minLength: 0)
+          if turn.answer.count > 120 || turn.answer.contains("\n") {
+            Button(details ? "收起详情" : "完整详情") { details.toggle() }
+              .buttonStyle(.borderless)
+              .font(.caption)
+          }
+        }
+        if !turn.answer.isEmpty {
+          Text(turn.answer)
+            .font(.callout)
+            .foregroundStyle(.primary)
+            .lineLimit(details ? nil : 3)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        }
+        if !reason.isEmpty && reason != turn.answer {
+          Text(reason)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        if turn.filenames?.isEmpty == false {
+          Text("继续前请重新选择媒体附件。").font(.caption).foregroundStyle(.secondary)
+        }
+        if store.chat?.current?.id == turn.id {
+          HStack(spacing: 8) {
+            if offline, let server = store.server {
+              Button("重新连接") { store.perform { _ = try await store.connect(server) } }
+              if resumable {
+                Button("重连并继续") {
+                  store.perform {
+                    _ = try await store.connect(server)
+                    store.submit(resume: true)
+                  }
+                }
+                .buttonStyle(.borderedProminent)
+              }
+            } else if resumable {
+              Button("从断点继续") { store.submit(resume: true) }
+                .buttonStyle(.borderedProminent)
+            } else if turn.deployment != true && turn.filenames?.isEmpty != false && turn.steps.isEmpty {
+              Button("重试") { store.submit(override: turn.prompt) }
+                .buttonStyle(.borderedProminent)
             }
+            Button("编辑重发") {
+              store.draft = turn.prompt
+              store.focusInput()
+            }
+            if needsModelCheck {
+              Button("模型设置") { store.openSettings(.models) }
+            }
+            Spacer(minLength: 0)
           }
-        }.disabled(store.loading.contains(store.selected))
+          .disabled(store.loading.contains(store.selected))
+        }
       }
-    }.controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+      .padding(4)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .controlSize(.small)
   }
 }

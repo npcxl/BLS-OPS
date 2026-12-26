@@ -112,26 +112,32 @@ extension ExtremeWorkspace {
 extension Workspace {
   func checkSkills(_ row: ExtremeWorkspace) {
     let host = row.serverId
-    guard row.database == nil, let session = sessions[host],
-      probing.insert(session).inserted
-    else { return }
+    guard row.database == nil, let session = sessions[host] else { return }
     perform {
-      defer { self.probing.remove(session) }
-      do {
-        let report = try await self.runtime.call(
-          "ssh_exec",
-          ["sessionId": .string(session), "command": .string(WorkSkill.probe), "timeoutMs": 15000])
-        guard self.sessions[host] == session else { return }
-        guard report["exit_code"] == 0, !report["truncated"].flag else {
-          throw WorkError("服务器环境检测失败。")
-        }
-        self.skillChecks[session] = try WorkSkill.parse(report["stdout"].text)
-        self.failedChecks.remove(session)
-      } catch {
-        if self.sessions[host] == session {
-          self.failedChecks.insert(session)
-          self.skillChecks[session] = nil
-        }
+      await self.probeSkills(for: session, host: host, manual: true)
+    }
+  }
+
+  func probeSkills(for session: String, host: String, manual: Bool = false) async {
+    guard !session.isEmpty, probing.insert(session).inserted else { return }
+    defer { probing.remove(session) }
+    do {
+      let report = try await runtime.call(
+        "ssh_exec",
+        ["sessionId": .string(session), "command": .string(WorkSkill.probe), "timeoutMs": 15000])
+      guard sessions[host] == session else { return }
+      guard report["exit_code"] == 0, !report["truncated"].flag else {
+        throw WorkError("服务器环境检测失败。")
+      }
+      let parsed = try WorkSkill.parse(report["stdout"].text)
+      if manual || chats.allSatisfy({ $0.serverId != host || $0.queue.isEmpty }) {
+        skillChecks[session] = parsed
+      }
+      failedChecks.remove(session)
+    } catch {
+      if sessions[host] == session {
+        failedChecks.insert(session)
+        if manual { skillChecks[session] = nil }
       }
     }
   }

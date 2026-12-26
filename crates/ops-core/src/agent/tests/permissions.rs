@@ -801,3 +801,46 @@ async fn denied_operation_is_not_asked_twice_with_a_different_spelling() {
     );
     assert!(io.executed().is_empty(), "被拒绝的操作换写法也不能执行");
 }
+
+#[test]
+fn directory_receipt_needs_a_successful_check_of_the_exact_directory() {
+    let shell = |index, risk: &str, command: &str| {
+        let mut step = outcome_step(index, risk, "success", command);
+        step.tool = "run_shell".into();
+        step
+    };
+    let verified = |write, check| {
+        evaluate_outcome(&[write, check], false, Lang::En)
+            .unwrap()
+            .level
+            == "verified"
+    };
+    let mkdir = || shell(0, "write", "mkdir /var/tmp/output");
+    let check = || shell(1, "read", "test -d /var/tmp/output");
+    assert!(verified(mkdir(), check()));
+    let mut listing = shell(1, "read", "ls -ld /var/tmp/output");
+    listing.stdout = "drwxr-xr-x 2 user group 4096 Jan 1 00:00 /var/tmp/output\n".into();
+    assert!(verified(mkdir(), listing.clone()));
+    listing.stdout = "-rw-r--r-- 1 user group 0 Jan 1 00:00 /var/tmp/output\n".into();
+    assert!(!verified(mkdir(), listing));
+    for command in [
+        "test -d /var/tmp/output2",
+        "echo /var/tmp/output",
+        "test -d /var/tmp/output || true",
+        "test -d /var/tmp/output\ntrue",
+    ] {
+        assert!(!verified(mkdir(), shell(1, "read", command)));
+    }
+    for path in ["/tmp/$USER", "/tmp/../etc", "/tmp/a /tmp/b", "/tmp/a;true"] {
+        assert!(!verified(
+            shell(0, "write", &format!("mkdir {path}")),
+            shell(1, "read", &format!("test -d {path}"))
+        ));
+    }
+    let mut other = check();
+    other.server_id = Some("other".into());
+    assert!(!verified(mkdir(), other));
+    let mut failed = check();
+    failed.state = "failed".into();
+    assert!(!verified(mkdir(), failed));
+}

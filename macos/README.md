@@ -19,6 +19,8 @@ xcodebuild -project BLSWork.xcodeproj -scheme BLSWork \
 
 使用 Xcode 打开 `BLSWork.xcodeproj` 并运行 BLSWork scheme。图标、菜单、更新和通知由应用包提供。SwiftPM 入口主要用于编译与测试。SwiftTerm 和 Sparkle 的版本固定在两个依赖锁文件中。修改 Rust、C 头或构建目标后先重新生成静态库。若变更源文件清单或工程设置，更新 `project.yml` 并在此目录运行 `xcodegen generate`。生成的工程也在版本控制中。
 
+左侧只保留新聊天、对话分组和底部的「设置」。点击「设置」可进入模型与应用设置、记忆、权限与备份、MCP、自动化和安全中心。管理页按 ⌘[ 回到原对话。⌃⌘S 隐藏或显示整个侧栏。
+
 首次启动用 ⌘, 配置 OpenAI 兼容模型，用 ⌘N 选择或添加服务器，核对 SSH 主机指纹后连接。⌘K 搜索，⌥⌘I 切换检查器，⇧↩ 换行，↩ 发送。等待确认时可用数字键选择并用 ⌘↩ 提交。Touch ID 是本机启动解锁选项。更新菜单只有在应用包配置了 HTTPS 源与公钥后才可用。
 
 ## 本机试用
@@ -36,7 +38,7 @@ open target/macos-local/DerivedData/Build/Products/Release/BLSWork.app
 
 | 操作 | 用法 |
 | --- | --- |
-| 创建任务 | ⌘N 搜索服务器或数据库。支持密码、私钥文件、已存凭据和跳板机。连接失败可编辑后重试，已连接服务器需要断开后才能修改。首次连接及密钥变化时请通过可信渠道核对指纹。 |
+| 创建任务 | ⌘N 搜索服务器或数据库。支持密码、私钥文件、已存凭据和跳板机。取消勾选「保存认证信息到本机加密凭据库」可使用一次性密码或私钥。断开后再次登录需要重新提供。连接失败可编辑后重试，已连接服务器需要断开后才能修改。首次连接及密钥变化时请通过可信渠道核对指纹。 |
 | 查找历史 | ⌘K 全局搜索，⌘F 在当前任务查找消息、命令、输出和路径。打开历史轮次可定位当时的计划、服务和变更，点击「回到最新」取消历史定位。 |
 | 编辑与补全 | ↩ 发送，⇧↩ 换行。输入法选词时保留系统行为。输入 @ 或 / 后可用上下键选择、Tab 或回车接受，Esc 收起。/diff、/permissions、/mcp 等可直接打开面板。 |
 | 执行中 | 默认排队，⌥↩ 尝试补充给当前任务。等待确认或携带媒体时强制排队。输入框为空时按 Esc 停止。失败、停止、应用重启或队列配置不再匹配时暂停自动发送。 |
@@ -49,7 +51,7 @@ open target/macos-local/DerivedData/Build/Products/Release/BLSWork.app
 
 ### 兼容范围
 
-在工具菜单或侧栏底部选择「导入旧版 Work 对话」。选择本机 SQLite 中的记录，复制消息、草稿、计划和可还原的步骤。按原连接 ID 绑定，找不到连接的历史仅供查看。新旧任务 ID 独立，旧版中未结束的任务、待审批操作、媒体文件、秘密、临时会话和排队发送状态都不会自动恢复。重复导入会打开已有副本。
+在工具菜单或「对话」右边的筛选菜单选择「导入旧版 Work 对话」。选择本机 SQLite 中的记录，复制消息、草稿、计划和可还原的步骤。按原连接 ID 绑定，找不到连接的历史仅供查看。新旧任务 ID 独立，旧版中未结束的任务、待审批操作、媒体文件、秘密、临时会话和排队发送状态都不会自动恢复。重复导入会打开已有副本。
 
 部署计划使用独立的 Compose 项目名，当前进程中同一对话和路径复用项目名。只会启动所选文件定义的项目，不主动移除孤立容器。请核对项目名、挂载、环境变量和宿主机端口。ZIP 展开、既有项目升级与自动回滚不在此入口中。数据库对话的连续推理需要明确同意发送样本，Redis 目前提供扫描和频道订阅。长任务的分组、部分工具卡、历史导入和附件操作仍与 Tauri 客户端有差异。
 
@@ -91,6 +93,27 @@ BLS_WORK_XCTEST="$(swift build --package-path macos --show-bin-path)/WorkTests.x
 ```
 
 测试使用临时 HOME 和测试凭据，经过真实的 Swift 状态、FFI、Rust 服务、SSH 与 SQLite。模型按脚本返回事件。远端文件写入内存文件系统，Compose 命令由受限测试处理器应答，未启动实际容器。此测试覆盖交互状态和命令、事件路径，无法替代真实模型、实际集群和鼠标键盘的现场验证。
+
+### 自选的联网联调
+
+默认测试不会读取外部凭据。先编译 Swift 测试包和本机 SSH 测试程序，完成编译后再把相应的凭据注入测试进程。请勿把凭据放入命令行、源代码或终端历史。
+
+```sh
+swift build --package-path macos --build-tests
+export BLS_WORK_XCTEST="$(swift build --package-path macos --show-bin-path)/WorkTests.xctest"
+cargo test -p ops-workbench --test ssh_e2e --no-run
+```
+
+在仓库根目录运行 `macos/Scripts/test-connections.sh`，指定下表中一种模式。脚本使用独立临时 HOME，结束后清理该目录。使用 OpenAI 的测试会产生 API 费用。
+
+| 模式 | 环境变量 | 覆盖范围 |
+| --- | --- | --- |
+| `https` | `WORK_HTTPS_HOSTS`，多个主机名以逗号分隔 | HTTPS HEAD，记录状态码，不跟随重定向 |
+| `ssh` | `WORK_SSH_HOST`、`WORK_SSH_USER`、`WORK_SSH_FINGERPRINT`，以及 `WORK_SSH_KEY_FILE` 或 `WORK_SSH_PASSWORD` | 主机指纹、一次性认证、随机回显、SFTP、PTY 打开与尺寸变化 |
+| `openai` | `OPENAI_API_KEY`，可选 `OPENAI_MODEL` | 官方 API 连通和侧边聊天随机回显 |
+| `work` | 上述 SSH 和模型变量，加上 `BLS_WORK_SSH_FIXTURE` 指向上一步 Cargo 输出的 ssh_e2e 可执行文件绝对路径 | SSH 断开后在独立工作区测试提问、跨会话切换、拒绝与批准，并核验目录和回执 |
+
+SSH 端口默认 22，可通过 `WORK_SSH_PORT` 调整。私钥口令用 `WORK_SSH_PASSPHRASE` 提供。指纹须预先通过可信渠道核对，采用 SHA256 格式。工作流联调只把本机生成并经远端原样返回的随机校验码片段带入模型对话。模型只能使用本地回环测试服务器，目录写入内存文件系统。可选 `WORK_RENDER_DIR` 指定测试截图保存目录。
 
 ## 通用构建与发布
 

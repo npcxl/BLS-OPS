@@ -94,6 +94,23 @@ impl Handler for TestHandler {
         })
     }
 
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        public_key: &russh::keys::PublicKey,
+    ) -> Result<Auth, Self::Error> {
+        // The test server only accepts the fresh key belonging to this fixture.
+        if self.banner == "native-work" && user == self.user {
+            let expected = self.fs.get("/fixture/authorized").and_then(|e| e.content);
+            if let (Some(key), Ok(offered)) = (expected, public_key.to_openssh()) {
+                if key == offered.as_bytes() {
+                    return Ok(Auth::Accept);
+                }
+            }
+        }
+        Ok(Auth::reject())
+    }
+
     async fn channel_open_session(
         &mut self,
         channel: Channel<Msg>,
@@ -217,6 +234,16 @@ impl Handler for TestHandler {
         {
             self.fs.insert("/tmp/work-approval-fixture", dir());
             "created virtual folder\n"
+        } else if self.banner == "native-work"
+            && self.fs.get("/tmp/work-approval-fixture").is_some()
+            && command.contains("ls -ld /tmp/work-approval-fixture")
+        {
+            "drwxr-xr-x 2 opsuser opsuser 4096 Jan 1 00:00 /tmp/work-approval-fixture\n"
+        } else if self.banner == "native-work"
+            && self.fs.get("/tmp/work-approval-fixture").is_some()
+            && command.contains("test -d /tmp/work-approval-fixture")
+        {
+            ""
         } else if self.banner == "native-work"
             && command.starts_with("docker compose -p 'bls-")
             && command.contains("/BLS-fixture/compose.yaml'")

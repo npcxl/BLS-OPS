@@ -296,6 +296,19 @@ fn swift_workspace() {
             ("/tmp".to_string(), dir()),
         ]),
     );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let serialized = key
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap();
+        std::fs::write(root.join("session-key"), serialized.as_bytes()).unwrap();
+        fs.insert(
+            "/fixture/authorized",
+            file_with_content(key.public_key().to_openssh().unwrap().as_bytes()),
+        );
+    }
     let (addr, ssh) = rt.block_on(spawn_server_fs("native-work", false, true, fs.clone()));
     let (release, gate) = tokio::sync::oneshot::channel();
     let url = rt.block_on(model(gate, "Only development"));
@@ -332,4 +345,32 @@ fn swift_workspace() {
     println!("{report}");
     assert!(fs.get("/tmp/work-approval-fixture").is_some());
     assert!(status.status.success() && report.contains("Executed 1 test, with 0 failures"));
+}
+
+/// Host an in-memory SSH target for the opt-in provider test. No OS shell
+/// or real filesystem is exposed, even if the model requests other tools.
+#[test]
+#[ignore = "started by macos/Scripts/test-connections.sh work"]
+fn serve_work_fixture() {
+    let home = std::env::var_os("WORK_TEST_DIR").expect("private test directory");
+    let root = Path::new(&home);
+    assert!(root.join("work-test.marker").is_file());
+    let fs = TestFs::with(
+        "/home/opsuser",
+        HashMap::from([
+            ("/home/opsuser".to_string(), dir()),
+            ("/tmp".to_string(), dir()),
+        ]),
+    );
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (addr, ssh) = rt.block_on(spawn_server_fs("native-work", false, true, fs));
+    std::fs::write(root.join("port.tmp"), addr.port().to_string()).unwrap();
+    std::fs::rename(root.join("port.tmp"), root.join("port")).unwrap();
+    for _ in 0..3000 {
+        if !root.join("work-test.marker").is_file() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ssh.shutdown("done".into());
 }

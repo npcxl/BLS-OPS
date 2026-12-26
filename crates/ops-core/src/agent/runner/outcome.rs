@@ -38,6 +38,11 @@ pub(super) fn evidence_matches(write: &AgentStep, check: &AgentStep) -> bool {
         // 同一路径，才算核对了这个文件。
         return check.tool == "run_shell" && command_mentions_path(&check.command, path);
     }
+    // A shell mkdir has no structured path. Match only a single literal
+    // absolute operand and a successful directory check on the same host.
+    if write.tool == "run_shell" && write.command.starts_with("mkdir ") {
+        return directory_verified(write, check);
+    }
     match (
         super::super::operation_trace::service_key(&write.command),
         super::super::operation_trace::service_key(&check.command),
@@ -45,6 +50,32 @@ pub(super) fn evidence_matches(write: &AgentStep, check: &AgentStep) -> bool {
         (Some(expected), Some(actual)) => expected == actual,
         _ => false,
     }
+}
+
+fn directory_verified(write: &AgentStep, check: &AgentStep) -> bool {
+    if check.tool != "run_shell" || write.server_id != check.server_id {
+        return false;
+    }
+    let Some(path) = write.command.strip_prefix("mkdir ") else {
+        return false;
+    };
+    let path = path.strip_prefix("-p ").unwrap_or(path);
+    if !path.starts_with('/')
+        || path
+            .split('/')
+            .skip(1)
+            .any(|p| matches!(p, "" | "." | ".."))
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b))
+    {
+        return false;
+    }
+    check.command == format!("test -d {path}")
+        || (check.command == format!("ls -ld {path}")
+            && check.stdout.starts_with('d')
+            && check.stdout.lines().count() == 1
+            && check.stdout.split_whitespace().last() == Some(path))
 }
 
 /// 命令（按空白切分）里是否有与目标完全一致的路径 token。

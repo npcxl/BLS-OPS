@@ -5,6 +5,8 @@ struct Management: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
+        Button("返回对话", systemImage: "chevron.left") { store.page = .chat }
+          .labelStyle(.iconOnly).help("返回对话").keyboardShortcut("[", modifiers: .command)
         Label(store.page.rawValue, systemImage: store.page.symbol).font(.title2.weight(.semibold))
         Spacer()
         Button("刷新", systemImage: "arrow.clockwise") { store.perform { try await store.refresh() } }

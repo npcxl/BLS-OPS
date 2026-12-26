@@ -81,6 +81,9 @@ struct NewChat: View {
           LabeledContent("主机地址", value: server.host)
           LabeledContent("SSH 端口", value: String(server.port))
           LabeledContent("用户名", value: server.username)
+          if server.credential_id == nil {
+            Label("使用一次性认证，重连时需要重新提供密码或私钥", systemImage: "key").font(.callout)
+          }
           Text("创建时连接服务器。首次连接请核对主机指纹。").foregroundStyle(.secondary)
           HStack {
             if let session = store.sessions[server.id] {
@@ -116,7 +119,7 @@ struct NewChat: View {
         }
       }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(
         Color(nsColor: .textBackgroundColor))
-    }.frame(width: 764, height: 558)
+    }.frame(width: 764, height: 586)
       .interactiveDismissDisabled(saving)
       .onAppear {
         databaseID = store.chat?.database?.id ?? ""
@@ -192,6 +195,7 @@ struct NewChat: View {
       defer { saving = false }
       do {
         let endpoint: Server
+        let login = server == nil ? entry.oneTime : nil
         if let server {
           endpoint = server
         } else {
@@ -199,7 +203,7 @@ struct NewChat: View {
           serverID = endpoint.id
           entry = ServerEntry()
         }
-        _ = try await store.connect(endpoint)
+        _ = try await store.connect(endpoint, login: login)
         if create { store.newChat(endpoint) }
       } catch is CancellationError { issue = "已取消连接。" } catch { issue = error.localizedDescription }
     }

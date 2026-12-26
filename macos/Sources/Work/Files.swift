@@ -22,7 +22,12 @@ struct RemoteFiles: View {
     }.task {
       do {
         let root = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
-        load(root.text)
+        if let target = store.remoteFolder, target.session == session {
+          store.remoteFolder = nil
+          load(target.path)
+        } else {
+          load(root.text)
+        }
       } catch { store.error = error.localizedDescription }
     }
   }

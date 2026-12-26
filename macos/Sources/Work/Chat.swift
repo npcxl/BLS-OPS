@@ -71,9 +71,11 @@ struct ChatView: View {
               .textSelection(.enabled)
           }
           if let approval = store.snapshot?.pendingApproval {
-            AgentApprovalCard(store: store, item: approval).id(approval["callId"].text)
+            AgentApprovalCard(store: store, item: approval).id(
+              current.id + "/" + approval["callId"].text)
           } else if let question = store.snapshot?.pendingQuestion {
-            QuestionCard(store: store, item: question).id(question["questionId"].text)
+            QuestionCard(store: store, item: question, taskID: current.id).id(
+              current.id + "/" + question["questionId"].text)
           }
         } else if let current = row.current,
           ["failed", "cancelled", "interrupted"].contains(current.status)

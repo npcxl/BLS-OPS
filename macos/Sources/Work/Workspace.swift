@@ -32,6 +32,7 @@ enum Destination: String, CaseIterable, Identifiable {
   var page = Destination.chat
   var snapshots = [String: AgentSnapshot]()
   var sessions = [String: String]()
+  var remoteFolder: (session: String, path: String)?
   var security: JSON = .null
   var jobs = [JSON]()
   var sidebar = true
@@ -330,9 +331,9 @@ enum Destination: String, CaseIterable, Identifiable {
     }
   }
   @ObservationIgnored private var connectingTasks = [String: Task<String, Error>]()
-  func connect(_ server: Server) async throws -> String {
+  func connect(_ server: Server, login: SSHLogin? = nil) async throws -> String {
     if let pending = connectingTasks[server.id] { return try await pending.value }
-    let connection = Task { try await openSSH(server) }
+    let connection = Task { try await openSSH(server, login: login) }
     connectingTasks[server.id] = connection
     connecting.insert(server.id)
     defer {
@@ -341,7 +342,7 @@ enum Destination: String, CaseIterable, Identifiable {
     }
     return try await connection.value
   }
-  private func openSSH(_ server: Server) async throws -> String {
+  private func openSSH(_ server: Server, login: SSHLogin?) async throws -> String {
     if let id = sessions[server.id],
       try await runtime.call("ssh_status", ["sessionId": .string(id)]).flag
     {
@@ -349,9 +350,15 @@ enum Destination: String, CaseIterable, Identifiable {
     }
     sessions[server.id] = nil
     let id = UUID().uuidString
+    var args: Args = ["sessionId": .string(id), "serverId": .string(server.id)]
+    if let login {
+      try login.apply(to: &args)
+    } else if server.credential_id == nil {
+      let prompted = try await SSHLogin.ask(server: server, runtime: runtime)
+      try prompted.apply(to: &args)
+    }
     for _ in 0..<3 {
-      let status = try await runtime.call(
-        "ssh_connect_monitor", ["sessionId": .string(id), "serverId": .string(server.id)])
+      let status = try await runtime.call("ssh_connect_monitor", args)
       guard status["host"].text == server.host, status["port"].text == String(server.port),
         status["session_id"].text == id
       else {
@@ -609,6 +616,11 @@ enum Destination: String, CaseIterable, Identifiable {
       let field = messageEditor, !field.hasMarkedText(), field.window?.firstResponder === field
     {
       field.window?.makeFirstResponder(nil)
+    }
+    if let previous = snapshots[s.taskId]?.pendingQuestion?["questionId"],
+      previous != s.pendingQuestion?["questionId"]
+    {
+      answerDrafts[s.taskId + "/" + previous.text] = nil
     }
     snapshots[s.taskId] = s
     let wasActive = turn.active

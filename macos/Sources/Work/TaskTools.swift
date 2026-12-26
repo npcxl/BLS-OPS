@@ -92,22 +92,64 @@ struct ChildRunCard: View {
   }
 }
 
+struct WorkspaceSettingsMenu: View {
+  let store: Workspace
+  @Environment(\.openSettings) private var openSettings
+  var body: some View {
+    Menu {
+      Button("设置…", systemImage: "gearshape") { openSettings() }
+      Divider()
+      ForEach([Destination.memory, .permissions, .mcp, .automation, .security]) { page in
+        Button(title(page), systemImage: page.symbol) { store.page = page }
+      }
+      if store.page != .chat {
+        Divider()
+        Button("返回对话", systemImage: "chevron.left") { store.page = .chat }
+      }
+    } label: {
+      HStack {
+        Label("设置", systemImage: "gearshape")
+        Spacer()
+        let incidents = store.security["incidents"].list.count
+        if incidents > 0 {
+          Label("\(incidents)", systemImage: "shield.lefthalf.filled")
+            .font(.caption).foregroundStyle(.secondary).help("安全中心")
+        }
+        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+      }.contentShape(Rectangle()).padding(.horizontal, 8).padding(.vertical, 5)
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden)
+      .accessibilityIdentifier("work.settings").help("设置与工作区管理")
+  }
+  func title(_ page: Destination) -> String {
+    switch page {
+    case .security: return "\(page.rawValue) (\(store.security["incidents"].list.count))"
+    case .automation: return "\(page.rawValue) (\(store.jobs.count))"
+    default: return page.rawValue
+    }
+  }
+}
+
 struct ConversationFilter: View {
   @Binding var value: String
+  let store: Workspace
   var body: some View {
-    HStack {
-      Text("任务").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-      Spacer()
-      Menu {
-        ForEach(["全部", "运行中", "待确认", "未读", "失败", "已结束"], id: \.self) { name in
-          Button(name, systemImage: value == name ? "checkmark" : "line.3.horizontal.decrease") {
-            value = name
-          }
-        }
-      } label: {
-        Label(value, systemImage: "line.3.horizontal.decrease.circle")
-      }.menuStyle(.borderlessButton).fixedSize().controlSize(.small)
-    }.padding(.horizontal, 5)
+    Menu {
+      Picker("任务筛选", selection: $value) {
+        ForEach(["全部", "运行中", "待确认", "未读", "失败", "已结束"], id: \.self) { Text($0) }
+      }.pickerStyle(.inline)
+      Divider()
+      Button("导入旧版 Work 对话…") { store.importingHistory = true }
+      Button("清空已结束的对话", role: .destructive) {
+        store.remove(store.chats.filter { !$0.isDemo && $0.current?.active != true })
+      }
+      .disabled(!store.chats.contains { !$0.isDemo && $0.current?.active != true })
+    } label: {
+      Label(
+        "任务筛选",
+        systemImage: value == "全部"
+          ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).labelStyle(.iconOnly)
+      .frame(width: 28).help("筛选任务 · " + value)
   }
 }
 extension Workspace {

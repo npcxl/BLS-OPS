@@ -384,7 +384,7 @@ struct Transcript: NSViewRepresentable {
         let body =
           long && !expanded.contains(collapse)
           ? String(lines.prefix(8).joined(separator: "\n").prefix(450)) + "…" : turn.prompt
-        para.headIndent = wide ? 0 : 52
+        para.headIndent = max(0, actualWidth - 62) * (wide ? 0.10 : 0.21)
         para.firstLineHeadIndent = para.headIndent
         para.lineSpacing = 3
         prompts.append(NSRange(location: doc.length, length: body.utf16.count))
@@ -507,17 +507,26 @@ struct Transcript: NSViewRepresentable {
                     ], range: NSRange(location: start, length: length))
                   start += length
                 }
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 3
+                paragraph.paragraphSpacing = title ? 7 : 5
+                native.addAttribute(
+                  .paragraphStyle, value: paragraph,
+                  range: NSRange(location: 0, length: native.length))
                 doc.append(native)
-                add("\n", normal)
+                add("\n", normal, extra: [.paragraphStyle: paragraph])
               }
             }
           }
         }
         func notes(at index: Int) {
           for note in turn.notes ?? [] where min(note.position, turn.steps.count) == index {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.paragraphSpacing = 6
             add(
               "↳  " + note.title + "  ·  " + note.detail + "\n", small,
-              note.kind == "approve" ? .systemOrange : .secondaryLabelColor)
+              note.kind == "approve" ? .systemOrange : .secondaryLabelColor,
+              extra: [.paragraphStyle: paragraph])
           }
         }
         for (i, step) in turn.steps.enumerated() {

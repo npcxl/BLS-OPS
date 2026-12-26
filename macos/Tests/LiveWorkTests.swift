@@ -17,26 +17,23 @@ import XCTest
         + (store.chat?.current?.answer ?? ""))
   }
 
-  func capture(_ store: Workspace, _ label: String) async throws {
-    guard let output = ProcessInfo.processInfo.environment["WORK_RENDER_DIR"] else { return }
+  func submitWithReturn(_ store: Workspace, text: String) async throws {
     _ = NSApplication.shared
-    let host = NSHostingView(rootView: WorkWindow(store: store))
+    let view = NSHostingView(rootView: WorkWindow(store: store))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1310, height: 820), styleMask: [.titled, .resizable],
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.contentView = host
+    window.contentView = view
     defer { window.close() }
-    window.appearance = NSAppearance(named: .aqua)
-    host.layoutSubtreeIfNeeded()
-    try await Task.sleep(for: .milliseconds(270))
-    host.layoutSubtreeIfNeeded()
-    let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: rep)
-    let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-    try data.write(to: URL(fileURLWithPath: output).appending(path: label + ".png"))
+    view.layoutSubtreeIfNeeded()
+    try await waitFor(store, "composer") { store.messageEditor?.window === window }
+    let field = try XCTUnwrap(store.messageEditor)
+    XCTAssertTrue(window.makeFirstResponder(field))
+    field.insertText(text, replacementRange: NSRange(location: 0, length: field.string.utf16.count))
+    try await waitFor(store, "typed") { store.draft == text }
+    field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
   }
-
   func testNativeSession() async throws {
     let env = ProcessInfo.processInfo.environment
     guard let home = env["BLS_WORK_TEST_HOME"], let port = Int(env["BLS_WORK_TEST_PORT"] ?? ""),
@@ -73,6 +70,28 @@ import XCTest
         "trust": true,
       ])
     let session = try await store.connect(endpoint)
+    let credentialsBefore = try await store.runtime.call("credential_list")
+    let once = try await store.runtime.call(
+      "credential_read_private_key_file",
+      ["path": .string(root.appending(path: "session-key").path)])
+    let keyLogin = ServerEntry(
+      name: "Temporary SSH", host: "127.0.0.1", port: port, username: "opsuser",
+      method: .privateKey, secret: once["content"].text, remember: false)
+    let keyServer = try await keyLogin.save(in: store)
+    XCTAssertNil(keyServer.credential_id)
+    let keySession = try await store.connect(keyServer, login: keyLogin.oneTime)
+    let testPath = try await store.runtime.call("sftp_open", ["sessionId": .string(keySession)])
+    XCTAssertEqual(testPath, "/home/opsuser")
+    try await store.runtime.call("ssh_disconnect", ["sessionId": .string(keySession)])
+    let credentialsAfter = try await store.runtime.call("credential_list")
+    XCTAssertEqual(credentialsAfter.list.count, credentialsBefore.list.count)
+    do {
+      try await store.runtime.call(
+        "ssh_connect_monitor", ["sessionId": "uncredentialed", "serverId": .string(keyServer.id)])
+      XCTFail("Disconnected temporary authentication was reused")
+    } catch {
+      XCTAssertTrue(error.localizedDescription.contains("临时认证"))
+    }
     let frames = store.runtime.bus.stream()
     var echo = Data()
     let reader = Task {
@@ -99,8 +118,7 @@ import XCTest
     try await store.refresh()
     store.newChat(endpoint)
     let id = store.selected
-    store.draft = "Which environment?"
-    store.submit()
+    try await submitWithReturn(store, text: "Which environment?")
     try await waitFor(store, "start") {
       store.snapshot?.status == "running" && !store.loading.contains(id)
     }
@@ -110,19 +128,18 @@ import XCTest
     try Data().write(to: root.appending(path: "release"))
     try await waitFor(store, "ask") { store.snapshot?.pendingQuestion != nil }
     let question = try XCTUnwrap(store.snapshot?.pendingQuestion)
+    XCTAssertEqual(question["options"].list.first?["id"], "dev")
     store.submit(override: "请在测试环境创建目录 /tmp/work-approval-fixture")
     XCTAssertEqual(store.chat?.queue.count, 1)
     store.newChat(endpoint)
     XCTAssertFalse(store.pending)
     store.choose(id)
-    store.decide("answer", ["questionId": question["questionId"], "selected": .array(["dev"])])
+    try await exerciseWindow(store, "LiveQuestion", choice: 1)
     try await waitFor(store, "queued approval") { store.snapshot?.pendingApproval != nil }
     XCTAssertEqual(store.chat?.turns.count, 2)
     XCTAssertTrue(store.chat?.turns.first?.answer.contains("development") == true)
     XCTAssertTrue(store.chat?.queue.isEmpty == true)
-    try await capture(store, "LiveApproval")
-    let approval = try XCTUnwrap(store.snapshot?.pendingApproval)
-    store.decide("approve", ["callId": approval["callId"], "allow": false])
+    try await exerciseWindow(store, "LiveApproval", choice: 1)
     try await waitFor(store, "deny") { store.chat?.current?.status == "success" }
     XCTAssertEqual(store.chat?.current?.steps.first?["blocked"], "user_denied")
     store.submit(override: "请创建目录 /tmp/work-approval-fixture")
@@ -142,8 +159,7 @@ import XCTest
     XCTAssertTrue(before["entries"].list.isEmpty)
     store.submit(override: "请创建测试目录 /tmp/work-approval-fixture")
     try await waitFor(store, "third approval") { store.snapshot?.pendingApproval != nil }
-    let allowed = try XCTUnwrap(store.snapshot?.pendingApproval)
-    store.decide("approve", ["callId": allowed["callId"], "allow": true])
+    try await exerciseWindow(store, "LiveAllow", choice: 2)
     try await waitFor(store, "execute") { store.chat?.current?.status == "success" }
     XCTAssertEqual(store.chat?.current?.steps.first?["exitCode"], 0)
     XCTAssertTrue(
@@ -169,7 +185,7 @@ import XCTest
     XCTAssertEqual(store.chat?.current?.status, "success", store.chat?.current?.answer ?? "")
     XCTAssertEqual(store.chat?.current?.steps.count, 4)
     XCTAssertTrue(store.chat?.current?.answer.contains("核验 1 项") == true)
-    try await capture(store, "Compose")
+    try await exerciseWindow(store, "Compose")
     let file = root.appending(path: "fixture.sqlite")
     try FileManager.default.copyItem(at: dir.appending(path: "ops-workbench.sqlite3"), to: file)
     let p = WorkDatabase.profile("Fixture", "sqlite", file.path, 0, "", "", false)
@@ -182,7 +198,7 @@ import XCTest
     try await waitFor(store, "SQL follow up") { store.chat?.current?.status == "success" }
     XCTAssertEqual(store.chat?.current?.answer, "SQL sample acknowledged.")
     XCTAssertEqual(store.dbReplies[store.chat?.current?.id ?? ""]?.rows, [["123"]])
-    try await capture(store, "LiveDatabase")
+    try await exerciseWindow(store, "LiveDatabase")
     try await store.runtime.call("ssh_disconnect", ["sessionId": .string(session)])
     await store.shutdown()
     let reopened = Workspace()
@@ -194,4 +210,37 @@ import XCTest
     XCTAssertEqual(reopened.chat?.turns[1].notes?.last?.kind, "approve")
     await reopened.shutdown()
   }
+}
+
+// Exercise AppKit's keyboard-equivalent path on a real window without
+// synthesizing global events or requiring access to another application's UI.
+@MainActor func exerciseWindow(_ store: Workspace, _ label: String, choice: Int? = nil) async throws
+{
+  let output = ProcessInfo.processInfo.environment["WORK_RENDER_DIR"]
+  guard choice != nil || output != nil else { return }
+  _ = NSApplication.shared
+  let host = NSHostingView(rootView: WorkWindow(store: store))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 1310, height: 820), styleMask: [.titled, .resizable],
+    backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  defer { window.close() }
+  window.appearance = NSAppearance(named: .aqua)
+  host.layoutSubtreeIfNeeded()
+  try await Task.sleep(for: .milliseconds(270))
+  if let choice {
+    window.makeFirstResponder(nil)
+    let codes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+    guard (1...9).contains(choice) else { throw WorkError("Invalid option") }
+    try await press(String(choice), code: codes[choice - 1], in: window)
+  }
+  host.layoutSubtreeIfNeeded()
+  if let output {
+    let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    try data.write(to: URL(fileURLWithPath: output).appending(path: label + ".png"))
+  }
+  if choice != nil { try await press("\r", code: 36, in: window, modifiers: .command) }
 }

@@ -102,8 +102,9 @@ struct WorkWindow: View {
   var body: some View {
     HStack(spacing: 0) {
       if store.ready {
-        NavigationRail(store: store)
-        if store.sidebar { TaskSidebar(store: store).frame(width: 225) }
+        if store.sidebar {
+          TaskSidebar(store: store).frame(width: 275)
+        }
         HStack(spacing: 0) {
           if store.page == .chat {
             ChatView(store: store).frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
@@ -159,7 +160,6 @@ struct WorkWindow: View {
             }
           }
         }
-        SettingsLink { Label("设置", systemImage: "gearshape") }
         Button("切换检查器", systemImage: "sidebar.right") {
           store.inspector.toggle()
           store.page = .chat
@@ -180,29 +180,6 @@ struct WorkWindow: View {
     }
   }
 }
-struct NavigationRail: View {
-  @Bindable var store: Workspace
-  var body: some View {
-    VStack(spacing: 17) {
-      ForEach([Destination.chat, .memory, .permissions, .mcp]) { p in
-        Button {
-          store.page = p
-        } label: {
-          Image(systemName: p.symbol).frame(width: 28, height: 25).foregroundStyle(
-            store.page == p ? Color.accentColor : Color.secondary)
-        }
-        .help(p.rawValue).accessibilityLabel(p.rawValue)
-      }
-      Spacer()
-      SettingsLink { Image(systemName: "gearshape") }.help("设置")
-      Button {
-        store.sidebar.toggle()
-      } label: {
-        Image(systemName: "sidebar.left")
-      }.help("折叠侧栏")
-    }.buttonStyle(.plain).font(.system(size: 16)).padding(.vertical, 18).frame(width: 50)
-  }
-}
 struct TaskSidebar: View {
   @State private var filter = "全部"
   @Bindable var store: Workspace
@@ -211,23 +188,18 @@ struct TaskSidebar: View {
       Button {
         store.creating = true
       } label: {
-        Label("新聊天", systemImage: "plus").frame(maxWidth: .infinity).padding(.vertical, 3)
-      }
-      .controlSize(.large).buttonBorderShape(.capsule)
-      ForEach([Destination.automation, .security]) { p in
-        Button {
-          store.page = p
-        } label: {
-          HStack {
-            Label(p.rawValue, systemImage: p.symbol)
-            Spacer()
-            Text("\(p == .automation ? store.jobs.count:store.security["incidents"].list.count)")
-              .monospacedDigit().foregroundStyle(.secondary)
-          }.contentShape(Rectangle())
-        }.buttonStyle(.plain).padding(.horizontal, 7)
-      }
-      Divider()
-      ConversationFilter(value: $filter)
+        HStack {
+          Label("新聊天", systemImage: "square.and.pencil")
+          Spacer()
+          Text("⌘N").font(.callout).foregroundStyle(.secondary)
+        }.padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityIdentifier("work.newChat")
+      HStack(spacing: 6) {
+        Text(filter == "全部" ? "对话" : "对话 · " + filter)
+          .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+        Spacer()
+        ConversationFilter(value: $filter, store: store)
+      }.padding(.leading, 8).padding(.top, 6)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
           group("本地演示", store.chats.filter(\.isDemo))
@@ -250,18 +222,11 @@ struct TaskSidebar: View {
           )
         }
       }
-      HStack {
-        Text("\(store.chats.count) 个对话").foregroundStyle(.secondary)
-        Spacer()
-        Menu("更多", systemImage: "ellipsis") {
-          Button("导入旧版 Work 对话…") { store.importingHistory = true }
-          Button("清空已结束的对话", role: .destructive) {
-            store.remove(store.chats.filter { !$0.isDemo && $0.current?.active != true })
-          }
-          .disabled(!store.chats.contains { !$0.isDemo && $0.current?.active != true })
-        }.labelsHidden().menuStyle(.borderlessButton).frame(width: 28)
-      }.font(.caption)
-    }.padding(.trailing, 13).padding(.vertical, 14)
+      WorkspaceSettingsMenu(store: store)
+    }.padding(.horizontal, 13).padding(.vertical, 14)
+      .onChange(of: store.selected) { _, _ in
+        if let chat = store.chat, !store.matches(chat, filter: filter) { filter = "全部" }
+      }
   }
   @ViewBuilder func group(_ label: String, _ rows: [ExtremeWorkspace]) -> some View {
     let filtered = rows.filter { store.matches($0, filter: filter) }

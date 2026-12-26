@@ -32,6 +32,9 @@ struct AgentApprovalCard: View {
   let store: Workspace
   let item: JSON
   @FocusState private var focused: Bool?
+  // With full keyboard access turned off, macOS may leave an action
+  // button unfocused. Keep the user's explicit choice independent of focus.
+  @State private var keyboardChoice: Bool?
   @State private var fallback = Int64(Date().timeIntervalSince1970 * 1000) + 300000
   var deadline: Int64 { item["deadline"] == .null ? fallback : item.deadline }
   var dangerous: Bool {
@@ -43,7 +46,10 @@ struct AgentApprovalCard: View {
   var missingConfirmation: Bool {
     databaseDelete && (confirmation.isEmpty || confirmation != item["target"].text)
   }
-  func select(_ value: Bool) { focused = value }
+  func select(_ value: Bool) {
+    keyboardChoice = value
+    focused = value
+  }
   func submit(_ value: Bool) {
     guard !busy, deadline == 0 || Double(deadline) > Date.now.timeIntervalSince1970 * 1000 else {
       return
@@ -58,7 +64,10 @@ struct AgentApprovalCard: View {
     Button(value ? "允许本次" : "拒绝执行") { submit(value) }
       .disabled(value && missingConfirmation)
       .focused($focused, equals: value)
-      .keyboardShortcut(focused == value ? KeyboardShortcut(.return, modifiers: .command) : nil)
+      .keyboardShortcut(
+        keyboardChoice == value && !store.inputFocused
+          ? KeyboardShortcut(.return, modifiers: .command) : nil
+      )
       .onKeyPress(.leftArrow) {
         select(false)
         return .handled
@@ -69,6 +78,7 @@ struct AgentApprovalCard: View {
       }
       .onKeyPress(.escape) {
         focused = nil
+        keyboardChoice = nil
         store.focusInput()
         return .handled
       }
@@ -148,7 +158,9 @@ struct AgentApprovalCard: View {
                   !store.inputFocused && !databaseDelete
                     ? KeyboardShortcut(i == 0 ? "1" : "2", modifiers: []) : nil)
             }
-            if focused != nil { Text("⌘ ↩").font(.caption).foregroundStyle(.secondary) }
+            if let choice = keyboardChoice {
+              Text(choice ? "⌘ ↩ 允许本次" : "⌘ ↩ 拒绝执行").font(.caption).foregroundStyle(.secondary)
+            }
             Spacer()
             action(false)
             action(true).buttonStyle(.borderedProminent).tint(dangerous ? .red : .accentColor)
@@ -156,7 +168,10 @@ struct AgentApprovalCard: View {
             busy || (deadline > 0 && Double(deadline) <= time.date.timeIntervalSince1970 * 1000))
         }.padding(8)
       }
-    }.padding(.horizontal, 18).sheet(isPresented: $diff) { ApprovalDiff(store: store, item: item) }
+    }.padding(.horizontal, 18)
+      .onChange(of: store.inputFocused) { _, editing in if editing { keyboardChoice = nil } }
+      .onChange(of: focused) { _, value in if let value { keyboardChoice = value } }
+      .sheet(isPresented: $diff) { ApprovalDiff(store: store, item: item) }
   }
 }
 
@@ -214,8 +229,10 @@ struct QuestionCard: View {
   @State private var custom = ""
   @State private var remember = false
   @FocusState private var editing: Bool
+  @FocusState private var focusedOption: Int?
   var busy: Bool { store.deciding.contains(store.chat?.current?.id ?? "") }
-  var key: String { item["questionId"].text }
+  let taskID: String
+  var key: String { taskID + "/" + item["questionId"].text }
   var personal: Bool {
     item["question"].text.range(
       of: "回复语言|回复风格|个人偏好|个人习惯|表达风格|response language|personal preference|response style",
@@ -276,9 +293,7 @@ struct QuestionCard: View {
         if item["options"].list.isEmpty && item["allowCustom"].flag { editing = true }
       }
       .onDisappear {
-        if store.snapshots.values.contains(where: {
-          $0.pendingQuestion?["questionId"] == item["questionId"]
-        }) {
+        if store.snapshots[taskID]?.pendingQuestion?["questionId"] == item["questionId"] {
           store.answerDrafts[key] = (selection, custom, remember)
         } else {
           store.answerDrafts[key] = nil
@@ -314,6 +329,21 @@ struct QuestionCard: View {
         )
         .contentShape(Rectangle())
     }.buttonStyle(.plain).help(opt["label"].text)
+      .focusable().focused($focusedOption, equals: i)
+      .accessibilityAddTraits(chosen ? .isSelected : [])
+      .onKeyPress(.upArrow) {
+        focusedOption = (i + item["options"].list.count - 1) % item["options"].list.count
+        return .handled
+      }
+      .onKeyPress(.downArrow) {
+        focusedOption = (i + 1) % item["options"].list.count
+        return .handled
+      }
+      .onKeyPress(.escape) {
+        focusedOption = nil
+        store.focusInput()
+        return .handled
+      }
       .keyboardShortcut(
         i < 9 && !editing && !store.inputFocused
           ? KeyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: []) : nil)

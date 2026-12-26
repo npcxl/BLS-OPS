@@ -18,6 +18,12 @@ struct ServerEntry {
   var jump = ""
   var environment = "unspecified"
   var keyFile = ""
+  var remember = true
+  var oneTime: SSHLogin? {
+    guard method != .stored, !remember else { return nil }
+    if method == .privateKey { return .key(secret, passphrase: passphrase) }
+    return .password(secret)
+  }
   var id: String { existing["id"].text }
   var valid: Bool {
     [name, host, username].allSatisfy {
@@ -31,7 +37,8 @@ struct ServerEntry {
     return ServerEntry(
       existing: record, name: s.name, host: s.host, port: s.port, username: s.username,
       method: s.credential_id == nil ? .password : .stored, credential: s.credential_id ?? "",
-      jump: record["proxy_jump_id"].text, environment: record["environment"].text)
+      jump: record["proxy_jump_id"].text, environment: record["environment"].text,
+      remember: s.credential_id != nil)
   }
   @MainActor func save(in store: Workspace) async throws -> Server {
     guard valid else { throw WorkError("请填写完整的服务器地址和认证信息。") }
@@ -60,7 +67,9 @@ struct ServerEntry {
     row["updated_at"] = .now
     row["environment"] = .string(environment)
     var newCredential: JSON?
-    if method == .stored {
+    if !remember && method != .stored {
+      row["credential_id"] = .null
+    } else if method == .stored {
       row["credential_id"] = .string(credential)
     } else {
       let cred: Args = [
@@ -136,6 +145,9 @@ struct ServerFields: View {
           }
         }
       }
+      if entry.method != .stored {
+        Toggle("保存认证信息到本机加密凭据库", isOn: $entry.remember)
+      }
       Picker("环境", selection: $entry.environment) {
         Text("未指定").tag("unspecified")
         Text("开发").tag("development")
@@ -146,7 +158,10 @@ struct ServerFields: View {
         Text("直连").tag("")
         ForEach(store.servers.filter { $0.id != entry.id }) { s in Text(s.name).tag(s.id) }
       }
-      Text("认证信息保存在本机加密凭据库。首次连接时请核对 SSH 主机指纹。").font(.callout).foregroundStyle(.secondary)
+      Text(
+        entry.method != .stored && !entry.remember
+          ? "只保存服务器地址和用户名。断开连接后需要重新提供认证信息。" : "首次连接时请核对 SSH 主机指纹。"
+      ).font(.callout).foregroundStyle(.secondary)
     }.task {
       do { credentials = try await store.runtime.call("credential_list").list } catch {
         issue = error.localizedDescription

@@ -230,6 +230,83 @@ struct MessageInput: NSViewRepresentable {
 // recomputes glyph positions when the inspector or window changes width.
 final class TranscriptView: NSTextView {
   var prompts = [NSRange]()
+  weak var store: Workspace?
+  var promptTurns = [Turn]()
+  private var hoverArea: NSTrackingArea?
+  private var hovered: Turn?
+  private lazy var controls: NSStackView = {
+    let bar = NSStackView()
+    bar.spacing = 4
+    for (i, action) in [("doc.on.doc", "复制"), ("pencil", "编辑"), ("arrow.clockwise", "重新发送")]
+      .enumerated()
+    {
+      guard let icon = NSImage(systemSymbolName: action.0, accessibilityDescription: action.1)
+      else { continue }
+      let button = NSButton(image: icon, target: self, action: #selector(performPrompt(_:)))
+      button.tag = i
+      button.toolTip = action.1
+      button.isBordered = false
+      button.contentTintColor = .secondaryLabelColor
+      button.widthAnchor.constraint(equalToConstant: 22).isActive = true
+      bar.addArrangedSubview(button)
+    }
+    bar.isHidden = true
+    addSubview(bar)
+    return bar
+  }()
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let hoverArea { removeTrackingArea(hoverArea) }
+    let area = NSTrackingArea(
+      rect: .zero,
+      options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+      owner: self, userInfo: nil)
+    addTrackingArea(area)
+    hoverArea = area
+  }
+  override func mouseMoved(with event: NSEvent) {
+    super.mouseMoved(with: event)
+    let pt = convert(event.locationInWindow, from: nil)
+    guard let manager = layoutManager, let container = textContainer else { return }
+    let origin = textContainerOrigin
+    let length = textStorage?.length ?? 0
+    for (prompt, turn) in zip(prompts, promptTurns) where NSMaxRange(prompt) <= length {
+      let glyphs = manager.glyphRange(forCharacterRange: prompt, actualCharacterRange: nil)
+      var rect = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(
+        dx: origin.x, dy: origin.y)
+      let bottom = rect.maxY
+      rect.size.height += 27
+      if rect.insetBy(dx: -70, dy: -5).contains(pt) {
+        hovered = turn
+        controls.arrangedSubviews.last?.isHidden =
+          turn.deployment == true || turn.filenames?.isEmpty == false
+        controls.frame = NSRect(x: rect.maxX - 72, y: bottom + 7, width: 74, height: 19)
+        controls.isHidden = false
+        return
+      }
+    }
+    hideControls()
+  }
+  func hideControls() {
+    if hovered != nil {
+      controls.isHidden = true
+      hovered = nil
+    }
+  }
+  override func mouseExited(with event: NSEvent) {
+    hideControls()
+    super.mouseExited(with: event)
+  }
+  @objc private func performPrompt(_ sender: NSButton) {
+    guard let turn = hovered else { return }
+    switch sender.tag {
+    case 0: copyText(turn.prompt)
+    case 1:
+      store?.appendDraft(turn.prompt)
+      store?.focusInput()
+    default: store?.submit(override: turn.prompt)
+    }
+  }
   override func draw(_ dirtyRect: NSRect) {
     if let manager = layoutManager, let container = textContainer, let storage = textStorage {
       let origin = textContainerOrigin
@@ -237,16 +314,32 @@ final class TranscriptView: NSTextView {
         forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -12, dy: -8),
         in: container)
       let chars = manager.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
-      NSColor.labelColor.withAlphaComponent(0.075).setFill()
+      NSColor.textBackgroundColor.setFill()
+      NSColor.separatorColor.setStroke()
       for prompt in prompts
       where NSMaxRange(prompt) <= storage.length && NSIntersectionRange(prompt, chars).length > 0 {
         let glyphs = manager.glyphRange(forCharacterRange: prompt, actualCharacterRange: nil)
         let bounds = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(
           dx: origin.x, dy: origin.y)
-        NSBezierPath(roundedRect: bounds.insetBy(dx: -12, dy: -6), xRadius: 10, yRadius: 10).fill()
+        let path = NSBezierPath(
+          roundedRect: bounds.insetBy(dx: -14, dy: -9), xRadius: 12, yRadius: 12)
+        path.fill()
+        path.lineWidth = 0.7
+        path.stroke()
       }
     }
     super.draw(dirtyRect)
+  }
+}
+
+private final class TranscriptScrollView: NSScrollView {
+  override func setFrameSize(_ newSize: NSSize) {
+    let atEnd = (documentView?.frame.maxY ?? 0) - documentVisibleRect.maxY < 35
+    super.setFrameSize(newSize)
+    if atEnd, let view = documentView, view.frame.height > contentSize.height {
+      contentView.scroll(to: NSPoint(x: 0, y: view.frame.height - contentSize.height))
+      reflectScrolledClipView(contentView)
+    }
   }
 }
 
@@ -256,9 +349,11 @@ struct Transcript: NSViewRepresentable {
   let store: Workspace
   let focus: String?
   var width: CGFloat = 0
+  var measured: ((CGFloat) -> Void)? = nil
   func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> NSScrollView {
-    let scroll = NSScrollView()
+    let scroll = TranscriptScrollView()
+    scroll.autohidesScrollers = true
     scroll.hasVerticalScroller = true
     let v = TranscriptView(frame: scroll.contentView.bounds)
     v.isVerticallyResizable = true
@@ -277,7 +372,7 @@ struct Transcript: NSViewRepresentable {
     v.isRichText = true
     v.drawsBackground = false
     scroll.drawsBackground = false
-    v.textContainerInset = NSSize(width: 26, height: 20)
+    v.textContainerInset = NSSize(width: 30, height: 16)
     v.linkTextAttributes = [
       .foregroundColor: NSColor.secondaryLabelColor, .cursor: NSCursor.pointingHand,
     ]
@@ -286,6 +381,8 @@ struct Transcript: NSViewRepresentable {
   }
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     context.coordinator.layoutWidth = width
+    context.coordinator.measured = measured
+    context.coordinator.view?.store = store
     context.coordinator.store = store
     context.coordinator.turns = turns
     context.coordinator.render(target: focus)
@@ -311,12 +408,15 @@ struct Transcript: NSViewRepresentable {
       } else if key.hasPrefix("work:step") {
         if !expanded.insert(key).inserted { expanded.remove(key) }
         render(force: true)
-      } else if let url = URL(string: key), ["http", "https"].contains(url.scheme) {
-        NSWorkspace.shared.open(url)
+      } else if let url = URL(string: key), ["http", "https"].contains(url.scheme?.lowercased()) {
+        guard let store, url.host != nil, url.user == nil, url.password == nil else { return true }
+        store.browserURLs[store.selected] = url
+        store.inspect(.browser)
       }
       return true
     }
     var layoutWidth: CGFloat = 0
+    var measured: ((CGFloat) -> Void)?
     var windowSize = 32
     var knownPlans = Set<String>()
     func render(force: Bool = false, target: String? = nil) {
@@ -361,6 +461,21 @@ struct Transcript: NSViewRepresentable {
         actions[key] = action
         add(label, small, extra: [.link: key])
       }
+      func iconLink(_ icon: String, _ label: String, _ action: @escaping () -> Void) {
+        guard let image = NSImage(systemSymbolName: icon, accessibilityDescription: label) else {
+          link(label, action)
+          return
+        }
+        let key = "work:action-" + String(actions.count)
+        actions[key] = action
+        let item = NSTextAttachment()
+        item.image = image
+        item.bounds = NSRect(x: 0, y: -2, width: 15, height: 14)
+        let span = NSMutableAttributedString(attachment: item)
+        span.addAttributes(
+          [.link: key, .toolTip: label], range: NSRange(location: 0, length: span.length))
+        doc.append(span)
+      }
       let store = self.store
       if turns.count > windowSize {
         link("载入更早的对话 · 还有 \(turns.count-windowSize) 轮") { [weak self] in
@@ -401,10 +516,6 @@ struct Transcript: NSViewRepresentable {
           add(expanded.contains(collapse) ? "收起" : "展开全文", small, extra: [.link: collapse])
           add("    ", small)
         }
-        link("复制") { copyText(turn.prompt) }
-        add("    ", small)
-        link("编辑") { store?.appendDraft(turn.prompt) }
-        add("    ", small)
         if turn.deployment == true, let path = turn.steps.first?["path"].text {
           link("重新审阅部署计划") { store?.prepareCompose(path) }
         } else if turn.filenames?.isEmpty == false {
@@ -412,14 +523,15 @@ struct Transcript: NSViewRepresentable {
             store?.appendDraft(turn.prompt)
             store?.error = "请重新选择媒体附件。"
           }
-        } else {
-          link("重新发送") { store?.submit(override: turn.prompt) }
+        }
+        if long || turn.deployment == true || turn.filenames?.isEmpty == false {
+          add("                       ", small)
         }
         add("\n", small, extra: [.paragraphStyle: trailing])
         doc.addAttribute(
           .paragraphStyle, value: trailing,
           range: NSRange(location: actionStart, length: doc.length - actionStart))
-        if !turn.planSteps.isEmpty {
+        if !turn.planSteps.isEmpty && turn.id != turns.last?.id {
           let key = "work:step-plan-" + turn.id
           if actualWidth > 560 && knownPlans.insert(key).inserted && turn.active
             && !UserDefaults.standard.bool(forKey: "collapsePlans")
@@ -523,6 +635,16 @@ struct Transcript: NSViewRepresentable {
           for note in turn.notes ?? [] where min(note.position, turn.steps.count) == index {
             let paragraph = NSMutableParagraphStyle()
             paragraph.paragraphSpacing = 6
+            if note.kind == "url", let url = URL(string: note.detail),
+              ["https", "http"].contains(url.scheme?.lowercased()), url.host != nil,
+              url.user == nil, url.password == nil
+            {
+              add(note.title + "   ", small, .secondaryLabelColor)
+              add(
+                note.detail + "\n", small,
+                extra: [.link: url, .paragraphStyle: paragraph, .toolTip: "在右栏预览网页"])
+              continue
+            }
             add(
               "↳  " + note.title + "  ·  " + note.detail + "\n", small,
               note.kind == "approve" ? .systemOrange : .secondaryLabelColor,
@@ -544,7 +666,7 @@ struct Transcript: NSViewRepresentable {
           tight.lineBreakMode = .byTruncatingTail
           tight.paragraphSpacing = 6
           let duration =
-            step["elapsedMs"].text.isEmpty ? "" : "    " + step["elapsedMs"].text + " ms"
+            (Int(step["elapsedMs"].text) ?? 0) <= 0 ? "" : "    " + step["elapsedMs"].text + " ms"
           let state =
             step["category"] == "denied"
             ? "未执行"
@@ -605,6 +727,7 @@ struct Transcript: NSViewRepresentable {
           link("查看查询结果 · " + result.note) { store?.review = turn }
           add("\n", small)
         }
+        if turn.status == "waiting" { continue }
         let stamp =
           turn.started.map {
             Date(timeIntervalSince1970: Double($0) / 1000).formatted(
@@ -622,13 +745,13 @@ struct Transcript: NSViewRepresentable {
             : turn.outcome?["level"] == "verified" ? .systemGreen : .secondaryLabelColor)
         if !turn.steps.isEmpty || turn.outcome != nil {
           add("     ", small)
-          link("执行回执") { store?.review = turn }
+          iconLink("doc.text.magnifyingglass", "执行回执") { store?.review = turn }
         }
         if !turn.answer.isEmpty {
           add("     ", small)
-          link("复制") { copyText(turn.answer) }
+          iconLink("doc.on.doc", "复制") { copyText(turn.answer) }
           add("     ", small)
-          link("引用") {
+          iconLink("text.quote", "引用") {
             store?.appendDraft(
               turn.answer.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
                 + "\n")
@@ -650,7 +773,15 @@ struct Transcript: NSViewRepresentable {
         add("\n\n", normal)
       }
       storage.setAttributedString(doc)
+      if view.promptTurns.last?.id != visibleTurns.last?.id { view.hideControls() }
+      view.promptTurns = Array(visibleTurns)
       view.prompts = prompts
+      if let measured, let manager = view.layoutManager, let container = view.textContainer {
+        manager.ensureLayout(for: container)
+        let height =
+          ceil(manager.usedRect(for: container).height) + 2 * view.textContainerInset.height
+        DispatchQueue.main.async { measured(height) }
+      }
       view.needsDisplay = true
       if selection.length > 0 && NSMaxRange(selection) <= storage.length {
         view.setSelectedRange(selection)

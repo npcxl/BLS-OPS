@@ -98,6 +98,10 @@ struct WorkspaceSettingsMenu: View {
   var body: some View {
     Menu {
       Button("设置…", systemImage: "gearshape") { openSettings() }
+      Button("体验对话演示", systemImage: "play.circle") { store.startDemo() }
+      Button("导入旧版 Work 对话…", systemImage: "square.and.arrow.down") {
+        store.importingHistory = true
+      }
       Divider()
       ForEach([Destination.memory, .permissions, .mcp, .automation, .security]) { page in
         Button(title(page), systemImage: page.symbol) { store.page = page }
@@ -155,6 +159,9 @@ struct ConversationFilter: View {
 extension Workspace {
   func matches(_ row: ExtremeWorkspace, filter: String) -> Bool {
     switch filter {
+    case "执行中": return row.current?.status != "waiting" && matches(row, filter: "运行中")
+    case "待关注":
+      return matches(row, filter: "待确认") || matches(row, filter: "失败") || unread.contains(row.id)
     case "运行中": return row.current?.active == true || loading.contains(row.id)
     case "待确认": return row.current?.status == "waiting"
     case "未读": return unread.contains(row.id)
@@ -168,63 +175,112 @@ extension Workspace {
 struct ComposerTray: View {
   let store: Workspace
   let row: ExtremeWorkspace
-  @State private var task = false
-  @State private var expanded = false
-  var hasTask: Bool { row.current?.active == true && row.current?.planSteps.isEmpty == false }
+  @State private var task = true
+  @State private var expanded: Bool?
+  var changes: Int {
+    var ids = Set((row.current?.steps ?? []).map { $0["changeId"].text }.filter { !$0.isEmpty })
+    if let id = store.snapshot?.pendingApproval?["changeId"].text, !id.isEmpty { ids.insert(id) }
+    return ids.count
+  }
   var body: some View {
-    if !row.queue.isEmpty || hasTask {
-      VStack(spacing: 4) {
-        if hasTask, let current = row.current {
-          HStack {
-            Button {
-              if task || row.queue.isEmpty { expanded.toggle() } else { expanded = true }
-              task = true
-            } label: {
-              Label(
-                "任务列表 · " + current.planProgress,
-                systemImage: task && expanded ? "chevron.down" : "chevron.right")
-            }.buttonStyle(.plain).foregroundStyle(
-              task || row.queue.isEmpty ? Color.primary : Color.secondary)
-            if !row.queue.isEmpty {
-              Button("排队消息 · \(row.queue.count)") { task = false }
-                .buttonStyle(.plain).foregroundStyle(task ? Color.secondary : Color.accentColor)
+    if let current = row.current, !current.planSteps.isEmpty || changes > 0 || !row.queue.isEmpty {
+      let show =
+        expanded ?? (current.active && !UserDefaults.standard.bool(forKey: "collapsePlans"))
+      let showQueue = !row.queue.isEmpty && (!task || current.planSteps.isEmpty)
+      VStack(spacing: 0) {
+        if showQueue {
+          SendQueue(store: store, row: row).padding(.vertical, 8)
+        } else if show && !current.planSteps.isEmpty {
+          ScrollView {
+            VStack(spacing: 0) {
+              ForEach(current.planSteps.indices, id: \.self) { i in
+                PlanStepRow(store: store, turn: current, step: current.planSteps[i])
+              }
             }
-            Spacer()
-            Button("查看计划") { store.showHistory(current, tab: .plan) }.buttonStyle(.link)
-          }.font(.callout).padding(.horizontal, 22)
-          if expanded && (task || row.queue.isEmpty) {
-            ScrollView {
-              VStack(alignment: .leading, spacing: 6) {
-                ForEach(current.planSteps.indices, id: \.self) { i in
-                  let step = current.planSteps[i]
-                  Button {
-                    if let index = current.steps.firstIndex(where: {
-                      !step["id"].text.isEmpty && $0["planStepId"] == step["id"]
-                    }) {
-                      store.turnFocus = "work:step-\(current.id)-\(index)"
-                    } else {
-                      store.showHistory(current, tab: .plan)
-                    }
-                  } label: {
-                    HStack {
-                      Image(
-                        systemName: step["state"] == "done" ? "checkmark.circle.fill" : "circle")
-                      Text(step["title"].text).lineLimit(1)
-                      Spacer()
-                      Text(Turn.stepLabel(step["state"].text)).foregroundStyle(.secondary)
-                    }.contentShape(Rectangle())
-                  }.buttonStyle(.plain)
+          }.frame(height: min(112, CGFloat(current.planSteps.count) * 30)).padding(.horizontal, 17)
+            .padding(.vertical, 8)
+        }
+        if !current.planSteps.isEmpty || changes > 0 {
+          if showQueue || (show && !current.planSteps.isEmpty) { Divider() }
+          HStack(spacing: 14) {
+            if !current.planSteps.isEmpty {
+              Button(
+                "计划步骤  " + current.planProgress,
+                systemImage: show && !showQueue ? "chevron.down" : "chevron.up"
+              ) {
+                expanded = showQueue || !show
+                task = true
+              }
+            }
+            if changes > 0 {
+              Button("变更文件  \(changes)", systemImage: "doc.text") {
+                store.focusedHistory = nil
+                if store.inspector && store.selectedTab == .changes {
+                  store.inspector = false
+                } else {
+                  store.inspect(.changes)
                 }
               }
-            }.frame(height: min(84, CGFloat(current.planSteps.count) * 22)).padding(.horizontal, 24)
-          }
+            }
+            if !row.queue.isEmpty && !current.planSteps.isEmpty {
+              Button("排队消息  \(row.queue.count)") { task.toggle() }
+            }
+            Spacer(minLength: 0)
+            if current.plan != nil {
+              Button("计划说明", systemImage: "info.circle") { store.showHistory(current, tab: .plan) }
+                .foregroundStyle(.secondary)
+            }
+          }.buttonStyle(.plain).font(.callout).padding(.horizontal, 14).frame(height: 37)
         }
-        if !row.queue.isEmpty && (!task || !hasTask) { SendQueue(store: store, row: row) }
-      }.padding(.top, 6)
-        .onChange(of: row.queue.last?.id) { _, id in
-          task = id == nil
-          expanded = false
-        }
+      }.background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 13))
+        .overlay(
+          RoundedRectangle(cornerRadius: 13).strokeBorder(
+            Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.75)
+        )
+        .padding(.horizontal, 18).padding(.top, 5)
+        .onChange(of: row.queue.last?.id) { _, id in task = id == nil }
+        .onChange(of: current.id) { _, _ in expanded = nil }
+        .onChange(of: current.active) { _, active in if !active { expanded = false } }
     }
+  }
+}
+
+private struct PlanStepRow: View {
+  let store: Workspace
+  let turn: Turn
+  let step: JSON
+  var calls: [Int] {
+    turn.steps.indices.filter {
+      !step["id"].text.isEmpty && turn.steps[$0]["planStepId"] == step["id"]
+    }
+  }
+  var body: some View {
+    let status = step["state"].text
+    let done = status == "done" || status == "success"
+    let live = status == "running" || status == "waiting"
+    Button {
+      if let index = calls.first {
+        store.turnFocus = "work:step-\(turn.id)-\(index)"
+      } else {
+        store.showHistory(turn, tab: .plan)
+      }
+    } label: {
+      HStack(spacing: 10) {
+        Image(
+          systemName: done
+            ? "checkmark.circle"
+            : live ? "circle.fill" : status == "failed" ? "xmark.circle" : "circle.dotted"
+        )
+        .foregroundStyle(
+          done ? Color.green : live ? .orange : status == "failed" ? .red : .secondary
+        )
+        .font(live ? .system(size: 8) : .callout).frame(width: 15)
+        Text(step["title"].text).lineLimit(1)
+        Spacer()
+        if !calls.isEmpty { Text("\(calls.count) 次调用").font(.caption).foregroundStyle(.secondary) }
+        Text(status == "waiting" ? "等待你的确认" : Turn.stepLabel(status)).font(.caption)
+          .foregroundStyle(.secondary)
+      }.frame(height: 30).contentShape(Rectangle())
+    }.buttonStyle(.plain)
   }
 }

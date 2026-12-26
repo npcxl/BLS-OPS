@@ -84,7 +84,6 @@ struct AgentApprovalCard: View {
       }
   }
   @State private var details = false
-  @State private var diff = false
   @State private var copied = false
   var busy: Bool { store.deciding.contains(store.chat?.current?.id ?? "") }
   var risk: String {
@@ -95,119 +94,189 @@ struct AgentApprovalCard: View {
   }
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { time in
-      GroupBox {
-        VStack(alignment: .leading, spacing: 9) {
-          CardHeader(
-            label: "需要审批 · " + risk, symbol: "hand.raised.fill", deadline: deadline, busy: busy
-          ).foregroundStyle(dangerous ? Color.red : Color.orange)
-          Text(item["summary"].text.isEmpty ? item["tool"].text : item["summary"].text).fontWeight(
-            .medium
-          ).lineLimit(2)
-          if !item["impact"].text.isEmpty {
-            Text(item["impact"].text).font(.callout).foregroundStyle(.secondary).lineLimit(2)
-          }
-          HStack {
-            Text(item["path"].text.isEmpty ? item["cwd"].text : item["path"].text).lineLimit(1)
-              .truncationMode(.middle).textSelection(.enabled)
-            Spacer()
-            Button(copied ? "已复制" : "复制命令") {
-              copyText(item["command"].text)
-              copied = true
-            }
-            if !item["changeId"].text.isEmpty { Button("查看变更") { diff = true } }
-            Button(details ? "收起" : "完整命令与备份") { details.toggle() }
-          }.font(.caption).buttonStyle(.link)
-          ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-              Text(item["command"].text).font(.body.monospaced()).lineLimit(
-                details || dangerous || item["tool"] == "database" ? nil : 3)
-              if details {
-                ForEach(
-                  ["target", "cwd", "backupPath", "rollback", "script", "impact"], id: \.self
-                ) {
-                  key in
-                  if !item[key].text.isEmpty {
-                    Text(
-                      ([
-                        "target": "目标", "cwd": "目录", "backupPath": "备份", "rollback": "回滚",
-                        "script": "执行脚本", "impact": "影响",
-                      ][key] ?? key) + "   " + item[key].text
-                    ).font(.caption.monospaced())
-                  }
-                }
+      VStack(alignment: .leading, spacing: 9) {
+        HStack(alignment: .top, spacing: 9) {
+          Image(systemName: "shield.lefthalf.filled").foregroundStyle(
+            dangerous ? Color.red : Color.orange
+          )
+          .padding(5).background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6)).help(
+            risk)
+          VStack(alignment: .leading, spacing: 7) {
+            HStack {
+              Text(item["summary"].text.isEmpty ? item["tool"].text : item["summary"].text)
+                .fontWeight(.medium).lineLimit(3).textSelection(.enabled)
+              Spacer(minLength: 2)
+              ViewThatFits {
+                Text(store.displayServer).lineLimit(1).fixedSize()
+                EmptyView()
+              }.font(.caption).foregroundStyle(.secondary)
+              if busy {
+                ProgressView().controlSize(.small)
+              } else if deadline > 0 {
+                let left = max(
+                  0, Int(ceil(Double(deadline) / 1000 - time.date.timeIntervalSince1970)))
+                Text(left == 0 ? "已过期" : String(format: "剩余 %d:%02d", left / 60, left % 60))
+                  .font(.caption.monospacedDigit()).foregroundStyle(
+                    left < 60 ? Color.red : .secondary
+                  ).fixedSize()
               }
-            }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(7)
-          }.frame(height: details ? 121 : 58).background(
-            .quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
-          if databaseDelete {
-            TextField("输入连接名称「" + item["target"].text + "」确认删除", text: $confirmation)
-              .textFieldStyle(.roundedBorder)
-          }
-          if item["canContinue"].flag {
-            Toggle("将列名和最多 10 行结果发给模型继续分析", isOn: $analyze).font(.callout)
-          }
-          HStack(spacing: 9) {
-            ForEach(0..<2, id: \.self) { i in
-              Button {
-                select(i == 1)
-              } label: {
-                Text(i == 0 ? "1 拒绝" : "2 允许").font(.caption.monospacedDigit())
-              }.buttonStyle(.bordered).controlSize(.small)
-                .help(i == 0 ? "选择拒绝，⌘↩ 提交" : "选择允许，⌘↩ 提交")
-                .keyboardShortcut(
-                  !store.inputFocused && !databaseDelete
-                    ? KeyboardShortcut(i == 0 ? "1" : "2", modifiers: []) : nil)
             }
-            if let choice = keyboardChoice {
-              Text(choice ? "⌘ ↩ 允许本次" : "⌘ ↩ 拒绝执行").font(.caption).foregroundStyle(.secondary)
+            if !item["impact"].text.isEmpty {
+              Text(item["impact"].text).font(.callout).foregroundStyle(.secondary).lineLimit(
+                details ? nil : 2)
             }
-            Spacer()
-            action(false)
-            action(true).buttonStyle(.borderedProminent).tint(dangerous ? .red : .accentColor)
-          }.disabled(
-            busy || (deadline > 0 && Double(deadline) <= time.date.timeIntervalSince1970 * 1000))
-        }.padding(8)
-      }
-    }.padding(.horizontal, 18)
+            if details || dangerous || item["tool"] == "database" {
+              ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                  Text(item["command"].text)
+                  if details {
+                    ForEach(["target", "cwd", "backupPath", "rollback", "script"], id: \.self) {
+                      key in
+                      if !item[key].text.isEmpty {
+                        Text(
+                          ([
+                            "target": "目标", "cwd": "目录", "backupPath": "备份", "rollback": "回滚",
+                            "script": "执行脚本",
+                          ][key] ?? key) + "   " + item[key].text)
+                      }
+                    }
+                  }
+                }.font(.callout.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+                  .textSelection(.enabled)
+              }.padding(7).frame(height: details ? 110 : 64).background(
+                Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            } else {
+              let path = item["path"].text
+              Text(path.isEmpty ? item["command"].text : path).font(.callout.monospaced())
+                .lineLimit(1)
+                .truncationMode(.middle).textSelection(.enabled)
+                .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                  Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            }
+          }
+        }.padding(.horizontal, 12).padding(.top, 14)
+        if databaseDelete {
+          TextField("输入连接名称「" + item["target"].text + "」确认删除", text: $confirmation)
+            .textFieldStyle(.roundedBorder)
+        }
+        if item["canContinue"].flag {
+          Toggle("将列名和最多 10 行结果发给模型继续分析", isOn: $analyze).font(.callout)
+        }
+        Divider()
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 16) {
+            detailButtons
+            Spacer(minLength: 4)
+            answers
+          }
+          VStack(spacing: 8) {
+            HStack {
+              detailButtons
+              Spacer()
+            }
+            HStack {
+              Spacer()
+              answers
+            }
+          }
+        }.font(.callout).buttonStyle(.plain).padding(.horizontal, 15).padding(.bottom, 10)
+          .background {
+            HStack {
+              ForEach(0..<2, id: \.self) { i in
+                Button(i == 0 ? "选择拒绝" : "选择允许") { select(i == 1) }
+                  .keyboardShortcut(
+                    !store.inputFocused && !databaseDelete
+                      ? KeyboardShortcut(i == 0 ? "1" : "2", modifiers: []) : nil)
+              }
+            }.opacity(0).accessibilityHidden(true).allowsHitTesting(false)
+          }
+          .disabled(busy || (deadline > 0 && item.expired(at: time.date)))
+      }.background(Color.primary.opacity(0.026), in: RoundedRectangle(cornerRadius: 13))
+        .overlay(
+          RoundedRectangle(cornerRadius: 13).strokeBorder(
+            Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.75))
+    }.padding(.leading, 38).padding(.trailing, 26)
       .onChange(of: store.inputFocused) { _, editing in if editing { keyboardChoice = nil } }
       .onChange(of: focused) { _, value in if let value { keyboardChoice = value } }
-      .sheet(isPresented: $diff) { ApprovalDiff(store: store, item: item) }
+  }
+  @ViewBuilder var detailButtons: some View {
+    Button(details ? "收起命令与影响" : "查看命令与影响", systemImage: details ? "chevron.down" : "chevron.right")
+    { details.toggle() }
+    .foregroundStyle(.secondary).fixedSize()
+    if !item["changeId"].text.isEmpty {
+      Button("查看变更", systemImage: "doc.text") {
+        store.focusedHistory = nil
+        store.inspect(.changes)
+      }.foregroundStyle(.primary).fixedSize()
+    }
+    if details {
+      Button(copied ? "已复制" : "复制命令", systemImage: copied ? "checkmark" : "doc.on.doc") {
+        copyText(item["command"].text)
+        copied = true
+      }
+      .labelStyle(.iconOnly).help("复制命令")
+    }
+  }
+  var answers: some View {
+    HStack(spacing: 15) {
+      action(false).foregroundStyle(keyboardChoice == false ? Color.accentColor : .primary).help(
+        "1 选择拒绝，⌘↩ 提交")
+      action(true).foregroundStyle(
+        dangerous ? Color.red : keyboardChoice == true ? .accentColor : .primary
+      ).help("2 选择允许，⌘↩ 提交")
+    }.fontWeight(.medium).fixedSize()
   }
 }
 
 struct ApprovalDiff: View {
   let store: Workspace
   let item: JSON
-  @Environment(\.dismiss) var dismiss
   @State private var lines = [JSON]()
   @State private var issue = ""
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
-        Text(item["path"].text).font(.headline)
+        Text(item["path"].text).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle)
+          .textSelection(.enabled)
         Spacer()
-        Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("复制路径", systemImage: "doc.on.doc") { copyText(item["path"].text) }.labelStyle(
+          .iconOnly
+        ).help("复制路径")
+        Button("复制差异", systemImage: "doc.text") {
+          copyText(
+            lines.map {
+              ($0["kind"] == "add" ? "+" : $0["kind"] == "del" ? "-" : " ") + $0["text"].text
+            }.joined(separator: "\n"))
+        }.labelStyle(.iconOnly).help("复制差异").disabled(lines.isEmpty)
       }
       Divider()
-      ScrollView([.horizontal, .vertical]) {
-        VStack(alignment: .leading, spacing: 3) {
-          if !issue.isEmpty { Text(issue) }
-          ForEach(lines.indices, id: \.self) { i in
-            let k = lines[i]["kind"].text
-            Text((k == "add" ? "+ " : k == "del" ? "− " : "  ") + lines[i]["text"].text)
-              .foregroundStyle(k == "add" ? Color.green : k == "del" ? Color.red : Color.primary)
-          }
-        }.font(.body.monospaced()).textSelection(.enabled)
-      }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }.padding(18).frame(width: 570, height: 350).task {
+      HStack {
+        Text("拟修改").padding(.horizontal, 6).padding(.vertical, 3).background(
+          .quaternary, in: Capsule())
+        Text("+\(lines.filter{$0["kind"]=="add"}.count)").foregroundStyle(.green)
+        Text("−\(lines.filter{$0["kind"]=="del"}.count)").foregroundStyle(.red)
+        Spacer()
+        Label("待确认", systemImage: "shield").foregroundStyle(.orange)
+      }.font(.caption)
+      if !item["backupPath"].text.isEmpty {
+        Text("计划备份  " + item["backupPath"].text).font(.caption.monospaced()).foregroundStyle(
+          .secondary
+        ).textSelection(.enabled)
+      }
+      if !issue.isEmpty { Text(issue).foregroundStyle(.secondary).textSelection(.enabled) }
+      FileDiffLines(lines: lines)
+    }.padding(12).task(id: item["changeId"].text) {
+      issue = ""
+      lines = []
       if store.isDemo {
         lines =
           [
-            .object(["kind": "del", "text": "weekly"]),
-            .object(["kind": "del", "text": "rotate 4"]),
+            .object(["kind": "del", "oldNo": 1, "text": "weekly"]),
+            .object(["kind": "del", "oldNo": 2, "text": "rotate 4"]),
           ]
-          + item["command"].text.components(separatedBy: "\n").map {
-            .object(["kind": "add", "text": .string($0)])
+          + item["command"].text.components(separatedBy: "\n").enumerated().map { i, line in
+            .object(["kind": "add", "newNo": .int(Int64(i + 1)), "text": .string(line)])
           }
         return
       }

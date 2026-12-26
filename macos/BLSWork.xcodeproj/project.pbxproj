@@ -20,6 +20,7 @@
 		236CD33EE5C7EC6F57D0DD45 /* SSHLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBABAEE622254D97149A6D13 /* SSHLogin.swift */; };
 		2A8672DBCD6CE326B877E284 /* Services.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2F6FEB6511F434F414A5571 /* Services.swift */; };
 		36BAC871296165C2D42ADEF2 /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFDF8949E1A70D337FA774A3 /* Composer.swift */; };
+		3CDB8D705F35EEA53313D004 /* TaskCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BF0122DB9B8E980A52EA141 /* TaskCenter.swift */; };
 		43B2A0016C68A30A84519C89 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 6D095DDFBABBE52C2D5B897E /* SwiftTerm */; };
 		44DE0641358BA8494CC1DA4A /* Deployment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565F963864D270AAECD36760 /* Deployment.swift */; };
 		493ED15F9138C9776624B9F1 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 927E561C3FD23EF640C7CD31 /* ConnectionTests.swift */; };
@@ -77,6 +78,7 @@
 		54BEE39D7A74CD11904AFC14 /* ServerEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerEntry.swift; sourceTree = "<group>"; };
 		565F963864D270AAECD36760 /* Deployment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Deployment.swift; sourceTree = "<group>"; };
 		5C0168AC259DF6398853968B /* MemoryContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryContext.swift; sourceTree = "<group>"; };
+		6BF0122DB9B8E980A52EA141 /* TaskCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskCenter.swift; sourceTree = "<group>"; };
 		74FB347CAE99578FD341ACA4 /* ResultGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultGrid.swift; sourceTree = "<group>"; };
 		75534919D8DF9424D4FC462C /* Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attachments.swift; sourceTree = "<group>"; };
 		760980674552B96478B0E283 /* SideChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SideChat.swift; sourceTree = "<group>"; };
@@ -189,6 +191,7 @@
 				E532A8985451F94B8EB1D45D /* Shortcuts.swift */,
 				760980674552B96478B0E283 /* SideChat.swift */,
 				BBABAEE622254D97149A6D13 /* SSHLogin.swift */,
+				6BF0122DB9B8E980A52EA141 /* TaskCenter.swift */,
 				CE341E1F527C627717232384 /* TaskTools.swift */,
 				FC0658BCA3087D4C46A1FCB0 /* TextViews.swift */,
 				03D13AF5687517BA3D761E55 /* Walkthrough.swift */,
@@ -338,6 +341,7 @@
 				1C908377792E068DE6293932 /* Settings.swift in Sources */,
 				C431DF8EFFA3072CC856F5D9 /* Shortcuts.swift in Sources */,
 				1A08C7240F202CC9E661D129 /* SideChat.swift in Sources */,
+				3CDB8D705F35EEA53313D004 /* TaskCenter.swift in Sources */,
 				22A93B72ED855E7907662A53 /* TaskTools.swift in Sources */,
 				F52B63EB8A55DE04468737C2 /* TextViews.swift in Sources */,
 				8AA2897E3DDDEE9FFB1EFCC6 /* Walkthrough.swift in Sources */,

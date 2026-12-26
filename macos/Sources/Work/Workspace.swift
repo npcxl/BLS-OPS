@@ -36,6 +36,12 @@ enum Destination: String, CaseIterable, Identifiable {
   var security: JSON = .null
   var jobs = [JSON]()
   var sidebar = true
+  var taskTools = false
+  var initialDraft = ""
+  var browserURLs = [String: URL]()
+  var inspectorExpanded = false
+  var inspectorTabs = [String: [InspectorTab]]()
+  var lastTab = [String: InspectorTab]()
   var inspector = false
   var search = false
   var creating = false
@@ -104,8 +110,10 @@ enum Destination: String, CaseIterable, Identifiable {
   var dbLastQuery = [String: (String, QueryResult)]()
   var dbSQL = [String: String]()
   var draft: String {
-    get { chat?.draft ?? "" }
-    set { edit(selected) { $0.draft = newValue } }
+    get { chat?.draft ?? initialDraft }
+    set {
+      if chat == nil { initialDraft = newValue } else { edit(selected) { $0.draft = newValue } }
+    }
   }
   var policy: JSON { .object(["mode": .string(permission), "protectedPaths": protectedPaths]) }
   var protectedPaths: JSON {
@@ -246,13 +254,17 @@ enum Destination: String, CaseIterable, Identifiable {
       effort = chosen.effort
       budget = chosen.budget
     }
-    if chat?.database != nil { selectedTab = .database }
+    inspectorExpanded = false
+    selectedTab = lastTab[id] ?? (chat?.database != nil ? .database : isDemo ? .plan : .files)
+    if chat == nil { inspector = false }
     unread.remove(id)
     turnFocus = nil
     filter = ""
     page = .chat
     search = false
-    if ready, !isDemo, chat?.database == nil, let task = chat?.current?.id {
+    if ready, !isDemo, chat?.database == nil, chat?.current?.archived != true,
+      let task = chat?.current?.id
+    {
       Task { await sync(task) }
     }
   }
@@ -299,6 +311,9 @@ enum Destination: String, CaseIterable, Identifiable {
         self.dbGrants[row.id] = nil
         self.dbLastQuery[row.id] = nil
         self.dbSQL[row.id] = nil
+        self.browserURLs[row.id] = nil
+        self.lastTab[row.id] = nil
+        self.inspectorTabs[row.id] = nil
         self.composeProjects[row.id] = nil
         self.uploads[row.id] = nil
         for entry in row.queue { self.queuedMedia[entry.id] = nil }

@@ -20,20 +20,7 @@ struct Inspector: View {
   @State private var openedShell: String?
   var body: some View {
     VStack(spacing: 0) {
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 14) {
-          ForEach(
-            store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
-          ) {
-            t in
-            Button(t.rawValue) { store.selectedTab = t }
-              .buttonStyle(.plain).foregroundStyle(
-                store.selectedTab == t ? Color.accentColor : .secondary
-              )
-              .fontWeight(store.selectedTab == t ? .semibold : .regular)
-          }
-        }.padding(.horizontal, 14).frame(height: 44)
-      }.fixedSize(horizontal: false, vertical: true)
+      InspectorBar(store: store)
       Divider()
       ZStack {
         if let id = store.session, store.selectedTab == .terminal || openedShell == id {
@@ -42,37 +29,46 @@ struct Inspector: View {
             .allowsHitTesting(store.selectedTab == .terminal)
             .accessibilityHidden(store.selectedTab != .terminal)
         }
-        switch store.selectedTab {
-        case .sidechat:
-          if let thread = store.sideThreads[store.selected] {
-            SideChat(store: store, owner: store.selected, thread: thread)
-          } else if store.chat != nil {
-            ProgressView().task { _ = store.sideThread(store.selected) }
-          } else {
-            Text("请先选择任务")
-          }
-        case .browser: BrowserPreview()
-        case .database: DatabaseView(store: store)
-        case .plan: PlanView(store: store)
-        case .changes: ChangesView(store: store).id(store.inspectedTurn?.id)
-        default:
-          if let id = store.session {
-            switch store.selectedTab {
-            case .terminal: EmptyView()
-            case .files: RemoteFiles(store: store, session: id).id(id)
-            case .logs: Logs(store: store, session: id).id(id)
-            default: Services(store: store, session: id).id(id + (store.inspectedTurn?.id ?? ""))
+        if store.selectedTab == .changes,
+          store.focusedHistory == nil || store.focusedHistory == store.chat?.current?.id,
+          let approval = store.snapshot?.pendingApproval, !approval["changeId"].text.isEmpty
+        {
+          ApprovalDiff(store: store, item: approval)
+        } else if store.isDemo && store.selectedTab != .browser && store.selectedTab != .plan {
+          DemoInspector(store: store)
+        } else {
+          switch store.selectedTab {
+          case .sidechat:
+            if let thread = store.sideThreads[store.selected] {
+              SideChat(store: store, owner: store.selected, thread: thread)
+            } else if store.chat != nil {
+              ProgressView().task { _ = store.sideThread(store.selected) }
+            } else {
+              Text("请先选择任务")
             }
-          } else if let server = store.server {
-            Button("连接 " + server.name, systemImage: "bolt") {
-              connecting = true
-              store.perform {
-                defer { connecting = false }
-                _ = try await store.connect(server)
+          case .browser: BrowserPreview(store: store)
+          case .database: DatabaseView(store: store)
+          case .plan: PlanView(store: store)
+          case .changes: ChangesView(store: store).id(store.inspectedTurn?.id)
+          default:
+            if let id = store.session {
+              switch store.selectedTab {
+              case .terminal: EmptyView()
+              case .files: RemoteFiles(store: store, session: id).id(id)
+              case .logs: Logs(store: store, session: id).id(id)
+              default: Services(store: store, session: id).id(id + (store.inspectedTurn?.id ?? ""))
               }
-            }.disabled(connecting)
-          } else {
-            Text("请先选择服务器对话").foregroundStyle(.secondary)
+            } else if let server = store.server {
+              Button("连接 " + server.name, systemImage: "bolt") {
+                connecting = true
+                store.perform {
+                  defer { connecting = false }
+                  _ = try await store.connect(server)
+                }
+              }.disabled(connecting)
+            } else {
+              Text("请先选择服务器对话").foregroundStyle(.secondary)
+            }
           }
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -267,22 +263,40 @@ struct PlanView: View {
   }
 }
 struct BrowserPreview: View {
+  @Bindable var store: Workspace
   @State var address = ""
-  @State var target: URL?
+  @State var invalid = false
+  @State var reload = 0
+  var target: URL? { store.browserURLs[store.selected] }
   var body: some View {
     VStack {
       HStack {
         TextField("https://", text: $address).onSubmit { navigate() }
-        Button("打开") { navigate() }
+        Button("打开", systemImage: "arrow.right") { navigate() }.labelStyle(.iconOnly)
+        if let target {
+          Button("重新载入", systemImage: "arrow.clockwise") { reload += 1 }.labelStyle(.iconOnly).help(
+            "重新载入")
+          Button("在默认浏览器中打开", systemImage: "safari") { NSWorkspace.shared.open(target) }.labelStyle(
+            .iconOnly
+          ).help("在默认浏览器中打开")
+        }
       }.padding(10)
-      if let target { IsolatedBrowser(url: target) } else { Spacer() }
+      if invalid { Text("请输入完整的 HTTP 或 HTTPS 网址").foregroundStyle(.red) }
+      if let target { IsolatedBrowser(url: target).id(reload) } else { Spacer() }
+    }.onChange(of: target, initial: true) { _, value in
+      address = value?.absoluteString ?? ""
+      invalid = false
     }
   }
   func navigate() {
     guard let u = URL(string: address), ["https", "http"].contains(u.scheme?.lowercased()),
       u.host != nil, u.user == nil, u.password == nil
-    else { return }
-    target = u
+    else {
+      invalid = true
+      return
+    }
+    invalid = false
+    store.browserURLs[store.selected] = u
   }
 }
 private struct IsolatedBrowser: NSViewRepresentable {
@@ -294,7 +308,9 @@ private struct IsolatedBrowser: NSViewRepresentable {
       decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
     ) {
       let scheme = action.request.url?.scheme?.lowercased() ?? ""
-      decisionHandler(["http", "https"].contains(scheme) ? .allow : .cancel)
+      decisionHandler(
+        ["http", "https"].contains(scheme) && action.request.url?.user == nil
+          && action.request.url?.password == nil ? .allow : .cancel)
     }
   }
   func makeCoordinator() -> Policy { Policy() }
@@ -310,5 +326,126 @@ private struct IsolatedBrowser: NSViewRepresentable {
       context.coordinator.loaded = url
       v.load(URLRequest(url: url))
     }
+  }
+}
+
+extension InspectorTab {
+  var symbol: String {
+    switch self {
+    case .terminal: "terminal"
+    case .files: "folder"
+    case .changes: "doc.text"
+    case .browser: "globe"
+    case .logs: "text.alignleft"
+    case .plan: "list.bullet.clipboard"
+    case .database: "cylinder"
+    case .sidechat: "bubble.left.and.bubble.right"
+    case .services: "waveform.path.ecg"
+    }
+  }
+}
+
+struct InspectorBar: View {
+  @Bindable var store: Workspace
+  var allowed: [InspectorTab] {
+    store.isDemo
+      ? [.plan, .changes, .browser]
+      : store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
+  }
+  var quick: [InspectorTab] {
+    let favorites: [InspectorTab] =
+      store.chat?.database == nil
+      ? [.services, .files, .terminal, .logs, .changes, .browser]
+      : [.database, .browser, .sidechat]
+    return favorites.filter { allowed.contains($0) && !tabs.contains($0) }
+  }
+  var tabs: [InspectorTab] {
+    var opened = store.inspectorTabs[store.selected] ?? []
+    if !opened.contains(store.selectedTab) { opened.append(store.selectedTab) }
+    return opened
+  }
+  func close(_ t: InspectorTab) {
+    let remaining = tabs.filter { $0 != t }
+    store.inspectorTabs[store.selected] = remaining
+    if t == store.selectedTab {
+      if let next = remaining.last {
+        store.inspect(next)
+      } else {
+        store.inspector = false
+        store.inspectorExpanded = false
+      }
+    }
+  }
+  func quickBar(_ count: Int) -> some View {
+    HStack(spacing: 10) {
+      ForEach(quick.prefix(count)) { tab in
+        Button(tab.rawValue, systemImage: tab.symbol) { store.inspect(tab) }.labelStyle(.iconOnly)
+          .help(tab.rawValue)
+      }
+    }.fixedSize().foregroundStyle(.secondary)
+  }
+  var body: some View {
+    HStack(spacing: 10) {
+      ScrollViewReader { proxy in
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 5) {
+            ForEach(tabs) { tab in
+              let active = tab == store.selectedTab
+              HStack(spacing: 6) {
+                Button {
+                  store.inspect(tab)
+                } label: {
+                  HStack(spacing: 5) {
+                    Image(systemName: tab.symbol)
+                    if active { Text(tab.rawValue) }
+                  }
+                }.help(tab.rawValue)
+                if active {
+                  Button("关闭标签", systemImage: "xmark") { close(tab) }.labelStyle(.iconOnly).font(
+                    .caption2
+                  ).help("关闭标签")
+                }
+              }.foregroundStyle(active ? Color.primary : .secondary).padding(.vertical, 5).padding(
+                .horizontal, 8
+              )
+              .background(
+                active ? Color.primary.opacity(0.065) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7)
+              )
+              .contextMenu {
+                Button("关闭标签") { close(tab) }
+                Button("关闭其他标签") {
+                  store.inspectorTabs[store.selected] = [tab]
+                  store.inspect(tab)
+                }
+              }.id(tab)
+            }
+          }
+        }.frame(minWidth: 84).onChange(of: store.selectedTab) { _, tab in proxy.scrollTo(tab) }
+      }
+      Menu {
+        ForEach(allowed) { tab in
+          Button(tab.rawValue, systemImage: tab.symbol) { store.inspect(tab) }
+        }
+      } label: {
+        Image(systemName: "plus")
+      }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).help("添加工具")
+      if !quick.isEmpty {
+        ViewThatFits(in: .horizontal) {
+          quickBar(6)
+          quickBar(3)
+          quickBar(1)
+        }
+      }
+      Button(
+        store.inspectorExpanded ? "还原" : "展开",
+        systemImage: store.inspectorExpanded
+          ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+      ) { store.inspectorExpanded.toggle() }.labelStyle(.iconOnly).help("切换展开")
+      Button("收起", systemImage: "sidebar.right") {
+        store.inspector = false
+        store.inspectorExpanded = false
+      }.labelStyle(.iconOnly).help("收起检查器")
+    }.font(.callout).buttonStyle(.plain).padding(.horizontal, 11).frame(height: 41)
   }
 }

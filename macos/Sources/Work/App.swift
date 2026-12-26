@@ -99,33 +99,62 @@ struct Glass: NSViewRepresentable {
 }
 struct WorkWindow: View {
   @Bindable var store: Workspace
+  @AppStorage("appearance") private var appearance = "system"
+  @AppStorage("replyLanguage") private var language = "auto"
+  @State private var pinned = false
+  @State private var inspectorWidth: CGFloat = 370
+  @State private var dragOrigin: CGFloat?
   var body: some View {
     HStack(spacing: 0) {
       if store.ready {
-        if store.sidebar {
-          TaskSidebar(store: store).frame(width: 275)
-        }
-        HStack(spacing: 0) {
-          if store.page == .chat {
-            ChatView(store: store).frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
-            if store.inspector {
-              Divider()
-              Group {
-                if store.isDemo { DemoInspector(store: store) } else { Inspector(store: store) }
-              }.frame(minWidth: 320, idealWidth: 410, maxWidth: 500)
-                .id(store.selected)
-            }
-          } else {
-            Management(store: store).frame(maxWidth: .infinity, maxHeight: .infinity)
+        if store.creating {
+          NewChat(store: store)
+        } else {
+          if store.sidebar {
+            TaskSidebar(store: store).frame(width: 275)
           }
-        }
-        .background(Color(nsColor: .textBackgroundColor))
-        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 14))
-        .overlay(alignment: .leading) {
-          Color(nsColor: .separatorColor).frame(width: 0.5).padding(.top, 14)
-        }
-        .overlay(alignment: .top) {
-          Color(nsColor: .separatorColor).frame(height: 0.5).padding(.leading, 14)
+          HStack(spacing: 0) {
+            if store.page == .chat {
+              if !store.inspector || !store.inspectorExpanded {
+                ChatView(store: store).frame(
+                  minWidth: 355, maxWidth: .infinity, maxHeight: .infinity)
+              }
+              if store.inspector {
+                if !store.inspectorExpanded {
+                  Divider().overlay {
+                    Color.clear.frame(width: 7).contentShape(Rectangle())
+                      .onHover { hovering in
+                        if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                      }
+                      .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged {
+                          drag in
+                          if dragOrigin == nil { dragOrigin = inspectorWidth }
+                          inspectorWidth = min(
+                            850, max(305, (dragOrigin ?? 370) - drag.translation.width))
+                        }.onEnded { _ in dragOrigin = nil })
+                  }
+                }
+                Inspector(store: store)
+                  .frame(
+                    minWidth: store.inspectorExpanded ? 0 : 285, idealWidth: inspectorWidth,
+                    maxWidth: store.inspectorExpanded ? .infinity : inspectorWidth,
+                    maxHeight: .infinity
+                  )
+                  .id(store.selected)
+              }
+            } else {
+              Management(store: store).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+          }
+          .background(Color(nsColor: .textBackgroundColor))
+          .clipShape(UnevenRoundedRectangle(topLeadingRadius: 14))
+          .overlay(alignment: .leading) {
+            Color(nsColor: .separatorColor).frame(width: 0.5).padding(.top, 14)
+          }
+          .overlay(alignment: .top) {
+            Color(nsColor: .separatorColor).frame(height: 0.5).padding(.leading, 14)
+          }
         }
       } else if store.locked {
         Button("使用 Touch ID 解锁", systemImage: "touchid") { Task { await store.boot() } }
@@ -140,36 +169,53 @@ struct WorkWindow: View {
     .toolbar {
       ToolbarItem(placement: .navigation) {
         Button("切换侧栏", systemImage: "sidebar.left") { store.sidebar.toggle() }.keyboardShortcut(
-          "s", modifiers: [.command, .control])
+          "s", modifiers: [.command, .control]
+        ).disabled(store.creating)
+      }
+      ToolbarItem(placement: .navigation) {
+        Text("Work").fontWeight(.medium)
       }
       ToolbarItem(placement: .principal) { Spacer() }
       ToolbarItemGroup(placement: .primaryAction) {
         Button("全局搜索", systemImage: "magnifyingglass") { store.search = true }.keyboardShortcut("k")
-        Menu("任务工具", systemImage: "ellipsis.circle") {
-          Button("新聊天") { store.creating = true }
-          Button("导入旧版 Work 对话…") { store.importingHistory = true }
-          Button("体验对话演示") { store.startDemo() }
-          ForEach(
-            store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
-          ) {
-            t in
-            Button(t.rawValue) {
-              store.page = .chat
-              store.inspector = true
-              store.selectedTab = t
-            }
-          }
+          .disabled(!store.ready || store.creating)
+        Menu("外观", systemImage: appearance == "dark" ? "moon" : "sun.max") {
+          Picker("外观", selection: $appearance) {
+            Text("跟随系统").tag("system")
+            Text("浅色").tag("light")
+            Text("深色").tag("dark")
+          }.pickerStyle(.inline)
+        }.menuIndicator(.hidden)
+        Menu("回复语言", systemImage: "character.bubble") {
+          Picker("回复语言", selection: $language) {
+            Text("跟随界面").tag("auto")
+            Text("中文").tag("zh")
+            Text("English").tag("en")
+          }.pickerStyle(.inline)
+        }.menuIndicator(.hidden)
+        Button(pinned ? "取消置顶" : "窗口置顶", systemImage: pinned ? "pin.fill" : "pin") {
+          guard let window = NSApp.keyWindow else { return }
+          pinned.toggle()
+          window.level = pinned ? .floating : .normal
         }
-        Button("切换检查器", systemImage: "sidebar.right") {
-          store.inspector.toggle()
-          store.page = .chat
-        }.keyboardShortcut("i", modifiers: [.command, .option])
+        if store.chat != nil && !store.creating {
+          Button("切换右栏", systemImage: "sidebar.right") {
+            store.inspectorExpanded = false
+            if store.inspector {
+              store.inspector = false
+            } else {
+              store.inspect(store.selectedTab)
+            }
+          }.keyboardShortcut("i", modifiers: [.command, .option])
+        }
+        Button("任务工具", systemImage: "clock.arrow.circlepath") { store.taskTools = true }.disabled(
+          !store.ready || store.creating)
       }
     }
     .toolbarBackground(.hidden, for: .windowToolbar)
     .sheet(isPresented: $store.search) { SearchView(store: store) }
     .sheet(isPresented: $store.importingHistory) { LegacyHistoryView(store: store) }
-    .sheet(isPresented: $store.creating) { NewChat(store: store) }
+    .sheet(isPresented: $store.taskTools) { WorkTaskCenter(store: store) }
     .alert(
       "操作未完成",
       isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })
@@ -184,22 +230,60 @@ struct TaskSidebar: View {
   @State private var filter = "全部"
   @Bindable var store: Workspace
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 10) {
       Button {
         store.creating = true
       } label: {
         HStack {
-          Label("新聊天", systemImage: "square.and.pencil")
+          Image(systemName: "pencil")
+          Text("新聊天")
           Spacer()
-          Text("⌘N").font(.callout).foregroundStyle(.secondary)
-        }.padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityIdentifier("work.newChat")
-      HStack(spacing: 6) {
-        Text(filter == "全部" ? "对话" : "对话 · " + filter)
-          .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+        }.padding(.horizontal, 4).contentShape(Rectangle())
+      }.buttonStyle(.plain).padding(.horizontal, 8).frame(height: 32)
+        .background(
+          Color(nsColor: .textBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 8)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 8).stroke(
+            Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.6)
+        )
+        .help("新聊天  ⌘N").accessibilityIdentifier("work.newChat")
+      ForEach([Destination.automation, .security]) { page in
+        Button {
+          store.page = page
+        } label: {
+          HStack(spacing: 9) {
+            Image(
+              systemName: page == .automation
+                ? "point.3.connected.trianglepath.dotted" : "shield.lefthalf.filled"
+            ).frame(width: 16)
+            Text(page.rawValue)
+            Spacer()
+            Text(
+              String(
+                page == .automation ? store.jobs.count : store.security["incidents"].list.count)
+            ).monospacedDigit().foregroundStyle(.secondary)
+          }.padding(.horizontal, 9).frame(height: 25).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(
+          store.page == page ? Color.accentColor : Color.secondary)
+      }
+      let active = store.chats.filter {
+        store.matches($0, filter: "运行中") && $0.current?.status != "waiting"
+      }.count
+      let attention = store.chats.filter { store.matches($0, filter: "待关注") }.count
+      if active + attention > 0 {
+        Picker("任务状态筛选", selection: $filter) {
+          Text("全部 \(store.chats.count)").tag("全部")
+          if active > 0 { Text("运行中 \(active)").tag("执行中") }
+          if attention > 0 { Text("待关注 \(attention)").tag("待关注") }
+        }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+      }
+      HStack {
+        Text(["全部", "执行中", "待关注"].contains(filter) ? "任务" : "任务 · " + filter)
+          .font(.caption.weight(.medium)).foregroundStyle(.secondary)
         Spacer()
         ConversationFilter(value: $filter, store: store)
-      }.padding(.leading, 8).padding(.top, 6)
+      }.padding(.leading, 7).padding(.top, 6)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
           group("本地演示", store.chats.filter(\.isDemo))
@@ -223,6 +307,8 @@ struct TaskSidebar: View {
         }
       }
       WorkspaceSettingsMenu(store: store)
+        .onChange(of: active) { _, n in if n == 0 && filter == "执行中" { filter = "全部" } }
+        .onChange(of: attention) { _, n in if n == 0 && filter == "待关注" { filter = "全部" } }
     }.padding(.horizontal, 13).padding(.vertical, 14)
       .onChange(of: store.selected) { _, _ in
         if let chat = store.chat, !store.matches(chat, filter: filter) { filter = "全部" }
@@ -238,6 +324,7 @@ struct TaskGroupView: View {
   let rows: [ExtremeWorkspace]
   @Bindable var store: Workspace
   @State private var expanded = true
+  @State private var hovered: String?
   var collapseKey: String {
     "collapsed." + (title == "置顶" ? "pinned" : (rows.first?.serverId ?? title))
   }
@@ -248,16 +335,20 @@ struct TaskGroupView: View {
           store.choose(row.id)
         } label: {
           HStack {
+            if row.pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.tint) }
             Text(row.title).lineLimit(1)
             Spacer()
             if !row.queue.isEmpty {
               Text("\(row.queue.count)").font(.caption).foregroundStyle(.secondary)
             }
-            if row.current?.status == "waiting" {
+            if hovered == row.id && !row.isDemo {
+              Color.clear.frame(width: 18, height: 15)
+            } else if row.current?.status == "waiting" {
               Image(
                 systemName: store.snapshots[row.current?.id ?? ""]?.pendingQuestion != nil
                   ? "questionmark.bubble" : "hand.raised"
-              ).foregroundStyle(.orange)
+              ).foregroundStyle(.orange).imageScale(.small)
+              Text("待确认").font(.caption).foregroundStyle(.secondary)
             } else if row.current?.active == true {
               ProgressView().controlSize(.mini)
             } else if row.current?.status == "failed" || row.queue.first?.error != nil {
@@ -281,6 +372,22 @@ struct TaskGroupView: View {
                 remove: { store.remove([row]) })
             }
           }
+          .overlay(alignment: .trailing) {
+            if hovered == row.id && !row.isDemo {
+              Menu("会话操作", systemImage: "ellipsis") {
+                Button("重命名", systemImage: "pencil") { rename(row) }
+                Button(row.pinned ? "取消置顶" : "置顶", systemImage: row.pinned ? "pin.slash" : "pin") {
+                  store.edit(row.id) { $0.pinned.toggle() }
+                }
+                Button("删除对话", systemImage: "trash", role: .destructive) { store.remove([row]) }
+                  .disabled(row.current?.active == true)
+              }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).frame(
+                width: 24)
+            }
+          }
+          .onHover { over in
+            if over { hovered = row.id } else if hovered == row.id { hovered = nil }
+          }
           .contextMenu {
             if row.isDemo {
               Button("退出演示") { store.exitDemo() }
@@ -295,6 +402,10 @@ struct TaskGroupView: View {
       }
     } label: {
       HStack {
+        Image(
+          systemName: title == "置顶"
+            ? "pin" : rows.first?.database != nil ? "cylinder" : expanded ? "folder.fill" : "folder"
+        ).foregroundStyle(.secondary)
         Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
         Spacer()
         if title != "置顶", let id = rows.first?.serverId,

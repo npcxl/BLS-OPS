@@ -120,14 +120,49 @@ private struct FileList: NSViewRepresentable {
     func numberOfRows(in tableView: NSTableView) -> Int { owner.files.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
       let file = owner.files[row]
-      let cell = NSTextField(
-        labelWithString: column?.identifier.rawValue == "name"
-          ? (file.folder ? "▸ " : "") + file.name
-          : (file.folder
-            ? "—"
-            : ByteCountFormatter.string(
-              fromByteCount: Int64(clamping: file.size), countStyle: .file)))
-      cell.lineBreakMode = .byTruncatingMiddle
+      let name = column?.identifier.rawValue == "name"
+      let id = NSUserInterfaceItemIdentifier(name ? "filename" : "size")
+      let cell: NSTableCellView
+      if let item = tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView {
+        cell = item
+      } else {
+        cell = NSTableCellView()
+        cell.identifier = id
+        let text = NSTextField(labelWithString: "")
+        text.lineBreakMode = .byTruncatingMiddle
+        text.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(text)
+        cell.textField = text
+        if name {
+          let icon = NSImageView()
+          icon.translatesAutoresizingMaskIntoConstraints = false
+          cell.addSubview(icon)
+          cell.imageView = icon
+          NSLayoutConstraint.activate([
+            icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 17),
+            icon.heightAnchor.constraint(equalToConstant: 16),
+          ])
+        }
+        NSLayoutConstraint.activate([
+          text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: name ? 22 : 0),
+          text.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+          text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+      }
+      if name {
+        cell.imageView?.image = NSImage(
+          systemSymbolName: file.folder ? "folder.fill" : "doc",
+          accessibilityDescription: file.folder ? "目录" : "文件")
+        cell.imageView?.contentTintColor = file.folder ? .controlAccentColor : .secondaryLabelColor
+        cell.textField?.stringValue = file.name
+      } else {
+        cell.textField?.stringValue =
+          file.folder
+          ? "—"
+          : ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file)
+      }
       return cell
     }
     func row(_ n: Int?) -> RemoteFile? {
@@ -287,24 +322,16 @@ struct ChangesView: View {
             Text("+\(row["additions"].text) −\(row["deletions"].text)")
           }
         }.buttonStyle(.plain)
-      }.scrollContentBackground(.hidden).overlay {
+      }.frame(maxHeight: detail == .null ? .infinity : 120).scrollContentBackground(.hidden).overlay
+      {
         if rows.isEmpty { Text("当前任务暂无文件变更").foregroundStyle(.secondary) }
       }
       if detail != .null {
-        ScrollView([.horizontal, .vertical]) {
-          VStack(alignment: .leading, spacing: 2) {
-            ForEach(lines.indices, id: \.self) { n in
-              let l = lines[n]
-              Text(
-                "\(l["oldNo"].text)\t\(l["newNo"].text)\t"
-                  + (l["kind"] == "add" ? "+ " : l["kind"] == "del" ? "− " : "  ") + l["text"].text
-              )
-              .foregroundStyle(
-                l["kind"] == "add" ? Color.green : l["kind"] == "del" ? Color.red : Color.primary)
-            }
-            Text(detail["limits"].list.map(\.text).joined(separator: "\n"))
-          }.font(.caption.monospaced()).textSelection(.enabled)
-        }.padding()
+        FileDiffLines(lines: lines)
+        if !detail["limits"].list.isEmpty {
+          Text(detail["limits"].list.map(\.text).joined(separator: "\n")).foregroundStyle(
+            .secondary)
+        }
         let item = detail["summary"]
         if item["backupVerified"].flag {
           Button("在对话中还原备份…") {
@@ -318,8 +345,42 @@ struct ChangesView: View {
         rows = try await store.runtime.call(
           "agent_file_changes", ["workspaceId": .string(store.selected), "taskId": .string(id)]
         ).list
-      } catch { store.error = error.localizedDescription }
+        if detail == .null, let first = rows.first {
+          detail = try await store.runtime.call(
+            "agent_file_change_detail", ["changeId": first["id"]])
+        }
+      } catch is CancellationError {} catch { store.error = error.localizedDescription }
     }
   }
   var lines: [JSON] { detail["diff"]["hunks"].list.flatMap { $0["lines"].list } }
+}
+
+struct FileDiffLines: View {
+  let lines: [JSON]
+  var body: some View {
+    GeometryReader { area in
+      ScrollView([.horizontal, .vertical]) {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(lines.indices, id: \.self) { index in
+            let line = lines[index]
+            let add = line["kind"] == "add"
+            let del = line["kind"] == "del"
+            let tint = add ? Color.green : del ? Color.red : .clear
+            HStack(spacing: 7) {
+              Text(line["oldNo"].text).frame(minWidth: 24, alignment: .trailing).foregroundStyle(
+                .secondary)
+              Text(line["newNo"].text).frame(minWidth: 24, alignment: .trailing).foregroundStyle(
+                .secondary)
+              Text(add ? "+" : del ? "−" : " ").foregroundStyle(tint)
+              Text(line["text"].text).fixedSize().textSelection(.enabled)
+              Spacer(minLength: 2)
+            }.font(.callout.monospaced()).padding(.horizontal, 5).padding(.vertical, 3)
+              .frame(minWidth: area.size.width, alignment: .leading)
+              .background(tint.opacity(0.10))
+              .overlay(alignment: .leading) { tint.frame(width: 2) }
+          }
+        }
+      }
+    }
+  }
 }

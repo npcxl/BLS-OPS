@@ -39,11 +39,14 @@ import XCTest
     defer { window.close() }
     let current = store.selected
     let question = try XCTUnwrap(store.snapshot?.pendingQuestion)
-    let visible = try XCTUnwrap(store.messageEditor?.bounds.width)
+    let editor = try XCTUnwrap(store.messageEditor)
+    let visible = editor.convert(editor.bounds, to: nil).midX
     store.sidebar = false
     try await Task.sleep(for: .milliseconds(160))
     window.contentView?.layoutSubtreeIfNeeded()
-    XCTAssertGreaterThan(try XCTUnwrap(store.messageEditor?.bounds.width) - visible, 268)
+    let wider = try XCTUnwrap(store.messageEditor)
+    XCTAssertEqual(visible - wider.convert(wider.bounds, to: nil).midX, 275 / 2.0, accuracy: 3)
+    XCTAssertLessThanOrEqual(wider.bounds.width, 800)
     store.page = .permissions
     try await Task.sleep(for: .milliseconds(120))
     try await press("[", code: 33, in: window, modifiers: .command)
@@ -99,5 +102,92 @@ extension NavigationTests {
     XCTAssertFalse(facts.bound(to: "s", server: "a", workspace: "w2"))
     row["fromHistory"] = true
     XCTAssertFalse(ServiceFacts(.object(row)).bound(to: "s", server: "a", workspace: "w"))
+  }
+}
+
+extension NavigationTests {
+  func testNativeTaskAndInspectorNavigation() async throws {
+    let store = Workspace()
+    store.ready = true
+    try await exerciseWindow(store, "NativeHome")
+    store.creating = true
+    store.servers = [
+      Server(
+        id: "local", name: "staging-web-01", host: "staging.example.test", username: "deploy",
+        port: 22, credential_id: nil)
+    ]
+    try await exerciseWindow(store, "NativeNew")
+    store.creating = false
+    store.servers = []
+    store.startDemo()
+    try await exerciseWindow(store, "NativeQuestion", choice: 1)
+    let approval = try XCTUnwrap(store.snapshot?.pendingApproval)
+    try await exerciseWindow(store, "NativeApproval")
+    store.inspect(.plan)
+    store.inspect(.changes)
+    store.choose(store.selected)
+    XCTAssertEqual(store.selectedTab, .changes)
+    XCTAssertEqual(store.inspectorTabs[store.selected], [.plan, .changes])
+    XCTAssertEqual(store.snapshot?.pendingApproval, approval)
+    try await exerciseWindow(store, "NativeDiff", choice: 2)
+    let limit = ContinuousClock.now.advanced(by: .seconds(6))
+    while store.chat?.current?.active == true && ContinuousClock.now < limit {
+      try await Task.sleep(for: .milliseconds(80))
+    }
+    store.inspector = false
+    try await exerciseWindow(store, "NativeDone")
+    XCTAssertEqual(store.chat?.current?.status, "success")
+    XCTAssertNil(store.snapshot?.pendingApproval)
+    store.exitDemo()
+    XCTAssertTrue(store.chats.isEmpty)
+  }
+}
+
+extension NavigationTests {
+  func testReportExcludesPayloadAndHandlesFilters() {
+    let turn = Turn(
+      prompt: "检查服务",
+      steps: [
+        .object(["category": "internal", "state": "success", "elapsedMs": 7]),
+        .object([
+          "tool": "run_shell", "state": "success", "elapsedMs": 88, "command": "private argument",
+          "stdout": "sample output",
+        ]),
+        .object(["tool": "mcp__test", "state": "failed", "elapsedMs": 12]),
+      ])
+    let report = CallSummary(turns: [turn], target: "", filter: "", mcp: false)
+    XCTAssertEqual(report.entries.count, 2)
+    XCTAssertEqual(report.rate, "50.0%")
+    XCTAssertEqual(report.mean, "50 ms")
+    XCTAssertFalse(report.markdown.contains("private argument"))
+    XCTAssertFalse(report.markdown.contains("sample output"))
+    XCTAssertEqual(
+      CallSummary(turns: [turn], target: turn.id, filter: "test", mcp: true).entries.count, 1)
+    XCTAssertTrue(
+      CallSummary(turns: [turn], target: "unknown", filter: "", mcp: false).entries.isEmpty)
+  }
+
+  func testBranchPreservesOriginalAndDoesNotInheritQueueOrGrants() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = Workspace()
+    await store.open(at: dir)
+    let first = Turn(prompt: "status", answer: "ok", status: "success")
+    var original = ExtremeWorkspace(
+      title: "task", serverId: "source", turns: [first, Turn(prompt: "running")])
+    original.outbox = [QueuedMessage(text: "later", policyKey: "source")]
+    store.chats = [original]
+    store.selected = original.id
+    store.dbGrants[original.id] = ["delete"]
+    store.branch(at: first)
+    let copy = try XCTUnwrap(store.chat)
+    XCTAssertNotEqual(copy.id, original.id)
+    XCTAssertEqual(copy.turns.count, 1)
+    XCTAssertEqual(copy.current?.archived, true)
+    XCTAssertNotEqual(copy.current?.id, first.id)
+    XCTAssertTrue(copy.queue.isEmpty)
+    XCTAssertNil(store.dbGrants[copy.id])
+    XCTAssertEqual(store.chats.last?.queue.count, 1)
+    await store.shutdown()
   }
 }

@@ -146,7 +146,7 @@ extension RuntimeTests {
     }
     await runtime.shutdown()
   }
-  @MainActor func testBackgroundConversationAndNativeLayout() throws {
+  @MainActor func testBackgroundConversationAndNativeLayout() async throws {
     _ = NSApplication.shared
     let store = Workspace()
     let server = Server(
@@ -190,6 +190,8 @@ extension RuntimeTests {
           ])
       }
       window.appearance = NSAppearance(named: mode)
+      view.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(180))
       view.layoutSubtreeIfNeeded()
       XCTAssertLessThanOrEqual(view.fittingSize.width, 1260)
       XCTAssertGreaterThan(view.bounds.height, 500)

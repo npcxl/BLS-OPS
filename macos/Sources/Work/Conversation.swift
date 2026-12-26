@@ -7,6 +7,10 @@ import SwiftUI
 }
 extension Workspace {
   func inspect(_ tab: InspectorTab) {
+    lastTab[selected] = tab
+    var tabs = inspectorTabs[selected] ?? []
+    if !tabs.contains(tab) { tabs.append(tab) }
+    inspectorTabs[selected] = tabs
     selectedTab = tab
     inspector = true
     page = .chat

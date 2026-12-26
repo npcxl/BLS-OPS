@@ -10,7 +10,8 @@ struct Composer: View {
   var queue: Bool {
     store.shouldQueue(row, option: false, hasMedia: store.media[row.id]?.isEmpty == false)
   }
-  var disconnected: Bool { !row.isDemo && row.database == nil && store.session == nil }
+  var welcome: Bool { row.id == "welcome" }
+  var disconnected: Bool { !welcome && !row.isDemo && row.database == nil && store.session == nil }
   var busy: Bool { store.loading.contains(row.id) || store.uploading.contains(row.id) }
   var empty: Bool { row.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   var sendLabel: String { active ? (queue ? "完成后发送" : "补充给当前任务") : "发送" }
@@ -30,6 +31,9 @@ struct Composer: View {
               }
             }.disabled(store.connecting.contains(server.id))
           }
+          if store.providers.allSatisfy({ !$0.enabled }) {
+            SettingsLink { Label("配置模型", systemImage: "cpu") }
+          }
         }.controlSize(.small)
       }
       AttachmentShelf(store: store, row: row)
@@ -42,132 +46,163 @@ struct Composer: View {
                 ? (queue ? "排队发送下一条消息…" : "补充给当前任务…")
                 : row.isDemo ? "输入消息体验本地演示…" : "描述要做什么，或把文件拖到这里"
           )
-          .foregroundStyle(.tertiary).padding(.leading, 5).allowsHitTesting(false)
+          .foregroundStyle(.secondary).padding(.leading, 5).allowsHitTesting(false)
         }
         MessageInput(
           text: $store.draft, store: store,
           servers: row.isDemo ? ["演示服务器"] : store.servers.map(\.name)
         ) {
           guard !disconnected else { return }
+          if welcome {
+            store.creating = true
+            return
+          }
           store.submit(
             alternate: NSApp.currentEvent?.modifierFlags.contains(.option) == true
               && !store.pending)
-        }.frame(height: store.pending ? 37 : 66).disabled(busy)
+        }.frame(height: 39).disabled(busy)
       }
-      HStack(spacing: 7) {
-        if !row.isDemo {
-          Menu {
-            if row.database == nil {
-              Button("上传文件到服务器…", systemImage: "arrow.up.doc") { store.pickUpload(folder: false) }
-              Button("上传本机文件夹…", systemImage: "folder") { store.pickUpload(folder: true) }
-              Button("向模型发送图片或视频…", systemImage: "photo") { store.pickMedia() }
-              Divider()
-              Button("远程文件") { store.inspect(.files) }
-            }
-            Button("引用数据库查询") { store.inspect(.database) }
-            Button("MCP 工具 · \(store.enabledTools.count) 已启用") { store.page = .mcp }
-          } label: {
-            Image(systemName: "plus.circle")
-          }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).help("添加附件与工具")
-            .disabled(busy)
-          modelPicker
-          Menu {
-            Menu("上下文预算") {
-              ForEach([0, 16384, 32768, 65536, 131072, 262144], id: \.self) { n in
-                Button(((store.budget ?? 0) == n ? "✓  " : "") + (n == 0 ? "自动" : "\(n/1024)K")) {
-                  store.budget = n == 0 ? nil : n
-                  store.saveChoice()
-                }
-              }
-            }
-            Divider()
-            ForEach(["auto", "low", "medium", "high", "max"], id: \.self) { key in
-              Button((store.effort == key ? "✓  " : "") + effortLabel(key)) {
-                store.effort = key
-                store.saveChoice()
-              }
-            }
-          } label: {
-            Image(systemName: store.effort == "max" ? "list.bullet.clipboard.fill" : "brain")
-          }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 21).help(
-            "思考强度 · " + effortLabel(store.effort))
-          if row.database != nil {
-            DatabasePermissions(store: store, row: row)
-          } else {
-            Menu {
-              Button("只读") { store.permission = "readonly" }
-              Button("按需确认") { store.permission = "ask" }
-              Button("完全访问") { store.permission = "full" }
-            } label: {
-              Label(
-                store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读",
-                systemImage: store.permission == "full" ? "lock.open" : "lock.shield")
-            }.fixedSize()
-          }
-        } else {
-          Label("本地演示", systemImage: "desktopcomputer").foregroundStyle(.secondary)
-        }
-        Spacer(minLength: 1)
-        if let context = store.snapshot?.context ?? row.current?.usage {
-          Button {
-            usage.toggle()
-          } label: {
-            let ratio =
-              (Double(context["used"].text) ?? 0) / max(1, Double(context["budget"].text) ?? 1)
-            ZStack {
-              Circle().stroke(.tertiary, lineWidth: 2.5)
-              Circle().trim(from: 0, to: min(1, ratio)).stroke(Color.accentColor, lineWidth: 2.5)
-                .rotationEffect(.degrees(-90))
-            }.frame(width: 14, height: 14)
-          }.buttonStyle(.plain).help("上下文用量").popover(isPresented: $usage) {
-            UsageDetails(context: context).padding(16).frame(width: 240)
-          }
-        }
-        if active {
-          if !store.pending && row.database == nil && row.current?.deployment != true {
-            Menu {
-              Button("补充给当前任务") { store.edit(row.id) { $0.queueWhileBusy = false } }
-              Button("完成后发送") { store.edit(row.id) { $0.queueWhileBusy = true } }
-            } label: {
-              Image(
-                systemName: queue
-                  ? "text.line.first.and.arrowtriangle.forward" : "arrow.turn.up.left")
-            }.menuStyle(.borderlessButton).frame(width: 33).help(sendLabel + " · ⌥↩ 立即补充")
-          }
-          Button("停止", systemImage: "stop.fill") { store.decide("cancel") }.labelStyle(.iconOnly)
-            .help("停止任务").disabled(store.deciding.contains(row.current?.id ?? ""))
-        }
-        if busy {
-          ProgressView().controlSize(.small)
-        } else {
-          Button(sendLabel, systemImage: active && queue ? "text.badge.plus" : "arrow.up") {
-            store.submit()
-          }
-          .buttonStyle(.borderedProminent).labelStyle(.iconOnly).buttonBorderShape(.circle)
-          .controlSize(.regular).disabled(
-            disconnected || (empty && store.media[row.id]?.isEmpty != false)
-          ).help(
-            sendLabel)
-        }
-      }.controlSize(.small)
+      GeometryReader { proxy in
+        toolbar(compact: proxy.size.width < 515)
+      }.frame(height: 25)
     }.padding(12)
-      .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
+      .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 15))
       .overlay(
-        RoundedRectangle(cornerRadius: 16).strokeBorder(
-          dragging ? Color.accentColor : Color(nsColor: .separatorColor))
+        RoundedRectangle(cornerRadius: 15).strokeBorder(
+          dragging ? Color.accentColor : Color(nsColor: .separatorColor),
+          lineWidth: store.inputFocused ? 1.6 : 1)
       )
-
+      .shadow(color: .black.opacity(0.045), radius: 5, y: 2)
       .dropDestination(for: URL.self) { urls, _ in
-        guard !row.isDemo, row.database == nil, !busy, !urls.isEmpty, urls.allSatisfy(\.isFileURL)
+        guard !welcome, !row.isDemo, row.database == nil, !busy, !urls.isEmpty,
+          urls.allSatisfy(\.isFileURL)
         else { return false }
         store.confirmUpload(urls, row: row)
         return true
       } isTargeted: {
         dragging = $0
       }
-      .padding(.horizontal, 18).padding(.top, 11).padding(.bottom, 16)
+      .padding(.horizontal, 18).padding(.top, 6).padding(.bottom, 14)
   }
-  var modelPicker: some View {
+  func toolbar(compact: Bool) -> some View {
+    HStack(spacing: 10) {
+      Menu {
+        if welcome || row.isDemo {
+          Button("新建任务", systemImage: "plus") { store.creating = true }
+          Button(row.isDemo ? "重新演示" : "体验对话演示", systemImage: "play.circle") { store.startDemo() }
+        } else if row.database == nil {
+          Button("上传文件到服务器…", systemImage: "arrow.up.doc") { store.pickUpload(folder: false) }
+          Button("上传本机文件夹…", systemImage: "folder") { store.pickUpload(folder: true) }
+          Button("向模型发送图片或视频…", systemImage: "photo") { store.pickMedia() }
+          Divider()
+          Button("远程文件") { store.inspect(.files) }
+        }
+        if !welcome && !row.isDemo {
+          Button("引用数据库查询", systemImage: "cylinder") { store.inspect(.database) }
+        }
+        Button("MCP 工具 · \(store.enabledTools.count) 已启用") { store.page = .mcp }
+      } label: {
+        Image(systemName: "plus").font(.system(size: 15))
+      }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).help("添加附件与工具")
+        .disabled(busy)
+      modelPicker(compact: compact)
+      Button("任务工具", systemImage: "square.stack.3d.up") { store.taskTools = true }
+        .labelStyle(.iconOnly).buttonStyle(.plain).help("任务工具")
+      Menu {
+        Menu("上下文预算") {
+          ForEach([0, 16384, 32768, 65536, 131072, 262144], id: \.self) { n in
+            Button(((store.budget ?? 0) == n ? "✓  " : "") + (n == 0 ? "自动" : "\(n/1024)K")) {
+              store.budget = n == 0 ? nil : n
+              store.saveChoice()
+            }
+          }
+        }
+        Divider()
+        ForEach(["auto", "low", "medium", "high", "max"], id: \.self) { key in
+          Button((store.effort == key ? "✓  " : "") + effortLabel(key)) {
+            store.effort = key
+            store.saveChoice()
+          }
+        }
+      } label: {
+        Image(systemName: store.effort == "max" ? "list.bullet.clipboard.fill" : "brain")
+      }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 21).help(
+        "思考强度 · " + effortLabel(store.effort))
+      Spacer(minLength: 1)
+      if store.pending {
+        HStack(spacing: 3) {
+          Image(systemName: "exclamationmark.triangle")
+          if !compact { Text("等待确认").font(.caption) }
+        }.foregroundStyle(.orange)
+      }
+      if row.database != nil {
+        DatabasePermissions(store: store, row: row)
+      } else {
+        Menu {
+          Button("只读") { store.permission = "readonly" }
+          Button("按需确认") { store.permission = "ask" }
+          Button("完全访问") { store.permission = "full" }
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: store.permission == "full" ? "lock.open" : "shield")
+            if !compact {
+              Text(store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
+                .font(.callout)
+            }
+            Image(systemName: "chevron.down").font(.system(size: 9))
+          }
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("权限模式")
+      }
+      if let context = store.snapshot?.context ?? row.current?.usage {
+        Button {
+          usage.toggle()
+        } label: {
+          let ratio =
+            (Double(context["used"].text) ?? 0) / max(1, Double(context["budget"].text) ?? 1)
+          HStack(spacing: 5) {
+            ZStack {
+              Circle().stroke(.tertiary, lineWidth: 2.5)
+              Circle().trim(from: 0, to: min(1, ratio)).stroke(Color.accentColor, lineWidth: 2.5)
+                .rotationEffect(.degrees(-90))
+            }.frame(width: 14, height: 14)
+            if !compact {
+              Text(ratio, format: .percent.precision(.fractionLength(0))).font(.caption)
+            }
+          }
+        }.buttonStyle(.plain).help("上下文用量").popover(isPresented: $usage) {
+          UsageDetails(context: context).padding(16).frame(width: 240)
+        }
+      }
+      if active {
+        if !store.pending && row.database == nil && row.current?.deployment != true {
+          Menu {
+            Button("补充给当前任务") { store.edit(row.id) { $0.queueWhileBusy = false } }
+            Button("完成后发送") { store.edit(row.id) { $0.queueWhileBusy = true } }
+          } label: {
+            Image(
+              systemName: queue
+                ? "text.line.first.and.arrowtriangle.forward" : "arrow.turn.up.left")
+          }.menuStyle(.borderlessButton).frame(width: 33).help(sendLabel + " · ⌥↩ 立即补充")
+        }
+        Button("停止", systemImage: "stop.circle.fill") { store.decide("cancel") }.labelStyle(
+          .iconOnly
+        ).font(.system(size: 23)).buttonStyle(.plain)
+          .help("停止任务").disabled(store.deciding.contains(row.current?.id ?? ""))
+      }
+      if busy {
+        ProgressView().controlSize(.small)
+      } else if !active || !empty || store.media[row.id]?.isEmpty == false {
+        Button(
+          sendLabel, systemImage: active && queue ? "plus.circle.fill" : "arrow.up.circle.fill"
+        ) {
+          if welcome { store.creating = true } else { store.submit() }
+        }.font(.system(size: 23)).buttonStyle(.plain).labelStyle(.iconOnly)
+          .disabled(disconnected || (empty && store.media[row.id]?.isEmpty != false)).help(
+            sendLabel)
+      }
+    }.controlSize(.small)
+  }
+  func modelPicker(compact: Bool) -> some View {
     Menu {
       ForEach(store.providers.filter(\.enabled)) { provider in
         ForEach(
@@ -183,9 +218,13 @@ struct Composer: View {
       Divider()
       SettingsLink { Text("管理模型…") }
     } label: {
-      Text(store.model.isEmpty ? "选择模型" : store.model).lineLimit(1).truncationMode(.middle)
-    }
-    .frame(minWidth: 48, idealWidth: 116, maxWidth: 172)
+      HStack(spacing: 4) {
+        Image(systemName: "cpu")
+        Text(row.isDemo ? "本地演示" : store.model.isEmpty ? "选择模型" : store.model)
+          .lineLimit(1).truncationMode(.middle).frame(maxWidth: compact ? 68 : 144)
+        Image(systemName: "chevron.down").font(.system(size: 9))
+      }
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("切换模型")
   }
   func effortLabel(_ k: String) -> String {
     ["auto": "自动", "low": "低", "medium": "中", "high": "高", "max": "MAX · 先制定计划"][k] ?? k

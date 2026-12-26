@@ -270,6 +270,7 @@ struct SecurityView: View {
   }
 }
 struct Automations: View {
+  @Environment(\.scheduledTemplate) private var scheduledTemplate
   let store: Workspace
   @State var name = ""
   @State var prompt = ""
@@ -311,6 +312,12 @@ struct Automations: View {
         }
       }
     }.formStyle(.grouped)
+      .onChange(of: scheduledTemplate, initial: true) { _, text in
+        if !text.isEmpty {
+          prompt = text
+          name = String(text.prefix(24))
+        }
+      }
   }
   func schedule(_ chat: ExtremeWorkspace) {
     let spec: Args = [

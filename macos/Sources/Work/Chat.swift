@@ -2,106 +2,100 @@ import SwiftUI
 
 struct ChatView: View {
   @Bindable var store: Workspace
+  @State private var transcriptHeight: CGFloat = 180
   var body: some View {
     VStack(spacing: 0) {
       if let row = store.chat {
-        HStack(spacing: 9) {
-          Image(systemName: row.database == nil ? "server.rack" : "cylinder").foregroundStyle(
-            .secondary)
-          Text(store.displayServer).foregroundStyle(.secondary).lineLimit(1)
-          Text("/").foregroundStyle(.tertiary)
-          Text(row.title).fontWeight(.medium).lineLimit(1)
-          Spacer()
-          Button("查找消息", systemImage: "text.magnifyingglass") { store.history = true }
-            .buttonStyle(.plain).labelStyle(.iconOnly).keyboardShortcut("f").help("历史与产物 ⌘F")
-          Menu("任务工具", systemImage: "ellipsis.circle") {
-            Button("查看历史与产物") { store.history = true }
-            Menu("输出偏好") {
-              ForEach(["自动", "简洁", "详细", "结构化"], id: \.self) { option in
-                Button((row.preference ?? "自动") == option ? "✓  " + option : option) {
-                  store.edit(row.id) { $0.preference = option }
-                }
+        if !row.turns.isEmpty {
+          HStack(spacing: 7) {
+            Text(store.displayServer).foregroundStyle(.secondary).lineLimit(1)
+            Text("/").foregroundStyle(.tertiary)
+            Text(row.title).fontWeight(.medium).lineLimit(1)
+            Spacer(minLength: 0)
+            if row.isDemo {
+              Menu("本地演示", systemImage: "play.circle") {
+                Button("重新演示") { store.startDemo() }
+                Button("退出演示") { store.exitDemo() }
+              }.fixedSize().menuStyle(.borderlessButton).help("演示不会连接服务器")
+            }
+            Button("查找消息", systemImage: "text.magnifyingglass") { store.history = true }
+              .labelStyle(.iconOnly).keyboardShortcut("f").help("历史与产物 ⌘F")
+            Button("任务工具", systemImage: "list.bullet.rectangle") { store.taskTools = true }
+              .labelStyle(.iconOnly).help("任务工具")
+          }.buttonStyle(.plain).padding(.horizontal, 17).frame(height: 41)
+        }
+        VStack(spacing: 0) {
+          if let id = store.focusedHistory, id != row.current?.id, let turn = store.inspectedTurn {
+            HStack {
+              Text("正在查看历史 · " + turn.prompt).lineLimit(1)
+              Spacer()
+              Button("回到最新") {
+                store.focusedHistory = nil
+                store.turnFocus = row.current?.id
               }
+            }.font(.caption).controlSize(.small).padding(.horizontal, 22).padding(.bottom, 5)
+          }
+          if row.turns.isEmpty {
+            Welcome(store: store)
+          } else {
+            GeometryReader { area in
+              Transcript(
+                turns: row.turns, store: store, focus: store.turnFocus, width: area.size.width,
+                measured: { h in if abs(transcriptHeight - h) > 1 { transcriptHeight = h } }
+              ).id(row.id)
+            }.frame(
+              minHeight: 44, idealHeight: store.pending ? transcriptHeight : nil,
+              maxHeight: store.pending ? max(56, transcriptHeight) : .infinity)
+
+          }
+          if let id = row.current?.id, row.current?.active != true, let result = store.dbReplies[id]
+          {
+            QueryResultCard(store: store, result: result).padding(.horizontal, 18)
+          }
+          if let current = row.current, current.active {
+            if let problem = store.cardFailures[current.id] {
+              Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                .textSelection(.enabled)
             }
-            if !row.isDemo {
-              Divider()
-              ForEach(
-                row.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
-              ) { t in
-                Button(t.rawValue) { store.inspect(t) }
+            if let approval = store.snapshot?.pendingApproval {
+              AgentApprovalCard(store: store, item: approval).id(
+                current.id + "/" + approval["callId"].text)
+            } else if let question = store.snapshot?.pendingQuestion {
+              QuestionCard(store: store, item: question, taskID: current.id).id(
+                current.id + "/" + question["questionId"].text)
+            }
+          } else if let current = row.current,
+            ["failed", "cancelled", "interrupted"].contains(current.status)
+          {
+            HStack {
+              Label(current.status == "failed" ? "任务失败" : "任务已停止", systemImage: "pause.circle")
+                .foregroundStyle(.secondary)
+              Spacer()
+              Button("编辑") { store.draft = current.prompt }
+              if current.deployment != true && current.filenames?.isEmpty != false {
+                Button("重新发送") { store.submit(override: current.prompt) }
               }
-            }
-          }.labelsHidden().menuStyle(.borderlessButton).frame(width: 30)
-        }.padding(.horizontal, 22).frame(height: 43)
-        if row.isDemo {
-          HStack {
-            Label("本地演示 · 不连接服务器", systemImage: "play.rectangle").foregroundStyle(.secondary)
-            Spacer()
-            Button("重新演示") { store.startDemo() }
-            Button("退出演示") { store.exitDemo() }
-          }.controlSize(.small).font(.callout).padding(.vertical, 6).padding(.horizontal, 11)
-            .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
-            .padding(.horizontal, 18)
-        }
-        if let id = store.focusedHistory, id != row.current?.id, let turn = store.inspectedTurn {
-          HStack {
-            Text("正在查看历史 · " + turn.prompt).lineLimit(1)
-            Spacer()
-            Button("回到最新") {
-              store.focusedHistory = nil
-              store.turnFocus = row.current?.id
-            }
-          }.font(.caption).controlSize(.small).padding(.horizontal, 22).padding(.bottom, 5)
-        }
-        if row.turns.isEmpty {
-          Welcome(store: store)
-        } else {
-          GeometryReader { area in
-            Transcript(
-              turns: row.turns, store: store, focus: store.turnFocus, width: area.size.width
-            ).id(row.id)
+              if (row.database == nil && current.deployment != true && current.archived != true
+                && !current.steps.isEmpty)
+                || row.isDemo
+              {
+                Button("从上一步继续", systemImage: "play") { store.submit(resume: true) }
+              }
+            }.padding(.horizontal, 22).disabled(store.loading.contains(row.id))
           }
-        }
-        if let id = row.current?.id, row.current?.active != true, let result = store.dbReplies[id] {
-          QueryResultCard(store: store, result: result).padding(.horizontal, 18)
-        }
-        if let current = row.current, current.active {
-          if let problem = store.cardFailures[current.id] {
-            Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-              .textSelection(.enabled)
-          }
-          if let approval = store.snapshot?.pendingApproval {
-            AgentApprovalCard(store: store, item: approval).id(
-              current.id + "/" + approval["callId"].text)
-          } else if let question = store.snapshot?.pendingQuestion {
-            QuestionCard(store: store, item: question, taskID: current.id).id(
-              current.id + "/" + question["questionId"].text)
-          }
-        } else if let current = row.current,
-          ["failed", "cancelled", "interrupted"].contains(current.status)
-        {
-          HStack {
-            Label(current.status == "failed" ? "任务失败" : "任务已停止", systemImage: "pause.circle")
-              .foregroundStyle(.secondary)
-            Spacer()
-            Button("编辑") { store.draft = current.prompt }
-            if current.deployment != true && current.filenames?.isEmpty != false {
-              Button("重新发送") { store.submit(override: current.prompt) }
-            }
-            if (row.database == nil && current.deployment != true && current.archived != true
-              && !current.steps.isEmpty)
-              || row.isDemo
-            {
-              Button("从上一步继续", systemImage: "play") { store.submit(resume: true) }
-            }
-          }.padding(.horizontal, 22).disabled(store.loading.contains(row.id))
-        }
-        ComposerTray(store: store, row: row).id(row.id)
-        Composer(store: store, row: row).id(row.id)
+          if store.pending { Spacer(minLength: 4).layoutPriority(-1) }
+        }.frame(maxWidth: 852, maxHeight: .infinity, alignment: .top)
+        ComposerTray(store: store, row: row).id(row.id).frame(maxWidth: 836)
+        Composer(store: store, row: row).id(row.id).frame(maxWidth: 836)
       } else {
         Welcome(store: store)
+        Composer(
+          store: store,
+          row: ExtremeWorkspace(id: "welcome", title: "", serverId: "", draft: store.initialDraft)
+        ).frame(maxWidth: 836)
       }
     }
+    .onChange(of: store.selected) { _, _ in transcriptHeight = 180 }
     .sheet(item: $store.composeReview) { ComposeReviewSheet(store: store, review: $0) }
     .sheet(isPresented: $store.history) { HistoryPanel(store: store) }
     .sheet(item: $store.review) { turn in
@@ -131,48 +125,27 @@ struct ChatView: View {
 struct Welcome: View {
   let store: Workspace
   var body: some View {
-    VStack(spacing: 18) {
-      Image(systemName: "sparkles").font(.system(size: 32, weight: .medium)).foregroundStyle(.tint)
-      Text("下一步，交给超能。").font(.system(size: 28, weight: .semibold))
-      Text(
-        store.chat?.database != nil
-          ? "描述查询目标，核对语句后执行。"
-          : store.chat == nil ? "选择服务器或数据库，开始你的第一个超能任务。" : "上传项目文件，或描述你想在这台服务器上完成的任务。"
-      )
-      .foregroundStyle(.secondary).multilineTextAlignment(.center)
-      if store.chat == nil {
-        Button("新建任务", systemImage: "plus") { store.creating = true }.buttonStyle(
-          .borderedProminent
-        ).controlSize(.large)
-        HStack(spacing: 18) {
-          Button("体验对话演示", systemImage: "play.circle") { store.startDemo() }
-          SettingsLink { Label("配置模型", systemImage: "gearshape") }
-          Button("导入历史", systemImage: "square.and.arrow.down") { store.importingHistory = true }
-        }.buttonStyle(.link)
-      } else if let target = store.chat?.database {
-        Button(target.engine == "redis" ? "列出 Redis 键" : "查看数据库列表") {
-          store.draft = target.engine == "redis" ? "扫描 Redis 键，匹配模式 *" : "查看数据库列表"
-        }
-        Button("打开查询编辑器") { store.inspect(.database) }
-      } else {
-        Button("选择本机文件夹（可选）", systemImage: "folder.badge.plus") { store.pickUpload(folder: true) }
-        HStack {
-          ForEach(["检查服务器状态", "查看所有服务", "生成部署计划"], id: \.self) { prompt in
-            Button(prompt) {
-              if prompt == "生成部署计划" {
-                if let path = store.uploads[store.selected]?.compose.first {
-                  store.prepareCompose(path)
-                } else {
-                  store.pickUpload(folder: true, plan: true)
-                }
-              } else {
-                store.draft = prompt
-              }
-            }.buttonBorderShape(.capsule)
+    GeometryReader { area in
+      VStack(spacing: 14) {
+        Text("下一步，交给超能。").font(.system(size: area.size.width < 500 ? 28 : 38, weight: .semibold))
+        Text(
+          store.chat?.database != nil
+            ? "描述查询目标，核对语句后执行。"
+            : store.chat == nil ? "选择或添加一台服务器，开始你的第一个超能运维任务。" : "上传项目文件，或描述你想在这台服务器上完成的任务。"
+        ).foregroundStyle(.secondary).font(.system(size: 14)).multilineTextAlignment(.center)
+        if store.chat == nil {
+          Button("新建任务", systemImage: "plus") { store.creating = true }
+        } else if let db = store.chat?.database {
+          Button(db.engine == "redis" ? "列出 Redis 键" : "查看数据库列表", systemImage: "cylinder") {
+            store.draft = db.engine == "redis" ? "扫描 Redis 键，匹配模式 *" : "查看数据库列表"
           }
-        }.controlSize(.small)
-      }
-    }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity)
+          Button("打开查询编辑器") { store.inspect(.database) }
+        } else {
+          Button("选择本机文件夹（可选）", systemImage: "folder.badge.plus") { store.pickUpload(folder: true) }
+        }
+      }.padding(.horizontal, 20).frame(maxWidth: .infinity).padding(
+        .top, max(26, area.size.height * 0.18))
+    }
   }
 }
 

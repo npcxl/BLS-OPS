@@ -5,96 +5,89 @@ struct Services: View {
   let session: String
   @State var monitor: JSON = .null
   @State var docker: JSON = .null
-  @State var verified = [String: JSON]()
-  @State private var query = ""
-  @State private var activeService: String?
-  @State var details: JSON = .null
-  @State var result = ""
-  @State var verifying = ""
-  var titles: [String: String] {
-    [
-      "detail": "详情", "start": "启动", "stop": "停止", "restart": "重启", "reload": "重载配置",
-      "test_config": "校验配置", "view_config": "查看配置", "view_logs": "查看日志",
-    ]
+  @State private var showMonitor = false
+  @State private var monitorFailure = ""
+  var cards: [ServiceList] {
+    store.inspectedTurn?.serviceCards ?? []
   }
-  var items: [JSON] {
-    (store.inspectedTurn?.services ?? []).filter { row in
-      ServiceFacts(verified[row["serviceId"].text] ?? row).matches(query)
+  var activePanel: ServicePanel? {
+    if let panel = store.servicePanel, panel.key.owner == store.selected,
+      panel.key.turn == store.inspectedTurn?.id
+    {
+      return panel
     }
+    return nil
   }
   var body: some View {
-    List {
-      Section("系统监控") {
-        if monitor["supported"].flag {
-          LabeledContent("CPU", value: percent(monitor["cpu"]["usage_percent"]))
-          LabeledContent("内存", value: percent(monitor["memory"]["usage_percent"]))
-          ForEach(monitor["disks"].list.indices, id: \.self) { i in
-            let disk = monitor["disks"].list[i]
-            LabeledContent(disk["mount_point"].text, value: percent(disk["usage_percent"]))
+    VStack(spacing: 0) {
+      if let panel = activePanel, !showMonitor {
+        HStack {
+          Button("返回", systemImage: "chevron.left") {
+            if panel.selectedID != nil { panel.selectedID = nil } else { store.servicePanel = nil }
+          }.buttonStyle(.plain)
+          Spacer()
+          Button("系统监控", systemImage: "waveform.path.ecg") { showMonitor = true }
+        }.padding(10)
+        Divider()
+        ServiceInspector(store: store, panel: panel)
+      } else {
+        List {
+          if showMonitor, activePanel != nil {
+            Button("返回服务", systemImage: "chevron.left") { showMonitor = false }
           }
-        } else {
-          Text(monitor["unsupported_reason"].text)
-        }
-        Button("刷新") { store.perform { try await refresh() } }
-      }
-      Section("已发现的服务") {
-        if store.inspectedTurn?.services.isEmpty != false {
-          Button("在对话中发现服务") { store.appendDraft("请查看所有服务并展示经过核验的服务清单。") }
-        } else {
-          TextField("搜索服务、端口、路径和核验来源", text: $query)
-          let filtered = items
-          if filtered.isEmpty { Text("没有匹配的服务").foregroundStyle(.secondary) }
-          ForEach(filtered.indices, id: \.self) { i in
-            let item = filtered[i]
-            service(item).id(item["serviceId"].text)
-          }
-        }
-      }
-      if !result.isEmpty { Section("执行结果") { Text(result).textSelection(.enabled) } }
-      if !verifying.isEmpty { Section("核验结果") { Text(verifying) } }
-      if details != .null {
-        Section("服务详情 · " + details["name"].text) {
-          ForEach(details["sections"].list.indices, id: \.self) { i in
-            let section = details["sections"].list[i]
-            DisclosureGroup(section["title"].text) {
-              ForEach(section["fields"].list.indices, id: \.self) { j in
-                let field = section["fields"].list[j]
-                LabeledContent(field["label"].text, value: field["value"].text)
-              }
-              ForEach(section["items"].list.indices, id: \.self) { k in
-                let config = section["items"].list[k]
-                VStack(alignment: .leading, spacing: 5) {
-                  Text(config["path"].text).font(.caption.monospaced()).textSelection(.enabled)
-                  if config["readable"].flag && !config["content"].text.isEmpty {
-                    if config["redacted"].flag { Text("已脱敏").foregroundStyle(.secondary) }
-                    ScrollView([.horizontal, .vertical]) {
-                      Text(config["content"].text).font(.caption.monospaced()).textSelection(
-                        .enabled)
-                    }.frame(maxHeight: 240)
-                  }
+          Section("已发现的服务") {
+            if let turn = store.inspectedTurn, !cards.isEmpty {
+              ForEach(cards) { list in
+                let panel = store.panel(for: list, turn: turn)
+                Button {
+                  panel.selectedID = nil
+                  showMonitor = false
+                  store.servicePanel = panel
+                } label: {
+                  Label(list.title + "  " + String(list.items.count), systemImage: "server.rack")
                 }
               }
-              if !section["reason"].text.isEmpty { Text(section["reason"].text) }
+            } else {
+              Button("在对话中发现服务") { store.appendDraft("请查看所有服务并展示经过核验的服务清单。") }
             }
           }
-        }
-      }
-      Section("Docker") {
-        if !docker["available"].flag { Text(docker["unavailable_reason"].text) }
-        ForEach(docker["containers"].list.indices, id: \.self) { i in
-          let c = docker["containers"].list[i]
-          ContainerCard(store: store, session: session, item: c, refresh: refresh).id(c["id"].text)
-        }
-      }
-    }.scrollContentBackground(.hidden)
-      .task {
-        do {
-          while !Task.isCancelled {
-            try await refresh()
-            try await Task.sleep(for: .seconds(10))
+          Section("系统监控") {
+            if !monitorFailure.isEmpty {
+              Text(monitorFailure).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if monitor["supported"].flag {
+              LabeledContent("CPU", value: percent(monitor["cpu"]["usage_percent"]))
+              LabeledContent("内存", value: percent(monitor["memory"]["usage_percent"]))
+              ForEach(monitor["disks"].list.indices, id: \.self) { i in
+                let disk = monitor["disks"].list[i]
+                LabeledContent(disk["mount_point"].text, value: percent(disk["usage_percent"]))
+              }
+            } else {
+              Text(monitor["unsupported_reason"].text)
+            }
+            Button("刷新") { store.perform { try await refresh() } }
           }
-        } catch is CancellationError {} catch { store.error = error.localizedDescription }
+          Section("Docker") {
+            if !docker["available"].flag { Text(docker["unavailable_reason"].text) }
+            ForEach(docker["containers"].list.indices, id: \.self) { i in
+              let c = docker["containers"].list[i]
+              ContainerCard(store: store, session: session, item: c, refresh: refresh).id(
+                c["id"].text)
+            }
+          }
+        }.scrollContentBackground(.hidden)
       }
+    }
+    .onChange(of: activePanel?.selectedID) { _, id in if id != nil { showMonitor = false } }
+    .task(id: activePanel == nil || showMonitor) {
+      guard activePanel == nil || showMonitor else { return }
+      while !Task.isCancelled {
+        do { try await refresh() } catch is CancellationError { return } catch {
+          if !Task.isCancelled { monitorFailure = error.localizedDescription }
+        }
+        try? await Task.sleep(for: .seconds(10))
+      }
+    }
   }
   func percent(_ n: JSON) -> String {
     guard let x = Double(n.text) else { return "—" }
@@ -103,125 +96,9 @@ struct Services: View {
   func refresh() async throws {
     let args: Args = ["sessionId": .string(session)]
     monitor = try await store.runtime.call("monitor_snapshot", args)
+    try Task.checkCancellation()
     docker = try await store.runtime.call("docker_snapshot", args)
-  }
-  @ViewBuilder func service(_ original: JSON) -> some View {
-    let value = verified[original["serviceId"].text] ?? original
-    if let s = try? value.decode(ExtremeService.self) {
-      let info = ServiceFacts(value)
-      let live = info.bound(to: session, server: store.server?.id, workspace: store.selected)
-      VStack(alignment: .leading, spacing: 6) {
-        HStack {
-          VStack(alignment: .leading) {
-            Text(s.name)
-            Text(s.serverName + " · " + s.statusText).foregroundStyle(.secondary)
-          }
-          Spacer()
-          if activeService == original["serviceId"].text { ProgressView().controlSize(.small) }
-          Menu("操作") {
-            Button("在对话中追问") { store.appendDraft("请继续检查服务 " + s.name + "，核对当前状态并说明原因。") }
-            Button("重新核验") { run(original, value, "verify") }
-            ForEach(s.actions.indices, id: \.self) { i in
-              let action = s.actions[i]
-              Button(titles[action["action"].text] ?? action["action"].text) {
-                run(original, value, action["action"].text)
-              }.disabled(
-                !live || !action["enabled"].flag)
-            }
-          }.fixedSize().disabled(activeService != nil)
-        }
-        if !live { Text("历史记录，操作前请重新核验").foregroundStyle(.secondary) }
-        if !value["summary"].text.isEmpty { Text(value["summary"].text).font(.callout) }
-        if !info.label.isEmpty { Text(info.label).font(.caption).foregroundStyle(.secondary) }
-        if !info.ports.isEmpty {
-          Text(info.ports.joined(separator: " · ")).font(.caption.monospaced())
-        }
-        DisclosureGroup("目标与核验来源") {
-          VStack(alignment: .leading, spacing: 6) {
-            ForEach(info.targets, id: \.self) { key in
-              LabeledContent(ServiceFacts.targetLabel(key), value: value["target"][key].text)
-            }
-            ForEach(info.paths, id: \.self) { path in
-              HStack {
-                Text(path).font(.caption.monospaced())
-                Spacer()
-                Button("打开所在目录", systemImage: "folder") {
-                  guard store.session == session, live else { return }
-                  store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
-                  store.inspect(.files)
-                }.labelStyle(.iconOnly).disabled(!live).help("打开所在目录")
-              }
-            }
-            ForEach(info.sources, id: \.self) { Text($0).foregroundStyle(.secondary) }
-            ForEach(info.reasons, id: \.self) { Text($0).foregroundStyle(.secondary) }
-          }.textSelection(.enabled).font(.callout)
-        }
-      }
-    }
-  }
-  func run(_ original: JSON, _ service: JSON, _ action: String) {
-    guard activeService == nil, store.session == session else { return }
-    let id = original["serviceId"].text
-    guard service["serverId"].text == store.server?.id else {
-      store.error = "服务与当前服务器不匹配"
-      return
-    }
-    let args: Args = [
-      "sessionId": .string(session), "service": service, "serviceId": service["serviceId"],
-      "workspaceId": .string(store.selected), "serverId": service["serverId"],
-      "permissionMode": .string(store.permission), "action": .string(action),
-    ]
-    activeService = id
-    store.perform {
-      defer { activeService = nil }
-      details = .null
-      result = ""
-      verifying = ""
-      if action == "detail" {
-        details = try await store.runtime.call("extreme_service_detail", ["request": .object(args)])
-        return
-      }
-      if action != "verify" {
-        let decision = try await store.runtime.call(
-          "extreme_service_action_prepare", ["request": .object(args)])
-        var execution = args
-        switch decision["kind"] {
-        case "ready": execution["executionToken"] = decision["executionToken"]
-        case "confirm":
-          let card = decision["approval"]
-          guard let window = NSApp.keyWindow else { return }
-          let a = NSAlert()
-          a.messageText = card["server"].text + " · " + card["summary"].text
-          a.informativeText = card["command"].text + "\n" + card["impact"].text
-          a.addButton(withTitle: "取消")
-          a.addButton(withTitle: "允许本次")
-          guard await a.beginSheetModal(for: window) == .alertSecondButtonReturn else { return }
-          execution["approvalId"] = card["approvalId"]
-        default: throw WorkError(decision["message"].text)
-        }
-        guard store.session == session, store.selected == args["workspaceId"]?.text,
-          store.permission == args["permissionMode"]?.text
-        else {
-          throw WorkError("会话或权限已改变，请重新核验")
-        }
-        execution["approved"] = true
-        let response = try await store.runtime.call(
-          "extreme_service_action_execute", ["request": .object(execution)])
-        result =
-          service["name"].text + " · " + response["state"].text + " · " + response["message"].text
-      }
-      do {
-        let item = try await store.runtime.call(
-          "extreme_service_reverify", ["request": .object(args)])
-        guard
-          ServiceFacts(item).bound(to: session, server: store.server?.id, workspace: store.selected)
-        else {
-          throw WorkError("核验结果与当前服务器或任务不匹配")
-        }
-        verified[id] = item
-        verifying = item["name"].text + " · " + item["statusText"].text
-      } catch { verifying = "未核验 · " + error.localizedDescription }
-    }
+    monitorFailure = ""
   }
 }
 
@@ -269,5 +146,157 @@ struct ServiceFacts {
     terms += targets.map { value["target"][$0].text }
     terms += paths + ports + sources
     return terms.contains { $0.localizedCaseInsensitiveContains(query) }
+  }
+}
+
+struct ServiceInspector: View {
+  let store: Workspace
+  @Bindable var panel: ServicePanel
+  var body: some View {
+    ScrollView {
+      if let key = panel.selectedID,
+        let original = panel.list.items.first(where: { $0.serviceKey == key })
+      {
+        let value = panel.value(original)
+        let info = ServiceFacts(value)
+        let details = panel.details[key] ?? .null
+        VStack(alignment: .leading, spacing: 12) {
+          Label(value["name"].text, systemImage: "server.rack").font(.headline)
+          Text(
+            value["serverName"].text + " · "
+              + (details["statusText"].text.isEmpty
+                ? value["statusText"].text : details["statusText"].text)
+          ).foregroundStyle(
+            .secondary)
+          if panel.checked[key] == nil && !value["summary"].text.isEmpty {
+            Text(value["summary"].text)
+          }
+          if let result = panel.results[key] {
+            if result.busy {
+              HStack {
+                ProgressView().controlSize(.small)
+                Text(result.phase).foregroundStyle(.secondary)
+              }
+            }
+            if !result.execution.isEmpty { Text(result.execution) }
+            if !result.error.isEmpty { Text(result.error).foregroundStyle(.red) }
+            if !result.verification.isEmpty { Text(result.verification) }
+          }
+          if !panel.live(original, store) {
+            Text(
+              store.isDemo
+                ? "本地演示，仅展示样例数据。" : store.session == nil ? "历史记录，连接后可重新核验。" : "历史记录，操作前请重新核验。"
+            ).foregroundStyle(.secondary)
+          }
+          HStack {
+            Button("重新核验", systemImage: "arrow.clockwise") {
+              panel.run(original, action: "verify", store: store)
+            }.disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
+            if panel.live(original, store) {
+              Button("刷新详情") { panel.run(original, action: "detail", store: store) }
+                .disabled(
+                  !panel.enabled("detail", original, store) || panel.results[key]?.busy == true)
+            }
+          }.controlSize(.small)
+          if panel.live(original, store) {
+            let specs = value["actions"].list.filter {
+              ["start", "stop", "restart", "reload", "test_config", "view_logs"].contains(
+                $0["action"].text)
+            }
+            LazyVGrid(
+              columns: [GridItem(.adaptive(minimum: 94), alignment: .leading)], alignment: .leading
+            ) {
+              ForEach(specs.indices, id: \.self) { i in
+                ServiceActionButton(store: store, panel: panel, original: original, spec: specs[i])
+              }
+              if value["target"]["kind"] == "unknown" {
+                Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
+              }
+            }.controlSize(.small)
+          }
+          Divider()
+          Text("目标与核验来源").font(.headline)
+          if !info.label.isEmpty { LabeledContent("管理方式", value: info.label) }
+          ForEach(info.targets, id: \.self) { field in
+            LabeledContent(ServiceFacts.targetLabel(field), value: value["target"][field].text)
+          }
+          ForEach(info.paths, id: \.self) { path in
+            HStack {
+              Text(path).font(.callout.monospaced())
+              Spacer()
+              if panel.live(original, store), let session = store.session {
+                Button("打开所在目录", systemImage: "folder") {
+                  guard store.session == session, panel.live(original, store) else { return }
+                  store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
+                  store.inspect(.files)
+                }.labelStyle(.iconOnly).help("打开所在目录")
+              }
+              Button("复制路径", systemImage: "doc.on.doc") { copyText(path) }.labelStyle(.iconOnly)
+                .help("复制路径")
+            }
+          }
+          if !info.ports.isEmpty { LabeledContent("端口", value: info.ports.joined(separator: ", ")) }
+          ForEach(info.sources, id: \.self) { Text($0).foregroundStyle(.secondary) }
+          if details != .null {
+            Section("服务详情 · " + details["name"].text) {
+              ForEach(details["sections"].list.indices, id: \.self) { i in
+                let section = details["sections"].list[i]
+                DisclosureGroup(section["title"].text) {
+                  ForEach(section["fields"].list.indices, id: \.self) { j in
+                    let field = section["fields"].list[j]
+                    LabeledContent(field["label"].text, value: field["value"].text)
+                  }
+                  ForEach(section["items"].list.indices, id: \.self) { k in
+                    let config = section["items"].list[k]
+                    VStack(alignment: .leading, spacing: 5) {
+                      let path = config["path"].text
+                      HStack {
+                        Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                        Spacer()
+                        if path.hasPrefix("/"), config["state"] != "unavailable",
+                          panel.live(original, store), let session = store.session
+                        {
+                          Button("打开所在目录", systemImage: "folder") {
+                            guard store.session == session, panel.live(original, store) else {
+                              return
+                            }
+                            store.remoteFolder = (
+                              session, (path as NSString).deletingLastPathComponent
+                            )
+                            store.inspect(.files)
+                          }.labelStyle(.iconOnly).help("打开所在目录")
+                        }
+                        Button("复制路径", systemImage: "doc.on.doc") { copyText(path) }.labelStyle(
+                          .iconOnly
+                        ).help("复制路径")
+                      }
+                      if !config["source"].text.isEmpty {
+                        Text(config["source"].text).foregroundStyle(.secondary)
+                      }
+                      if config["readable"].flag && !config["content"].text.isEmpty {
+                        HStack {
+                          if config["redacted"].flag { Text("已脱敏").foregroundStyle(.secondary) }
+                          Spacer()
+                          Button("复制内容", systemImage: "doc.on.doc") {
+                            copyText(config["content"].text)
+                          }.controlSize(.small)
+                        }
+                        ScrollView([.horizontal, .vertical]) {
+                          Text(config["content"].text).font(.caption.monospaced()).textSelection(
+                            .enabled)
+                        }.frame(maxHeight: 240)
+                      }
+                    }
+                  }
+                  if !section["reason"].text.isEmpty { Text(section["reason"].text) }
+                }
+              }
+            }
+          }
+        }.textSelection(.enabled).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        ServiceCard(store: store, panel: panel, compact: true, preview: false)
+      }
+    }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }

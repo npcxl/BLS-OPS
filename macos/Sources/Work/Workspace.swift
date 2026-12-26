@@ -61,6 +61,11 @@ enum Destination: String, CaseIterable, Identifiable {
   var cardFailures = [String: String]()
   var autoQueue = Set<String>()
   var connecting = Set<String>()
+  @ObservationIgnored var readingPositions = [String: ReadingPosition]()
+  @ObservationIgnored var expandedRows = [String: Set<String>]()
+  @ObservationIgnored var servicePanels = [ServiceKey: ServicePanel]()
+  var servicePanel: ServicePanel?
+  var serviceLog: ServiceLog?
   var focusedHistory: String?
   var queuedMedia = [String: [MediaPart]]()
   var budget: Int?
@@ -141,6 +146,7 @@ enum Destination: String, CaseIterable, Identifiable {
     }
     await open(at: URL.applicationSupportDirectory.appending(path: "ops-workbench"))
     if ready && CommandLine.arguments.contains("--work-demo") { startDemo() }
+    if ready && CommandLine.arguments.contains("--work-services") { startServiceDemo() }
   }
   func shutdown() async {
     autoQueue.removeAll()
@@ -244,6 +250,10 @@ enum Destination: String, CaseIterable, Identifiable {
   }
   func choose(_ id: String) {
     if selected != id { sideThreads[selected]?.stop(self) }
+    if selected != id {
+      servicePanel = nil
+      serviceLog = nil
+    }
     selected = id
     focusedHistory = nil
     if let chosen = chat?.modelChoice,
@@ -312,6 +322,9 @@ enum Destination: String, CaseIterable, Identifiable {
         self.dbLastQuery[row.id] = nil
         self.dbSQL[row.id] = nil
         self.browserURLs[row.id] = nil
+        self.servicePanels = self.servicePanels.filter { $0.key.owner != row.id }
+        self.readingPositions[row.id] = nil
+        self.expandedRows[row.id] = nil
         self.lastTab[row.id] = nil
         self.inspectorTabs[row.id] = nil
         self.composeProjects[row.id] = nil
@@ -562,6 +575,10 @@ enum Destination: String, CaseIterable, Identifiable {
           chats[i].turns[t].answer = ""
         }
       }
+      if a.kind == "service_list", let list = a.serviceList {
+        let index = chats[i].turns.count - 1
+        chats[i].turns[index].upsertServiceList(list)
+      }
       if let phase = a.runtimePhase ?? a.phase {
         chats[i].turns[chats[i].turns.count - 1].phase = phase
       }
@@ -646,7 +663,9 @@ enum Destination: String, CaseIterable, Identifiable {
     turn.phase = s.runtimePhase
     turn.steps = reconciledSteps(s, previous: turn.steps)
     turn.plan = s.plan
-    turn.services = s.serviceLists?.flatMap { $0["items"].list } ?? []
+    if let lists = s.serviceLists, !lists.isEmpty {
+      for list in lists { turn.upsertServiceList(list) }
+    }
     if !turn.active {
       turn.finished = s.updatedAt
       running.remove(turn.id)

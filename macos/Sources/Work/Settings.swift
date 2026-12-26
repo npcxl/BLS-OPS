@@ -5,6 +5,8 @@ struct SettingsView: View {
   @Bindable var store: Workspace
   @AppStorage("touchID") var biometric = false
   @AppStorage("appearance") var appearance = "system"
+  @AppStorage("followLatest") var followLatest = true
+  @AppStorage("replyFontSize") var replyFontSize = 14
   @AppStorage("sendQueue") var queue = true
   @AppStorage("collapsePlans") var collapsed = false
   @AppStorage("showInternal") var detailed = false
@@ -28,6 +30,8 @@ struct SettingsView: View {
             Text("中文").tag("zh")
             Text("English").tag("en")
           }
+          Toggle("跟随最新回复", isOn: $followLatest).help("向上阅读时暂停，点击回到底部恢复")
+          Stepper("正文字号 · \(replyFontSize)", value: $replyFontSize, in: 12...22)
           Toggle("默认收起计划", isOn: $collapsed)
           Toggle("显示内部纠错步骤", isOn: $detailed)
           Picker("审批超时", selection: $approvalTimeout) {

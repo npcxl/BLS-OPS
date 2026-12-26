@@ -1,0 +1,317 @@
+import SwiftUI
+
+struct ServiceGroup: Codable, Sendable {
+  let id, title, server: String
+  var count: Int
+  var after: Int
+}
+struct ServiceList: Identifiable, Sendable, Equatable {
+  let id, title, server: String
+  let items: [JSON]
+  let after: Int
+}
+extension Turn {
+  var serviceCards: [ServiceList] {
+    guard let groups = serviceGroups, !groups.isEmpty else {
+      return services.isEmpty
+        ? []
+        : [
+          ServiceList(
+            id: id, title: "已发现的服务", server: services.first?["serverName"].text ?? "",
+            items: services, after: steps.count)
+        ]
+    }
+    var index = 0
+    return groups.map { g in
+      let count = min(services.count - index, max(0, g.count))
+      defer { index += count }
+      return ServiceList(
+        id: g.id, title: g.title, server: g.server, items: Array(services[index..<(index + count)]),
+        after: min(steps.count, g.after))
+    }
+  }
+  mutating func upsertServiceList(_ list: JSON, historical: Bool = false) {
+    let key = list["listId"].text
+    guard !key.isEmpty, list["taskId"].text.isEmpty || list["taskId"].text == id || historical
+    else { return }
+    var groups = serviceGroups ?? []
+    var seen = Set<String>()
+    let items: [JSON] = list["items"].list.compactMap { value in
+      let sid = value["serviceId"].text
+      guard !sid.isEmpty, !value["name"].text.isEmpty, seen.insert(sid).inserted else { return nil }
+      var item = value.object
+      if historical {
+        item["sessionId"] = ""
+        item["fromHistory"] = true
+      }
+      return .object(item)
+    }
+    if let i = groups.firstIndex(where: { $0.id == key }) {
+      let start = groups.prefix(i).reduce(0) { $0 + $1.count }
+      guard start + groups[i].count <= services.count else { return }
+      services.replaceSubrange(start..<start + groups[i].count, with: items)
+      groups[i].count = items.count
+    } else {
+      groups.append(
+        ServiceGroup(
+          id: key, title: list["title"].text.isEmpty ? "已发现的服务" : list["title"].text,
+          server: list["serverName"].text, count: items.count, after: steps.count))
+      services += items
+    }
+    serviceGroups = groups
+  }
+}
+
+struct ServiceKey: Hashable {
+  let owner, turn, list: String
+}
+struct ServiceLog: Identifiable {
+  let id = UUID()
+  let session, kind, target: String
+  let namespace: String?
+  init?(_ service: JSON, session: String) {
+    let t = service["target"]
+    let k = t["kind"].text
+    self.session = session
+    namespace = t["namespace"].text.isEmpty ? nil : t["namespace"].text
+    if k == "systemd" || t["managedBy"] == "systemd" {
+      kind = "journal"
+      target = t["unit"].text
+    } else if ["docker", "compose"].contains(k) || t["managedBy"] == "docker" {
+      kind = "docker"
+      target = t["containerId"].text.isEmpty ? t["containerName"].text : t["containerId"].text
+    } else if k == "k8s" && t["resourceKind"].text.lowercased() == "pod" {
+      kind = "k8s"
+      target = t["resourceName"].text
+    } else {
+      return nil
+    }
+    if target.isEmpty { return nil }
+  }
+}
+
+enum ServiceFilter: String, CaseIterable {
+  case all = "全部"
+  case running = "运行中"
+  case issue = "异常/停止"
+  case restarting = "重启中"
+  case unknown = "未知"
+  case enabled = "已启用"
+  static func group(_ item: JSON) -> Self {
+    switch item["status"].text {
+    case "running": .running
+    case "enabled": .enabled
+    case "restarting": .restarting
+    case "failed", "degraded", "disabled", "stopped": .issue
+    default: .unknown
+    }
+  }
+}
+extension Workspace {
+  func panel(for list: ServiceList, turn: Turn) -> ServicePanel {
+    let key = ServiceKey(owner: selected, turn: turn.id, list: list.id)
+    if let panel = servicePanels[key] {
+      if panel.list != list { panel.list = list }
+      return panel
+    }
+    let panel = ServicePanel(key: key, list: list)
+    servicePanels[key] = panel
+    return panel
+  }
+  func inspectServices(_ panel: ServicePanel, selected: String? = nil) {
+    guard selectedChatMatches(panel.key) else { return }
+    servicePanel = panel
+    panel.selectedID = selected
+    focusedHistory = panel.key.turn
+    inspect(.services)
+  }
+  func selectedChatMatches(_ key: ServiceKey) -> Bool {
+    selected == key.owner && chat?.turns.contains(where: { $0.id == key.turn }) == true
+  }
+}
+
+struct ServiceResult {
+  var busy = false
+  var phase = ""
+  var execution = ""
+  var verification = ""
+  var error = ""
+}
+
+@MainActor @Observable
+final class ServicePanel {
+  let key: ServiceKey
+  var list: ServiceList
+  var query = ""
+  var filter = ServiceFilter.all
+  var expanded = false
+  var selectedID: String?
+  var results = [String: ServiceResult]()
+  var checked = [String: JSON]()
+  var details = [String: JSON]()
+  init(key: ServiceKey, list: ServiceList) {
+    self.key = key
+    self.list = list
+  }
+  var matching: [JSON] {
+    list.items.filter { ServiceFacts(value($0)).matches(query) }
+  }
+  var visible: [JSON] {
+    matching.filter { filter == .all || ServiceFilter.group(value($0)) == filter }
+  }
+  func value(_ item: JSON) -> JSON { checked[item["serviceId"].text] ?? item }
+  func live(_ item: JSON, _ store: Workspace) -> Bool {
+    guard store.selectedChatMatches(key), !store.isDemo, let session = store.session else {
+      return false
+    }
+    let originalID = item["serviceId"].text
+    if checked[originalID] == nil,
+      store.chat?.turns.first(where: { $0.id == key.turn })?.archived == true
+    {
+      return false
+    }
+    return ServiceFacts(value(item)).bound(
+      to: session, server: store.server?.id, workspace: key.owner)
+  }
+  func canVerify(_ item: JSON, _ store: Workspace) -> Bool {
+    store.selectedChatMatches(key) && !store.isDemo && store.session != nil
+      && item["serverId"].text == store.server?.id && !item["serverId"].text.isEmpty
+      && (item["workspaceId"].text.isEmpty || item["workspaceId"].text == key.owner)
+  }
+  func enabled(_ action: String, _ item: JSON, _ store: Workspace) -> Bool {
+    if action == "verify" { return canVerify(item, store) }
+    guard live(item, store) else { return false }
+    let spec = value(item)["actions"].list.first { $0["action"].text == action }
+    if store.permission == "readonly"
+      && (["stop", "restart", "start", "reload"].contains(action) || spec?["mutating"].flag == true)
+    {
+      return false
+    }
+    return spec?["enabled"].flag ?? (action == "detail")
+  }
+  func requestCheck(_ item: JSON, _ store: Workspace) {
+    guard store.selectedChatMatches(key) else { return }
+    let name = value(item)["name"].text
+    store.inspectorExpanded = false
+    store.appendDraft("请只读检查服务「" + name + "」的运行方式、配置文件、监听端口和日志位置，并更新服务卡片。不要修改配置或运行状态。")
+  }
+  func run(_ original: JSON, action: String, store: Workspace, presenting: NSWindow? = nil) {
+    let id = original["serviceId"].text
+    guard !id.isEmpty, results[id]?.busy != true, let session = store.session,
+      enabled(action, original, store)
+    else { return }
+    let service = value(original)
+    if action == "view_logs", let source = ServiceLog(service, session: session) {
+      store.serviceLog = source
+      store.inspect(.logs)
+      return
+    }
+    if ["detail", "view_config"].contains(action) {
+      store.inspectServices(self, selected: id)
+    }
+    let mode = store.permission
+    let args: Args = [
+      "sessionId": .string(session), "service": service, "serviceId": service["serviceId"],
+      "workspaceId": .string(key.owner), "serverId": service["serverId"],
+      "permissionMode": .string(mode), "autoApproveWrites": .bool(mode == "full"),
+      "action": .string(action),
+    ]
+    // Inspecting an item must not erase its last operation receipt.
+    let reading = ["detail", "view_config"].contains(action)
+    let receipt = results[id]
+    results[id] = ServiceResult(
+      busy: true, phase: reading ? "读取详情…" : action == "verify" ? "检查中…" : "正在准备…",
+      execution: reading || action == "verify" ? (receipt?.execution ?? "") : "",
+      verification: reading ? (receipt?.verification ?? "") : "")
+
+    Task { @MainActor in
+      defer { results[id]?.busy = false }
+      do {
+        @MainActor func matches() -> Bool {
+          store.selectedChatMatches(key) && store.session == session && store.permission == mode
+            && store.server?.id == service["serverId"].text && value(original) == service
+        }
+        @MainActor func checkBinding() throws {
+          guard matches() else { throw WorkError("服务器、会话或权限已变化，请重新核验。") }
+        }
+        try checkBinding()
+        if reading {
+          let detail = try await store.runtime.call(
+            "extreme_service_detail", ["request": .object(args)])
+          try checkBinding()
+          guard detail["sessionId"].text == session, detail["serviceId"] == service["serviceId"]
+          else {
+            throw WorkError("该详情与当前服务不匹配，请重新核验。")
+          }
+          details[id] = detail
+          results[id]?.phase = ""
+          return
+        }
+        if action != "verify" {
+          let decision = try await store.runtime.call(
+            "extreme_service_action_prepare", ["request": .object(args)])
+          try checkBinding()
+          var execution = args
+          var approved = true
+          switch decision["kind"] {
+          case "ready": execution["executionToken"] = decision["executionToken"]
+          case "confirm":
+            let card = decision["approval"]
+            guard card["sessionId"].text == session, card["serviceId"] == service["serviceId"],
+              card["action"].text == action, !card.expired(at: .now)
+            else {
+              throw WorkError("审批目标或有效期已变化，请重新检查。")
+            }
+            results[id]?.phase = "等待确认执行"
+            guard let window = presenting ?? NSApp.keyWindow else {
+              throw WorkError("没有可以显示确认面板的窗口")
+            }
+            let sheet = NSAlert()
+            sheet.messageText = card["summary"].text
+            sheet.informativeText = [
+              card["server"].text, card["command"].text, card["impact"].text,
+            ].joined(separator: "\n\n")
+            sheet.addButton(withTitle: "拒绝")
+            sheet.addButton(withTitle: "允许执行")
+            approved = await sheet.beginSheetModal(for: window) == .alertSecondButtonReturn
+            try checkBinding()
+            if card.expired(at: .now) { throw WorkError("审批已过期") }
+            execution["approvalId"] = card["approvalId"]
+          default: throw WorkError(decision["message"].text)
+          }
+          try checkBinding()
+          execution["approved"] = .bool(approved)
+          results[id]?.phase = approved ? (action == "restart" ? "重启中…" : "执行中…") : "正在拒绝…"
+          let response = try await store.runtime.call(
+            "extreme_service_action_execute", ["request": .object(execution)])
+          let state = response["state"].text
+          let status =
+            ["succeeded": "已执行", "unverified": "结果待核实", "denied": "已拒绝", "failed": "执行失败"][state]
+            ?? "结果未知"
+          results[id]?.execution = status + " · " + response["message"].text
+          results[id]?.phase = ""
+          if !approved || state == "denied" { return }
+          if response["detailInvalidated"].flag { details[id] = nil }
+          try checkBinding()
+        }
+        results[id]?.phase = "正在核验…"
+        let item = try await store.runtime.call(
+          "extreme_service_reverify", ["request": .object(args)])
+        try checkBinding()
+        guard ServiceFacts(item).bound(to: session, server: store.server?.id, workspace: key.owner)
+        else {
+          throw WorkError("核验结果不属于当前任务")
+        }
+        if checked[id] != item { details[id] = nil }
+        checked[id] = item
+        results[id]?.verification = "状态核查 · " + item["statusText"].text
+        results[id]?.phase = ""
+      } catch {
+        results[id]?.error =
+          (reading ? "详情读取失败 · " : results[id]?.execution.isEmpty == false ? "状态核查未完成 · " : "")
+          + error.localizedDescription
+        results[id]?.phase = ""
+      }
+    }
+  }
+}

@@ -34,6 +34,22 @@ struct Inspector: View {
           let approval = store.snapshot?.pendingApproval, !approval["changeId"].text.isEmpty
         {
           ApprovalDiff(store: store, item: approval)
+        } else if store.selectedTab == .services, store.session == nil,
+          let panel = store.servicePanel, store.selectedChatMatches(panel.key)
+        {
+          VStack(spacing: 0) {
+            HStack {
+              if panel.selectedID != nil {
+                Button("返回", systemImage: "chevron.left") { panel.selectedID = nil }.buttonStyle(
+                  .plain)
+              }
+              Spacer()
+              if let server = store.server, !store.isDemo {
+                Button("连接服务器") { store.perform { _ = try await store.connect(server) } }
+              }
+            }.padding(9)
+            ServiceInspector(store: store, panel: panel)
+          }
         } else if store.isDemo && store.selectedTab != .browser && store.selectedTab != .plan {
           DemoInspector(store: store)
         } else {
@@ -55,7 +71,8 @@ struct Inspector: View {
               switch store.selectedTab {
               case .terminal: EmptyView()
               case .files: RemoteFiles(store: store, session: id).id(id)
-              case .logs: Logs(store: store, session: id).id(id)
+              case .logs:
+                Logs(store: store, session: id).id(id + (store.serviceLog?.id.uuidString ?? ""))
               default: Services(store: store, session: id).id(id + (store.inspectedTurn?.id ?? ""))
               }
             } else if let server = store.server {
@@ -185,6 +202,7 @@ struct Logs: View {
         Text("文件").tag("file")
         Text("服务").tag("journal")
         Text("容器").tag("docker")
+        if kind == "k8s" { Text("Pod").tag("k8s") }
       }.pickerStyle(.segmented)
       HStack {
         TextField(kind == "file" ? "日志绝对路径" : "名称", text: $target)
@@ -195,17 +213,28 @@ struct Logs: View {
         Text(output).font(.caption.monospaced()).textSelection(.enabled).frame(
           maxWidth: .infinity, alignment: .leading)
       }.defaultScrollAnchor(.bottom)
-    }.padding(12).onDisappear { stop() }
+    }.padding(12).onDisappear { stop() }.onAppear {
+      if let source = store.serviceLog, source.session == session {
+        kind = source.kind
+        target = source.target
+        if streamID.isEmpty { start() }
+      }
+    }
   }
   func start() {
     let id = UUID().uuidString
     let stream = store.runtime.bus.stream()
     streamID = id
     output = ""
-    let source: Args = [
+    var source: Args = [
       "kind": .string(kind), "label": .string(target),
       kind == "file" ? "path" : (kind == "journal" ? "unit" : "container"): .string(target),
     ]
+    if kind == "k8s" {
+      source["container"] = nil
+      source["pod"] = .string(target)
+      if let namespace = store.serviceLog?.namespace { source["namespace"] = .string(namespace) }
+    }
     reader = Task {
       do {
         try await store.runtime.call(
@@ -349,7 +378,7 @@ struct InspectorBar: View {
   @Bindable var store: Workspace
   var allowed: [InspectorTab] {
     store.isDemo
-      ? [.plan, .changes, .browser]
+      ? [.plan, .changes, .services, .browser]
       : store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
   }
   var quick: [InspectorTab] {

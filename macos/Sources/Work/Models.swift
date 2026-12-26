@@ -109,6 +109,7 @@ struct Turn: Codable, Sendable, Identifiable {
   var steps: [JSON] = []
   var plan: JSON?
   var services: [JSON] = []
+  var serviceGroups: [ServiceGroup]?
   var outcome: JSON?
   var usage: JSON?
   var model: String?
@@ -136,6 +137,7 @@ struct AgentEvent: Codable, Sendable {
   let taskId, kind: String
   let content, message, callId: String?
   let context: JSON?
+  var serviceList: JSON?
   var stepIndex, exitCode: Int?
   var stdout, stderr, tool, summary, command, path, state, phase, runtimePhase: String?
 }

@@ -66,6 +66,7 @@ struct LegacyHistory: Identifiable {
         switch part["kind"].text {
         case "text", "note": prose += part["text"].text
         case "plan": turn.plan = part["plan"]
+        case "service-list": turn.upsertServiceList(part["list"], historical: true)
         case "question":
           let answer = part["answer"]
           let selected = answer["selected"].list

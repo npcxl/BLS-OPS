@@ -99,6 +99,7 @@ struct WorkspaceSettingsMenu: View {
     Menu {
       Button("设置…", systemImage: "gearshape") { openSettings() }
       Button("体验对话演示", systemImage: "play.circle") { store.startDemo() }
+      Button("体验服务卡片", systemImage: "server.rack") { store.startServiceDemo() }
       Button("导入旧版 Work 对话…", systemImage: "square.and.arrow.down") {
         store.importingHistory = true
       }

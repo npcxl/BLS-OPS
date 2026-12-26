@@ -46,11 +46,13 @@ struct Composer: View {
                 ? (queue ? "排队发送下一条消息…" : "补充给当前任务…")
                 : row.isDemo ? "输入消息体验本地演示…" : "描述要做什么，或把文件拖到这里"
           )
-          .foregroundStyle(.secondary).padding(.leading, 5).allowsHitTesting(false)
+          .font(.system(size: 14)).foregroundStyle(.secondary).padding(.leading, 5).padding(.top, 2)
+          .allowsHitTesting(false)
         }
         MessageInput(
           text: $store.draft, store: store,
-          servers: row.isDemo ? ["演示服务器"] : store.servers.map(\.name)
+          servers: row.isDemo ? ["演示服务器"] : store.servers.map(\.name),
+          welcome: welcome || row.turns.isEmpty
         ) {
           guard !disconnected else { return }
           if welcome {
@@ -60,7 +62,7 @@ struct Composer: View {
           store.submit(
             alternate: NSApp.currentEvent?.modifierFlags.contains(.option) == true
               && !store.pending)
-        }.frame(height: 39).disabled(busy)
+        }.disabled(busy)
       }
       GeometryReader { proxy in
         toolbar(compact: proxy.size.width < 515)
@@ -90,6 +92,7 @@ struct Composer: View {
         if welcome || row.isDemo {
           Button("新建任务", systemImage: "plus") { store.creating = true }
           Button(row.isDemo ? "重新演示" : "体验对话演示", systemImage: "play.circle") { store.startDemo() }
+          Button("体验服务卡片", systemImage: "server.rack") { store.startServiceDemo() }
         } else if row.database == nil {
           Button("上传文件到服务器…", systemImage: "arrow.up.doc") { store.pickUpload(folder: false) }
           Button("上传本机文件夹…", systemImage: "folder") { store.pickUpload(folder: true) }

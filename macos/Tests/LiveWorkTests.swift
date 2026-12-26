@@ -199,6 +199,8 @@ import XCTest
     XCTAssertEqual(store.chat?.current?.answer, "SQL sample acknowledged.")
     XCTAssertEqual(store.dbReplies[store.chat?.current?.id ?? ""]?.rows, [["123"]])
     try await exerciseWindow(store, "LiveDatabase")
+    store.newChat(endpoint)
+    try await exerciseService(store, server: endpoint, session: session)
     try await store.runtime.call("ssh_disconnect", ["sessionId": .string(session)])
     await store.shutdown()
     let reopened = Workspace()
@@ -243,4 +245,67 @@ import XCTest
     try data.write(to: URL(fileURLWithPath: output).appending(path: label + ".png"))
   }
   if choice != nil { try await press("\r", code: 36, in: window, modifiers: .command) }
+}
+
+extension LiveWorkTests {
+  func exerciseService(_ store: Workspace, server: Server, session: String) async throws {
+    let item: JSON = .object([
+      "serviceId": "old-systemd", "serverId": .string(server.id),
+      "workspaceId": .string(store.selected),
+      "sessionId": "old", "serverName": .string(server.name), "kind": "systemd",
+      "name": "orbit-worker.service",
+      "target": .object(["kind": "systemd", "unit": "orbit-worker.service"]), "status": "unknown",
+      "statusText": "历史记录", "actions": .array([]), "summary": "需要重新核验", "verifiedAt": 1,
+      "fromHistory": true,
+    ])
+    let turn = Turn(prompt: "查看所有服务", answer: "", status: "success", services: [item])
+    store.edit(store.selected) { $0.turns = [turn] }
+    let panel = store.panel(for: try XCTUnwrap(turn.serviceCards.first), turn: turn)
+    XCTAssertFalse(panel.live(item, store))
+    panel.run(item, action: "verify", store: store)
+    try await waitFor(store, "服务重新核验") { panel.results[item.serviceKey]?.busy == false }
+    XCTAssertTrue(
+      panel.live(item, store), panel.results[item.serviceKey]?.error ?? "no verification")
+    XCTAssertEqual(panel.value(item)["status"], "running")
+    store.permission = "readonly"
+    XCTAssertFalse(panel.enabled("restart", item, store))
+    store.permission = "ask"
+    XCTAssertTrue(panel.enabled("restart", item, store))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 900, height: 630), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: WorkWindow(store: store))
+    defer { window.close() }
+    for allow in [false, true] {
+      panel.run(item, action: "restart", store: store, presenting: window)
+      try await waitFor(store, "审批提示") {
+        window.attachedSheet != nil || panel.results[item.serviceKey]?.busy == false
+      }
+      guard let sheet = window.attachedSheet else {
+        return XCTFail(panel.results[item.serviceKey]?.error ?? "missing sheet")
+      }
+      window.endSheet(sheet, returnCode: allow ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+      try await waitFor(store, "执行和核验") { panel.results[item.serviceKey]?.busy == false }
+      let report = try XCTUnwrap(panel.results[item.serviceKey])
+      XCTAssertTrue(report.error.isEmpty, report.error)
+      XCTAssertTrue(report.execution.hasPrefix(allow ? "已执行" : "已拒绝"), report.execution)
+      XCTAssertEqual(!report.verification.isEmpty, allow)
+      let files = try await store.runtime.call(
+        "sftp_list_dir", ["sessionId": .string(session), "path": "/tmp"])
+      XCTAssertEqual(
+        files["entries"].list.contains { $0["name"] == "work-service-restarted" }, allow)
+    }
+    try await exerciseWindow(store, "LiveService")
+    panel.run(item, action: "detail", store: store)
+    try await waitFor(store, "获取系统服务详情") { panel.results[item.serviceKey]?.busy == false }
+    let detail = try XCTUnwrap(
+      panel.details[item.serviceKey], panel.results[item.serviceKey]?.error ?? "")
+    XCTAssertEqual(detail["name"], "orbit-worker.service")
+    XCTAssertEqual(detail["sessionId"].text, session)
+    XCTAssertTrue(panel.results[item.serviceKey]?.execution.hasPrefix("已执行") == true)
+    XCTAssertTrue(panel.results[item.serviceKey]?.verification.contains("active") == true)
+    XCTAssertEqual(store.selectedTab, .services)
+    try await exerciseWindow(store, "LiveDetail")
+  }
 }

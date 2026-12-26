@@ -40,7 +40,30 @@ struct MessageInput: NSViewRepresentable {
   @Binding var text: String
   let store: Workspace
   let servers: [String]
+  var welcome = false
   let submit: () -> Void
+  static var paragraph: NSParagraphStyle {
+    let p = NSMutableParagraphStyle()
+    p.minimumLineHeight = 22
+    p.maximumLineHeight = 22
+    return p
+  }
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize?
+  {
+    guard let width = proposal.width, width.isFinite, width > 32 else { return nil }
+    return CGSize(width: width, height: Self.height(text, at: width, welcome: welcome))
+  }
+  static func height(_ draft: String, at width: CGFloat, welcome: Bool) -> CGFloat {
+    let lower: CGFloat = welcome ? 22 : 44
+    let upper: CGFloat = welcome ? 132 : 176
+    guard !draft.isEmpty else { return lower }
+    let input = String(draft.prefix(6000)) + (draft.hasSuffix("\n") ? " " : "")
+    let measured = (input as NSString).boundingRect(
+      with: NSSize(width: max(12, width - 10), height: upper + 22),
+      options: [.usesLineFragmentOrigin, .usesFontLeading],
+      attributes: [.font: NSFont.systemFont(ofSize: 14), .paragraphStyle: paragraph])
+    return min(upper, max(lower, ceil(measured.height)))
+  }
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSScrollView()
@@ -62,6 +85,8 @@ struct MessageInput: NSViewRepresentable {
     field.drawsBackground = false
     scroll.drawsBackground = false
     field.font = .systemFont(ofSize: 14)
+    field.defaultParagraphStyle = Self.paragraph
+    field.typingAttributes[.paragraphStyle] = Self.paragraph
     field.isRichText = false
     field.isAutomaticQuoteSubstitutionEnabled = false
     field.isAutomaticDashSubstitutionEnabled = false
@@ -332,24 +357,18 @@ final class TranscriptView: NSTextView {
   }
 }
 
-private final class TranscriptScrollView: NSScrollView {
-  override func setFrameSize(_ newSize: NSSize) {
-    let atEnd = (documentView?.frame.maxY ?? 0) - documentVisibleRect.maxY < 35
-    super.setFrameSize(newSize)
-    if atEnd, let view = documentView, view.frame.height > contentSize.height {
-      contentView.scroll(to: NSPoint(x: 0, y: view.frame.height - contentSize.height))
-      reflectScrolledClipView(contentView)
-    }
-  }
-}
-
 // A single selectable document keeps selection intact across turns and code.
 struct Transcript: NSViewRepresentable {
   let turns: [Turn]
   let store: Workspace
   let focus: String?
   var width: CGFloat = 0
-  var measured: ((CGFloat) -> Void)? = nil
+  var decision: JSON? = nil
+  var navigation: ChatNavigation? = nil
+  var followLatest = true
+  var showInternal = false
+  var fontSize: CGFloat = 14
+  @Environment(\.colorScheme) private var scheme
   func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = TranscriptScrollView()
@@ -376,20 +395,36 @@ struct Transcript: NSViewRepresentable {
     v.linkTextAttributes = [
       .foregroundColor: NSColor.secondaryLabelColor, .cursor: NSCursor.pointingHand,
     ]
+    scroll.setup(context.coordinator, owner: store.selected, navigation: navigation)
+    if let pos = store.readingPositions[store.selected] {
+      context.coordinator.windowSize = pos.windowSize
+    }
+    context.coordinator.expanded = store.expandedRows[store.selected] ?? []
     context.coordinator.view = v
     return scroll
   }
   func updateNSView(_ scroll: NSScrollView, context: Context) {
+    guard let scroll = scroll as? TranscriptScrollView else { return }
+    scroll.followsReplies = followLatest
+    context.coordinator.showInternal = showInternal
+    context.coordinator.size = fontSize
+    context.coordinator.dark = scheme == .dark
     context.coordinator.layoutWidth = width
-    context.coordinator.measured = measured
+    if context.coordinator.decision != decision {
+      context.coordinator.decision = decision
+      context.coordinator.previous = ""
+    }
     context.coordinator.view?.store = store
     context.coordinator.store = store
     context.coordinator.turns = turns
     context.coordinator.render(target: focus)
-    if let focus, let range = context.coordinator.positions[focus] {
-      context.coordinator.view?.scrollRangeToVisible(range)
+    if let focus, context.coordinator.positions[focus] != nil {
+      scroll.jump(focus)
       DispatchQueue.main.async { if store.turnFocus == focus { store.turnFocus = nil } }
     }
+  }
+  static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    (scroll as? TranscriptScrollView)?.remember()
   }
   @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
     weak var store: Workspace?
@@ -397,6 +432,8 @@ struct Transcript: NSViewRepresentable {
     var positions = [String: NSRange]()
     var actions = [String: () -> Void]()
     var turns = [Turn](), expanded = Set<String>(), codes = [String: String]()
+    let cards = TranscriptCards()
+    var previousServices = [[JSON]]()
     var previous = ""
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
       let key = (link as? URL)?.absoluteString ?? (link as? String ?? "")
@@ -416,10 +453,13 @@ struct Transcript: NSViewRepresentable {
       return true
     }
     var layoutWidth: CGFloat = 0
-    var measured: ((CGFloat) -> Void)?
+    var size: CGFloat = 14
+    var showInternal = false
+    var decision: JSON?
     var windowSize = 32
+    var dark = false
     var knownPlans = Set<String>()
-    func render(force: Bool = false, target: String? = nil) {
+    func render(force: Bool = false, target: String? = nil, reflow: Bool = false) {
       guard let view, let storage = view.textStorage else { return }
       if let target, let i = turns.firstIndex(where: { $0.id == target }) {
         windowSize = max(windowSize, turns.count - i)
@@ -430,22 +470,26 @@ struct Transcript: NSViewRepresentable {
       let visibleTurns = turns.suffix(windowSize)
       let actualWidth = layoutWidth > 0 ? layoutWidth : view.bounds.width
       let token =
-        String(visibleTurns.count) + String(Int(actualWidth))
+        "\(visibleTurns.count)/\(Int(actualWidth))/\(size)/\(showInternal)/\(dark)"
         + visibleTurns.map {
-          "\($0.id)\($0.answer.hashValue)\($0.status)\($0.steps.compactMap{$0["state"]=="running" ? $0["stdout"].text.utf16.count+$0["stderr"].text.utf16.count:nil})\($0.steps.last?["state"].text ?? "")\($0.steps.count)\($0.notes?.count ?? 0)\($0.phase ?? "")\($0.plan?.serialized.hashValue ?? 0)\($0.services.count)"
+          "\($0.id)\($0.model ?? "")\($0.started ?? 0)/\($0.finished ?? 0)\($0.answer.hashValue)\($0.status)\($0.steps.compactMap{$0["state"]=="running" ? $0["stdout"].text.utf16.count+$0["stderr"].text.utf16.count:nil})\($0.steps.last?["state"].text ?? "")\($0.steps.count)\($0.notes?.count ?? 0)\($0.phase ?? "")\($0.plan?.serialized.hashValue ?? 0)\($0.services.count)/\($0.serviceGroups?.count ?? 0)"
         }.joined()
-      if !force && token == previous { return }
+      let serviceItems = visibleTurns.map(\.services)
+      if !force && token == previous && previousServices == serviceItems { return }
+      previousServices = serviceItems
       previous = token
-      let follow = view.visibleRect.maxY >= view.bounds.height - 45
-      let previousOrigin = view.enclosingScrollView?.contentView.bounds.origin
+      let scroll = view.enclosingScrollView as? TranscriptScrollView
+      let old = scroll?.position
+      scroll?.startLayout()
       let selection = view.selectedRange()
       let doc = NSMutableAttributedString()
       var prompts = [NSRange]()
+      cards.begin()
       codes.removeAll()
       positions.removeAll()
       actions.removeAll()
-      let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-      let normal = NSFont.systemFont(ofSize: 14)
+      let mono = NSFont.monospacedSystemFont(ofSize: size * 0.85, weight: .regular)
+      let normal = NSFont.systemFont(ofSize: size)
       func add(
         _ text: String, _ font: NSFont, _ color: NSColor = .labelColor,
         extra: [NSAttributedString.Key: Any] = [:]
@@ -469,7 +513,11 @@ struct Transcript: NSViewRepresentable {
         let key = "work:action-" + String(actions.count)
         actions[key] = action
         let item = NSTextAttachment()
-        item.image = image
+        // TextKit draws template attachments in black, even on a dark background.
+        let tint = NSColor(white: dark ? 0.72 : 0.4, alpha: 1)
+        let symbol = image.withSymbolConfiguration(.init(paletteColors: [tint]))
+        symbol?.isTemplate = false
+        item.image = symbol ?? image
         item.bounds = NSRect(x: 0, y: -2, width: 15, height: 14)
         let span = NSMutableAttributedString(attachment: item)
         span.addAttributes(
@@ -483,11 +531,12 @@ struct Transcript: NSViewRepresentable {
           let anchor = self.turns.suffix(self.windowSize).first?.id
           self.windowSize += 32
           self.render(force: true)
-          if let anchor, let r = self.positions[anchor] { self.view?.scrollRangeToVisible(r) }
+          if let anchor { (self.view?.enclosingScrollView as? TranscriptScrollView)?.jump(anchor) }
         }
         add("\n\n", normal)
       }
       for turn in visibleTurns {
+        let serviceCards = turn.serviceCards
         positions[turn.id] = NSRange(location: doc.length, length: 1)
         let para = NSMutableParagraphStyle()
         para.alignment = .right
@@ -501,13 +550,13 @@ struct Transcript: NSViewRepresentable {
           ? String(lines.prefix(8).joined(separator: "\n").prefix(450)) + "…" : turn.prompt
         para.headIndent = max(0, actualWidth - 62) * (wide ? 0.10 : 0.21)
         para.firstLineHeadIndent = para.headIndent
-        para.lineSpacing = 3
+        para.minimumLineHeight = size * 1.65
         prompts.append(NSRange(location: doc.length, length: body.utf16.count))
         add(body, normal, extra: [.paragraphStyle: para])
         add("\n", normal, extra: [.paragraphStyle: para])
         let trailing = NSMutableParagraphStyle()
         trailing.alignment = .right
-        trailing.paragraphSpacing = 11
+        trailing.paragraphSpacing = 37
         let actionStart = doc.length
         if let filenames = turn.filenames, !filenames.isEmpty {
           add(filenames.joined(separator: "、") + "    ", small, .secondaryLabelColor)
@@ -555,7 +604,7 @@ struct Transcript: NSViewRepresentable {
                   guard let self else { return }
                   self.expanded.insert(dest)
                   self.render(force: true)
-                  if let range = self.positions[dest] { self.view?.scrollRangeToVisible(range) }
+                  (self.view?.enclosingScrollView as? TranscriptScrollView)?.jump(dest)
                 }
                 add("\n", small)
               } else {
@@ -584,57 +633,27 @@ struct Transcript: NSViewRepresentable {
                 }
               }
               add("\n", small)
+              let style = NSMutableParagraphStyle()
+              style.minimumLineHeight = size * 1.5
+              style.paragraphSpacing = 7
+              style.headIndent = 9
+              style.firstLineHeadIndent = 9
               add(
                 code + "\n", mono,
-                extra: [.backgroundColor: NSColor.labelColor.withAlphaComponent(0.045)])
+                extra: [
+                  .backgroundColor: NSColor.labelColor.withAlphaComponent(0.045),
+                  .paragraphStyle: style,
+                ])
             } else {
-              for line in part.components(separatedBy: "\n") {
-                let title = line.hasPrefix("#")
-                let source = title ? String(line.drop(while: { $0 == "#" })) : line
-                let md =
-                  (try? AttributedString(
-                    markdown: source,
-                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-                  ?? AttributedString(source)
-                let native = NSMutableAttributedString(attributedString: NSAttributedString(md))
-                native.enumerateAttribute(.link, in: NSRange(location: 0, length: native.length)) {
-                  value, range, _ in
-                  if let value,
-                    !["http", "https"].contains(URL(string: String(describing: value))?.scheme)
-                  {
-                    native.removeAttribute(.link, range: range)
-                  }
-                }
-                var start = 0
-                for run in md.runs {
-                  let intent = run.inlinePresentationIntent
-                  let font =
-                    title || intent?.contains(.stronglyEmphasized) == true
-                    ? NSFont.boldSystemFont(ofSize: title ? 17 : 14) : normal
-                  let length = String(md[run.range].characters).utf16.count
-                  native.addAttributes(
-                    [
-                      .font: intent?.contains(.code) == true ? mono : font,
-                      .foregroundColor: NSColor.labelColor,
-                    ], range: NSRange(location: start, length: length))
-                  start += length
-                }
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.lineSpacing = 3
-                paragraph.paragraphSpacing = title ? 7 : 5
-                native.addAttribute(
-                  .paragraphStyle, value: paragraph,
-                  range: NSRange(location: 0, length: native.length))
-                doc.append(native)
-                add("\n", normal, extra: [.paragraphStyle: paragraph])
-              }
+              doc.append(ReplyText(size: size).render(part))
             }
           }
         }
         func notes(at index: Int) {
           for note in turn.notes ?? [] where min(note.position, turn.steps.count) == index {
             let paragraph = NSMutableParagraphStyle()
-            paragraph.paragraphSpacing = 6
+            paragraph.minimumLineHeight = 20
+            paragraph.paragraphSpacing = 8
             if note.kind == "url", let url = URL(string: note.detail),
               ["https", "http"].contains(url.scheme?.lowercased()), url.host != nil,
               url.user == nil, url.password == nil
@@ -655,8 +674,11 @@ struct Transcript: NSViewRepresentable {
           for segment in turn.preceding ?? [] where String(segment.before) == step["index"].text {
             markdown(segment.text)
           }
+          for list in serviceCards where list.after == i {
+            cards.append(list, turn: turn, to: doc, co: self)
+          }
           notes(at: i)
-          if step["category"] == "internal" && !UserDefaults.standard.bool(forKey: "showInternal") {
+          if step["category"] == "internal" && !showInternal {
             continue
           }
           let key = "work:step-\(turn.id)-\(i)"
@@ -664,7 +686,8 @@ struct Transcript: NSViewRepresentable {
           let line = step["summary"].text.isEmpty ? step["tool"].text : step["summary"].text
           let tight = NSMutableParagraphStyle()
           tight.lineBreakMode = .byTruncatingTail
-          tight.paragraphSpacing = 6
+          tight.minimumLineHeight = 22
+          tight.paragraphSpacing = 10
           let duration =
             (Int(step["elapsedMs"].text) ?? 0) <= 0 ? "" : "    " + step["elapsedMs"].text + " ms"
           let state =
@@ -673,8 +696,11 @@ struct Transcript: NSViewRepresentable {
             : step["childRun"]["partial"].flag
               ? "部分完成" : step["stale"].flag ? "需重新核实" : Turn.stepLabel(step["state"].text)
           add(
-            (expanded.contains(key) ? "⌄  " : "›  ") + state + "    " + String(line.prefix(110))
-              + duration + "\n", small, extra: [.link: key, .paragraphStyle: tight])
+            (expanded.contains(key) ? "⌄  " : "")
+              + (["success", "done"].contains(step["state"].text) && !step["stale"].flag
+                ? "" : state + "  ") + String(line.prefix(110))
+              + duration + "\n", .systemFont(ofSize: size),
+            extra: [.link: key, .paragraphStyle: tight])
           if expanded.contains(key) {
             for name in ["command", "stdout", "stderr", "exitCode", "backupPath", "rollback"]
             where !step[name].text.isEmpty {
@@ -699,19 +725,11 @@ struct Transcript: NSViewRepresentable {
           markdown(segment.text)
         }
         notes(at: turn.steps.count)
-        if !turn.services.isEmpty {
-          link("服务与监控 · \(turn.services.count)") { store?.showHistory(turn, tab: .services) }
-          add("\n", normal)
-          for service in turn.services.prefix(8) {
-            link("    " + service["name"].text + "      " + service["statusText"].text) {
-              store?.showHistory(turn, tab: .services)
-            }
-            add("    ", small)
-            link("追问") { store?.appendDraft("请继续检查服务 " + service["name"].text + "。") }
-            add("\n", small)
-          }
+        for list in serviceCards where list.after == turn.steps.count {
+          cards.append(list, turn: turn, to: doc, co: self)
         }
-        if !turn.answer.isEmpty { markdown(turn.answer) }
+        let answer = turn.displayAnswer
+        if !answer.isEmpty { markdown(answer) }
         if let outcome = turn.outcome, !outcome["reason"].text.isEmpty {
           let key = "work:step-result-" + turn.id
           add(
@@ -727,17 +745,27 @@ struct Transcript: NSViewRepresentable {
           link("查看查询结果 · " + result.note) { store?.review = turn }
           add("\n", small)
         }
-        if turn.status == "waiting" { continue }
+        if turn.active && turn.id == turns.last?.id && (decision != nil || turn.status == "waiting")
+        {
+          cards.pending(turn, to: doc, co: self)
+          // End with an ordinary line, otherwise TextKit's extra line fragment
+          // inherits the full height of the final control.
+          add(
+            "\u{200b}", .systemFont(ofSize: 1), extra: [.paragraphStyle: NSParagraphStyle.default])
+          continue
+        }
         let stamp =
           turn.started.map {
             Date(timeIntervalSince1970: Double($0) / 1000).formatted(
               date: .omitted, time: .shortened)
           } ?? ""
-        let credit = [turn.statusTitle, turn.elapsed].filter {
+        let plainReply =
+          turn.status == "success" && turn.steps.isEmpty && turn.outcome == nil && !answer.isEmpty
+        let credit = [plainReply ? "" : turn.statusTitle, turn.elapsed].filter {
           !$0.isEmpty
         }
         .joined(separator: "  ·  ")
-        add("\n", .systemFont(ofSize: 5))
+        add("\n", .systemFont(ofSize: 14))
         add(
           credit, small,
           turn.status == "failed"
@@ -747,17 +775,18 @@ struct Transcript: NSViewRepresentable {
           add("     ", small)
           iconLink("doc.text.magnifyingglass", "执行回执") { store?.review = turn }
         }
-        if !turn.answer.isEmpty {
-          add("     ", small)
-          iconLink("doc.on.doc", "复制") { copyText(turn.answer) }
+        if !answer.isEmpty {
+          if !plainReply { add("     ", small) }
+          iconLink("doc.on.doc", "复制") { copyText(answer) }
           add("     ", small)
           iconLink("text.quote", "引用") {
             store?.appendDraft(
-              turn.answer.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+              answer.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
                 + "\n")
           }
         }
-        let metadata = [turn.model ?? "", stamp].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        let model = (turn.model ?? "").isEmpty ? "" : "模型：" + (turn.model ?? "")
+        let metadata = [model, stamp].filter { !$0.isEmpty }.joined(separator: "  ·  ")
         if !metadata.isEmpty {
           let foot = NSMutableParagraphStyle()
           foot.tabStops = [
@@ -770,27 +799,19 @@ struct Transcript: NSViewRepresentable {
             (actualWidth < 475 ? "      " : "\t") + metadata, small, .secondaryLabelColor,
             extra: [.paragraphStyle: foot])
         }
-        add("\n\n", normal)
+        add("\n", small)
+        add("\n", .systemFont(ofSize: turn.id == turns.last?.id ? 16 : 32))
       }
       storage.setAttributedString(doc)
+      cards.position(view)
       if view.promptTurns.last?.id != visibleTurns.last?.id { view.hideControls() }
       view.promptTurns = Array(visibleTurns)
       view.prompts = prompts
-      if let measured, let manager = view.layoutManager, let container = view.textContainer {
-        manager.ensureLayout(for: container)
-        let height =
-          ceil(manager.usedRect(for: container).height) + 2 * view.textContainerInset.height
-        DispatchQueue.main.async { measured(height) }
-      }
       view.needsDisplay = true
       if selection.length > 0 && NSMaxRange(selection) <= storage.length {
         view.setSelectedRange(selection)
-      } else if follow && !force {
-        view.scrollToEndOfDocument(nil)
-      } else if let previousOrigin, let scroll = view.enclosingScrollView {
-        scroll.contentView.scroll(to: previousOrigin)
-        scroll.reflectScrolledClipView(scroll.contentView)
       }
+      scroll?.finishLayout(preserving: old, force: force && !reflow)
     }
   }
 }

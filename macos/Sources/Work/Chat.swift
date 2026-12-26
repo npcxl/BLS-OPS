@@ -2,7 +2,10 @@ import SwiftUI
 
 struct ChatView: View {
   @Bindable var store: Workspace
-  @State private var transcriptHeight: CGFloat = 180
+  @State private var navigation = ChatNavigation()
+  @AppStorage("followLatest") private var followLatest = true
+  @AppStorage("showInternal") private var showInternal = false
+  @AppStorage("replyFontSize") private var size = 14
   var body: some View {
     VStack(spacing: 0) {
       if let row = store.chat {
@@ -15,6 +18,7 @@ struct ChatView: View {
             if row.isDemo {
               Menu("本地演示", systemImage: "play.circle") {
                 Button("重新演示") { store.startDemo() }
+                Button("体验服务卡片", systemImage: "server.rack") { store.startServiceDemo() }
                 Button("退出演示") { store.exitDemo() }
               }.fixedSize().menuStyle(.borderlessButton).help("演示不会连接服务器")
             }
@@ -30,8 +34,7 @@ struct ChatView: View {
               Text("正在查看历史 · " + turn.prompt).lineLimit(1)
               Spacer()
               Button("回到最新") {
-                store.focusedHistory = nil
-                store.turnFocus = row.current?.id
+                navigation.latest()
               }
             }.font(.caption).controlSize(.small).padding(.horizontal, 22).padding(.bottom, 5)
           }
@@ -41,12 +44,13 @@ struct ChatView: View {
             GeometryReader { area in
               Transcript(
                 turns: row.turns, store: store, focus: store.turnFocus, width: area.size.width,
-                measured: { h in if abs(transcriptHeight - h) > 1 { transcriptHeight = h } }
-              ).id(row.id)
-            }.frame(
-              minHeight: 44, idealHeight: store.pending ? transcriptHeight : nil,
-              maxHeight: store.pending ? max(56, transcriptHeight) : .infinity)
-
+                decision: store.snapshot?.pendingApproval ?? store.snapshot?.pendingQuestion,
+                navigation: navigation, followLatest: followLatest, showInternal: showInternal,
+                fontSize: CGFloat(size)
+              ).id(row.id).overlay {
+                TranscriptControls(navigation: navigation, store: store, row: row)
+              }
+            }.frame(minHeight: 44, maxHeight: .infinity)
           }
           if let id = row.current?.id, row.current?.active != true, let result = store.dbReplies[id]
           {
@@ -56,13 +60,6 @@ struct ChatView: View {
             if let problem = store.cardFailures[current.id] {
               Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 .textSelection(.enabled)
-            }
-            if let approval = store.snapshot?.pendingApproval {
-              AgentApprovalCard(store: store, item: approval).id(
-                current.id + "/" + approval["callId"].text)
-            } else if let question = store.snapshot?.pendingQuestion {
-              QuestionCard(store: store, item: question, taskID: current.id).id(
-                current.id + "/" + question["questionId"].text)
             }
           } else if let current = row.current,
             ["failed", "cancelled", "interrupted"].contains(current.status)
@@ -83,7 +80,6 @@ struct ChatView: View {
               }
             }.padding(.horizontal, 22).disabled(store.loading.contains(row.id))
           }
-          if store.pending { Spacer(minLength: 4).layoutPriority(-1) }
         }.frame(maxWidth: 852, maxHeight: .infinity, alignment: .top)
         ComposerTray(store: store, row: row).id(row.id).frame(maxWidth: 836)
         Composer(store: store, row: row).id(row.id).frame(maxWidth: 836)
@@ -95,7 +91,6 @@ struct ChatView: View {
         ).frame(maxWidth: 836)
       }
     }
-    .onChange(of: store.selected) { _, _ in transcriptHeight = 180 }
     .sheet(item: $store.composeReview) { ComposeReviewSheet(store: store, review: $0) }
     .sheet(isPresented: $store.history) { HistoryPanel(store: store) }
     .sheet(item: $store.review) { turn in

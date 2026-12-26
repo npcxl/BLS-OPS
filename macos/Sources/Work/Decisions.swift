@@ -196,7 +196,7 @@ struct AgentApprovalCard: View {
         .overlay(
           RoundedRectangle(cornerRadius: 13).strokeBorder(
             Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.75))
-    }.padding(.leading, 38).padding(.trailing, 26)
+    }.padding(.leading, 8)
       .onChange(of: store.inputFocused) { _, editing in if editing { keyboardChoice = nil } }
       .onChange(of: focused) { _, value in if let value { keyboardChoice = value } }
   }
@@ -352,7 +352,7 @@ struct QuestionCard: View {
           }
         }.padding(8)
       }
-    }.padding(.horizontal, 18)
+    }.padding(.horizontal, 3)
       .onAppear {
         if let previous = store.answerDrafts[key] {
           selection = previous.0

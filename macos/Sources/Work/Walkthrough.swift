@@ -33,6 +33,10 @@ extension Workspace {
     demoTask?.cancel()
     if let c = chats.first(where: \.isDemo) {
       for turn in c.turns { snapshots[turn.id] = nil }
+      servicePanels = servicePanels.filter { $0.key.owner != c.id }
+      readingPositions[c.id] = nil
+      expandedRows[c.id] = nil
+      servicePanel = nil
       chats.removeAll(where: \.isDemo)
       autoQueue.remove(c.id)
       media[c.id] = nil
@@ -172,5 +176,46 @@ struct DemoInspector: View {
         if let turn = store.inspectedTurn { TurnDetails(turn: turn) }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
     }
+  }
+}
+
+extension Workspace {
+  func startServiceDemo() {
+    if !isDemo { previousChat = selected }
+    discardDemo()
+    let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
+    let first = Turn(
+      prompt: "检查 Nginx 配置",
+      answer: "**检查完成**\n\n配置文件位于 `/etc/nginx/nginx.conf`，建议先检查错误日志。\n\n- 查看进程状态\n- 核实端口和配置",
+      status: "success", model: "本地演示", started: timestamp)
+    var next = Turn(
+      prompt: "查看所有服务", answer: "以上为本地样例，可筛选状态或查看服务详情。", status: "success", model: "本地演示",
+      started: timestamp)
+    let units = [
+      "nginx.service", "orbit-worker.service", "redis.service", "postgresql.service",
+      "sshd.service", "cron.service", "systemd-timesyncd.service", "docker.service", "api.service",
+    ]
+    let items: [JSON] = units.enumerated().map { i, name in
+      var value: Args = [
+        "serviceId": .string("sample-" + String(i)), "kind": "systemd", "name": .string(name),
+        "summary": i == 1 ? "服务进程异常退出，等待核验" : "active · running",
+        "status": i == 1 ? "failed" : "running", "statusText": i == 1 ? "失败" : "运行中",
+        "serverName": "演示服务器", "sessionId": "", "fromHistory": true,
+        "evidence": .array(["systemctl show"]),
+        "target": .object(["kind": "systemd", "unit": .string(name)]),
+      ]
+      if i == 0 {
+        value["ports"] = .array(["80/tcp", "443/tcp"])
+        value["configPaths"] = .array(["/etc/nginx/nginx.conf"])
+      }
+      return .object(value)
+    }
+    next.upsertServiceList(
+      .object(["listId": "sample", "title": "系统服务", "serverName": "演示服务器", "items": .array(items)]))
+    let row = ExtremeWorkspace(
+      id: "local-walkthrough", title: "系统服务巡检", serverId: "", turns: [first, next])
+    chats.insert(row, at: 0)
+    choose(row.id)
+    inspector = false
   }
 }

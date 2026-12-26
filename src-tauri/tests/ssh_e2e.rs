@@ -229,7 +229,19 @@ impl Handler for TestHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data);
-        let output = if self.banner == "native-work"
+        let output = if self.banner == "native-work" && command == "uname -s" {
+            "Linux\n"
+        } else if self.banner == "native-work"
+            && command.starts_with("systemctl show ")
+            && command.contains("orbit-worker.service")
+        {
+            "Id=orbit-worker.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
+        } else if self.banner == "native-work"
+            && command == "systemctl restart -- 'orbit-worker.service'"
+        {
+            self.fs.insert("/tmp/work-service-restarted", dir());
+            ""
+        } else if self.banner == "native-work"
             && command.contains("mkdir /tmp/work-approval-fixture")
         {
             self.fs.insert("/tmp/work-approval-fixture", dir());

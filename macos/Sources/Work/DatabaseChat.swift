@@ -385,11 +385,17 @@ struct QueryResultCard: View {
           Label(result.note, systemImage: "tablecells").font(.headline)
           Spacer()
           CSVExportButton(result: result)
+          if store.chat?.database != nil {
+            Button("在查询编辑器打开") {
+              store.inspect(.database)
+              store.review = nil
+            }
+          }
           Button("引用到对话") {
             let text = ([result.columns] + result.rows.prefix(10)).map {
               $0.joined(separator: "\t")
             }.joined(separator: "\n")
-            store.appendDraft("请分析以下只读查询结果。\n" + String(text.prefix(6000)))
+            store.reference(TextReference(kind: "命令输出", text: String(text.prefix(6000))))
             store.review = nil
           }
         }

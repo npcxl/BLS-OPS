@@ -145,15 +145,42 @@ struct ConversationHeader: View {
       .onHover { hoveringTitle = $0 }
       .help(row.title + " · 对话操作")
 
+      serverStatusPill
+
+      Spacer(minLength: 0)
+    }
+  }
+
+  private var serverHelp: String {
+    if let db = row.database {
+      return "\(db.name) (\(db.engine.uppercased()))"
+    }
+    guard let server = store.server else { return store.displayServer }
+    let base = "\(server.username)@\(server.host):\(server.port)"
+    if let session = store.session, let checks = store.skillChecks[session], !checks.isEmpty {
+      return base + "\n已探测能力：" + checks.sorted().joined(separator: "、")
+    }
+    return base + (offline ? "\n未连接" : "\n已连接")
+  }
+
+  private var serverStatusPill: some View {
+    HStack(spacing: 5) {
+      if row.database == nil && store.connecting.contains(row.serverId) {
+        ProgressView().controlSize(.mini)
+      } else {
+        Circle()
+          .fill(
+            row.database != nil || store.session != nil ? Color.green : Color.orange
+          )
+          .frame(width: 6, height: 6)
+      }
       Text(store.displayServer)
         .font(.callout)
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .truncationMode(.middle)
-        .help(store.displayServer)
-
-      Spacer(minLength: 0)
     }
+    .help(serverHelp)
   }
 
   @ViewBuilder private var titleMenuItems: some View {

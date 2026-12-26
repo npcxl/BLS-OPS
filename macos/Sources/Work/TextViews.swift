@@ -320,7 +320,7 @@ struct Transcript: NSViewRepresentable {
         doc.addAttribute(
           .paragraphStyle, value: trailing,
           range: NSRange(location: actionStart, length: doc.length - actionStart))
-        if !turn.planSteps.isEmpty && turn.id != turns.last?.id {
+        if !turn.planSteps.isEmpty {
           let key = "work:step-plan-" + turn.id
           if available > 528 && knownPlans.insert(key).inserted && turn.active
             && UserDefaults.standard.object(forKey: "collapsePlans") as? Bool == false
@@ -606,7 +606,29 @@ struct Transcript: NSViewRepresentable {
                     let value = step[name].text
                     add("    " + caption + "    ", small, .secondaryLabelColor)
                     link("复制") { store?.copyInChat(value) }
-                    add("\n" + value + "\n", mono, name == "stderr" ? .systemRed : .labelColor)
+                    if ["stdout", "stderr"].contains(name) {
+                      let clipped = value.clippedStepPreview()
+                      if clipped.truncated {
+                        if store?.chat?.database == nil {
+                          add("   ", small)
+                          link("查看完整输出") { store?.showOutput(turn, key) }
+                        }
+                        if clipped.hiddenLines > 0 {
+                          add(
+                            "\n… 前面省略 \(clipped.hiddenLines) 行 …\n" + clipped.preview + "\n",
+                            mono, name == "stderr" ? .systemRed : .labelColor)
+                        } else {
+                          add(
+                            "\n… 已截取尾部预览 …\n" + clipped.preview + "\n",
+                            mono, name == "stderr" ? .systemRed : .labelColor)
+                        }
+                      } else {
+                        add(
+                          "\n" + value + "\n", mono, name == "stderr" ? .systemRed : .labelColor)
+                      }
+                    } else {
+                      add("\n" + value + "\n", mono, .labelColor)
+                    }
                   }
                   if step["childRun"] != .null {
                     for line in step.childSummaryLines {

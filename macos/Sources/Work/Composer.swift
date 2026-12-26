@@ -176,6 +176,7 @@ struct Composer: View {
           HStack(spacing: 4) {
             Image(systemName: store.permission == "full" ? "lock.open" : "shield")
               .font(.system(size: 12))
+              .foregroundStyle(store.permission == "full" ? Color.orange : Color.secondary)
             if !compact {
               Text(store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
                 .font(.callout)
@@ -240,6 +241,10 @@ struct Composer: View {
             VStack(alignment: .leading, spacing: 10) {
               if meter.budget > 0 {
                 UsageDetails(context: context)
+                if meter.ratio >= 0.75 {
+                  WorkIssue("上下文接近上限，后续轮次将自动整理压缩历史步骤，或可点击下方「新开干净上下文」。")
+                    .font(.caption)
+                }
               } else {
                 Text(active ? "正在计算上下文用量…" : "暂无上下文用量").foregroundStyle(.secondary)
               }

@@ -283,3 +283,20 @@ extension Turn {
     return (verified, headline, evidence)
   }
 }
+
+extension String {
+  func clippedStepPreview(maxLines: Int = 14, maxChars: Int = 1400) -> (
+    preview: String, hiddenLines: Int, truncated: Bool
+  ) {
+    let lines = split(separator: "\n", omittingEmptySubsequences: false)
+    if lines.count <= maxLines && count <= maxChars {
+      return (self, 0, false)
+    }
+    let tail = lines.suffix(maxLines).joined(separator: "\n")
+    let hidden = max(0, lines.count - maxLines)
+    if tail.count <= maxChars {
+      return (tail, hidden, true)
+    }
+    return (String(tail.suffix(maxChars)), hidden, true)
+  }
+}

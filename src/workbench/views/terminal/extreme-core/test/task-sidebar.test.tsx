@@ -25,7 +25,7 @@ function entry(id: string, title: string, serverId: string): ExtremeWorkspace {
 
 const entries = [entry("w1", "任务一", "s1"), entry("w2", "任务二", "s2")];
 
-function renderRail(onOpenWorkspacePane = vi.fn(), options: Partial<React.ComponentProps<typeof TaskSidebar>> = {}) {
+function renderRail(_unused?: unknown, options: Partial<React.ComponentProps<typeof TaskSidebar>> = {}) {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
   act(() => {
@@ -42,12 +42,11 @@ function renderRail(onOpenWorkspacePane = vi.fn(), options: Partial<React.Compon
         outputStyle="auto"
         onOutputStyleChange={() => undefined}
         hasContext={false}
-        onOpenWorkspacePane={onOpenWorkspacePane}
         {...options}
       />,
     );
   });
-  return { holder, root, onOpenWorkspacePane };
+  return { holder, root };
 }
 
 describe("超能左栏", () => {
@@ -112,8 +111,8 @@ describe("超能左栏", () => {
     }
   });
 
-  it("任务标题独立折叠服务器和会话，工作区仍可访问", () => {
-    const { holder, root, onOpenWorkspacePane } = renderRail();
+  it("任务标题独立折叠服务器和会话，不再显示左下工作区入口", () => {
+    const { holder, root } = renderRail();
     try {
       expect(holder.textContent).toContain("任务一");
       expect(holder.textContent).toContain("任务二");
@@ -129,8 +128,8 @@ describe("超能左栏", () => {
       act(() => heading.click());
       expect(holder.querySelectorAll('[role="option"]')).toHaveLength(2);
 
-      act(() => holder.querySelector<HTMLButtonElement>('[data-testid="rail-pane-files"]')!.click());
-      expect(onOpenWorkspacePane).toHaveBeenCalledWith("files");
+      expect(holder.querySelector('[data-testid="workspace-menu-toggle"]')).toBeNull();
+      expect(holder.querySelector('[data-testid="rail-pane-files"]')).toBeNull();
     } finally {
       act(() => root.unmount());
       holder.remove();
@@ -243,14 +242,14 @@ describe("超能左栏", () => {
     }
   });
 
-  it("收起任务侧栏后仍可打开工作区，管理菜单独立显示", () => {
+  it("收起任务侧栏后管理菜单独立显示", () => {
     const { holder, root } = renderRail();
     try {
       expect(holder.querySelector('[aria-label="收起侧栏"]')).toBeNull();
       act(() => useExtremeStore.getState().setRailCollapsed(true));
       const aside = holder.querySelector("aside")!;
       expect(aside.getAttribute("data-collapsed")).toBe("true");
-      expect(aside.querySelector('[data-testid="rail-pane-files"]')).not.toBeNull();
+      expect(aside.querySelector('[data-testid="rail-pane-files"]')).toBeNull();
       expect(aside.querySelector('nav[aria-label="管理"]')).toBeNull();
     } finally {
       act(() => root.unmount());
@@ -481,9 +480,8 @@ describe("超能左栏", () => {
     }
   });
 
-  it("保留状态筛选、工作区快捷菜单、历史操作与服务器快捷新建", () => {
+  it("保留状态筛选、历史操作与服务器快捷新建", () => {
     const onOpenHistory = vi.fn();
-    const onOpenWorkspacePane = vi.fn();
     const onNewOnServer = vi.fn();
     const holder = document.body.appendChild(document.createElement("div"));
     const root = createRoot(holder);
@@ -507,11 +505,6 @@ describe("超能左栏", () => {
             hasContext={false}
             onOpenHistory={onOpenHistory}
             onNewOnServer={onNewOnServer}
-            onOpenWorkspacePane={onOpenWorkspacePane}
-            activePaneTab="logs"
-            paneShown
-            pendingChanges={3}
-            logLive
           />,
         );
       });
@@ -531,18 +524,7 @@ describe("超能左栏", () => {
       expect(holder.textContent).toContain("任务一");
       expect(holder.textContent).toContain("任务二");
 
-      // 工作区快捷菜单：高亮当前日志面板、展示变更待确认角标、支持折叠
-      const logsShortcut = holder.querySelector<HTMLButtonElement>('[data-testid="rail-pane-logs"]')!;
-      expect(logsShortcut.getAttribute("aria-pressed")).toBe("true");
-      const changesShortcut = holder.querySelector<HTMLButtonElement>('[data-testid="rail-pane-changes"]')!;
-      expect(changesShortcut.textContent).toContain("3");
-      act(() => changesShortcut.click());
-      expect(onOpenWorkspacePane).toHaveBeenCalledWith("changes");
-
-      const wsToggle = holder.querySelector<HTMLButtonElement>('[data-testid="workspace-menu-toggle"]')!;
-      act(() => wsToggle.click());
-      expect(wsToggle.getAttribute("aria-expanded")).toBe("false");
-      expect(holder.querySelector('[data-testid="rail-pane-logs"]')).toBeNull();
+      expect(holder.querySelector('[data-testid="workspace-menu-toggle"]')).toBeNull();
 
       // 任务上下文菜单包含「在此服务器新建任务」并触发回调
       const menuButtons = holder.querySelectorAll<HTMLButtonElement>('[aria-label="会话操作"]');

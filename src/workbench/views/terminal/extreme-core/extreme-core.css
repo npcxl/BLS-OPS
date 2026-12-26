@@ -1,9 +1,5 @@
 .extreme-core {
-  background: linear-gradient(
-    180deg,
-    rgb(var(--shell) / var(--shell-top-alpha)) 0%,
-    rgb(var(--shell) / var(--shell-bottom-alpha)) 100%
-  );
+  background: transparent;
   isolation: isolate;
 }
 
@@ -17,7 +13,7 @@
   cursor: not-allowed;
 }
 
-:root[data-material="solid"] .extreme-core { background: rgb(var(--shell)); }
+:root[data-material="solid"] .extreme-core { background: transparent; }
 
 :root[data-theme="light"] .app-shell:is([data-extreme-appearance="gradient"], [data-extreme-appearance="eye-comfort"]) .extreme-core {
   background: transparent;
@@ -176,19 +172,35 @@
 
 .extreme-core .extreme-core-task-rail,
 .extreme-core[data-welcome="true"] .extreme-core-task-rail {
-  background: rgb(var(--fg) / .026);
+  background: transparent;
   border-color: transparent;
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 
+.extreme-core-content {
+  background: rgb(var(--content));
+  border-top-left-radius: var(--radius-panel);
+  border-top: 1px solid var(--hairline);
+  border-left: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
+/* 管理页 / 安全中心 / 自动化自带左侧栏或内容卡片，外层不再重复画底色和第二层圆角边框。 */
+.extreme-core .extreme-core-row[data-managing="true"] .extreme-core-content,
+.extreme-core .extreme-core-row[data-managing="true"] .extreme-core-main {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
 .extreme-core[data-welcome="false"] .extreme-core-remote-rail {
-  background: rgb(var(--surface-1));
+  background: rgb(var(--content));
 }
 
 :root[data-theme="light"] .extreme-core[data-welcome="false"] [data-pane-view="split"] {
-  background: rgb(var(--surface-1));
+  background: rgb(var(--content));
 }
 
 .extreme-core-background {
@@ -246,6 +258,26 @@
 
 .extreme-core-chat-layout {
   container: extreme-chat / inline-size;
+}
+
+/* 底部柔化渐隐：正文从输入框上方柔和淡出，呼应顶部 iOS 渐隐。 */
+.extreme-core-chat-layout::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 14;
+  height: 24px;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    rgb(var(--content)) 0%,
+    rgb(var(--content) / 0.72) 48%,
+    rgb(var(--content) / 0) 100%
+  );
+}
+
+.extreme-core[data-welcome="true"] .extreme-core-chat-layout::after {
+  display: none;
 }
 
 /* iOS 风格顶部渐隐：固定在聊天滚动区顶部，覆盖正文与时间轴，不拦截指针与文本选择。 */
@@ -450,13 +482,14 @@
   -webkit-user-select: text;
 }
 .extreme-core-message-user {
-  /* Codex 风格：对称大圆角柔和中性气泡，无尖角、无厚边框，不抢正文焦点。 */
-  background: var(--extreme-user-bubble, rgb(var(--fg) / .055));
+  /* 反重力风格：轻盈白纸浮卡气泡，细发丝描边与极柔和投影，不抢正文焦点。 */
+  background: rgb(var(--content));
   color: var(--extreme-user-text, rgb(var(--fg)));
   border: 1px solid var(--hairline);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.015);
   max-width: min(82%, 42rem);
   padding: 9px 15px;
-  border-radius: 12px;
+  border-radius: 14px;
   font-size: 14px;
   line-height: 1.65;
   white-space: pre-wrap;
@@ -467,8 +500,9 @@
   box-sizing: border-box;
 }
 :root[data-theme="dark"] .extreme-core-message-user {
-  background: rgb(var(--fg) / .075);
-  border-color: var(--hairline);
+  background: rgb(var(--surface-2));
+  border-color: rgb(255 255 255 / 0.07);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.22);
 }
 .extreme-core-message-reply {
   width: 100%;
@@ -717,14 +751,18 @@
   width: 100%;
   min-width: 0;
   border: 1px solid var(--hairline);
-  border-radius: 12px;
-  background: rgb(var(--surface-1) / 0.96);
-  box-shadow: 0 6px 22px -10px rgb(0 0 0 / 0.14);
-  padding: 15px 18px;
+  border-radius: 14px;
+  background: rgb(var(--fg) / 0.022);
+  box-shadow: none;
+  padding: 14px 16px;
+}
+:root[data-theme="dark"] .extreme-core-question {
+  background: rgb(var(--fg) / 0.03);
 }
 .extreme-core-question-answered {
-  border-color: rgb(var(--accent) / 0.28);
-  background: rgb(var(--accent) / 0.045);
+  border-color: var(--hairline);
+  background: rgb(var(--fg) / 0.022);
+  padding: 10px 14px;
   box-shadow: none;
 }
 
@@ -849,8 +887,8 @@
   word-spacing: .045em;
   width: 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 8px;
+  min-height: 26px;
+  padding: 3px 6px;
   border-radius: 8px;
   color: rgb(var(--fg-muted));
   font-size: 12.5px;
@@ -934,8 +972,8 @@
   max-height: 200px;
   overflow: auto;
   padding: 7px 10px;
-  border-radius: 6px;
-  background: rgb(var(--fg) / .035);
+  border-radius: 8px;
+  background: rgb(var(--fg) / .028);
   color: rgb(var(--fg));
   font-family: var(--font-command-output, var(--font-mono));
   font-size: 12px;

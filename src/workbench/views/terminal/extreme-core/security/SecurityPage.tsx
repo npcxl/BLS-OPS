@@ -85,7 +85,7 @@ export function SecurityPage({ center, onChat, onAddServer }: {
   };
   const width = "mx-auto w-full max-w-[940px] px-7 max-[680px]:px-4";
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-13 text-fg">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-panel border-l border-t border-hairline bg-content text-13 text-fg">
       <header className={cn(width, "shrink-0 pt-5")}>
         <div className="flex flex-wrap items-center gap-2">
           {selected || event ? <nav className="mr-auto flex min-w-0 flex-wrap items-center gap-1 text-13 text-fg-muted">

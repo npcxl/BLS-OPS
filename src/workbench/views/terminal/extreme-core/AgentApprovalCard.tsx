@@ -234,8 +234,8 @@ export function AgentApprovalCard({
     >
       <div
         className={cn(
-          "extreme-core-column mx-auto w-full min-w-0 overflow-hidden rounded-xl border bg-surface-1/95 text-fg shadow-[0_6px_24px_-10px_rgb(0_0_0/0.18)] backdrop-blur-sm",
-          danger ? "border-danger/45" : "border-line/70",
+          "extreme-core-column mx-auto w-full min-w-0 overflow-hidden rounded-[14px] border bg-fg/[0.025] text-fg",
+          danger ? "border-danger/35" : "border-hairline",
         )}
       >
         <div className="px-4 pb-3 pt-3.5">
@@ -260,20 +260,20 @@ export function AgentApprovalCard({
                 </span>
               )}
               {approval.server && (
-                <span className="rounded-full bg-surface-2 px-1.5 py-0.5 text-fg-muted">
+                <span className="px-1 text-fg-subtle">
                   {approval.server}
                 </span>
               )}
               {pending && (
                 noTimeout ? (
-                  <span className="rounded-full bg-surface-2 px-1.5 py-0.5 text-fg-subtle">
+                  <span className="px-1 text-fg-subtle">
                     {t("不超时")}
                   </span>
                 ) : (
                   <span
                     className={cn(
-                      "rounded-full bg-surface-2 px-1.5 py-0.5 tabular-nums",
-                      remaining <= 60 ? "bg-danger/12 text-danger" : "text-fg-subtle",
+                      "px-1 tabular-nums",
+                      remaining <= 60 ? "rounded-full bg-danger/12 px-1.5 py-0.5 text-danger" : "text-fg-subtle",
                     )}
                     title={t("超时后任务将停止")}
                   >
@@ -292,18 +292,18 @@ export function AgentApprovalCard({
           {commandPreview}
           {previewShell && (
             <code dir="ltr" data-approval-command
-              className="ml-8 mt-2 block w-[calc(100%-2rem)] select-text truncate rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg-muted">
+              className="ml-8 mt-2 block w-[calc(100%-2rem)] select-text truncate rounded-[8px] border border-hairline bg-content px-2.5 py-1.5 font-mono text-11 text-fg-muted">
               {approval.command.trim().replace(/\r?\n/g, " ↵ ")}
             </code>
           )}
           {!commandPreview && approval.tool !== "write_file" && danger && !expanded && (
-            <pre className="ml-8 mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">
+            <pre className="ml-8 mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-[8px] border border-hairline bg-content px-2.5 py-1.5 font-mono text-11 text-fg">
               {approval.command}
             </pre>
           )}
           {/* 写文件只展示目标路径与 Diff，危险操作保留完整命令。 */}
           {approval.tool === "write_file" && approval.path && (
-            <div className="ml-8 mt-2 flex items-center gap-2 rounded-lg border border-line/55 bg-surface-2/60 px-2.5 py-1.5 font-mono text-11 text-fg">
+            <div className="ml-8 mt-2 flex items-center gap-2 rounded-[8px] border border-hairline bg-content px-2.5 py-1.5 font-mono text-11 text-fg">
               <span className="min-w-0 flex-1 truncate" title={approval.path}>
                 {approval.path}
               </span>
@@ -319,7 +319,7 @@ export function AgentApprovalCard({
         </div>
 
         {expanded && (
-          <div id={detailsId} className="mx-4 mb-2.5 space-y-1.5 rounded-xl border border-line/50 bg-surface-2/60 px-3 py-2.5 text-11">
+          <div id={detailsId} className="mx-4 mb-2.5 space-y-1.5 rounded-[10px] border border-hairline bg-content px-3 py-2.5 text-11">
             {goal?.trim() && (
               <p className="break-words text-fg-muted">{t("目标")}：{goal}</p>
             )}
@@ -368,7 +368,7 @@ export function AgentApprovalCard({
         )}
 
         {confirmationField}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line/45 bg-surface-2/40 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-hairline px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <button
               type="button"

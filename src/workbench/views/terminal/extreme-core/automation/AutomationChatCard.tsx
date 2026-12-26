@@ -36,7 +36,7 @@ export function AutomationChatCard({ message }: { message: ExtremeMessage }) {
   // A receipt follows the scheduler. Pending edits keep their original revision for conflict checks.
   const followsJob = !card?.preview || (card.preview.action === "view" && card.preview.original?.status !== "draft");
   const preview = saved && followsJob ? asPreview(saved) : card?.preview;
-  const panel = "w-full min-w-0 max-w-[34rem] space-y-3 rounded-2xl border border-line bg-content p-3.5 text-13 leading-5 shadow-sm";
+  const panel = "w-full min-w-0 max-w-[34rem] space-y-3 rounded-[14px] border border-hairline bg-fg/[0.022] p-3.5 text-13 leading-5";
   if (card?.methodQuestion) {
     const choose = (answer: string, work: boolean) => {
       const state = useExtremeStore.getState();
@@ -207,7 +207,7 @@ export function AutomationChatCard({ message }: { message: ExtremeMessage }) {
     ) : !receipt && !running && <>
       {preview.changed === false && !action && <p className="text-12 text-fg-muted">{t("未识别到字段变化，请在编辑器中核对。")}</p>}
       {history && <p className="text-12 text-fg-muted">{t("重新安排将新建任务，原记录保持不变。")}</p>}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         {hint && !card?.unresolved && !(site && !spec.target) && <span className="text-12 text-fg-muted">{hint}</span>}
         {card && !original && !preview.clarify && !action &&
           <Button size="sm" variant="secondary" onClick={() => void controller.saveChatDraft(card)}>{t("加入自动化任务")}</Button>}

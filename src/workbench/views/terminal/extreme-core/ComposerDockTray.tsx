@@ -473,7 +473,7 @@ export function ComposerDockTray({
           aria-label={t("任务说明")}
           data-testid="dock-plan-notes-popover"
           aria-modal={onMac() || undefined}
-          className={onMac() ? "w-[min(380px,94vw)] p-3" : "absolute bottom-full right-0 z-30 mb-1.5 w-[min(380px,calc(100%-8px))] rounded-xl border border-line/60 bg-surface-1/95 p-3 shadow-lg backdrop-blur-md"}
+          className={onMac() ? "w-[min(380px,94vw)] p-3" : "absolute bottom-full right-0 z-30 mb-1.5 w-[min(380px,calc(100%-8px))] rounded-[14px] border border-[var(--hairline-strong)] bg-surface-1 p-3 shadow-[0_8px_28px_-8px_rgb(15_23_42/0.18)]"}
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-11 font-medium text-fg">
@@ -513,12 +513,12 @@ export function ComposerDockTray({
         </DialogHost>
       )}
       <div
-        className="extreme-core-queue-tray overflow-hidden rounded-xl border border-line/55 bg-surface-1/95 backdrop-blur-md"
+        className="extreme-core-queue-tray overflow-hidden rounded-[14px] border border-[var(--hairline-strong)] bg-surface-1"
         data-testid="composer-dock-tray"
         data-active-tab={effectiveTab ?? "none"}
       >
         {showBody && effectiveTab === "plan" && deployment && (
-          <div role="region" aria-label={t("部署计划")} data-testid="dock-plan-body" className="border-b border-line/45">
+          <div role="region" aria-label={t("部署计划")} data-testid="dock-plan-body" className="border-b border-hairline">
             <div className="max-h-[min(30vh,216px)] overflow-auto px-2.5 py-2">
               <TaskSteps key={deployment.taskId} steps={deployment.steps} />
             </div>
@@ -532,7 +532,7 @@ export function ComposerDockTray({
         )}
         {showBody && effectiveTab === "plan" && planCard && outline && (
           <div
-            className="border-b border-line/45"
+            className="border-b border-hairline"
             role="region"
             aria-label={t("任务列表")}
             data-testid="dock-plan-body"
@@ -598,7 +598,7 @@ export function ComposerDockTray({
 
         {showBody && effectiveTab === "queue" && (
           <div
-            className="border-b border-line/45"
+            className="border-b border-hairline"
             role="region"
             aria-label={t("队列消息")}
             data-testid="send-queue-panel"
@@ -757,7 +757,7 @@ export function ComposerDockTray({
 
         {showBody && effectiveTab === "changes" && canExpandChanges && (
           <div
-            className="border-b border-line/45"
+            className="border-b border-hairline"
             role="region"
             aria-label={t("变更文件")}
             data-testid="dock-changes-body"

@@ -85,12 +85,12 @@ export function SidebarMenuSection({ title, icon, open, count, onOpen }: {
   return (
     <button type="button" onClick={onOpen} aria-current={open ? "page" : undefined}
       className={cn(
-        "mx-2 mb-2 flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-13 text-fg-muted hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent",
-        open && "bg-fg/[0.075] text-fg",
+        "mx-2 mb-0.5 flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[8px] px-2 text-left text-[12.5px] text-fg-muted transition-colors hover:bg-fg/[0.055] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent",
+        open && "bg-fg/[0.08] font-medium text-fg",
       )}>
-      <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">{icon}</span>
+      <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center text-fg-subtle">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      <span className="min-w-5 rounded-full bg-fg/[0.06] px-1.5 text-center text-11 tabular-nums">{count}</span>
+      <span className="min-w-4 text-right text-11 tabular-nums text-fg-subtle">{count}</span>
     </button>
   );
 }
@@ -102,14 +102,14 @@ export function TaskSectionHeading({ section, fold }: {
   const { t } = useTranslation();
   const pinned = section === "pinned";
   return (
-    <li className="mt-4 first:mt-0">
+    <li className="mt-3 first:mt-1.5">
       <h2>
         <button
           type="button"
           data-testid={pinned ? "task-pinned-header" : "task-group-toggle"}
           aria-expanded={!fold.folded}
           onClick={() => fold.change(!fold.folded)}
-          className="group/section flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-12 font-medium text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+          className="group/section flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-11 font-medium text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-2 focus-visible:outline-accent"
         >
           <span>{pinned ? t("置顶") : t("任务")}</span>
           <SectionChevron folded={fold.folded} />
@@ -141,7 +141,7 @@ export function ServerFolderRow({ database, engine, label, expanded, onToggle, r
         data-db-engine={engine}
         title={engine ? engineLabel(engine) + " · " + label : undefined}
         className={cn(
-          "group/folder flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-12 text-fg-muted transition-colors hover:bg-fg/[0.055] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent",
+          "group/folder flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[7px] px-2 text-left text-12 text-fg-muted transition-colors hover:bg-fg/[0.05] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent",
           onNew && "pr-7",
         )}
       >

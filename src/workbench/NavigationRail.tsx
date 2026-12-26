@@ -94,14 +94,14 @@ function RailButton({
       aria-current={active ? "page" : undefined}
       aria-expanded={expanded}
       className={cn(
-        "group relative flex h-10 w-10 items-center justify-center rounded-card outline-none transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+        "group relative flex h-9 w-9 items-center justify-center rounded-[9px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-accent",
         // 悬停轻填充、激活对齐标签与下拉控件的 9% 阶梯，层级清晰。
         active
           ? "bg-fg/[0.09] text-fg"
           : "text-fg-subtle hover:bg-fg/[0.055] hover:text-fg",
       )}
     >
-      <Icon size={19} className="transition-transform duration-200 group-hover:scale-110" color="currentColor" />
+      <Icon size={17} className="transition-transform duration-150 group-hover:scale-105" color="currentColor" />
       {!mac && !hideTooltip && <span aria-hidden="true" className="ops-tooltip pointer-events-none absolute left-[calc(100%+6px)] z-50 whitespace-nowrap rounded-control border border-hairline-strong bg-overlay px-2.5 py-1 text-11 text-fg opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
         {label}
       </span>}
@@ -140,7 +140,7 @@ export function PrimaryNavigationRail<T extends string>({
 }) {
   return (
     <nav data-mac-rail={onMac() ? "" : undefined}
-      className="relative z-30 flex w-[52px] shrink-0 flex-col items-center gap-1 py-2"
+      className="relative z-30 flex w-[52px] shrink-0 flex-col items-center gap-0.5 py-1.5"
       aria-label={label}
     >
       {items.map((item) =>

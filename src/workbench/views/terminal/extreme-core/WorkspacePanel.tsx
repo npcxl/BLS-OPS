@@ -90,7 +90,7 @@ function isNewTab(id: WorkspacePane): id is NewWorkspaceTab {
 
 export function WorkspacePanel({
   sessionId,
-  serverName,
+  serverName: _serverName,
   hasServiceTarget,
   sideChat,
   sql,
@@ -486,18 +486,18 @@ export function WorkspacePanel({
          * 让开它，宽度由 rail 的 CSS 变量决定（收起 48 / 窄屏 168 / 常规 216）。
          */
         view === "expanded"
-          ? "extreme-core-pane-expanded pointer-events-auto absolute inset-y-0 right-0 z-30 isolate flex flex-col overflow-hidden bg-surface-1"
+          ? "extreme-core-pane-expanded pointer-events-auto absolute inset-y-0 right-0 z-30 isolate flex flex-col overflow-hidden bg-content"
           : overlay
-            ? "absolute inset-y-0 right-0 z-30 isolate border-l border-line/70 bg-surface-1 shadow-2xl"
+            ? "absolute inset-y-0 right-0 z-30 isolate border-l border-hairline-strong bg-content shadow-2xl"
             /*
-             * 与普通模式的「远程文件」面板一致：只保留一条 `border-l`，
+             * 与普通模式的「远程文件」面板一致：只保留一条发丝线 `border-hairline`，
              * 拖拽手柄是一条 5px 的透明感应带，hover 时染 accent，不再画
              * 第二条线或 ↔ 图标。
              *
              * `isolate` 把面板内部的 sticky / 下拉 / 手柄 z-index 关在自己的
              * 层叠上下文里，不再盖到聊天、输入框或标签栏上。
              */
-            : "relative z-30 isolate shrink-0 border-l border-line bg-surface-1",
+            : "relative z-30 isolate shrink-0 border-l border-hairline bg-content",
       )}
       style={view === "expanded" ? undefined : { width }}
     >
@@ -575,28 +575,8 @@ export function WorkspacePanel({
       )}
 
       {view !== "expanded" && (
-        <>
-          {/*
-           * 顶部一行：服务器名 · 固定入口图标 · 展开 / 收起。
-           *
-           * 固定入口原来挂在标签行右侧，
-           * 把标签挤得只剩一小截；移到「展开」左边后，标签行整行留给标签，
-           * 展开也只留图标（文字放 tooltip）。
-           */}
-          <div className="extreme-core-pane-toolbar flex h-[var(--page-toolbar-height)] shrink-0 items-center gap-1 px-2">
-            <span className="min-w-0 flex-1 truncate text-12 text-fg-muted" title={serverName}>
-              {serverName || t("未关联服务器")}
-            </span>
-            {paneTrailing}
-            {view === "split" ? (
-              <ToolbarIcon label={t("展开视图")} icon={Maximize2} onClick={onExpand} />
-            ) : (
-              <ToolbarIcon label={t("返回分栏")} icon={ChevronsLeft} onClick={onRestore} />
-            )}
-            <ToolbarIcon label={t("收起右栏")} icon={X} onClick={onCollapse} />
-          </div>
-
-          <div className="extreme-core-pane-tabs px-2">
+        <div className="extreme-core-pane-toolbar flex h-[38px] shrink-0 items-center gap-1 pl-2 pr-1.5">
+          <div className="extreme-core-pane-tabs min-w-0 flex-1 overflow-x-auto">
             <PaneTabBar
               tabs={items}
               value={activeId}
@@ -605,7 +585,14 @@ export function WorkspacePanel({
               trailing={addTab}
             />
           </div>
-        </>
+          {paneTrailing}
+          {view === "split" ? (
+            <ToolbarIcon label={t("展开视图")} icon={Maximize2} onClick={onExpand} />
+          ) : (
+            <ToolbarIcon label={t("返回分栏")} icon={ChevronsLeft} onClick={onRestore} />
+          )}
+          <ToolbarIcon label={t("收起右栏")} icon={X} onClick={onCollapse} />
+        </div>
       )}
 
       {/* `min-w-0 overflow-hidden`：长路径 / 长文件名只能在自己的区域截断，不能撑宽右栏。 */}

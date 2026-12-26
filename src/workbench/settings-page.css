@@ -1,5 +1,5 @@
 .settings-page .settings-layout { display:flex; flex:1; min-width:0; min-height:0; overflow:hidden; }
-.settings-page .settings-navigation { width:240px; max-width:42%; flex-shrink:0; overflow-y:auto; padding:25px 12px; background:rgb(var(--fg)/.026); }
+.settings-page .settings-navigation { width:240px; max-width:42%; flex-shrink:0; overflow-y:auto; padding:25px 12px; background:transparent; }
 .settings-page .settings-navigation-heading { margin:0 12px 20px; overflow-wrap:anywhere; font-size:20px; font-weight:600; letter-spacing:-.4px; color:rgb(var(--fg)); }
 .settings-page .settings-navigation--picker { display:flex; min-height:0; flex-direction:column; overflow:hidden; }
 .settings-page .settings-navigation nav { display:flex; flex-direction:column; gap:4px; }
@@ -11,6 +11,16 @@
 .settings-page .settings-nav-item:focus-visible { outline:2px solid rgb(var(--accent)/.7); outline-offset:-2px; }
 .settings-page .settings-nav-divider { margin-top:18px; }
 .settings-page .settings-detail { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
+.extreme-core .settings-page { background:transparent; }
+.extreme-core .settings-page .settings-navigation { width:240px; max-width:42%; padding:14px 8px; background:transparent; scrollbar-width:thin; scrollbar-color:rgb(var(--line-strong)/.45) transparent; }
+.extreme-core .settings-page .settings-navigation-heading { margin:0 8px 12px; font-size:15px; font-weight:600; letter-spacing:-.2px; }
+.extreme-core .settings-page .settings-navigation nav { gap:2px; }
+.extreme-core .settings-page .settings-nav-item { min-height:32px; gap:8px; padding:6px 10px; border-radius:8px; font-size:12.5px; line-height:1.4; }
+.extreme-core .settings-page .settings-nav-item:hover { background:rgb(var(--fg)/.055); color:rgb(var(--fg)); }
+.extreme-core .settings-page .settings-nav-item[aria-current="page"] { background:rgb(var(--fg)/.085); color:rgb(var(--fg)); font-weight:500; }
+.extreme-core .settings-page .settings-detail { background:rgb(var(--content)); border-top-left-radius:var(--radius-panel); border-top:1px solid var(--hairline); border-left:1px solid var(--hairline); }
+.extreme-core .settings-page .settings-detail > .page-header { padding:16px 24px 10px; }
+.extreme-core .settings-page .settings-detail .page-title { font-size:16px; font-weight:600; letter-spacing:-.015em; }
 .settings-page .settings-detail > .page-header { flex-shrink:0; }
 .settings-page .settings-release-entry { display:flex; flex-direction:column; align-items:flex-start; gap:15px; padding:24px 0; }
 .settings-page .settings-release-icon { display:grid; place-items:center; width:58px; height:58px; border-radius:17px; background:rgb(var(--accent)/.07); color:rgb(var(--accent)); }
@@ -37,6 +47,6 @@
 .settings-ai-form .text-11 { font-size:12px; }
 .settings-ai-modal h2 { font-size:15px; }
 
-@media(max-width:850px) { .settings-page .settings-navigation { width:190px; padding:20px 9px; } .settings-page .settings-nav-item { gap:8px; padding-inline:10px; } }
-@media(max-width:560px) { .settings-page .settings-navigation { width:145px; padding-inline:7px; } .settings-page .settings-nav-item { font-size:12px; gap:7px; } }
+@media(max-width:850px) { .settings-page .settings-navigation, .extreme-core .settings-page .settings-navigation { width:190px; padding:12px 6px; } .settings-page .settings-nav-item { gap:8px; padding-inline:10px; } }
+@media(max-width:560px) { .settings-page .settings-navigation, .extreme-core .settings-page .settings-navigation { width:145px; padding-inline:6px; } .settings-page .settings-nav-item { font-size:12px; gap:7px; } }
 @media(prefers-reduced-motion:reduce) { .settings-page .settings-nav-item { transition:none; } }

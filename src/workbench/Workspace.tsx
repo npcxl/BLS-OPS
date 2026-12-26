@@ -17,7 +17,7 @@ export function Workspace() {
   return (
     <main
       data-ops-workspace=""
-      className="relative m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-panel bg-content"
+      className="relative m-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-panel border-l border-t border-hairline bg-content"
     >
       {/* 连接光条只覆盖右侧内容区顶部（`main` 是 relative，光条 absolute 定位）。 */}
       <ConnectionProgressBar />

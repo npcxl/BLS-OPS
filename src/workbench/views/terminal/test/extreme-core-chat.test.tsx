@@ -3444,7 +3444,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     expect(sendButton().getAttribute("aria-label")).toBe("发送");
     expect(composer.querySelector('button[aria-label="添加文件与引用来源"]')).toBeTruthy();
     expect(composer.querySelector('button[aria-label="权限"]')).toBeTruthy();
-    expect(composer.querySelector('button[aria-label="选择思考强度"]')).toBeTruthy();
+    expect(composer.querySelector('button[aria-label="选择思考强度"]')).toBeNull();
 
     // 模型：默认打开 QuickModelPicker 快捷列表，进入「全部模型与配置…」后是 ChatModelMenu。
     const modelButton = () => composer.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')!;
@@ -3484,14 +3484,8 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     expect(useExtremeStore.getState().chatPrefs.providerId).toBe("p2");
     expect(modelButton().textContent).toContain("Qwen-Max");
 
-    // 没有声明思考强度的模型：弹层说明原因，不再显示一根动不了的滑杆。
-    const qwenEffortButton = composer.querySelector<HTMLButtonElement>('button[aria-label="选择思考强度"]')!;
-    await act(async () => qwenEffortButton.click());
-    expect(
-      composer.querySelector('[role="dialog"][aria-label="思考强度"]')?.textContent,
-    ).toContain("没有可调的思考强度");
-    expect(composer.querySelector('[role="slider"]')).toBeNull();
-    await act(async () => qwenEffortButton.click());
+    // 思考强度入口已移除，始终使用默认值。
+    expect(composer.querySelector('button[aria-label="选择思考强度"]')).toBeNull();
 
     // 发一条：请求锁定 p2；qwen-max 不支持思考强度，发 null。
     const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
@@ -3533,18 +3527,6 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
       useExtremeStore.getState().modelSettingsByWorkspace[workspaceNow]?.["p:p1"],
     ).toMatchObject({ budget: 600 * 1024 });
 
-    // 思考强度：组件里的滑杆选到最高档（MAX），发送时按模型记住。
-    const effortButton = composer.querySelector<HTMLButtonElement>('button[aria-label="选择思考强度"]')!;
-    await act(async () => effortButton.click());
-    const slider = composer.querySelector<HTMLElement>('[role="slider"]')!;
-    await act(async () => {
-      slider.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-    });
-    expect(effortButton.textContent).toContain("MAX");
-    expect(
-      useExtremeStore.getState().modelSettingsByWorkspace[workspaceNow]?.["p:p1"]?.effort,
-    ).toBe("max");
-
     await act(async () => {
       setValue.call(textarea, "再看一次");
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
@@ -3552,7 +3534,7 @@ it("输入区是官方 Prompt Bar：模型 / 思考强度 / 上下文都在组�
     await act(async () => sendButton().click());
     const second = run.mock.calls[1][0];
     expect(second.providerId).toBe("p1");
-    expect(second.reasoningEffort).toBe("max");
+    expect(second.reasoningEffort).toBeNull();
     expect(second.contextBudget).toBe(600 * 1024);
     await act(async () => finish(snapshot({ taskId: second.taskId, status: "success", content: "好了" })));
     await emitAgent({ taskId: second.taskId, kind: "finished", content: "好了", model: "deepseek-chat" });
@@ -3663,7 +3645,7 @@ it("发送即锁定模型：A 等终端输出时切到 B，A 的请求仍用 A �
     expect(run).toHaveBeenCalledTimes(1);
     const request = run.mock.calls[0][0];
     expect(request.providerId).toBe("pa");
-    expect(request.reasoningEffort).toBe("low");
+    expect(request.reasoningEffort).toBeNull();
     expect(request.planRequired).toBe(false);
     expect(request.contextBudget).toBe(600 * 1024);
     // 回复语言是独立偏好：设置为英文时请求带 en，而不是只跟界面语言。
@@ -4248,8 +4230,8 @@ it("MAX：任务列表与阶段标题一致，点击计划定位，同组重复�
     await submit(holder, "把站点部署到 nginx");
 
     const request = run.mock.calls[0][0];
-    // MAX 只控制思考强度，是否制定计划由 AI 判断。
-    expect(request.reasoningEffort).toBe("max");
+    // 思考强度已固定为默认，不再下发 reasoningEffort。
+    expect(request.reasoningEffort).toBeNull();
     expect(request.planRequired).toBe(false);
     const taskId = request.taskId;
 

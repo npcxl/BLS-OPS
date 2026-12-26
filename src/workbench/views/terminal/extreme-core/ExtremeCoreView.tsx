@@ -3379,7 +3379,7 @@ export function ExtremeCoreView() {
             }}
           />
         </div>
-        <div className="extreme-core-workspace relative m-2 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[12px] bg-content">
+        <div className="extreme-core-workspace relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-transparent">
           <TaskSidebar
             chatAction={workActions.sidebar}
             onChatActionHandled={() => workActions.setSidebar(undefined)}
@@ -3463,32 +3463,6 @@ export function ExtremeCoreView() {
                 void enterExtremeForServer(target, { newWorkspace: true });
               }
             }}
-            databaseMenu={database && {
-              tab: database.pane,
-              redis: database.redis,
-              listening: database.listening,
-              open: (tab) => {
-                setSidebarPreview(false);
-                setMainView(null);
-                if (!mainView && paneShown && database.pane === tab) collapsePane();
-                else database.openPane(tab);
-              },
-            }}
-            onOpenWorkspacePane={databaseOpen ? undefined : (tab) => {
-              setSidebarPreview(false);
-              const wasManaging = Boolean(mainView);
-              setMainView(null);
-              if (!wasManaging && paneShown && paneTab === tab) {
-                collapsePane();
-                return;
-              }
-              if (tab === "terminal") openPaneTab("terminal", "manual");
-              else openPaneTab(tab);
-            }}
-            activePaneTab={activeTool}
-            paneShown={paneShown && !automationOpen && !securityOpen}
-            pendingChanges={databaseOpen ? 0 : pendingChangeCount}
-            logLive={!!liveLogIds}
           />
         <div className="extreme-core-content relative flex min-h-0 min-w-0 flex-1">
       {/*
@@ -3580,7 +3554,30 @@ export function ExtremeCoreView() {
               onSelectServer={() => openContentPage("new-task")}
             />
           )}
-          {!toolsInComposer && taskToolsButton && (!databaseOpen || welcome) && (
+          {!databaseOpen && !welcome && (
+            <div
+              data-testid="extreme-canvas-header"
+              className="flex h-[38px] shrink-0 items-center gap-2 pl-4 pr-2.5 text-[12.5px]"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                {(servers.find(item => item.id === serverId)?.name ?? server) && (
+                  <>
+                    <span className="max-w-[180px] shrink-0 truncate text-fg-muted">
+                      {servers.find(item => item.id === serverId)?.name ?? server}
+                    </span>
+                    <span aria-hidden="true" className="shrink-0 text-fg-subtle/60">/</span>
+                  </>
+                )}
+                <span className="min-w-0 truncate font-medium text-fg">
+                  {currentWorkspaceTitle}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {!toolsInComposer && taskToolsButton}
+              </div>
+            </div>
+          )}
+          {!toolsInComposer && taskToolsButton && welcome && (
             <div className="pointer-events-auto absolute right-3 top-2.5 z-20">
               {taskToolsButton}
             </div>
@@ -3911,11 +3908,6 @@ export function ExtremeCoreView() {
             maxRows={welcome ? Math.min(6, composerMaxRows) : composerMaxRows}
             minRows={welcome ? 1 : 2}
             suspended={Boolean(mainView)}
-            mcp={databaseOpen ? undefined : mcpCapabilities}
-            onOpenMcpMarket={() => {
-              setMcpTab("market");
-              openContentPage("mcp");
-            }}
             onManageMcp={databaseOpen ? undefined : () => {
               setMcpTab("connections");
               openContentPage("mcp");

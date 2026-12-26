@@ -150,8 +150,7 @@ export function usePane({ active, workspaceId, setAskError }: PaneDeps) {
     const measure = () => {
       const rail = railRef.current?.clientWidth ?? 0;
       const taskWidth = taskRail?.dataset.floating === "true" ? 0 : taskRail?.clientWidth ?? 0;
-      // The workspace card has an 8px margin on each side.
-      setRoomWidth(Math.max(0, row.clientWidth - rail - taskWidth - 16));
+      setRoomWidth(Math.max(0, row.clientWidth - rail - taskWidth));
     };
     measure();
     if (typeof ResizeObserver === "undefined") {

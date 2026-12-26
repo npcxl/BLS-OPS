@@ -148,11 +148,11 @@ export function QuestionCard({
         data-state="answered"
       >
         <div className="flex items-center gap-2 text-12">
-          <span className="inline-flex items-center gap-1 rounded-full bg-accent/12 px-2 py-0.5 font-medium text-accent">
-            <Check size={11} strokeWidth={2.6} />
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-fg/[0.06] px-2 py-0.5 text-11 font-medium text-fg-muted">
+            <Check size={11} strokeWidth={2.4} />
             {t("已回答")}
           </span>
-          <p className="min-w-0 flex-1 truncate text-13 text-fg-muted" title={question.question}>
+          <p className="min-w-0 flex-1 truncate text-12.5 text-fg-muted" title={question.question}>
             {question.question}
           </p>
         </div>
@@ -162,14 +162,14 @@ export function QuestionCard({
             return (
               <span
                 key={id}
-                className="rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-12 font-medium text-accent"
+                className="rounded-md bg-fg/[0.06] px-2 py-0.5 text-12 font-medium text-fg"
               >
                 {option?.label ?? id}
               </span>
             );
           })}
           {custom && (
-            <span className="rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-12 font-medium text-accent">
+            <span className="rounded-md bg-fg/[0.06] px-2 py-0.5 text-12 font-medium text-fg">
               {t("自定义：{{text}}", { text: custom })}
             </span>
           )}
@@ -237,26 +237,25 @@ export function QuestionCard({
       tabIndex={-1}
       onKeyDown={onCardKeyDown}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-11 text-fg-muted">
-        <div className="flex items-center gap-2">
-          <span className="rounded-md bg-fg/[0.06] px-2 py-0.5 text-11 font-medium text-fg-muted">
-            {question.kind === "single" ? t("单选") : t("多选")}
-          </span>
-          <span className="text-12 text-fg-muted">
-            {busy ? t("提交中…") : t("需要你决定")}
-          </span>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-11 text-fg-subtle">
+        <span>
+          {busy
+            ? t("提交中…")
+            : question.kind === "single"
+              ? t("单选 · 需要你决定")
+              : t("多选 · 需要你决定")}
+        </span>
         {quickKeyCount > 0 && interactive && !busy && (
-          <span className="text-10 text-fg-subtle">
+          <span className="tabular-nums text-11 text-fg-subtle/80">
             {t("按 1–{{n}} 快选", { n: quickKeyCount })}
           </span>
         )}
       </div>
-      <p className="mt-2.5 whitespace-pre-wrap break-words text-[14.5px] font-medium leading-6 text-fg">
+      <p className="mt-1.5 whitespace-pre-wrap break-words text-[14px] font-medium leading-6 text-fg">
         {question.question}
       </p>
 
-      <div className="mt-3 flex flex-col gap-2">
+      <div className="mt-3 overflow-hidden rounded-[10px] border border-hairline bg-content divide-y divide-hairline">
         {question.options.map((option, index) => {
           const selected =
             question.kind === "single"
@@ -272,38 +271,38 @@ export function QuestionCard({
               disabled={!interactive || busy}
               onClick={() => chooseOption(option.id)}
               className={cn(
-                "group flex min-h-11 items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-14 leading-5 transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none",
+                "group flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] leading-5 transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none",
                 selected
-                  ? "border-fg/25 bg-fg/[0.07] text-fg"
-                  : "border-line/55 bg-surface-2/35 text-fg-muted hover:border-line-strong hover:bg-fg/[0.04] hover:text-fg",
-                (!interactive || busy) && "cursor-default opacity-70",
+                  ? "bg-fg/[0.045] text-fg"
+                  : "text-fg-muted hover:bg-fg/[0.025] hover:text-fg",
+                (!interactive || busy) && "cursor-default opacity-65",
               )}
             >
               <span
                 className={cn(
-                  "grid size-4 shrink-0 place-items-center border transition-colors",
+                  "grid size-[15px] shrink-0 place-items-center border transition-colors",
                   question.kind === "single" ? "rounded-full" : "rounded-[4px]",
                   selected
-                    ? "border-accent bg-accent text-surface-1"
+                    ? "border-accent bg-accent text-content"
                     : "border-line-strong group-hover:border-fg-subtle",
                 )}
               >
                 {selected &&
                   (question.kind === "single" ? (
-                    <span className="size-1.5 rounded-full bg-surface-1" />
+                    <span className="size-[5px] rounded-full bg-content" />
                   ) : (
                     <Check size={10} strokeWidth={3} />
                   ))}
               </span>
-              <span className="min-w-0 flex-1 break-words font-medium">{option.label}</span>
+              <span className={cn("min-w-0 flex-1 break-words", selected && "font-medium")}>
+                {option.label}
+              </span>
               {index < 9 && (
                 <kbd
                   aria-hidden="true"
                   className={cn(
-                    "grid size-5 shrink-0 place-items-center rounded-md border font-mono text-10 transition-colors",
-                    selected
-                      ? "border-accent/35 bg-accent/15 text-accent"
-                      : "border-line/65 bg-surface-1/70 text-fg-subtle group-hover:border-line-strong group-hover:text-fg-muted",
+                    "shrink-0 px-1 font-mono text-11 tabular-nums transition-colors",
+                    selected ? "text-fg-muted" : "text-fg-subtle/60 group-hover:text-fg-subtle",
                   )}
                 >
                   {index + 1}
@@ -316,10 +315,8 @@ export function QuestionCard({
         {question.allowCustom && (
           <div
             className={cn(
-              "rounded-xl border px-3.5 py-2.5 transition-colors duration-150 motion-reduce:transition-none",
-              customSelected
-                ? "border-fg/25 bg-fg/[0.07]"
-                : "border-line/65 bg-surface-2/35 hover:border-line-strong",
+              "px-3 py-2 transition-colors duration-150 motion-reduce:transition-none",
+              customSelected ? "bg-fg/[0.045]" : "hover:bg-fg/[0.025]",
             )}
           >
             <button
@@ -329,25 +326,25 @@ export function QuestionCard({
               data-testid="question-custom-toggle"
               disabled={!interactive || busy}
               onClick={chooseCustom}
-              className="flex min-h-6 w-full items-center gap-3 text-left text-14 leading-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="flex min-h-6 w-full items-center gap-2.5 text-left text-[13px] leading-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <span
                 className={cn(
-                  "grid size-4 shrink-0 place-items-center border transition-colors",
+                  "grid size-[15px] shrink-0 place-items-center border transition-colors",
                   question.kind === "single" ? "rounded-full" : "rounded-[4px]",
                   customSelected
-                    ? "border-accent bg-accent text-surface-1"
+                    ? "border-accent bg-accent text-content"
                     : "border-line-strong",
                 )}
               >
                 {customSelected &&
                   (question.kind === "single" ? (
-                    <span className="size-1.5 rounded-full bg-surface-1" />
+                    <span className="size-[5px] rounded-full bg-content" />
                   ) : (
                     <Check size={10} strokeWidth={3} />
                   ))}
               </span>
-              <span className={cn("font-medium", customSelected ? "text-fg" : "text-fg-muted")}>
+              <span className={cn(customSelected ? "font-medium text-fg" : "text-fg-muted")}>
                 {t("自定义回答")}
               </span>
             </button>
@@ -355,10 +352,10 @@ export function QuestionCard({
               <input
                 ref={customRef}
                 data-testid="question-custom"
-                className="mt-2 w-full rounded-lg border border-line/80 bg-surface-1 px-3 py-1.5 text-13 text-fg outline-none transition-colors focus:border-accent/65"
+                className="ml-[25px] mt-1.5 block w-[calc(100%-25px)] rounded-[8px] border border-transparent bg-fg/[0.04] px-2.5 py-1.5 text-[13px] text-fg outline-none transition-colors placeholder:text-fg-subtle focus:border-line-strong focus:bg-content"
                 value={part.draftCustom}
                 disabled={!interactive || busy}
-                placeholder={t("请输入具体内容（不能为空）")}
+                placeholder={t("请输入具体内容…")}
                 onChange={(event) => patch({ draftCustom: event.target.value })}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -378,17 +375,18 @@ export function QuestionCard({
           {part.error}
         </p>
       )}
-      {customSelected && customTrim.length === 0 && (
-        <p className="mt-2 text-12 text-warning">{t("自定义内容不能为空")}</p>
+      {customSelected && part.draftCustom.length > 0 && customTrim.length === 0 && (
+        <p className="mt-1.5 text-11 text-fg-subtle">{t("请输入有效内容")}</p>
       )}
 
-      <div className="mt-3.5 flex flex-wrap items-center justify-end gap-3 border-t border-line/45 pt-3">
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
         <span className="mr-auto text-11 text-fg-subtle">
           {t("回答后 AI 会继续当前任务")}
         </span>
         <Button
           size="sm"
           variant="primary"
+          className="rounded-[8px]"
           data-testid="question-submit"
           disabled={!canSubmit || busy}
           onClick={() => void submit()}

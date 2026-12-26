@@ -78,25 +78,18 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     expect(intro.querySelector("[data-db-engine]")).toBeTruthy();
     expect(Array.from(intro.querySelectorAll("button")).some(b => b.textContent?.includes("打开查询工作区（可选）"))).toBe(true);
     expect(holder.querySelector('aside[aria-label="查询工作区"]')).toBeNull();
-    expect(holder.querySelector('[data-testid="rail-pane-terminal"]')).toBeNull();
-    for (const tab of ["query", "objects", "history", "monitor", "connection"]) {
-      expect(holder.querySelector('[data-testid="rail-pane-' + tab + '"]')?.getAttribute("aria-pressed")).toBe("false");
-    }
     expect(holder.querySelector('.extreme-core-composer-meta [data-testid="sidebar-task-tools"]')).toBeNull();
     const tools = holder.querySelector<HTMLButtonElement>('[data-testid="sidebar-task-tools"]')!;
     await act(async () => tools.click());
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("运维诊断");
     await act(async () => Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "查询历史")!.click());
-    expect(holder.querySelector('[data-testid="rail-pane-history"]')?.getAttribute("aria-pressed")).toBe("true");
-    await click('[data-testid="rail-pane-history"]');
+    expect(state().paneView).not.toBe("hidden");
+    expect(holder.querySelector('aside[aria-label="查询工作区"]')?.textContent).toContain("仅保留本次连接最近 50 条");
+    await click('.extreme-core-intro [aria-expanded="true"]');
+    expect(holder.querySelector('aside[aria-label="查询工作区"]')).toBeNull();
     await click('.extreme-core-intro [aria-expanded="false"]');
     expect(holder.querySelector('aside[aria-label="查询工作区"]')?.textContent).toContain("订单库");
-    expect(holder.querySelector('[data-testid="rail-pane-query"]')?.getAttribute("aria-pressed")).toBe("true");
-    await click('[data-testid="rail-pane-history"]');
-    expect(holder.querySelector('[data-testid="rail-pane-history"]')?.getAttribute("aria-pressed")).toBe("true");
-    await click('[data-testid="rail-pane-history"]');
-    expect(state().paneView).toBe("hidden");
     expect(query).not.toHaveBeenCalled();
     expect(holder.querySelector('[data-db-engine="sqlite"][aria-expanded] svg')).toBeTruthy();
     await click('[data-db-engine="sqlite"][aria-label*="查看连接信息"]');
@@ -115,8 +108,6 @@ it("数据库按连接名进入任务列表，切换服务器和新建同库对�
     const original = '[role="option"][aria-label*="列出表 · 订单库"]';
     await click('[role="option"][aria-label*="查看服务 · ali"]');
     expect(state().sessionId).toBe("ssh-1");
-    expect(holder.querySelector('[data-testid="rail-pane-terminal"]')).toBeTruthy();
-    expect(holder.querySelector('[data-testid="rail-pane-query"]')).toBeNull();
     await click(original);
     expect(state().sessionId).toBeNull();
     expect(input().value).toBe("草稿");

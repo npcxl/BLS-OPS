@@ -28,12 +28,11 @@ import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { copyTextWithFeedback } from "@/lib/clipboard-feedback";
-import { useExtremeStore, type WorkspacePane } from "@/stores/extreme-store";
+import { useExtremeStore } from "@/stores/extreme-store";
 import type { OutputStyle } from "./chat-context";
 import { dayTime, previewSnippet } from "./format-time";
 import { displayTitle, type ExtremeWorkspace } from "./workspace-history";
 import type { WorkspaceAttention } from "./workspace-attention";
-import { WorkspaceShortcuts, type DatabaseMenu } from "./WorkspaceShortcuts";
 import { ServerFolderRow, TaskSectionHeading, useSectionFold, useServerFolds, type SidebarSection } from "./TaskSidebarGroups";
 
 /** 置顶对话集合（只记 workspaceId，独立持久化，不改后端 schema）。 */
@@ -126,13 +125,7 @@ function TaskSidebarInner({
   securityWatches,
   onOpenSecurity,
   onNewOnDatabase,
-  databaseMenu,
   onNewOnServer,
-  onOpenWorkspacePane,
-  activePaneTab,
-  paneShown = false,
-  pendingChanges = 0,
-  logLive = false,
   preview = false,
   onPreviewEnter,
   onPreviewLeave,
@@ -178,13 +171,6 @@ function TaskSidebarInner({
   /** 在指定服务器上直接新建一条任务。 */
   onNewOnDatabase?: (profileId: string, name: string) => void;
   onNewOnServer?: (serverId: string) => void;
-  /** 快捷打开右侧工作区面板（终端 / 远程文件 / 实时日志 / 文件变更 / 浏览器）。 */
-  onOpenWorkspacePane?: (tab: WorkspacePane) => void;
-  databaseMenu?: DatabaseMenu;
-  activePaneTab?: WorkspacePane | null;
-  paneShown?: boolean;
-  pendingChanges?: number;
-  logLive?: boolean;
   preview?: boolean;
   onPreviewEnter?: () => void;
   onPreviewLeave?: () => void;
@@ -565,15 +551,15 @@ function TaskSidebarInner({
     >
       {!collapsed && (
         <>
-          <div className="flex shrink-0 items-center px-2 pb-3 pt-4">
+          <div className="flex shrink-0 items-center gap-1 px-2 pb-2 pt-2.5">
             <button
               type="button"
               onClick={onNew}
               disabled={busy}
-              className="group flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[16px] font-semibold text-fg transition-colors hover:bg-surface-hover active:bg-fg/[0.085] focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 max-[561px]:gap-1 max-[561px]:px-1 max-[561px]:text-13"
+              className="group flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[9px] border border-hairline-strong bg-content px-2.5 text-left text-[12.5px] font-medium text-fg shadow-[0_1px_2px_rgb(15_23_42/0.04)] transition-[background-color,border-color,box-shadow] hover:border-line-strong hover:bg-surface-1 active:bg-fg/[0.06] focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 max-[561px]:gap-1 max-[561px]:px-1.5 max-[561px]:text-12"
             >
+              <Pencil size={13} className="shrink-0 text-fg-muted transition-colors group-hover:text-fg" />
               <span className="truncate">{t("新聊天")}</span>
-              <Pencil size={16} className="shrink-0 text-fg-muted transition-colors group-hover:text-fg" />
             </button>
             {taskTools}
           </div>
@@ -694,7 +680,7 @@ function TaskSidebarInner({
 
       <ul
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto",
+          "ops-scroll min-h-0 flex-1 overflow-y-auto",
           // 收起时不留左右内边距：48px 减去滚动条后还要放得下 32px 图标。
           collapsed ? "flex flex-col items-center gap-0.5 py-1" : "px-1.5 pb-3",
         )}
@@ -844,8 +830,8 @@ function TaskSidebarInner({
                 }}
                 onContextMenu={menu.onContextMenu(() => items(entry))}
                 className={cn(
-                  "extreme-core-task-item grid h-9 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg pr-7 text-left focus-visible:outline-2 focus-visible:outline-accent",
-                  isPinned ? "pl-3" : "pl-8",
+                  "extreme-core-task-item grid h-8 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-[8px] pr-7 text-left focus-visible:outline-2 focus-visible:outline-accent",
+                  isPinned ? "pl-3" : "pl-7",
                 )}
                 data-active={active ? "true" : undefined}
                 data-pinned={isPinned ? "true" : undefined}
@@ -890,16 +876,6 @@ function TaskSidebarInner({
           );
         })}
       </ul>
-
-      <WorkspaceShortcuts
-        collapsed={collapsed}
-        paneShown={paneShown}
-        onOpenWorkspacePane={onOpenWorkspacePane}
-        activePaneTab={activePaneTab}
-        pendingChanges={pendingChanges}
-        logLive={logLive}
-        database={databaseMenu}
-      />
 
       <ContextMenu {...menu.props} title={t("对话")} />
     </aside>

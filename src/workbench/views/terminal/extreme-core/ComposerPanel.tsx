@@ -29,16 +29,11 @@ import { ComposerMenu } from "./ComposerMenu";
 import { AttachmentSendStatus, type AttachmentSendState } from "./AttachmentSendStatus";
 import { ComposerContextCard } from "./ComposerContextCard";
 import { DraftTextReference } from "./InlineMessageText";
-import { ComposerMcpMenu } from "./view/ComposerMcpMenu";
-import type { McpCapabilityState } from "./view/use-mcp-capabilities";
 import {
   contextOptions,
-  effortTiers,
   effectiveProvider,
   matchBudget,
   modelKey,
-  normalizeEffortChoice,
-  type EffortChoice,
   type ModelSelection,
   type ProviderChoice,
 } from "./model-choice";
@@ -153,9 +148,6 @@ export interface ComposerPanelProps {
   maxRows: number;
   minRows: number;
   suspended?: boolean;
-  /** 下栏的 MCP 能力勾选（内置技能 + 已连接 MCP）。 */
-  mcp?: McpCapabilityState;
-  onOpenMcpMarket?: () => void;
   onManageMcp?: () => void;
 }
 
@@ -298,8 +290,6 @@ export function ComposerPanel({
   maxRows,
   minRows,
   suspended,
-  mcp,
-  onOpenMcpMarket,
   onManageMcp,
 }: ComposerPanelProps) {
   const { t } = useTranslation();
@@ -310,7 +300,6 @@ export function ComposerPanel({
   const provider = effectiveProvider(providers, providerId);
   const freeIds = useFreeIds(provider?.baseUrl);
   const [setup, setSetup] = useState<ProviderSetup | null>(null);
-  const defaultEffortChoice = useExtremeSettingsStore((state) => state.defaultEffort);
   const defaultBudgetChoice = useExtremeSettingsStore((state) => state.defaultBudget);
   const sendShortcut = useExtremeSettingsStore((state) => state.sendShortcut);
   const modKey = modKeyLabel();
@@ -330,7 +319,7 @@ export function ComposerPanel({
     : t("{{primary}} 加入队列 · {{alt}} 立即补充", { primary: primarySendKey, alt: altSendKey });
   const setting = provider
     ? modelSettings[modelKey(provider.id, provider.model, provider.configuredModel)] ?? {
-        effort: defaultEffortChoice,
+        effort: "auto",
         budget: defaultBudgetChoice,
       }
     : undefined;
@@ -342,29 +331,6 @@ export function ComposerPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [provider, providers, catalogRevision],
   );
-
-  // 思考强度：模型支持的档位 + 「默认」（= 不传 reasoning_effort）。
-  const effortChoices = useMemo(() => {
-    const tiers = provider ? effortTiers(provider.efforts) : [];
-    return [
-      { value: "auto" as EffortChoice, label: t("默认") },
-      ...tiers.map((tier) => ({
-        value: tier.value as EffortChoice,
-        label: tier.label === "MAX" ? "MAX" : t(tier.label),
-      })),
-    ];
-  }, [provider, t]);
-  /*
-   * 「MAX」= 该模型实际支持的最高档（对外统一叫 MAX）。
-   *
-   * 旧记录存的 `high` 在只到 high 的模型上也收成 MAX —— 用户选的意图是
-   * "最高"，不是某一路枚举值；planRequired 也按这个选择判定。
-   */
-  const activeEffort: EffortChoice = normalizeEffortChoice(
-    setting?.effort ?? "auto",
-    provider?.efforts ?? [],
-  );
-  const defaultEffort = effortChoices.find((choice) => choice.value === activeEffort)?.label ?? "";
 
   const budgets = provider ? contextOptions(provider.budgets) : [];
   const budget = setting?.budget ? matchBudget(setting.budget, budgets) : null;
@@ -520,7 +486,7 @@ export function ComposerPanel({
   const buildSelection = (): ModelSelection => ({
     providerId: provider?.id ?? providerId,
     model: provider?.model ?? providerModel ?? "",
-    effort: activeEffort,
+    effort: "auto",
     contextBudget: budget,
   });
 
@@ -783,16 +749,7 @@ export function ComposerPanel({
             />
           )}
           afterEffort={reconnectStatus ? null : taskTools}
-          efforts={effortChoices.map((choice) => choice.label)}
-          effortHint={provider?.supportsReasoning
-            ? t("该模型支持思考。服务商未提供可选强度，使用默认值。")
-            : undefined}
-          defaultEffort={defaultEffort}
-          effortValue={defaultEffort}
-          onEffortChange={(label) => {
-            const effort = effortChoices.find((choice) => choice.label === label)?.value;
-            if (effort && provider) onModelSettingChange(modelKey(provider.id, provider.model, provider.configuredModel), { effort });
-          }}
+          efforts={[]}
           busy={busy}
           sendOnModEnter={sendShortcut === "mod-enter"}
           inputDisabled={Boolean(reconnectStatus)}
@@ -812,6 +769,11 @@ export function ComposerPanel({
           feedback={suspended ? null : <OperationFeedback />}
           trailing={
             <>
+              {databasePermissions ?? <PermissionSelect
+                permission={permission}
+                onChange={onPermissionChange}
+                onManage={() => onManagePermissions?.()}
+              />}
               {running && !queueOnly && (
                 <Tooltip
                   label={busySendHint}
@@ -877,82 +839,68 @@ export function ComposerPanel({
         />
         </fieldset>
 
-        <div className="extreme-core-composer-meta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pt-1">
-          <ComposerMenu
-            open={sendModeOpen && !queueOnly && running}
-            onClose={() => setSendModeOpen(false)}
-            anchor={sendModeAnchorRef.current}
-            label={t("执行中发送方式")}
-            opaque
-          >
-            <p className="px-2 pb-1 pt-1.5 text-10 text-fg-subtle">
-              {t("任务执行中，新消息怎么处理")}
-            </p>
-            {(["steer", "queue"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={sendWhileRunning === mode}
-                onClick={() => {
-                  onSendWhileRunningChange(mode);
-                  setSendModeOpen(false);
-                }}
-                className={cn(
-                  "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-11 transition-colors hover:bg-surface-hover",
-                  sendWhileRunning === mode ? "text-accent" : "text-fg-muted",
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "mt-1 size-1.5 shrink-0 rounded-full",
-                    sendWhileRunning === mode ? "bg-accent" : "bg-line-strong",
-                  )}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block">
-                    {mode === "steer" ? t("补充给当前任务") : t("完成后发送")}
-                  </span>
-                  <span className="block text-10 text-fg-subtle">
-                    {mode === "steer"
-                      ? t("下一步开始前生效")
-                      : t("当前任务结束后按顺序发送")}
-                  </span>
-                </span>
-              </button>
-            ))}
-          </ComposerMenu>
-          {databasePermissions ?? <PermissionSelect
-            permission={permission}
-            onChange={onPermissionChange}
-            onManage={() => onManagePermissions?.()}
-          />}
-          {mcp && (
-            <ComposerMcpMenu
-              state={mcp}
-              onOpenMarket={() => onOpenMcpMarket?.()}
-              onManage={() => onManageMcp?.()}
-            />
-          )}
-          {attachmentsForceQueue && (
-            <span
-              role="status"
-              data-testid="extreme-attachments-queue-hint"
-              className="min-w-0 text-10 leading-4 text-fg-muted"
+        <ComposerMenu
+          open={sendModeOpen && !queueOnly && running}
+          onClose={() => setSendModeOpen(false)}
+          anchor={sendModeAnchorRef.current}
+          label={t("执行中发送方式")}
+          opaque
+        >
+          <p className="px-2 pb-1 pt-1.5 text-10 text-fg-subtle">
+            {t("任务执行中，新消息怎么处理")}
+          </p>
+          {(["steer", "queue"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={sendWhileRunning === mode}
+              onClick={() => {
+                onSendWhileRunningChange(mode);
+                setSendModeOpen(false);
+              }}
+              className={cn(
+                "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-11 transition-colors hover:bg-surface-hover",
+                sendWhileRunning === mode ? "text-accent" : "text-fg-muted",
+              )}
             >
-              {t("有附件，将在本轮完成后发送")}
-            </span>
-          )}
-          {emptyPickedWarning && (
-            <span role="status" className="min-w-0 text-10 leading-4 text-warning">
-              {t("自选模式未勾选材料：本次仅发送输入的文字")}
-            </span>
-          )}
-          {/*
-           * 这里不再重复显示「正在停止…」：进度由上方状态行统一说明，
-           * 停止键本身就在右下角（`busy`），同一个状态不必说两遍。
-           */}
-        </div>
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "mt-1 size-1.5 shrink-0 rounded-full",
+                  sendWhileRunning === mode ? "bg-accent" : "bg-line-strong",
+                )}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block">
+                  {mode === "steer" ? t("补充给当前任务") : t("完成后发送")}
+                </span>
+                <span className="block text-10 text-fg-subtle">
+                  {mode === "steer"
+                    ? t("下一步开始前生效")
+                    : t("当前任务结束后按顺序发送")}
+                </span>
+              </span>
+            </button>
+          ))}
+        </ComposerMenu>
+        {(attachmentsForceQueue || emptyPickedWarning) && (
+          <div className="extreme-core-composer-meta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pt-1">
+            {attachmentsForceQueue && (
+              <span
+                role="status"
+                data-testid="extreme-attachments-queue-hint"
+                className="min-w-0 text-10 leading-4 text-fg-muted"
+              >
+                {t("有附件，将在本轮完成后发送")}
+              </span>
+            )}
+            {emptyPickedWarning && (
+              <span role="status" className="min-w-0 text-10 leading-4 text-warning">
+                {t("自选模式未勾选材料：本次仅发送输入的文字")}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

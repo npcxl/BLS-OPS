@@ -31,7 +31,6 @@
   .app-shell:not([data-extreme-appearance="eye-comfort"], [data-extreme-appearance="gradient"]),
 :root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core,
 :root[data-ops-mac="ready"][data-mac-glass="1"] .extreme-core-task-rail:not([data-floating]),
-:root[data-ops-mac="ready"][data-mac-glass="1"] [data-extreme-right-pane][data-pane-view="split"]:not([data-pane-overlay]),
 :root[data-ops-mac="ready"][data-mac-glass="1"] [data-ops-sidebar] {
   background: transparent;
 }
@@ -248,7 +247,7 @@
   box-shadow: none;
 }
 :root[data-platform="mac"] .extreme-core-question :is(
-  button[aria-checked], div:has(> button[aria-checked]), kbd, input:not(:focus)
+  button[aria-checked], kbd, input:not(:focus)
 ),
 :root[data-platform="mac"] .extreme-core-question-answered span {
   border-color: transparent;

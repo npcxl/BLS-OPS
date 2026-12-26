@@ -969,7 +969,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       ) : null}
 
       <div
-        className="relative isolate flex cursor-text flex-col gap-2 p-3 [background:var(--pb-bg)] [border-radius:var(--pb-radius)]"
+        className="relative isolate flex cursor-text flex-col gap-2 border border-[var(--hairline-strong)] p-3 shadow-[0_2px_12px_-4px_rgb(15_23_42/0.08),0_1px_2px_rgb(15_23_42/0.04)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--color-line-strong)] focus-within:shadow-[0_4px_18px_-6px_rgb(15_23_42/0.12),0_1px_3px_rgb(15_23_42/0.05)] [background:var(--pb-bg)] [border-radius:var(--pb-radius)]"
         role="presentation"
         data-max={maxed ? '' : undefined}
         onPointerDown={e => {
@@ -1065,7 +1065,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           onKeyDown={onKeyDown}
         />
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 gap-y-1">
           <Tooltip label={t('Add files and sources')}>
             <button
               type="button"

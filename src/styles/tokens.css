@@ -81,11 +81,11 @@
    *   overlay   菜单、弹窗、抽屉 —— 遮蔽度要高，不能透出背后的表格。
    * shell 的两个 alpha 是"能看见磨砂"和"文字对比度够"的平衡点：
    * 再高等于把 Acrylic 盖死，再低则浅色壁纸上正文发虚。 */
-  --shell: 248 250 253;
-  --shell-top-alpha: 0.82;
-  --shell-bottom-alpha: 0.74;
+  --shell: 243 244 246;
+  --shell-top-alpha: 0.92;
+  --shell-bottom-alpha: 0.88;
   --content: 255 255 255;
-  --inspector: 249 251 254;
+  --inspector: 255 255 255;
   --overlay: 255 255 255;
   --divider: 220 227 237;
   --focus-ring: 75 75 75;
@@ -153,7 +153,7 @@
   --shell-top-alpha: 0.9;
   --shell-bottom-alpha: 0.84;
   --content: 24 27 35;
-  --inspector: 22 25 32;
+  --inspector: 24 27 35;
   --overlay: 30 34 43;
   --divider: 46 54 68;
   --focus-ring: 195 195 195;

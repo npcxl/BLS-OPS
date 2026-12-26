@@ -93,7 +93,7 @@ export function AutomationPage({ controller, onChat, onNew }: {
   };
   const width = "mx-auto w-full max-w-[940px] px-7 max-[620px]:px-4";
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col text-fg">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-panel border-l border-t border-hairline bg-content text-fg">
       <header className={cn(width, "flex shrink-0 flex-wrap items-center gap-2 pb-4 pt-5")}>
         {selected ? (
           <nav className="mr-auto flex min-w-0 items-center gap-1 text-13 text-fg-muted">

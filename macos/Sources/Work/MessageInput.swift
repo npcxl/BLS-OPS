@@ -270,10 +270,11 @@ struct MessageInput: NSViewRepresentable {
       guard !suggestions.isEmpty else { return }
       range = NSRange(location: cursor - token.utf16.count, length: token.utf16.count)
       let p = NSPanel(
-        contentRect: .zero, styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+        contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
         backing: .buffered, defer: false)
-      p.titleVisibility = .hidden
-      p.titlebarAppearsTransparent = true
+      p.isOpaque = false
+      p.backgroundColor = .clear
+      p.hasShadow = true
       p.hidesOnDeactivate = true
       panel = p
       render()
@@ -290,43 +291,16 @@ struct MessageInput: NSViewRepresentable {
     func render() {
       let current = index
       let choose: (Int) -> Void = { [weak self] position in self?.pick(position) }
-      let iconFor: (String) -> String = { value in
-        if value.hasPrefix("@") {
-          if value.contains("远程路径") { return "folder" }
-          if value.contains("命令输出") { return "terminal" }
-          if value.contains("附件") { return "paperclip" }
-          if value.contains("计划") { return "list.bullet" }
-          return "text.quote"
-        }
-        return "command"
-      }
       let v = NSHostingView(
-        rootView: List(
-          selection: Binding<Int?>(
-            get: { current },
-            set: { position in
-              if let position { choose(position) }
-            })
-        ) {
-          ForEach(Array(suggestions.enumerated()), id: \.offset) { i, s in
-            Button {
-              choose(i)
-            } label: {
-              HStack(spacing: 8) {
-                Image(systemName: iconFor(s))
-                  .font(.system(size: 11, weight: .semibold))
-                  .foregroundStyle(.secondary)
-                  .frame(width: 16)
-                Text(s).frame(maxWidth: .infinity, alignment: .leading).lineLimit(1)
-                  .truncationMode(.middle)
-              }
-              .padding(.vertical, 2)
-              .contentShape(Rectangle())
-            }.buttonStyle(.plain).tag(i).help(s)
-          }
-        }.listStyle(.inset).frame(width: 336, height: CGFloat(suggestions.count) * 32 + 12))
+        rootView: CompletionMenuView(
+          suggestions: suggestions,
+          current: current,
+          choose: choose
+        )
+      )
       panel?.contentView = v
       panel?.setContentSize(v.fittingSize)
+      panel?.invalidateShadow()
     }
     func pick(_ n: Int) {
       guard suggestions.indices.contains(n), let field, field.isEditable, !field.hasMarkedText()
@@ -404,5 +378,74 @@ struct MessageInput: NSViewRepresentable {
       }
       return false
     }
+  }
+}
+
+private struct CompletionMenuView: View {
+  let suggestions: [String]
+  let current: Int
+  let choose: (Int) -> Void
+  @State private var hovered: Int?
+
+  private func iconFor(_ value: String) -> String {
+    if value.hasPrefix("@") {
+      if value.contains("远程路径") { return "folder" }
+      if value.contains("命令输出") { return "terminal" }
+      if value.contains("附件") { return "paperclip" }
+      if value.contains("计划") { return "list.bullet" }
+      return "text.quote"
+    }
+    return "command"
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      ForEach(Array(suggestions.enumerated()), id: \.offset) { i, s in
+        let selected = i == current
+        let isHovered = hovered == i
+        let isEmptyNotice = s == "@ 暂无可选材料"
+        Button {
+          choose(i)
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: iconFor(s))
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(selected && !isEmptyNotice ? Color.accentColor : .secondary)
+              .frame(width: 16)
+            Text(s)
+              .font(.callout)
+              .foregroundStyle(isEmptyNotice ? .secondary : .primary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .fill(
+                isEmptyNotice
+                  ? Color.clear
+                  : selected
+                    ? Color.primary.opacity(0.09)
+                    : isHovered ? Color.primary.opacity(0.05) : Color.clear)
+          )
+          .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isEmptyNotice)
+        .onHover { inside in hovered = inside ? i : (hovered == i ? nil : hovered) }
+        .help(s)
+      }
+    }
+    .padding(5)
+    .frame(width: 344, alignment: .leading)
+    .fixedSize(horizontal: false, vertical: true)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+    )
   }
 }

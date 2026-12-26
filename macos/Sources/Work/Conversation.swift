@@ -77,11 +77,16 @@ extension Workspace {
             $0.draftContext?.references = []
           }
         }
+        sendLaunch = SendLaunchEffect(
+          owner: row.id, text: raw.isEmpty ? "已加入队列" : raw, queued: true)
       } else {
+        sendLaunch = SendLaunchEffect(
+          owner: row.id, text: raw.isEmpty ? input : raw, queued: false)
         steer(row, input, queued: nil)
       }
       return
     }
+    sendLaunch = SendLaunchEffect(owner: row.id, text: raw.isEmpty ? input : raw, queued: false)
     startTurn(row, input: input, resume: resume, queued: nil, fromDraft: fromDraft)
   }
 

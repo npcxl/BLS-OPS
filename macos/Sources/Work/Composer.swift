@@ -43,7 +43,6 @@ struct Composer: View {
       blockedDraft = store.draft
       return
     }
-    triggerSendLaunch()
     store.submit(alternate: current?.current?.active == true && alternate && !store.pending)
   }
   private func triggerSendLaunch() {
@@ -328,6 +327,9 @@ struct Composer: View {
         .accessibilityLabel(sendLabel)
         .help(disconnected || welcome ? blockedReason : sendLabel)
       }
+    }
+    .onChange(of: store.sendLaunch) { _, effect in
+      if effect?.owner == row.id { triggerSendLaunch() }
     }
   }
   func modelPicker(compact: Bool) -> some View {

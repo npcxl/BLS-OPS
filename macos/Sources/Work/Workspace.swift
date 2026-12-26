@@ -31,6 +31,13 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var id: Self { self }
 }
 
+struct SendLaunchEffect: Equatable {
+  let id = UUID()
+  let owner: String
+  let text: String
+  let queued: Bool
+}
+
 @MainActor @Observable final class Workspace {
   let runtime = OpsRuntime()
   var chats = [ExtremeWorkspace]()
@@ -178,6 +185,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var snapshot: AgentSnapshot? { snapshots[chat?.current?.id ?? ""] }
   @ObservationIgnored weak var messageEditor: NSTextView?
   var inputFocused = false
+  var sendLaunch: SendLaunchEffect?
   var dbReplies = [String: QueryResult]()
   var sideThreads = [String: SideThread]()
   var dbStreams = [String: String]()

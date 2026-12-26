@@ -70,6 +70,11 @@ struct ChatView: View {
         ).frame(maxWidth: metrics.column).padding(.horizontal, metrics.gutter)
       }
     }
+    .overlay(alignment: .bottom) {
+      if let row = store.chat {
+        SendBubbleFlightOverlay(store: store, rowID: row.id, columnWidth: metrics.column, gutter: metrics.gutter)
+      }
+    }
     .sheet(item: $store.composeReview) { ComposeReviewSheet(store: store, review: $0) }
     .sheet(item: $store.review) { turn in
       VStack(alignment: .leading) {
@@ -236,5 +241,109 @@ extension Workspace {
       return
     }
     showFeedback("已复制")
+  }
+}
+
+private struct SendBubbleFlightOverlay: View {
+  let store: Workspace
+  let rowID: String
+  let columnWidth: CGFloat
+  let gutter: CGFloat
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var active: SendLaunchEffect?
+  @State private var stage = 0
+
+  private var excerpt: String {
+    guard let raw = active?.text else { return "" }
+    let collapsed = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return collapsed.count > 64 ? String(collapsed.prefix(64)) + "…" : collapsed
+  }
+
+  var body: some View {
+    GeometryReader { area in
+      let width = min(columnWidth, max(240, area.size.width - gutter * 2))
+      HStack {
+        Spacer(minLength: 0)
+        if let active, !reduceMotion {
+          HStack(spacing: 8) {
+            VStack(alignment: .trailing, spacing: 3) {
+              Capsule()
+                .fill(Color.accentColor.opacity(stage == 1 ? 0.55 : 0.15))
+                .frame(width: stage == 1 ? 22 : 10, height: 2)
+              Capsule()
+                .fill(Color.accentColor.opacity(stage == 1 ? 0.35 : 0.08))
+                .frame(width: stage == 1 ? 14 : 6, height: 2)
+                .offset(x: 4)
+            }
+            .rotationEffect(.degrees(-28))
+            .opacity(stage == 0 ? 0 : 1)
+
+            HStack(spacing: 8) {
+              Image(systemName: active.queued ? "text.line.first.and.arrowtriangle.forward" : "paperplane.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .rotationEffect(.degrees(stage == 1 ? -12 : stage == 2 ? -18 : 6))
+
+              Text(excerpt)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .frame(maxWidth: min(360, width * 0.72), alignment: .leading)
+            .background(
+              RoundedRectangle(cornerRadius: 14)
+                .fill(Color(nsColor: WorkChatColor.bubbleFill))
+                .shadow(
+                  color: Color.accentColor.opacity(stage == 1 ? 0.16 : 0.06),
+                  radius: stage == 1 ? 14 : 6,
+                  y: stage == 1 ? 6 : 2)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.accentColor.opacity(stage == 1 ? 0.42 : 0.18), lineWidth: 1)
+            )
+          }
+          .offset(
+            x: stage == 0 ? -48 : (stage == 1 ? -10 : 6),
+            y: stage == 0 ? -36 : (stage == 1 ? -126 : -215)
+          )
+          .scaleEffect(stage == 0 ? 0.94 : (stage == 1 ? 1.0 : 0.88))
+          .rotationEffect(.degrees(stage == 0 ? 2 : (stage == 1 ? -3.5 : -6)))
+          .opacity(stage == 0 ? 0 : (stage == 1 ? 0.96 : 0))
+        }
+      }
+      .frame(width: width, height: area.size.height, alignment: .bottomTrailing)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+    .clipped()
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+    .onChange(of: store.sendLaunch) { _, next in
+      guard let next, next.owner == rowID, !reduceMotion else { return }
+      active = next
+      stage = 0
+      let launchedID = next.id
+      Task { @MainActor in
+        await Task.yield()
+        guard active?.id == launchedID else { return }
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.72)) {
+          stage = 1
+        }
+        try? await Task.sleep(for: .milliseconds(220))
+        guard active?.id == launchedID else { return }
+        withAnimation(.easeOut(duration: 0.30)) {
+          stage = 2
+        }
+        try? await Task.sleep(for: .milliseconds(320))
+        if active?.id == launchedID {
+          active = nil
+          stage = 0
+        }
+      }
+    }
   }
 }

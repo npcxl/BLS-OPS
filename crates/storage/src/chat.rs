@@ -459,6 +459,8 @@ mod tests {
             .append_message_with_id(message_id, session.id, "assistant", "done", "m")
             .expect("append");
         let steps = vec![AgentToolStep {
+            content_offset: 0,
+            elapsed_ms: None,
             step_id: ToolCallId::new(),
             tool: "run_command".to_owned(),
             summary: "ps aux".to_owned(),

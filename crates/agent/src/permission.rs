@@ -116,6 +116,7 @@ impl InvocationRisk {
 pub fn classify_invocation(invocation: &ToolInvocation) -> InvocationRisk {
     match invocation {
         ToolInvocation::ServerInfo
+        | ToolInvocation::ServiceSnapshot
         | ToolInvocation::ReadFile { .. }
         | ToolInvocation::ListDir { .. } => InvocationRisk::read(),
         ToolInvocation::SearchTools { .. } => InvocationRisk::read(),

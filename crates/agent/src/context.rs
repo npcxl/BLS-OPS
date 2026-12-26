@@ -13,6 +13,30 @@ fn size(m: &ChatTurn) -> usize {
         + 32
 }
 
+/// Estimate after trimming whole groups. This is local telemetry, not billed usage.
+pub fn prepare_input(m: &mut Vec<ChatTurn>, schema: Option<&serde_json::Value>) -> (usize, bool) {
+    let before = m.iter().map(size).sum::<usize>();
+    compact(m);
+    let after = m.iter().map(size).sum::<usize>();
+    let mut tokens = 0;
+    let mut count = |text: &str| {
+        let non_ascii = text.chars().filter(|c| !c.is_ascii()).count();
+        let ascii = text.bytes().filter(u8::is_ascii).count();
+        tokens += non_ascii + ascii.div_ceil(4);
+    };
+    if let Some(tools) = schema {
+        count(&tools.to_string());
+    }
+    for turn in m.iter() {
+        count(&turn.content);
+        for tool in turn.tool_calls.iter().flatten() {
+            count(&tool.arguments);
+            count(&tool.name)
+        }
+    }
+    (tokens + m.len() * 5, after < before)
+}
+
 pub(crate) fn compact(m: &mut Vec<ChatTurn>) {
     if m.iter().map(size).sum::<usize>() <= HISTORY_BYTES {
         return;

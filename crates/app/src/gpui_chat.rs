@@ -1,6 +1,11 @@
 //! Chat center: virtualized message list, native Markdown cards and composer.
 
+mod choices;
+pub(crate) mod pending;
+mod plan;
 mod reply;
+mod services;
+mod timeline;
 use std::rc::Rc;
 
 use chrono::{Local, TimeZone};
@@ -13,16 +18,15 @@ use rust_ops_common::events::ServerConnectionState;
 use rust_ops_common::events::{AgentToolStatus, AgentToolStep};
 use rust_ops_common::ids::MessageId;
 use rust_ops_ui::icons::{Icon, IconInk, MotionIcon};
-use rust_ops_ui::markdown::MarkdownBlock;
 use rust_ops_ui::markdown_gpui::markdown_blocks_view;
 use rust_ops_ui::theme::{mono_font, Language, OpsPalette};
-use rust_ops_ui::widgets::{badge, button, ButtonKind};
+use rust_ops_ui::widgets::{button, ButtonKind};
 
 use crate::chat_state::ChatMessageView;
 use crate::gpui_app::DesktopApp;
 use crate::gpui_picker::Picker;
 
-pub(crate) const CHAT_MAX_WIDTH: f32 = 800.;
+pub(crate) const CHAT_MAX_WIDTH: f32 = 864.;
 pub(crate) const WELCOME_WIDTH: f32 = 680.;
 
 /// Immutable view data for one message in the virtualized list.
@@ -35,7 +39,10 @@ pub(crate) struct RenderMessage {
     /// Plain text content (used for copy and change detection).
     pub content: Rc<str>,
     /// Pre-parsed Markdown blocks for assistant replies.
-    pub blocks: Rc<Vec<MarkdownBlock>>,
+    parts: Rc<Vec<timeline::Part>>,
+    plan: Option<Rc<rust_ops_agent::plan::Plan>>,
+    plan_snapshot: Option<Rc<str>>,
+    question: Option<Rc<rust_ops_agent::question::Question>>,
     /// Model label.
     pub model: String,
     /// Creation timestamp in milliseconds.
@@ -47,7 +54,7 @@ pub(crate) struct RenderMessage {
     /// Failure summary for an inline error card.
     pub error: Option<String>,
     /// Visible agent tool steps.
-    pub steps: Vec<AgentToolStep>,
+    pub steps: Rc<Vec<AgentToolStep>>,
 }
 
 impl RenderMessage {
@@ -57,10 +64,22 @@ impl RenderMessage {
 }
 
 fn build_render_message(message: &ChatMessageView) -> RenderMessage {
-    let blocks = if message.error.is_some() {
-        Vec::new()
-    } else if message.role == "assistant" {
-        rust_ops_ui::markdown::parse_blocks(&message.content)
+    let plan = plan::read(&message.steps).map(Rc::new);
+    let question = rust_ops_agent::question::Question::from_steps(&message.steps).map(Rc::new);
+    let steps = message
+        .steps
+        .iter()
+        .filter(|s| {
+            s.tool != rust_ops_agent::plan::NAME && s.tool != rust_ops_agent::question::NAME
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let parts = if matches!(message.role.as_str(), "assistant" | "work_response") {
+        let text = question
+            .as_ref()
+            .and_then(|q| message.content.strip_suffix(&q.transcript()))
+            .unwrap_or(&message.content);
+        timeline::parts(text, &steps)
     } else {
         Vec::new()
     };
@@ -68,13 +87,16 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
         id: message.id,
         role: message.role.clone(),
         content: Rc::from(message.content.as_str()),
-        blocks: Rc::new(blocks),
+        plan,
+        question,
+        plan_snapshot: plan::snapshot(&message.steps).map(Rc::from),
+        parts: Rc::new(parts),
         model: message.model.clone(),
         created_at: message.created_at,
         streaming: message.streaming,
         cancelled: message.cancelled,
         error: message.error.clone(),
-        steps: message.steps.clone(),
+        steps: Rc::new(steps),
     }
 }
 
@@ -84,7 +106,12 @@ fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
         || cached.cancelled != message.cancelled
         || cached.error != message.error
         || cached.model != message.model
-        || cached.steps != message.steps
+        || cached.question.as_deref()
+            != rust_ops_agent::question::Question::from_steps(&message.steps).as_ref()
+        || cached.plan_snapshot.as_deref() != plan::snapshot(&message.steps)
+        || !cached.steps.iter().eq(message.steps.iter().filter(|s| {
+            s.tool != rust_ops_agent::plan::NAME && s.tool != rust_ops_agent::question::NAME
+        }))
 }
 
 impl DesktopApp {
@@ -206,36 +233,26 @@ impl DesktopApp {
         } else {
             let owner = cx.weak_entity();
             let messages = self.render_messages.clone();
-            let timestamps = !self.config.ui.hide_timestamps;
-            let compact_steps = self.config.ui.compact_steps;
             let list_view = list(self.chat_list.clone(), move |index, _window, cx| {
                 let item = messages.borrow().get(index).cloned();
-                let (expanded, elapsed) = item
-                    .as_ref()
-                    .and_then(|m| {
-                        owner.upgrade().map(|app| {
-                            let state = &app.read(cx).workspace;
-                            (
-                                state.expanded_steps.contains(&m.id),
-                                state.reply_durations.get(&m.id).copied(),
-                            )
-                        })
-                    })
-                    .unwrap_or_default();
                 match item {
                     Some(message) if message.role == "work_plan" => {
                         crate::operations::schedule::render(&p, &message, owner.clone(), cx)
                     }
-                    Some(message) => render_message_item(
-                        &p,
-                        lang,
-                        &message,
-                        timestamps,
-                        compact_steps,
-                        expanded,
-                        elapsed,
-                        owner.clone(),
-                    ),
+                    Some(message) => {
+                        if let Some(a) = owner.upgrade() {
+                            render_message_item(
+                                &p,
+                                lang,
+                                &message,
+                                a.read(cx),
+                                owner.clone(),
+                                cx.reduce_motion(),
+                            )
+                        } else {
+                            div().into_any_element()
+                        }
+                    }
                     None => div().into_any_element(),
                 }
             })
@@ -516,12 +533,38 @@ impl DesktopApp {
         let ready = self.workspace.has_draft;
         let changes = self.changed_file_count();
         let action = if active {
-            button(p, ButtonKind::Secondary)
-                .id("stop-generate")
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .flex_none()
-                .text_color(p.danger)
-                .child(lang.pick("停止", "Stop"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_reply(cx)))
+                .when(ready, |row| {
+                    row.child(
+                        button(p, ButtonKind::Secondary)
+                            .id("queue-chat")
+                            .rounded_full()
+                            .text_size(p.text(12.))
+                            .child(lang.pick("排队", "Queue"))
+                            .on_click(
+                                cx.listener(|a, _: &ClickEvent, w, cx| a.send_message(w, cx)),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .id("stop-generate")
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .rounded_full()
+                        .bg(p.fg)
+                        .hover(|s| s.opacity(0.82))
+                        .tooltip(crate::gpui_chrome::hint(p, lang.pick("停止任务", "Stop")))
+                        .child(div().size(px(7.)).rounded(px(1.)).bg(p.content))
+                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.stop_reply(cx))),
+                )
                 .into_any_element()
         } else {
             div()
@@ -568,7 +611,37 @@ impl DesktopApp {
             )
             .child(model_button)
             .child(div().flex_1())
-            .child(self.composer_options(p, compact, cx))
+            .when_some(
+                self.chat
+                    .current_session
+                    .and_then(|id| self.workspace.input_usage.get(&id))
+                    .filter(|_| !compact || !active),
+                |el, &value| {
+                    let usage = if value >= 1000 {
+                        format!("≈{:.1}K", value as f64 / 1000.)
+                    } else {
+                        format!("≈{value}")
+                    };
+                    el.child(
+                        div()
+                            .id("input-usage")
+                            .flex_none()
+                            .text_size(p.text(11.5))
+                            .text_color(p.fg_muted)
+                            .tooltip(crate::gpui_chrome::hint(
+                                p,
+                                &format!(
+                                    "{} {value} tokens",
+                                    lang.pick(
+                                        "最近一轮上下文与工具定义估算",
+                                        "Estimated context and tool schemas"
+                                    )
+                                ),
+                            ))
+                            .child(usage),
+                    )
+                },
+            )
             .child(action);
         let card =
             div()
@@ -583,7 +656,7 @@ impl DesktopApp {
                     gpui::rgb(0xf9f9f9)
                 })
                 .border_1()
-                .border_color(p.fg.opacity(0.24))
+                .border_color(p.fg.opacity(0.105))
                 .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
                     a.attach_dropped_text(paths, cx)
                 }))
@@ -615,7 +688,11 @@ impl DesktopApp {
             .flex()
             .justify_center()
             .flex_none()
-            .when(!large, |el| el.px(px(31.)).pt(px(8.)).pb(px(14.)))
+            .when(!large, |el| {
+                el.px(px(if width < 520. { 14. } else { 31. }))
+                    .pt(px(8.))
+                    .pb(px(10.))
+            })
             .child(
                 div()
                     .w_full()
@@ -624,6 +701,8 @@ impl DesktopApp {
                     .flex_col()
                     .items_center()
                     .when_some(connection, |el, status| el.child(status))
+                    .when_some(self.pending_bar(p, cx), |el, row| el.child(row))
+                    .when_some(self.live_plan(cx), |el, row| el.child(row))
                     .when(changes > 0, |d| {
                         d.child(
                             rust_ops_ui::widgets::icon_button(p)
@@ -647,7 +726,50 @@ impl DesktopApp {
                                 })),
                         )
                     })
-                    .child(card),
+                    .child(card)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .mt(px(7.))
+                            .text_color(p.fg_muted)
+                            .text_size(p.text(12.))
+                            .child(self.composer_options(p, width < 480. * p.scale, cx))
+                            .child(
+                                rust_ops_ui::widgets::icon_button(p)
+                                    .id("chat-mcp")
+                                    .rounded_full()
+                                    .motion_icon(Icon::Plug, 13., p.icon())
+                                    .child("MCP")
+                                    .tooltip(crate::gpui_chrome::hint(
+                                        p,
+                                        lang.pick("管理本地工具连接", "Manage MCP tools"),
+                                    ))
+                                    .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                        a.open_settings(
+                                            crate::gpui_app::SettingsTab::Connections,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
+                                rust_ops_ui::widgets::icon_button(p)
+                                    .id("chat-tools")
+                                    .motion_icon(Icon::Tasks, 13., p.icon())
+                                    .when(width > 420., |el| {
+                                        el.child(lang.pick("任务工具", "Tools"))
+                                    })
+                                    .tooltip(crate::gpui_chrome::hint(
+                                        p,
+                                        lang.pick("任务工具与附件", "Tools and attachments"),
+                                    ))
+                                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                        a.compose_menu_at(w.mouse_position(), cx)
+                                    })),
+                            ),
+                    ),
             )
     }
 }
@@ -725,125 +847,75 @@ pub(crate) fn bound_server_pill(
         .into_any_element()
 }
 
-fn tail_lines(text: &str, max_lines: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..].join("\n")
-}
-
 fn render_message_item(
     p: &OpsPalette,
     lang: Language,
     message: &RenderMessage,
-    timestamps: bool,
-    compact_steps: bool,
-    expanded: bool,
-    elapsed: Option<u64>,
+    app: &DesktopApp,
     owner: gpui::WeakEntity<DesktopApp>,
+    reduce: bool,
 ) -> AnyElement {
-    let inner = if message.is_user() {
-        div().w_full().flex().justify_end().child(
-            div()
-                .max_w(relative(0.86))
-                .px(px(14.))
-                .py(px(10.))
-                .rounded(px(16.))
-                .rounded_tr(px(5.))
-                .bg(p.user_bubble)
-                .text_size(p.text(15.))
-                .line_height(relative(1.62))
-                .text_color(p.fg)
-                .child(message.content.to_string()),
-        )
-    } else {
-        let mut body = div().w_full().flex().flex_col().gap(px(10.));
-        if !message.steps.is_empty() {
-            body = body.child(reply::steps(
-                p,
-                lang,
-                message,
-                compact_steps,
-                expanded,
-                owner.clone(),
-            ));
-        }
-        if let Some(error) = &message.error {
-            body =
-                body.child(
-                    div()
-                        .w_full()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded_lg()
-                        .bg(p.danger.opacity(0.08))
-                        .border_1()
-                        .border_color(p.danger.opacity(0.28))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(p.text(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.danger)
-                                .child(lang.pick("回复失败", "Reply failed")),
-                        )
-                        .child(
-                            div()
-                                .text_size(p.text(13.))
-                                .line_height(relative(1.55))
-                                .text_color(p.fg)
-                                .child(error.clone()),
-                        )
-                        .child(div().text_size(p.text(12.)).text_color(p.fg_subtle).child(
-                            lang.pick(
-                                "未写入会话历史，可在修正后重新发送。",
-                                "Not saved to chat history. Adjust the setup and send again.",
-                            ),
-                        )),
-                );
-        } else if message.content.is_empty() && message.streaming {
-            body = body.child(
-                div()
-                    .text_size(p.text(13.))
-                    .text_color(p.fg_muted)
-                    .child(lang.pick("正在生成回复…", "Generating reply…")),
-            );
-        } else {
-            body = body.child(markdown_blocks_view(
-                p,
-                &message.blocks,
-                lang.pick("复制", "Copy"),
-            ));
-            if message.streaming {
-                body = body.child(div().text_size(p.text(13.)).text_color(p.ai).child("▍"));
-            }
-        }
-        if message.cancelled {
-            body = body.child(div().text_size(p.text(12.)).text_color(p.fg_subtle).child(
-                lang.pick(
-                    "已停止，当前内容仅保留在界面中，未保存到历史记录。",
-                    "Stopped. Partial text stays on screen and is not saved to history.",
-                ),
-            ));
-        }
-        body.child(reply::footer(
-            p,
-            lang,
-            message,
-            timestamps,
-            owner.clone(),
-            elapsed,
-        ))
+    let view = timeline::Timeline {
+        p,
+        lang,
+        message,
+        app,
+        owner: owner.clone(),
+        reduce,
     };
-
+    let inner = if message.is_user() {
+        view.user()
+    } else {
+        let mut body = view.render();
+        if let Some(plan) = message.plan.as_ref().filter(|_| !message.streaming) {
+            body = body.child(plan::panel(app, owner.clone(), message.id, plan, false));
+        }
+        if message.role == "work_databases" {
+            body = body.child(view.database_card());
+        }
+        if let Some(question) = message
+            .question
+            .as_ref()
+            .filter(|_| !message.streaming && !message.cancelled && message.error.is_none())
+        {
+            body = body.child(view.question_card(question));
+        }
+        if message.cancelled || message.error.is_some() {
+            body = body.child(view.interrupted());
+        }
+        if !message.streaming {
+            body = body.child(view.footer())
+        }
+        body
+    };
+    let selected = owner.clone();
     let payload = message.content.clone();
     div()
         .w_full()
-        .on_mouse_down(gpui::MouseButton::Right, move |e, _, cx| {
+        .id(format!("conversation-message-{}", message.id))
+        .on_mouse_up(gpui::MouseButton::Left, move |e, w, cx| {
+            let point = e.position;
+            let owner = selected.clone();
+            w.defer(cx, move |w, cx| {
+                let text = gpui_kit::base::TextSelection::selected_text(w, cx);
+                if !text.trim().is_empty() {
+                    let _ = owner.update(cx, |a, cx| a.message_menu(text, point, cx));
+                }
+            })
+        })
+        .on_mouse_down(gpui::MouseButton::Right, move |e, w, cx| {
             cx.stop_propagation();
+            let chosen = gpui_kit::base::TextSelection::selected_text(w, cx);
             let _ = owner.update(cx, |a, cx| {
-                a.message_menu(payload.to_string(), e.position, cx)
+                a.message_menu(
+                    if chosen.is_empty() {
+                        payload.to_string()
+                    } else {
+                        chosen
+                    },
+                    e.position,
+                    cx,
+                )
             });
         })
         .flex()
@@ -851,9 +923,11 @@ fn render_message_item(
         .child(
             div()
                 .w_full()
-                .max_w(px(CHAT_MAX_WIDTH))
-                .px(px(24.))
-                .py(px(14.))
+                .max_w(px(CHAT_MAX_WIDTH + 56.))
+                .px(px(28.))
+                .py(px(13.))
+                .min_w(px(0.))
+                .overflow_hidden()
                 .child(inner),
         )
         .into_any_element()

@@ -11,7 +11,8 @@ use tokio_util::sync::CancellationToken;
 use crate::permission::{evaluate_invocation, Decision, PermissionMode};
 use crate::tools::{parse_tool_call, tool_schemas, ToolInvocation};
 
-use crate::context::{compact, Progress};
+use crate::context::{prepare_input, Progress};
+mod team;
 
 /// Result returned by a tool executor to the model and the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +69,8 @@ pub trait ToolExecutor: Send + Sync {
 
 /// Callbacks for streamed text and visible tool steps.
 pub trait AgentObserver: Send {
+    /// Current request after packing the input.
+    fn on_context(&mut self, _tokens: usize, _compacted: bool) {}
     /// New assistant text chunk.
     fn on_delta(&mut self, delta: &str);
     /// Step started or reached a terminal state.
@@ -135,6 +138,55 @@ pub async fn run_agent(
     cancel: &CancellationToken,
     observer: &mut dyn AgentObserver,
 ) -> Result<AgentReply, AgentError> {
+    run_loop(
+        client,
+        executor,
+        permission,
+        turns,
+        cancel,
+        observer,
+        Scope::Single,
+    )
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    Single,
+    Work,
+    Inspector,
+}
+
+/// Interactive Work can delegate independent investigations to read-only agents.
+/// Each worker receives only its assignment and the existing server binding.
+pub async fn run_work_agent(
+    client: &OpenAiClient,
+    executor: &dyn ToolExecutor,
+    permission: PermissionMode,
+    turns: Vec<ChatTurn>,
+    cancel: &CancellationToken,
+    observer: &mut dyn AgentObserver,
+) -> Result<AgentReply, AgentError> {
+    run_loop(
+        client,
+        executor,
+        permission,
+        turns,
+        cancel,
+        observer,
+        Scope::Work,
+    )
+    .await
+}
+async fn run_loop(
+    client: &OpenAiClient,
+    executor: &dyn ToolExecutor,
+    permission: PermissionMode,
+    turns: Vec<ChatTurn>,
+    cancel: &CancellationToken,
+    observer: &mut dyn AgentObserver,
+    scope: Scope,
+) -> Result<AgentReply, AgentError> {
     let mut messages: Vec<ChatTurn> = Vec::new();
     let mut saw_system = false;
     let context = executor.environment_summary();
@@ -155,18 +207,28 @@ pub async fn run_agent(
         );
     }
     let mut schema = tool_schemas();
-    executor.extend_schema(&mut schema);
+    if scope != Scope::Inspector {
+        executor.extend_schema(&mut schema);
+    }
+    if scope == Scope::Work {
+        team::extend(&mut schema);
+        crate::plan::extend(&mut schema);
+        crate::question::extend(&mut schema);
+    }
     let mut accumulated = String::new();
     let mut tool_count = 0usize;
 
+    let plan_key = ToolCallId::new();
     let mut round = 0;
     let mut progress = Progress::default();
     loop {
         round += 1;
-        compact(&mut messages);
+        let (tokens, compacted) = prepare_input(&mut messages, Some(&schema));
+        observer.on_context(tokens, compacted);
         if cancel.is_cancelled() {
             return Err(AgentError::Ai(AiError::Cancelled));
         }
+        let round_start = accumulated.len();
         let reply = client
             .chat_stream_with_tools(messages.clone(), Some(schema.clone()), cancel, |delta| {
                 accumulated.push_str(delta);
@@ -186,21 +248,64 @@ pub async fn run_agent(
                 tool_calls: tool_count,
             });
         }
+        if accumulated.len() > round_start && !accumulated.ends_with('\n') {
+            accumulated.push_str("\n\n");
+            observer.on_delta("\n\n");
+        }
         let start = messages.len();
         messages.push(ChatTurn::assistant_tool_calls(
             reply.content.clone(),
             reply.tool_calls.clone(),
         ));
+        // Clarification takes precedence over every operation in a mixed response.
+        // Even a malformed question must not let a sibling write slip through.
+        let asking = scope == Scope::Work
+            && reply
+                .tool_calls
+                .iter()
+                .any(|c| c.name == crate::question::NAME);
         for call in reply.tool_calls {
             if cancel.is_cancelled() {
                 return Err(AgentError::Ai(AiError::Cancelled));
             }
+            if asking {
+                if call.name == crate::question::NAME {
+                    if let Some(question) = crate::question::Question::parse(&call.arguments) {
+                        observer.on_step(&question.step());
+                        accumulated.push_str(&question.transcript());
+                        return Ok(AgentReply {
+                            content: accumulated.trim().to_owned(),
+                            model: reply.model,
+                            rounds: round,
+                            tool_calls: tool_count,
+                        });
+                    }
+                }
+                messages.push(ChatTurn::tool_result(
+                    call.id,
+                    "尚未执行。请单独提出一个简短问题，可附最多五个不同的选项。",
+                ));
+                continue;
+            }
+            if scope == Scope::Work && call.name == crate::plan::NAME {
+                let result = crate::plan::update(plan_key, &call.arguments, observer);
+                messages.push(ChatTurn::tool_result(call.id, result));
+                continue;
+            }
             tool_count += 1;
+            if scope == Scope::Work && call.name == team::NAME {
+                let content =
+                    team::inspect(client, executor, &call.arguments, cancel, observer).await?;
+                messages.push(ChatTurn::tool_result(call.id, content));
+                continue;
+            }
             let step_id = ToolCallId::new();
             let invocation = match parse_tool_call(&call) {
                 Ok(invocation) => invocation,
                 Err(reason) => {
                     let step = AgentToolStep {
+                        content_offset: 0,
+                        elapsed_ms: None,
                         step_id,
                         tool: call.name.clone(),
                         summary: "参数解析失败".to_owned(),
@@ -212,8 +317,23 @@ pub async fn run_agent(
                     continue;
                 }
             };
+            if scope == Scope::Inspector
+                && matches!(
+                    invocation,
+                    ToolInvocation::SearchTools { .. } | ToolInvocation::UseTool { .. }
+                )
+            {
+                messages.push(ChatTurn::tool_result(
+                    call.id,
+                    "子代理仅允许使用当前服务器上的只读工具",
+                ));
+                continue;
+            }
             let summary = invocation.summary();
+            let label = invocation.tool_name();
             observer.on_step(&AgentToolStep {
+                content_offset: 0,
+                elapsed_ms: None,
                 step_id,
                 tool: invocation.tool_name().to_owned(),
                 summary: summary.clone(),
@@ -241,15 +361,24 @@ pub async fn run_agent(
                 }
             };
             observer.on_step(&AgentToolStep {
+                content_offset: 0,
+                elapsed_ms: None,
                 step_id,
-                tool: call.name.clone(),
+                tool: label.to_owned(),
                 summary,
                 status: if outcome.success {
                     AgentToolStatus::Succeeded
                 } else {
                     AgentToolStatus::Failed
                 },
-                output: tail_truncate(&outcome.content, 2000),
+                output: tail_truncate(
+                    &outcome.content,
+                    if label == "service_snapshot" {
+                        TOOL_OUTPUT_LIMIT
+                    } else {
+                        2000
+                    },
+                ),
             });
             let content = if outcome.success {
                 outcome.content
@@ -384,6 +513,127 @@ mod tests {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}data: [DONE]\n\n"
         )
+    }
+
+    #[tokio::test]
+    async fn clarification_preempts_other_actions_even_in_full_access() {
+        let json = serde_json::json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"one","function":{"name":"run_command","arguments":r#"{"command":"touch /tmp/example"}"#}},
+            {"index":1,"id":"two","function":{"name":"ask_user","arguments":r#"{"question":"选择哪个站点？","options":["测试站","正式站"]}"#}}
+        ]}}]});
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let base_url = spawn_model_server(
+            vec![sse_response(&[
+                &json.to_string(),
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ])],
+            requests,
+        )
+        .await;
+        let client = OpenAiClient::new(AiClientConfig {
+            base_url,
+            model: "stub-model".into(),
+            api_key: "test-key".into(),
+            allow_insecure_http: true,
+            timeout_seconds: 4,
+        })
+        .unwrap();
+        let executor = MockExecutor {
+            calls: Mutex::new(vec![]),
+            replies: Mutex::new(vec![]),
+        };
+        let mut sink = RecordingObserver {
+            deltas: String::new(),
+            steps: vec![],
+        };
+        let answer = run_work_agent(
+            &client,
+            &executor,
+            PermissionMode::Full,
+            vec![ChatTurn::new("user", "更新站点")],
+            &CancellationToken::new(),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(executor.calls.lock().unwrap().len(), 0);
+        assert_eq!(
+            answer.content,
+            crate::question::Question::from_steps(&sink.steps)
+                .unwrap()
+                .transcript()
+        );
+    }
+    #[tokio::test]
+    async fn delegated_checks_cannot_inherit_full_writes_or_recurse() {
+        let call = |name: &str, args: serde_json::Value| {
+            let json = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","function":{"name":name,"arguments":args.to_string()}}]}}]});
+            sse_response(&[
+                &json.to_string(),
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ])
+        };
+        let finish = sse_response(&[
+            r#"{"choices":[{"delta":{"content":"结果"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ]);
+        let responses = vec![
+            call(
+                "parallel_inspections",
+                serde_json::json!({"tasks":["磁盘","进程"]}),
+            ),
+            call("run_command", serde_json::json!({"command":"df -h"})),
+            call(
+                "run_command",
+                serde_json::json!({"command":"touch /tmp/test"}),
+            ),
+            finish.clone(),
+            finish.clone(),
+            finish,
+        ];
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let base_url = spawn_model_server(responses, requests.clone()).await;
+        let client = OpenAiClient::new(AiClientConfig {
+            base_url,
+            model: "stub-model".into(),
+            api_key: "test-key".into(),
+            allow_insecure_http: true,
+            timeout_seconds: 4,
+        })
+        .unwrap();
+        let executor = MockExecutor {
+            calls: Mutex::new(vec![]),
+            replies: Mutex::new(vec![]),
+        };
+        let mut sink = RecordingObserver {
+            deltas: String::new(),
+            steps: vec![],
+        };
+        run_work_agent(
+            &client,
+            &executor,
+            PermissionMode::Full,
+            vec![ChatTurn::new("user", "主任务历史")],
+            &CancellationToken::new(),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sink.steps.len(), 2);
+        assert_eq!(
+            sink.steps
+                .iter()
+                .filter(|step| step.status == AgentToolStatus::Succeeded)
+                .count(),
+            1
+        );
+        assert_eq!(executor.calls.lock().unwrap().len(), 1);
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 6);
+        for worker in &sent[1..5] {
+            assert!(!worker.contains("parallel_inspections") && !worker.contains("主任务历史"));
+        }
+        assert!(sent[5].contains("default-output"));
     }
 
     #[tokio::test]

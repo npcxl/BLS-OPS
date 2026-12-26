@@ -263,6 +263,14 @@ impl DesktopApp {
             return;
         }
         let mut preview = false;
+        let attach_grant = |plan: &mut Plan| {
+            if let Some(spec) = &mut plan.bundle {
+                spec.grant = self.git_grant(plan.server, &plan.source);
+            }
+        };
+        if cmd == Command::New {
+            attach_grant(&mut plan)
+        }
         match cmd {
             Command::Change => {
                 let original = plan.clone();
@@ -273,6 +281,7 @@ impl DesktopApp {
                     return;
                 }
                 plan.revise(raw, now);
+                attach_grant(&mut plan);
                 if original == plan {
                     self.notify_error("未识别到变更。请直接写执行时间、HTML 路径，或用「任务内容改为…」指定巡检内容。");
                     return;
@@ -283,6 +292,12 @@ impl DesktopApp {
                 plan.review = None;
             }
             Command::Confirm => {
+                if let Some(spec) = &plan.bundle {
+                    if self.git_grant(plan.server, &plan.source) != spec.grant {
+                        self.notify_error("仓库授权已变化，请在对话中重新填写分支，再核对发布。");
+                        return;
+                    }
+                }
                 let issue = plan.missing(now.timestamp()).or_else(|| {
                     if !self.workspace.native.jobs.loaded {
                         Some("任务列表尚未载入，请稍后重试".into())
@@ -292,7 +307,9 @@ impl DesktopApp {
                         Some("请确认当前对话与任务使用同一台服务器".into())
                     } else if plan.ai && self.default_provider.is_none() {
                         Some("请先设置默认模型，或选择基础巡检".into())
-                    } else if plan.kind == Kind::Html && self.access() == PermissionMode::ReadOnly {
+                    } else if matches!(plan.kind, Kind::Html | Kind::Site)
+                        && self.access() == PermissionMode::ReadOnly
+                    {
                         Some("当前为只读权限，不能安排发布".into())
                     } else {
                         None
@@ -304,7 +321,7 @@ impl DesktopApp {
                     cx.notify();
                     return;
                 }
-                preview = plan.kind == Kind::Html && plan.review.is_none();
+                preview = matches!(plan.kind, Kind::Html | Kind::Site) && plan.review.is_none();
             }
             _ => {}
         }
@@ -329,8 +346,18 @@ impl DesktopApp {
                     ssh.is_connected(id).await,
                     "请先连接到发布服务器，再重试核对"
                 );
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
+                tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+                    if let Some(spec) = p.bundle {
+                        return Publication::preview_bundle(
+                            &ssh,
+                            id,
+                            spec,
+                            p.source,
+                            p.destination,
+                            p.url,
+                        )
+                        .await;
+                    }
                     Publication::preview(
                         &ssh,
                         id,
@@ -338,8 +365,9 @@ impl DesktopApp {
                         &p.destination,
                         p.test.then(|| p.key.to_string()),
                         p.url,
-                    ),
-                )
+                    )
+                    .await
+                })
                 .await
                 .map_err(|_| anyhow::anyhow!("核对文件超时，请检查 SSH 连接"))?
             }))

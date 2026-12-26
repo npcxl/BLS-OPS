@@ -22,7 +22,7 @@ impl Form {
             port: field("端口", false),
             db: field("库名 / 编号", false),
             user: field("用户名", false),
-            password: field("密码 · 仅本次", true),
+            password: field("密码", true),
         }
     }
     pub(super) fn request(
@@ -60,20 +60,21 @@ impl Form {
     }
 }
 impl DesktopApp {
-    fn switch_database(&mut self, kind: Engine, w: &mut Window, cx: &mut Context<Self>) {
-        let data = &mut self.workspace.native.data;
+    pub(super) fn switch_database(&mut self, kind: Engine, w: &mut Window, cx: &mut Context<Self>) {
+        let data = &mut self.workspace.native.data.sql;
         if data.kind == kind || data.querying {
             return;
         }
         if let Some(editor) = data.editor.take() {
             data.editors.insert(data.kind, editor);
         }
+        data.library.selected = None;
         data.kind = kind;
         data.editor = data.editors.remove(&kind);
         data.table = Table::default();
         data.error = None;
         let p = self.palette();
-        self.workspace.native.data.form = if kind == Engine::SQLite {
+        self.workspace.native.data.sql.form = if kind == Engine::SQLite {
             None
         } else {
             Some(Form::new(&p, cx))
@@ -82,7 +83,7 @@ impl DesktopApp {
         cx.notify();
     }
     pub(super) fn database_form(&self, cx: &mut Context<Self>) -> AnyElement {
-        let data = &self.workspace.native.data;
+        let data = &self.workspace.native.data.sql;
         let p = self.palette();
         let tabs = div().flex().flex_wrap().gap(px(3.)).children(
             [
@@ -141,23 +142,47 @@ impl DesktopApp {
                         .child(field(&form.user))
                         .child(field(&form.password)),
                 )
-                .child(div().text_color(p.fg_muted).text_size(p.text(11.)).child(
-                    "使用只读账户。远程连接要求 TLS，仅回环 IP 使用明文。留空端口使用默认值。",
-                ));
+                .child(
+                    div().text_color(p.fg_muted).text_size(p.text(11.)).child(
+                        "使用只读账户。远程要求 TLS，仅回环 IP 可用明文。密码默认仅本次使用。",
+                    ),
+                );
         }
         el.into_any_element()
     }
     pub(super) fn remote_query(&mut self, req: Request, cx: &mut Context<Self>) {
         let Some(rt) = self.runtime.handle() else {
-            self.workspace.native.data.querying = false;
+            self.workspace.native.data.sql.querying = false;
             self.notify_error("后台服务不可用");
             return;
         };
-        let task = rt.spawn(req.run());
+        let d = &self.workspace.native.data.sql;
+        let key = d.key;
+        let selected = d
+            .library
+            .selected
+            .and_then(|id| self.config.ui.database_profiles.iter().find(|p| p.id == id))
+            .cloned();
+        let task = rt.spawn(async move {
+            let mut req = req;
+            if let Some(profile) = selected {
+                tokio::task::spawn_blocking(move || {
+                    profile.resolve(&mut req)?;
+                    Ok::<_, anyhow::Error>(req)
+                })
+                .await??
+                .run()
+                .await
+            } else {
+                req.run().await
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await.map_err(anyhow::Error::from).and_then(|x| x);
             let _ = this.update(cx, |a, cx| {
-                let d = &mut a.workspace.native.data;
+                let Some(d) = a.workspace.native.data.sql_by_key(key) else {
+                    return;
+                };
                 d.querying = false;
                 match result {
                     Ok(table) => d.table = table,

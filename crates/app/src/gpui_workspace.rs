@@ -25,8 +25,15 @@ pub(crate) struct WorkspaceUi {
     pub picker: Option<Picker>,
     pub input: Entity<TextInput>,
     pub expanded: bool,
+    pub pending: HashMap<SessionId, crate::gpui_chat::pending::Pending>,
+    pub input_usage: HashMap<SessionId, usize>,
+    pub compacting: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub has_draft: bool,
-    pub expanded_steps: std::collections::HashSet<rust_ops_common::ids::MessageId>,
+    pub expanded_steps: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
+    pub show_output: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
+    pub expanded_services: std::collections::HashSet<String>,
+    pub expanded_plans: std::collections::HashSet<rust_ops_common::ids::MessageId>,
+    pub expanded_text: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub reply_durations: HashMap<rust_ops_common::ids::MessageId, u64>,
     pub create_after_save: bool,
     pub task_target: Option<ServerId>,
@@ -63,8 +70,15 @@ impl WorkspaceUi {
             picker: None,
             input: cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(14.), cx)),
             expanded: false,
+            pending: Default::default(),
+            input_usage: Default::default(),
+            compacting: Default::default(),
             has_draft: false,
             expanded_steps: Default::default(),
+            expanded_services: Default::default(),
+            expanded_plans: Default::default(),
+            expanded_text: Default::default(),
+            show_output: Default::default(),
             reply_durations: Default::default(),
             create_after_save: false,
             task_target: None,
@@ -118,6 +132,10 @@ impl DesktopApp {
             .update(cx, |input, cx| input.restore_draft(text, cx));
         self.workspace.files.clear();
         self.workspace.expanded_steps.clear();
+        self.workspace.show_output.clear();
+        self.workspace.expanded_text.clear();
+        self.workspace.expanded_services.clear();
+        self.workspace.expanded_plans.clear();
         self.workspace.error = None;
         self.workspace.logs.clear_filter(cx);
         self.selected_server = self
@@ -200,7 +218,7 @@ impl DesktopApp {
         } else {
             budget
                 .map(|n| format!("{n} {}", l.pick("条", "messages")))
-                .unwrap_or_else(|| l.pick("自动", "Auto").to_owned())
+                .unwrap_or_else(|| l.pick("当前会话 · 自动", "This chat · Auto").to_owned())
         };
         div()
             .flex()

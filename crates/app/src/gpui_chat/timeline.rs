@@ -1,0 +1,464 @@
+//! Keep tool calls where they occurred in the visible answer. Adjacent model
+//! rounds without new commentary share one disclosure, keyed by the first call.
+use super::*;
+use gpui::{Animation, AnimationExt, Div, WeakEntity};
+use rust_ops_common::ids::ToolCallId;
+use rust_ops_ui::markdown::MarkdownBlock;
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub(super) enum Part {
+    Text(Vec<MarkdownBlock>),
+    Activity(std::ops::Range<usize>),
+}
+pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
+    let text = content.trim_start();
+    let mut parts = Vec::new();
+    let mut cursor = 0;
+    for (index, s) in steps.iter().enumerate() {
+        let end = s.content_offset.clamp(cursor, text.len());
+        let end = if text.is_char_boundary(end) {
+            end
+        } else {
+            cursor
+        };
+        let segment = text[cursor..end].trim();
+        if !segment.is_empty() {
+            parts.push(Part::Text(rust_ops_ui::markdown::parse_blocks(segment)));
+        }
+        match parts.last_mut() {
+            Some(Part::Activity(r)) => r.end = index + 1,
+            _ => parts.push(Part::Activity(index..index + 1)),
+        }
+        cursor = end;
+    }
+    let end = text[cursor..].trim();
+    if !end.is_empty() {
+        parts.push(Part::Text(rust_ops_ui::markdown::parse_blocks(end)));
+    }
+    parts
+}
+fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
+    match tool {
+        "run_command" => (Icon::Terminal, l.pick("执行命令", "Command")),
+        "read_file" => (Icon::File, l.pick("读取文件", "Read file")),
+        "list_dir" => (Icon::Folder, l.pick("列出目录", "List directory")),
+        "service_snapshot" => (Icon::Server, l.pick("服务发现", "Services")),
+        "server_info" => (Icon::Server, l.pick("核对服务器", "Server context")),
+        "parallel_inspections" => (Icon::Tasks, l.pick("子任务", "Subtask")),
+        "search_local_tools" => (Icon::Search, l.pick("查找工具", "Find tool")),
+        "use_local_tool" => (Icon::Plug, l.pick("本地工具", "Tool")),
+        _ => (Icon::Output, l.pick("操作", "Action")),
+    }
+}
+fn describe(steps: &[AgentToolStep], live: bool, l: Language) -> String {
+    if let [s] = steps {
+        if s.status == AgentToolStatus::Succeeded {
+            match s.tool.as_str() {
+                "service_snapshot" => {
+                    return l.pick("已查看服务状态", "Checked services").to_owned()
+                }
+                "server_info" => return l.pick("已核对服务器", "Checked server").to_owned(),
+                "search_local_tools" => {
+                    return l.pick("已查找本地工具", "Searched local tools").to_owned()
+                }
+                _ => (),
+            }
+        }
+    }
+    let mut buckets = [0usize; 5];
+    let mut failed = 0;
+    let mut unfinished = 0;
+    for step in steps {
+        buckets[match step.tool.as_str() {
+            "parallel_inspections" => 0,
+            "run_command" => 1,
+            "read_file" => 2,
+            "list_dir" => 3,
+            _ => 4,
+        }] += 1;
+        match step.status {
+            AgentToolStatus::Failed => failed += 1,
+            AgentToolStatus::Running => unfinished += 1,
+            _ => (),
+        }
+    }
+    let mut items = Vec::new();
+    let current = unfinished > 0 && live;
+    for (i, n) in buckets.into_iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let noun = ["个子任务", "条命令", "个文件", "个目录", "项操作"][i];
+        let verb = ["执行", "执行", "读取", "查看", "调用"][i];
+        items.push(if l == Language::En {
+            format!(
+                "{} {n} {}",
+                if current { "Running" } else { "Processed" },
+                ["subtasks", "commands", "files", "directories", "actions"][i]
+            )
+        } else if current {
+            format!("正在{verb} {n} {noun}")
+        } else if failed > 0 || unfinished > 0 {
+            format!("{n} {noun}")
+        } else {
+            format!("{verb}了 {n} {noun}")
+        });
+    }
+    if failed > 0 {
+        items.push(format!("{failed} {}", l.pick("项失败", "failed")))
+    }
+    if unfinished > 0 && !live {
+        items.push(format!("{unfinished} {}", l.pick("项未完成", "unfinished")))
+    }
+    items.join(" · ")
+}
+fn toggle(
+    owner: &WeakEntity<DesktopApp>,
+    msg: MessageId,
+    key: ToolCallId,
+    detail: bool,
+    cx: &mut App,
+) {
+    let _ = owner.update(cx, |a, cx| {
+        let Some(i) = a.chat.messages.iter().position(|m| m.id == msg) else {
+            return;
+        };
+        let open = if detail {
+            &mut a.workspace.show_output
+        } else {
+            &mut a.workspace.expanded_steps
+        };
+        if !open.remove(&key) {
+            open.insert(key);
+        }
+        a.chat_list.remeasure_items(i..i + 1);
+        cx.notify();
+    });
+}
+pub(super) fn dots(p: &OpsPalette, reduce: bool) -> Div {
+    let mut line = div()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .h(px(14.))
+        .flex_none();
+    for i in 0usize..3 {
+        let dot = div().size(px(3.5)).rounded_full().bg(p.fg_muted);
+        line = if reduce {
+            line.child(dot)
+        } else {
+            line.child(dot.with_animation(
+                ("working-dot", i),
+                Animation::new(Duration::from_millis(1200)).repeat(),
+                move |e, t| {
+                    let v = (std::f32::consts::TAU * (t - i as f32 * 0.17)).sin();
+                    e.opacity(0.57 + 0.4 * v).relative().top(px(-1.35 * v))
+                },
+            ))
+        }
+    }
+    line
+}
+fn elapsed(ms: u64, l: Language) -> String {
+    if ms < 1000 {
+        return l.pick("不足 1 秒", "<1s").into();
+    }
+    if ms < 60000 {
+        return format!("{} {}", ms / 1000, l.pick("秒", "s"));
+    }
+    format!(
+        "{} {} {} {}",
+        ms / 60000,
+        l.pick("分", "m"),
+        ms / 1000 % 60,
+        l.pick("秒", "s")
+    )
+}
+pub(super) struct Timeline<'a> {
+    pub p: &'a OpsPalette,
+    pub lang: Language,
+    pub app: &'a DesktopApp,
+    pub owner: WeakEntity<DesktopApp>,
+    pub message: &'a RenderMessage,
+    pub reduce: bool,
+}
+impl Timeline<'_> {
+    pub fn render(&self) -> Div {
+        let m = self.message;
+        let l = self.lang;
+        let p = self.p;
+        let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(12.));
+        for (i, part) in m.parts.iter().enumerate() {
+            match part {
+                Part::Text(blocks) => {
+                    body = body.child(
+                        div()
+                            .id(format!("text-{}-{i}", m.id))
+                            .w_full()
+                            .child(markdown_blocks_view(p, blocks, l.pick("复制", "Copy"))),
+                    )
+                }
+                Part::Activity(range) => {
+                    let group = &m.steps[range.clone()];
+                    body = body.child(self.group(group));
+                    if let Some((key, snapshot)) =
+                        group.iter().rev().find_map(super::services::from_step)
+                    {
+                        body = body.child(self.services(key, snapshot));
+                    }
+                }
+            }
+        }
+        let busy = m.steps.iter().any(|s| s.status == AgentToolStatus::Running);
+        if m.streaming
+            && !busy
+            && (m.content.is_empty() || matches!(m.parts.last(), Some(Part::Activity(_))))
+        {
+            let title = if self.app.workspace.compacting.contains(&m.id) {
+                l.pick("正在压缩上下文", "Compacting context")
+            } else if m.steps.is_empty() {
+                l.pick("思考中", "Thinking")
+            } else {
+                l.pick("正在整理结果", "Reviewing results")
+            };
+            body = body.child(
+                div()
+                    .id(format!("thinking-{}", m.id))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_size(p.text(13.))
+                    .text_color(p.fg_muted)
+                    .child(title)
+                    .child(dots(p, self.reduce)),
+            );
+        }
+        body
+    }
+    fn group(&self, steps: &[AgentToolStep]) -> Div {
+        let p = self.p;
+        let l = self.lang;
+        let m = self.message;
+        let msg = m.id;
+        let key = steps[0].step_id;
+        let expanded = self.app.workspace.expanded_steps.contains(&key);
+        let running = steps
+            .iter()
+            .find(|s| s.status == AgentToolStatus::Running)
+            .filter(|_| m.streaming);
+        let failed = steps.iter().any(|s| s.status == AgentToolStatus::Failed);
+        let tone = if failed { p.warning } else { p.fg_subtle };
+        let icon = kind(&running.unwrap_or(&steps[0]).tool, l).0;
+        let owner = self.owner.clone();
+        let pending = self.app.pending_approval();
+        let hover = p.hover;
+        let mut header = div()
+            .id(format!("steps-{msg}-{key}"))
+            .w_full()
+            .flex()
+            .gap(px(7.))
+            .items_center()
+            .rounded_md()
+            .py(px(5.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .text_size(p.text(13.))
+            .text_color(tone)
+            .child(icon.tinted(14., tone))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .truncate()
+                    .child(describe(steps, m.streaming, l)),
+            )
+            .on_click(move |_: &ClickEvent, _, cx| toggle(&owner, msg, key, false, cx));
+        if let Some(step) = running {
+            header = header
+                .child(if pending {
+                    div()
+                        .text_color(p.warning)
+                        .child(l.pick("待确认", "Approval"))
+                } else {
+                    dots(p, self.reduce)
+                })
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
+                        .text_color(p.fg_muted)
+                        .child(step.summary.clone()),
+                );
+        }
+        header = header.child(if expanded { Icon::Down } else { Icon::Next }.tinted(12., tone));
+        let mut el = div().flex().flex_col().w_full().gap(px(4.)).child(header);
+        if expanded {
+            let mut list = div()
+                .id(format!("batch-{key}"))
+                .w_full()
+                .max_h(px(352.))
+                .overflow_y_scroll()
+                .border_l_1()
+                .ml(px(6.))
+                .pl(px(10.))
+                .border_color(p.hairline);
+            for s in steps {
+                list = list.child(self.step(s))
+            }
+            el = el.child(list);
+        }
+        el
+    }
+    fn step(&self, s: &AgentToolStep) -> Div {
+        let p = self.p;
+        let l = self.lang;
+        let msg = self.message.id;
+        let key = s.step_id;
+        let (icon, name) = kind(&s.tool, l);
+        let (color, status) = match s.status {
+            AgentToolStatus::Running if !self.message.streaming => {
+                (p.fg_subtle, l.pick("未完成", "Unfinished"))
+            }
+            AgentToolStatus::Running if self.app.pending_approval() => {
+                (p.warning, l.pick("待确认", "Approval"))
+            }
+            AgentToolStatus::Running => (p.ai, l.pick("执行中", "Running")),
+            AgentToolStatus::Failed => (p.danger, l.pick("失败", "Failed")),
+            AgentToolStatus::Succeeded => (p.success, l.pick("完成", "Done")),
+        };
+        let open = self.app.workspace.show_output.contains(&key)
+            ^ (!self.app.config.ui.compact_steps && self.message.steps.len() == 1);
+        let owner = self.owner.clone();
+        let hover = p.hover;
+        let mut entry = div().flex().flex_col().gap(px(4.)).w_full().child(
+            div()
+                .id(format!("tool-{key}"))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .rounded_md()
+                .py(px(6.))
+                .px(px(5.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .text_size(p.text(12.))
+                .text_color(p.fg_muted)
+                .child(icon.tinted(12., color))
+                .child(name)
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
+                        .text_color(p.fg)
+                        .child(s.summary.clone()),
+                )
+                .child(div().text_color(color).child(status))
+                .when_some(s.elapsed_ms, |el, ms| el.child(elapsed(ms, l)))
+                .child(if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle))
+                .on_click(move |_: &ClickEvent, _, cx| toggle(&owner, msg, key, true, cx)),
+        );
+        if open {
+            let output = if let Some((_, data)) = super::services::from_step(s) {
+                data.items
+                    .into_iter()
+                    .map(|r| r.evidence)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else if s.output.is_empty() {
+                s.summary.clone()
+            } else {
+                format!("{}\n\n{}", s.summary, s.output)
+            };
+            let copy = output.clone();
+            let owner = self.owner.clone();
+            entry = entry.child(
+                div()
+                    .rounded_md()
+                    .p(px(8.))
+                    .bg(p.surface1)
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .id(format!("log-{key}"))
+                            .max_h(px(168.))
+                            .overflow_scroll()
+                            .font(mono_font())
+                            .text_size(p.text(12.))
+                            .line_height(relative(1.5))
+                            .child(output),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(7.))
+                            .child(
+                                button(p, ButtonKind::Ghost)
+                                    .id(format!("copy-log-{key}"))
+                                    .child(l.pick("复制详情", "Copy details"))
+                                    .on_click(move |_: &ClickEvent, _, cx: &mut App| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy.clone(),
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                button(p, ButtonKind::Ghost)
+                                    .id(format!("right-log-{key}"))
+                                    .child(l.pick("查看全部输出", "View all output"))
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        let _ = owner.update(cx, |a, cx| {
+                                            a.show_inspector(crate::gpui_app::AuxTab::Output, cx)
+                                        });
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        entry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(offset: usize) -> AgentToolStep {
+        AgentToolStep {
+            step_id: ToolCallId::new(),
+            tool: "run_command".into(),
+            summary: "check".into(),
+            output: "".into(),
+            status: AgentToolStatus::Succeeded,
+            content_offset: offset,
+            elapsed_ms: Some(987),
+        }
+    }
+    #[test]
+    fn narration_and_retries_keep_their_order() {
+        let result = parts(
+            "先确认\n\n再核对\n\n已完成",
+            &[step(11), step(11), step(22)],
+        );
+        assert!(
+            matches!(&result[..],[Part::Text(_),Part::Activity(r),Part::Text(_),Part::Activity(q),Part::Text(_)] if *r==(0..2)&&*q==(2..3))
+        );
+    }
+    #[test]
+    fn old_and_interrupted_replies_do_not_show_false_progress() {
+        let mut child = step(0);
+        child.tool = "parallel_inspections".into();
+        child.status = AgentToolStatus::Running;
+        let group = [child, step(1)];
+        assert!(describe(&group, false, Language::Zh).contains("未完成"));
+        assert!(matches!(
+            &parts("结果", &group)[..],
+            [Part::Activity(_), Part::Text(_)]
+        ));
+    }
+}

@@ -14,6 +14,9 @@ use rust_ops_ui::{
 };
 
 pub(crate) struct Native {
+    pub git: crate::work_git::Form,
+    pub updates: crate::work_update::Updates,
+    pub alerts: crate::alerts::Alerts,
     pub health: crate::reconnect::Health,
     pub catalog: crate::catalog::Catalog,
     pub approvals: crate::approval::Inbox,
@@ -26,6 +29,9 @@ pub(crate) struct Native {
 impl Native {
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
         Self {
+            git: crate::work_git::Form::new(p, cx),
+            updates: Default::default(),
+            alerts: crate::alerts::Alerts::new(p, cx),
             health: Default::default(),
             catalog: Default::default(),
             approvals: crate::approval::Inbox::new(cx),
@@ -40,6 +46,7 @@ impl Native {
 impl DesktopApp {
     pub(crate) fn sync_native(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.restore_chat_focus(w, cx);
+        self.sync_pending(w, cx);
         self.init_job_loop(cx);
         self.sync_browser(w);
         self.init_editor(w, cx);

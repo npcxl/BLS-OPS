@@ -162,3 +162,29 @@ fn missing_evidence_is_never_reported_as_success() {
         .unwrap()
         .contains("部分检查失败"));
 }
+
+#[test]
+fn static_site_is_reviewed_after_supplements_and_never_auto_submitted() {
+    let raw = "帮我安排15分钟后发布 Git 仓库 https://example.org/team/web，目标 /srv/example/live";
+    assert_eq!(classify(raw, false, false), Some(Command::New));
+    let mut p = draft(raw);
+    let now = Local::now();
+    assert!(p.kind == Kind::Site);
+    assert!(p.missing(now.timestamp()).unwrap().contains("分支"));
+    p.revise("分支 release/main，产物目录 ui/dist", now);
+    assert_eq!(p.source, "https://example.org/team/web.git");
+    assert_eq!(p.destination, "/srv/example/live");
+    assert_eq!(p.missing(now.timestamp()), None);
+    assert!(p.job(now.timestamp()).is_err());
+    for bad in [
+        "目标 /srv/web/dist;unexpected",
+        "目标 /srv/x/one，目标 /srv/x/two",
+        "https://a.invalid/a/b?x=1",
+        "分支 deploy..main",
+        "产物目录 /etc/config",
+    ] {
+        let mut altered = p.clone();
+        altered.revise(bad, now);
+        assert!(altered.missing(now.timestamp()).is_some(), "{bad}");
+    }
+}

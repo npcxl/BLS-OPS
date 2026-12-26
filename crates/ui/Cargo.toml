@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 gpui.workspace = true
+gpui-base = "=1.1.0"
 log.workspace = true
 serde.workspace = true
 unicode-segmentation.workspace = true

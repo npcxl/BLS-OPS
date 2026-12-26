@@ -100,6 +100,12 @@ fn failed_reply_shows_inline_error_and_is_excluded_from_prompt() {
     let (message_id, session_id) = chat.begin_assistant_message("m".to_owned()).expect("begin");
     chat.register_reply(TaskId::new(), session_id, message_id);
     let bus = EventBus::new();
+    let delta = bus.publish(AppEvent::ChatDelta {
+        session_id,
+        message_id,
+        delta: "已核对磁盘。".into(),
+    });
+    assert!(chat.apply_event(&delta, &store));
     let failed = bus.publish(AppEvent::ChatCompleted {
         session_id,
         message_id,
@@ -110,6 +116,7 @@ fn failed_reply_shows_inline_error_and_is_excluded_from_prompt() {
     assert!(chat.apply_event(&failed, &store));
     let message = chat.messages.last().expect("msg");
     assert_eq!(message.error.as_deref(), Some("连接超时"));
+    assert_eq!(message.content, "已核对磁盘。");
     assert!(!message.streaming);
     assert!(chat
         .prompt_turns()
@@ -242,6 +249,8 @@ fn agent_steps_update_in_place_and_survive_reload() {
         session_id,
         message_id,
         step: AgentToolStep {
+            content_offset: 0,
+            elapsed_ms: None,
             step_id,
             tool: "run_command".to_owned(),
             summary: "ps aux".to_owned(),
@@ -254,6 +263,8 @@ fn agent_steps_update_in_place_and_survive_reload() {
         session_id,
         message_id,
         step: AgentToolStep {
+            content_offset: 0,
+            elapsed_ms: None,
             step_id,
             tool: "run_command".to_owned(),
             summary: "ps aux".to_owned(),

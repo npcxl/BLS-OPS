@@ -1,92 +1,145 @@
-//! Per-message actions and expandable tool details in the virtualized list.
+//! User bubble, reply actions and recovery. Editing never overwrites history.
 use super::*;
 use gpui::Div;
 use rust_ops_ui::widgets::icon_button;
 
-pub(super) fn footer(
-    p: &OpsPalette,
-    lang: Language,
-    message: &RenderMessage,
-    timestamps: bool,
-    owner: gpui::WeakEntity<DesktopApp>,
-    elapsed: Option<u64>,
-) -> Div {
-    let time = Local
-        .timestamp_millis_opt(message.created_at)
+fn clock(created: i64) -> String {
+    Local
+        .timestamp_millis_opt(created)
         .single()
-        .map(|v| v.format("%H:%M").to_string());
-    let copy = message.content.clone();
-    let quote = copy.clone();
-    let mut row = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(p.text(11.5))
-        .text_color(p.fg_subtle);
-    if !copy.is_empty() {
-        row = row
-            .child(
+        .map(|value| {
+            let fmt = if value.date_naive() == Local::now().date_naive() {
+                "%H:%M"
+            } else {
+                "%m/%d %H:%M"
+            };
+            value.format(fmt).to_string()
+        })
+        .unwrap_or_default()
+}
+fn draft(a: &mut DesktopApp, text: &str, w: &mut gpui::Window, cx: &mut Context<DesktopApp>) {
+    if !a.composer.read(cx).is_empty() {
+        a.notify_error(a.lang().pick(
+            "输入框中还有草稿，请先处理草稿。",
+            "Finish the current draft first.",
+        ));
+        return;
+    }
+    a.composer
+        .update(cx, |input, cx| input.set_text(text.to_owned(), w, cx));
+    a.focus_composer(w, cx);
+    cx.notify()
+}
+
+impl timeline::Timeline<'_> {
+    fn actions(&self, user: bool) -> Div {
+        let p = self.p;
+        let lang = self.lang;
+        let msg = self.message;
+        let copy = msg.content.clone();
+        let text = copy.clone();
+        let owner = self.owner.clone();
+        let time = clock(msg.created_at);
+        let mut tools = div()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .w_full()
+            .min_w(px(0.))
+            .text_size(p.text(11.5))
+            .text_color(p.fg_subtle);
+        if user {
+            tools = tools
+                .justify_end()
+                .when(!self.app.config.ui.hide_timestamps, |el| {
+                    el.child(time.clone())
+                });
+        }
+        if !copy.is_empty() {
+            tools = tools.child(
                 icon_button(p)
-                    .id(format!("copy-msg-{}", message.id))
+                    .id(format!("copy-msg-{}", msg.id))
                     .tooltip(crate::gpui_chrome::hint(p, lang.pick("复制", "Copy")))
                     .motion_icon(Icon::Copy, 13., p.icon())
                     .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))
                     }),
-            )
-            .child(
-                icon_button(p)
-                    .id(format!("quote-msg-{}", message.id))
-                    .tooltip(crate::gpui_chrome::hint(
-                        p,
-                        lang.pick("引用到输入框", "Quote in draft"),
-                    ))
-                    .child(
+            );
+            let id = msg.id;
+            let action = icon_button(p)
+                .id(format!("use-msg-{id}"))
+                .tooltip(crate::gpui_chrome::hint(
+                    p,
+                    if user {
+                        lang.pick("编辑后重新发送", "Edit as new message")
+                    } else {
+                        lang.pick("引用到对话", "Quote")
+                    },
+                ))
+                .on_click(move |_: &ClickEvent, w, cx| {
+                    let _ = owner.update(cx, |a, cx| {
+                        if user {
+                            draft(a, &text, w, cx)
+                        } else {
+                            a.quote_draft(&text, w, cx)
+                        }
+                    });
+                });
+            tools = if user {
+                tools.child(action.motion_icon(Icon::Compose, 13., p.icon()))
+            } else {
+                tools.child(
+                    action.child(
                         div()
                             .text_size(p.text(16.))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .child("❞"),
-                    )
-                    .on_click(move |_: &ClickEvent, w, cx| {
-                        let _ = owner.update(cx, |a, cx| a.quote_draft(&quote, w, cx));
-                    }),
-            );
+                    ),
+                )
+            };
+        }
+        if !user {
+            tools = tools.child(div().flex_1());
+            if !msg.model.is_empty() {
+                tools = tools.child(div().min_w(px(0.)).truncate().child(format!(
+                    "{}{}",
+                    lang.pick("模型：", "Model: "),
+                    msg.model
+                )))
+            }
+            if !self.app.config.ui.hide_timestamps {
+                tools = tools.child(time)
+            }
+        }
+        tools
     }
-    if !message.model.is_empty() {
-        row = row.child(div().min_w(px(0.)).truncate().child(format!(
-            "{}{}",
-            lang.pick("模型：", "Model: "),
-            message.model
-        )));
-    }
-    if let Some(t) = time.filter(|_| timestamps) {
-        row = row.child(format!(" ·  {t}"));
-    }
-    if message.cancelled {
-        row = row.child(badge(p, lang.pick("已停止", "Stopped"), p.warning));
-    }
-    let line = || div().flex_1().h(px(1.)).bg(p.hairline);
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .child(row)
-        .when_some(elapsed, |col, secs| {
+    pub fn footer(&self) -> Div {
+        let m = self.message;
+        let p = self.p;
+        let l = self.lang;
+        let mut el = div().flex().flex_col().w_full().child(self.actions(false));
+        if let Some(&seconds) = self
+            .app
+            .workspace
+            .reply_durations
+            .get(&m.id)
+            .filter(|&&v| v >= 30)
+        {
+            let line = || div().flex_1().h(px(1.)).bg(p.hairline);
             let mut text = format!(
                 "{} {} {}",
-                lang.pick("已用时间", "Elapsed"),
-                secs,
-                lang.pick("秒", "s")
+                l.pick("已用时间", "Elapsed"),
+                seconds,
+                l.pick("秒", "s")
             );
-            if !message.steps.is_empty() {
+            if !m.steps.is_empty() {
                 text.push_str(&format!(
                     "  ·  {} {}",
-                    message.steps.len(),
-                    lang.pick("个操作", "actions")
-                ));
+                    m.steps.len(),
+                    l.pick("个操作", "actions")
+                ))
             }
-            col.child(
+            el = el.child(
                 div()
                     .flex()
                     .items_center()
@@ -97,150 +150,184 @@ pub(super) fn footer(
                     .child(line())
                     .child(text)
                     .child(line()),
-            )
-        })
-}
-
-pub(super) fn steps(
-    p: &OpsPalette,
-    lang: Language,
-    message: &RenderMessage,
-    compact_steps: bool,
-    expanded: bool,
-    owner: gpui::WeakEntity<DesktopApp>,
-) -> Div {
-    let count = message.steps.len();
-    let done = message
-        .steps
-        .iter()
-        .filter(|s| s.status == AgentToolStatus::Succeeded)
-        .count();
-    let failed = message
-        .steps
-        .iter()
-        .filter(|s| s.status == AgentToolStatus::Failed)
-        .count();
-    let running = count - done - failed;
-    let id = message.id;
-    let mut summary = format!("{} {}", done, lang.pick("项成功", "succeeded"));
-    if failed > 0 {
-        summary.push_str(&format!(" · {failed} {}", lang.pick("项失败", "failed")));
-    }
-    if running > 0 {
-        summary.push_str(&format!(
-            " · {running} {}",
-            lang.pick("项执行中", "running")
-        ));
-    }
-    let (mark, color) = if failed > 0 {
-        ("!", p.danger)
-    } else if running > 0 {
-        ("…", p.ai)
-    } else {
-        ("✓", p.success)
-    };
-    let mut steps_column = div().w_full().flex().flex_col().gap(px(4.)).child(
-        icon_button(p)
-            .id(format!("steps-{id}"))
-            .w_full()
-            .h(px(30.))
-            .child(div().text_color(color).child(mark))
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.fg)
-                    .child(format!("{count} {}", lang.pick("项操作", "actions"))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(p.fg_subtle)
-                    .child(format!(" ·  {summary}")),
-            )
-            .child(if expanded { Icon::Down } else { Icon::Next }.tinted(13., p.fg_subtle))
-            .on_click(move |_: &ClickEvent, _, cx| {
-                let _ = owner.update(cx, |a, cx| {
-                    let toggles = &mut a.workspace.expanded_steps;
-                    if !toggles.remove(&id) {
-                        toggles.insert(id);
-                    }
-                    if let Some(i) = a.chat.messages.iter().position(|m| m.id == id) {
-                        a.chat_list.remeasure_items(i..i + 1);
-                    }
-                    cx.notify();
-                });
-            }),
-    );
-    if expanded {
-        for step in &message.steps {
-            let (status_color, status_label) = match step.status {
-                AgentToolStatus::Running => (p.ai, lang.pick("执行中", "Running")),
-                AgentToolStatus::Succeeded => (p.success, lang.pick("完成", "Done")),
-                AgentToolStatus::Failed => (p.danger, lang.pick("失败/拒绝", "Failed")),
-            };
-            let mut item = div()
-                .w_full()
-                .px(px(10.))
-                .py(px(7.))
-                .rounded_md()
-                .bg(p.surface1)
-                .border_1()
-                .border_color(p.hairline)
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(div().size(px(6.)).rounded_full().bg(status_color))
-                        .child(
-                            div()
-                                .text_size(p.text(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.fg)
-                                .child(step.tool.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(p.text(12.))
-                                .text_color(p.fg_muted)
-                                .child(step.summary.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(p.text(10.5))
-                                .text_color(status_color)
-                                .child(status_label.to_owned()),
-                        ),
-                );
-            if !compact_steps && !step.output.is_empty() {
-                item = item.child(
-                    div()
-                        .w_full()
-                        .max_h(px(110.))
-                        .overflow_hidden()
-                        .px(px(7.))
-                        .py(px(5.))
-                        .rounded_sm()
-                        .bg(p.code_bg)
-                        .font(mono_font())
-                        .text_size(p.text(10.5))
-                        .line_height(relative(1.45))
-                        .text_color(p.fg_muted)
-                        .child(tail_lines(&step.output, 8)),
-                );
-            }
-            steps_column = steps_column.child(item);
+            );
         }
+        el
     }
-    steps_column
+    pub fn user(&self) -> Div {
+        let m = self.message;
+        let p = self.p;
+        let l = self.lang;
+        let id = m.id;
+        let owner = self.owner.clone();
+        let long = m.content.chars().nth(600).is_some() || m.content.lines().nth(10).is_some();
+        let open = self.app.workspace.expanded_text.contains(&id);
+        let body = if long && !open {
+            let mut text = m
+                .content
+                .chars()
+                .take(380)
+                .collect::<String>()
+                .lines()
+                .take(7)
+                .collect::<Vec<_>>()
+                .join("\n");
+            text.push('…');
+            text
+        } else {
+            m.content.to_string()
+        };
+        let bubble = div()
+            .max_w(relative(0.89))
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .gap(px(5.))
+            .px(px(14.))
+            .py(px(10.))
+            .rounded(px(13.))
+            .bg(if p.dark {
+                p.surface2
+            } else {
+                gpui::rgb(0xeeeeee)
+            })
+            .border_1()
+            .border_color(p.fg.opacity(0.065))
+            .text_size(p.text(14.))
+            .line_height(relative(1.55))
+            .text_color(p.fg)
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .child(gpui_kit::base::SelectableText::new("user-text", body).in_paint_order()),
+            )
+            .when(long, |el| {
+                el.child(
+                    div().flex().child(
+                        button(p, ButtonKind::Ghost)
+                            .id(format!("long-{id}"))
+                            .text_size(p.text(12.))
+                            .child(if open {
+                                l.pick("收起", "Collapse")
+                            } else {
+                                l.pick("展开全文", "Show full message")
+                            })
+                            .on_click(move |_: &ClickEvent, _, cx| {
+                                let _ = owner.update(cx, |a, cx| {
+                                    if !a.workspace.expanded_text.remove(&id) {
+                                        a.workspace.expanded_text.insert(id);
+                                    }
+                                    if let Some(i) = a.chat.messages.iter().position(|m| m.id == id)
+                                    {
+                                        a.chat_list.remeasure_items(i..i + 1);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+            });
+        let group = format!("msg-{id}");
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .items_end()
+            .group(group.clone())
+            .child(bubble)
+            .child(
+                self.actions(true)
+                    .opacity(0.)
+                    .group_hover(group, |s| s.opacity(1.)),
+            )
+    }
+    pub fn interrupted(&self) -> Div {
+        let m = self.message;
+        let p = self.p;
+        let l = self.lang;
+        let id = m.id;
+        let owner = self.owner.clone();
+        let previous = self
+            .app
+            .chat
+            .messages
+            .iter()
+            .position(|x| x.id == id)
+            .and_then(|i| {
+                self.app.chat.messages[..i]
+                    .iter()
+                    .rev()
+                    .find(|x| x.role == "user")
+            });
+        let mut el = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(9.))
+            .rounded(px(10.))
+            .py(px(6.))
+            .px(px(11.))
+            .text_size(p.text(12.5))
+            .bg(if m.cancelled {
+                p.hover
+            } else {
+                p.danger.opacity(0.075)
+            })
+            .text_color(if m.cancelled { p.fg_muted } else { p.danger })
+            .child(div().flex_1().min_w(px(0.)).child(if m.cancelled {
+                l.pick("已停止", "Stopped").to_string()
+            } else {
+                m.error
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| l.pick("回复中断", "Reply interrupted").into())
+            }));
+        if let Some(request) = previous {
+            let safe_retry = m.steps.is_empty();
+            let prompt = if safe_retry {
+                request.content.clone()
+            } else {
+                let evidence = m
+                    .steps
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .rev()
+                    .map(|s| {
+                        format!(
+                            "{} · {}",
+                            s.summary.chars().take(120).collect::<String>(),
+                            match s.status {
+                                AgentToolStatus::Succeeded => "已完成",
+                                AgentToolStatus::Failed => "未成功",
+                                AgentToolStatus::Running => "结果未知",
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("继续此前任务。先只读核对现场，已完成的操作不要重复，结果未知的操作先确认状态。\n原请求\n{}\n上次操作记录\n{}",request.content,evidence)
+            };
+            el = el.child(
+                button(p, ButtonKind::Ghost)
+                    .id(format!("retry-{id}"))
+                    .child(if safe_retry {
+                        l.pick("重新编辑", "Edit request")
+                    } else {
+                        l.pick("继续任务", "Resume task")
+                    })
+                    .tooltip(crate::gpui_chrome::hint(
+                        p,
+                        l.pick("填入草稿，核对后发送", "Review the draft before sending"),
+                    ))
+                    .on_click(move |_: &ClickEvent, w, cx| {
+                        let _ = owner.update(cx, |a, cx| draft(a, &prompt, w, cx));
+                    }),
+            );
+        }
+        el
+    }
 }

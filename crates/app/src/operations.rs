@@ -2,6 +2,8 @@
 pub(crate) use crate::job_store::Page;
 #[path = "job_drafts.rs"]
 mod drafts;
+#[path = "job_history.rs"]
+mod job_history;
 #[path = "schedule/mod.rs"]
 pub(crate) mod schedule;
 use crate::{
@@ -64,7 +66,8 @@ impl AgentObserver for Observer {
     fn on_delta(&mut self, _: &str) {}
     fn on_step(&mut self, step: &AgentToolStep) {
         match step.status {
-            AgentToolStatus::Succeeded => self.success += 1,
+            AgentToolStatus::Succeeded if step.tool != "server_info" => self.success += 1,
+            AgentToolStatus::Succeeded => {}
             AgentToolStatus::Failed => self.failed += 1,
             AgentToolStatus::Running => {}
         }
@@ -137,7 +140,7 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
             &client,
             &executor,
             PermissionMode::ReadOnly,
-            vec![ChatTurn::new("user", &prompt)],
+            vec![ChatTurn::new("user", if j.page==Page::Security {format!("{prompt}\n请以 [OK]、[ALERT] 或 [UNKNOWN] 之一开头。仅当每项均有实测依据且未发现异常时选 [OK]。")}else{prompt})],
             &cancel,
             &mut observer,
         ),
@@ -167,6 +170,7 @@ pub struct Jobs {
     baseline: Option<Job>,
     review: Option<(ServerId, crate::publication::Publication)>,
     details: Option<String>,
+    history: job_history::History,
     deleting: Option<String>,
     error: Option<String>,
 }
@@ -196,6 +200,7 @@ impl Jobs {
             baseline: None,
             review: None,
             details: None,
+            history: Default::default(),
             deleting: None,
             error: None,
         }
@@ -264,9 +269,20 @@ impl DesktopApp {
         let path = self.paths.config_file("jobs.db");
         let ssh = self.server_service.clone();
         let id = j.id.clone();
+        let authorized = j.publication.as_ref().is_none_or(|p| {
+            p.bundle
+                .as_ref()
+                .is_none_or(|b| self.grant_current(j.server, &p.source, b))
+        });
         let task = rt.spawn(async move {
             job_store::claim(&path, &j)?;
-            let result = perform(ssh, &j).await;
+            let result = if authorized {
+                perform(ssh, &j).await
+            } else {
+                Err(anyhow::anyhow!(
+                    "Git 授权已取消或账户已变化，请重新安排发布"
+                ))
+            };
             job_store::finish(&path, j, result)
         });
         cx.spawn(async move |weak, cx| {
@@ -274,17 +290,21 @@ impl DesktopApp {
             let _ = weak.update(cx, |a, cx| {
                 let jobs = &mut a.workspace.native.jobs;
                 jobs.busy.remove(&id);
+                let mut finished = None;
                 if let Some(old) = jobs.items.iter_mut().find(|j| j.id == id) {
                     match r {
                         Ok(j) => {
                             let (level, msg) = if j.failed {
                                 (NoticeLevel::Error, "执行失败")
+                            } else if j.warning {
+                                (NoticeLevel::Warning, "需关注")
                             } else {
                                 (NoticeLevel::Info, "报告已生成")
                             };
                             a.runtime
                                 .events()
                                 .notify(level, format!("{} · {msg}", j.name));
+                            finished = Some(j.clone());
                             *old = j
                         }
                         Err(e) => {
@@ -294,6 +314,12 @@ impl DesktopApp {
                             jobs.error = Some(e.to_string());
                         }
                     }
+                }
+                if let Some(job) = finished {
+                    if jobs.history.open_for(&job.id) {
+                        a.fetch_history(job.id.clone(), cx);
+                    }
+                    a.alert_job(&job, cx);
                 }
                 a.refresh_schedule_cards();
                 cx.notify()
@@ -741,9 +767,21 @@ impl DesktopApp {
             let status = if busy {
                 "处理中".into()
             } else if j.enabled {
-                format!("下次 {}", clock(j.next))
+                format!(
+                    "{}下次 {}",
+                    if j.failed {
+                        "执行失败 · "
+                    } else if j.warning {
+                        "需关注 · "
+                    } else {
+                        ""
+                    },
+                    clock(j.next)
+                )
             } else if j.failed {
                 "执行失败".into()
+            } else if j.warning {
+                "需关注".into()
             } else if j.updated != 0 && j.every == 0 {
                 "已结束".into()
             } else {
@@ -794,7 +832,12 @@ impl DesktopApp {
             if let Some(plan) = &j.publication {
                 card = card.child(div().text_size(p.text(12.)).text_color(p.fg_muted).child(
                     format!(
-                        "HTML · {} → {}",
+                        "{} · {} → {}",
+                        if plan.bundle.is_some() {
+                            "静态站点"
+                        } else {
+                            "HTML"
+                        },
                         if plan.test_id.is_some() {
                             "内置测试页"
                         } else {
@@ -813,10 +856,14 @@ impl DesktopApp {
                         .child(j.report.clone()),
                 )
             }
+            if jobs.history.open_for(&j.id) {
+                card = card.child(self.history_body(cx));
+            }
             if !busy {
                 let mut row = div().flex().flex_wrap().gap(px(4.));
                 for (action, label) in [
-                    ("details", "报告"),
+                    ("details", "最新报告"),
+                    ("history", "执行记录"),
                     ("run", "执行一次"),
                     ("edit", "编辑"),
                     ("toggle", if j.enabled { "暂停" } else { "启用" }),
@@ -832,9 +879,9 @@ impl DesktopApp {
                     if (j.publication.is_some()
                         && (action == "run" || (action == "toggle" && !j.enabled)))
                         || (action == "edit"
-                            && j.publication
-                                .as_ref()
-                                .is_some_and(|p| p.test_id.is_some() || p.verify_url.is_some()))
+                            && j.publication.as_ref().is_some_and(|p| {
+                                p.test_id.is_some() || p.verify_url.is_some() || p.bundle.is_some()
+                            }))
                         || (action == "details" && j.report.is_empty())
                         || (action == "toggle" && j.every == 0 && j.updated > 0)
                     {
@@ -849,7 +896,16 @@ impl DesktopApp {
                                 let st = &mut a.workspace.native.jobs;
                                 let mut job = job.clone();
                                 match action {
+                                    "history" => {
+                                        st.details = None;
+                                        if st.history.open_for(&job.id) {
+                                            st.history = Default::default();
+                                        } else {
+                                            a.fetch_history(job.id, cx)
+                                        }
+                                    }
                                     "details" => {
+                                        st.history = Default::default();
                                         st.details = if st.details.as_ref() == Some(&job.id) {
                                             None
                                         } else {

@@ -239,8 +239,9 @@ impl DesktopApp {
                 .child(note(&p,
                     l.pick("可管理 HTTP 与本地 MCP 服务。会话按需查找工具，调用前需要确认。",
                        "Manage HTTP and local MCP services. Tool use requires confirmation.")))
-                .child(button(&p,ButtonKind::Secondary).id("connections-link").child(l.pick("查看本地连接","View local connections"))
-                    .on_click(cx.listener(|this,_:&ClickEvent,_,cx|this.select_management_tab(Connections,cx)))),
+                .child(div().flex().child(button(&p,ButtonKind::Secondary).id("connections-link").child(l.pick("查看本地连接","View local connections"))
+                    .on_click(cx.listener(|this,_:&ClickEvent,_,cx|this.select_management_tab(Connections,cx)))))
+                .child(self.git_settings(cx)),
             Scope => base
                 .child(meta_line(&p,
                     l.pick("当前任务","Task"),crate::display::session_title(l,&self.chat.current_title)))
@@ -254,6 +255,7 @@ impl DesktopApp {
             Release => base
                 .child(meta_line(&p,
                     l.pick("当前版本","Installed version"),env!("CARGO_PKG_VERSION").to_string()))
+                .child(self.update_controls(cx))
                 .child(release_notes(&p,l)),
             _ => base,
         }
@@ -288,8 +290,8 @@ fn release_notes(p: &OpsPalette, l: Language) -> Div {
     note(
         p,
         l.pick(
-            "当前构建尚未接入更新服务。",
-            "The update service is unavailable in this build.",
+            "仅接收 Windows 原生 Work 的签名更新。",
+            "Only signed updates for native Windows Work are accepted.",
         ),
     )
 }

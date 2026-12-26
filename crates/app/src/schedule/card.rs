@@ -39,7 +39,9 @@ pub(crate) fn render(
         .current_session
         .and_then(|s| jobs.conversation.errors.get(&s))
         .filter(|_| editing);
-    let html = job.map_or(plan.kind == Kind::Html, |j| j.publication.is_some());
+    let html = job.map_or(matches!(plan.kind, Kind::Site | Kind::Html), |j| {
+        j.publication.is_some()
+    });
     let review = plan.review.as_ref();
     let missing = plan.missing(chrono::Utc::now().timestamp());
     let server = app.servers.iter().find(|s| Some(s.id) == plan.server);
@@ -72,6 +74,8 @@ pub(crate) fn render(
     } else if let Some(j) = job {
         if j.failed {
             ("执行异常", p.danger)
+        } else if j.warning {
+            ("需关注", p.warning)
         } else if j.enabled {
             ("已计划", p.success)
         } else if j.updated != 0 && j.every == 0 {
@@ -84,7 +88,7 @@ pub(crate) fn render(
     };
     let icon = match plan.kind {
         Kind::Security => Icon::Shield,
-        Kind::Html => Icon::Upload,
+        Kind::Html | Kind::Site => Icon::Upload,
         Kind::Inspect => Icon::Pulse,
         Kind::Clarify => Icon::Tasks,
     };
@@ -214,15 +218,38 @@ pub(crate) fn render(
                 src.clone()
             };
             details = details.child(row("发布内容", page)).child(row(
-                "目标文件",
+                if plan.kind == Kind::Site {
+                    "目标目录"
+                } else {
+                    "目标文件"
+                },
                 if dst.is_empty() {
                     "待指定".into()
                 } else {
                     dst.clone()
                 },
             ));
+            if let Some(spec) = &plan.bundle {
+                if !spec.branch.is_empty() {
+                    details = details.child(row("Git 分支", spec.branch.clone()))
+                }
+                if let Some(g) = &spec.grant {
+                    details =
+                        details.child(row("SSH 授权", format!("{} · {}", g.repo, g.key_path)));
+                }
+                if !spec.output.is_empty() {
+                    details = details.child(row("产物目录", spec.output.clone()))
+                }
+            }
             if let Some(url) = &plan.url {
-                details = details.child(row("网页验证", url.clone()))
+                details = details.child(row(
+                    if plan.kind == Kind::Site {
+                        "本机检查"
+                    } else {
+                        "网页验证"
+                    },
+                    url.clone(),
+                ))
             }
             if let Some(v) = publication {
                 details = details.child(row(
@@ -261,6 +288,12 @@ pub(crate) fn render(
             "当前为只读权限，请先调整本次对话的权限。".into()
         } else if needs_ai {
             "AI 巡检需要默认模型。也可以改用固定范围的基础巡检。".into()
+        } else if plan.kind == Kind::Site {
+            if review.is_none() {
+                "先检查已上线的站点和来源版本。仅发布已构建的静态文件，不运行仓库脚本。".into()
+            } else {
+                "将替换整个站点目录。先验证入口和资源，切换后复检，复检失败尝试回退原目录。".into()
+            }
         } else if html && review.is_none() {
             "先只读核对页面结构和线上版本，确认发布后才会加入自动化任务。".into()
         } else if html && plan.url.is_some() {

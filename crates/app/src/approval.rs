@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 struct Request {
     id: Uuid,
+    expires: std::time::Instant,
     session: SessionId,
     server: ServerId,
     command: String,
@@ -49,6 +50,7 @@ impl Gate {
         }
         let request = Request {
             id: Uuid::new_v4(),
+            expires: std::time::Instant::now() + Duration::from_secs(300),
             session: self.session,
             server: self.server,
             command,
@@ -67,6 +69,7 @@ impl Gate {
 pub struct Inbox {
     tx: async_channel::Sender<Request>,
     pending: Vec<Request>,
+    receipt: Option<(SessionId, ServerId, Uuid, bool)>,
     modes: HashMap<(SessionId, ServerId), PermissionMode>,
 }
 impl Inbox {
@@ -81,7 +84,24 @@ impl Inbox {
                         }
                         let inbox = &mut app.workspace.native.approvals;
                         inbox.pending.retain(|r| !r.reply.is_closed());
+                        let id = request.id;
                         inbox.pending.push(request);
+                        cx.spawn(async move |weak, cx| loop {
+                            cx.background_executor().timer(Duration::from_secs(1)).await;
+                            let active = weak.update(cx, |app, cx| {
+                                let inbox = &mut app.workspace.native.approvals;
+                                inbox.pending.retain(|r| {
+                                    !r.reply.is_closed() && r.expires > std::time::Instant::now()
+                                });
+                                let pending = inbox.pending.iter().any(|r| r.id == id);
+                                cx.notify();
+                                pending
+                            });
+                            if !matches!(active, Ok(true)) {
+                                break;
+                            }
+                        })
+                        .detach();
                         app.runtime
                             .events()
                             .notify(NoticeLevel::Warning, "有一项操作等待确认");
@@ -97,6 +117,7 @@ impl Inbox {
         Self {
             tx,
             pending: vec![],
+            receipt: None,
             modes: HashMap::new(),
         }
     }
@@ -106,6 +127,11 @@ impl Inbox {
             session,
             server,
         }
+    }
+    pub fn waiting(&self, id: SessionId) -> bool {
+        self.pending.iter().any(|r| {
+            r.session == id && !r.reply.is_closed() && r.expires > std::time::Instant::now()
+        })
     }
     pub fn invalidate(&mut self, id: ServerId) {
         self.pending.retain(|r| r.server != id);
@@ -197,8 +223,69 @@ impl DesktopApp {
         )
         .into_any_element()
     }
+    pub(crate) fn pending_approval(&self) -> bool {
+        self.chat
+            .current_session
+            .zip(self.selected_server)
+            .is_some_and(|key| {
+                self.workspace
+                    .native
+                    .approvals
+                    .pending
+                    .iter()
+                    .any(|r| (r.session, r.server) == key && !r.reply.is_closed())
+            })
+    }
     pub fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use gpui::{Animation, AnimationExt, FontWeight};
+        use rust_ops_ui::icons::Icon;
         let key = self.chat.current_session.zip(self.selected_server)?;
+        let l = self.lang();
+        let p = self.palette();
+        let inbox = &self.workspace.native.approvals;
+        if let Some((session, server, id, ok)) = inbox
+            .receipt
+            .filter(|(s, v, _, _)| (*s, *v) == key && !self.pending_approval())
+        {
+            let _ = (session, server);
+            let color = if ok { p.success } else { p.danger };
+            let note = div()
+                .flex()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .text_size(p.text(12.))
+                .text_color(color)
+                .child(if ok { Icon::Shield } else { Icon::Close }.tinted(14., color))
+                .child(if ok {
+                    l.pick("已允许本次操作", "Approved once")
+                } else {
+                    l.pick("已拒绝执行", "Declined")
+                });
+            if cx.reduce_motion() {
+                return Some(note.into_any_element());
+            }
+            return Some(
+                note.with_animation(
+                    format!("reviewed-{id}"),
+                    Animation::new(Duration::from_millis(700)),
+                    move |el, t| {
+                        let offset = if ok { (1. - t) * (1. - t) * 15. } else { 0. };
+                        let shake = if ok {
+                            0.
+                        } else {
+                            (t * std::f32::consts::TAU * 3.).sin() * (1. - t) * 5.
+                        };
+                        el.relative()
+                            .top(px(offset))
+                            .left(px(shake))
+                            .opacity(((1. - t) * 2.5).min(1.))
+                    },
+                )
+                .into_any_element(),
+            );
+        }
         let r = self
             .workspace
             .native
@@ -206,7 +293,10 @@ impl DesktopApp {
             .pending
             .iter()
             .find(|r| (r.session, r.server) == key && !r.reply.is_closed())?;
-        let p = self.palette();
+        let seconds = r
+            .expires
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs();
         let id = r.id;
         let name = self
             .servers
@@ -214,7 +304,10 @@ impl DesktopApp {
             .find(|s| s.id == r.server)
             .map(|s| format!("{} · {}@{}:{}", s.name, s.username, s.host, s.port))?;
         let mut row = div().flex().justify_end().gap(px(8.));
-        for (ok, label) in [(false, "拒绝执行"), (true, "允许本次")] {
+        for (ok, label) in [
+            (false, l.pick("拒绝执行", "Decline")),
+            (true, l.pick("允许本次", "Allow once")),
+        ] {
             row = row.child(
                 button(
                     &p,
@@ -232,45 +325,90 @@ impl DesktopApp {
                     let pending = &mut a.workspace.native.approvals.pending;
                     if let Some(i) = pending.iter().position(|r| r.id == id) {
                         let item = pending.remove(i);
-                        let _ = item.reply.send(ok && still_active);
+                        let allowed =
+                            ok && still_active && std::time::Instant::now() < item.expires;
+                        if item.reply.send(allowed).is_ok() {
+                            a.workspace.native.approvals.receipt =
+                                Some((key.0, key.1, id, allowed));
+                            cx.spawn(async move |weak, cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(720))
+                                    .await;
+                                let _ = weak.update(cx, |a, cx| {
+                                    let inbox = &mut a.workspace.native.approvals;
+                                    if inbox.receipt.is_some_and(|(_, _, seen, _)| seen == id) {
+                                        inbox.receipt = None;
+                                        cx.notify()
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
                     }
                     cx.notify()
                 })),
             );
         }
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(p.text(12.))
+            .child(Icon::Shield.tinted(15., p.warning))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg)
+                    .child(l.pick("等待你的确认", "Approval required")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_color(p.fg_muted)
+                    .child(name),
+            )
+            .child(div().flex_none().text_color(p.fg_subtle).child(format!(
+                "{} {}:{:02}",
+                l.pick("剩余", "Left"),
+                seconds / 60,
+                seconds % 60
+            )));
+        let card = div()
+            .w_full()
+            .max_w(px(crate::gpui_chat::CHAT_MAX_WIDTH))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(p.warning.opacity(0.37))
+            .bg(p.content)
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .p(px(13.))
+            .text_size(p.text(13.))
+            .child(header)
+            .child(div().text_color(p.fg_muted).child(r.reason.clone()))
+            .child(
+                div()
+                    .id(format!("approval-{id}"))
+                    .max_h(px(120.))
+                    .overflow_scroll()
+                    .p(px(9.))
+                    .rounded_md()
+                    .bg(p.hover)
+                    .font(mono_font())
+                    .child(r.command.clone()),
+            )
+            .child(row);
         Some(
             div()
-                .mx(px(22.))
-                .mb(px(8.))
-                .p(px(14.))
+                .flex()
+                .w_full()
+                .justify_center()
                 .flex_none()
-                .bg(p.content)
-                .border_1()
-                .border_color(p.warning.opacity(0.5))
-                .rounded(px(12.))
-                .child(
-                    div()
-                        .text_color(p.warning)
-                        .child(format!("等待确认 · {name}")),
-                )
-                .child(
-                    div()
-                        .my(px(6.))
-                        .text_color(p.fg_muted)
-                        .child(r.reason.clone()),
-                )
-                .child(
-                    div()
-                        .id(format!("approval-{id}"))
-                        .max_h(px(125.))
-                        .overflow_scroll()
-                        .mb(px(9.))
-                        .p(px(8.))
-                        .bg(p.hover)
-                        .font(mono_font())
-                        .child(r.command.clone()),
-                )
-                .child(row)
+                .px(px(30.))
+                .child(card)
                 .into_any_element(),
         )
     }

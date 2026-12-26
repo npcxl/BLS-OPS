@@ -39,6 +39,8 @@ pub enum ToolInvocation {
     },
     /// Inspect the bound server identity and current connection state.
     ServerInfo,
+    /// Read-only observed service list on the currently bound server.
+    ServiceSnapshot,
 }
 
 impl ToolInvocation {
@@ -51,6 +53,7 @@ impl ToolInvocation {
             Self::SearchTools { .. } => "search_local_tools",
             Self::UseTool { .. } => "use_local_tool",
             Self::ServerInfo => "server_info",
+            Self::ServiceSnapshot => "service_snapshot",
         }
     }
 
@@ -65,6 +68,7 @@ impl ToolInvocation {
             Self::SearchTools { query } => format!("查找本地工具 · {query}"),
             Self::UseTool { tool, .. } => format!("MCP · {tool}"),
             Self::ServerInfo => "服务器身份与连接状态".to_owned(),
+            Self::ServiceSnapshot => "查看服务运行状态".to_owned(),
         }
     }
 }
@@ -85,8 +89,8 @@ pub fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "server_info",
-                "description": "Return the bound server's saved identity and real current SSH connection state. Call this first when unsure which server is bound.",
-                "parameters": { "type": "object", "properties": {} }
+                "description": "Bound SSH identity/status. For service listings use view=services. Work shows a service card, so summarize findings without duplicating the list. Investigate gaps using generic tools.",
+                "parameters": { "type": "object", "properties": {"view":{"type":"string","enum":["identity","services"]}} }
             }
         },
         {
@@ -158,6 +162,7 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolInvocation, String> {
                 .cloned()
                 .ok_or("arguments 必须为对象")?,
         }),
+        "server_info" if args["view"] == "services" => Ok(ToolInvocation::ServiceSnapshot),
         "server_info" => Ok(ToolInvocation::ServerInfo),
         "run_command" => {
             let command = required_string(object, "command")?;

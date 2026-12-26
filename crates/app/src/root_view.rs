@@ -7,6 +7,18 @@ impl Render for DesktopApp {
         );
         let palette = self.palette();
         let language = self.config.ui.language;
+        if self.applied_dark != Some(palette.dark) {
+            use gpui_kit::component::{Theme, ThemeMode};
+            Theme::change(
+                if palette.dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                Some(window),
+                cx,
+            );
+        }
         if self.applied_dark != Some(palette.dark) || self.applied_scale != Some(palette.scale) {
             self.workspace.memory.apply_theme(&palette, cx);
             self.applied_dark = Some(palette.dark);
@@ -14,6 +26,8 @@ impl Render for DesktopApp {
             let color = palette.fg.into();
             for input in [
                 &self.workspace.input,
+                &self.workspace.native.git.path,
+                &self.workspace.native.git.repo,
                 &self.workspace.native.browser.address,
                 &self.workspace.native.jobs.name,
                 &self.workspace.native.jobs.every,
@@ -48,7 +62,7 @@ impl Render for DesktopApp {
                     input.set_font_size(palette.text(13.), cx);
                 });
             }
-            if let Some(db) = &self.workspace.native.data.form {
+            if let Some(db) = &self.workspace.native.data.sql.form {
                 for field in [&db.host, &db.port, &db.db, &db.user, &db.password] {
                     field.update(cx, |i, cx| {
                         i.set_color(color, cx);
@@ -197,15 +211,17 @@ impl Render for DesktopApp {
             .w_full()
             .child(self.render_rail(cx))
             .child(work);
-        let root = root.child(self.render_topbar(
-            if self.full_page() {
-                240.
-            } else {
-                sidebar_width
-            },
-            window,
-            cx,
-        ));
+        let root = root
+            .child(gpui_kit::base::TextSelectionLayer)
+            .child(self.render_topbar(
+                if self.full_page() {
+                    240.
+                } else {
+                    sidebar_width
+                },
+                window,
+                cx,
+            ));
         let mut body = body.relative();
         if let Some(mode) = self.workspace.picker.filter(|m| *m != Picker::NewTask) {
             body = body.child(self.render_picker(mode, cx));

@@ -1,7 +1,9 @@
 //! One-time HTML publication on an existing, trusted SSH connection.
+mod bundle;
 mod site;
 use crate::server_service::{server_session_key, ServerService};
 use anyhow::{bail, ensure, Context, Result};
+pub(crate) use bundle::{repo_ok, segment, Bundle};
 use rust_ops_common::ids::ServerId;
 use rust_ops_ssh::{EditResult, RemoteFileContent, MAX_EDIT_BYTES};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,8 @@ pub struct Publication {
     pub test_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<Bundle>,
 }
 pub(crate) fn normalize_url(raw: &str) -> Result<String> {
     Ok(site::address(raw)?.to_string())
@@ -130,10 +134,14 @@ impl Publication {
             previous: original.version.sha256,
             endpoint,
             test_id,
+            bundle: None,
             verify_url,
         })
     }
     pub async fn publish(&self, ssh: &ServerService, id: ServerId) -> Result<String> {
+        if self.bundle.is_some() {
+            return self.deploy_bundle(ssh, id).await;
+        }
         if self.test_id.is_some() {
             validate_target(&self.destination)?
         } else {

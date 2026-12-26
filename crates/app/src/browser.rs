@@ -9,7 +9,7 @@ use rust_ops_ui::{
     widgets::{button, ButtonKind},
 };
 
-fn http_url(text: &str) -> Option<String> {
+pub(crate) fn http_url(text: &str) -> Option<String> {
     let s = text.trim();
     if s.is_empty() || s.contains(['\\', '\n', '\r']) {
         return None;

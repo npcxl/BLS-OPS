@@ -533,11 +533,9 @@ impl ChatState {
                             error: None,
                             steps: Vec::new(),
                         });
-                        view.content = if partial.trim().is_empty() {
-                            "(已停止)".to_owned()
-                        } else {
-                            partial.clone()
-                        };
+                        if !partial.is_empty() {
+                            view.content.clone_from(partial);
+                        }
                         view.streaming = false;
                         view.cancelled = true;
                         view.error = None;
@@ -555,7 +553,8 @@ impl ChatState {
                             error: None,
                             steps: Vec::new(),
                         });
-                        view.content = message.clone();
+                        // The error has its own card. Keep any streamed explanation
+                        // and the original offsets of the operations above it.
                         view.streaming = false;
                         view.cancelled = false;
                         view.error = Some(message.clone());

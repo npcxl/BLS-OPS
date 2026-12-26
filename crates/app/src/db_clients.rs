@@ -4,7 +4,9 @@ use anyhow::{bail, ensure, Context, Result};
 use futures_util::TryStreamExt;
 use std::{net::IpAddr, time::Duration};
 
-#[derive(PartialEq, Eq, Copy, Clone, Default, Hash)]
+#[derive(
+    PartialEq, Eq, Copy, Clone, Default, Hash, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Engine {
     #[default]
     SQLite,
@@ -109,13 +111,21 @@ fn bounded(t: &mut Table, bytes: &mut usize, data: impl Iterator<Item = String>)
     true
 }
 impl Request {
-    pub async fn run(self) -> Result<Table> {
+    pub fn validate_address(&self) -> Result<()> {
         ensure!(
             !self.host.is_empty()
                 && !self.host.contains(['/', '@', '\\', '?', '#'])
                 && self.port != 0,
             "请填写主机和端口"
         );
+        ensure!(
+            !self.host.chars().any(char::is_whitespace) && !self.host.chars().any(char::is_control),
+            "请填写主机名或 IP"
+        );
+        Ok(())
+    }
+    pub async fn run(self) -> Result<Table> {
+        self.validate_address()?;
         let tls = !self.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             match self.kind {

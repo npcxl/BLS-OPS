@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::markdown::{inline_document, parse_blocks, InlineKind, MarkdownBlock};
 use crate::syntax::highlight_code;
-use crate::theme::{mono_family, mono_font, OpsPalette};
+use crate::theme::{mono_font, OpsPalette};
 
 /// Renders Markdown text as native GPUI elements (no HTML/WebView).
 pub fn markdown_view(p: &OpsPalette, text: &str) -> Div {
@@ -26,7 +26,7 @@ pub fn markdown_view(p: &OpsPalette, text: &str) -> Div {
 /// streaming or scrolling does not re-parse unchanged messages.
 pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label: &str) -> Div {
     let mut column = div().flex().flex_col().gap(px(5.)).w_full();
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         match block {
             MarkdownBlock::Heading { level, text } => {
                 let size = match level {
@@ -35,7 +35,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                     _ => 15.5,
                 };
                 column = column.child(
-                    inline_text(p, text, size, p.fg)
+                    inline_text(("md", index), p, text, size, p.fg)
                         .font_weight(FontWeight::SEMIBOLD)
                         .pt(px(4.)),
                 );
@@ -55,7 +55,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                                 .text_color(p.fg_subtle)
                                 .child("•"),
                         )
-                        .child(inline_text(p, text, 14., p.fg)),
+                        .child(inline_text(("md", index), p, text, 14., p.fg)),
                 );
             }
             MarkdownBlock::Ordered { marker, text } => {
@@ -74,7 +74,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                                 .text_color(p.fg_subtle)
                                 .child(marker.clone()),
                         )
-                        .child(inline_text(p, text, 14., p.fg)),
+                        .child(inline_text(("md", index), p, text, 14., p.fg)),
                 );
             }
             MarkdownBlock::Quote(text) => {
@@ -85,17 +85,17 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                         .flex_row()
                         .gap(px(10.))
                         .child(div().w(px(2.)).flex_none().rounded_full().bg(p.line_strong))
-                        .child(inline_text(p, text, 14., p.fg_muted)),
+                        .child(inline_text(("md", index), p, text, 14., p.fg_muted)),
                 );
             }
             MarkdownBlock::Code { language, code } => {
                 column = column.child(code_block(p, language, code, copy_label));
             }
             MarkdownBlock::Table { header, rows } => {
-                column = column.child(table_view(p, header, rows));
+                column = column.child(table_view(index, p, header, rows));
             }
             MarkdownBlock::Paragraph(text) => {
-                column = column.child(inline_text(p, text, 14.5, p.fg));
+                column = column.child(inline_text(("md", index), p, text, 14.5, p.fg));
             }
             MarkdownBlock::Rule => {
                 column = column.child(div().h(px(1.)).w_full().bg(p.hairline).my(px(4.)));
@@ -108,7 +108,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
     column
 }
 
-fn table_view(p: &OpsPalette, header: &[String], rows: &[Vec<String>]) -> Div {
+fn table_view(index: usize, p: &OpsPalette, header: &[String], rows: &[Vec<String>]) -> Div {
     // Limit the influence of long paths on column widths and leave room for prose.
     let mut weights = vec![6usize; header.len()];
     for row in std::iter::once(header).chain(rows.iter().map(Vec::as_slice)) {
@@ -122,29 +122,36 @@ fn table_view(p: &OpsPalette, header: &[String], rows: &[Vec<String>]) -> Div {
         }
     }
     let total = weights.iter().sum::<usize>().max(1) as f32;
-    let line = |cells: &[String], heading: bool| {
+    let line = |cells: &[String], heading: bool, row: usize| {
         div()
             .w_full()
             .flex()
             .items_stretch()
             .when(!heading, |b| b.border_t_1().border_color(p.hairline))
-            .children(cells.iter().zip(&weights).map(|(cell, weight)| {
-                div()
-                    .w(relative(*weight as f32 / total))
-                    .min_w(px(0.))
-                    .px(px(11.))
-                    .py(px(6.))
-                    .when(heading, |b| b.font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        inline_text(
-                            p,
-                            cell,
-                            if heading { 12. } else { 13.5 },
-                            if heading { p.fg_muted } else { p.fg },
-                        )
-                        .line_height(relative(1.52)),
-                    )
-            }))
+            .children(
+                cells
+                    .iter()
+                    .zip(&weights)
+                    .enumerate()
+                    .map(|(col, (cell, weight))| {
+                        div()
+                            .w(relative(*weight as f32 / total))
+                            .min_w(px(0.))
+                            .px(px(11.))
+                            .py(px(6.))
+                            .when(heading, |b| b.font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                inline_text(
+                                    format!("cell-{index}-{row}-{col}"),
+                                    p,
+                                    cell,
+                                    if heading { 12. } else { 13.5 },
+                                    if heading { p.fg_muted } else { p.fg },
+                                )
+                                .line_height(relative(1.52)),
+                            )
+                    }),
+            )
     };
     div()
         .w_full()
@@ -155,14 +162,24 @@ fn table_view(p: &OpsPalette, header: &[String], rows: &[Vec<String>]) -> Div {
         .border_color(p.line)
         .overflow_hidden()
         .bg(p.fg.opacity(0.022))
-        .child(line(header, true).bg(p.content))
-        .children(rows.iter().map(|row| line(row, false)))
+        .child(line(header, true, 0).bg(p.content))
+        .children(
+            rows.iter()
+                .enumerate()
+                .map(|(i, row)| line(row, false, i + 1)),
+        )
 }
 
-fn inline_text(p: &OpsPalette, raw: &str, base: f32, color: gpui::Rgba) -> Div {
+fn inline_text(
+    id: impl Into<gpui::ElementId>,
+    p: &OpsPalette,
+    raw: &str,
+    base: f32,
+    color: gpui::Rgba,
+) -> Div {
     let doc = inline_document(raw);
     let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
-    let mut mono_overrides: Vec<(std::ops::Range<usize>, SharedString)> = Vec::new();
+
     for range in &doc.ranges {
         match range.kind {
             InlineKind::Bold => highlights.push((
@@ -189,7 +206,6 @@ fn inline_text(p: &OpsPalette, raw: &str, base: f32, color: gpui::Rgba) -> Div {
                         ..Default::default()
                     },
                 ));
-                mono_overrides.push((range.range.clone(), SharedString::from(mono_family())));
             }
             InlineKind::Link => highlights.push((
                 range.range.clone(),
@@ -206,14 +222,9 @@ fn inline_text(p: &OpsPalette, raw: &str, base: f32, color: gpui::Rgba) -> Div {
         }
     }
 
-    let mut text = StyledText::new(doc.text);
-    if !highlights.is_empty() {
-        text = text.with_highlights(highlights);
-    }
-    if !mono_overrides.is_empty() {
-        text = text.with_font_family_overrides(mono_overrides);
-    }
-
+    let text = gpui_base::SelectableText::new(id, doc.text)
+        .in_paint_order()
+        .highlights(highlights);
     div()
         .w_full()
         .min_w(px(0.))

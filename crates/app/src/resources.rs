@@ -10,6 +10,89 @@ else printf '\n::processes\n'; ps -eo pid=,comm=; fi
 if command -v docker >/dev/null; then
 printf '\n::containers\n'; docker ps -a --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Status}}'; fi"#;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Snapshot {
+    pub server: ServerId,
+    pub label: String,
+    pub partial: bool,
+    pub count: usize,
+    pub items: Vec<Observed>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Observed {
+    pub name: String,
+    pub kind: String,
+    pub identity: String,
+    pub state: String,
+    pub evidence: String,
+}
+fn build_snapshot(
+    server: ServerId,
+    label: String,
+    text: &str,
+    partial: bool,
+) -> anyhow::Result<String> {
+    let rows = entries(text);
+    anyhow::ensure!(
+        !rows.is_empty(),
+        "没有取得服务列表，请检查服务管理器、端口或进程"
+    );
+    let mut result = Snapshot {
+        server,
+        label,
+        partial,
+        count: rows.len(),
+        items: Vec::new(),
+    };
+    for row in rows.into_iter().take(48) {
+        if row.id.len() > 180 || row.name.len() > 180 || row.state.len() > 60 {
+            result.partial = true;
+            continue;
+        }
+        result.items.push(Observed {
+            name: row.name.into(),
+            kind: row.kind.into(),
+            identity: row.id.into(),
+            state: row.state.into(),
+            evidence: rust_ops_common::redact::redact_str(
+                &row.evidence.chars().take(260).collect::<String>(),
+            ),
+        });
+        if serde_json::to_string(&result)?.len() > 11_800 {
+            result.items.pop();
+            break;
+        }
+    }
+    result.partial |= result.count > result.items.len();
+    anyhow::ensure!(!result.items.is_empty(), "没有可展示的有效服务记录");
+    Ok(serde_json::to_string(&result)?)
+}
+
+pub(crate) async fn snapshot(
+    ssh: &crate::server_service::ServerService,
+    server: ServerId,
+) -> anyhow::Result<String> {
+    let store = ssh.store.clone();
+    let record = tokio::task::spawn_blocking(move || store.get_server(server))
+        .await??
+        .ok_or_else(|| anyhow::anyhow!("当前服务器已移除"))?;
+    let r = ssh
+        .exec(server, DISCOVER, std::time::Duration::from_secs(30))
+        .await?;
+    let partial = r.exit_code != Some(0) || r.truncated || !r.stderr.trim().is_empty();
+    let out = if r.truncated {
+        r.stdout.rsplit_once('\n').map(|(s, _)| s).unwrap_or("")
+    } else {
+        &r.stdout
+    };
+    build_snapshot(
+        server,
+        format!("{} · {}", record.name, record.host),
+        out,
+        partial,
+    )
+}
+
 #[derive(Debug)]
 struct Row<'a> {
     kind: &'static str,
@@ -39,6 +122,13 @@ fn entries(text: &str) -> Vec<Row<'_>> {
         let (name, state) = match kind {
             "systemd" if id.ends_with(".service") => {
                 let Some(state) = words.nth(1) else { continue };
+                // systemctl prints LOAD, ACTIVE, SUB. Preserve an inactive/failed
+                // state, and distinguish running services from exited one-shots.
+                let state = if state == "active" {
+                    words.next().unwrap_or(state)
+                } else {
+                    state
+                };
                 (id, state)
             }
             "进程" if id.parse::<u32>().is_ok() => {
@@ -69,6 +159,18 @@ fn entries(text: &str) -> Vec<Row<'_>> {
     out
 }
 
+pub(crate) type Identity = (ServerId, String, String, String);
+
+fn prioritize(rows: &mut [Row<'_>], target: &Identity) -> bool {
+    if let Some(index) = rows
+        .iter()
+        .position(|r| r.kind == target.1 && r.id == target.2 && r.name == target.3)
+    {
+        rows[..=index].rotate_right(1);
+        return true;
+    }
+    false
+}
 impl DesktopApp {
     pub(crate) fn render_resources(
         &self,
@@ -76,10 +178,20 @@ impl DesktopApp {
         text: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = entries(text);
+        let mut rows = entries(text);
         let p = self.palette();
         let state = &self.workspace.native.data;
         let mut view = div().flex().flex_col().gap(px(5.)).w_full();
+        if let Some(key) = state.detail.as_ref().filter(|key| key.0 == id) {
+            if !prioritize(&mut rows, key) {
+                view = view.child(
+                    div()
+                        .text_color(p.warning)
+                        .text_size(p.text(12.))
+                        .child(format!("本次采集未找到 {} 的匹配记录，状态待核实。", key.3)),
+                );
+            }
+        }
         let empty = rows.is_empty();
         if !empty {
             let count = rows.len();
@@ -91,7 +203,7 @@ impl DesktopApp {
                     .child(format!("{count} 项观测结果")),
             );
             for (index, r) in rows.into_iter().take(limit).enumerate() {
-                let key = (id, r.kind.to_string(), r.id.to_owned());
+                let key = (id, r.kind.to_string(), r.id.to_owned(), r.name.to_string());
                 let open = state.detail.as_ref() == Some(&key);
                 let color = match r.state {
                     "running" | "active" => p.success,
@@ -221,6 +333,37 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recheck_matches_identity_and_name_even_when_list_order_changes() {
+        let server = ServerId::new();
+        let mut rows = entries("::processes\n1 init\n2 other\n42 worker");
+        assert!(!prioritize(
+            &mut rows,
+            &(server, "进程".into(), "42".into(), "old".into())
+        ));
+        assert!(prioritize(
+            &mut rows,
+            &(server, "进程".into(), "42".into(), "worker".into())
+        ));
+        assert_eq!(rows[0].name, "worker");
+        assert_eq!(rows[1].name, "init");
+    }
+    #[test]
+    fn observed_unknown_services_keep_identity_and_server() {
+        let server = ServerId::new();
+        let value = build_snapshot(
+            server,
+            "test".into(),
+            "unknown-worker.service loaded active running Custom worker",
+            false,
+        )
+        .unwrap();
+        let snap: Snapshot = serde_json::from_str(&value).unwrap();
+        assert_eq!(snap.server, server);
+        assert_eq!(snap.items[0].identity, "unknown-worker.service");
+        assert_eq!(snap.items[0].state, "running");
+        assert!(build_snapshot(server, "test".into(), "no results", false).is_err());
+    }
     #[test]
     fn identities_come_only_from_observations() {
         let txt=format!("orion.service loaded active running Orion\nnext.service loaded failed failed\n::processes\n123 nova\n::containers\n{}\txyz\trunning\timage\tUp\nbad\tid\tactive", "a".repeat(64));

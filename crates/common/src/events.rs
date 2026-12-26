@@ -94,6 +94,12 @@ pub enum AgentToolStatus {
 /// One visible tool execution step inside an assistant reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentToolStep {
+    /// UTF-8 boundary in the public reply at which execution began.
+    #[serde(default)]
+    pub content_offset: usize,
+    /// Wall time of this observed invocation including any approval wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
     /// Stable identifier used to update the step in place.
     pub step_id: ToolCallId,
     /// Tool name (for example `run_command`).
@@ -212,6 +218,17 @@ pub enum AppEvent {
         /// Notice text.
         message: String,
     },
+    /// Local input estimate after compaction, before sending to the model.
+    ChatContext {
+        /// Session owning the request.
+        session_id: SessionId,
+        /// Assistant message about to stream.
+        message_id: MessageId,
+        /// Approximate context plus tool schema tokens, excluding response allowance.
+        tokens: usize,
+        /// True only when history was reduced this round.
+        compacted: bool,
+    },
     /// Incremental content streamed from a model reply; kept verbatim.
     ChatDelta {
         /// Session owning the reply.
@@ -297,6 +314,7 @@ impl AppEvent {
                 level,
                 message: redact_str(&message),
             },
+            Self::ChatContext { .. } => self,
             Self::ChatDelta {
                 session_id,
                 message_id,
@@ -328,6 +346,7 @@ impl AppEvent {
                 session_id,
                 message_id,
                 step: AgentToolStep {
+                    summary: redact_str(&step.summary),
                     output: redact_str(&step.output),
                     ..step
                 },

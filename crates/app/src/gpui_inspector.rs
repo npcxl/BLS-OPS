@@ -883,7 +883,10 @@ impl DesktopApp {
             .messages
             .iter()
             .rev()
-            .flat_map(|m| m.steps.iter().rev());
+            .flat_map(|m| m.steps.iter().rev())
+            .filter(|s| {
+                s.tool != rust_ops_agent::plan::NAME && s.tool != rust_ops_agent::question::NAME
+            });
         let mut empty = true;
         for step in steps {
             empty = false;

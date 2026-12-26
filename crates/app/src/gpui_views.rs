@@ -569,7 +569,16 @@ fn render_session_row(
             )
         })
         .when(app.chat.active_for(session_id).is_some(), |row| {
-            row.child(div().size(px(6.)).rounded_full().bg(p.ai))
+            if app.workspace.native.approvals.waiting(session_id) {
+                row.child(
+                    div()
+                        .text_color(p.warning)
+                        .text_size(p.text(11.))
+                        .child(lang.pick("待确认", "Review")),
+                )
+            } else {
+                row.child(div().size(px(6.)).rounded_full().bg(p.ai))
+            }
         })
         .child(
             div()

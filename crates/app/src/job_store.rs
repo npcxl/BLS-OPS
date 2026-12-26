@@ -25,6 +25,8 @@ pub struct Job {
     pub report: String,
     pub updated: i64,
     pub failed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<crate::publication::Publication>,
 }
@@ -67,6 +69,7 @@ impl Job {
             report: String::new(),
             updated: 0,
             failed: false,
+            warning: false,
             publication: None,
         })
     }
@@ -84,7 +87,40 @@ pub(crate) fn db(path: &Path) -> Result<Connection> {
     let c = Connection::open(path)?;
     c.busy_timeout(std::time::Duration::from_secs(3))?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,data TEXT NOT NULL,claimed INTEGER NOT NULL DEFAULT 0)")?;
+    c.execute_batch(
+        "PRAGMA foreign_keys=ON;
+        CREATE TABLE IF NOT EXISTS job_runs(
+            seq INTEGER PRIMARY KEY,job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            server TEXT NOT NULL, finished INTEGER NOT NULL, failed INTEGER NOT NULL,
+            warning INTEGER NOT NULL, report TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS job_runs_latest ON job_runs(job_id,seq DESC);",
+    )?;
     Ok(c)
+}
+
+pub(crate) struct Run {
+    pub server: ServerId,
+    pub finished: i64,
+    pub failed: bool,
+    pub warning: bool,
+    pub report: String,
+}
+pub(crate) fn history(path: &Path, id: &str) -> Result<Vec<Run>> {
+    let c = db(path)?;
+    let mut rows=c.prepare("SELECT server,finished,failed,warning,report FROM job_runs WHERE job_id=? ORDER BY seq DESC LIMIT 30")?;
+    let mut list = Vec::new();
+    let mut cursor = rows.query([id])?;
+    while let Some(row) = cursor.next()? {
+        list.push(Run {
+            server: serde_json::from_str(&row.get::<_, String>(0)?)?,
+            finished: row.get(1)?,
+            failed: row.get(2)?,
+            warning: row.get(3)?,
+            report: row.get(4)?,
+        })
+    }
+    Ok(list)
 }
 pub fn list(path: &Path) -> Result<Vec<Job>> {
     let c = db(path)?;
@@ -147,11 +183,59 @@ fn next_slot(first: i64, period: i64, now: i64) -> i64 {
     }
     now.saturating_add(period - now.saturating_sub(first).rem_euclid(period))
 }
+fn needs_attention(j: &Job, text: &str) -> bool {
+    if text.starts_with("部分") || text.contains("无法读取 Nginx 日志") {
+        return true;
+    }
+    if j.page != Page::Security {
+        return false;
+    }
+    if j.ai {
+        return !text.trim_start().starts_with("[OK]");
+    }
+    let lines = text.lines().collect::<Vec<_>>();
+    let Some(index) = lines.iter().position(|s| s.starts_with("最近 15 分钟 SSH")) else {
+        return true;
+    };
+    let Some(service) = lines.iter().position(|s| *s == "失败的服务") else {
+        return true;
+    };
+    if service >= index
+        || lines[service + 1..index]
+            .iter()
+            .any(|v| !v.trim().is_empty())
+    {
+        return true;
+    }
+    if lines
+        .get(index + 1)
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        != Some(0)
+    {
+        return true;
+    }
+    let Some(web) = lines.iter().find(|s| s.starts_with("5xx ")) else {
+        return true;
+    };
+    let numbers = web
+        .split_whitespace()
+        .filter_map(|v| v.parse::<u64>().ok())
+        .collect::<Vec<_>>();
+    numbers.len() != 3
+        || numbers.iter().any(|&n| n > 0)
+        || lines.iter().any(|line| {
+            line.split_whitespace()
+                .nth(4)
+                .and_then(|v| v.trim_end_matches('%').parse::<u8>().ok())
+                .is_some_and(|n| n >= 90)
+        })
+}
 pub fn finish(path: &Path, mut j: Job, result: Result<String>) -> Result<Job> {
     let now = Utc::now().timestamp();
     j.failed = result.is_err();
     j.updated = now;
     let text = result.unwrap_or_else(|e| e.to_string());
+    j.warning = !j.failed && needs_attention(&j, &text);
     j.report = rust_ops_common::redact::redact_str(&text)
         .chars()
         .take(16000)
@@ -160,11 +244,26 @@ pub fn finish(path: &Path, mut j: Job, result: Result<String>) -> Result<Job> {
     if j.enabled {
         j.next = next_slot(j.next, j.every, now)
     }
-    let n = db(path)?.execute(
+    let mut c = db(path)?;
+    let tx = c.transaction()?;
+    let n = tx.execute(
         "UPDATE jobs SET data=?,claimed=0 WHERE id=? AND claimed=1",
         params![serde_json::to_string(&j)?, j.id],
     )?;
     ensure!(n == 1, "未能保存执行结果");
+    tx.execute(
+        "INSERT INTO job_runs(job_id,server,finished,failed,warning,report) VALUES(?,?,?,?,?,?)",
+        params![
+            j.id,
+            serde_json::to_string(&j.server)?,
+            now,
+            j.failed,
+            j.warning,
+            j.report
+        ],
+    )?;
+    tx.execute("DELETE FROM job_runs WHERE job_id=?1 AND seq NOT IN (SELECT seq FROM job_runs WHERE job_id=?1 ORDER BY seq DESC LIMIT 30)",[&j.id])?;
+    tx.commit()?;
     Ok(j)
 }
 
@@ -194,6 +293,33 @@ mod tests {
         assert!(!done.enabled);
         assert!(claim(&path, &j).is_err());
         assert_eq!(list(&path).unwrap()[0].report, "complete");
+    }
+    #[test]
+    fn report_history_is_bounded_isolated_and_removed_with_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.db");
+        let mut j = Job::new(
+            Page::Automation,
+            ServerId::new(),
+            "test".into(),
+            String::new(),
+            0,
+            3600,
+            false,
+        )
+        .unwrap();
+        save(&path, &j, None).unwrap();
+        for i in 0..32 {
+            claim(&path, &j).unwrap();
+            j = finish(&path, j, Ok(format!("report {i}"))).unwrap();
+        }
+        let rows = history(&path, &j.id).unwrap();
+        assert_eq!(rows.len(), 30);
+        assert_eq!(rows[0].report, "report 31");
+        assert_eq!(rows[29].report, "report 2");
+        assert!(history(&path, "different").unwrap().is_empty());
+        remove(&path, &j).unwrap();
+        assert!(history(&path, &j.id).unwrap().is_empty());
     }
     #[test]
     fn repeating_jobs_preserve_the_planned_time() {

@@ -432,6 +432,12 @@ impl ToolExecutor for ServerToolExecutor {
                         Err(e) => ToolOutcome::failure(e.to_string()),
                     }
                 }
+                ToolInvocation::ServiceSnapshot => {
+                    match crate::resources::snapshot(&self.service, self.server_id).await {
+                        Ok(body) => ToolOutcome::success(body),
+                        Err(e) => ToolOutcome::failure(e.to_string()),
+                    }
+                }
                 ToolInvocation::ServerInfo => {
                     let record = match self.service.store.get_server(self.server_id) {
                         Ok(Some(record)) => record,

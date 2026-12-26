@@ -72,6 +72,35 @@ impl DesktopApp {
                 self.accept_notice(&envelope, cx);
             }
             match &envelope.event {
+                AppEvent::ChatContext {
+                    session_id,
+                    message_id,
+                    tokens,
+                    compacted,
+                } => {
+                    if self
+                        .chat
+                        .active_for(*session_id)
+                        .is_some_and(|m| m.message_id == *message_id)
+                    {
+                        self.workspace.input_usage.insert(*session_id, *tokens);
+                        if *compacted {
+                            self.workspace.compacting.insert(*message_id);
+                            let id = *message_id;
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(680))
+                                    .await;
+                                let _ = this.update(cx, |a, cx| {
+                                    if a.workspace.compacting.remove(&id) {
+                                        cx.notify()
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                }
                 AppEvent::ChatDelta {
                     session_id,
                     message_id,
@@ -87,7 +116,16 @@ impl DesktopApp {
                     message_id,
                     ..
                 } => {
-                    if matches!(envelope.event, AppEvent::ChatCompleted { .. }) {
+                    self.workspace.compacting.remove(message_id);
+                    if let AppEvent::ChatCompleted { outcome, .. } = &envelope.event {
+                        self.release_queue(
+                            *session_id,
+                            *message_id,
+                            matches!(
+                                outcome,
+                                rust_ops_common::events::ChatOutcome::Completed { .. }
+                            ),
+                        );
                         if let Some(m) = self
                             .chat
                             .messages

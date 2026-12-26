@@ -2,7 +2,10 @@
 //! the multi-round model/tool execution loop.
 
 mod context;
+pub use context::prepare_input;
 pub mod permission;
+pub mod plan;
+pub mod question;
 pub mod runner;
 mod shell_policy;
 pub mod tools;

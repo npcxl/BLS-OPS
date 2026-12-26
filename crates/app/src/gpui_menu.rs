@@ -410,20 +410,46 @@ impl DesktopApp {
         let copy = text.clone();
         menu.add(
             Icon::Copy,
-            l.pick("复制消息", "Copy message"),
+            l.pick("复制", "Copy"),
             "",
             !copy.is_empty(),
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
         );
+        let link = if !text.chars().any(char::is_whitespace)
+            && (text.starts_with("http://")
+                || text.starts_with("https://")
+                || text.starts_with("www."))
+        {
+            crate::browser::http_url(&text)
+        } else {
+            None
+        };
         menu.add(
             Icon::Chat,
-            l.pick("引用到输入框", "Quote in draft"),
+            l.pick("添加到对话", "Add to chat"),
             "",
             !text.is_empty(),
             move |a, w, cx| {
                 a.quote_draft(&text, w, cx);
             },
         );
+        if let Some(url) = link {
+            menu.add(
+                Icon::Globe,
+                l.pick("在右侧打开", "Open in browser pane"),
+                "",
+                true,
+                move |a, w, cx| {
+                    a.workspace
+                        .native
+                        .browser
+                        .address
+                        .update(cx, |i, cx| i.set_text(url.clone(), w, cx));
+                    a.show_inspector(crate::gpui_app::AuxTab::Browser, cx);
+                    a.browse(w, cx)
+                },
+            );
+        }
         self.show_menu(menu, cx);
     }
 

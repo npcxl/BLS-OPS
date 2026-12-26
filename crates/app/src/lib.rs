@@ -1,5 +1,6 @@
 //! Native GPUI entry point and application composition root for BLS-OPS.
 
+mod alerts;
 mod approval;
 mod browser;
 mod catalog;
@@ -36,6 +37,7 @@ pub mod gpui_views;
 mod gpui_workspace;
 mod job_store;
 mod live_logs;
+mod local_commands;
 pub mod mcp;
 mod mcp_ui;
 pub mod model;
@@ -50,6 +52,8 @@ pub mod scheduler;
 pub mod selftest;
 pub mod server_service;
 mod terminal;
+mod work_git;
+mod work_update;
 
 use anyhow::Context;
 use gpui::prelude::*;

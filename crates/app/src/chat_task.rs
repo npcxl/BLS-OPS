@@ -4,7 +4,9 @@
 //! `ChatDelta` events, persists the final assistant message, and always ends
 //! with exactly one `ChatCompleted` event before returning to the scheduler.
 
-use rust_ops_agent::{run_agent, AgentError, AgentObserver, PermissionMode, ToolExecutor as _};
+use rust_ops_agent::{
+    runner::run_work_agent, AgentError, AgentObserver, PermissionMode, ToolExecutor as _,
+};
 use rust_ops_ai::{AiClientConfig, AiError, ChatTurn, OpenAiClient};
 use rust_ops_common::events::{AgentToolStep, AppEvent, ChatOutcome, NoticeLevel};
 use rust_ops_common::ids::{MessageId, ServerId, SessionId, TaskId};
@@ -162,7 +164,15 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
                 delta: delta.to_owned(),
             });
         };
-        client.chat_stream(request.turns, &cancel, sink).await
+        let mut turns = request.turns;
+        let (tokens, compacted) = rust_ops_agent::prepare_input(&mut turns, None);
+        ctx.publish(AppEvent::ChatContext {
+            session_id,
+            message_id,
+            tokens,
+            compacted,
+        });
+        client.chat_stream(turns, &cancel, sink).await
     };
 
     match result {
@@ -242,10 +252,19 @@ struct ChatAgentObserver<'a> {
     session_id: SessionId,
     message_id: MessageId,
     accumulated: String,
+    started: std::collections::HashMap<rust_ops_common::ids::ToolCallId, std::time::Instant>,
     steps: Vec<AgentToolStep>,
 }
 
 impl AgentObserver for ChatAgentObserver<'_> {
+    fn on_context(&mut self, tokens: usize, compacted: bool) {
+        self.ctx.publish(AppEvent::ChatContext {
+            session_id: self.session_id,
+            message_id: self.message_id,
+            tokens,
+            compacted,
+        });
+    }
     fn on_delta(&mut self, delta: &str) {
         self.accumulated.push_str(delta);
         self.ctx.publish(AppEvent::ChatDelta {
@@ -256,11 +275,23 @@ impl AgentObserver for ChatAgentObserver<'_> {
     }
 
     fn on_step(&mut self, step: &AgentToolStep) {
+        let mut step = step.clone();
+        step.content_offset = self.accumulated.trim_start().len();
+        step.summary = rust_ops_common::redact::redact_str(&step.summary);
+        step.output = rust_ops_common::redact::redact_str(&step.output);
+        if step.status == rust_ops_common::events::AgentToolStatus::Running {
+            self.started
+                .entry(step.step_id)
+                .or_insert_with(std::time::Instant::now);
+        } else if let Some(start) = self.started.remove(&step.step_id) {
+            step.elapsed_ms = Some(start.elapsed().as_millis() as u64);
+        }
         if let Some(existing) = self
             .steps
             .iter_mut()
             .find(|item| item.step_id == step.step_id)
         {
+            step.content_offset = existing.content_offset;
             *existing = step.clone();
         } else {
             self.steps.push(step.clone());
@@ -298,9 +329,10 @@ async fn run_agent_reply(
         session_id,
         message_id,
         accumulated: String::new(),
+        started: Default::default(),
         steps: Vec::new(),
     };
-    let result = run_agent(
+    let result = run_work_agent(
         &client,
         &executor,
         binding.access,

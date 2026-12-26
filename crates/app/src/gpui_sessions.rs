@@ -120,6 +120,8 @@ impl DesktopApp {
         self.workspace.transfers.forget(id);
         self.workspace.attachments.remove(&id);
         self.workspace.drafts.remove(&id);
+        self.workspace.pending.remove(&id);
+        self.workspace.input_usage.remove(&id);
         self.config.ui.pinned.remove(&id);
         self.config.ui.targets.remove(&id);
         self.config.ui.single_turn.remove(&id);
@@ -188,15 +190,21 @@ impl DesktopApp {
         if self.connecting() {
             return;
         }
-        if self.chat.active_in_current() {
-            return;
-        }
         let lang = self.lang();
         let mut content = self.composer.read(cx).text().trim().to_owned();
         if content.is_empty() {
             return;
         }
-        if self.schedule_from_chat(&content, window, cx) {
+        if content.contains("-----BEGIN ") && content.contains("PRIVATE KEY-----") {
+            self.notify_error("请在密钥设置里填写文件路径，不要将私钥内容发到对话。");
+            return;
+        }
+        if self.chat.active_in_current() {
+            self.queue_chat(window, cx);
+            return;
+        }
+        if self.local_command(&content, window, cx) || self.schedule_from_chat(&content, window, cx)
+        {
             return;
         }
         if let Some((name, text)) = self

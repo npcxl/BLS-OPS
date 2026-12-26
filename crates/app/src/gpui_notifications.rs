@@ -343,6 +343,7 @@ impl DesktopApp {
             .flex_col()
             .w_full()
             .gap(px(4.))
+            .child(self.alert_settings(cx))
             .child(option!(
                 desktop_notifications,
                 ui.desktop_notifications,

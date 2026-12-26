@@ -15,6 +15,7 @@ pub enum Kind {
     Inspect,
     Security,
     Html,
+    Site,
     Clarify,
 }
 #[derive(Serialize, Deserialize, Copy, Clone, PartialEq, Debug)]
@@ -40,6 +41,8 @@ pub struct Plan {
     pub url: Option<String>,
     pub wants_web: bool,
     pub review: Option<Publication>,
+    #[serde(default)]
+    pub bundle: Option<crate::publication::Bundle>,
     pub timing_error: Option<String>,
     pub path_error: Option<String>,
 }
@@ -197,6 +200,18 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
             || t.starts_with("改到")
             || t.starts_with("任务内容改为")
             || t.starts_with("http")
+            || t.starts_with("git@")
+            || has(
+                &t,
+                &[
+                    "分支",
+                    "产物目录",
+                    "输出目录",
+                    "发布目录",
+                    "健康检查",
+                    ".zip",
+                ],
+            )
             || has(
                 &t,
                 &[
@@ -290,6 +305,12 @@ fn logic(cmd: &str, text: &str) -> Kind {
     ) {
         return Kind::Clarify;
     }
+    if (cmd == "/发布" || has(&t, &["发布", "部署", "上线", "更新"]))
+        && has(&t, &["git", "仓库", ".zip", "产物目录", "压缩包"])
+        && !has(&t, &["打包", "编译", "运行脚本", "执行构建", "构建并"])
+    {
+        return Kind::Site;
+    }
     if cmd == "/发布"
         || has(
             &t,
@@ -343,6 +364,7 @@ impl Plan {
             Kind::Inspect => "服务器巡检",
             Kind::Security => "安全值守",
             Kind::Html => "静态页面发布",
+            Kind::Site => "静态站点发布",
             Kind::Clarify => "待确认的自动化任务",
         };
         let mut plan = Self {
@@ -361,6 +383,7 @@ impl Plan {
             url: None,
             wants_web: false,
             review: None,
+            bundle: None,
             timing_error: None,
             path_error: None,
         };
@@ -387,6 +410,23 @@ impl Plan {
                 }
             }
             Err(e) => self.timing_error = Some(e.to_string()),
+        }
+        if self.kind == Kind::Clarify
+            && self.request != raw
+            && has(&text, &[".zip", "git@", "产物目录", "已构建的仓库"])
+        {
+            self.kind = Kind::Site;
+            self.title = "静态站点发布".into()
+        }
+        if self.kind == Kind::Site {
+            self.review = None;
+            self.bundle.get_or_insert_with(Default::default).revise(
+                raw,
+                &mut self.source,
+                &mut self.destination,
+                &mut self.url,
+            );
+            return;
         }
         if self.kind == Kind::Clarify
             && self.request != raw
@@ -535,7 +575,7 @@ impl Plan {
     }
     pub fn missing(&self, now: i64) -> Option<String> {
         if self.kind == Kind::Clarify {
-            return Some("当前可安排只读巡检、安全值守或 HTML 发布。请说明要做哪一种。".into());
+            return Some("请说明是只读巡检、安全值守、HTML 还是已构建的 Git / ZIP 站点发布。不会自动执行构建脚本。".into());
         }
         if self.server.is_none() {
             return Some("先选择本次任务要使用的服务器。".into());
@@ -548,6 +588,18 @@ impl Plan {
         };
         if let Err(e) = start.due(now) {
             return Some(e.to_string());
+        }
+        if self.kind == Kind::Site {
+            if self.every != 0 {
+                return Some("站点发布只支持一次，请指定首次时间并回复「仅一次」".into());
+            }
+            let Some(bundle) = self.bundle.as_ref() else {
+                return Some("请补充发布来源".into());
+            };
+            return bundle
+                .validate(&self.source, &self.destination, self.url.as_deref())
+                .err()
+                .map(|e| e.to_string());
         }
         if self.kind == Kind::Html {
             if self.every != 0 {
@@ -606,13 +658,16 @@ impl Plan {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("未指定时间"))?
             .due(now)?;
-        if self.kind == Kind::Html {
+        if matches!(self.kind, Kind::Site | Kind::Html) {
             let p = self
                 .review
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("请先核对发布前后的版本"))?;
             ensure!(
-                p.source == self.source
+                (self.kind == Kind::Site) == p.bundle.is_some()
+                    && (!self.test || self.kind == Kind::Html)
+                    && p.bundle == self.bundle
+                    && p.source == self.source
                     && p.destination == self.destination
                     && p.verify_url
                         == self

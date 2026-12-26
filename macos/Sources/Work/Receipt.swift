@@ -1,0 +1,194 @@
+import SwiftUI
+
+extension Turn {
+  var statusTitle: String {
+    if status == "running" {
+      return [
+        "model_requesting": "正在思考", "queued": "已排队", "executing": "正在执行工具", "waiting": "等待确认",
+      ][phase ?? ""] ?? "运行中"
+    }
+    if status == "waiting" { return "等待确认" }
+    if status == "success" {
+      return ["verified": "已验证", "partial": "部分完成", "needs_info": "需要补充信息"][
+        outcome?["level"].text ?? ""] ?? "已完成"
+    }
+    return ["failed": "执行失败", "cancelled": "已停止", "interrupted": "运行中断"][status] ?? status
+  }
+  var planSteps: [JSON] { plan?["steps"].list.filter { !$0["superseded"].flag } ?? [] }
+  var planProgress: String {
+    "\(planSteps.filter{$0["state"]=="done"}.count) / \(planSteps.count)"
+  }
+  var paths: [String] {
+    Array(Set(steps.flatMap { [$0["path"].text, $0["backupPath"].text] }.filter { !$0.isEmpty }))
+      .sorted()
+  }
+  var elapsed: String {
+    guard let started, let finished, finished >= started else { return "" }
+    return String(format: "%.1f 秒", Double(finished - started) / 1000)
+  }
+  static func stepLabel(_ state: String) -> String {
+    [
+      "success": "已完成", "running": "执行中", "done": "已完成", "failed": "失败", "waiting": "待确认",
+      "pending": "待开始", "skipped": "已跳过",
+    ][state] ?? state
+  }
+}
+struct UsageDetails: View {
+  let context: JSON
+  var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      Text("上下文用量").font(.headline)
+      let used = Double(context["used"].text) ?? 0
+      let budget = max(1, Double(context["budget"].text) ?? 1)
+      ProgressView(value: min(used, budget), total: budget)
+      Text("\(context["used"].text) / \(context["budget"].text) tokens").foregroundStyle(.secondary)
+      let totals = context["cumulative"]
+      if totals != .null {
+        LabeledContent("请求次数", value: totals["requests"].text)
+        LabeledContent("累计输入", value: totals["inputTokens"].text)
+        LabeledContent("累计输出", value: totals["outputTokens"].text)
+        LabeledContent("工具调用", value: context["toolCalls"].text)
+      }
+    }.font(.callout).monospacedDigit()
+  }
+}
+struct PlanCard: View {
+  let turn: Turn
+  var body: some View {
+    if let plan = turn.plan, !turn.planSteps.isEmpty {
+      GroupBox {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack {
+            Text("执行计划 · 第 " + plan["revision"].text + " 版").font(.headline)
+            Spacer()
+            Text(turn.planProgress).monospacedDigit()
+          }
+          Text(plan["summary"].text).foregroundStyle(.secondary)
+          ProgressView(
+            value: Double(turn.planSteps.filter { $0["state"] == "done" }.count),
+            total: Double(turn.planSteps.count))
+          ForEach(plan["prerequisites"].list.indices, id: \.self) { n in
+            Text(plan["prerequisites"].list[n].text).font(.callout)
+          }
+          ForEach(turn.planSteps.indices, id: \.self) { i in
+            let step = turn.planSteps[i]
+            let done = step["state"] == "done"
+            HStack(alignment: .top) {
+              Image(systemName: done ? "checkmark.circle.fill" : "circle").foregroundStyle(
+                done ? Color.green : Color.secondary)
+              VStack(alignment: .leading, spacing: 3) {
+                Text(step["title"].text)
+                if !step["action"].text.isEmpty { Text(step["action"].text).font(.callout) }
+                if !step["verify"].text.isEmpty {
+                  Text("验证条件 · " + step["verify"].text).font(.caption).foregroundStyle(.secondary)
+                }
+                if !step["evidence"].text.isEmpty {
+                  Text(step["evidence"].text).font(.caption.monospaced())
+                }
+              }
+              Spacer()
+              Text(Turn.stepLabel(step["state"].text)).font(.caption).foregroundStyle(.secondary)
+            }
+          }
+        }.padding(6)
+      }
+    }
+  }
+}
+struct TurnDetails: View {
+  let turn: Turn
+  var body: some View {
+    VStack(alignment: .leading, spacing: 13) {
+      Text(turn.prompt).font(.headline)
+      Label(
+        [turn.statusTitle, turn.model ?? "", turn.elapsed].filter { !$0.isEmpty }.joined(
+          separator: " · "), systemImage: "list.bullet.rectangle"
+      ).foregroundStyle(.secondary)
+      PlanCard(turn: turn)
+      ForEach(turn.notes ?? []) { note in
+        VStack(alignment: .leading) {
+          Text(note.title).fontWeight(.medium)
+          Text(note.detail).foregroundStyle(.secondary)
+        }
+      }
+      if let outcome = turn.outcome {
+        GroupBox {
+          VStack(alignment: .leading, spacing: 6) {
+            Label(
+              outcome["reason"].text,
+              systemImage: outcome["level"] == "verified" ? "checkmark.seal" : "info.circle")
+            ForEach(outcome["evidence"].list.indices, id: \.self) { n in
+              Text(outcome["evidence"].list[n].text).font(.caption.monospaced())
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
+        }
+      }
+      if !turn.steps.isEmpty { Text("工具执行 · \(turn.steps.count)").font(.headline) }
+      ForEach(turn.steps.indices, id: \.self) { i in
+        let step = turn.steps[i]
+        DisclosureGroup(
+          Turn.stepLabel(step["state"].text) + "  "
+            + (step["summary"].text.isEmpty ? step["tool"].text : step["summary"].text)
+        ) {
+          VStack(alignment: .leading) {
+            ForEach(
+              ["command", "stdout", "stderr", "exitCode", "elapsedMs", "backupPath", "rollback"],
+              id: \.self
+            ) { k in
+              if !step[k].text.isEmpty { Text(k + "  " + step[k].text).font(.caption.monospaced()) }
+            }
+            Button("复制输出") { copyText(step["stdout"].text + "\n" + step["stderr"].text) }
+              .buttonStyle(.link)
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      if !turn.paths.isEmpty {
+        Text("文件与备份").font(.headline)
+        ForEach(turn.paths, id: \.self) { path in
+          Button(path, systemImage: "doc.on.doc") { copyText(path) }.buttonStyle(.link)
+        }
+      }
+      if let usage = turn.usage { UsageDetails(context: usage) }
+    }.textSelection(.enabled)
+  }
+}
+struct HistoryPanel: View {
+  @Bindable var store: Workspace
+  @FocusState var focus: Bool
+  var body: some View {
+    VStack(alignment: .leading, spacing: 13) {
+      HStack {
+        Text("历史与产物").font(.title2.bold())
+        Spacer()
+        Button("完成") { store.history = false }.keyboardShortcut(.cancelAction)
+      }
+      TextField("查找消息、命令、输出和文件…", text: $store.filter).focused($focus).onAppear { focus = true }
+      List {
+        ForEach((store.chat?.turns ?? []).reversed().filter(matches)) { turn in
+          VStack(alignment: .leading, spacing: 6) {
+            HStack {
+              Button(turn.prompt) {
+                store.history = false
+                store.showHistory(turn)
+              }.lineLimit(1).buttonStyle(.plain).fontWeight(.medium)
+              Spacer()
+              Text(turn.statusTitle).foregroundStyle(.secondary).font(.caption)
+            }
+            Text(turn.answer).lineLimit(2).foregroundStyle(.secondary)
+            DisclosureGroup("执行回执 · \(turn.steps.count) 步 · \(turn.paths.count) 个文件") {
+              TurnDetails(turn: turn).padding(.vertical, 9)
+            }
+          }.padding(.vertical, 6)
+        }
+      }
+    }.padding(20).frame(width: 570, height: 490)
+  }
+  func matches(_ t: Turn) -> Bool {
+    let key = store.filter
+    return key.isEmpty
+      || ([t.prompt, t.answer] + t.paths
+        + t.steps.flatMap { [$0["command"].text, $0["stdout"].text, $0["stderr"].text] }).contains {
+          $0.localizedCaseInsensitiveContains(key)
+        }
+  }
+}

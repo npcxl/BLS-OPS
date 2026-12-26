@@ -3,6 +3,7 @@ import SwiftUI
 import WebKit
 
 enum InspectorTab: String, CaseIterable, Identifiable {
+  case sidechat = "侧边聊天"
   case terminal = "终端"
   case files = "文件"
   case changes = "变更"
@@ -21,7 +22,10 @@ struct Inspector: View {
     VStack(spacing: 0) {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 14) {
-          ForEach(InspectorTab.allCases) { t in
+          ForEach(
+            store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
+          ) {
+            t in
             Button(t.rawValue) { store.selectedTab = t }
               .buttonStyle(.plain).foregroundStyle(
                 store.selectedTab == t ? Color.accentColor : .secondary
@@ -39,17 +43,25 @@ struct Inspector: View {
             .accessibilityHidden(store.selectedTab != .terminal)
         }
         switch store.selectedTab {
+        case .sidechat:
+          if let thread = store.sideThreads[store.selected] {
+            SideChat(store: store, owner: store.selected, thread: thread)
+          } else if store.chat != nil {
+            ProgressView().task { _ = store.sideThread(store.selected) }
+          } else {
+            Text("请先选择任务")
+          }
         case .browser: BrowserPreview()
         case .database: DatabaseView(store: store)
         case .plan: PlanView(store: store)
-        case .changes: ChangesView(store: store)
+        case .changes: ChangesView(store: store).id(store.inspectedTurn?.id)
         default:
           if let id = store.session {
             switch store.selectedTab {
             case .terminal: EmptyView()
             case .files: RemoteFiles(store: store, session: id).id(id)
             case .logs: Logs(store: store, session: id).id(id)
-            default: Services(store: store, session: id).id(id)
+            default: Services(store: store, session: id).id(id + (store.inspectedTurn?.id ?? ""))
             }
           } else if let server = store.server {
             Button("连接 " + server.name, systemImage: "bolt") {
@@ -243,18 +255,11 @@ struct Logs: View {
 struct PlanView: View {
   let store: Workspace
   var body: some View {
-    let plan = store.chat?.current?.plan ?? .null
-    List {
-      if plan["steps"].list.isEmpty {
-        Text("当前任务没有计划").foregroundStyle(.secondary)
-      } else {
-        Text(plan["summary"].text).font(.headline)
-        ForEach(plan["steps"].list.indices, id: \.self) { i in
-          let item = plan["steps"].list[i]
-          LabeledContent(item["title"].text, value: item["status"].text)
-        }
-      }
-    }.scrollContentBackground(.hidden)
+    if let turn = store.inspectedTurn, !turn.planSteps.isEmpty {
+      ScrollView { PlanCard(turn: turn).padding(14) }
+    } else {
+      Text("当前任务没有计划").foregroundStyle(.secondary)
+    }
   }
 }
 struct BrowserPreview: View {

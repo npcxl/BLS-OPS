@@ -74,6 +74,11 @@ private struct FileList: NSViewRepresentable {
     table.preview = { [weak coord] in coord?.preview() }
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
     let menu = NSMenu()
+    menu.addItem(withTitle: "引用到对话", action: #selector(Coordinator.reference), keyEquivalent: "")
+      .target = coord
+    menu.addItem(withTitle: "复制远程路径", action: #selector(Coordinator.copyPath), keyEquivalent: "")
+      .target = coord
+    menu.addItem(.separator())
     let trash = menu.addItem(
       withTitle: "移入远端回收站", action: #selector(Coordinator.trash), keyEquivalent: "")
     trash.target = coord
@@ -121,6 +126,11 @@ private struct FileList: NSViewRepresentable {
       guard let n, owner.files.indices.contains(n) else { return nil }
       return owner.files[n]
     }
+    @objc func reference() {
+      guard let file = row(table?.clickedRow), owner.store.session == owner.session else { return }
+      owner.store.appendDraft((file.folder ? "远程目录" : "远程文件") + "「" + file.path + "」")
+    }
+    @objc func copyPath() { if let file = row(table?.clickedRow) { copyText(file.path) } }
     @objc func activate() {
       guard let f = row(table?.clickedRow) else { return }
       if f.folder { owner.open(f.path) } else { preview() }
@@ -279,8 +289,8 @@ struct ChangesView: View {
           }.padding()
         }
       }
-    }.task(id: store.snapshot?.updatedAt) {
-      guard let id = store.chat?.current?.id else { return }
+    }.task(id: (store.inspectedTurn?.id ?? "") + String(store.snapshot?.updatedAt ?? 0)) {
+      guard let id = store.inspectedTurn?.id else { return }
       do {
         rows = try await store.runtime.call(
           "agent_file_changes", ["workspaceId": .string(store.selected), "taskId": .string(id)]

@@ -49,6 +49,28 @@ enum Destination: String, CaseIterable, Identifiable {
   }
   var running = Set<String>()
   var loading = Set<String>()
+  var deciding = Set<String>()
+  var cardFailures = [String: String]()
+  var autoQueue = Set<String>()
+  var connecting = Set<String>()
+  var focusedHistory: String?
+  var queuedMedia = [String: [MediaPart]]()
+  var budget: Int?
+
+  var unread = Set<String>()
+  var effort = "auto"
+  var history = false
+  var filter = ""
+  var turnFocus: String?
+  var review: Turn?
+  var demoTask: Task<Void, Never>?
+  var previousChat = ""
+  var media = [String: [MediaPart]]()
+  var uploading = Set<String>()
+  var isDemo: Bool { chat?.isDemo == true }
+  var displayServer: String { isDemo ? "演示服务器" : chat?.database?.name ?? server?.name ?? "服务器已删除" }
+  var pending: Bool { snapshot?.pendingApproval != nil || snapshot?.pendingQuestion != nil }
+
   var selectedTab = InspectorTab.terminal
   @ObservationIgnored private var reading = Set<String>()
   @ObservationIgnored private var launching = Set<String>()
@@ -61,6 +83,16 @@ enum Destination: String, CaseIterable, Identifiable {
   var server: Server? { servers.first { $0.id == chat?.serverId } }
   var session: String? { sessions[chat?.serverId ?? ""] }
   var snapshot: AgentSnapshot? { snapshots[chat?.current?.id ?? ""] }
+  @ObservationIgnored weak var messageEditor: NSTextView?
+  var inputFocused = false
+  var answerDrafts = [String: (Set<String>, String, Bool)]()
+  var dbReplies = [String: QueryResult]()
+  var sideThreads = [String: SideThread]()
+  var dbStreams = [String: String]()
+  var dbPending = [String: DatabaseProposal]()
+  var dbTasks = [String: Task<Void, Never>]()
+  var databaseList = [JSON]()
+  var dbSQL = [String: String]()
   var draft: String {
     get { chat?.draft ?? "" }
     set { edit(selected) { $0.draft = newValue } }
@@ -90,8 +122,12 @@ enum Destination: String, CaseIterable, Identifiable {
       guard await authenticate() else { return }
     }
     await open(at: URL.applicationSupportDirectory.appending(path: "ops-workbench"))
+    if ready && CommandLine.arguments.contains("--work-demo") { startDemo() }
   }
   func shutdown() async {
+    autoQueue.removeAll()
+    demoTask?.cancel()
+    for task in dbTasks.values { task.cancel() }
     poll?.cancel()
     eventTask?.cancel()
     for save in pendingSaves.values { await save.value }
@@ -109,9 +145,13 @@ enum Destination: String, CaseIterable, Identifiable {
       chats = try list.filter { $0["id"].text.hasPrefix("native-") }.map {
         try $0.decode(ExtremeWorkspace.self)
       }
-      selected = chats.first?.id ?? ""
+      choose(chats.first?.id ?? "")
       ready = true
       for row in chats where row.current?.active == true {
+        if row.database != nil {
+          edit(row.id) { $0.turns[$0.turns.count - 1].status = "interrupted" }
+          continue
+        }
         if let id = row.current?.id { await sync(id, recovering: true) }
       }
       poll = Task { [weak self] in
@@ -120,6 +160,15 @@ enum Destination: String, CaseIterable, Identifiable {
           try? await Task.sleep(for: .seconds(2))
           guard let self else { return }
           for id in self.running { await self.sync(id) }
+          if tick % 5 == 0 {
+            for (server, id) in self.sessions {
+              if (try? await self.runtime.call("ssh_status", ["sessionId": .string(id)]).flag)
+                == false, self.sessions[server] == id
+              {
+                self.sessions.removeValue(forKey: server)
+              }
+            }
+          }
           if tick % 5 == 0 { await self.automations() }
           tick += 1
         }
@@ -150,6 +199,7 @@ enum Destination: String, CaseIterable, Identifiable {
       provider = p?.id ?? ""
       model = p?.model ?? ""
     }
+    databaseList = try await runtime.call("db_profile_list").list
     try await counts()
     mcp = try await runtime.invoke("mcp_server_list", as: [McpServer].self)
   }
@@ -158,17 +208,42 @@ enum Destination: String, CaseIterable, Identifiable {
     jobs = try await runtime.call("work_automation_list").list
   }
   func newChat(_ server: Server) {
-    let row = ExtremeWorkspace(title: "新聊天", serverId: server.id)
+    var row = ExtremeWorkspace(title: "新聊天", serverId: server.id)
+    if !provider.isEmpty {
+      row.modelChoice = ChatModel(provider: provider, model: model, effort: effort, budget: budget)
+    }
     chats.insert(row, at: 0)
     choose(row.id)
     save(row.id)
     creating = false
   }
+  func sideThread(_ id: String) -> SideThread {
+    if let thread = sideThreads[id] { return thread }
+    let thread = SideThread()
+    sideThreads[id] = thread
+    return thread
+  }
   func choose(_ id: String) {
+    if selected != id { sideThreads[selected]?.stop(self) }
     selected = id
+    focusedHistory = nil
+    if let chosen = chat?.modelChoice,
+      providers.contains(where: { $0.id == chosen.provider && $0.enabled })
+    {
+      provider = chosen.provider
+      model = chosen.model
+      effort = chosen.effort
+      budget = chosen.budget
+    }
+    if chat?.database != nil { selectedTab = .database }
+    unread.remove(id)
+    turnFocus = nil
+    filter = ""
     page = .chat
     search = false
-    if let task = chat?.current?.id { Task { await sync(task) } }
+    if ready, !isDemo, chat?.database == nil, let task = chat?.current?.id {
+      Task { await sync(task) }
+    }
   }
   func edit(_ id: String, _ change: (inout ExtremeWorkspace) -> Void) {
     guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
@@ -179,6 +254,7 @@ enum Destination: String, CaseIterable, Identifiable {
     guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
     chats[i].updatedAt = max(chats[i].updatedAt + 1, Int64(Date.now.timeIntervalSince1970 * 1000))
     let chat = chats[i]
+    guard !chat.isDemo else { return }
     let previous = pendingSaves[id]
     previous?.cancel()
     pendingSaves[id] = Task {
@@ -190,32 +266,50 @@ enum Destination: String, CaseIterable, Identifiable {
       } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
   }
-  func remove(_ rows: [ExtremeWorkspace]) {
+  func remove(_ rows: [ExtremeWorkspace], clearOnly: Bool = false) {
     guard let window = NSApp.keyWindow else { return }
     let alert = NSAlert()
-    alert.messageText = rows.count == 1 ? "删除「\(rows[0].title)」？" : "清空已结束的对话？"
+    alert.messageText =
+      clearOnly ? "清空对话与附件？" : rows.count == 1 ? "删除「\(rows[0].title)」？" : "清空已结束的对话？"
     alert.informativeText = "将删除本地对话和任务历史。此操作无法撤销。"
     alert.alertStyle = .warning
     alert.addButton(withTitle: "删除").hasDestructiveAction = true
     alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
     perform {
       guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
-      for row in rows {
+      for row in rows where !row.isDemo {
         guard let current = self.chats.first(where: { $0.id == row.id }),
-          current.current?.active != true, !self.loading.contains(row.id)
+          current.current?.active != true, !self.loading.contains(row.id),
+          !self.uploading.contains(row.id)
         else { continue }
+        self.autoQueue.remove(row.id)
+        self.sideThreads.removeValue(forKey: row.id)?.stop(self)
+        self.media[row.id] = nil
+        for entry in row.queue { self.queuedMedia[entry.id] = nil }
+        self.loading.insert(row.id)
+        defer { self.loading.remove(row.id) }
         let save = self.pendingSaves.removeValue(forKey: row.id)
         save?.cancel()
         await save?.value
         for turn in current.turns {
           await self.checkpoints.removeValue(forKey: turn.id)?.value
           self.snapshots.removeValue(forKey: turn.id)
+          self.dbReplies[turn.id] = nil
+          if current.database != nil { continue }
           try await self.runtime.call("extreme_task_delete", ["id": .string(turn.id)])
+        }
+        if clearOnly {
+          self.edit(row.id) {
+            $0.turns = []
+            $0.draft = ""
+            $0.outbox = nil
+          }
+          continue
         }
         try await self.runtime.call("extreme_native_workspace", ["id": .string(row.id)])
         self.chats.removeAll { $0.id == row.id }
       }
-      if self.chat == nil { self.selected = self.chats.first?.id ?? "" }
+      if self.chat == nil { self.choose(self.chats.first?.id ?? "") }
     }
   }
   func connect(_ server: Server) async throws -> String {
@@ -224,10 +318,19 @@ enum Destination: String, CaseIterable, Identifiable {
     {
       return id
     }
+    sessions[server.id] = nil
     let id = UUID().uuidString
     for _ in 0..<3 {
       let status = try await runtime.call(
         "ssh_connect_monitor", ["sessionId": .string(id), "serverId": .string(server.id)])
+      guard status["host"].text == server.host, status["port"].text == String(server.port),
+        status["session_id"].text == id
+      else {
+        if status["status"] == "connected" {
+          _ = try? await runtime.call("ssh_disconnect", ["sessionId": .string(id)])
+        }
+        throw WorkError("连接目标与所选服务器不一致，已中止连接。")
+      }
       if status["status"] == "connected" {
         sessions[server.id] = id
         return id
@@ -255,36 +358,49 @@ enum Destination: String, CaseIterable, Identifiable {
     }
     throw WorkError("无法确认主机身份")
   }
-  func submit(resume: Bool = false, override: String? = nil) {
-    guard let row = chat, let server, !loading.contains(row.id) else { return }
-    let input = (override ?? row.draft).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard resume || !input.isEmpty else { return }
-    if let current = row.current, current.active {
-      guard !resume else { return }
-      perform {
-        let accepted = try await self.runtime.call(
-          "ai_agent_steer", ["taskId": .string(current.id), "text": .string(input)])
-        guard accepted.flag else { throw WorkError("当前步骤无法追加要求，请先处理审批或提问") }
-        self.edit(row.id) { $0.draft = "" }
-      }
+  func startTurn(
+    _ row: ExtremeWorkspace, input: String, resume: Bool, queued: String?, fromDraft: Bool
+  ) {
+    if let target = row.database {
+      startDatabase(row, target: target, input: input, queued: queued, fromDraft: fromDraft)
       return
     }
-    guard !provider.isEmpty else {
-      error = "请先在设置中添加并启用模型。"
+    if row.isDemo {
+      demoSend(row, input: input, resume: resume, queued: queued, fromDraft: fromDraft)
       return
     }
+    let choice = choiceFor(row)
+    guard let server = servers.first(where: { $0.id == row.serverId }),
+      providers.contains(where: { $0.id == choice.provider && $0.enabled })
+    else {
+      deliveryFailure(row.id, queued, "请先选择服务器并启用模型。")
+      return
+    }
+    let parts = queued.flatMap { queuedMedia[$0] } ?? (fromDraft ? (media[row.id] ?? []) : [])
+    if let queued, let files = row.queue.first(where: { $0.id == queued })?.filenames,
+      !files.isEmpty, parts.isEmpty
+    {
+      deliveryFailure(row.id, queued, "附件已失效，请恢复到输入框并重新选择。")
+      return
+    }
+    if selected == row.id { focusedHistory = nil }
+    let style = row.preference ?? "自动"
     let turn: Turn
     if resume {
       guard let current = row.current, !current.steps.isEmpty else { return }
       turn = current
     } else {
-      turn = Turn(prompt: input)
+      turn = Turn(
+        prompt: input, model: choice.model, started: Int64(Date.now.timeIntervalSince1970 * 1000),
+        filenames: parts.map(\.name))
     }
     loading.insert(row.id)
     let prefs = UserDefaults.standard
     var request: Args = [
+      "reasoningEffort": .string(choice.effort), "planRequired": .bool(choice.effort == "max"),
       "taskId": .string(turn.id), "serverId": .string(server.id), "server": .string(server.name),
-      "workspaceId": .string(row.id), "providerId": .string(provider), "model": .string(model),
+      "workspaceId": .string(row.id), "providerId": .string(choice.provider),
+      "model": .string(choice.model),
       "permissionMode": .string(permission), "allowSudo": .bool(permission == "full"),
       "autoApproveWrites": .bool(permission == "full"), "protectedPaths": protectedPaths,
       "backupBeforeWrite": .bool(!prefs.bool(forKey: "skipWriteBackup")),
@@ -292,66 +408,83 @@ enum Destination: String, CaseIterable, Identifiable {
       "backupRetentionDays": .int(Int64(prefs.integer(forKey: "retention").nonzero ?? 30)),
       "enabledMcpTools": .array(enabledTools.map(JSON.string)), "cwd": ".", "locale": "zh-CN",
     ]
+    request["approvalTimeoutSeconds"] = .int(
+      Int64(prefs.object(forKey: "approvalTimeout") as? Int ?? 300))
+    request["commandTimeoutSeconds"] = .int(
+      Int64(prefs.object(forKey: "commandTimeout") as? Int ?? 600))
+    if let locale = prefs.string(forKey: "replyLanguage"), locale != "auto" {
+      request["replyLanguage"] = .string(locale)
+    }
+    if let budget = choice.budget { request["contextBudget"] = .int(Int64(budget)) }
     perform {
       defer {
         self.loading.remove(row.id)
         self.launching.remove(turn.id)
+        self.advance(row.id)
       }
-      let session = try await self.connect(server)
-      request["sessionId"] = .string(session)
-      if !resume {
-        let context = try await MemoryContext.load(
-          self.runtime, server: server.id, workspace: row.id, prompt: input)
-        var messages = row.turns.suffix(20).flatMap {
-          [
-            JSON.object(["role": "user", "content": .string($0.prompt)]),
-            .object(["role": "assistant", "content": .string($0.answer)]),
-          ]
-        }
-        messages.append(
-          .object([
-            "role": "user", "content": .string(input),
-            "context": .string(context),
-          ]))
-        request["messages"] = .array(messages)
-        self.edit(row.id) { chat in
-          if chat.turns.isEmpty && chat.title == "新聊天" { chat.title = String(input.prefix(32)) }
-          chat.turns.append(turn)
-          chat.draft = ""
-        }
-      } else {
-        await self.checkpoints[turn.id]?.value
-        request["plan"] = turn.plan
-      }
-      self.launching.insert(turn.id)
-      self.snapshots.removeValue(forKey: turn.id)
-      self.running.insert(turn.id)
       do {
-        let first = try await self.runtime.invoke(
-          resume ? "ai_agent_resume" : "ai_agent_run", ["request": .object(request)],
-          as: AgentSnapshot.self)
-        self.apply(first)
-        self.launching.remove(turn.id)
-        await self.sync(turn.id)
-      } catch {
-        self.running.remove(turn.id)
+        let session = try await self.connect(server)
+        request["sessionId"] = .string(session)
         if !resume {
-          self.edit(row.id) {
-            $0.turns.removeAll { $0.id == turn.id }
-            $0.draft = input
+          let context = try await MemoryContext.load(
+            self.runtime, server: server.id, workspace: row.id, prompt: input)
+          var messages = row.turns.suffix(20).flatMap { turn -> [JSON] in
+            let additions = (turn.notes ?? []).filter { ["steer", "answer"].contains($0.kind) }.map
+            { $0.title + " · " + $0.detail }
+            let prompt = ([turn.prompt] + additions).joined(separator: "\n")
+            var history = [JSON.object(["role": "user", "content": .string(prompt)])]
+            if !turn.answer.isEmpty {
+              history.append(.object(["role": "assistant", "content": .string(turn.answer)]))
+            }
+            return history
           }
+          let instruction = style == "自动" ? "" : "\n用户希望本次回复采用" + style + "风格。"
+          var user: Args = [
+            "role": "user", "content": .string(input), "context": .string(context + instruction),
+          ]
+          if !parts.isEmpty {
+            user["parts"] = .array(
+              [.object(["type": "text", "text": .string(input)])] + parts.map(\.value))
+          }
+          messages.append(.object(user))
+          request["messages"] = .array(messages)
+          self.edit(row.id) { chat in
+            if chat.turns.isEmpty && chat.title == "新聊天" { chat.title = String(input.prefix(32)) }
+            chat.turns.append(turn)
+            if fromDraft && chat.draft == row.draft { chat.draft = "" }
+          }
+        } else {
+          await self.checkpoints[turn.id]?.value
+          request["plan"] = turn.plan
+          request["carryUsage"] = turn.usage?["cumulative"]
+          if turn.plan != nil { request["planRequired"] = true }
         }
-        throw error
+        self.launching.insert(turn.id)
+        self.snapshots.removeValue(forKey: turn.id)
+        self.running.insert(turn.id)
+        do {
+          let first = try await self.runtime.invoke(
+            resume ? "ai_agent_resume" : "ai_agent_run", ["request": .object(request)],
+            as: AgentSnapshot.self)
+          self.accepted(row.id, queued)
+          if fromDraft && !parts.isEmpty { self.media[row.id] = nil }
+          self.apply(first)
+          self.launching.remove(turn.id)
+          await self.sync(turn.id)
+        } catch {
+          self.running.remove(turn.id)
+          if !resume {
+            self.edit(row.id) {
+              $0.turns.removeAll { $0.id == turn.id }
+              if fromDraft && $0.draft.isEmpty { $0.draft = row.draft }
+            }
+          }
+          throw error
+        }
+      } catch {
+        self.deliveryFailure(
+          row.id, queued, error is CancellationError ? "已取消连接" : error.localizedDescription)
       }
-    }
-  }
-  func decide(_ method: String, _ args: Args = [:]) {
-    guard let task = chat?.current?.id else { return }
-    perform {
-      let accepted = try await self.runtime.call(
-        "ai_agent_" + method, args.merging(["taskId": .string(task)]) { _, b in b })
-      await self.sync(task)
-      if !accepted.flag { throw WorkError("此请求已失效，请检查最新状态") }
     }
   }
   func receive(_ event: OpsEvent) {
@@ -360,17 +493,43 @@ enum Destination: String, CaseIterable, Identifiable {
       guard running.contains(a.taskId),
         let i = chats.firstIndex(where: { $0.current?.id == a.taskId })
       else { return }
+      if ["tool_started", "approval_required", "question_required"].contains(a.kind),
+        let index = a.stepIndex
+      {
+        let t = chats[i].turns.count - 1
+        let prose = chats[i].turns[t].answer
+        if !prose.isEmpty {
+          chats[i].turns[t].preceding =
+            (chats[i].turns[t].preceding ?? []) + [StepText(before: index, text: prose)]
+          chats[i].turns[t].answer = ""
+        }
+      }
+      if let phase = a.runtimePhase ?? a.phase {
+        chats[i].turns[chats[i].turns.count - 1].phase = phase
+      }
+      if let context = a.context { chats[i].turns[chats[i].turns.count - 1].usage = context }
+      if ["tool_started", "tool_output", "tool_finished"].contains(a.kind) {
+        streamStep(a, row: i)
+      }
       if a.kind == "text_delta", let text = a.content {
         chats[i].turns[chats[i].turns.count - 1].answer += text
         return
       }
       if a.kind == "approval_required", notified.insert(a.taskId + (a.callId ?? "")).inserted,
-        !NSApp.isActive || chats[i].id != selected
+        !NSApp.isActive || chats[i].id != selected || page != .chat
       {
-        notify(chats[i].title)
+        notify(chats[i].title, workspace: chats[i].id)
       }
       if a.kind != "tool_output" { Task { await sync(a.taskId) } }
     case .named(let topic, let data):
+      if topic == "ai-chat-delta" {
+        let id = data["taskId"].text
+        if let thread = sideThreads.values.first(where: { $0.pending == id }) {
+          thread.delta(id, data["delta"].text)
+        } else {
+          receiveDatabase(data)
+        }
+      }
       if topic == "security-changed" || topic == "work-automation-changed" {
         perform { try await self.counts() }
       }
@@ -397,24 +556,46 @@ enum Destination: String, CaseIterable, Identifiable {
       (snapshots[s.taskId]?.updatedAt ?? -1) <= s.updatedAt
     else { return }
     if let old = snapshots[s.taskId], old.updatedAt == s.updatedAt, old.status == s.status,
-      old.pendingApproval == s.pendingApproval, old.pendingQuestion == s.pendingQuestion
+      old.pendingApproval == s.pendingApproval, old.pendingQuestion == s.pendingQuestion,
+      old.steps == s.steps, old.context == s.context, old.serviceLists == s.serviceLists,
+      old.runtimePhase == s.runtimePhase, old.plan == s.plan
     {
       return
     }
+    if (s.pendingApproval != nil || s.pendingQuestion != nil) && selected == chats[i].id
+      && chats[i].draft.isEmpty,
+      let field = messageEditor, !field.hasMarkedText(), field.window?.firstResponder === field
+    {
+      field.window?.makeFirstResponder(nil)
+    }
     snapshots[s.taskId] = s
+    let wasActive = turn.active
     turn.status = s.status
-    turn.steps = s.steps
+    turn.model = s.model ?? turn.model
+    turn.usage = s.context ?? turn.usage
+    turn.outcome = s.outcome
+    turn.phase = s.runtimePhase
+    turn.steps = reconciledSteps(s, previous: turn.steps)
     turn.plan = s.plan
     turn.services = s.serviceLists?.flatMap { $0["items"].list } ?? []
     if !turn.active {
+      turn.finished = s.updatedAt
       running.remove(turn.id)
       turn.answer = s.error ?? (s.content.isEmpty ? turn.answer : s.content)
+      let prefix = (turn.preceding ?? []).map(\.text).joined()
+      if !prefix.isEmpty && turn.answer.hasPrefix(prefix) {
+        turn.answer = String(turn.answer.dropFirst(prefix.count))
+      }
     } else {
       running.insert(turn.id)
     }
     chats[i].turns[chats[i].turns.count - 1] = turn
     let row = chats[i]
     save(row.id)
+    if wasActive && !turn.active {
+      if selected != row.id || page != .chat { unread.insert(row.id) }
+      if turn.status == "success" { advance(row.id) } else { autoQueue.remove(row.id) }
+    }
     let steps = s.steps.map { step in
       var fields = step.object
       fields["kind"] = "tool"
@@ -444,8 +625,15 @@ enum Destination: String, CaseIterable, Identifiable {
       } catch { self.error = error.localizedDescription }
     }
   }
-  func notify(_ title: String) {
-    guard Bundle.main.bundleIdentifier != nil else { return }
+  var canNotify: Bool {
+    let env = ProcessInfo.processInfo.environment
+    return Bundle.main.bundleURL.pathExtension == "app"
+      && Bundle.main.bundleIdentifier == "com.npcxl.blswork"
+      && env["XCTestConfigurationFilePath"] == nil && env["XCTestBundlePath"] == nil
+      && NSClassFromString("XCTestCase") == nil
+  }
+  func notify(_ title: String, workspace: String) {
+    guard canNotify else { return }
     Task {
       let center = UNUserNotificationCenter.current()
       guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
@@ -454,6 +642,8 @@ enum Destination: String, CaseIterable, Identifiable {
       let content = UNMutableNotificationContent()
       content.title = "操作需要审批"
       content.body = title
+      content.userInfo = ["workspace": workspace]
+      content.sound = .default
       try? await center.add(
         UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }

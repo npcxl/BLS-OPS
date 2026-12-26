@@ -90,6 +90,14 @@ struct ExtremeWorkspace: Codable, Identifiable, Sendable {
   var turns: [Turn] = []
   var updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
   var draft = ""
+  var database: DatabaseTarget?
+  var preference: String?
+  var queueWhileBusy: Bool?
+  var modelChoice: ChatModel?
+
+  var outbox: [QueuedMessage]?
+  var queue: [QueuedMessage] { outbox ?? [] }
+  var isDemo: Bool { id == "local-walkthrough" }
   var current: Turn? { turns.last }
 }
 struct Turn: Codable, Sendable, Identifiable {
@@ -100,6 +108,15 @@ struct Turn: Codable, Sendable, Identifiable {
   var steps: [JSON] = []
   var plan: JSON?
   var services: [JSON] = []
+  var outcome: JSON?
+  var usage: JSON?
+  var model: String?
+  var phase: String?
+  var started: Int64?
+  var finished: Int64?
+  var notes: [TurnNote]?
+  var preceding: [StepText]?
+  var filenames: [String]?
   var active: Bool { ["running", "waiting"].contains(status) }
 }
 struct AgentSnapshot: Codable, Sendable {
@@ -110,11 +127,14 @@ struct AgentSnapshot: Codable, Sendable {
   let pendingApproval, pendingQuestion, plan, context: JSON?
   let serviceLists: [JSON]?
   let outcome: JSON?
+  let model, runtimePhase: String?
 }
 struct AgentEvent: Codable, Sendable {
   let taskId, kind: String
   let content, message, callId: String?
   let context: JSON?
+  var stepIndex, exitCode: Int?
+  var stdout, stderr, tool, summary, command, path, state, phase, runtimePhase: String?
 }
 struct ExtremeMemory: Codable, Identifiable, Sendable {
   var id = UUID().uuidString
@@ -141,4 +161,28 @@ struct WorkError: LocalizedError, Sendable {
   let message: String
   init(_ message: String) { self.message = message }
   var errorDescription: String? { message }
+}
+
+struct TurnNote: Codable, Sendable, Identifiable {
+  var id = UUID().uuidString
+  let kind: String
+  let title: String
+  let detail: String
+  var position: Int = 0
+}
+struct QueuedMessage: Codable, Sendable, Identifiable {
+  var id = UUID().uuidString
+  var text: String
+  var policyKey: String
+  var filenames: [String]?
+  var error: String?
+}
+
+struct ChatModel: Codable, Sendable {
+  let provider, model, effort: String
+  var budget: Int?
+}
+struct StepText: Codable, Sendable {
+  let before: Int
+  let text: String
 }

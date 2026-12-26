@@ -115,7 +115,7 @@ struct DatabaseView: View {
           ForEach(profiles.indices, id: \.self) { i in
             Text(profiles[i]["name"].text).tag(profiles[i]["id"].text)
           }
-        }.labelsHidden()
+        }.labelsHidden().disabled(store.chat?.database != nil)
         Button("添加", systemImage: "plus") { adding = true }.labelStyle(.iconOnly)
       }
       Picker("", selection: $tab) {
@@ -125,6 +125,10 @@ struct DatabaseView: View {
         List(profiles.indices, id: \.self) { i in
           let p = profiles[i]
           Button {
+            if let target = store.chat?.database, target.id != p["id"].text {
+              store.newDatabaseChat(p)
+              return
+            }
             selected = p["id"].text
             tab = "查询"
           } label: {
@@ -152,7 +156,7 @@ struct DatabaseView: View {
               let sample = ([result.columns] + result.rows.prefix(10)).map {
                 $0.joined(separator: "\t")
               }.joined(separator: "\n")
-              store.draft = "请分析以下只读查询结果。\n" + String(sample.prefix(6000))
+              store.appendDraft("请分析以下只读查询结果。\n" + String(sample.prefix(6000)))
             }.disabled(result.rows.isEmpty || store.chat == nil)
           }
         } else if tab == "对象" {
@@ -168,12 +172,28 @@ struct DatabaseView: View {
       ConnectionForm(store: store, done: { Task { await load() } })
     }
     .onChange(of: tab) { _, _ in changed() }.onChange(of: selected) { _, _ in changed() }
+    .onChange(of: store.dbSQL[store.selected]) { _, next in
+      if let next {
+        sql = next
+        tab = "查询"
+      }
+    }
     .onDisappear { stop() }
   }
   func load() async {
     do {
       profiles = try await store.runtime.call("db_profile_list").list
-      selected = profiles.first?["id"].text ?? ""
+      store.databaseList = profiles
+      if let target = store.chat?.database {
+        guard profiles.contains(where: { DatabaseTarget($0) == target }) else {
+          selected = ""
+          throw WorkError("连接已变更，请新建数据库对话。")
+        }
+        selected = target.id
+      } else {
+        selected = profiles.first?["id"].text ?? ""
+      }
+      if let draft = store.dbSQL[store.selected] { sql = draft }
     } catch { store.error = error.localizedDescription }
   }
   func stop() {

@@ -1,5 +1,6 @@
 import Sparkle
 import SwiftUI
+import UserNotifications
 
 @MainActor final class Updates {
   private var updater: SPUStandardUpdaterController?
@@ -15,7 +16,25 @@ import SwiftUI
   var configured: Bool { updater != nil }
   func check() { updater?.checkForUpdates(nil) }
 }
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+  ) async {
+    guard let id = response.notification.request.content.userInfo["workspace"] as? String else {
+      return
+    }
+    await MainActor.run {
+      guard let workspace, workspace.chats.contains(where: { $0.id == id }), !workspace.locked
+      else { return }
+      workspace.choose(id)
+      NSApp.activate()
+      NSApp.windows.first(where: { $0.identifier?.rawValue == "work" })?.makeKeyAndOrderFront(nil)
+    }
+  }
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+  ) async -> UNNotificationPresentationOptions { [.banner, .sound] }
   weak var workspace: Workspace?
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     guard let workspace, workspace.ready else { return .terminateNow }
@@ -40,6 +59,7 @@ import SwiftUI
         .frame(minWidth: 920, minHeight: 600)
         .task {
           delegate.workspace = store
+          if store.canNotify { UNUserNotificationCenter.current().delegate = delegate }
           await store.boot()
         }
     }
@@ -89,7 +109,9 @@ struct WorkWindow: View {
             ChatView(store: store).frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
             if store.inspector {
               Divider()
-              Inspector(store: store).frame(minWidth: 320, idealWidth: 410, maxWidth: 500)
+              Group {
+                if store.isDemo { DemoInspector(store: store) } else { Inspector(store: store) }
+              }.frame(minWidth: 320, idealWidth: 410, maxWidth: 500)
                 .id(store.selected)
             }
           } else {
@@ -119,11 +141,16 @@ struct WorkWindow: View {
         Button("切换侧栏", systemImage: "sidebar.left") { store.sidebar.toggle() }.keyboardShortcut(
           "s", modifiers: [.command, .control])
       }
+      ToolbarItem(placement: .principal) { Spacer() }
       ToolbarItemGroup(placement: .primaryAction) {
         Button("全局搜索", systemImage: "magnifyingglass") { store.search = true }.keyboardShortcut("k")
         Menu("任务工具", systemImage: "ellipsis.circle") {
           Button("新聊天") { store.creating = true }
-          ForEach(InspectorTab.allCases) { t in
+          Button("体验对话演示") { store.startDemo() }
+          ForEach(
+            store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
+          ) {
+            t in
             Button(t.rawValue) {
               store.page = .chat
               store.inspector = true
@@ -175,6 +202,7 @@ struct NavigationRail: View {
   }
 }
 struct TaskSidebar: View {
+  @State private var filter = "全部"
   @Bindable var store: Workspace
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -197,15 +225,26 @@ struct TaskSidebar: View {
         }.buttonStyle(.plain).padding(.horizontal, 7)
       }
       Divider()
+      ConversationFilter(value: $filter)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
+          group("本地演示", store.chats.filter(\.isDemo))
           group("置顶", store.chats.filter(\.pinned))
           ForEach(store.servers) { s in
             group(s.name, store.chats.filter { $0.serverId == s.id && !$0.pinned })
           }
+          ForEach(store.databaseList.indices, id: \.self) { i in
+            let p = store.databaseList[i]
+            group(
+              p["name"].text, store.chats.filter { !$0.pinned && $0.database?.id == p["id"].text })
+          }
           group(
             "未关联服务器",
-            store.chats.filter { c in !c.pinned && !store.servers.contains { $0.id == c.serverId } }
+            store.chats.filter { c in
+              !c.isDemo && !c.pinned
+                && !store.databaseList.contains(where: { $0["id"].text == c.database?.id })
+                && !store.servers.contains { $0.id == c.serverId }
+            }
           )
         }
       }
@@ -214,15 +253,16 @@ struct TaskSidebar: View {
         Spacer()
         Menu("更多", systemImage: "ellipsis") {
           Button("清空已结束的对话", role: .destructive) {
-            store.remove(store.chats.filter { $0.current?.active != true })
+            store.remove(store.chats.filter { !$0.isDemo && $0.current?.active != true })
           }
-          .disabled(!store.chats.contains { $0.current?.active != true })
+          .disabled(!store.chats.contains { !$0.isDemo && $0.current?.active != true })
         }.labelsHidden().menuStyle(.borderlessButton).frame(width: 28)
       }.font(.caption)
     }.padding(.trailing, 13).padding(.vertical, 14)
   }
   @ViewBuilder func group(_ label: String, _ rows: [ExtremeWorkspace]) -> some View {
-    if !rows.isEmpty { TaskGroupView(title: label, rows: rows, store: store) }
+    let filtered = rows.filter { store.matches($0, filter: filter) }
+    if !filtered.isEmpty { TaskGroupView(title: label, rows: filtered, store: store) }
   }
 }
 struct TaskGroupView: View {
@@ -230,6 +270,9 @@ struct TaskGroupView: View {
   let rows: [ExtremeWorkspace]
   @Bindable var store: Workspace
   @State private var expanded = true
+  var collapseKey: String {
+    "collapsed." + (title == "置顶" ? "pinned" : (rows.first?.serverId ?? title))
+  }
   var body: some View {
     DisclosureGroup(isExpanded: $expanded) {
       ForEach(rows.sorted { $0.updatedAt > $1.updatedAt }) { row in
@@ -239,10 +282,20 @@ struct TaskGroupView: View {
           HStack {
             Text(row.title).lineLimit(1)
             Spacer()
+            if !row.queue.isEmpty {
+              Text("\(row.queue.count)").font(.caption).foregroundStyle(.secondary)
+            }
             if row.current?.status == "waiting" {
-              Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+              Image(
+                systemName: store.snapshots[row.current?.id ?? ""]?.pendingQuestion != nil
+                  ? "questionmark.bubble" : "hand.raised"
+              ).foregroundStyle(.orange)
             } else if row.current?.active == true {
               ProgressView().controlSize(.mini)
+            } else if row.current?.status == "failed" || row.queue.first?.error != nil {
+              Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
+            } else if store.unread.contains(row.id) {
+              Circle().fill(Color.accentColor).frame(width: 6, height: 6)
             }
           }.padding(7).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -250,22 +303,48 @@ struct TaskGroupView: View {
             store.selected == row.id && store.page == .chat ? Color.primary.opacity(0.08) : .clear,
             in: RoundedRectangle(cornerRadius: 7)
           )
+          .simultaneousGesture(TapGesture(count: 2).onEnded { if !row.isDemo { rename(row) } })
+          .help(row.title + " · " + (row.current?.statusTitle ?? "新任务"))
           .overlay {
-            TaskMenu(
-              row: row, rename: { rename(row) }, pin: { store.edit(row.id) { $0.pinned.toggle() } },
-              remove: { store.remove([row]) })
+            if !row.isDemo {
+              TaskMenu(
+                store: store, row: row, rename: { rename(row) },
+                pin: { store.edit(row.id) { $0.pinned.toggle() } },
+                remove: { store.remove([row]) })
+            }
           }
           .contextMenu {
-            Button("重命名") { rename(row) }
-            Button(row.pinned ? "取消置顶" : "置顶") { store.edit(row.id) { $0.pinned.toggle() } }
-            Divider()
-            Button("删除对话", role: .destructive) { store.remove([row]) }.disabled(
-              row.current?.active == true)
+            if row.isDemo {
+              Button("退出演示") { store.exitDemo() }
+            } else {
+              Button("重命名") { rename(row) }
+              Button(row.pinned ? "取消置顶" : "置顶") { store.edit(row.id) { $0.pinned.toggle() } }
+              Divider()
+              Button("删除对话", role: .destructive) { store.remove([row]) }.disabled(
+                row.current?.active == true)
+            }
           }
       }
     } label: {
-      Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-    }
+      HStack {
+        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+        Spacer()
+        if title != "置顶", let id = rows.first?.serverId,
+          let server = store.servers.first(where: { $0.id == id })
+        {
+          if store.connecting.contains(id) {
+            ProgressView().controlSize(.mini)
+          } else if store.sessions[id] == nil {
+            Button("连接") { store.perform { _ = try await store.connect(server) } }.buttonStyle(
+              .link
+            ).controlSize(.mini)
+          }
+          Button("在此服务器新建任务", systemImage: "plus") { store.openHere(server) }.buttonStyle(.plain)
+            .labelStyle(.iconOnly).disabled(store.connecting.contains(id))
+        }
+      }
+    }.onAppear { expanded = !UserDefaults.standard.bool(forKey: collapseKey) }
+      .onChange(of: expanded) { _, value in UserDefaults.standard.set(!value, forKey: collapseKey) }
   }
   func rename(_ row: ExtremeWorkspace) {
     guard let w = NSApp.keyWindow else { return }
@@ -302,7 +381,7 @@ struct SearchView: View {
         ForEach(store.servers.filter { matches($0.name) || matches($0.host) }) { s in
           Button(s.name, systemImage: "server.rack") {
             store.search = false
-            store.newChat(s)
+            store.openHere(s)
           }
         }
         ForEach(Destination.allCases.filter { matches($0.rawValue) }) { p in
@@ -316,86 +395,10 @@ struct SearchView: View {
   }
   func matches(_ s: String) -> Bool { query.isEmpty || s.localizedCaseInsensitiveContains(query) }
 }
-struct NewChat: View {
-  @Bindable var store: Workspace
-  @State var serverID = ""
-  @State var name = ""
-  @State var host = ""
-  @State var user = ""
-  @State var password = ""
-  @State var port = 22
-  @State var issue = ""
-  @State var saving = false
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("新聊天").font(.title2.bold())
-      Form {
-        Picker("服务器", selection: $serverID) {
-          ForEach(store.servers) { Text($0.name).tag($0.id) }
-          Text("添加服务器…").tag("")
-        }
-        if serverID.isEmpty {
-          TextField("名称", text: $name)
-          TextField("主机地址", text: $host)
-          TextField("SSH 端口", value: $port, format: .number.grouping(.never))
-          TextField("用户名", text: $user)
-          SecureField("密码", text: $password)
-        }
-      }
-      if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
-      HStack {
-        Spacer()
-        Button("取消") { store.creating = false }.keyboardShortcut(.cancelAction)
-        Button("创建") { create() }.keyboardShortcut(.defaultAction).disabled(
-          saving
-            || (serverID.isEmpty
-              && (name.isEmpty || user.isEmpty || host.isEmpty || password.isEmpty
-                || !(1...65535).contains(port)))
-        )
-      }
-    }.padding(24).frame(width: 420).onAppear {
-      serverID = store.server?.id ?? store.servers.first?.id ?? ""
-    }
-  }
-  func create() {
-    if let server = store.servers.first(where: { $0.id == serverID }) {
-      store.newChat(server)
-      return
-    }
-    saving = true
-    Task {
-      defer { saving = false }
-      do {
-        let cred: Args = [
-          "id": .string(UUID().uuidString), "name": .string(name), "username": .string(user),
-          "credential_type": "password", "created_at": .now, "updated_at": .now,
-        ]
-        let saved = try await store.runtime.call(
-          "credential_save", ["credential": .object(cred), "secret": .string(password)])
-        let row: Args = [
-          "id": .string(UUID().uuidString), "name": .string(name), "host": .string(host),
-          "username": .string(user), "port": .int(Int64(port)), "credential_id": saved["id"],
-          "tags": .array([]), "favorite": false, "status": "disconnected", "created_at": .now,
-          "updated_at": .now,
-        ]
-        do {
-          let server = try await store.runtime.invoke(
-            "server_save", ["server": .object(row)], as: Server.self)
-          store.servers.append(server)
-          store.newChat(server)
-        } catch {
-          _ = try? await store.runtime.call(
-            "credential_delete", ["id": saved["id"], "force": false])
-          throw error
-        }
-      } catch { issue = error.localizedDescription }
-    }
-  }
-}
-
 // AppKit owns contextual clicks. Leave ordinary clicks, scrolling and the
 // accessibility menu to the surrounding SwiftUI button.
 private struct TaskMenu: NSViewRepresentable {
+  let store: Workspace
   var row: ExtremeWorkspace
   let rename: () -> Void
   let pin: () -> Void
@@ -422,6 +425,27 @@ private struct TaskMenu: NSViewRepresentable {
         withTitle: actions.row.pinned ? "取消置顶" : "置顶", action: #selector(pin), keyEquivalent: ""
       ).target = self
       menu.addItem(.separator())
+      menu.addItem(withTitle: "复制任务名称", action: #selector(copyName), keyEquivalent: "").target =
+        self
+      let newTask = menu.addItem(
+        withTitle: "在此服务器新建任务", action: #selector(newHere), keyEquivalent: "")
+      newTask.target = self
+      newTask.isEnabled = actions.store.servers.contains { $0.id == actions.row.serverId }
+      menu.addItem(withTitle: "查看历史与产物", action: #selector(history), keyEquivalent: "").target =
+        self
+      let preference = menu.addItem(withTitle: "输出偏好", action: nil, keyEquivalent: "")
+      let options = NSMenu()
+      for label in ["自动", "简洁", "详细", "结构化"] {
+        let opt = options.addItem(withTitle: label, action: #selector(style(_:)), keyEquivalent: "")
+        opt.target = self
+        opt.state = label == (actions.row.preference ?? "自动") ? .on : .off
+      }
+      preference.submenu = options
+      menu.addItem(.separator())
+      let clearItem = menu.addItem(
+        withTitle: "清空对话与附件", action: #selector(clearChat), keyEquivalent: "")
+      clearItem.target = self
+      clearItem.isEnabled = actions.row.current?.active != true
       let item = menu.addItem(withTitle: "删除对话", action: #selector(removeTask), keyEquivalent: "")
       item.target = self
       item.isEnabled = actions.row.current?.active != true
@@ -431,6 +455,22 @@ private struct TaskMenu: NSViewRepresentable {
       }
       NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
+    @objc func copyName() { if let actions { copyText(actions.row.title) } }
+    @objc func newHere() {
+      if let a = actions, let s = a.store.servers.first(where: { $0.id == a.row.serverId }) {
+        a.store.openHere(s)
+      }
+    }
+    @objc func history() {
+      if let a = actions {
+        a.store.choose(a.row.id)
+        a.store.history = true
+      }
+    }
+    @objc func style(_ item: NSMenuItem) {
+      if let a = actions { a.store.edit(a.row.id) { $0.preference = item.title } }
+    }
+    @objc func clearChat() { if let a = actions { a.store.remove([a.row], clearOnly: true) } }
     @objc func rename() { actions?.rename() }
     @objc func pin() { actions?.pin() }
     @objc func removeTask() { actions?.remove() }

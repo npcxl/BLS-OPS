@@ -5,6 +5,12 @@ struct SettingsView: View {
   @Bindable var store: Workspace
   @AppStorage("touchID") var biometric = false
   @AppStorage("appearance") var appearance = "system"
+  @AppStorage("sendQueue") var queue = true
+  @AppStorage("collapsePlans") var collapsed = false
+  @AppStorage("showInternal") var detailed = false
+  @AppStorage("replyLanguage") var language = "auto"
+  @AppStorage("approvalTimeout") var approvalTimeout = 300
+  @AppStorage("commandTimeout") var commandTimeout = 600
   @State var issue = ""
   var body: some View {
     if !store.ready {
@@ -12,6 +18,29 @@ struct SettingsView: View {
     } else {
       TabView {
         ModelsSettings(store: store).tabItem { Label("模型", systemImage: "cpu") }
+        Form {
+          Picker("运行中发送", selection: $queue) {
+            Text("完成后发送").tag(true)
+            Text("补充给当前任务").tag(false)
+          }
+          Picker("回复语言", selection: $language) {
+            Text("跟随界面").tag("auto")
+            Text("中文").tag("zh")
+            Text("English").tag("en")
+          }
+          Toggle("默认收起计划", isOn: $collapsed)
+          Toggle("显示内部纠错步骤", isOn: $detailed)
+          Picker("审批超时", selection: $approvalTimeout) {
+            Text("1 分钟").tag(60)
+            Text("5 分钟").tag(300)
+            Text("15 分钟").tag(900)
+            Text("不超时").tag(0)
+          }
+          Stepper(
+            "命令超时 · \(commandTimeout / 60) 分钟", value: $commandTimeout, in: 60...3600, step: 60)
+        }.formStyle(.grouped).tabItem {
+          Label("对话", systemImage: "bubble.left.and.text.bubble.right")
+        }
         GitSettings(store: store).tabItem { Label("Git 密钥", systemImage: "key") }
         Permissions(store: store).tabItem { Label("权限与备份", systemImage: "lock.shield") }
         Form {

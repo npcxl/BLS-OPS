@@ -9,7 +9,13 @@ struct Services: View {
   @State var details: JSON = .null
   @State var result = ""
   @State var verifying = ""
-  var items: [JSON] { store.chat?.current?.services ?? [] }
+  var titles: [String: String] {
+    [
+      "detail": "详情", "start": "启动", "stop": "停止", "restart": "重启", "reload": "重载配置",
+      "test_config": "校验配置", "view_config": "查看配置", "view_logs": "查看日志",
+    ]
+  }
+  var items: [JSON] { store.inspectedTurn?.services ?? [] }
   var body: some View {
     List {
       Section("系统监控") {
@@ -27,7 +33,19 @@ struct Services: View {
       }
       Section("已发现的服务") {
         if items.isEmpty { Button("在对话中发现服务") { store.draft = "请查看所有服务并展示经过核验的服务清单。" } }
-        ForEach(items.indices, id: \.self) { i in service(items[i]) }
+        ForEach(items.indices, id: \.self) { i in
+          let item = items[i]
+          VStack(alignment: .leading, spacing: 5) {
+            service(item)
+            if !item["summary"].text.isEmpty {
+              Text(item["summary"].text).font(.caption).foregroundStyle(.secondary)
+            }
+            if !item["ports"].list.isEmpty {
+              Text(item["ports"].list.map(\.text).joined(separator: "  ")).font(
+                .caption.monospaced())
+            }
+          }
+        }
       }
       if !result.isEmpty { Section("执行结果") { Text(result).textSelection(.enabled) } }
       if !verifying.isEmpty { Section("核验结果") { Text(verifying) } }
@@ -49,7 +67,7 @@ struct Services: View {
         if !docker["available"].flag { Text(docker["unavailable_reason"].text) }
         ForEach(docker["containers"].list.indices, id: \.self) { i in
           let c = docker["containers"].list[i]
-          LabeledContent(c["name"].text, value: c["status"].text)
+          ContainerCard(store: store, session: session, item: c, refresh: refresh).id(c["id"].text)
         }
       }
     }.scrollContentBackground(.hidden)
@@ -81,10 +99,13 @@ struct Services: View {
         }
         Spacer()
         Menu("操作") {
+          Button("在对话中追问") { store.appendDraft("请继续检查服务 " + s.name + "，核对当前状态并说明原因。") }
           Button("重新核验") { run(original, value, "verify") }
           ForEach(s.actions.indices, id: \.self) { i in
             let action = s.actions[i]
-            Button(action["action"].text) { run(original, value, action["action"].text) }.disabled(
+            Button(titles[action["action"].text] ?? action["action"].text) {
+              run(original, value, action["action"].text)
+            }.disabled(
               !action["enabled"].flag)
           }
         }.fixedSize()
@@ -127,7 +148,9 @@ struct Services: View {
           execution["approvalId"] = card["approvalId"]
         default: throw WorkError(decision["message"].text)
         }
-        guard store.session == session, store.permission == args["permissionMode"]?.text else {
+        guard store.session == session, store.selected == args["workspaceId"]?.text,
+          store.permission == args["permissionMode"]?.text
+        else {
           throw WorkError("会话或权限已改变，请重新核验")
         }
         execution["approved"] = true

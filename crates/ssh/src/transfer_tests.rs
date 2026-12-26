@@ -1,0 +1,356 @@
+//! Exercise the real SFTP client against a peer backed entirely by memory.
+use super::*;
+use russh_sftp::{
+    protocol::{Attrs, Data, File as Entry, Handle, Name, Status},
+    server,
+};
+use std::{collections::HashMap, sync::Mutex};
+
+type Files = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+struct Peer(Files);
+fn ok(id: u32) -> Status {
+    Status {
+        id,
+        status_code: StatusCode::Ok,
+        error_message: String::new(),
+        language_tag: String::new(),
+    }
+}
+
+impl server::Handler for Peer {
+    type Error = StatusCode;
+    fn unimplemented(&self) -> StatusCode {
+        StatusCode::OpUnsupported
+    }
+    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
+        Ok(Name {
+            id,
+            files: vec![Entry::dummy(path)],
+        })
+    }
+    async fn open(
+        &mut self,
+        id: u32,
+        handle: String,
+        flags: OpenFlags,
+        attrs: FileAttributes,
+    ) -> Result<Handle, StatusCode> {
+        let mut files = self.0.lock().unwrap();
+        if flags.contains(OpenFlags::CREATE) {
+            assert!(flags.contains(OpenFlags::EXCLUDE));
+            assert_eq!(attrs.permissions, Some(0o600));
+            if files.contains_key(&handle) {
+                return Err(StatusCode::Failure);
+            }
+            files.insert(handle.clone(), vec![]);
+        } else if !files.contains_key(&handle) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        Ok(Handle { id, handle })
+    }
+    async fn close(&mut self, id: u32, _: String) -> Result<Status, StatusCode> {
+        Ok(ok(id))
+    }
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(0o100600);
+        attrs.size = Some(
+            self.0
+                .lock()
+                .unwrap()
+                .get(&path)
+                .ok_or(StatusCode::NoSuchFile)?
+                .len() as u64,
+        );
+        Ok(Attrs { id, attrs })
+    }
+    async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, StatusCode> {
+        self.lstat(id, handle).await
+    }
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, StatusCode> {
+        let files = self.0.lock().unwrap();
+        let bytes = files.get(&handle).ok_or(StatusCode::NoSuchFile)?;
+        let start = offset as usize;
+        if start >= bytes.len() {
+            return Err(StatusCode::Eof);
+        }
+        Ok(Data {
+            id,
+            data: bytes[start..bytes.len().min(start + len as usize)].to_vec(),
+        })
+    }
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, StatusCode> {
+        let mut files = self.0.lock().unwrap();
+        let bytes = files.get_mut(&handle).ok_or(StatusCode::NoSuchFile)?;
+        if offset != bytes.len() as u64 {
+            return Err(StatusCode::Failure);
+        }
+        bytes.extend(data);
+        Ok(ok(id))
+    }
+    async fn rename(&mut self, id: u32, old: String, new: String) -> Result<Status, StatusCode> {
+        let mut files = self.0.lock().unwrap();
+        if old.ends_with(".part") && new.ends_with("/reject") {
+            return Err(StatusCode::PermissionDenied);
+        }
+        if files.contains_key(&new) {
+            return Err(StatusCode::Failure);
+        }
+        let bytes = files.remove(&old).ok_or(StatusCode::NoSuchFile)?;
+        files.insert(new, bytes);
+        Ok(ok(id))
+    }
+    async fn remove(&mut self, id: u32, name: String) -> Result<Status, StatusCode> {
+        assert!(name.ends_with(".part"));
+        self.0
+            .lock()
+            .unwrap()
+            .remove(&name)
+            .ok_or(StatusCode::NoSuchFile)?;
+        Ok(ok(id))
+    }
+}
+
+async fn setup() -> Result<(Arc<SshSession>, TransferFolder, Files)> {
+    let (session, _) = crate::logs::tests::fixture().await?;
+    let (client, peer) = tokio::io::duplex(256 * 1024);
+    let files = Files::default();
+    tokio::spawn(server::run(peer, Peer(files.clone())));
+    *session.sftp.lock().await = Some(Arc::new(SftpSession::new(client).await?));
+    let dir = TransferFolder::new(&session, "/projects".into());
+    Ok((session, dir, files))
+}
+
+#[test]
+fn remote_names_must_stay_in_the_displayed_directory() {
+    assert_eq!(child("/", "中文 空格.txt").unwrap(), "/中文 空格.txt");
+    for name in [
+        "",
+        "..",
+        ".",
+        "/file",
+        "../file",
+        "child/file",
+        "file\0",
+        "file\n",
+    ] {
+        assert!(child("/project", name).is_err());
+    }
+}
+
+#[tokio::test]
+async fn round_trip_binary_empty_and_existing_files() -> Result<()> {
+    let (session, folder, files) = setup().await?;
+    let dir = tempfile::tempdir()?;
+    let cancel = CancellationToken::new();
+    for (name, bytes) in [
+        (
+            "中文.bin",
+            (0..=255).cycle().take(172739).collect::<Vec<u8>>(),
+        ),
+        ("empty", vec![]),
+    ] {
+        let src = dir.path().join("source");
+        let dst = dir.path().join(name);
+        tokio::fs::write(&src, &bytes).await?;
+        let mut events = Vec::new();
+        let size = folder
+            .upload_new(&src, name, &cancel, &mut |ev| {
+                events.push(ev);
+                Ok(())
+            })
+            .await?;
+        assert_eq!(
+            events.last(),
+            Some(&TransferProgress::Publishing { bytes: size })
+        );
+        assert_eq!(files.lock().unwrap()[&format!("/projects/{name}")], bytes);
+        assert_eq!(
+            folder
+                .download_new(name, &dst, &cancel, &mut |_| Ok(()))
+                .await?,
+            size
+        );
+        assert_eq!(tokio::fs::read(&dst).await?, bytes);
+        tokio::fs::write(&dst, b"original").await?;
+        assert!(folder
+            .download_new(name, &dst, &cancel, &mut |_| Ok(()))
+            .await
+            .is_err());
+        assert_eq!(tokio::fs::read(&dst).await?, b"original");
+        assert!(folder
+            .upload_new(&dst, name, &cancel, &mut |_| Ok(()))
+            .await
+            .is_err());
+        assert_eq!(files.lock().unwrap()[&format!("/projects/{name}")], bytes);
+    }
+    session.mark_dead();
+    assert!(folder.client().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancellation_and_late_collisions_preserve_existing_files() -> Result<()> {
+    let (_session, folder, files) = setup().await?;
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("source");
+    let dst = dir.path().join("copy");
+    tokio::fs::write(&src, b"uploaded").await?;
+    let cancelled = CancellationToken::new();
+    let mut abort = |ev| {
+        if matches!(ev, TransferProgress::Copying { done: 8, .. }) {
+            cancelled.cancel();
+        }
+        Ok(())
+    };
+    assert!(folder
+        .upload_new(&src, "copy", &cancelled, &mut abort)
+        .await
+        .is_err());
+    assert!(files.lock().unwrap().is_empty());
+    let cancel = CancellationToken::new();
+    let mut collide = |ev| {
+        if matches!(ev, TransferProgress::Publishing { .. }) {
+            files
+                .lock()
+                .unwrap()
+                .insert("/projects/copy".into(), b"original".to_vec());
+        }
+        Ok(())
+    };
+    assert!(folder
+        .upload_new(&src, "copy", &cancel, &mut collide)
+        .await
+        .is_err());
+    assert_eq!(files.lock().unwrap().len(), 1);
+    assert_eq!(files.lock().unwrap()["/projects/copy"], b"original");
+    let stop = CancellationToken::new();
+    assert!(folder
+        .download_new("copy", &dst, &stop, &mut |ev| {
+            if matches!(ev, TransferProgress::Copying { done: 8, .. }) {
+                stop.cancel();
+            }
+            Ok(())
+        })
+        .await
+        .is_err());
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+    assert!(folder
+        .download_new("copy", &dst, &cancel, &mut |ev| {
+            if matches!(ev, TransferProgress::Publishing { .. }) {
+                std::fs::write(&dst, b"local")?;
+            }
+            Ok(())
+        })
+        .await
+        .is_err());
+    assert_eq!(tokio::fs::read(&dst).await?, b"local");
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn size_changes_are_not_reported_as_complete() {
+    for total in [2, 4] {
+        let mut source = &b"abc"[..];
+        assert!(copy_exact(
+            &mut source,
+            &mut tokio::io::sink(),
+            total,
+            &CancellationToken::new(),
+            &mut |_| Ok(())
+        )
+        .await
+        .is_err());
+    }
+}
+
+#[tokio::test]
+async fn editor_retains_original_and_verifies_new_bytes() -> Result<()> {
+    let (_session, folder, files) = setup().await?;
+    let path = "/projects/notes";
+    files.lock().unwrap().insert(path.into(), b"abc".to_vec());
+    let original = folder.read_edit("notes").await?;
+    assert_eq!(
+        original.version.sha256,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let crate::EditResult::Saved { file, backup } = folder
+        .save_edit("notes", &original.version, "更新\r\n", || Ok(()))
+        .await?
+    else {
+        panic!("unexpected conflict")
+    };
+    assert_eq!(file.content.as_deref(), Some("更新\r\n"));
+    let stored = files.lock().unwrap();
+    assert_eq!(stored[&backup], b"abc");
+    assert_eq!(stored[path], "更新\r\n".as_bytes());
+    assert_eq!(stored.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_detects_same_length_changes_and_preserves_concurrent_writes() -> Result<()> {
+    let (_session, folder, files) = setup().await?;
+    let path = "/projects/test";
+    files.lock().unwrap().insert(path.into(), b"old".to_vec());
+    let original = folder.read_edit("test").await?;
+    files.lock().unwrap().insert(path.into(), b"new".to_vec());
+    let result = folder
+        .save_edit("test", &original.version, "overwrite", || {
+            panic!("unexpected publish")
+        })
+        .await?;
+    let crate::EditResult::Conflict(current) = result else {
+        panic!("expected conflict")
+    };
+    assert_eq!(current.content.as_deref(), Some("new"));
+    let result = folder
+        .save_edit("test", &current.version, "overwrite", || {
+            files
+                .lock()
+                .unwrap()
+                .insert(path.into(), b"latest".to_vec());
+            Ok(())
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(files.lock().unwrap()[path], b"latest");
+    assert_eq!(files.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_rollback_and_cancel_leave_original_intact() -> Result<()> {
+    let (_session, folder, files) = setup().await?;
+    let path = "/projects/reject";
+    files
+        .lock()
+        .unwrap()
+        .insert(path.into(), b"original".to_vec());
+    let version = folder.read_edit("reject").await?.version;
+    assert!(folder
+        .save_edit("reject", &version, "new", || anyhow::bail!("cancelled"))
+        .await
+        .is_err());
+    assert_eq!(files.lock().unwrap().len(), 1);
+    assert!(folder
+        .save_edit("reject", &version, "new", || Ok(()))
+        .await
+        .is_err());
+    assert_eq!(files.lock().unwrap()[path], b"original");
+    assert_eq!(files.lock().unwrap().len(), 1);
+    Ok(())
+}

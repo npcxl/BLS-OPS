@@ -1,0 +1,22 @@
+[package]
+name = "rust-ops-storage"
+description = "SQLite persistence for Rust-OPS workspaces, chats, servers and AI providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rust-ops-common.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

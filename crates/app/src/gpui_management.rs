@@ -1,0 +1,295 @@
+//! Management routes share a sidebar and consistent detail rows.
+use crate::{
+    gpui_app::{AuxTab, DesktopApp, SettingsTab},
+    gpui_panels::{meta_line, section_label},
+};
+use gpui::{div, prelude::*, px, ClickEvent, Context, Div, FontWeight};
+use rust_ops_ui::{
+    icons::Icon,
+    theme::{Language, OpsPalette},
+    widgets::{button, ButtonKind},
+};
+use SettingsTab::*;
+
+impl SettingsTab {
+    pub(crate) fn navigation(self, l: Language) -> (&'static str, &'static [Self]) {
+        match self {
+            Memory | MemoryOptions => (l.pick("记忆", "Memory"), &[Memory, MemoryOptions]),
+            Access | External | Backup | Scope => (
+                l.pick("权限", "Permissions"),
+                &[Access, External, Backup, Scope],
+            ),
+            Market | Connections => ("MCP", &[Market, Connections]),
+            _ => (
+                l.pick("设置", "Settings"),
+                &[
+                    Model,
+                    Conversation,
+                    Execution,
+                    Notifications,
+                    Recovery,
+                    Appearance,
+                    Release,
+                    About,
+                ],
+            ),
+        }
+    }
+    pub(crate) fn label(self, l: Language) -> &'static str {
+        match self {
+            Memory => l.pick("已保存的记忆", "Saved memories"),
+            MemoryOptions => l.pick("记忆设置", "Memory settings"),
+            Market => l.pick("市场", "Marketplace"),
+            Connections => l.pick("本地连接", "Local connections"),
+            Access => l.pick("执行权限", "Execution permissions"),
+            External => l.pick("外部工具", "External tools"),
+            Scope => l.pick("应用范围", "Scope"),
+            Recovery | Backup => l.pick("恢复与备份", "Recovery & backups"),
+            Model => l.pick("模型与供应商", "Models & providers"),
+            Conversation => l.pick("对话与上下文", "Chat & context"),
+            Execution => l.pick("执行与计划", "Execution & plans"),
+            Notifications => l.pick("通知", "Notifications"),
+            Appearance => l.pick("界面与动效", "Appearance"),
+            Release => l.pick("版本更新", "Updates"),
+            About => l.pick("关于", "About"),
+        }
+    }
+    pub(crate) fn icon(self) -> Icon {
+        match self {
+            Memory => Icon::Memory,
+            MemoryOptions => Icon::Settings,
+            Market => Icon::Network,
+            Connections | External => Icon::Plug,
+            Access => Icon::Shield,
+            Scope => Icon::Server,
+            Recovery | Backup => Icon::History,
+            Model => Icon::Model,
+            Conversation => Icon::Chat,
+            Execution => Icon::Tasks,
+            Notifications => Icon::Bell,
+            Appearance => Icon::Sun,
+            Release => Icon::Download,
+            About => Icon::Home,
+        }
+    }
+}
+
+pub(crate) fn note(p: &OpsPalette, text: impl Into<String>) -> Div {
+    div()
+        .text_size(p.text(13.))
+        .line_height(gpui::relative(1.55))
+        .text_color(p.fg_subtle)
+        .child(text.into())
+}
+
+pub(crate) fn switch(
+    p: &OpsPalette,
+    id: &'static str,
+    title: &str,
+    help: &str,
+    enabled: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Switch)
+        .aria_toggled(if enabled {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .aria_label(title.to_owned())
+        .active(|s| s.opacity(0.68))
+        .hover(move |s| s.bg(p.fg.opacity(0.026)))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(20.))
+        .py(px(15.))
+        .border_b_1()
+        .border_color(p.hairline)
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(p.text(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title.to_owned()),
+                )
+                .child(note(p, help)),
+        )
+        .child(
+            div()
+                .rounded_full()
+                .flex_none()
+                .w(px(34.))
+                .h(px(20.))
+                .p(px(3.))
+                .flex()
+                .bg(if enabled { p.accent } else { p.line_strong })
+                .when(enabled, |b| b.justify_end())
+                .child(div().rounded_full().size(px(14.)).bg(if enabled {
+                    p.on_accent
+                } else {
+                    p.content
+                })),
+        )
+}
+
+impl DesktopApp {
+    pub(crate) fn select_management_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.settings_tab = tab;
+        if tab == Notifications {
+            self.workspace.notices.mark_read();
+        }
+        self.workspace.memory.removing = None;
+        if tab == Memory {
+            self.load_memories(cx);
+        }
+        if tab == Connections || tab == External {
+            self.load_connections(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn settings_detail(&self, tab: SettingsTab, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let l = self.lang();
+        let ui = &self.config.ui;
+        let base = div().flex().flex_col().gap(px(12.)).w_full();
+        let open = |label: &str, id: &'static str, tab: AuxTab| {
+            div().flex().child(
+                button(&p, ButtonKind::Secondary)
+                    .id(id)
+                    .child(label.to_owned())
+                    .child(Icon::Next.tinted(14., p.fg_muted))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                        this.leave_page(w, cx);
+                        this.workspace.expanded = false;
+                        this.show_inspector(tab, cx);
+                    })),
+            )
+        };
+        macro_rules! preference {
+            ($field:ident,$title:expr,$help:expr) => {
+                switch(&p, stringify!($field), $title, $help, !ui.$field).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.config.ui.$field = !this.config.ui.$field;
+                        this.persist_config();
+                        cx.notify();
+                    },
+                ))
+            };
+        }
+        match tab {
+            Conversation => {
+                let context = self.chat.current_session.map(|id| {
+                    let enabled = !ui.single_turn.contains(&id);
+                    let help = l.pick(
+                        "关闭后，当前对话只发送本条消息。",
+                        "When off, only the latest message is sent in this chat.",
+                    );
+                    switch(&p, "include-history", l.pick("使用当前会话上下文", "Include chat history"), help, enabled)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if !this.config.ui.single_turn.remove(&id) {
+                                this.config.ui.single_turn.insert(id);
+                            }
+                            this.persist_config();
+                            cx.notify();
+                        }))
+                });
+                base.children(context)
+                    .child(preference!(hide_suggestions,
+                        l.pick("首页快捷提问", "Welcome suggestions"),
+                        l.pick("在输入框下显示常用任务。", "Show common tasks below the composer.")))
+                    .child(preference!(hide_timestamps,
+                        l.pick("回复时间", "Reply timestamps"),
+                        l.pick("在模型名称旁显示回复时间。", "Display the time next to the model name.")))
+            }
+            Execution => base
+                .child(self.auto_connect_switch(cx))
+                .child(preference!(compact_steps,
+                    l.pick("展开执行输出","Show step output"),
+                    l.pick("收起后仍保留步骤状态，完整结果可在执行输出中查看。",
+                       "Keep status visible and read the results in the output panel.")))
+                .child(open(l.pick("查看执行输出","View output"),"see-steps",AuxTab::Output))
+                .child(open(l.pick("后台任务","Background tasks"),"see-tasks",AuxTab::Tasks)),
+            Notifications => self.notification_settings(cx),
+            MemoryOptions => base
+                .child(preference!(hide_memory_preview,
+                    l.pick("显示记忆内容预览","Show memory previews"),
+                    l.pick("关闭后列表只显示标题。",
+                       "Turn off to show only titles in the list.")))
+                .child(note(&p,
+                    l.pick("记忆保存在本机。选择「插入对话」后可在发送前检查内容。",
+                       "Memories stay on this device. Insert a memory into a draft to review it before sending."))),
+            Recovery | Backup => base
+                .child(section_label(&p,
+                    l.pick("远程文件","Remote files")))
+                .child(note(&p,
+                    l.pick("查看当前会话的草稿、差异和备份路径。",
+                       "See drafts, diffs and available backup paths for this chat.")))
+                .child(open(l.pick("文件变更","File changes"),"recovery-changes",AuxTab::Changes)),
+            External => base
+                .child(note(&p,
+                    l.pick("可管理 HTTP 与本地 MCP 服务。会话按需查找工具，调用前需要确认。",
+                       "Manage HTTP and local MCP services. Tool use requires confirmation.")))
+                .child(button(&p,ButtonKind::Secondary).id("connections-link").child(l.pick("查看本地连接","View local connections"))
+                    .on_click(cx.listener(|this,_:&ClickEvent,_,cx|this.select_management_tab(Connections,cx)))),
+            Scope => base
+                .child(meta_line(&p,
+                    l.pick("当前任务","Task"),crate::display::session_title(l,&self.chat.current_title)))
+                .child(meta_line(&p,
+                    l.pick("服务器","Server"),self.servers.iter().find(|s|Some(s.id)==self.selected_server)
+                    .map(|s|format!("{} · {}",s.name,s.host)).unwrap_or_else(||l.pick("未关联","None").into())))
+                .child(meta_line(&p,
+                    l.pick("Agent 权限","Agent access"),
+                    self.access_label().into()))
+                .child(open(l.pick("服务器详情","Server details"),"scope-server",AuxTab::Server)),
+            Release => base
+                .child(meta_line(&p,
+                    l.pick("当前版本","Installed version"),env!("CARGO_PKG_VERSION").to_string()))
+                .child(release_notes(&p,l)),
+            _ => base,
+        }
+    }
+}
+
+fn release_notes(p: &OpsPalette, l: Language) -> Div {
+    #[cfg(debug_assertions)]
+    {
+        let source = include_str!("../WINDOWS_NOTES.md");
+        let section = source.split("## English").collect::<Vec<_>>();
+        let body = section
+            .get(usize::from(l == Language::En))
+            .copied()
+            .unwrap_or("")
+            .trim_start_matches("## 中文")
+            .trim();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(note(
+                p,
+                l.pick(
+                    "本地发行说明 · 开发预览",
+                    "Local release notes · Development preview",
+                ),
+            ))
+            .child(rust_ops_ui::markdown_gpui::markdown_view(p, body))
+    }
+    #[cfg(not(debug_assertions))]
+    note(
+        p,
+        l.pick(
+            "当前构建尚未接入更新服务。",
+            "The update service is unavailable in this build.",
+        ),
+    )
+}

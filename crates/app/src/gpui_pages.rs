@@ -1,0 +1,320 @@
+//! Full-workspace pages use the same two columns as the Extreme task picker and settings.
+use crate::{gpui_app::DesktopApp, gpui_panels::meta_line, gpui_picker::Picker};
+use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, FontWeight, Window};
+use rust_ops_ui::{
+    icons::{Icon, MotionIcon},
+    theme::OpsPalette,
+    widgets::{button, ButtonKind},
+};
+
+pub(crate) fn page_navigation(p: &OpsPalette, heading: &str) -> Div {
+    div()
+        .w(px(240.))
+        .h_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .px(px(12.))
+        .py(px(25.))
+        .bg(p.fg.opacity(0.026))
+        .child(
+            div()
+                .px(px(12.))
+                .mb(px(20.))
+                .text_size(p.text(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(heading.to_owned()),
+        )
+}
+
+pub(crate) fn page_link(
+    id: impl Into<gpui::ElementId>,
+    p: &OpsPalette,
+    icon: Icon,
+    active: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .flex_none()
+        .min_h(px(38.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .text_size(p.text(13.))
+        .cursor_pointer()
+        .text_color(if active { p.fg } else { p.fg_muted })
+        .when(active, |b| {
+            b.bg(p.fg.opacity(0.085)).font_weight(FontWeight::MEDIUM)
+        })
+        .hover(move |s| s.bg(p.fg.opacity(if active { 0.105 } else { 0.055 })))
+        .motion_icon(icon, 15., p.nav_icon(active))
+}
+
+pub(crate) fn page_header(p: &OpsPalette, title: &str) -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .px(px(28.))
+        .h(px(70.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_size(p.text(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.to_owned()),
+        )
+}
+
+impl DesktopApp {
+    pub(crate) fn full_page(&self) -> bool {
+        self.settings_open || self.workspace.picker == Some(Picker::NewTask)
+    }
+
+    pub(crate) fn leave_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.close_settings(w, cx);
+        }
+        if self.workspace.picker == Some(Picker::NewTask) {
+            self.close_picker(w, cx);
+        }
+    }
+
+    pub(crate) fn render_task_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let l = self.lang();
+        let adding = self.workspace.create_after_save;
+        let query = self.workspace.input.read(cx).text().trim().to_lowercase();
+        // Filtering only affects the list. Never bind the old conversation to a preview target.
+        let selected = self
+            .servers
+            .iter()
+            .find(|s| Some(s.id) == self.workspace.task_target);
+        let mut list = div()
+            .id("task-servers")
+            .mt(px(8.))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        let mut any = false;
+        for server in &self.servers {
+            let id = server.id;
+            let address = format!("{}@{}:{}", server.username, server.host, server.port);
+            if !query.is_empty()
+                && !format!("{} {address} {}", server.name, server.group_name)
+                    .to_lowercase()
+                    .contains(&query)
+            {
+                continue;
+            }
+            any = true;
+            list = list.child(
+                page_link(
+                    format!("task-server-{id}"),
+                    &p,
+                    Icon::Server,
+                    !adding && self.workspace.task_target == Some(id),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(div().truncate().child(server.name.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(p.text(11.))
+                                .text_color(p.fg_subtle)
+                                .child(address),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    if this.workspace.create_after_save {
+                        this.cancel_server_form(w, cx);
+                    }
+                    this.workspace.task_target = Some(id);
+                    cx.notify();
+                })),
+            );
+        }
+        if !any {
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .py(px(14.))
+                    .text_color(p.fg_subtle)
+                    .text_size(p.text(12.))
+                    .child(if query.is_empty() {
+                        l.pick("暂无服务器", "No saved servers")
+                    } else {
+                        l.pick("没有匹配的服务器", "No matching servers")
+                    }),
+            );
+        }
+        let nav = page_navigation(&p, l.pick("选择服务器", "Select server"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(34.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.content)
+                    .child(Icon::Search.tinted(15., p.fg_subtle))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(self.workspace.input.clone()),
+                    ),
+            )
+            .child(list)
+            .child(
+                page_link("task-local", &p, Icon::Chat, false)
+                    .child(l.pick("仅对话", "Chat only"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                        this.close_picker(w, cx);
+                        this.create_task(None, w, cx);
+                    })),
+            )
+            .child(
+                page_link("task-add-server", &p, Icon::Plus, adding)
+                    .child(l.pick("添加服务器", "Add server"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                        if !this.workspace.create_after_save {
+                            this.open_new_server(w, cx);
+                        }
+                    })),
+            );
+        let head = page_header(
+            &p,
+            if adding {
+                l.pick("添加服务器", "Add server")
+            } else {
+                l.pick("新建任务", "New task")
+            },
+        )
+        .child(
+            button(&p, ButtonKind::Ghost)
+                .id("task-cancel")
+                .motion_icon(Icon::Close, 15., p.icon())
+                .child(l.pick("取消", "Cancel"))
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.close_picker(w, cx))),
+        );
+        let content = if adding {
+            div()
+                .w_full()
+                .max_w(px(720.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .when_some(self.server_error.as_ref(), |b, message| {
+                    b.child(div().text_color(p.danger).child(message.clone()))
+                })
+                .child(self.render_server_form(&p, &l, cx))
+                .into_any_element()
+        } else if let Some(server) = selected {
+            let id = server.id;
+            div()
+                .w_full()
+                .max_w(px(720.))
+                .flex()
+                .flex_col()
+                .gap(px(15.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.text(15.))
+                        .child(server.name.clone()),
+                )
+                .child(meta_line(&p, l.pick("主机", "Host"), server.host.clone()))
+                .child(meta_line(
+                    &p,
+                    l.pick("端口", "Port"),
+                    server.port.to_string(),
+                ))
+                .child(meta_line(
+                    &p,
+                    l.pick("用户名", "Username"),
+                    server.username.clone(),
+                ))
+                .child(
+                    div().flex().justify_end().child(
+                        button(&p, ButtonKind::Primary)
+                            .id("task-start")
+                            .child(l.pick("新建任务", "New task"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                if this.servers.iter().any(|s| s.id == id) {
+                                    this.close_picker(w, cx);
+                                    this.create_task(Some(id), w, cx);
+                                }
+                            })),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .gap(px(14.))
+                .pb(px(65.))
+                .child(Icon::Server.tinted(36., p.fg_subtle))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.text(17.))
+                        .child(l.pick("选择服务器", "Choose a server")),
+                )
+                .child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("empty-add-server")
+                        .motion_icon(Icon::Plus, 15., p.icon())
+                        .child(l.pick("添加服务器", "Add server"))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, w, cx| this.open_new_server(w, cx)),
+                        ),
+                )
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .child(nav)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(head)
+                    .child(
+                        div()
+                            .id(if adding { "task-form" } else { "task-details" })
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .px(px(28.))
+                            .pb(px(24.))
+                            .child(content),
+                    ),
+            )
+            .into_any_element()
+    }
+}

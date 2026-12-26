@@ -1,0 +1,79 @@
+[workspace]
+resolver = "2"
+exclude = ["src-tauri"]
+members = [
+    "crates/common",
+    "crates/storage",
+    "crates/ai",
+    "crates/ssh",
+    "crates/agent",
+    "crates/ui",
+    "crates/app",
+]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.51-dev.1"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/npcxl/BLS-OPS"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+encoding_rs = "0.8"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+keyring = "4.1.6"
+log = { version = "0.4", features = ["std"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = [
+    "charset",
+    "default-tls",
+    "json",
+    "stream",
+] }
+rusqlite = { version = "0.32", features = ["bundled", "hooks", "extra_check"] }
+russh = "0.63.1"
+russh-sftp = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = [
+    "fs",
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", default-features = false }
+url = "2"
+unicode-segmentation = "1"
+uuid = { version = "1", features = ["serde", "v4"] }
+rust-ops-common = { path = "crates/common" }
+rust-ops-storage = { path = "crates/storage" }
+rust-ops-ai = { path = "crates/ai" }
+rust-ops-ssh = { path = "crates/ssh" }
+rust-ops-agent = { path = "crates/agent" }
+rust-ops-ui = { path = "crates/ui" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+[profile.dev]
+debug = 0
+[profile.test]
+debug = 0

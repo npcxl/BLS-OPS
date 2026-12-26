@@ -1,0 +1,322 @@
+//! Registry browsing is explicit. A catalog listing never implies a connected tool.
+use crate::mcp::McpServerConfig;
+use crate::{
+    gpui_app::{run_background, DesktopApp, SettingsTab},
+    gpui_management::note,
+};
+use gpui::{div, prelude::*, px, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight};
+use rust_ops_ui::{
+    icons::{Icon, MotionIcon},
+    text_input::{TextInput, TextInputEvent},
+    theme::OpsPalette,
+    widgets::{button, icon_button, ButtonKind},
+};
+use serde_json::Value;
+
+struct Listing {
+    name: String,
+    description: String,
+    version: String,
+}
+pub(crate) struct McpUi {
+    pub query: Entity<TextInput>,
+    entries: Vec<Listing>,
+    results_for: Option<String>,
+    pub local: Vec<McpServerConfig>,
+    pub setup: crate::mcp_ui::Setup,
+    error: bool,
+    loading: bool,
+    reading: bool,
+    read_error: bool,
+    expanded: Option<usize>,
+}
+impl McpUi {
+    pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
+        let query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
+        cx.subscribe(&query, |app, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Submit)
+                && app.settings_open
+                && app.settings_tab == SettingsTab::Market
+            {
+                app.search_registry(cx);
+            }
+        })
+        .detach();
+        Self {
+            query,
+            entries: vec![],
+            results_for: None,
+            local: vec![],
+            setup: crate::mcp_ui::Setup::new(p, cx),
+            error: false,
+            loading: false,
+            reading: false,
+            read_error: false,
+            expanded: None,
+        }
+    }
+}
+fn listings(body: &Value) -> anyhow::Result<Vec<Listing>> {
+    let rows = body["servers"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing servers"))?;
+    Ok(rows
+        .iter()
+        .take(50)
+        .filter_map(|item| {
+            let entry = &item["server"];
+            let name = entry["name"].as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(Listing {
+                name: name.chars().take(220).collect(),
+                description: entry["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(1500)
+                    .collect(),
+                version: entry["version"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(80)
+                    .collect(),
+            })
+        })
+        .collect())
+}
+async fn browse(query: &str) -> anyhow::Result<Vec<Listing>> {
+    let mut url = reqwest::Url::parse("https://registry.modelcontextprotocol.io/v0.1/servers")?;
+    url.query_pairs_mut()
+        .append_pair("limit", "30")
+        .append_pair("version", "latest");
+    if !query.is_empty() {
+        url.query_pairs_mut().append_pair("search", query);
+    }
+    let mut response = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .get(url)
+        .header("Accept", "application/json")
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            bytes.len() + chunk.len() <= 4 * 1024 * 1024,
+            "catalog response too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    listings(&serde_json::from_slice(&bytes)?)
+}
+impl DesktopApp {
+    pub(crate) fn load_connections(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.mcp.reading {
+            return;
+        }
+        self.workspace.mcp.reading = true;
+        let store = self.store.clone();
+        run_background(
+            cx,
+            async move { crate::mcp::list_servers(&store) },
+            |app, result, cx| {
+                let state = &mut app.workspace.mcp;
+                state.reading = false;
+                state.read_error = result.is_err();
+                if let Ok(items) = result {
+                    state.local = items;
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+    fn search_registry(&mut self, cx: &mut Context<Self>) {
+        let m = &mut self.workspace.mcp;
+        if m.loading {
+            return;
+        }
+        let Some(handle) = self.runtime.handle() else {
+            m.error = true;
+            cx.notify();
+            return;
+        };
+        let query = m.query.read(cx).text().trim().to_owned();
+        m.loading = true;
+        m.error = false;
+        m.expanded = None;
+        let input = query.clone();
+        let task = handle.spawn(async move { browse(&input).await });
+        run_background(cx, task, move |app, result, cx| {
+            let m = &mut app.workspace.mcp;
+            m.loading = false;
+            match result {
+                Ok(Ok(entries)) => {
+                    m.entries = entries;
+                    m.results_for = Some(query);
+                }
+                _ => m.error = true,
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+    pub(crate) fn mcp_page(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let l = self.lang();
+        let m = &self.workspace.mcp;
+        let mut body = div().flex().flex_col().w_full().gap(px(12.));
+        if self.settings_tab == SettingsTab::Connections {
+            body =
+                body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(note(
+                            &p,
+                            l.pick(
+                                "仅显示当前数据目录中的已保存配置。",
+                                "Saved configurations in this data directory.",
+                            ),
+                        ))
+                        .child(
+                            button(&p, ButtonKind::Secondary)
+                                .id("mcp-reload")
+                                .motion_icon(Icon::Refresh, 14., p.icon())
+                                .child(l.pick("刷新", "Refresh"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.load_connections(cx)
+                                })),
+                        ),
+                );
+            if m.read_error {
+                return body.child(l.pick("读取本地连接失败", "Could not load local connections"));
+            }
+            if m.reading {
+                return body.child(note(&p, l.pick("加载中…", "Loading…")));
+            }
+            return body.child(self.connections_ui(cx));
+        }
+        body=body.child(div().flex().items_center().gap(px(10.))
+            .child(div().flex_1().min_w(px(0.)).flex().items_center().gap(px(8.)).px(px(11.)).h(px(36.)).border_1().border_color(p.line).rounded(px(9.))
+                .child(Icon::Search.tinted(16.,p.fg_subtle)).child(div().flex_1().min_w(px(0.)).child(m.query.clone())))
+            .child(button(&p,ButtonKind::Primary).id("mcp-search").child(if m.loading{l.pick("搜索中…","Searching…")}else{l.pick("搜索","Search")})
+                .on_click(cx.listener(|this,_:&ClickEvent,_,cx|this.search_registry(cx)))))
+            .child(note(&p,l.pick("搜索词会发送至 MCP 官方目录。浏览不会安装或启动服务。","Queries go to the official MCP Registry. Browsing never installs or runs a service.")));
+        if m.error {
+            body = body.child(div().text_color(p.danger).child(l.pick(
+                "目录请求失败，请重新搜索。",
+                "Registry unavailable. Search again to retry.",
+            )));
+        }
+        if let Some(query) = &m.results_for {
+            body = body.child(note(
+                &p,
+                format!(
+                    "{} · {} {}",
+                    if query.is_empty() {
+                        "MCP Registry"
+                    } else {
+                        query
+                    },
+                    m.entries.len(),
+                    l.pick("条结果", "results")
+                ),
+            ));
+        } else if !m.loading {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_col()
+                    .gap(px(12.))
+                    .py(px(65.))
+                    .child(Icon::Network.tinted(34., p.fg_subtle))
+                    .child("MCP Registry")
+                    .child(note(
+                        &p,
+                        l.pick(
+                            "直接搜索可浏览最新条目。",
+                            "Search with an empty query to browse recent entries.",
+                        ),
+                    )),
+            );
+        }
+        body.children(m.entries.iter().enumerate().map(|(index, item)| {
+            let open = m.expanded == Some(index);
+            let name = item.name.clone();
+            div()
+                .border_b_1()
+                .border_color(p.hairline)
+                .py(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .id(("mcp-result", index))
+                                .cursor_pointer()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .items_center()
+                                .gap(px(9.))
+                                .motion_icon(
+                                    if open { Icon::Down } else { Icon::Next },
+                                    15.,
+                                    p.icon(),
+                                )
+                                .child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(item.name.clone()),
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.workspace.mcp.expanded = (!open).then_some(index);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(note(&p, item.version.clone()))
+                        .child(
+                            icon_button(&p)
+                                .id(("mcp-copy", index))
+                                .motion_icon(Icon::Copy, 14., p.icon())
+                                .tooltip(crate::gpui_chrome::hint(
+                                    &p,
+                                    l.pick("复制名称", "Copy name"),
+                                ))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))
+                                }),
+                        ),
+                )
+                .child(note(&p, item.description.clone()).when(!open, |b| b.truncate()))
+        }))
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn registry_skips_incomplete_records() {
+        let items = super::listings(
+            &serde_json::json!({"servers":[{},{"server":{"name":"org/item","version":"2"}}]}),
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "org/item");
+        assert!(super::listings(&serde_json::json!({})).is_err());
+    }
+}

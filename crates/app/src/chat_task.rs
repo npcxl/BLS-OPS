@@ -1,0 +1,593 @@
+//! Background streaming AI chat task.
+//!
+//! Runs a single OpenAI-compatible completion on the Tokio runtime, publishes
+//! `ChatDelta` events, persists the final assistant message, and always ends
+//! with exactly one `ChatCompleted` event before returning to the scheduler.
+
+use rust_ops_agent::{run_agent, AgentError, AgentObserver, PermissionMode, ToolExecutor as _};
+use rust_ops_ai::{AiClientConfig, AiError, ChatTurn, OpenAiClient};
+use rust_ops_common::events::{AgentToolStep, AppEvent, ChatOutcome, NoticeLevel};
+use rust_ops_common::ids::{MessageId, ServerId, SessionId, TaskId};
+use rust_ops_common::secrets;
+use rust_ops_storage::Store;
+
+use crate::scheduler::{ScheduleError, TaskContext, TaskScheduler};
+use crate::server_service::{ServerService, ServerToolExecutor};
+
+/// Title shown in the task list while a reply is streaming.
+pub const CHAT_TASK_TITLE: &str = "AI 对话";
+
+/// Server binding for one chat request. Tools executed for this request are
+/// permanently bound to this stable server id.
+#[derive(Clone)]
+pub struct ServerBinding {
+    pub access: PermissionMode,
+    pub gate: crate::approval::Gate,
+    /// Shared server backend.
+    pub service: ServerService,
+    /// Bound server identifier.
+    pub server_id: ServerId,
+}
+
+impl std::fmt::Debug for ServerBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerBinding")
+            .field("server_id", &self.server_id)
+            .finish()
+    }
+}
+
+/// Inputs for one assistant reply.
+#[derive(Debug, Clone)]
+pub struct ChatRequest {
+    /// Session receiving the reply.
+    pub session_id: SessionId,
+    /// Identifier assigned to the assistant message.
+    pub assistant_message_id: MessageId,
+    /// Conversation turns including the system prompt and latest user message.
+    pub turns: Vec<ChatTurn>,
+    /// Bound server for tool execution; `None` runs a plain model reply.
+    pub server: Option<ServerBinding>,
+}
+
+/// Spawns the reply generation on the scheduler.
+pub fn spawn_chat(
+    scheduler: &TaskScheduler,
+    store: Store,
+    request: ChatRequest,
+) -> Result<TaskId, ScheduleError> {
+    scheduler.spawn(CHAT_TASK_TITLE, move |ctx| async move {
+        run_chat(ctx, store, request).await
+    })
+}
+
+fn fail_reply(
+    ctx: &TaskContext,
+    session_id: SessionId,
+    message_id: MessageId,
+    message: String,
+) -> anyhow::Error {
+    ctx.publish(AppEvent::ChatCompleted {
+        session_id,
+        message_id,
+        outcome: ChatOutcome::Failed {
+            message: message.clone(),
+        },
+    });
+    anyhow::anyhow!(message)
+}
+
+async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyhow::Result<()> {
+    let session_id = request.session_id;
+    let message_id = request.assistant_message_id;
+
+    let provider = match store.default_provider() {
+        Ok(Some(provider)) => provider,
+        Ok(None) => {
+            return Err(fail_reply(
+                &ctx,
+                session_id,
+                message_id,
+                "还没有配置 AI 模型，请先在“设置 → 模型”中配置模型提供商".to_owned(),
+            ));
+        }
+        Err(error) => {
+            return Err(fail_reply(
+                &ctx,
+                session_id,
+                message_id,
+                format!("读取模型配置失败：{error}"),
+            ));
+        }
+    };
+
+    let Some(account) = provider.api_key_ref.clone() else {
+        return Err(fail_reply(
+            &ctx,
+            session_id,
+            message_id,
+            "该模型提供商还没有保存 API Key，请在设置中重新填写".to_owned(),
+        ));
+    };
+    let api_key = match tokio::task::spawn_blocking(move || secrets::read_secret(&account)).await {
+        Ok(Ok(key)) => key,
+        Ok(Err(error)) => {
+            return Err(fail_reply(
+                &ctx,
+                session_id,
+                message_id,
+                format!("读取 API Key 失败：{error}"),
+            ));
+        }
+        Err(error) => {
+            return Err(fail_reply(
+                &ctx,
+                session_id,
+                message_id,
+                format!("读取 API Key 的后台任务失败：{error}"),
+            ));
+        }
+    };
+
+    let client = match OpenAiClient::new(AiClientConfig {
+        base_url: provider.base_url.clone(),
+        model: provider.model.clone(),
+        api_key,
+        allow_insecure_http: provider.allow_insecure_http,
+        timeout_seconds: 180,
+    }) {
+        Ok(client) => client,
+        Err(error) => {
+            return Err(fail_reply(
+                &ctx,
+                session_id,
+                message_id,
+                error.user_message(),
+            ));
+        }
+    };
+
+    let cancel = ctx.cancellation_token();
+    if let Some(binding) = request.server.clone() {
+        return run_agent_reply(ctx, store, request, client, binding, cancel).await;
+    }
+    let mut accumulated = String::new();
+    let result = {
+        let ctx_ref = &ctx;
+        let sink = |delta: &str| {
+            accumulated.push_str(delta);
+            ctx_ref.publish(AppEvent::ChatDelta {
+                session_id,
+                message_id,
+                delta: delta.to_owned(),
+            });
+        };
+        client.chat_stream(request.turns, &cancel, sink).await
+    };
+
+    match result {
+        Ok(reply) => {
+            finish_success(
+                &ctx,
+                &store,
+                session_id,
+                message_id,
+                &reply.content,
+                &reply.model,
+                &[],
+            );
+            Ok(())
+        }
+        Err(AiError::Cancelled) => {
+            ctx.publish(AppEvent::ChatCompleted {
+                session_id,
+                message_id,
+                outcome: ChatOutcome::Cancelled {
+                    partial: accumulated,
+                },
+            });
+            Ok(())
+        }
+        Err(error) => {
+            let message = error.user_message();
+            ctx.publish(AppEvent::ChatCompleted {
+                session_id,
+                message_id,
+                outcome: ChatOutcome::Failed {
+                    message: message.clone(),
+                },
+            });
+            anyhow::bail!(message)
+        }
+    }
+}
+
+fn finish_success(
+    ctx: &TaskContext,
+    store: &Store,
+    session_id: SessionId,
+    message_id: MessageId,
+    content: &str,
+    model: &str,
+    steps: &[AgentToolStep],
+) {
+    if let Err(error) =
+        store.append_message_with_id(message_id, session_id, "assistant", content, model)
+    {
+        log::error!("保存助手回复失败: {error}");
+        ctx.notice(
+            NoticeLevel::Warning,
+            format!("回复已生成，但未能保存到本地数据库：{error}"),
+        );
+    } else {
+        if !steps.is_empty() {
+            if let Err(error) = store.save_message_steps(message_id, session_id, steps) {
+                log::warn!("保存工具执行步骤失败: {error}");
+            }
+        }
+        log::info!("AI 回复已保存: session={session_id} message={message_id} model={model}");
+    }
+    ctx.publish(AppEvent::ChatCompleted {
+        session_id,
+        message_id,
+        outcome: ChatOutcome::Completed {
+            content: content.to_owned(),
+            model: model.to_owned(),
+        },
+    });
+}
+
+struct ChatAgentObserver<'a> {
+    ctx: &'a TaskContext,
+    session_id: SessionId,
+    message_id: MessageId,
+    accumulated: String,
+    steps: Vec<AgentToolStep>,
+}
+
+impl AgentObserver for ChatAgentObserver<'_> {
+    fn on_delta(&mut self, delta: &str) {
+        self.accumulated.push_str(delta);
+        self.ctx.publish(AppEvent::ChatDelta {
+            session_id: self.session_id,
+            message_id: self.message_id,
+            delta: delta.to_owned(),
+        });
+    }
+
+    fn on_step(&mut self, step: &AgentToolStep) {
+        if let Some(existing) = self
+            .steps
+            .iter_mut()
+            .find(|item| item.step_id == step.step_id)
+        {
+            *existing = step.clone();
+        } else {
+            self.steps.push(step.clone());
+        }
+        self.ctx.publish(AppEvent::AgentStep {
+            session_id: self.session_id,
+            message_id: self.message_id,
+            step: step.clone(),
+        });
+    }
+}
+
+async fn run_agent_reply(
+    ctx: TaskContext,
+    store: Store,
+    request: ChatRequest,
+    client: OpenAiClient,
+    binding: ServerBinding,
+    cancel: tokio_util::sync::CancellationToken,
+) -> anyhow::Result<()> {
+    let session_id = request.session_id;
+    let message_id = request.assistant_message_id;
+    let executor = ServerToolExecutor {
+        gate: Some(binding.gate),
+        service: binding.service,
+        server_id: binding.server_id,
+    };
+    log::info!(
+        "Agent 请求开始: session={session_id} server={} env={}",
+        binding.server_id,
+        executor.environment_summary()
+    );
+    let mut observer = ChatAgentObserver {
+        ctx: &ctx,
+        session_id,
+        message_id,
+        accumulated: String::new(),
+        steps: Vec::new(),
+    };
+    let result = run_agent(
+        &client,
+        &executor,
+        binding.access,
+        request.turns,
+        &cancel,
+        &mut observer,
+    )
+    .await;
+    match result {
+        Ok(reply) => {
+            let content = if reply.content.trim().is_empty() {
+                observer.accumulated.trim().to_owned()
+            } else {
+                reply.content
+            };
+            finish_success(
+                &ctx,
+                &store,
+                session_id,
+                message_id,
+                &content,
+                client.model(),
+                &observer.steps,
+            );
+            log::info!(
+                "Agent 请求完成: rounds={} tool_calls={}",
+                reply.rounds,
+                reply.tool_calls
+            );
+            Ok(())
+        }
+        Err(AgentError::Ai(AiError::Cancelled)) => {
+            ctx.publish(AppEvent::ChatCompleted {
+                session_id,
+                message_id,
+                outcome: ChatOutcome::Cancelled {
+                    partial: observer.accumulated,
+                },
+            });
+            Ok(())
+        }
+        Err(error) => {
+            let message = match &error {
+                AgentError::Ai(ai) => ai.user_message(),
+                other => other.to_string(),
+            };
+            ctx.publish(AppEvent::ChatCompleted {
+                session_id,
+                message_id,
+                outcome: ChatOutcome::Failed {
+                    message: message.clone(),
+                },
+            });
+            anyhow::bail!(message)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::AppRuntime;
+    use rust_ops_common::events::{EventBus, TaskOutcome};
+    use std::time::Duration;
+
+    fn test_store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::new(dir.path().join("rust-ops.db"));
+        store.init().expect("init");
+        (dir, store)
+    }
+
+    #[test]
+    fn chat_without_provider_emits_failed_chat_event_and_task_failure() {
+        let (_dir, store) = test_store();
+        let workspace = store.default_workspace().expect("workspace");
+        let session = store.create_session(workspace.id, None).expect("session");
+        let message_id = MessageId::new();
+
+        let events = EventBus::new();
+        let mut receiver = events.subscribe();
+        let runtime = AppRuntime::new(events).expect("runtime");
+        let handle = runtime.handle().expect("handle");
+        spawn_chat(
+            runtime.scheduler(),
+            store.clone(),
+            ChatRequest {
+                session_id: session.id,
+                assistant_message_id: message_id,
+                turns: vec![ChatTurn::new("user", "hello")],
+                server: None,
+            },
+        )
+        .expect("spawn");
+
+        handle.block_on(async {
+            let mut saw_chat_failed = false;
+            let mut saw_task_failed = false;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while !(saw_chat_failed && saw_task_failed) {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let envelope = tokio::time::timeout(remaining, receiver.recv())
+                    .await
+                    .expect("timed out")
+                    .expect("closed");
+                match envelope.event {
+                    AppEvent::ChatCompleted {
+                        message_id: id,
+                        outcome: ChatOutcome::Failed { message },
+                        ..
+                    } => {
+                        assert_eq!(id, message_id);
+                        assert!(message.contains("还没有配置 AI 模型"));
+                        saw_chat_failed = true;
+                    }
+                    AppEvent::TaskFinished {
+                        outcome: TaskOutcome::Failed { .. },
+                        ..
+                    } => saw_task_failed = true,
+                    _ => {}
+                }
+            }
+        });
+        assert!(store
+            .list_messages(session.id)
+            .expect("messages")
+            .is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn configured_provider_streams_chat_to_completion_and_persists() {
+        use crate::chat_state::ChatState;
+        use rust_ops_common::ids::ProviderId;
+        use rust_ops_storage::AiProviderRecord;
+        use std::io::{Read, Write};
+
+        struct SecretGuard(String);
+        impl Drop for SecretGuard {
+            fn drop(&mut self) {
+                let _ = secrets::delete_secret(&self.0);
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let addr = listener.local_addr().expect("stub addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            let mut header_end: Option<usize> = None;
+            let mut content_length = 0usize;
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        request.extend_from_slice(&buffer[..read]);
+                        if header_end.is_none() {
+                            if let Some(pos) =
+                                request.windows(4).position(|window| window == b"\r\n\r\n")
+                            {
+                                header_end = Some(pos + 4);
+                                let headers = String::from_utf8_lossy(&request[..pos]);
+                                for line in headers.lines() {
+                                    if let Some((name, value)) = line.split_once(':') {
+                                        if name.eq_ignore_ascii_case("content-length") {
+                                            content_length = value.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if request.len() >= end + content_length {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                )
+                .expect("write headers");
+            for chunk in ["你好", "，我是", "本地模型"] {
+                let payload = serde_json::json!({"choices": [{"delta": {"content": chunk}}]});
+                let line = format!("data: {payload}\n\n");
+                stream.write_all(line.as_bytes()).expect("write chunk");
+                stream.flush().expect("flush chunk");
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            stream.write_all(b"data: [DONE]\n\n").expect("write done");
+            stream.flush().expect("flush done");
+        });
+
+        let (_dir, store) = test_store();
+        let workspace = store.default_workspace().expect("workspace");
+        let mut chat = ChatState::load(&store, workspace.id);
+        chat.workspace_name = workspace.name.clone();
+        chat.append_user_message(&store, "你好").expect("user turn");
+
+        let provider_id = ProviderId::new();
+        let account = secrets::provider_account(&provider_id.to_string());
+        let _guard = SecretGuard(account.clone());
+        secrets::save_secret(&account, "sk-test-key").expect("save secret");
+        assert_eq!(
+            secrets::read_secret(&account).expect("read secret"),
+            "sk-test-key"
+        );
+        let provider = store
+            .save_provider(&AiProviderRecord {
+                id: provider_id,
+                name: "Local Stub".to_owned(),
+                base_url: format!("http://{addr}/v1"),
+                model: "stub-model".to_owned(),
+                api_key_ref: Some(account.clone()),
+                allow_insecure_http: true,
+                enabled: true,
+                is_default: true,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .expect("save provider");
+        assert_eq!(provider.id, provider_id);
+
+        let (message_id, session_id) = chat
+            .begin_assistant_message("stub-model".to_owned())
+            .expect("placeholder");
+        let events = EventBus::new();
+        let mut receiver = events.subscribe();
+        let runtime = AppRuntime::new(events).expect("runtime");
+        let handle = runtime.handle().expect("handle");
+        let task_id = spawn_chat(
+            runtime.scheduler(),
+            store.clone(),
+            ChatRequest {
+                session_id,
+                assistant_message_id: message_id,
+                turns: chat.prompt_turns(),
+                server: None,
+            },
+        )
+        .expect("spawn chat");
+        chat.register_reply(task_id, session_id, message_id);
+
+        let mut saw_streaming_partial = false;
+        handle.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let envelope = tokio::time::timeout(remaining, receiver.recv())
+                    .await
+                    .expect("timed out waiting for chat events")
+                    .expect("event bus closed");
+                if matches!(
+                    envelope.event,
+                    AppEvent::ChatDelta { .. } | AppEvent::ChatCompleted { .. }
+                ) {
+                    chat.apply_event(&envelope, &store);
+                }
+                if let Some(message) = chat.messages.last() {
+                    if message.streaming && !message.content.is_empty() {
+                        saw_streaming_partial = true;
+                    }
+                }
+                if let AppEvent::TaskFinished { outcome, .. } = &envelope.event {
+                    assert_eq!(outcome, &TaskOutcome::Succeeded);
+                    break;
+                }
+            }
+        });
+        server.join().expect("stub server");
+        assert!(saw_streaming_partial, "expected visible streaming deltas");
+        assert!(!chat.any_active());
+        assert_eq!(chat.messages.len(), 2);
+        assert_eq!(chat.messages[1].content, "你好，我是本地模型");
+        assert_eq!(chat.messages[1].model, "stub-model");
+        assert!(!chat.messages[1].streaming);
+
+        let reloaded = ChatState::load(&store, workspace.id);
+        assert_eq!(reloaded.messages.len(), 2);
+        assert_eq!(reloaded.messages[1].role, "assistant");
+        assert_eq!(reloaded.messages[1].content, "你好，我是本地模型");
+        assert_eq!(reloaded.messages[1].model, "stub-model");
+        assert_eq!(reloaded.sessions[0].title, "你好");
+    }
+}

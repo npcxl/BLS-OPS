@@ -1,0 +1,421 @@
+//! Session-scoped remote file tabs. Text remains in memory. A review always
+//! captures the exact bytes and version which will be submitted to SFTP.
+mod changes;
+mod view;
+use crate::{gpui_app::DesktopApp, gpui_inspector::FilePreview};
+use gpui::{AppContext, Context, Entity, Window};
+use rust_ops_common::{
+    file_diff::{diff_lines, DiffLine},
+    ids::{ServerId, SessionId},
+    redact::redact_str,
+};
+use rust_ops_ssh::{EditResult, RemoteFileContent, TransferFolder, MAX_EDIT_BYTES};
+use rust_ops_ui::{text_area::TextArea, text_input::TextInputEvent};
+use std::collections::HashMap;
+
+type Target = (SessionId, ServerId);
+
+#[derive(Default)]
+pub(crate) struct EditorBook {
+    tabs: Vec<Tab>,
+    active: HashMap<Target, u64>,
+    serial: u64,
+    closing: bool,
+}
+
+struct Tab {
+    id: u64,
+    target: Target,
+    folder: TransferFolder,
+    name: String,
+    base: RemoteFileContent,
+    input: Entity<TextArea>,
+    dirty: bool,
+    revision: u64,
+    busy: bool,
+    discard: bool,
+    review: Option<Review>,
+    conflict: Option<RemoteFileContent>,
+    error: Option<String>,
+    backup: Option<String>,
+}
+
+struct Review {
+    bytes: String,
+    rows: Vec<DiffLine>,
+    additions: u32,
+    deletions: u32,
+    newline_changed: bool,
+    page: usize,
+}
+
+fn editable(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if crlf(text) {
+        text.replace("\r\n", "\n")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn crlf(text: &str) -> bool {
+    text.contains("\r\n")
+        && text
+            .match_indices('\n')
+            .all(|(i, _)| i > 0 && text.as_bytes()[i - 1] == b'\r')
+}
+
+fn encode(original: &str, draft: &str) -> String {
+    let mut output = String::new();
+    if original.starts_with('\u{feff}') {
+        output.push('\u{feff}');
+    }
+    if crlf(original) {
+        output.push_str(&draft.replace("\r\n", "\n").replace('\n', "\r\n"));
+    } else if original.contains("\r\n") {
+        output.push_str(draft);
+    } else {
+        output.push_str(&draft.replace("\r\n", "\n"));
+    }
+    output
+}
+
+fn compare(before: &str, bytes: String) -> Result<Review, String> {
+    if bytes.len() as u64 > MAX_EDIT_BYTES || bytes.contains('\0') {
+        return Err("仅支持 128 KiB 以内的 UTF-8 文本 / UTF-8 text up to 128 KiB".into());
+    }
+    let diff = diff_lines(before, &bytes);
+    if diff.too_large {
+        return Err(diff.note.unwrap_or_else(|| "Diff too large".into()));
+    }
+    Ok(Review {
+        newline_changed: before.ends_with('\n') != bytes.ends_with('\n'),
+        bytes,
+        rows: diff.hunks.into_iter().flat_map(|h| h.lines).collect(),
+        additions: diff.additions,
+        deletions: diff.deletions,
+        page: 0,
+    })
+}
+
+impl EditorBook {
+    fn tab(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+    pub fn has_drafts(&self, session: Option<SessionId>, server: Option<ServerId>) -> bool {
+        self.tabs.iter().any(|tab| {
+            (tab.busy || tab.dirty)
+                && session.map_or(true, |s| tab.target.0 == s)
+                && server.map_or(true, |s| tab.target.1 == s)
+        })
+    }
+
+    pub fn forget_session(&mut self, session: SessionId) {
+        self.active.retain(|(s, _), _| *s != session);
+        self.tabs.retain(|t| t.target.0 != session);
+    }
+    pub fn forget_server(&mut self, server: ServerId) {
+        self.active.retain(|(_, s), _| *s != server);
+        self.tabs.retain(|t| t.target.1 != server);
+    }
+    pub fn scroll_key(&self, owner: Option<Target>) -> String {
+        let Some(id) = owner.and_then(|t| self.active.get(&t)) else {
+            return String::new();
+        };
+        let page = self
+            .tabs
+            .iter()
+            .find(|t| t.id == *id)
+            .and_then(|t| t.review.as_ref())
+            .map(|review| review.page);
+        format!("{id}-{page:?}")
+    }
+}
+
+impl Tab {
+    fn original(&self) -> &str {
+        self.base.content.as_deref().unwrap_or_default()
+    }
+    fn text(&self, cx: &gpui::App) -> String {
+        encode(self.original(), &self.input.read(cx).text())
+    }
+}
+
+impl DesktopApp {
+    pub(crate) fn can_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let book = &mut self.workspace.editors;
+        if book.closing {
+            return false;
+        }
+        if !book.has_drafts(None, None) {
+            self.prepare_exit(cx);
+            return true;
+        }
+        let saving = book.tabs.iter().any(|tab| tab.busy && tab.review.is_some());
+        book.closing = true;
+        let l = self.lang();
+        let mut buttons = vec![gpui::PromptButton::Cancel(l.pick("返回", "Go back").into())];
+        if !saving {
+            buttons.push(gpui::PromptButton::Other(
+                l.pick("丢弃并退出", "Discard and quit").into(),
+            ));
+        }
+        let message = if saving {
+            l.pick(
+                "远程文件正在保存，请等待保存结果后再退出。",
+                "A remote save is in progress. Wait for it to finish before quitting.",
+            )
+        } else {
+            l.pick(
+                "仍有未保存的远程文件。退出会丢弃编辑草稿。",
+                "Quitting will discard unsaved remote file drafts.",
+            )
+        };
+        let choice = window.prompt(gpui::PromptLevel::Warning, message, None, &buttons, cx);
+        let weak = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let discard = matches!(choice.await, Ok(1)) && !saving;
+                let _ = cx.update(|window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.workspace.editors.closing = false;
+                        if discard {
+                            app.prepare_exit(cx);
+                            window.remove_window();
+                        }
+                    });
+                });
+            })
+            .detach();
+        false
+    }
+
+    pub(crate) fn open_editor(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = &self.workspace.files;
+        let (Some(FilePreview::Loaded(file)), Some(folder)) = (&files.preview, &files.folder)
+        else {
+            return;
+        };
+        let Some(text) = file.content.as_deref() else {
+            return;
+        };
+        let Some(name) = file.path.rsplit('/').next() else {
+            return;
+        };
+        if folder.child_path(name).ok().as_deref() != Some(&file.path) {
+            return;
+        }
+        let p = self.palette();
+        let book = &mut self.workspace.editors;
+        let (id, input) = if let Some(tab) = book
+            .tabs
+            .iter_mut()
+            .find(|t| t.target == target && t.base.path == file.path)
+        {
+            if !tab.busy {
+                tab.folder = folder.clone();
+                tab.review = None;
+                tab.discard = false;
+                if tab.base.version.sha256 != file.version.sha256 && tab.dirty {
+                    tab.conflict = Some(file.clone());
+                } else {
+                    tab.conflict = None;
+                    if !tab.dirty && tab.base.version.sha256 != file.version.sha256 {
+                        tab.base = file.clone();
+                        tab.input
+                            .update(cx, |field, cx| field.set_text(editable(text), window, cx));
+                    }
+                }
+                tab.error = None;
+            }
+            (tab.id, tab.input.clone())
+        } else {
+            book.serial += 1;
+            let id = book.serial;
+            let input =
+                cx.new(|cx| TextArea::file_editor(editable(text), p.fg.into(), p.text(13.), cx));
+            cx.subscribe(&input, move |app, _, event: &TextInputEvent, cx| {
+                let Some(tab) = app.workspace.editors.tab(id) else {
+                    return;
+                };
+                match event {
+                    TextInputEvent::Changed => {
+                        tab.dirty = tab.original() != tab.text(cx);
+                        tab.revision = tab.revision.wrapping_add(1);
+                        tab.review = None;
+                        tab.discard = false;
+                        tab.error = None;
+                        cx.notify();
+                    }
+                    TextInputEvent::Submit => app.review_editor(id, cx),
+                }
+            })
+            .detach();
+            book.tabs.push(Tab {
+                id,
+                target,
+                folder: folder.clone(),
+                name: name.to_owned(),
+                base: file.clone(),
+                input: input.clone(),
+                dirty: false,
+                revision: 0,
+                busy: false,
+                review: None,
+                discard: false,
+                conflict: None,
+                error: None,
+                backup: None,
+            });
+            (id, input)
+        };
+        book.active.insert(target, id);
+        self.workspace.files.preview = None;
+        window.focus(&input.read(cx).focus_handle_clone(), cx);
+        cx.notify();
+    }
+
+    fn review_editor(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(tab) = self.workspace.editors.tab(id) else {
+            return;
+        };
+        if !tab.dirty || tab.conflict.is_some() || tab.busy || tab.review.is_some() {
+            return;
+        }
+        tab.discard = false;
+        let version = tab.revision;
+        let bytes = tab.text(cx);
+        let before = tab.original().to_owned();
+        tab.busy = true;
+        tab.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { compare(&before, bytes) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(tab) = app.workspace.editors.tab(id) else {
+                    return;
+                };
+                tab.busy = false;
+                if tab.revision == version {
+                    match result {
+                        Ok(review) => tab.review = Some(review),
+                        Err(e) => tab.error = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_editor(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(target) = self.file_target() else {
+            self.notify_error(self.lang().pick(
+                "请重新连接服务器后打开文件核对版本。",
+                "Reconnect and reopen the file to verify its version.",
+            ));
+            return;
+        };
+        let book = &mut self.workspace.editors;
+        if book.active.get(&target) != Some(&id) {
+            return;
+        }
+        let Some(tab) = book.tab(id) else { return };
+        let Some(review) = tab.review.as_ref() else {
+            return;
+        };
+        if tab.busy || tab.conflict.is_some() || tab.text(cx) != review.bytes {
+            return;
+        }
+        let text = review.bytes.clone();
+        let folder = tab.folder.clone();
+        let name = tab.name.clone();
+        let expected = tab.base.version.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let title = format!("SFTP · {}", tab.name);
+        let task = self
+            .runtime
+            .scheduler()
+            .spawn(title, move |ctx| async move {
+                let result = folder
+                    .save_edit(&name, &expected, &text, || ctx.begin_publish())
+                    .await;
+                let result = result.map_err(|e| redact_str(&format!("{e:#}")));
+                let outcome = match &result {
+                    Ok(EditResult::Saved { .. }) => Ok(()),
+                    Ok(EditResult::Conflict(_)) => {
+                        Err(anyhow::anyhow!("版本冲突，未写入 / Version conflict"))
+                    }
+                    Err(err) => Err(anyhow::anyhow!("{err}")),
+                };
+                let _ = tx.send(result);
+                outcome
+            });
+        if let Err(err) = task {
+            tab.error = Some(err.to_string());
+            cx.notify();
+            return;
+        }
+        tab.busy = true;
+        tab.error = None;
+        cx.spawn(async move|this,cx|{
+            let result=rx.await.unwrap_or_else(|_|Err("保存结果未确认 / Save unverified".into()));
+            let _=this.update(cx,|app,cx|{
+                let current=app.file_target();
+                let Some(tab)=app.workspace.editors.tab(id) else{return};
+                tab.busy=false;
+                tab.review=None;
+                match result {
+                    Ok(EditResult::Saved{file,backup})=>{
+                        tab.backup=Some(backup);
+                        tab.base=file;
+                        tab.dirty=tab.text(cx)!=tab.original();
+                        let files=&mut app.workspace.files;
+                        if current==Some(target) && files.target==Some(target) {
+                            if let Some(entry)=files.entries.iter_mut().find(|e|e.path==tab.base.path){
+                                entry.size=tab.base.size;
+                                entry.modified_at=tab.base.version.modified_at;
+                            }
+                            if matches!(&files.preview,Some(FilePreview::Loaded(f)) if f.path==tab.base.path){
+                                files.preview=Some(FilePreview::Loaded(tab.base.clone()));
+                            }
+                        }
+                    }
+                    Ok(EditResult::Conflict(latest))=>tab.conflict=Some(latest),
+                    Err(err)=>tab.error=Some(err),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn input_round_trip_preserves_existing_endings_and_bom() {
+        for original in ["", "a\n", "x\r\ny", "\u{feff}中文\r\n", "x\r\nfoo\nbar"] {
+            assert_eq!(encode(original, &editable(original)), original);
+        }
+        assert_eq!(encode("\u{feff}x\r\n", "a\nb\r\n"), "\u{feff}a\r\nb\r\n");
+    }
+    #[test]
+    fn review_includes_trailing_newline_and_line_numbers() {
+        let r = compare("a\nb\n", "a\n中".into()).unwrap();
+        assert_eq!((r.additions, r.deletions), (1, 1));
+        assert!(r.newline_changed);
+        assert_eq!(r.rows.last().unwrap().new_no, Some(2));
+        let r = compare("a", "a\n".into()).unwrap();
+        assert!(r.newline_changed);
+        assert!(compare("", "a".repeat(MAX_EDIT_BYTES as usize + 1)).is_err());
+    }
+}

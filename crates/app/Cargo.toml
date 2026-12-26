@@ -1,0 +1,62 @@
+[package]
+name = "rust-ops-app"
+description = "Windows native desktop client for BLS-OPS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "bls-ops-windows"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+chrono.workspace = true
+dirs.workspace = true
+log.workspace = true
+rust-ops-ai.workspace = true
+rust-ops-common.workspace = true
+rust-ops-storage.workspace = true
+rust-ops-ui.workspace = true
+rust-ops-ssh.workspace = true
+rust-ops-agent.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+rustls.workspace = true
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+alacritty_terminal = {version = "=0.26.0", default-features = false}
+rusqlite.workspace = true
+mysql_async = { version = "=0.37.1", default-features = false, features = ["default-rustls-ring"] }
+tokio-postgres = "=0.7.18"
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+redis = { version = "=0.27.6", default-features = false, features = ["tokio-rustls-comp"] }
+futures-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
+tokio-util.workspace = true
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+notify-rust = { version = "4.19", default-features = false }
+
+[target.'cfg(windows)'.dependencies.wry]
+version = "=0.55.1"
+default-features = false
+features = ["os-webview"]
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

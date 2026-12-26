@@ -1,0 +1,204 @@
+//! Batch background events before refreshing the visible GPUI workspace.
+use crate::gpui_app::DesktopApp;
+use gpui::Context;
+use rust_ops_common::{
+    events::{AppEvent, EventReceiver, ReceiveOutcome, ServerConnectionState},
+    ids::{MessageId, SessionId},
+};
+
+impl DesktopApp {
+    pub(crate) fn start_event_loop(&mut self, cx: &mut Context<Self>, mut receiver: EventReceiver) {
+        cx.spawn(async move |this, cx| loop {
+            let mut batch = Vec::new();
+            let mut lagged = false;
+            let mut closed = false;
+            match receiver.recv().await {
+                Ok(first) => {
+                    // Give input and painting a turn during a burst. Drain in order,
+                    // then reparse Markdown only once for this frame.
+                    if matches!(
+                        &first.event,
+                        AppEvent::ChatDelta { .. }
+                            | AppEvent::TaskOutput { .. }
+                            | AppEvent::TaskProgress { .. }
+                    ) {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(12))
+                            .await;
+                    }
+                    batch.push(first);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    log::warn!("事件通道落后，跳过 {skipped} 条事件，将重新同步快照");
+                    lagged = true;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+            while batch.len() < 256 {
+                match receiver.try_recv() {
+                    ReceiveOutcome::Event(envelope) => batch.push(envelope),
+                    ReceiveOutcome::Lagged { skipped } => {
+                        log::warn!("事件通道落后，跳过 {skipped} 条事件，将重新同步快照");
+                        lagged = true;
+                    }
+                    ReceiveOutcome::Empty => break,
+                    ReceiveOutcome::Closed => {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            let updated = this.update(cx, |app, cx| {
+                app.apply_event_batch(batch, lagged, cx);
+                cx.notify();
+            });
+            if updated.is_err() || closed {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn apply_event_batch(
+        &mut self,
+        batch: Vec<rust_ops_common::events::EventEnvelope>,
+        lagged: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut refresh_inspector = false;
+        let mut refresh = ChatRefresh::default();
+        for envelope in batch {
+            if envelope.seq > self.model.last_seq() {
+                self.accept_notice(&envelope, cx);
+            }
+            match &envelope.event {
+                AppEvent::ChatDelta {
+                    session_id,
+                    message_id,
+                    ..
+                }
+                | AppEvent::AgentStep {
+                    session_id,
+                    message_id,
+                    ..
+                }
+                | AppEvent::ChatCompleted {
+                    session_id,
+                    message_id,
+                    ..
+                } => {
+                    if matches!(envelope.event, AppEvent::ChatCompleted { .. }) {
+                        if let Some(m) = self
+                            .chat
+                            .messages
+                            .iter()
+                            .find(|m| m.id == *message_id && m.streaming)
+                        {
+                            let ms = envelope.timestamp.timestamp_millis() - m.created_at;
+                            if ms >= 0 {
+                                let durations = &mut self.workspace.reply_durations;
+                                if durations.len() >= 512 {
+                                    durations.retain(|id, _| {
+                                        self.chat.messages.iter().any(|m| m.id == *id)
+                                    });
+                                }
+                                durations.insert(*message_id, ms as u64 / 1000);
+                            }
+                        }
+                    }
+                    self.chat.apply_event(&envelope, &self.store);
+                    refresh.record(
+                        self.chat.current_session,
+                        *session_id,
+                        *message_id,
+                        matches!(envelope.event, AppEvent::ChatCompleted { .. }),
+                    );
+                }
+                AppEvent::TaskFinished {
+                    task_id,
+                    outcome: rust_ops_common::events::TaskOutcome::Succeeded,
+                } => {
+                    self.refresh_after_upload(*task_id, cx);
+                }
+                AppEvent::ServerState { server_id, state } => {
+                    self.workspace.native.health.transition(*server_id, state);
+                    self.workspace.native.approvals.invalidate(*server_id);
+                    self.workspace.native.terminals.close(*server_id);
+                    self.workspace.logs.remove_server(*server_id);
+                    if self.selected_server == Some(*server_id) {
+                        self.workspace.files.clear();
+                        refresh_inspector =
+                            matches!(state, ServerConnectionState::Connected { .. });
+                    }
+                    self.server_states.insert(*server_id, state.clone());
+                }
+                AppEvent::ServerCheckResult { result } => {
+                    self.server_checks.insert(result.server_id, result.clone());
+                }
+                _ => {}
+            }
+            self.model.apply_event(envelope);
+        }
+        if refresh_inspector {
+            self.refresh_inspector(cx);
+        }
+        if lagged || self.model.needs_resync() {
+            let snapshot = self.runtime.scheduler().snapshot();
+            self.chat.reconcile_with_snapshot(&snapshot, &self.store);
+            self.model.apply_snapshot(snapshot);
+            refresh = ChatRefresh::All;
+        }
+        match refresh {
+            ChatRefresh::All => self.sync_chat_after_completion(),
+            ChatRefresh::One(id) => self.sync_message_snapshot(id),
+            ChatRefresh::None => {}
+        }
+    }
+}
+
+/// Only visible changes should invalidate the virtual list. Background
+/// sessions still receive every event via ChatState.
+#[derive(Default, Debug, PartialEq, Eq)]
+enum ChatRefresh {
+    #[default]
+    None,
+    One(MessageId),
+    All,
+}
+
+impl ChatRefresh {
+    fn record(
+        &mut self,
+        current: Option<SessionId>,
+        session: SessionId,
+        message: MessageId,
+        completed: bool,
+    ) {
+        if current != Some(session) {
+            return;
+        }
+        *self = match *self {
+            _ if completed => Self::All,
+            Self::None => Self::One(message),
+            Self::One(id) if id == message => Self::One(message),
+            _ => Self::All,
+        };
+    }
+}
+
+#[test]
+fn background_events_do_not_overwrite_visible_chat_updates() {
+    let current = SessionId::new();
+    let other = SessionId::new();
+    let visible = MessageId::new();
+    let mut refresh = ChatRefresh::default();
+    refresh.record(Some(current), current, visible, false);
+    refresh.record(Some(current), other, MessageId::new(), false);
+    refresh.record(Some(current), other, MessageId::new(), true);
+    assert_eq!(refresh, ChatRefresh::One(visible));
+    refresh.record(Some(current), current, MessageId::new(), false);
+    assert_eq!(refresh, ChatRefresh::All);
+    let mut completion = ChatRefresh::default();
+    completion.record(Some(current), current, visible, true);
+    assert_eq!(completion, ChatRefresh::All);
+}

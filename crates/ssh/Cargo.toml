@@ -1,0 +1,25 @@
+[package]
+name = "rust-ops-ssh"
+description = "SSH transport, command execution and SFTP for Rust-OPS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+encoding_rs.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
+serde.workspace = true
+sha2 = "0.11"
+tokio.workspace = true
+
+tokio-util.workspace = true
+tempfile.workspace = true
+uuid.workspace = true

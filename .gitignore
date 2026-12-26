@@ -54,3 +54,5 @@ scripts/tmp-*
 website/
 landing/
 
+# Windows native Work build output
+/target/

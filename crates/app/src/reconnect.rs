@@ -1,0 +1,264 @@
+//! Watch transports opened by this process. Never connect on startup or repeat a command.
+use crate::gpui_app::DesktopApp;
+use gpui::{div, prelude::*, px, ClickEvent, Context, Div, Window};
+use rust_ops_common::{events::ServerConnectionState as State, ids::ServerId};
+use rust_ops_ui::widgets::{button, ButtonKind};
+use std::{collections::HashMap, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Default)]
+pub(crate) struct Health {
+    versions: HashMap<ServerId, u64>,
+    pending: HashMap<ServerId, CancellationToken>,
+    probing: bool,
+    focus: Option<ServerId>,
+    cycles: u8,
+}
+impl Health {
+    pub fn stop(&mut self, id: ServerId) {
+        *self.versions.entry(id).or_default() += 1;
+        if let Some(token) = self.pending.remove(&id) {
+            token.cancel()
+        }
+        if self.focus == Some(id) {
+            self.focus = None
+        }
+    }
+    pub fn transition(&mut self, id: ServerId, state: &State) {
+        *self.versions.entry(id).or_default() += 1;
+        if !matches!(state, State::Connecting) {
+            self.pending.remove(&id);
+            self.focus = matches!(state, State::Connected { .. }).then_some(id);
+        }
+    }
+    fn version(&self, id: ServerId) -> u64 {
+        self.versions.get(&id).copied().unwrap_or(0)
+    }
+}
+impl DesktopApp {
+    pub(crate) fn restore_chat_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.workspace.native.health.focus.take() else {
+            return;
+        };
+        if self.selected_server == Some(id)
+            && !self.settings_open
+            && !self.server_form_visible
+            && !self.workspace.expanded
+            && self.workspace.native.page.is_none()
+            && !self.palette_open
+            && self.workspace.picker.is_none()
+            && w.is_window_active()
+        {
+            self.focus_composer(w, cx);
+        }
+    }
+    pub(crate) fn watch_transports(&mut self, cx: &mut Context<Self>) {
+        let h = &mut self.workspace.native.health;
+        h.cycles = (h.cycles + 1) % 3;
+        if h.cycles != 0 || h.probing {
+            return;
+        }
+        let live = self
+            .server_states
+            .iter()
+            .filter_map(|(&id, state)| {
+                matches!(state, State::Connected { .. }).then_some((id, h.version(id)))
+            })
+            .collect::<Vec<_>>();
+        if live.is_empty() {
+            return;
+        }
+        let Some(rt) = self.runtime.handle() else {
+            return;
+        };
+        let ssh = self.server_service.clone();
+        h.probing = true;
+        let task = rt.spawn(async move {
+            let mut dead = vec![];
+            for (id, v) in live {
+                if !ssh.is_connected(id).await {
+                    dead.push((id, v))
+                }
+            }
+            dead
+        });
+        cx.spawn(async move |this, cx| {
+            let dead = task.await.unwrap_or_default();
+            let _ = this.update(cx, |a, cx| {
+                a.workspace.native.health.probing = false;
+                for (id, v) in dead {
+                    if a.workspace.native.health.version(id) != v
+                        || !matches!(a.server_states.get(&id), Some(State::Connected { .. }))
+                    {
+                        continue;
+                    }
+                    a.lost_transport(id, cx);
+                }
+            });
+        })
+        .detach()
+    }
+    fn lost_transport(&mut self, id: ServerId, cx: &mut Context<Self>) {
+        self.workspace.native.health.stop(id);
+        self.workspace.native.approvals.invalidate(id);
+        self.workspace.native.terminals.close(id);
+        self.workspace.logs.remove_server(id);
+        if self.selected_server == Some(id) {
+            self.workspace.files.clear();
+        }
+        self.server_states.insert(
+            id,
+            State::Failed {
+                message: "SSH 连接已断开".into(),
+            },
+        );
+        cx.notify();
+        if self.config.ui.disable_reconnect {
+            return;
+        }
+        let Some(rt) = self.runtime.handle() else {
+            return;
+        };
+        let token = CancellationToken::new();
+        self.workspace
+            .native
+            .health
+            .pending
+            .insert(id, token.clone());
+        let ssh = self.server_service.clone();
+        let task = rt.spawn(async move {
+            tokio::select! {
+                biased;
+                _=token.cancelled()=>{},
+                _=async{
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    // A failed login or trust challenge must be resolved explicitly.
+                    let _=ssh.connect(id).await;
+                }=>{}
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if task.await.is_err() {
+                let _ = this.update(cx, |a, cx| a.stop_reconnect(id, cx));
+            }
+        })
+        .detach();
+    }
+    pub(crate) fn stop_reconnect(&mut self, id: ServerId, cx: &mut Context<Self>) {
+        if self.workspace.native.health.pending.contains_key(&id) {
+            self.workspace.native.health.stop(id);
+            self.spawn_disconnect_server(id, cx);
+            self.server_states.insert(id, State::Disconnected);
+            cx.notify();
+        }
+    }
+    pub(crate) fn auto_connect_switch(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let p = self.palette();
+        let l = self.lang();
+        crate::gpui_management::switch(
+            &p,
+            "auto-connect",
+            l.pick("自动重连", "Reconnect automatically"),
+            l.pick(
+                "仅对本次已连接的服务器尝试一次，失败后可编辑凭据。",
+                "Retry an interrupted session once. Credentials can be edited after a failure.",
+            ),
+            !self.config.ui.disable_reconnect,
+        )
+        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+            a.config.ui.disable_reconnect = !a.config.ui.disable_reconnect;
+            if a.config.ui.disable_reconnect {
+                let ids = a
+                    .workspace
+                    .native
+                    .health
+                    .pending
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>();
+                for id in ids {
+                    a.stop_reconnect(id, cx);
+                }
+            }
+            a.persist_config();
+            cx.notify()
+        }))
+    }
+    pub(crate) fn connecting(&self) -> bool {
+        self.selected_server.is_some_and(|id| {
+            self.workspace.native.health.pending.contains_key(&id)
+                || matches!(self.server_states.get(&id), Some(State::Connecting))
+        })
+    }
+    pub(crate) fn reconnect_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let id = self.selected_server?;
+        let p = self.palette();
+        let l = self.lang();
+        let row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .items_center()
+            .text_size(p.text(12.))
+            .text_color(p.fg_muted)
+            .py(px(9.))
+            .px(px(11.));
+        if self.workspace.native.health.pending.contains_key(&id) {
+            return Some(
+                row.child(l.pick("正在重连服务器…", "Reconnecting…"))
+                    .child(div().flex_1())
+                    .child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("cancel-retry")
+                            .child(l.pick("取消重连", "Cancel"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.stop_reconnect(id, cx)
+                            })),
+                    ),
+            );
+        }
+        match self.server_states.get(&id)? {
+            State::Connecting => Some(row.child(l.pick("正在连接服务器…", "Connecting…"))),
+            State::Failed { .. } | State::Disconnected => Some(
+                row.child(l.pick("服务器未连接", "Server offline"))
+                    .child(div().flex_1())
+                    .child(
+                        button(&p, ButtonKind::Ghost)
+                            .id("fix-credential")
+                            .child(l.pick("编辑连接", "Edit"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                a.edit_server(id, w, cx)
+                            })),
+                    )
+                    .child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("try-again")
+                            .child(l.pick("重新连接", "Reconnect"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.spawn_connect_server(id, cx)
+                            })),
+                    ),
+            ),
+            _ => None,
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancel_invalidates_probe_and_prevents_delayed_login() {
+        let mut h = Health::default();
+        let id = ServerId::new();
+        let v = h.version(id);
+        let t = CancellationToken::new();
+        h.pending.insert(id, t.clone());
+        h.stop(id);
+        assert_ne!(h.version(id), v);
+        assert!(t.is_cancelled());
+        h.transition(id, &State::Disconnected);
+        assert!(h.pending.is_empty());
+        assert!(h.focus.is_none());
+    }
+}

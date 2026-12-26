@@ -1,0 +1,337 @@
+//! Chat session and message actions running database work off the UI thread.
+
+use gpui::{Context, Window};
+
+use crate::gpui_picker::Picker;
+use rust_ops_common::events::NoticeLevel;
+use rust_ops_common::ids::{ServerId, SessionId};
+
+use crate::chat_state::{self, ChatMessageView};
+use crate::chat_task::{self, ChatRequest};
+use crate::gpui_app::{run_background, DesktopApp, SettingsTab};
+
+impl DesktopApp {
+    pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.return_to_chat(window, cx);
+        self.open_picker(Picker::NewTask, window, cx);
+    }
+    pub(crate) fn create_task(
+        &mut self,
+        target: Option<ServerId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_composer(window, cx);
+        self.start_task(target, cx);
+    }
+
+    pub(crate) fn start_task(&mut self, target: Option<ServerId>, cx: &mut Context<Self>) {
+        self.workspace.native.page = None;
+        self.workspace.expanded = false;
+        let Some(workspace_id) = self.chat.workspace_id else {
+            self.notify_error("没有活动工作区");
+            return;
+        };
+        let store = self.store.clone();
+        run_background(
+            cx,
+            async move {
+                let session = store
+                    .create_session(workspace_id, None)
+                    .map_err(|error| format!("创建会话失败：{error}"))?;
+                let sessions = store
+                    .list_sessions(workspace_id)
+                    .map_err(|error| format!("刷新会话列表失败：{error}"))?;
+                let messages = chat_state::load_session_messages(&store, session.id)?;
+                Ok::<(Vec<_>, SessionId, Vec<ChatMessageView>), String>((
+                    sessions, session.id, messages,
+                ))
+            },
+            move |app, result, cx| match result {
+                Ok((sessions, id, messages)) => {
+                    app.chat.apply_sessions(sessions);
+                    app.switch_task(id, cx);
+                    app.bind_target(target);
+                    if target.is_some() {
+                        app.show_inspector(crate::gpui_app::AuxTab::Server, cx);
+                    } else {
+                        app.config.ui.right_panel_visible = false;
+                        app.persist_config();
+                    }
+                    app.chat.apply_loaded_messages(id, Ok(messages));
+                    app.reset_chat_snapshot();
+                    app.follow_output();
+                }
+                Err(error) => app.notify_error(error),
+            },
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn select_session(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.return_to_chat(window, cx);
+        if !self.chat.sessions.iter().any(|session| session.id == id) {
+            return;
+        }
+        self.workspace.expanded = false;
+        if self.chat.current_session != Some(id) {
+            self.switch_task(id, cx);
+            self.reset_chat_snapshot();
+            self.follow_output();
+            self.focus_composer(window, cx);
+            let store = self.store.clone();
+            run_background(
+                cx,
+                async move { chat_state::load_session_messages(&store, id) },
+                move |app, result, _cx| {
+                    if app.chat.current_session == Some(id) {
+                        app.chat.apply_loaded_messages(id, result);
+                        app.reset_chat_snapshot();
+                        app.follow_output();
+                    }
+                },
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn delete_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.chat.active_for(id).is_some() {
+            return;
+        }
+        let workspace_id = self.chat.workspace_id;
+        if self.workspace.editors.has_drafts(Some(id), None) {
+            self.notify_error(self.lang().pick(
+                "这个任务仍有文件草稿，请先保存或关闭对应编辑页。",
+                "Save or discard this task's file drafts first.",
+            ));
+            return;
+        }
+        let previous_current = self.chat.current_session;
+        let deleted_current = previous_current == Some(id);
+        self.chat.remove_session_local(id);
+        self.workspace.logs.forget(id);
+        self.workspace.editors.forget_session(id);
+        self.workspace.transfers.forget(id);
+        self.workspace.attachments.remove(&id);
+        self.workspace.drafts.remove(&id);
+        self.config.ui.pinned.remove(&id);
+        self.config.ui.targets.remove(&id);
+        self.config.ui.single_turn.remove(&id);
+        self.config.ui.history_limit.remove(&id);
+        self.persist_config();
+        if deleted_current {
+            self.composer.update(cx, |input, cx| input.reset_text(cx));
+            self.selected_server = None;
+            self.workspace.files.clear();
+            self.reset_chat_snapshot();
+        }
+        let store = self.store.clone();
+        run_background(
+            cx,
+            async move {
+                let Some(workspace_id) = workspace_id else {
+                    return Err("没有活动工作区".to_owned());
+                };
+                store
+                    .delete_session(id)
+                    .map_err(|error| format!("删除会话失败：{error}"))?;
+                let mut sessions = store
+                    .list_sessions(workspace_id)
+                    .map_err(|error| format!("刷新会话列表失败：{error}"))?;
+                if sessions.is_empty() {
+                    store
+                        .create_session(workspace_id, None)
+                        .map_err(|error| format!("创建会话失败：{error}"))?;
+                    sessions = store
+                        .list_sessions(workspace_id)
+                        .map_err(|error| format!("刷新会话列表失败：{error}"))?;
+                }
+                let preferred = if deleted_current {
+                    None
+                } else {
+                    previous_current
+                };
+                let target = preferred
+                    .filter(|current| sessions.iter().any(|session| session.id == *current))
+                    .or_else(|| sessions.first().map(|session| session.id))
+                    .ok_or_else(|| "没有可用会话".to_owned())?;
+                let messages = chat_state::load_session_messages(&store, target)?;
+                Ok::<(Vec<_>, SessionId, Vec<ChatMessageView>), String>((
+                    sessions, target, messages,
+                ))
+            },
+            move |app, result, cx| match result {
+                Ok((sessions, target, messages)) => {
+                    app.chat.apply_sessions(sessions);
+                    if app.chat.current_session.is_none()
+                        || app.chat.current_session == Some(target)
+                    {
+                        app.switch_task(target, cx);
+                        app.chat.apply_loaded_messages(target, Ok(messages));
+                        app.reset_chat_snapshot();
+                        app.follow_output();
+                    }
+                }
+                Err(error) => app.notify_error(error),
+            },
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connecting() {
+            return;
+        }
+        if self.chat.active_in_current() {
+            return;
+        }
+        let lang = self.lang();
+        let mut content = self.composer.read(cx).text().trim().to_owned();
+        if content.is_empty() {
+            return;
+        }
+        if self.schedule_draft(&content, window, cx) {
+            return;
+        }
+        if let Some((name, text)) = self
+            .chat
+            .current_session
+            .and_then(|id| self.workspace.attachments.get(&id))
+        {
+            content.push_str(&format!(
+                "\n\n--- {} · {name} ---\n{text}",
+                lang.pick("附件", "Attachment")
+            ));
+        }
+        match self.default_provider.as_ref() {
+            None => {
+                self.runtime.events().notify(
+                    NoticeLevel::Error,
+                    lang.pick(
+                        "还没有配置 AI 模型，请先在“设置 → 模型”中配置模型提供商",
+                        "No AI model is configured yet. Add a provider in Settings → Models.",
+                    ),
+                );
+                self.open_settings(SettingsTab::Model, cx);
+                cx.notify();
+                return;
+            }
+            Some(provider) if provider.api_key_ref.is_none() => {
+                self.runtime.events().notify(
+                    NoticeLevel::Error,
+                    lang.pick(
+                        "该模型提供商还没有保存 API Key，请在设置中重新填写",
+                        "This provider has no saved API key. Re-enter it in Settings.",
+                    ),
+                );
+                self.open_settings(SettingsTab::Model, cx);
+                cx.notify();
+                return;
+            }
+            Some(_) => {}
+        }
+        let user_record = match self.chat.stage_user_message(&content) {
+            Ok(record) => record,
+            Err(error) => {
+                self.notify_error(error);
+                cx.notify();
+                return;
+            }
+        };
+        let store_for_user = self.store.clone();
+        let workspace_id = self.chat.workspace_id;
+        let persisted_record = user_record.clone();
+        run_background(
+            cx,
+            async move {
+                store_for_user
+                    .append_message_with_id(
+                        persisted_record.id,
+                        persisted_record.session_id,
+                        "user",
+                        &persisted_record.content,
+                        "",
+                    )
+                    .map_err(|error| format!("保存用户消息失败：{error}"))?;
+                let sessions = match workspace_id {
+                    Some(workspace_id) => store_for_user
+                        .list_sessions(workspace_id)
+                        .map_err(|error| format!("刷新会话列表失败：{error}"))?,
+                    None => Vec::new(),
+                };
+                Ok::<Vec<_>, String>(sessions)
+            },
+            move |app, result, _cx| match result {
+                Ok(sessions) => app.chat.apply_sessions(sessions),
+                Err(error) => {
+                    app.runtime.events().notify(NoticeLevel::Error, error);
+                }
+            },
+        );
+        let model_label = self
+            .default_provider
+            .as_ref()
+            .map(|provider| provider.model.clone())
+            .unwrap_or_default();
+        let Some((message_id, session_id)) = self.chat.begin_assistant_message(model_label) else {
+            self.notify_error("没有选中的会话");
+            cx.notify();
+            return;
+        };
+        let mut turns = self.chat.prompt_turns();
+        let limit = if self.config.ui.single_turn.contains(&session_id) {
+            1
+        } else {
+            self.config
+                .ui
+                .history_limit
+                .get(&session_id)
+                .copied()
+                .filter(|n| matches!(n, 4 | 12 | 24))
+                .unwrap_or(crate::chat_state::MAX_PROMPT_MESSAGES)
+        };
+        // Retain the system turn and the newest real messages, including this request.
+        if turns.len() > limit + 1 {
+            turns.drain(1..turns.len() - limit);
+        }
+        let request = ChatRequest {
+            session_id,
+            assistant_message_id: message_id,
+            turns,
+            server: self
+                .selected_server
+                .map(|server_id| chat_task::ServerBinding {
+                    access: self.access(),
+                    gate: self.workspace.native.approvals.gate(session_id, server_id),
+                    service: self.server_service.clone(),
+                    server_id,
+                }),
+        };
+        match chat_task::spawn_chat(self.runtime.scheduler(), self.store.clone(), request) {
+            Ok(task_id) => {
+                self.chat.register_reply(task_id, session_id, message_id);
+                self.workspace.attachments.remove(&session_id);
+                self.workspace.error = None;
+                self.composer
+                    .update(cx, |input, cx| input.clear(window, cx));
+                self.sync_chat_appended();
+                self.follow_output();
+            }
+            Err(error) => {
+                self.chat.discard_reply(session_id, message_id);
+                self.notify_error(format!(
+                    "{}: {error}",
+                    lang.pick("无法启动对话任务", "Failed to start chat task")
+                ));
+            }
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+}

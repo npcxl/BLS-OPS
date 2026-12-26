@@ -1,0 +1,629 @@
+//! Right auxiliary panel: background tasks, saved server details and runtime
+//! diagnostics. Every field shown here comes from real local state.
+
+use chrono::{Local, TimeZone};
+use gpui::prelude::*;
+use gpui::{div, px, AnyElement, ClickEvent, Context, FontWeight, SharedString};
+use rust_ops_common::events::NoticeLevel;
+use rust_ops_ui::icons::{Icon, MotionIcon};
+use rust_ops_ui::theme::{mono_font, Language, OpsPalette};
+use rust_ops_ui::widgets::{badge, button, caption, dot, h_line, kbd, progress_bar, ButtonKind};
+
+use crate::gpui_app::{AuxTab, DesktopApp};
+use crate::model::{TaskStatus, TaskView};
+
+impl DesktopApp {
+    pub(crate) fn render_right_panel(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        if !self.config.ui.right_panel_visible {
+            return div().into_any_element();
+        }
+        let p = self.palette();
+        let lang = self.lang();
+        let content: AnyElement = match self.aux_tab {
+            AuxTab::Terminal => self.terminal_pane(cx),
+            AuxTab::Monitor => self.monitor_pane(cx),
+            AuxTab::Services => self.services_pane(cx),
+            AuxTab::Sql => self.sql_pane(cx),
+            AuxTab::Browser => self.browser_pane(cx),
+            AuxTab::Logs => self.render_logs(cx),
+            AuxTab::Changes => self.render_changes(cx),
+            AuxTab::Attachments => self.attachment_panel(cx),
+            AuxTab::Files => self.render_files(width, cx),
+            AuxTab::Output => self.render_output(cx),
+            AuxTab::Access => self.render_access(cx),
+            AuxTab::Tasks => self.render_tasks_tab(&p, &lang, cx).into_any_element(),
+            AuxTab::Server => self.render_server_tab(&p, &lang, cx),
+            AuxTab::System => self.render_system_tab(&p, &lang).into_any_element(),
+        };
+
+        div()
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(if p.dark {
+                p.content
+            } else {
+                gpui::rgb(0xf9f9f9)
+            })
+            .border_l_1()
+            .border_color(p.hairline)
+            .child(
+                div()
+                    .h(px(42.))
+                    .flex_none()
+                    .px(px(5.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(self.workspace_tabs(width, cx))
+                    .child(
+                        rust_ops_ui::widgets::icon_button(&p)
+                            .id("expand-panel")
+                            .px(px(5.))
+                            .tooltip(crate::gpui_chrome::hint(
+                                &p,
+                                if self.workspace.expanded {
+                                    lang.pick("还原", "Restore")
+                                } else {
+                                    lang.pick("展开", "Expand")
+                                },
+                            ))
+                            .motion_icon(
+                                if self.workspace.expanded {
+                                    Icon::Restore
+                                } else {
+                                    Icon::Expand
+                                },
+                                16.,
+                                p.icon(),
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.workspace.expanded = !this.workspace.expanded;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("close-right-panel")
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded_md()
+                            .text_size(p.text(13.))
+                            .text_color(p.fg_subtle)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.hover).text_color(p.fg))
+                            .motion_icon(Icon::Close, 16., p.icon())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                if this.aux_tab == AuxTab::Logs {
+                                    if let Some(id) = this.chat.current_session {
+                                        this.workspace.logs.forget(id);
+                                    }
+                                }
+                                this.workspace.expanded = false;
+                                this.config.ui.right_panel_visible = false;
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(self.workspace_strip(width, cx))
+            .child(
+                div()
+                    .id(format!(
+                        "aux-scroll-{:?}-{:?}-{}-{}",
+                        self.aux_tab,
+                        self.selected_server,
+                        self.workspace.files.scroll_key(),
+                        self.workspace.editors.scroll_key(self.file_target())
+                    ))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .when(
+                        !matches!(
+                            self.aux_tab,
+                            AuxTab::Logs | AuxTab::Terminal | AuxTab::Browser | AuxTab::Sql
+                        ),
+                        |el| el.overflow_y_scroll(),
+                    )
+                    .when(
+                        self.aux_tab != AuxTab::Files
+                            || self.file_target().is_none()
+                            || self.workspace.files.preview.is_some(),
+                        |b| b.p(px(12.)),
+                    )
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(content),
+            )
+            .child(
+                div()
+                    .id("resize-right-panel")
+                    .when(self.workspace.expanded, |el| el.invisible())
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .left(px(-2.))
+                    .w(px(4.))
+                    .cursor_col_resize()
+                    .hover(move |s| s.bg(p.line_strong))
+                    .on_drag(
+                        crate::gpui_views::ResizeDrag::RightPanel,
+                        |_, _, _window, cx| cx.new(|_| crate::gpui_views::ResizeGhost),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_tasks_tab(
+        &self,
+        p: &OpsPalette,
+        lang: &Language,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let tasks: Vec<TaskView> = self.model.ordered_tasks();
+        let task_cards: Vec<AnyElement> = tasks
+            .iter()
+            .map(|task| self.render_task_card(p, lang, task, cx))
+            .collect();
+        let empty = task_cards.is_empty();
+        let check = button(p, ButtonKind::Secondary)
+            .id("run-self-check")
+            .motion_icon(Icon::Pulse, 16., p.icon())
+            .child(lang.pick("环境自检", "Self-check"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.run_self_check(cx)));
+        let mut column = div().flex().flex_col().gap(px(14.)).w_full().pt(px(5.));
+        if empty {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.))
+                    .py(px(36.))
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .rounded(px(16.))
+                            .bg(p.surface2)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::Tasks.tinted(24., p.fg_subtle)),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.text(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(lang.pick("暂无后台任务", "No background tasks")),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.text(12.))
+                            .text_color(p.fg_subtle)
+                            .text_center()
+                            .child(lang.pick(
+                                "对话、文件传输和连接测试的进度会显示在这里",
+                                "Track chats, file transfers and connection tests here.",
+                            )),
+                    )
+                    .child(div().mt(px(6.)).child(check)),
+            );
+        } else {
+            column = column
+                .child(div().flex().flex_wrap().gap(px(6.)).child(check).when(
+                    self.model.active_count() > 0,
+                    |row| {
+                        row.child(
+                            button(p, ButtonKind::Ghost)
+                                .id("cancel-all")
+                                .text_color(p.danger)
+                                .child(lang.pick("取消全部", "Cancel all"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.runtime.scheduler().cancel_all();
+                                    cx.notify();
+                                })),
+                        )
+                    },
+                ))
+                .children(task_cards);
+        }
+        let notices: Vec<_> = self.model.notices().take(12).collect();
+        if !notices.is_empty() {
+            column = column
+                .child(h_line(p.line))
+                .child(caption(p, lang.pick("通知", "Notices")));
+        }
+        for notice in notices {
+            let color = match notice.level {
+                NoticeLevel::Info => p.ai,
+                NoticeLevel::Success => p.success,
+                NoticeLevel::Warning => p.warning,
+                NoticeLevel::Error => p.danger,
+            };
+            let time = Local
+                .timestamp_opt(notice.at.timestamp(), 0)
+                .single()
+                .map(|value| value.format("%H:%M").to_string())
+                .unwrap_or_default();
+            column = column.child(
+                div()
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded_md()
+                    .bg(p.surface1)
+                    .border_1()
+                    .border_color(color.opacity(0.28))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(dot(color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(p.text(11.))
+                                    .text_color(p.fg_subtle)
+                                    .child(notice_level_label(notice.level, lang)),
+                            )
+                            .when(!time.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .text_size(p.text(10.5))
+                                        .text_color(p.fg_subtle)
+                                        .child(time),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.text(12.))
+                            .line_height(gpui::relative(1.5))
+                            .text_color(p.fg)
+                            .child(notice.message.clone()),
+                    ),
+            );
+        }
+        column
+    }
+
+    fn render_task_card(
+        &self,
+        p: &OpsPalette,
+        lang: &Language,
+        task: &TaskView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (label, color) = match &task.status {
+            TaskStatus::Running => (lang.pick("运行中", "Running"), p.ai),
+            TaskStatus::Succeeded => (lang.pick("已完成", "Completed"), p.success),
+            TaskStatus::Failed { .. } => (lang.pick("失败", "Failed"), p.danger),
+            TaskStatus::Cancelled => (lang.pick("已取消", "Cancelled"), p.fg_subtle),
+            TaskStatus::Unknown => (lang.pick("状态未知", "Unknown"), p.warning),
+        };
+        let task_id = task.id;
+        let mut card = div()
+            .w_full()
+            .px(px(11.))
+            .py(px(9.))
+            .rounded_lg()
+            .bg(p.surface1)
+            .border_1()
+            .border_color(p.line)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(dot(color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(p.text(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(task.title.clone()),
+                    )
+                    .child(badge(p, label, color))
+                    .when(task.status.is_running(), |this| {
+                        this.child(
+                            div()
+                                .id(SharedString::from(format!("cancel-{task_id}")))
+                                .px(px(5.))
+                                .py(px(2.))
+                                .rounded_sm()
+                                .text_size(p.text(11.))
+                                .text_color(p.fg_muted)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.danger.opacity(0.12)).text_color(p.danger))
+                                .child(lang.pick("取消", "Cancel"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    this.cancel_task(task_id, cx);
+                                })),
+                        )
+                    }),
+            )
+            .when(!task.progress_message.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size(p.text(11.5))
+                        .line_height(gpui::relative(1.5))
+                        .text_color(p.fg_muted)
+                        .child(task.progress_message.clone()),
+                )
+            });
+        if let Some(fraction) = task.progress {
+            card = card.child(progress_bar(p, fraction, color));
+        }
+        if !task.output.is_empty() {
+            let tail = output_tail(&task.output, 14);
+            card = card.child(
+                div()
+                    .w_full()
+                    .max_h(px(140.))
+                    .overflow_hidden()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded_md()
+                    .bg(p.code_bg)
+                    .border_1()
+                    .border_color(p.hairline)
+                    .font(mono_font())
+                    .text_size(p.text(11.))
+                    .line_height(gpui::relative(1.5))
+                    .text_color(p.fg_muted)
+                    .child(tail),
+            );
+        }
+        card.into_any_element()
+    }
+
+    fn render_system_tab(&self, p: &OpsPalette, lang: &Language) -> gpui::Div {
+        let renderer = if cfg!(target_os = "windows") {
+            "GPUI · DirectX 11"
+        } else if cfg!(target_os = "macos") {
+            "GPUI · Metal"
+        } else {
+            "GPUI · GPU"
+        };
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(caption(p, lang.pick("运行环境", "Runtime")));
+        for (label, value) in [
+            (
+                lang.pick("版本", "Version"),
+                env!("CARGO_PKG_VERSION").to_owned(),
+            ),
+            (
+                lang.pick("平台", "Platform"),
+                crate::platform::platform_summary(),
+            ),
+            (lang.pick("渲染", "Renderer"), renderer.to_owned()),
+            (
+                lang.pick("后台线程", "Worker threads"),
+                self.runtime.worker_threads().to_string(),
+            ),
+            (
+                lang.pick("数据目录", "Data directory"),
+                self.paths.data_dir().display().to_string(),
+            ),
+            (
+                lang.pick("数据库", "Database"),
+                self.store.path().display().to_string(),
+            ),
+            (
+                lang.pick("日志目录", "Log directory"),
+                self.paths.log_dir().display().to_string(),
+            ),
+        ] {
+            column = column.child(meta_line(p, label, value));
+        }
+        column = column
+            .child(h_line(p.hairline))
+            .child(caption(p, lang.pick("快捷键", "Shortcuts")));
+        for (keys, zh, en) in [
+            ("cmd-shift-p", "命令面板", "Command palette"),
+            ("cmd-n", "新建对话", "New chat"),
+            ("cmd-b", "切换侧边栏", "Toggle sidebar"),
+            ("cmd-shift-b", "切换辅助面板", "Toggle auxiliary panel"),
+            ("cmd-1", "任务面板", "Tasks panel"),
+            ("cmd-2", "服务器面板", "Server panel"),
+            ("cmd-3", "系统面板", "System panel"),
+            ("cmd-l", "聚焦输入框", "Focus composer"),
+            ("cmd-,", "打开设置", "Open settings"),
+            ("enter", "发送消息", "Send message"),
+            ("escape", "关闭弹层", "Close overlay"),
+        ] {
+            column = column.child(shortcut_row(
+                p,
+                &rust_ops_ui::theme::shortcut_label(keys),
+                lang.pick(zh, en),
+            ));
+        }
+        column.child(
+            div()
+                .pt(px(4.))
+                .text_size(p.text(11.))
+                .line_height(gpui::relative(1.5))
+                .text_color(p.fg_subtle)
+                .child(lang.pick(
+                    "主窗口、对话、设置与面板全部由 GPUI 绘制，无 WebView。",
+                    "The window, chat, settings and panels are rendered by GPUI with no WebView.",
+                )),
+        )
+    }
+}
+
+fn notice_level_label(level: NoticeLevel, lang: &Language) -> String {
+    match level {
+        NoticeLevel::Info => lang.pick("信息", "Info"),
+        NoticeLevel::Success => lang.pick("成功", "Success"),
+        NoticeLevel::Warning => lang.pick("警告", "Warning"),
+        NoticeLevel::Error => lang.pick("错误", "Error"),
+    }
+    .to_owned()
+}
+
+fn output_tail(output: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}
+
+pub(crate) fn section_label(p: &OpsPalette, text: &str) -> gpui::Div {
+    div()
+        .pt(px(4.))
+        .text_size(p.text(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.fg_subtle)
+        .child(text.to_owned())
+}
+
+pub(crate) fn empty_hint(p: &OpsPalette, text: &str) -> gpui::Div {
+    div()
+        .py(px(4.))
+        .text_size(p.text(11.5))
+        .line_height(gpui::relative(1.55))
+        .text_color(p.fg_subtle)
+        .child(text.to_owned())
+}
+
+pub(crate) fn meta_line(p: &OpsPalette, label: &str, value: String) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .child(
+            div()
+                .text_size(p.text(10.5))
+                .text_color(p.fg_subtle)
+                .child(label.to_owned()),
+        )
+        .child(
+            div()
+                .text_size(p.text(11.5))
+                .font(mono_font())
+                .text_color(p.fg_muted)
+                .child(value),
+        )
+}
+
+pub(crate) fn shortcut_row(p: &OpsPalette, keys: &str, action: &str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.))
+        .child(div().w(px(112.)).flex_none().child(kbd(p, keys.to_owned())))
+        .child(
+            div()
+                .text_size(p.text(11.5))
+                .text_color(p.fg_muted)
+                .child(action.to_owned()),
+        )
+}
+
+impl AuxTab {
+    pub(crate) const ALL: [Self; 14] = [
+        Self::Terminal,
+        Self::Monitor,
+        Self::Services,
+        Self::Sql,
+        Self::Browser,
+        Self::Files,
+        Self::Logs,
+        Self::Changes,
+        Self::Output,
+        Self::Attachments,
+        Self::Server,
+        Self::Tasks,
+        Self::System,
+        Self::Access,
+    ];
+    pub(crate) fn presentation(self, l: Language) -> (Icon, &'static str) {
+        match self {
+            Self::Terminal => (Icon::Terminal, l.pick("终端", "Terminal")),
+            Self::Monitor => (Icon::Pulse, l.pick("服务监控", "Monitor")),
+            Self::Services => (Icon::Network, l.pick("服务列表", "Services")),
+            Self::Sql => (Icon::Disk, "SQL"),
+            Self::Browser => (Icon::Globe, l.pick("浏览器", "Browser")),
+            Self::Tasks => (Icon::Tasks, l.pick("后台任务", "Tasks")),
+            Self::Files => (Icon::Folder, l.pick("远程文件", "Remote files")),
+            Self::Logs => (Icon::Journal, l.pick("实时日志", "Live logs")),
+            Self::Changes => (Icon::Diff, l.pick("文件变更", "File changes")),
+            Self::Output => (Icon::Output, l.pick("执行输出", "Output")),
+            Self::Server => (Icon::Server, l.pick("服务详情", "Server details")),
+            Self::System => (Icon::Disk, l.pick("系统信息", "System")),
+            Self::Attachments => (Icon::Paperclip, l.pick("附件", "Attachments")),
+            Self::Access => (Icon::Shield, l.pick("权限", "Permissions")),
+        }
+    }
+}
+impl DesktopApp {
+    fn attachment_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let l = self.lang();
+        let attachment = self
+            .chat
+            .current_session
+            .and_then(|id| self.workspace.attachments.get(&id));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(self.composer_notices(&p, cx))
+            .when(attachment.is_none(), |b| {
+                b.child(empty_hint(
+                    &p,
+                    l.pick(
+                        "当前草稿没有附件。可添加一个不超过 64 KiB 的 UTF-8 文本文件。",
+                        "No attachment. Choose one UTF-8 file up to 64 KiB.",
+                    ),
+                ))
+            })
+            .child(
+                button(&p, ButtonKind::Secondary)
+                    .id("panel-attach")
+                    .motion_icon(Icon::Paperclip, 15., p.icon())
+                    .child(if attachment.is_some() {
+                        l.pick("替换附件", "Replace file")
+                    } else {
+                        l.pick("添加附件", "Attach file")
+                    })
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.choose_attachment(cx)),
+                    ),
+            )
+            .when_some(attachment, |b, (_, text)| {
+                b.child(
+                    div()
+                        .p(px(10.))
+                        .bg(p.code_bg)
+                        .rounded_md()
+                        .font(mono_font())
+                        .text_size(p.text(12.))
+                        .child(text.clone()),
+                )
+            })
+            .into_any_element()
+    }
+}

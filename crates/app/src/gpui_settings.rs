@@ -1,8 +1,7 @@
-//! Native full-workspace settings, appearance and model provider management.
-use crate::gpui_pages::{page_header, page_link, page_navigation};
+//! Native Work preferences and model provider management.
+
 use gpui::prelude::*;
-use gpui::{div, px, relative, AnyElement, ClickEvent, Context, Div, Entity, FontWeight};
-use rust_ops_ui::icons::{Icon, MotionIcon};
+use gpui::{div, px, relative, ClickEvent, Context, Div, Entity, FontWeight};
 
 use rust_ops_ui::text_input::TextInput;
 use rust_ops_ui::theme::{shortcut_label, Language, OpsPalette, ThemeMode};
@@ -12,84 +11,19 @@ use crate::gpui_app::{DesktopApp, SettingsTab};
 use crate::gpui_panels::{empty_hint, meta_line, section_label, shortcut_row};
 
 impl DesktopApp {
-    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn settings_content(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let lang = self.lang();
-        let (heading, tabs) = self.settings_tab.navigation(lang);
-        let tab_title = self.settings_tab.label(lang);
-        let nav = page_navigation(&p, heading)
-            .h_auto()
-            .min_h(relative(1.))
-            .gap(px(4.))
-            .children(tabs.iter().copied().map(|tab| {
-                let (icon, label) = (tab.icon(), tab.label(lang));
-                page_link(
-                    format!("settings-tab-{tab:?}"),
-                    &p,
-                    icon,
-                    self.settings_tab == tab,
-                )
-                .active(|s| s.opacity(0.68))
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.select_management_tab(tab, cx);
-                }))
-            }))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .px(px(12.))
-                    .text_size(p.text(12.))
-                    .text_color(p.fg_subtle)
-                    .child(format!("BLS-OPS  v{}", env!("CARGO_PKG_VERSION"))),
-            );
-        let body = match self.settings_tab {
+        match self.settings_tab {
             SettingsTab::Appearance => self.settings_appearance(&p, &lang, cx),
             SettingsTab::Model => self.settings_model(&p, &lang, cx),
             SettingsTab::Access => div().child(self.render_access(cx)),
             SettingsTab::Memory => self.memory_page(cx),
             SettingsTab::Market | SettingsTab::Connections => self.mcp_page(cx),
+            SettingsTab::Shortcuts => self.shortcut_list(&p, &lang),
             SettingsTab::About => self.settings_about(&p, &lang, cx),
             tab => self.settings_detail(tab, cx),
-        };
-
-        let header = page_header(&p, tab_title).child(
-            button(&p, ButtonKind::Ghost)
-                .id("close-settings")
-                .motion_icon(Icon::Close, 15., p.icon())
-                .child(lang.pick("关闭", "Close"))
-                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.close_settings(w, cx))),
-        );
-        div()
-            .size_full()
-            .flex()
-            .child(
-                div()
-                    .id("management-nav")
-                    .flex_none()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(nav),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .child(header)
-                    .child(
-                        div()
-                            .id(format!("settings-body-{:?}", self.settings_tab))
-                            .flex_1()
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .px(px(28.))
-                            .pb(px(28.))
-                            .child(div().w_full().max_w(px(860.)).child(body)),
-                    ),
-            )
-            .into_any_element()
+        }
     }
 
     fn settings_appearance(&self, p: &OpsPalette, lang: &Language, cx: &mut Context<Self>) -> Div {
@@ -318,10 +252,22 @@ impl DesktopApp {
                 ),
                 scale_row,
             ))
-            .child(setting_block(p,lang.pick("工作区布局","Workspace layout"),
-                lang.pick("展开对话和远程文件，恢复默认栏宽并收起左下角工作区。","Show chats and remote files, reset column widths and collapse the workspace shortcuts."),
-                div().flex().child(button(p,ButtonKind::Secondary).id("restore-layout")
-                    .child(lang.pick("恢复三栏布局","Restore three columns")).on_click(cx.listener(|a,_:&ClickEvent,w,cx|a.restore_workspace_layout(w,cx))))))
+            .child(setting_block(
+                p,
+                lang.pick("工作区布局", "Workspace layout"),
+                lang.pick(
+                    "展开对话和远程文件，恢复默认栏宽。",
+                    "Show chats and remote files and reset column widths.",
+                ),
+                div().flex().child(
+                    button(p, ButtonKind::Secondary)
+                        .id("restore-layout")
+                        .child(lang.pick("恢复三栏布局", "Restore three columns"))
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.restore_workspace_layout(w, cx)
+                        })),
+                ),
+            ))
     }
 
     fn segmented_row(
@@ -464,8 +410,10 @@ impl DesktopApp {
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
+                .child(crate::brands::ai(&provider.base_url, "", 32.))
                 .child(
                     div()
+                        .flex_1()
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -478,6 +426,8 @@ impl DesktopApp {
                                 .gap(px(6.))
                                 .child(
                                     div()
+                                        .min_w(px(0.))
+                                        .truncate()
                                         .text_size(p.text(13.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(provider.name.clone()),
@@ -612,6 +562,31 @@ impl DesktopApp {
             )
     }
 
+    fn shortcut_list(&self, p: &OpsPalette, lang: &Language) -> Div {
+        let mut column = div().flex().flex_col().gap(px(10.));
+        for (keys, zh, en) in [
+            ("cmd-shift-p", "命令面板", "Command palette"),
+            ("cmd-n", "新建对话", "New chat"),
+            ("cmd-b", "切换侧边栏", "Toggle sidebar"),
+            ("cmd-shift-b", "切换辅助面板", "Toggle auxiliary panel"),
+            ("cmd-l", "聚焦输入框", "Focus composer"),
+            ("cmd-,", "打开设置", "Open settings"),
+            (
+                "enter",
+                "发送消息 / 保存提供商",
+                "Send message / save provider",
+            ),
+            (
+                "escape",
+                "关闭弹层并返回输入框",
+                "Close overlay and refocus composer",
+            ),
+        ] {
+            column = column.child(shortcut_row(p, &shortcut_label(keys), lang.pick(zh, en)));
+        }
+        column
+    }
+
     fn settings_about(&self, p: &OpsPalette, lang: &Language, cx: &mut Context<Self>) -> Div {
         let renderer = if cfg!(target_os = "windows") {
             "GPUI · DirectX 11"
@@ -668,33 +643,13 @@ impl DesktopApp {
                 lang.pick("日志目录", "Log directory"),
                 self.paths.log_dir().display().to_string(),
             ))
-            .child(h_line(p.hairline))
-            .child(section_label(p, lang.pick("快捷键", "Shortcuts")));
-        for (keys, zh, en) in [
-            ("cmd-shift-p", "命令面板", "Command palette"),
-            ("cmd-n", "新建对话", "New chat"),
-            ("cmd-b", "切换侧边栏", "Toggle sidebar"),
-            ("cmd-shift-b", "切换辅助面板", "Toggle auxiliary panel"),
-            ("cmd-l", "聚焦输入框", "Focus composer"),
-            ("cmd-,", "打开设置", "Open settings"),
-            (
-                "enter",
-                "发送消息 / 保存提供商",
-                "Send message / save provider",
-            ),
-            (
-                "escape",
-                "关闭弹层并返回输入框",
-                "Close overlay and refocus composer",
-            ),
-        ] {
-            column = column.child(shortcut_row(p, &shortcut_label(keys), lang.pick(zh, en)));
-        }
+;
         column = column.child(div().h(px(4.))).child(
             button(p, ButtonKind::Secondary)
                 .id("about-self-check")
                 .child(lang.pick("运行环境自检", "Run environment check"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    this.leave_page(w, cx);
                     this.run_self_check(cx);
                 })),
         );

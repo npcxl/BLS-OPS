@@ -95,129 +95,6 @@ fn parent_dir(path: &str) -> String {
 }
 
 impl DesktopApp {
-    pub(crate) fn workspace_tabs(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let l = self.lang();
-        let name = self
-            .servers
-            .iter()
-            .find(|s| Some(s.id) == self.selected_server)
-            .map(|s| s.name.clone())
-            .unwrap_or_else(|| l.pick("工作区", "Workspace").to_owned());
-        let mut bar = div()
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .items_center()
-            .gap(px(1.))
-            .child(
-                icon_button(&p)
-                    .id("pane-menu")
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_color(p.fg)
-                    .text_size(p.text(13.))
-                    .tooltip(crate::gpui_chrome::hint(
-                        &p,
-                        l.pick("切换工作区面板", "Choose a workspace panel"),
-                    ))
-                    .child(div().min_w(px(0.)).truncate().child(name))
-                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                        a.workspace_menu_at(w.mouse_position(), cx)
-                    })),
-            );
-        let available = ((width - 150. * p.scale) / 28.).max(1.) as usize;
-        for tab in [
-            AuxTab::Services,
-            AuxTab::Monitor,
-            AuxTab::Files,
-            AuxTab::Terminal,
-            AuxTab::Logs,
-            AuxTab::Browser,
-            AuxTab::Sql,
-            AuxTab::Output,
-            AuxTab::Changes,
-        ]
-        .into_iter()
-        .take(available)
-        {
-            let (icon, label) = tab.presentation(l);
-            let selected = self.aux_tab == tab;
-            bar = bar.child(
-                icon_button(&p)
-                    .id(format!("tab-{tab:?}"))
-                    .flex_none()
-                    .px(px(6.))
-                    .when(selected, |b| b.bg(p.fg.opacity(0.065)))
-                    .tooltip(crate::gpui_chrome::hint(&p, label))
-                    .aria_label(label)
-                    .motion_icon(icon, 14., p.nav_icon(selected))
-                    .on_click(
-                        cx.listener(move |a, _: &ClickEvent, _, cx| a.show_inspector(tab, cx)),
-                    ),
-            );
-        }
-        bar.into_any_element()
-    }
-
-    pub(crate) fn workspace_strip(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let l = self.lang();
-        let mut strip = div()
-            .w_full()
-            .flex_none()
-            .flex()
-            .h(px(34.))
-            .items_center()
-            .gap(px(2.))
-            .px(px(7.));
-        let capacity = ((width - 40.) / (95. * p.scale)).clamp(1., 5.) as usize;
-        let mut tabs = vec![
-            AuxTab::Files,
-            AuxTab::Terminal,
-            AuxTab::Monitor,
-            AuxTab::Output,
-            AuxTab::Logs,
-        ];
-        if !tabs.iter().take(capacity).any(|t| *t == self.aux_tab) {
-            tabs.insert(0, self.aux_tab);
-        }
-        for tab in tabs.into_iter().take(capacity) {
-            let (icon, label) = tab.presentation(l);
-            let selected = self.aux_tab == tab;
-            strip = strip.child(
-                icon_button(&p)
-                    .id(format!("strip-{tab:?}"))
-                    .min_w(px(0.))
-                    .flex_1()
-                    .px(px(5.))
-                    .when(selected, |b| b.text_color(p.fg).bg(p.fg.opacity(0.06)))
-                    .motion_icon(icon, 13., p.nav_icon(selected))
-                    .child(div().min_w(px(0.)).truncate().child(label))
-                    .tooltip(crate::gpui_chrome::hint(&p, label))
-                    .on_click(
-                        cx.listener(move |a, _: &ClickEvent, _, cx| a.show_inspector(tab, cx)),
-                    ),
-            );
-        }
-        strip
-            .child(
-                icon_button(&p)
-                    .id("more-workspace-tabs")
-                    .flex_none()
-                    .px(px(3.))
-                    .motion_icon(Icon::Next, 13., p.icon())
-                    .tooltip(crate::gpui_chrome::hint(
-                        &p,
-                        l.pick("所有面板", "All panels"),
-                    ))
-                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                        a.workspace_menu_at(w.mouse_position(), cx)
-                    })),
-            )
-            .into_any_element()
-    }
-
     pub(crate) fn show_inspector(&mut self, tab: AuxTab, cx: &mut Context<Self>) {
         self.aux_tab = tab;
         self.config.ui.right_panel_visible = true;
@@ -229,6 +106,9 @@ impl DesktopApp {
     pub(crate) fn refresh_inspector(&mut self, cx: &mut Context<Self>) {
         if !self.config.ui.right_panel_visible {
             return;
+        }
+        if let Some(id) = self.chat.current_session {
+            self.workspace.panels.show(id, self.aux_tab);
         }
         if self.aux_tab == AuxTab::Logs {
             self.open_logs(cx);

@@ -10,7 +10,6 @@ use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight, Win
 use rust_ops_ui::{
     icons::{Icon, MotionIcon},
     theme::OpsPalette,
-    widgets::icon_button,
 };
 
 pub(crate) struct Native {
@@ -67,45 +66,40 @@ impl DesktopApp {
         let p = self.palette();
         let l = self.lang();
         let mut top = div()
-            .mt(px(14.))
             .flex()
             .flex_none()
             .flex_col()
             .gap(px(3.))
-            .mb(px(8.))
+            .mt(px(2.))
+            .mb(px(15.))
             .child(
                 div()
+                    .id("new-chat")
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .px(px(9.))
-                    .h(px(39.))
-                    .child(
-                        icon_button(&p)
-                            .id("new-chat")
-                            .text_size(p.text(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(l.pick("新聊天", "New chat"))
-                            .motion_icon(Icon::Compose, 15., p.icon())
-                            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.new_chat(w, cx))),
-                    )
-                    .child(
-                        icon_button(&p)
-                            .id("toggle-sidebar")
-                            .motion_icon(Icon::LeftPanel, 14., p.icon())
-                            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                                a.execute_command(
-                                    crate::gpui_commands::CommandAction::ToggleSidebar,
-                                    w,
-                                    cx,
-                                )
-                            })),
-                    ),
+                    .h(px(32.))
+                    .px(px(10.))
+                    .mx(px(2.))
+                    .mb(px(2.))
+                    .gap(px(8.))
+                    .rounded(px(9.))
+                    .bg(p.content)
+                    .border_1()
+                    .border_color(p.hairline)
+                    .shadow_sm()
+                    .cursor_pointer()
+                    .hover(move |s| s.border_color(p.line_strong))
+                    .active(move |s| s.bg(p.active))
+                    .child(Icon::Plus.tinted(15., p.fg_muted))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(p.text(13.))
+                    .child(l.pick("新建对话", "New chat"))
+                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.new_chat(w, cx))),
             );
         for (key, icon, page, label) in [
             (
                 "automations",
-                Icon::Tasks,
+                Icon::Clock,
                 Page::Automation,
                 l.pick("自动化任务", "Automations"),
             ),
@@ -121,10 +115,10 @@ impl DesktopApp {
                 div()
                     .id(key)
                     .flex()
-                    .h(px(35.))
+                    .h(px(32.))
                     .items_center()
                     .rounded(px(8.))
-                    .px(px(12.))
+                    .px(px(11.))
                     .gap(px(9.))
                     .cursor_pointer()
                     .when(self.workspace.native.page == Some(page), |el| {
@@ -136,11 +130,8 @@ impl DesktopApp {
                     .when(count > 0, |b| {
                         b.child(
                             div()
-                                .rounded_full()
                                 .text_size(p.text(11.))
-                                .px(px(7.))
-                                .py(px(2.))
-                                .bg(p.hover)
+                                .text_color(p.fg_subtle)
                                 .child(count.to_string()),
                         )
                     })

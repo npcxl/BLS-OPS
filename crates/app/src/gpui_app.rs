@@ -107,7 +107,8 @@ pub enum SettingsTab {
     Execution,
     Notifications,
     Recovery,
-    Backup,
+    Shortcuts,
+    Git,
     External,
     Scope,
     Release,
@@ -153,6 +154,10 @@ pub struct DesktopApp {
     pub(crate) form_api_key: Entity<TextInput>,
     pub(crate) palette_input: Entity<TextInput>,
     pub(crate) settings_open: bool,
+    pub(crate) settings_focus: gpui::FocusHandle,
+    pub(crate) settings_search: Entity<TextInput>,
+    settings_restore: Option<gpui::FocusHandle>,
+    settings_pending_focus: bool,
     pub(crate) settings_tab: SettingsTab,
     pub(crate) editing_provider: Option<ProviderId>,
     pub(crate) pending_delete_provider: Option<ProviderId>,
@@ -322,6 +327,11 @@ impl DesktopApp {
             form_api_key,
             palette_input,
             settings_open: false,
+            settings_focus: cx.focus_handle(),
+            settings_search: cx
+                .new(|cx| TextInput::new("", false, palette.fg.into(), palette.text(12.5), cx)),
+            settings_restore: None,
+            settings_pending_focus: false,
             settings_tab: SettingsTab::Appearance,
             editing_provider: None,
             pending_delete_provider: None,
@@ -391,8 +401,14 @@ impl DesktopApp {
     }
 
     pub(crate) fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        self.workspace.picker = None;
+        if self.workspace.picker != Some(Picker::NewTask) {
+            self.workspace.picker = None;
+        }
+        self.workspace.menu = None;
         self.palette_open = false;
+        if !self.settings_open {
+            self.settings_pending_focus = true;
+        }
         self.settings_open = true;
         self.select_management_tab(tab, cx);
         self.pending_delete_provider = None;
@@ -403,12 +419,19 @@ impl DesktopApp {
 
     pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.settings_search
+            .update(cx, |input, cx| input.clear(window, cx));
         self.workspace.memory.removing = None;
         self.pending_delete_provider = None;
         self.provider_error = None;
         self.provider_notice = None;
         self.persist_config();
-        self.focus_composer(window, cx);
+        self.settings_pending_focus = false;
+        if let Some(handle) = self.settings_restore.take() {
+            window.focus(&handle, cx)
+        } else {
+            self.focus_composer(window, cx);
+        }
         cx.notify();
     }
 
@@ -483,9 +506,7 @@ impl DesktopApp {
     ) {
         if matches!(
             action,
-            CommandAction::ShowAux(_)
-                | CommandAction::ToggleRightPanel
-                | CommandAction::OpenSettings(_)
+            CommandAction::ShowAux(_) | CommandAction::ToggleRightPanel
         ) {
             self.leave_page(window, cx);
         }
@@ -568,6 +589,9 @@ impl DesktopApp {
     }
 
     fn on_new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         self.new_chat(window, cx);
     }
 
@@ -577,6 +601,9 @@ impl DesktopApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            return;
+        }
         self.config.ui.sidebar_visible = !self.config.ui.sidebar_visible;
         self.persist_config();
         cx.notify();
@@ -588,6 +615,9 @@ impl DesktopApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            return;
+        }
         self.leave_page(_window, cx);
         self.workspace.expanded = false;
         self.config.ui.right_panel_visible = !self.config.ui.right_panel_visible;
@@ -597,11 +627,17 @@ impl DesktopApp {
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, _window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_page(_window, cx);
-        self.open_settings(SettingsTab::Appearance, cx);
+        if self.settings_open {
+            self.close_settings(_window, cx)
+        } else {
+            self.open_settings(self.settings_tab, cx);
+        }
     }
 
     fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         self.open_palette(window, cx);
     }
 
@@ -624,6 +660,9 @@ impl DesktopApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            return;
+        }
         self.leave_page(_window, cx);
         self.show_inspector(AuxTab::Tasks, cx);
     }
@@ -634,6 +673,9 @@ impl DesktopApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            return;
+        }
         self.leave_page(_window, cx);
         self.show_inspector(AuxTab::Server, cx);
     }
@@ -644,6 +686,9 @@ impl DesktopApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            return;
+        }
         self.leave_page(_window, cx);
         self.show_inspector(AuxTab::System, cx);
     }
@@ -651,14 +696,14 @@ impl DesktopApp {
     fn on_close_modal(&mut self, _: &CloseModal, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.menu.take().is_some() {
             cx.notify();
+        } else if self.settings_open {
+            self.close_settings(window, cx);
         } else if self.workspace.create_after_save {
             self.cancel_server_form(window, cx);
         } else if self.workspace.picker.is_some() {
             self.close_picker(window, cx);
         } else if self.palette_open {
             self.close_palette(window, cx);
-        } else if self.settings_open {
-            self.close_settings(window, cx);
         } else if self.workspace.native.page.take().is_some() {
             self.focus_composer(window, cx);
             cx.notify();
@@ -696,8 +741,7 @@ impl DesktopApp {
         match kind {
             crate::gpui_views::ResizeDrag::Sidebar => {
                 self.config.ui.sidebar_width =
-                    (pointer_x - crate::gpui_workspace::RAIL_WIDTH - crate::gpui_workspace::GUTTER)
-                        .clamp(190.0, 440.0);
+                    (pointer_x - crate::gpui_workspace::GUTTER).clamp(190.0, 440.0);
             }
             crate::gpui_views::ResizeDrag::RightPanel => {
                 let viewport_width: f32 = window.viewport_size().width.into();
@@ -737,6 +781,14 @@ impl DesktopApp {
             },
         )
         .detach();
+        cx.subscribe(
+            &self.settings_search,
+            |_, _, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Submit => cx.dispatch_action(&SubmitInput),
+                TextInputEvent::Changed => cx.notify(),
+            },
+        )
+        .detach();
         for input in [
             &self.form_name,
             &self.form_base_url,
@@ -767,6 +819,35 @@ impl DesktopApp {
     }
 
     fn on_submit_input(&mut self, _: &SubmitInput, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            if self
+                .settings_search
+                .read(cx)
+                .focus_handle_clone()
+                .is_focused(window)
+            {
+                if let Some(tab) =
+                    crate::preferences::first_match(&self.settings_search.read(cx).text())
+                {
+                    window.focus(&self.settings_focus, cx);
+                    self.select_management_tab(tab, cx);
+                }
+                return;
+            }
+            if self.settings_tab == SettingsTab::Model
+                && [
+                    &self.form_name,
+                    &self.form_base_url,
+                    &self.form_model,
+                    &self.form_api_key,
+                ]
+                .iter()
+                .any(|input| input.read(cx).focus_handle_clone().is_focused(window))
+            {
+                self.save_provider(window, cx)
+            }
+            return;
+        }
         if let Some(mode) = self.workspace.picker {
             if let crate::gpui_picker::Picker::Rename(id) = mode {
                 self.finish_rename(id, window, cx);
@@ -775,10 +856,6 @@ impl DesktopApp {
             }
         } else if self.palette_open {
             self.confirm_palette(window, cx);
-        } else if self.settings_open {
-            if self.settings_tab == SettingsTab::Model {
-                self.save_provider(window, cx);
-            }
         } else if self.workspace.native.page.is_some() {
             // Task editing requires an explicit action in the task form.
         } else if self.aux_tab == AuxTab::Browser

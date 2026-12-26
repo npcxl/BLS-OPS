@@ -95,6 +95,23 @@ impl Profile {
             && self.host == r.host
             && self.port == r.port
     }
+    pub(crate) fn badge(&self, p: &OpsPalette) -> AnyElement {
+        let name = match self.engine {
+            Engine::MySQL
+                if self
+                    .work_name
+                    .as_deref()
+                    .is_some_and(|n| n.to_lowercase().contains("mariadb")) =>
+            {
+                "mariadb"
+            }
+            Engine::MySQL => "mysql",
+            Engine::Postgres => "postgres",
+            Engine::Redis => "redis",
+            Engine::SQLite => "sqlite",
+        };
+        crate::brands::database(name, p.dark)
+    }
     pub(crate) fn group_label(&self) -> (Uuid, String) {
         (
             self.id,

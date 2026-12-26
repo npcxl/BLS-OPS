@@ -43,16 +43,14 @@ impl DesktopApp {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(if p.dark {
-                p.content
-            } else {
-                gpui::rgb(0xf9f9f9)
-            })
+            .bg(p.content)
+            .rounded_r(px(12.))
+            .overflow_hidden()
             .border_l_1()
             .border_color(p.hairline)
             .child(
                 div()
-                    .h(px(42.))
+                    .h(px(40.))
                     .flex_none()
                     .px(px(5.))
                     .flex()
@@ -110,7 +108,6 @@ impl DesktopApp {
                             })),
                     ),
             )
-            .child(self.workspace_strip(width, cx))
             .child(
                 div()
                     .id(format!(

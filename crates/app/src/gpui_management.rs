@@ -12,39 +12,18 @@ use rust_ops_ui::{
 use SettingsTab::*;
 
 impl SettingsTab {
-    pub(crate) fn navigation(self, l: Language) -> (&'static str, &'static [Self]) {
-        match self {
-            Memory | MemoryOptions => (l.pick("记忆", "Memory"), &[Memory, MemoryOptions]),
-            Access | External | Backup | Scope => (
-                l.pick("权限", "Permissions"),
-                &[Access, External, Backup, Scope],
-            ),
-            Market | Connections => ("MCP", &[Market, Connections]),
-            _ => (
-                l.pick("设置", "Settings"),
-                &[
-                    Model,
-                    Conversation,
-                    Execution,
-                    Notifications,
-                    Recovery,
-                    Appearance,
-                    Release,
-                    About,
-                ],
-            ),
-        }
-    }
     pub(crate) fn label(self, l: Language) -> &'static str {
         match self {
+            Git => l.pick("Git 密钥", "Git credentials"),
+            Shortcuts => l.pick("快捷键", "Shortcuts"),
             Memory => l.pick("已保存的记忆", "Saved memories"),
             MemoryOptions => l.pick("记忆设置", "Memory settings"),
-            Market => l.pick("市场", "Marketplace"),
-            Connections => l.pick("本地连接", "Local connections"),
+            Market => l.pick("MCP 市场", "MCP marketplace"),
+            Connections => l.pick("MCP 连接", "MCP connections"),
             Access => l.pick("执行权限", "Execution permissions"),
             External => l.pick("外部工具", "External tools"),
             Scope => l.pick("应用范围", "Scope"),
-            Recovery | Backup => l.pick("恢复与备份", "Recovery & backups"),
+            Recovery => l.pick("恢复与备份", "Recovery & backups"),
             Model => l.pick("模型与供应商", "Models & providers"),
             Conversation => l.pick("对话与上下文", "Chat & context"),
             Execution => l.pick("执行与计划", "Execution & plans"),
@@ -56,20 +35,22 @@ impl SettingsTab {
     }
     pub(crate) fn icon(self) -> Icon {
         match self {
+            Git => Icon::Git,
+            Shortcuts => Icon::Terminal,
             Memory => Icon::Memory,
             MemoryOptions => Icon::Settings,
             Market => Icon::Network,
             Connections | External => Icon::Plug,
             Access => Icon::Shield,
             Scope => Icon::Server,
-            Recovery | Backup => Icon::History,
+            Recovery => Icon::History,
             Model => Icon::Model,
             Conversation => Icon::Chat,
             Execution => Icon::Tasks,
             Notifications => Icon::Bell,
             Appearance => Icon::Sun,
             Release => Icon::Download,
-            About => Icon::Home,
+            About => Icon::Info,
         }
     }
 }
@@ -228,7 +209,7 @@ impl DesktopApp {
                 .child(note(&p,
                     l.pick("记忆保存在本机。选择「插入对话」后可在发送前检查内容。",
                        "Memories stay on this device. Insert a memory into a draft to review it before sending."))),
-            Recovery | Backup => base
+            Recovery => base
                 .child(section_label(&p,
                     l.pick("远程文件","Remote files")))
                 .child(note(&p,
@@ -241,7 +222,8 @@ impl DesktopApp {
                        "Manage HTTP and local MCP services. Tool use requires confirmation.")))
                 .child(div().flex().child(button(&p,ButtonKind::Secondary).id("connections-link").child(l.pick("查看本地连接","View local connections"))
                     .on_click(cx.listener(|this,_:&ClickEvent,_,cx|this.select_management_tab(Connections,cx)))))
-                .child(self.git_settings(cx)),
+                ,
+            Git=>base.child(self.git_settings(cx)),
             Scope => base
                 .child(meta_line(&p,
                     l.pick("当前任务","Task"),crate::display::session_title(l,&self.chat.current_title)))

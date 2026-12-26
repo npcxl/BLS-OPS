@@ -1,0 +1,111 @@
+//! Reuse the WebView client's checked-in artwork. Never fetch or render
+//! provider-supplied SVGs from an untrusted model catalogue.
+use gpui::{div, prelude::*, px, Div, Image, ImageFormat};
+use rust_ops_ui::icons::Icon;
+use std::sync::{Arc, OnceLock};
+
+macro_rules! asset {
+    ($path:expr) => {{
+        static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+        IMAGE
+            .get_or_init(|| {
+                let svg = include_str!($path)
+                    .replace("width=\"1em\"", "width=\"72\"")
+                    .replace("height=\"1em\"", "height=\"72\"")
+                    .replace("currentColor", "#171719");
+                Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+            })
+            .clone()
+    }};
+}
+macro_rules! logo {
+    ($name:literal) => {
+        asset!(concat!("../../../src/assets/ai-logos/", $name, ".svg"))
+    };
+}
+fn resolve(base: &str, model: &str) -> Option<Arc<Image>> {
+    let m = model
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let url = base.to_ascii_lowercase();
+    macro_rules! choose {
+        ($($name:literal => [$($key:literal),+]),+ $(,)?)=>{
+            $(if false $(||m.starts_with($key))+ {return Some(logo!($name))})+
+        }
+    }
+    choose! {
+        "qwen-color"=>["qwen"],"deepseek-color"=>["deepseek"],"zhipu-color"=>["glm"],
+        "kimi-color"=>["kimi","moonshot"],"xiaomimimo"=>["mimo"],"minimax-color"=>["minimax"],
+        "doubao-color"=>["doubao"],"hunyuan-color"=>["hunyuan","hy4"],"wenxin-color"=>["ernie"],
+        "stepfun-color"=>["step-"],"openai"=>["gpt-","o1","o3","o4"],"claude-color"=>["claude"],
+        "gemini-color"=>["gemini"],"gemma-color"=>["gemma"],"grok"=>["grok"],
+        "meta-color"=>["llama"],"nvidia-color"=>["nvidia","nemotron"],"liquid"=>["lfm"],
+        "mistral-color"=>["mistral","ministral","codestral","devstral"],
+    }
+    macro_rules! provider{
+        ($($name:literal => [$($key:literal),+]),+ $(,)?)=>{
+            $(if false $(||url.contains($key))+ {return Some(logo!($name))})+
+        }
+    }
+    provider! {
+        "bailian-color"=>["dashscope","bailian"],"deepseek-color"=>["deepseek"],
+        "doubao-color"=>["volces","volcengine"],"zhipu-color"=>["bigmodel","api.z.ai"],
+        "kimi-color"=>["moonshot"],"xiaomimimo"=>["xiaomi","mimo"],"minimax-color"=>["minimax"],
+        "hunyuan-color"=>["hunyuan"],"tencentcloud-color"=>["tencent","tokenhub"],
+        "baiducloud-color"=>["baidubce"],"stepfun-color"=>["stepfun"],
+        "siliconcloud-color"=>["siliconflow"],"openai"=>["api.openai.com"],"claude-color"=>["anthropic"],
+        "gemini-color"=>["googleapis"],"openrouter-color"=>["openrouter"],"opencode"=>["opencode"],
+        "groq"=>["groq.com"],
+    }
+    None
+}
+
+pub(crate) fn ai(url: &str, model: &str, size: f32) -> Div {
+    let icon = resolve(url, model);
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded(px(size * 0.28))
+        .bg(gpui::rgb(0xffffff))
+        .border_1()
+        .border_color(gpui::rgba(0x16192214))
+        .flex()
+        .justify_center()
+        .items_center()
+        .when(icon.is_none(), |d| {
+            d.child(Icon::Model.tinted(size * 0.65, gpui::rgb(0x526079)))
+        })
+        .when_some(icon, |d, i| {
+            d.child(gpui::img(i).size(px((size * 0.73).round())))
+        })
+}
+
+pub(crate) fn database(engine: &str, dark: bool) -> gpui::AnyElement {
+    macro_rules! variant {
+        ($name:literal) => {
+            if dark {
+                asset!(concat!("../../ui/assets/db/", $name, "-dark.svg"))
+            } else {
+                asset!(concat!("../../ui/assets/db/", $name, "-light.svg"))
+            }
+        };
+    }
+    let data = match engine {
+        "mysql" => variant!("mysql"),
+        "mariadb" => variant!("mariadb"),
+        "postgres" => variant!("postgres"),
+        "redis" => variant!("redis"),
+        _ => variant!("sqlite"),
+    };
+    gpui::img(data).size(px(16.)).flex_none().into_any_element()
+}
+
+#[test]
+fn model_family_and_provider_are_distinct() {
+    assert!(resolve("", "vendor/deepseek-chat").is_some());
+    assert!(resolve("https://openrouter.ai/api/v1", "").is_some());
+    assert!(resolve("", "gpt-6.2-sol").is_some());
+    assert!(resolve("", "custom").is_none());
+}

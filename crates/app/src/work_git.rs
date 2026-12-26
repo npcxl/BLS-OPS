@@ -134,7 +134,7 @@ impl DesktopApp {
             return false;
         }
         let (repo, path) = git_fields(raw);
-        self.open_settings(crate::gpui_app::SettingsTab::External, cx);
+        self.open_settings(crate::gpui_app::SettingsTab::Git, cx);
         let form = &self.workspace.native.git;
         form.repo
             .update(cx, |i, cx| i.set_text(repo.unwrap_or_default(), w, cx));

@@ -1,9 +1,5 @@
 //! Workspace state and session-scoped draft controls.
-use crate::{
-    gpui_app::{AuxTab, DesktopApp},
-    gpui_inspector::FilesState,
-    gpui_picker::Picker,
-};
+use crate::{gpui_app::DesktopApp, gpui_inspector::FilesState, gpui_picker::Picker};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Entity};
 use rust_ops_common::ids::{ServerId, SessionId};
 use rust_ops_ui::{
@@ -14,9 +10,8 @@ use rust_ops_ui::{
 };
 use std::{collections::HashMap, io::Read};
 
-pub(crate) const RAIL_WIDTH: f32 = 52.;
 pub(crate) const GUTTER: f32 = 8.;
-pub(crate) const FRAME_WIDTH: f32 = RAIL_WIDTH + 2. * GUTTER;
+pub(crate) const FRAME_WIDTH: f32 = 2. * GUTTER;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum TaskGroup {
@@ -47,7 +42,8 @@ pub(crate) struct WorkspaceUi {
     pub folded_groups: std::collections::HashSet<TaskGroup>,
     pub memory: crate::gpui_memory::MemoryUi,
     pub mcp: crate::gpui_mcp::McpUi,
-    pub task_query: Entity<TextInput>,
+    pub panels: crate::inspector_tabs::OpenPanels,
+    pub trail: crate::navigation::Trail,
     pub service_query: Entity<TextInput>,
     pub service_owner: Option<(SessionId, ServerId)>,
     pub running_only: bool,
@@ -62,13 +58,6 @@ pub(crate) struct WorkspaceUi {
 
 impl WorkspaceUi {
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
-        let task_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
-        cx.subscribe(&task_query, |_, _, event: &TextInputEvent, cx| {
-            if matches!(event, TextInputEvent::Changed) {
-                cx.notify();
-            }
-        })
-        .detach();
         let service_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
         cx.subscribe(&service_query, |app, _, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Changed) {
@@ -85,7 +74,8 @@ impl WorkspaceUi {
             native: crate::native::Native::new(p, cx),
             service_query,
             service_owner: None,
-            task_query,
+            panels: Default::default(),
+            trail: Default::default(),
             memory: crate::gpui_memory::MemoryUi::new(p, cx),
             mcp: crate::gpui_mcp::McpUi::new(p, cx),
             notices: Default::default(),
@@ -133,6 +123,7 @@ impl DesktopApp {
         self.selected_server = target;
         if let Some(session) = self.chat.current_session {
             if let Some(id) = target {
+                self.config.ui.database_targets.remove(&session);
                 self.config.ui.targets.insert(session, id);
             } else {
                 self.config.ui.targets.remove(&session);
@@ -147,6 +138,7 @@ impl DesktopApp {
             if old == id {
                 return;
             }
+            self.workspace.trail.record(old);
             self.workspace.native.health.cancel_send();
             self.cancel_send_intent(old);
             self.workspace
@@ -177,6 +169,11 @@ impl DesktopApp {
         self.server_error = None;
         self.server_notice = None;
         self.chat.begin_select_session(id);
+        if let Some(tab) = self.workspace.panels.last(id) {
+            self.aux_tab = tab;
+        } else if self.config.ui.database_targets.contains_key(&id) {
+            self.aux_tab = crate::gpui_app::AuxTab::Sql;
+        }
         self.config.ui.last_chat = Some(id);
         self.persist_config();
         self.refresh_inspector(cx);
@@ -200,41 +197,68 @@ impl DesktopApp {
             .get(&id)
             .copied()
             .filter(|n| matches!(n, 4 | 12 | 24));
-        let label = if single {
+        let scope = if single {
             l.pick("仅本条", "This turn").to_owned()
+        } else if let Some(n) = budget {
+            format!("{n} {}", l.pick("条", "messages"))
         } else {
-            budget
-                .map(|n| format!("{n} {}", l.pick("条", "messages")))
-                .unwrap_or_else(|| l.pick("当前会话 · 自动", "This chat · Auto").to_owned())
+            l.pick("当前会话 · 自动", "This chat · Auto").to_owned()
         };
+        let estimate = self.workspace.input_usage.get(&id).copied();
+        let details = estimate
+            .map(|n| {
+                format!(
+                    "{scope} · {} {n} tokens",
+                    l.pick(
+                        "最近一轮上下文与工具定义估算",
+                        "Estimated context and tools"
+                    )
+                )
+            })
+            .unwrap_or_else(|| scope.clone());
+        let usage = match estimate {
+            Some(n) if n >= 1000 => format!("≈{:.1}K", n as f64 / 1000.),
+            Some(n) => format!("≈{n}"),
+            None if single || budget.is_some() => scope,
+            None => l.pick("自动", "Auto").to_owned(),
+        };
+        let locked = matches!(self.access(), rust_ops_agent::PermissionMode::ReadOnly);
         div()
             .flex()
             .items_center()
             .flex_none()
-            .gap(px(4.))
+            .gap(px(3.))
             .child(
                 icon_button(p)
                     .id("permission-mode")
-                    .rounded(px(9.))
-                    .motion_icon(Icon::Shield, 14., p.icon())
-                    .when(!compact, |el| el.child(self.access_label()))
+                    .rounded(px(8.))
+                    .px(px(if compact { 5. } else { 8. }))
+                    .bg(p.fg.opacity(0.045))
+                    .motion_icon(
+                        if locked { Icon::Lock } else { Icon::Shield },
+                        14.,
+                        p.icon(),
+                    )
+                    .when(!compact, |el| {
+                        el.child(self.access_label())
+                            .child(Icon::Down.tinted(10., p.fg_muted))
+                    })
+                    .aria_label(self.access_label())
                     .tooltip(crate::gpui_chrome::hint(p, self.access_label()))
-                    .on_click(
-                        cx.listener(|a, _: &ClickEvent, _, cx| {
-                            a.show_inspector(AuxTab::Access, cx)
-                        }),
-                    ),
+                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                        a.access_menu_at(w.mouse_position(), cx)
+                    })),
             )
             .child(
                 icon_button(p)
                     .id("context-mode")
                     .rounded_full()
+                    .px(px(4.))
+                    .text_size(p.text(11.5))
                     .motion_icon(Icon::History, 14., p.icon())
-                    .when(!compact, |el| el.child(label))
-                    .tooltip(crate::gpui_chrome::hint(
-                        p,
-                        l.pick("上下文范围与消息数量", "Context and history"),
-                    ))
+                    .aria_label(l.pick("上下文用量与范围", "Context usage and scope"))
+                    .when(!compact || estimate.is_some(), |el| el.child(usage))
+                    .tooltip(crate::gpui_chrome::hint(p, &details))
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                         a.context_menu_at(id, w.mouse_position(), false, cx)
                     })),

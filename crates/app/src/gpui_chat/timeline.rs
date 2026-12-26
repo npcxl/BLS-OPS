@@ -3,7 +3,7 @@
 use super::*;
 use gpui::{Animation, AnimationExt, Div, WeakEntity};
 use rust_ops_common::ids::ToolCallId;
-use rust_ops_ui::markdown::MarkdownBlock;
+use rust_ops_ui::{markdown::MarkdownBlock, theme::mono_font};
 use std::time::Duration;
 
 #[derive(Clone, Debug)]

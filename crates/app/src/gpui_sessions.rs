@@ -3,6 +3,7 @@
 use gpui::{Context, Window};
 
 use crate::gpui_picker::Picker;
+use crate::gpui_workspace::TaskGroup;
 use rust_ops_common::events::NoticeLevel;
 use rust_ops_common::ids::{ServerId, SessionId};
 
@@ -26,7 +27,28 @@ impl DesktopApp {
     }
 
     pub(crate) fn start_task(&mut self, target: Option<ServerId>, cx: &mut Context<Self>) {
+        self.start_group_task(
+            target.map(TaskGroup::Server).unwrap_or(TaskGroup::Local),
+            cx,
+        );
+    }
+
+    pub(crate) fn create_group_task(
+        &mut self,
+        group: TaskGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.return_to_chat(window, cx);
+        self.focus_composer(window, cx);
+        self.start_group_task(group, cx);
+    }
+
+    fn start_group_task(&mut self, group: TaskGroup, cx: &mut Context<Self>) {
         self.workspace.native.page = None;
+        self.workspace.running_only = false;
+        self.config.ui.tasks_collapsed = false;
+        self.workspace.folded_groups.remove(&group);
         self.workspace.expanded = false;
         let Some(workspace_id) = self.chat.workspace_id else {
             self.notify_error("没有活动工作区");
@@ -50,14 +72,30 @@ impl DesktopApp {
             move |app, result, cx| match result {
                 Ok((sessions, id, messages)) => {
                     app.chat.apply_sessions(sessions);
-                    app.switch_task(id, cx);
-                    app.bind_target(target);
-                    if target.is_some() {
-                        app.show_inspector(crate::gpui_app::AuxTab::Server, cx);
-                    } else {
-                        app.config.ui.right_panel_visible = false;
-                        app.persist_config();
+                    let panel = match group {
+                        TaskGroup::Server(key) if app.servers.iter().any(|s| s.id == key) => {
+                            app.config.ui.targets.insert(id, key);
+                            Some(crate::gpui_app::AuxTab::Server)
+                        }
+                        TaskGroup::Database(key)
+                            if app
+                                .config
+                                .ui
+                                .database_profiles
+                                .iter()
+                                .any(|p| p.group_label().0 == key) =>
+                        {
+                            // Restore the profile in SQL without connecting or running the editor.
+                            app.config.ui.database_targets.insert(id, key);
+                            Some(crate::gpui_app::AuxTab::Sql)
+                        }
+                        _ => None,
+                    };
+                    if let Some(tab) = panel {
+                        app.aux_tab = tab;
                     }
+                    app.config.ui.right_panel_visible = panel.is_some();
+                    app.switch_task(id, cx);
                     app.chat.apply_loaded_messages(id, Ok(messages));
                     app.reset_chat_snapshot();
                     app.follow_output();
@@ -116,6 +154,7 @@ impl DesktopApp {
         let deleted_current = previous_current == Some(id);
         self.chat.remove_session_local(id);
         self.workspace.logs.forget(id);
+        self.workspace.panels.clear(id);
         self.workspace.editors.forget_session(id);
         self.workspace.transfers.forget(id);
         self.workspace.attachments.remove(&id);

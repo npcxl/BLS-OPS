@@ -128,10 +128,15 @@ impl Icon {
                 y: -1.2 * lift,
                 ..turn(-8. * lift)
             },
-            (Star, _) => Pose {
+            (Star | Pin, _) => Pose {
                 rotation: 0.22 * sway,
                 ..grow(0.11 * lift)
             },
+            (Back, _) => slide(-2. * lift, 0.),
+            (Forward, _) => slide(2. * lift, 0.),
+            (Lock | FolderOpen | Git | Info, 1) => slide(0., -1.5 * lift),
+            (Clock, 1) => turn(22. * lift),
+            (Tune, 1) => slide(2. * lift, 0.),
             (Next, _) => slide(2. * lift, 0.),
             (Down, _) => slide(0., 2. * lift),
             _ => STILL,

@@ -172,10 +172,16 @@ impl DesktopApp {
                             Icon::Chat,
                             l.pick("仅对话", "Chat only").into(),
                             l.pick("不绑定服务器", "No remote target").into(),
-                            self.selected_server.is_none(),
+                            self.selected_server.is_none()
+                                && !self.chat.current_session.is_some_and(|id| {
+                                    self.config.ui.database_targets.contains_key(&id)
+                                }),
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                             this.close_picker(w, cx);
+                            if let Some(id) = this.chat.current_session {
+                                this.config.ui.database_targets.remove(&id);
+                            }
                             this.bind_target(None);
                             this.server_form_visible = false;
                             this.config.ui.right_panel_visible = false;

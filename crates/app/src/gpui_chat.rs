@@ -19,7 +19,7 @@ use rust_ops_common::events::{AgentToolStatus, AgentToolStep};
 use rust_ops_common::ids::MessageId;
 use rust_ops_ui::icons::{Icon, IconInk, MotionIcon};
 use rust_ops_ui::markdown_gpui::markdown_blocks_view;
-use rust_ops_ui::theme::{mono_font, Language, OpsPalette};
+use rust_ops_ui::theme::{Language, OpsPalette};
 use rust_ops_ui::widgets::{button, ButtonKind};
 
 use crate::chat_state::ChatMessageView;
@@ -529,7 +529,10 @@ impl DesktopApp {
             .px(px(6.))
             .cursor_pointer()
             .hover(move |s| s.bg(p.hover))
-            .text_size(p.text(14.))
+            .text_size(p.text(13.))
+            .when_some(self.chat_provider(), |el, v| {
+                el.child(crate::brands::ai(&v.base_url, &v.model, 20.))
+            })
             .child(div().truncate().min_w(px(0.)).child(model))
             .motion_icon(Icon::Down, 12., p.icon())
             .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
@@ -629,37 +632,7 @@ impl DesktopApp {
             )
             .child(model_button)
             .child(div().flex_1())
-            .when_some(
-                self.chat
-                    .current_session
-                    .and_then(|id| self.workspace.input_usage.get(&id))
-                    .filter(|_| !compact || !active),
-                |el, &value| {
-                    let usage = if value >= 1000 {
-                        format!("≈{:.1}K", value as f64 / 1000.)
-                    } else {
-                        format!("≈{value}")
-                    };
-                    el.child(
-                        div()
-                            .id("input-usage")
-                            .flex_none()
-                            .text_size(p.text(11.5))
-                            .text_color(p.fg_muted)
-                            .tooltip(crate::gpui_chrome::hint(
-                                p,
-                                &format!(
-                                    "{} {value} tokens",
-                                    lang.pick(
-                                        "最近一轮上下文与工具定义估算",
-                                        "Estimated context and tool schemas"
-                                    )
-                                ),
-                            ))
-                            .child(usage),
-                    )
-                },
-            )
+            .child(self.composer_options(p, width < 500. * p.scale, cx))
             .child(action);
         let card =
             div()
@@ -744,50 +717,7 @@ impl DesktopApp {
                                 })),
                         )
                     })
-                    .child(card)
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .mt(px(7.))
-                            .text_color(p.fg_muted)
-                            .text_size(p.text(12.))
-                            .child(self.composer_options(p, width < 480. * p.scale, cx))
-                            .child(
-                                rust_ops_ui::widgets::icon_button(p)
-                                    .id("chat-mcp")
-                                    .rounded_full()
-                                    .motion_icon(Icon::Plug, 13., p.icon())
-                                    .child("MCP")
-                                    .tooltip(crate::gpui_chrome::hint(
-                                        p,
-                                        lang.pick("管理本地工具连接", "Manage MCP tools"),
-                                    ))
-                                    .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                        a.open_settings(
-                                            crate::gpui_app::SettingsTab::Connections,
-                                            cx,
-                                        )
-                                    })),
-                            )
-                            .child(
-                                rust_ops_ui::widgets::icon_button(p)
-                                    .id("chat-tools")
-                                    .motion_icon(Icon::Tasks, 13., p.icon())
-                                    .when(width > 420., |el| {
-                                        el.child(lang.pick("任务工具", "Tools"))
-                                    })
-                                    .tooltip(crate::gpui_chrome::hint(
-                                        p,
-                                        lang.pick("任务工具与附件", "Tools and attachments"),
-                                    ))
-                                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                                        a.compose_menu_at(w.mouse_position(), cx)
-                                    })),
-                            ),
-                    ),
+                    .child(card),
             )
     }
 }
@@ -824,41 +754,52 @@ pub(crate) fn bound_server_pill(
         .rounded(px(8.))
         .cursor_pointer()
         .hover(move |s| s.bg(p.hover))
+        .text_size(p.text(13.))
         .when_some(server, |row, s| {
-            row.tooltip(crate::gpui_chrome::hint(p, state))
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .max_w(px(155.))
-                        .truncate()
-                        .text_size(p.text(14.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(s.name.clone()),
-                )
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .font(mono_font())
-                        .text_size(p.text(11.5))
-                        .text_color(p.fg_muted)
-                        .child(format!("{}@{}:{}", s.username, s.host, s.port)),
-                )
-                .when(
-                    !matches!(
-                        app.server_states.get(&s.id),
-                        Some(ServerConnectionState::Connected { .. })
-                    ),
-                    |row| row.child(div().size(px(6.)).rounded_full().bg(color)),
-                )
+            row.tooltip(crate::gpui_chrome::hint(
+                p,
+                &format!("{}@{}:{} · {state}", s.username, s.host, s.port),
+            ))
+            .child(
+                div()
+                    .max_w(px(144.))
+                    .truncate()
+                    .text_color(p.fg_muted)
+                    .child(s.name.clone()),
+            )
+            .child(div().size(px(5.)).rounded_full().bg(color))
         })
         .when(server.is_none(), |row| {
-            row.motion_icon(Icon::Server, 15., p.icon())
-                .child(lang.pick("选择服务器", "Select server"))
+            row.child(
+                div().text_color(p.fg_muted).child(
+                    app.chat
+                        .current_session
+                        .and_then(|id| app.config.ui.database_targets.get(&id))
+                        .and_then(|id| {
+                            app.config
+                                .ui
+                                .database_profiles
+                                .iter()
+                                .map(|d| d.group_label())
+                                .find(|(key, _)| key == id)
+                        })
+                        .map(|(_, label)| label)
+                        .unwrap_or_else(|| "Work".to_owned()),
+                ),
+            )
         })
-        .when(server.is_none(), |b| {
-            b.child(Icon::Down.tinted(12., p.fg_subtle))
-        })
+        .child(div().text_color(p.fg_subtle).child("/"))
+        .child(
+            div()
+                .min_w(px(0.))
+                .max_w(px(310.))
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(crate::display::session_title(
+                    *lang,
+                    &app.chat.current_title,
+                )),
+        )
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_picker(Picker::Servers, window, cx);
         }))

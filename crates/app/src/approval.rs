@@ -153,6 +153,27 @@ impl DesktopApp {
             PermissionMode::Full => self.lang().pick("完全访问", "Full access"),
         }
     }
+    pub(crate) fn choose_access(
+        &mut self,
+        bound: Option<(SessionId, ServerId)>,
+        value: PermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.offline() || self.chat.current_session.zip(self.selected_server) != bound {
+            return;
+        }
+        if self.chat.active_in_current() {
+            self.notify_error(self.lang().pick(
+                "请先停止当前任务再更改权限",
+                "Stop the current task before changing access",
+            ));
+            return;
+        }
+        if let Some(key) = bound {
+            self.workspace.native.approvals.modes.insert(key, value);
+        }
+        cx.notify()
+    }
     pub(crate) fn render_access(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let mode = self.access();
@@ -197,7 +218,7 @@ impl DesktopApp {
                         } else {
                             l.pick("连接服务器", "Connect")
                         })
-                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |a, _: &ClickEvent, window, cx| {
                             if a.chat.current_session.zip(a.selected_server) != bound
                                 || !a.offline()
                                 || a.connecting()
@@ -205,6 +226,9 @@ impl DesktopApp {
                                 return;
                             }
                             if review {
+                                if a.settings_open {
+                                    a.close_settings(window, cx);
+                                }
                                 a.show_inspector(crate::gpui_app::AuxTab::Server, cx)
                             } else {
                                 a.spawn_connect_server(server, cx)
@@ -250,17 +274,7 @@ impl DesktopApp {
                             .child(help),
                     )
                     .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                        if a.offline() || a.chat.current_session.zip(a.selected_server) != bound {
-                            return;
-                        }
-                        if a.chat.active_in_current() {
-                            a.notify_error("请先停止当前任务再更改权限");
-                            return;
-                        }
-                        if let Some(key) = bound {
-                            a.workspace.native.approvals.modes.insert(key, value);
-                        }
-                        cx.notify()
+                        a.choose_access(bound, value, cx)
                     })),
             )
         }

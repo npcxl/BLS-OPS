@@ -106,6 +106,7 @@ impl DesktopApp {
             .children(presets().iter().enumerate().map(|(i, preset)| {
                 button(&p, ButtonKind::Secondary)
                     .id(("preset", i))
+                    .child(crate::brands::ai(&preset.url, "", 20.))
                     .child(preset.name.clone())
                     .tooltip(crate::gpui_chrome::hint(&p, &preset.url))
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
@@ -289,14 +290,7 @@ impl DesktopApp {
                     .gap(px(9.))
                     .when(c.active == Some(id), |el| el.bg(p.active))
                     .hover(move |s| s.bg(p.hover))
-                    .child(Icon::Model.tinted(
-                        16.,
-                        if c.active == Some(id) {
-                            p.ai
-                        } else {
-                            p.fg_muted
-                        },
-                    ))
+                    .child(crate::brands::ai(&provider.base_url, "", 30.))
                     .child(
                         div()
                             .flex_1()
@@ -377,6 +371,8 @@ impl DesktopApp {
                         .cursor_pointer()
                         .when(selected, |b| b.bg(p.active))
                         .hover(move |s| s.bg(p.hover))
+                        .gap(px(7.))
+                        .child(crate::brands::ai(&v.base_url, &m, 23.))
                         .child(div().flex_1().truncate().child(m.clone()))
                         .when(selected, |b| b.child("✓"))
                         .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
@@ -391,7 +387,15 @@ impl DesktopApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(v.name.clone())
+                        .gap(px(7.))
+                        .child(crate::brands::ai(&v.base_url, "", 27.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(v.name.clone()),
+                        )
                         .child(
                             button(&p, ButtonKind::Ghost)
                                 .id("refresh-models")

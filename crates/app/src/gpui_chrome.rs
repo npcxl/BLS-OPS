@@ -1,15 +1,13 @@
-//! Shared window header and the compact Extreme navigation rail.
+//! Shared Work header.
 use crate::{
-    gpui_app::{AuxTab, DesktopApp, SettingsTab},
+    gpui_app::{AuxTab, DesktopApp},
     gpui_commands::CommandAction,
-    gpui_workspace::{GUTTER, RAIL_WIDTH},
+    gpui_workspace::GUTTER,
 };
-use gpui::{
-    div, prelude::*, px, AnyElement, AnyView, App, ClickEvent, Context, FontWeight, Window,
-};
+use gpui::{div, prelude::*, px, AnyElement, AnyView, App, ClickEvent, Context, Window};
 use rust_ops_ui::{
     icons::{app_mark, Icon, MotionIcon},
-    theme::{Language, OpsPalette, ThemeMode},
+    theme::{Language, OpsPalette},
     widgets::{badge, icon_button},
 };
 
@@ -128,8 +126,12 @@ impl DesktopApp {
         let l = self.lang();
         let native_buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
         let caption_buttons = cfg!(target_os = "windows") && !window.is_fullscreen();
-        let open = !self.full_page() && self.config.ui.right_panel_visible;
+        let in_chat = self.workspace.picker != Some(crate::gpui_picker::Picker::NewTask)
+            && self.workspace.native.page.is_none();
+        let open = in_chat && self.config.ui.right_panel_visible;
         let active = self.model.active_count();
+        let back = self.history_arrow(false, cx);
+        let forward = self.history_arrow(true, cx);
         let action = |id: &'static str, icon: Icon, label: &str, command: CommandAction| {
             icon_button(&p)
                 .id(id)
@@ -146,41 +148,58 @@ impl DesktopApp {
                     this.execute_command(command.clone(), w, cx)
                 }))
         };
-        let brand = drag_region()
+        let brand = div()
             .flex()
             .flex_none()
             .items_center()
-            .w(px((sidebar + RAIL_WIDTH + GUTTER).max(if native_buttons {
-                254.
+            .w(px((sidebar + GUTTER).max(if native_buttons {
+                270.
             } else {
-                160.
+                208.
             })))
-            .when(native_buttons, |b| b.pl(px(80.)))
+            .pl(px(if native_buttons { 80. } else { 10. }))
             .child(
-                div()
-                    .w(px(RAIL_WIDTH))
-                    .flex()
-                    .justify_center()
-                    .child(app_mark(&p, 32.)),
+                icon_button(&p)
+                    .id("app-menu")
+                    .px(px(1.))
+                    .mr(px(6.))
+                    .tooltip(hint(
+                        &p,
+                        &format!(
+                            "{} · {}",
+                            crate::display::workspace_name(l, &self.chat.workspace_name),
+                            l.pick("工作区工具", "Workspace tools")
+                        ),
+                    ))
+                    .child(app_mark(&p, 23.))
+                    .child(Icon::Down.tinted(10., p.fg_muted))
+                    .on_click(cx.listener(|a, e: &ClickEvent, _, cx| {
+                        a.workspace_menu_at(e.position(), cx)
+                    })),
             )
-            .child(
-                div()
-                    .pl(px(1.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.ai)
-                    .text_size(p.text(12.))
-                    .child("Work"),
-            )
-            .child(
-                div()
-                    .ml(px(14.))
-                    .text_size(p.text(12.))
-                    .text_color(p.fg_muted)
-                    .child(format!(
-                        "v{}  dev",
-                        env!("CARGO_PKG_VERSION").split('-').next().unwrap()
-                    )),
-            );
+            .child(action(
+                "sidebar-switch",
+                Icon::LeftPanel,
+                l.pick("切换会话列表", "Toggle chats"),
+                CommandAction::ToggleSidebar,
+            ))
+            .when(sidebar == 0., |bar| {
+                bar.child(action(
+                    "header-settings",
+                    Icon::Settings,
+                    l.pick("设置", "Settings"),
+                    CommandAction::OpenSettings(self.settings_tab),
+                ))
+            })
+            .child(back)
+            .child(forward)
+            .child(action(
+                "open-palette",
+                Icon::Search,
+                l.pick("搜索命令和对话", "Search commands and chats"),
+                CommandAction::OpenPalette,
+            ))
+            .child(drag_region().flex_1());
         div()
             .flex()
             .w_full()
@@ -189,20 +208,6 @@ impl DesktopApp {
             .items_center()
             .pr(px(if caption_buttons { 0. } else { 12. }))
             .child(brand)
-            .when(sidebar == 0. && !self.workspace.expanded, |bar| {
-                bar.child(action(
-                    "expand-sidebar",
-                    Icon::LeftPanel,
-                    l.pick("显示对话", "Show chats"),
-                    CommandAction::ToggleSidebar,
-                ))
-                .child(action(
-                    "new-chat-mini",
-                    Icon::Compose,
-                    l.pick("新建任务", "New task"),
-                    CommandAction::NewChat,
-                ))
-            })
             .child(
                 div()
                     .flex_1()
@@ -212,20 +217,14 @@ impl DesktopApp {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .when(!self.full_page(), |el| {
+                    .when(in_chat, |el| {
                         el.child(crate::gpui_chat::bound_server_pill(self, &p, &l, cx))
                     })
-                    .when(!self.full_page() && self.chat.active_in_current(), |b| {
+                    .when(in_chat && self.chat.active_in_current(), |b| {
                         b.child(badge(&p, l.pick("生成中", "Replying"), p.ai))
                     })
                     .child(drag_region().flex_1().min_w(px(32.))),
             )
-            .child(action(
-                "open-palette",
-                Icon::Search,
-                l.pick("搜索命令", "Search commands"),
-                CommandAction::OpenPalette,
-            ))
             .child(
                 action(
                     "open-tasks",
@@ -262,26 +261,6 @@ impl DesktopApp {
                     }),
             )
             .child(action(
-                "theme",
-                if p.dark { Icon::Sun } else { Icon::Moon },
-                l.pick("切换主题", "Switch theme"),
-                CommandAction::SetTheme(if p.dark {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                }),
-            ))
-            .child(action(
-                "language",
-                Icon::Languages,
-                l.pick("English", "中文"),
-                CommandAction::SetLanguage(if l == Language::Zh {
-                    Language::En
-                } else {
-                    Language::Zh
-                }),
-            ))
-            .child(action(
                 "toggle-right",
                 Icon::RightPanel,
                 l.pick("切换工作区", "Toggle workspace"),
@@ -297,85 +276,6 @@ impl DesktopApp {
                 bar.child(caption_controls(&p, l, window.is_maximized()))
             })
             .into_any_element()
-    }
-
-    pub(crate) fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let l = self.lang();
-        let item = |id: &'static str, icon: Icon, label: &str, selected: bool| {
-            div()
-                .id(id)
-                .size(px(40.))
-                .flex_none()
-                .rounded(px(10.))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(hint(&p, label))
-                .when(selected, |b| b.bg(p.accent_soft))
-                .hover(move |s| s.bg(p.fg.opacity(if selected { 0.105 } else { 0.055 })))
-                .active(move |s| s.bg(p.fg.opacity(0.13)))
-                .motion_icon(icon, 19., p.nav_icon(selected))
-        };
-        let mut rail = div()
-            .w(px(RAIL_WIDTH))
-            .flex_none()
-            .h_full()
-            .pt(px(GUTTER))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                item(
-                    "rail-home",
-                    Icon::Home,
-                    l.pick("首页", "Home"),
-                    !self.settings_open,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                    this.workspace.native.page = None;
-                    if this.full_page() {
-                        this.leave_page(w, cx);
-                        return;
-                    }
-                    this.workspace.expanded = false;
-                    this.config.ui.right_panel_visible = false;
-                    this.config.ui.sidebar_visible = true;
-                    this.persist_config();
-                    this.focus_composer(w, cx);
-                    cx.notify();
-                })),
-            );
-        for (id, icon, label, tab) in [
-            (
-                "rail-memory",
-                Icon::Memory,
-                l.pick("记忆", "Memory"),
-                SettingsTab::Memory,
-            ),
-            (
-                "rail-settings",
-                Icon::Settings,
-                l.pick("设置", "Settings"),
-                SettingsTab::Model,
-            ),
-            (
-                "rail-access",
-                Icon::Shield,
-                l.pick("权限", "Permissions"),
-                SettingsTab::Access,
-            ),
-            ("rail-mcp", Icon::Plug, "MCP", SettingsTab::Market),
-        ] {
-            let command = CommandAction::OpenSettings(tab);
-            let selected = self.settings_open && self.settings_tab.navigation(l).1.contains(&tab);
-            rail = rail.child(item(id, icon, label, selected).on_click(cx.listener(
-                move |this, _: &ClickEvent, w, cx| this.execute_command(command.clone(), w, cx),
-            )));
-        }
-        rail.into_any_element()
     }
 }
 

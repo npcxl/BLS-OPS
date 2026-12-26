@@ -26,6 +26,7 @@ impl Render for DesktopApp {
             let color = palette.fg.into();
             for input in [
                 &self.workspace.input,
+                &self.settings_search,
                 &self.workspace.native.git.path,
                 &self.workspace.native.git.repo,
                 &self.workspace.native.browser.address,
@@ -38,7 +39,6 @@ impl Render for DesktopApp {
                 &self.workspace.mcp.setup.name,
                 &self.workspace.mcp.setup.address,
                 &self.workspace.mcp.setup.args,
-                &self.workspace.task_query,
                 &self.workspace.service_query,
                 &self.workspace.memory.title,
                 &self.workspace.mcp.query,
@@ -82,18 +82,15 @@ impl Render for DesktopApp {
         }
         if self.applied_language != Some(language) {
             self.applied_language = Some(language);
+            self.settings_search.update(cx, |i, cx| {
+                i.set_placeholder(language.pick("搜索设置", "Find settings"), cx)
+            });
             self.workspace.mcp.query.update(cx, |i, cx| {
                 i.set_placeholder(language.pick("搜索 MCP 市场…", "Search MCP registry…"), cx)
             });
             self.workspace.memory.text.update(cx, |i, cx| {
                 i.set_placeholder(
                     language.pick("输入希望保留的内容…", "What would you like to remember?"),
-                    cx,
-                )
-            });
-            self.workspace.task_query.update(cx, |input, cx| {
-                input.set_placeholder(
-                    language.pick("搜索任务或服务器…", "Find task or server…"),
                     cx,
                 )
             });
@@ -183,46 +180,53 @@ impl Render for DesktopApp {
             .on_key_down(cx.listener(Self::on_root_key_down))
             .on_drag_move::<crate::gpui_views::ResizeDrag>(cx.listener(Self::on_resize_drag));
 
-        let work =
+        let surface = || {
             div()
-                .flex_1()
                 .min_w(px(0.))
-                .m(px(crate::gpui_workspace::GUTTER))
-                .rounded(px(12.))
-                .overflow_hidden()
-                .bg(palette.content)
+                .flex_1()
+                .h_full()
                 .flex()
-                .map(|el| {
-                    if self.settings_open {
-                        el.child(self.render_settings(cx))
-                    } else if self.workspace.picker == Some(Picker::NewTask) {
-                        el.child(self.render_task_page(cx))
-                    } else if self.workspace.native.page.is_some() {
+                .bg(palette.content)
+                .rounded(px(12.))
+                .border_1()
+                .border_color(palette.hairline)
+                .overflow_hidden()
+        };
+        let work = div()
+            .flex_1()
+            .min_w(px(0.))
+            .m(px(crate::gpui_workspace::GUTTER))
+            .rounded(px(12.))
+            .overflow_hidden()
+            .bg(palette.app)
+            .flex()
+            .map(|el| {
+                if self.workspace.picker == Some(Picker::NewTask) {
+                    el.child(self.render_task_page(cx))
+                } else if self.workspace.native.page.is_some() {
+                    el.child(self.render_sidebar(sidebar_width, cx))
+                        .child(surface().child(self.render_operations(cx)))
+                } else {
+                    el.when(!expanded, |el| {
                         el.child(self.render_sidebar(sidebar_width, cx))
-                            .child(self.render_operations(cx))
-                    } else {
-                        el.when(!expanded, |el| {
-                            el.child(self.render_sidebar(sidebar_width, cx))
-                                .child(self.render_center(center_width, height, cx))
-                        })
-                        .child(self.render_right_panel(
+                            .child(surface().child(self.render_center(center_width, height, cx)))
+                    })
+                    .child(
+                        self.render_right_panel(
                             if expanded { work_width } else { right_width },
                             cx,
-                        ))
-                    }
-                });
-        let body = div()
-            .flex()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .child(self.render_rail(cx))
-            .child(work);
+                        ),
+                    )
+                }
+            });
+        let body = div().flex().flex_1().min_h(px(0.)).w_full().child(work);
         let root = root
             .child(gpui_kit::base::TextSelectionLayer)
             .child(self.render_topbar(
-                if self.full_page() {
+                if self.workspace.picker == Some(Picker::NewTask) {
                     240.
+                } else if expanded {
+                    0.
                 } else {
                     sidebar_width
                 },
@@ -236,8 +240,33 @@ impl Render for DesktopApp {
         if self.palette_open {
             body = body.child(self.render_palette(cx));
         }
-        root.child(body)
-            .when_some(self.notice_banner(cx), |el, notice| el.child(notice))
+        let mut root = root.child(body);
+        if self.settings_open {
+            if self.settings_pending_focus {
+                // A model picker or the command palette can disappear while opening settings.
+                let closing_picker = self.workspace.picker.is_none()
+                    && self
+                        .workspace
+                        .input
+                        .read(cx)
+                        .focus_handle_clone()
+                        .is_focused(window);
+                let closing_palette = self
+                    .palette_input
+                    .read(cx)
+                    .focus_handle_clone()
+                    .is_focused(window);
+                self.settings_restore = if closing_picker || closing_palette {
+                    None
+                } else {
+                    window.focused(cx)
+                };
+                window.focus(&self.settings_focus, cx);
+                self.settings_pending_focus = false;
+            }
+            root = root.child(self.render_settings(viewport_width, height, cx));
+        }
+        root.when_some(self.notice_banner(cx), |el, notice| el.child(notice))
             .when_some(self.render_menu(cx), |el, menu| el.child(menu))
     }
 }

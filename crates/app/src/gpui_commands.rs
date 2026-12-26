@@ -274,8 +274,8 @@ pub fn build_commands(
             CommandAction::OpenSettings(SettingsTab::About),
             "关于 BLS-OPS",
             "About BLS-OPS",
-            "版本、运行环境与快捷键",
-            "Version, runtime and shortcuts",
+            "版本和运行环境",
+            "Version and runtime",
             "设置",
             "Settings",
             "about version 关于 版本 环境",
@@ -369,6 +369,33 @@ pub fn build_commands(
             None,
         ),
     ];
+
+    for &(zh, en, tabs) in crate::preferences::SECTIONS {
+        for &tab in tabs {
+            let action = CommandAction::OpenSettings(tab);
+            if commands.iter().any(|item| item.action == action) {
+                continue;
+            }
+            let keywords = format!(
+                "settings 设置 {} {} {}",
+                tab.label(Language::Zh),
+                tab.label(Language::En),
+                crate::preferences::aliases(tab)
+            );
+            commands.push(entry(
+                lang,
+                action,
+                tab.label(Language::Zh),
+                tab.label(Language::En),
+                zh,
+                en,
+                "设置",
+                "Settings",
+                &keywords,
+                None,
+            ));
+        }
+    }
 
     if has_active_reply {
         commands.push(entry(
@@ -527,6 +554,25 @@ mod tests {
             .iter()
             .any(|item| item.action == CommandAction::CancelReply));
         assert_eq!(with_active.len(), without_active.len() + 1);
+    }
+
+    #[test]
+    fn every_preferences_destination_has_one_direct_command() {
+        let commands = sample();
+        for &(_, _, tabs) in crate::preferences::SECTIONS {
+            for &tab in tabs {
+                assert_eq!(
+                    commands
+                        .iter()
+                        .filter(|c| c.action == CommandAction::OpenSettings(tab))
+                        .count(),
+                    1
+                );
+            }
+        }
+        assert!(filter_commands(&commands, "Git 密钥")
+            .iter()
+            .any(|&i| commands[i].action == CommandAction::OpenSettings(SettingsTab::Git)));
     }
 
     #[test]

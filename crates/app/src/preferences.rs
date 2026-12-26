@@ -1,0 +1,330 @@
+//! One modal and one set of destinations for direct, command and chat entry.
+use crate::gpui_app::{
+    DesktopApp,
+    SettingsTab::{self, *},
+};
+use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, FontWeight};
+use rust_ops_ui::{
+    icons::{Icon, MotionIcon},
+    theme::Language,
+    widgets::icon_button,
+};
+
+pub(crate) const SECTIONS: &[(&str, &str, &[SettingsTab])] = &[
+    (
+        "通用",
+        "General",
+        &[
+            Appearance,
+            Model,
+            Conversation,
+            Execution,
+            Notifications,
+            Shortcuts,
+        ],
+    ),
+    ("权限与安全", "Permissions", &[Access, Scope, Git, Recovery]),
+    (
+        "记忆与工具",
+        "Memory & tools",
+        &[Memory, MemoryOptions, Connections, Market, External],
+    ),
+    ("应用", "Application", &[Release, About]),
+];
+
+pub(crate) fn aliases(tab: SettingsTab) -> &'static str {
+    match tab {
+        Appearance => "主题 字体 语言 浅色 深色 language theme font",
+        Model => "API Key GPT OpenAI 接口 供应商",
+        Git => "SSH repository 仓库 授权",
+        Execution => "重连 auto reconnect 输出 后台任务",
+        Notifications => "告警 提醒 通知渠道 Webhook",
+        Access => "安全 只读 完全访问 确认",
+        Scope => "主机 服务器 server",
+        Recovery => "文件变更",
+        External => "MCP",
+        Conversation => "历史 上下文 context history",
+        Shortcuts => "键盘 热键 keyboard hotkeys",
+        Release => "版本 更新 version updates",
+        _ => "",
+    }
+}
+
+fn matches(tab: SettingsTab, query: &str) -> bool {
+    let fields = [
+        tab.label(Language::Zh),
+        tab.label(Language::En),
+        aliases(tab),
+    ];
+    query
+        .split_whitespace()
+        .all(|word| fields.iter().any(|s| s.to_lowercase().contains(word)))
+}
+
+fn matches_section(zh: &str, en: &str, tab: SettingsTab, query: &str) -> bool {
+    matches(tab, query) || zh.contains(query) || en.to_lowercase().contains(query)
+}
+
+pub(crate) fn first_match(query: &str) -> Option<SettingsTab> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    SECTIONS.iter().find_map(|&(zh, en, tabs)| {
+        tabs.iter()
+            .copied()
+            .find(|&tab| matches_section(zh, en, tab, &query))
+    })
+}
+
+fn dialog_size(width: f32, height: f32) -> (f32, f32, f32) {
+    let w = (width - 48.).min(1040.);
+    let h = (height - 44.).min(720.);
+    (w, h, if w < 840. { 172. } else { 208. })
+}
+impl DesktopApp {
+    fn settings_navigation(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let l = self.lang();
+        let query = self.settings_search.read(cx).text().trim().to_lowercase();
+        let mut list = div()
+            .id("settings-sections")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .px(px(9.))
+            .pb(px(14.));
+        let mut any = false;
+        for &(zh, en, tabs) in SECTIONS {
+            let visible = tabs
+                .iter()
+                .copied()
+                .filter(|&t| matches_section(zh, en, t, &query))
+                .collect::<Vec<_>>();
+            if visible.is_empty() {
+                continue;
+            }
+            any = true;
+            list = list.child(
+                div()
+                    .pt(px(11.))
+                    .pb(px(5.))
+                    .px(px(10.))
+                    .text_size(p.text(11.))
+                    .text_color(p.fg_subtle)
+                    .child(l.pick(zh, en)),
+            );
+            for tab in visible {
+                let active = tab == self.settings_tab;
+                let label = tab.label(l);
+                list = list.child(
+                    div()
+                        .id(format!("settings-tab-{tab:?}"))
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .min_h(px(31.))
+                        .my(px(1.))
+                        .px(px(9.))
+                        .gap(px(9.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .aria_label(label)
+                        .text_size(p.text(13.))
+                        .text_color(if active { p.fg } else { p.fg_muted })
+                        .when(active, |d| d.bg(p.active).font_weight(FontWeight::MEDIUM))
+                        .hover(move |s| s.bg(if active { p.active } else { p.hover }))
+                        .child(
+                            tab.icon()
+                                .tinted(15., if active { p.fg } else { p.fg_muted }),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            w.focus(&a.settings_focus, cx);
+                            a.select_management_tab(tab, cx)
+                        })),
+                );
+            }
+        }
+        if !any {
+            list = list.child(
+                div()
+                    .p(px(12.))
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_subtle)
+                    .child(l.pick("没有匹配的设置", "No settings found")),
+            )
+        }
+        div()
+            .w(px(width))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(p.fg.opacity(if p.dark { 0.035 } else { 0.023 }))
+            .child(
+                div()
+                    .px(px(19.))
+                    .pt(px(18.))
+                    .pb(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.text(15.))
+                    .child(l.pick("设置", "Settings")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .mx(px(12.))
+                    .px(px(8.))
+                    .h(px(30.))
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .bg(p.fg.opacity(0.046))
+                    .child(Icon::Search.tinted(14., p.fg_subtle))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(self.settings_search.clone()),
+                    )
+                    .when(!query.is_empty(), |d| {
+                        d.child(
+                            icon_button(&p)
+                                .id("reset-settings-query")
+                                .px(px(1.))
+                                .motion_icon(Icon::Close, 13., p.icon())
+                                .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                    a.settings_search.update(cx, |i, cx| i.clear(w, cx))
+                                })),
+                        )
+                    }),
+            )
+            .child(list)
+    }
+
+    pub(crate) fn render_settings(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (w, h, nav) = dialog_size(width, height);
+        let p = self.palette();
+        let l = self.lang();
+        let body = self.settings_content(cx);
+        let close = l.pick("关闭设置", "Close settings");
+        let panel = div()
+            .id("preferences-dialog")
+            .track_focus(&self.settings_focus)
+            .occlude()
+            .role(gpui::Role::Dialog)
+            .aria_label(l.pick("设置", "Settings"))
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .rounded(px(19.))
+            .overflow_hidden()
+            .shadow_xl()
+            .bg(p.content)
+            .border_1()
+            .border_color(p.hairline)
+            .child(self.settings_navigation(nav, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(56.))
+                            .flex_none()
+                            .pl(px(26.))
+                            .pr(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(p.text(16.))
+                                    .child(self.settings_tab.label(l)),
+                            )
+                            .child(
+                                icon_button(&p)
+                                    .id("close-settings")
+                                    .aria_label(close)
+                                    .tooltip(crate::gpui_chrome::hint(&p, close))
+                                    .motion_icon(Icon::Close, 17., p.icon())
+                                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                        a.close_settings(w, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(format!("settings-body-{:?}", self.settings_tab))
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .px(px(if w < 830. { 16. } else { 26. }))
+                            .pb(px(25.))
+                            .child(body),
+                    ),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui::rgba(0x080c164f))
+                    .occlude()
+                    .id("preferences-backdrop")
+                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.close_settings(w, cx))),
+            )
+            .child(panel)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn settings_are_unique_and_searchable_in_both_languages() {
+        let mut seen = Vec::new();
+        for (_, _, tabs) in SECTIONS {
+            for &tab in *tabs {
+                assert!(!seen.contains(&tab));
+                assert!(matches(tab, &tab.label(Language::En).to_lowercase()));
+                assert!(matches(
+                    tab,
+                    tab.label(Language::Zh).to_lowercase().as_str()
+                ));
+                seen.push(tab);
+            }
+        }
+        assert_eq!(seen.len(), 17);
+        assert!(matches(Git, "ssh"));
+        assert!(matches(Execution, "重连"));
+        assert_eq!(first_match("  SSH  "), Some(Git));
+        assert_eq!(first_match("GPT key"), Some(Model));
+        assert_eq!(first_match("   "), None);
+        assert_eq!(first_match("no-such-setting"), None);
+    }
+    #[test]
+    fn fits_the_available_window() {
+        for (width, height) in [(920., 570.), (1440., 780.), (2200., 1210.)] {
+            let (w, h, left) = dialog_size(width, height);
+            assert!(w < width && h < height && w - left > 600.);
+        }
+    }
+}

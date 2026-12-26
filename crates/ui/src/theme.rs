@@ -125,7 +125,7 @@ impl OpsPalette {
         Self {
             dark: false,
             scale: 1.0,
-            app: rgb(0xf5f7fa),
+            app: rgb(0xf8f9fa),
             content: rgb(0xffffff),
             surface1: rgb(0xffffff),
             surface2: rgb(0xf2f4f8),

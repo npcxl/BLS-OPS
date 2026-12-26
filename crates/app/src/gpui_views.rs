@@ -15,7 +15,7 @@ use rust_ops_ui::widgets::icon_button;
 
 use crate::gpui_app::DesktopApp;
 
-const SIDEBAR_ITEM_GAP: f32 = 4.0;
+const SIDEBAR_ITEM_GAP: f32 = 2.0;
 
 /// Drag payload for resizable side panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,16 +78,7 @@ impl DesktopApp {
             .iter()
             .any(|s| self.chat.active_for(s.id).is_some());
         let running = has_active && self.workspace.running_only;
-        let query = self
-            .workspace
-            .task_query
-            .read(cx)
-            .text()
-            .trim()
-            .to_lowercase();
-
-        let (count, sessions) =
-            self.task_rows(if folded { "" } else { &query }, running && !folded, cx);
+        let sessions = self.task_rows(running && !folded, cx);
         div()
             .relative()
             .w(px(width))
@@ -95,98 +86,36 @@ impl DesktopApp {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(p.fg.opacity(if p.dark { 0.025 } else { 0.028 }))
-            .px(px(6.))
+            .pr(px(9.))
             .child(self.sidebar_navigation(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(35.))
-                    .gap(px(4.))
-                    .child(
+            .when(has_active && !folded, |d| {
+                d.child(div().flex().items_center().gap(px(3.)).mb(px(8.)).children(
+                    [false, true].into_iter().map(|filter| {
+                        let label = if filter {
+                            lang.pick("运行中", "Running")
+                        } else {
+                            lang.pick("全部", "All")
+                        };
+                        let count = if filter {
+                            self.chat
+                                .sessions
+                                .iter()
+                                .filter(|s| self.chat.active_for(s.id).is_some())
+                                .count()
+                        } else {
+                            self.chat.sessions.len()
+                        };
                         icon_button(&p)
-                            .id("fold-tasks")
-                            .flex_1()
-                            .motion_icon(
-                                if folded { Icon::Next } else { Icon::Down },
-                                12.,
-                                p.icon(),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(p.fg)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(lang.pick("任务", "Tasks")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.text(11.))
-                                    .text_color(p.fg_subtle)
-                                    .child(count.to_string()),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.config.ui.tasks_collapsed = !this.config.ui.tasks_collapsed;
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                    )
-                    .when(has_active && !folded, |row| {
-                        row.child(
-                            icon_button(&p)
-                                .id("task-filter")
-                                .text_color(if running { p.ai } else { p.fg_subtle })
-                                .child(if running {
-                                    lang.pick("运行中", "Running")
-                                } else {
-                                    lang.pick("全部", "All")
-                                })
-                                .motion_icon(Icon::Down, 12., p.icon())
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.workspace.running_only = !this.workspace.running_only;
-                                    cx.notify();
-                                })),
-                        )
+                            .id(format!("filter-{filter}"))
+                            .text_size(p.text(12.))
+                            .when(filter == running, |b| b.bg(p.content))
+                            .child(format!("{label}  {count}"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.workspace.running_only = filter;
+                                cx.notify()
+                            }))
                     }),
-            )
-            .when(!folded, |row| {
-                row.child(
-                    div()
-                        .mx(px(2.))
-                        .mb(px(16.))
-                        .h(px(28.))
-                        .flex_none()
-                        .px(px(9.))
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.hairline)
-                        .bg(p.content)
-                        .child(Icon::Search.tinted(14., p.fg_subtle))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(self.workspace.task_query.clone()),
-                        )
-                        .when(!query.is_empty(), |el| {
-                            el.child(
-                                icon_button(&p)
-                                    .id("clear-task-query")
-                                    .px(px(1.))
-                                    .motion_icon(Icon::Close, 13., p.icon())
-                                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                        this.workspace
-                                            .task_query
-                                            .update(cx, |input, cx| input.clear(w, cx))
-                                    })),
-                            )
-                        }),
-                )
+                ))
             })
             .child(
                 div()
@@ -209,9 +138,7 @@ impl DesktopApp {
                                 .p(px(10.))
                                 .text_size(p.text(12.))
                                 .text_color(p.fg_subtle)
-                                .child(if !query.is_empty() {
-                                    lang.pick("没有匹配的任务", "No matches")
-                                } else if running {
+                                .child(if running {
                                     lang.pick("暂无运行中的任务", "No tasks running")
                                 } else {
                                     lang.pick("暂无任务", "No tasks")
@@ -220,7 +147,7 @@ impl DesktopApp {
                     })
                     .children(sessions),
             )
-            .child(self.workspace_menu(cx))
+            .child(self.settings_button(cx))
             .child(
                 div()
                     .id("resize-sidebar")
@@ -235,17 +162,24 @@ impl DesktopApp {
             )
             .into_any_element()
     }
-    fn task_rows(
-        &self,
-        query: &str,
-        running: bool,
-        cx: &mut Context<Self>,
-    ) -> (usize, Vec<AnyElement>) {
+    fn task_rows(&self, running: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.palette();
         let l = self.lang();
         let ui = &self.config.ui;
         let mut rows = Vec::new();
         if ui.tasks_collapsed {
+            rows.push(
+                icon_button(&p)
+                    .id("expand-task-list")
+                    .motion_icon(Icon::Next, 13., p.icon())
+                    .child(l.pick("展开任务列表", "Show all chats"))
+                    .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                        a.config.ui.tasks_collapsed = false;
+                        a.persist_config();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
             if let Some(session) = self
                 .chat
                 .sessions
@@ -254,7 +188,7 @@ impl DesktopApp {
             {
                 rows.push(render_session_row(&p, &l, self, session, cx));
             }
-            return (self.chat.sessions.len(), rows);
+            return rows;
         }
 
         let servers: std::collections::HashMap<_, _> =
@@ -267,7 +201,6 @@ impl DesktopApp {
             .collect();
         let mut pinned = Vec::new();
         let mut groups = std::collections::HashMap::<_, Vec<&ChatSessionRecord>>::new();
-        let mut count = 0;
         for s in &self.chat.sessions {
             if running && self.chat.active_for(s.id).is_none() {
                 continue;
@@ -282,18 +215,6 @@ impl DesktopApp {
                 .get(&s.id)
                 .filter(|id| databases.contains_key(id))
                 .copied();
-            if !query.is_empty()
-                && !database.is_some_and(|id| databases[&id].to_lowercase().contains(query))
-                && !crate::display::session_title(l, &s.title)
-                    .to_lowercase()
-                    .contains(query)
-                && !server.is_some_and(|v| {
-                    v.name.to_lowercase().contains(query) || v.host.to_lowercase().contains(query)
-                })
-            {
-                continue;
-            }
-            count += 1;
             if ui.pinned.contains(&s.id) {
                 pinned.push(s);
             } else {
@@ -312,7 +233,7 @@ impl DesktopApp {
                     .py(px(5.))
                     .text_size(p.text(12.))
                     .text_color(p.fg_subtle)
-                    .child(format!("{}  {}", l.pick("已置顶", "Pinned"), pinned.len()))
+                    .child(l.pick("置顶", "Pinned"))
                     .into_any_element(),
             );
             rows.extend(
@@ -322,6 +243,34 @@ impl DesktopApp {
             );
         }
         let mut groups = groups.into_iter().collect::<Vec<_>>();
+        if !groups.is_empty() {
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(26.))
+                    .flex_none()
+                    .px(px(9.))
+                    .mt(px(if rows.is_empty() { 1. } else { 13. }))
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_subtle)
+                    .child(l.pick("任务", "Tasks"))
+                    .child(
+                        icon_button(&p)
+                            .id("task-history")
+                            .tooltip(crate::gpui_chrome::hint(
+                                &p,
+                                l.pick("任务历史", "Task history"),
+                            ))
+                            .motion_icon(Icon::History, 14., p.icon())
+                            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                a.execute_command(CommandAction::TaskHistory, w, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         let group_label = |key: TaskGroup| match key {
             TaskGroup::Server(id) => servers[&id].name.as_str(),
             TaskGroup::Database(id) => databases[&id].as_str(),
@@ -341,26 +290,52 @@ impl DesktopApp {
         });
         for (key, entries) in groups {
             let label = group_label(key);
-            let id = if let TaskGroup::Server(id) = key {
-                Some(id)
-            } else {
-                None
-            };
-            let can_fold = query.is_empty() && !running;
+            let can_fold = !running;
             let folded = can_fold && self.workspace.folded_groups.contains(&key);
             let header = icon_button(&p)
                 .id(format!("task-group-{key:?}"))
                 .active(move |s| s.bg(p.active))
                 .flex_1()
                 .min_w(px(0.))
-                .child(if folded { Icon::Next } else { Icon::Down }.tinted(11., p.fg_subtle))
                 .child(
-                    if matches!(key, TaskGroup::Database(_)) {
-                        Icon::Disk
-                    } else {
-                        Icon::Folder
-                    }
-                    .tinted(14., p.fg_subtle),
+                    div()
+                        .relative()
+                        .size(px(16.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .group_hover("server-header", |s| s.invisible())
+                                .child(match key {
+                                    TaskGroup::Database(id) => ui
+                                        .database_profiles
+                                        .iter()
+                                        .find(|v| v.group_label().0 == id)
+                                        .map(|v| v.badge(&p))
+                                        .unwrap_or_else(|| {
+                                            Icon::Disk.tinted(15., p.fg_muted).into_any_element()
+                                        }),
+                                    _ => if folded {
+                                        Icon::Folder
+                                    } else {
+                                        Icon::FolderOpen
+                                    }
+                                    .tinted(15., p.fg_muted)
+                                    .into_any_element(),
+                                }),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .invisible()
+                                .group_hover("server-header", |s| s.visible())
+                                .child(
+                                    if folded { Icon::Next } else { Icon::Down }
+                                        .tinted(14., p.fg_subtle),
+                                ),
+                        ),
                 )
                 .child(
                     div()
@@ -385,27 +360,20 @@ impl DesktopApp {
                 .h(px(28.))
                 .group("server-header")
                 .child(header)
-                .when_some(id, |g, target| {
-                    g.child(
-                        icon_button(&p)
-                            .id(format!("group-new-{target}"))
-                            .invisible()
-                            .group_hover("server-header", |s| s.visible())
-                            .tooltip(crate::gpui_chrome::hint(
-                                &p,
-                                l.pick("在此服务器新建任务", "New task on this server"),
-                            ))
-                            .motion_icon(Icon::Plus, 14., p.icon())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                                if this.servers.iter().any(|v| v.id == target) {
-                                    this.workspace
-                                        .folded_groups
-                                        .remove(&TaskGroup::Server(target));
-                                    this.create_task(Some(target), w, cx);
-                                }
-                            })),
-                    )
-                });
+                .child(
+                    icon_button(&p)
+                        .id(format!("group-new-{key:?}"))
+                        .invisible()
+                        .group_hover("server-header", |s| s.visible())
+                        .tooltip(crate::gpui_chrome::hint(
+                            &p,
+                            l.pick("在此新建对话", "New chat here"),
+                        ))
+                        .motion_icon(Icon::Plus, 14., p.icon())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                            this.create_group_task(key, w, cx);
+                        })),
+                );
             rows.push(group.into_any_element());
             if !folded {
                 rows.extend(
@@ -415,86 +383,36 @@ impl DesktopApp {
                 );
             }
         }
-        (count, rows)
+        rows
     }
 
-    fn workspace_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn settings_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
-        let folded = self.config.ui.tools_collapsed;
-        let live = self
-            .chat
-            .current_session
-            .is_some_and(|id| self.workspace.logs.following(id));
-        let dot = || div().size(px(6.)).rounded_full().bg(p.success);
-        let mut menu = div()
+        div()
+            .id("settings-bottom")
             .flex_none()
-            .border_t_1()
-            .border_color(p.hairline)
-            .py(px(7.))
+            .w_full()
+            .h(px(34.))
+            .mt(px(6.))
+            .rounded(px(8.))
             .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                icon_button(&p)
-                    .id("fold-tools")
-                    .tooltip(crate::gpui_chrome::hint(
-                        &p,
-                        &crate::display::workspace_name(l, &self.chat.workspace_name),
-                    ))
-                    .motion_icon(if folded { Icon::Next } else { Icon::Down }, 12., p.icon())
-                    .child(l.pick("工作区", "Workspace"))
-                    .when(folded && live, |b| b.child(dot()))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.config.ui.tools_collapsed = !this.config.ui.tools_collapsed;
-                        this.persist_config();
-                        cx.notify();
-                    })),
-            );
-        if !folded {
-            for (tab, icon, label) in [
-                (AuxTab::Server, Icon::Server, l.pick("服务器", "Servers")),
-                (
-                    AuxTab::Files,
-                    Icon::Folder,
-                    l.pick("远程文件", "Remote files"),
-                ),
-                (AuxTab::Logs, Icon::Pulse, l.pick("实时日志", "Live logs")),
-                (
-                    AuxTab::Changes,
-                    Icon::Diff,
-                    l.pick("文件变更", "File changes"),
-                ),
-                (
-                    AuxTab::Output,
-                    Icon::Terminal,
-                    l.pick("执行输出", "Execution output"),
-                ),
-            ] {
-                let selected = self.config.ui.right_panel_visible && self.aux_tab == tab;
-                menu = menu.child(
-                    icon_button(&p)
-                        .id(format!("shortcut-{tab:?}"))
-                        .active(move |s| s.bg(p.active))
-                        .w_full()
-                        .px(px(9.))
-                        .gap(px(9.))
-                        .h(px(30.))
-                        .when(selected, |b| b.bg(p.fg.opacity(0.085)).text_color(p.fg))
-                        .motion_icon(icon, 14., p.nav_icon(selected))
-                        .child(label)
-                        .when(tab == AuxTab::Logs && live, |b| b.child(dot()))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                            if selected {
-                                this.execute_command(CommandAction::ToggleRightPanel, w, cx);
-                            } else {
-                                this.show_inspector(tab, cx);
-                            }
-                        })),
-                );
-            }
-        }
-        menu.into_any_element()
+            .items_center()
+            .px(px(10.))
+            .gap(px(8.))
+            .text_color(p.fg)
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.hover))
+            .active(move |s| s.bg(p.active))
+            .motion_icon(Icon::Settings, 16., p.icon())
+            .child(l.pick("设置", "Settings"))
+            .child(div().flex_1())
+            .tooltip(crate::gpui_chrome::hint(
+                &p,
+                l.pick("设置  Ctrl+,", "Settings  Ctrl+,"),
+            ))
+            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.open_settings(a.settings_tab, cx)))
+            .into_any_element()
     }
 }
 
@@ -525,6 +443,7 @@ fn render_session_row(
         .flex_row()
         .items_center()
         .group("chat-row")
+        .tooltip(crate::gpui_chrome::hint(p, &session.title))
         .on_mouse_down(
             gpui::MouseButton::Right,
             cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -539,7 +458,7 @@ fn render_session_row(
                 .w(px(18.))
                 .flex_none()
                 .when(app.config.ui.pinned.contains(&session_id), |d| {
-                    d.child(Icon::Star.tinted(13., p.fg_muted))
+                    d.child(Icon::Pin.tinted(13., p.fg_muted))
                 }),
         )
         .cursor_pointer()
@@ -557,26 +476,11 @@ fn render_session_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(p.text(13.5))
+                .text_size(p.text(13.))
                 .text_color(if selected { p.fg } else { p.fg_muted })
                 .flex()
                 .flex_col()
-                .child(div().truncate().child(title))
-                .when_some(
-                    (app.config.ui.tasks_collapsed || app.config.ui.pinned.contains(&session_id))
-                        .then_some(&app.config.ui.targets)
-                        .and_then(|targets| targets.get(&session_id))
-                        .and_then(|id| app.servers.iter().find(|s| s.id == *id)),
-                    |col, s| {
-                        col.child(
-                            div()
-                                .text_size(p.text(11.))
-                                .truncate()
-                                .text_color(p.fg_subtle)
-                                .child(format!("{} · {}", s.name, s.host)),
-                        )
-                    },
-                ),
+                .child(div().truncate().child(title)),
         )
         .when(app.workspace.logs.following(session_id), |row| {
             row.child(
@@ -646,7 +550,11 @@ fn render_session_row(
                     this.session_menu(session_id, _window.mouse_position(), cx);
                 })),
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.click_count() == 2 {
+                this.open_picker(crate::gpui_picker::Picker::Rename(session_id), window, cx);
+                return;
+            }
             this.select_session(session_id, window, cx);
         }))
         .into_any_element()
@@ -727,7 +635,7 @@ pub(crate) fn render_server_row(
                         .gap(px(5.))
                         .child(
                             div()
-                                .text_size(p.text(13.5))
+                                .text_size(p.text(13.))
                                 .text_color(p.fg)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -783,7 +691,7 @@ mod layout_tests {
         let (left, right) = panel_widths(1440., &ui);
         assert_eq!(
             (left, 1440. - FRAME_WIDTH - left - right, right),
-            (240., 678., 454.)
+            (240., 730., 454.)
         );
     }
 

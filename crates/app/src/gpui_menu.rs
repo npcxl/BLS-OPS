@@ -236,6 +236,45 @@ impl DesktopApp {
         );
         self.show_menu(menu, cx);
     }
+    pub(crate) fn access_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        use crate::gpui_app::SettingsTab;
+        use rust_ops_agent::PermissionMode;
+        let bound = self.chat.current_session.zip(self.selected_server);
+        if bound.is_none() || self.offline() {
+            return self.open_settings(SettingsTab::Access, cx);
+        }
+        let mut menu = Menu::at(point);
+        let l = self.lang();
+        for (mode, icon, label) in [
+            (
+                PermissionMode::ReadOnly,
+                Icon::Lock,
+                l.pick("只读", "Read only"),
+            ),
+            (PermissionMode::Ask, Icon::Shield, l.pick("按需确认", "Ask")),
+            (
+                PermissionMode::Full,
+                Icon::Shield,
+                l.pick("完全访问", "Full access"),
+            ),
+        ] {
+            menu.add(
+                icon,
+                label,
+                if self.access() == mode { "✓" } else { "" },
+                !self.chat.active_in_current(),
+                move |a, _, cx| a.choose_access(bound, mode, cx),
+            );
+        }
+        menu.add(
+            Icon::Tune,
+            l.pick("权限设置", "Access settings"),
+            "",
+            true,
+            |a, _, cx| a.open_settings(SettingsTab::Access, cx),
+        );
+        self.show_menu(menu, cx);
+    }
     pub(crate) fn context_menu_at(
         &mut self,
         id: SessionId,
@@ -323,7 +362,7 @@ impl DesktopApp {
         let title = crate::display::session_title(l, &session.title);
         let mut menu = Menu::at(point);
         menu.add(
-            Icon::Star,
+            Icon::Pin,
             if self.config.ui.pinned.contains(&id) {
                 l.pick("取消置顶", "Unpin")
             } else {

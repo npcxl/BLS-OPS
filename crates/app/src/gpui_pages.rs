@@ -148,6 +148,46 @@ impl DesktopApp {
                 })),
             );
         }
+        let mut has_database = false;
+        for profile in &self.config.ui.database_profiles {
+            let (id, name) = profile.group_label();
+            let (_, detail) = profile.chat_label();
+            if !query.is_empty() && !format!("{name} {detail}").to_lowercase().contains(&query) {
+                continue;
+            }
+            if !has_database {
+                list = list.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .text_size(p.text(12.))
+                        .text_color(p.fg_subtle)
+                        .child(l.pick("数据库 · 新建对话", "Database · New chat")),
+                );
+                has_database = true;
+            }
+            any = true;
+            list = list.child(
+                div()
+                    .id(format!("new-chat-db-{id}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .flex_none()
+                    .px(px(10.))
+                    .h(px(35.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(p.hover))
+                    .child(profile.badge(&p))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(name))
+                    .child(Icon::Plus.tinted(14., p.fg_muted))
+                    .tooltip(crate::gpui_chrome::hint(&p, &detail))
+                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                        a.create_group_task(crate::gpui_workspace::TaskGroup::Database(id), w, cx)
+                    })),
+            );
+        }
         if !any {
             list = list.child(
                 div()
@@ -156,13 +196,13 @@ impl DesktopApp {
                     .text_color(p.fg_subtle)
                     .text_size(p.text(12.))
                     .child(if query.is_empty() {
-                        l.pick("暂无服务器", "No saved servers")
+                        l.pick("暂无连接", "No connections")
                     } else {
-                        l.pick("没有匹配的服务器", "No matching servers")
+                        l.pick("没有匹配的连接", "No matching connections")
                     }),
             );
         }
-        let nav = page_navigation(&p, l.pick("选择服务器", "Select server"))
+        let nav = page_navigation(&p, l.pick("选择连接", "Choose a connection"))
             .child(
                 div()
                     .flex()
@@ -199,7 +239,8 @@ impl DesktopApp {
                             this.open_new_server(w, cx);
                         }
                     })),
-            );
+            )
+            .child(self.settings_button(cx));
         let head = page_header(
             &p,
             if adding {

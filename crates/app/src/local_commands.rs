@@ -178,9 +178,9 @@ fn destination(text: &str) -> Option<SettingsTab> {
         "权限" | "完全访问" | "权限设置" | "执行权限" => Access,
         "恢复与备份" | "备份设置" => Recovery,
         "应用范围" => Scope,
-        "外部工具" | "Git密钥" | "git密钥" | "Git授权" | "git授权" | "仓库授权" => {
-            External
-        }
+        "外部工具" => External,
+        "Git密钥" | "git密钥" | "Git授权" | "git授权" | "仓库授权" => Git,
+        "快捷键" | "快捷键设置" => Shortcuts,
         "更新" | "版本更新" => Release,
         "关于" | "关于Work" => About,
         _ => return None,

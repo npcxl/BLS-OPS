@@ -226,9 +226,11 @@ struct TaskSidebar: View {
             systemName: store.sidebarFilter == .all
               ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
           )
-          .foregroundStyle(store.sidebarFilter == .all ? .secondary : Color.accentColor)
+          .foregroundStyle(store.sidebarFilter == .all ? Color.secondary : Color.accentColor)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("筛选对话列表")
         .accessibilityLabel("筛选对话列表")
@@ -475,9 +477,18 @@ struct TaskSidebar: View {
           Image(systemName: "circle.fill").imageScale(.small).accessibilityLabel("有新结果")
         }
         if hovered == row.id {
-          Menu("会话操作", systemImage: "ellipsis") { actions(row) }
-            .menuStyle(.borderlessButton)
-            .labelStyle(.iconOnly).frame(minWidth: 22, minHeight: 22).help("会话操作")
+          Menu {
+            actions(row)
+          } label: {
+            Image(systemName: "ellipsis")
+              .foregroundStyle(.secondary)
+          }
+          .menuStyle(.button)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
+          .menuIndicator(.hidden)
+          .fixedSize()
+          .help("会话操作")
+          .accessibilityLabel("会话操作")
         }
       }.tag(row.id)
         .frame(minHeight: 28)

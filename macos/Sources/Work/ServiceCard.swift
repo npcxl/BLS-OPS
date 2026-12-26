@@ -253,8 +253,15 @@ private struct ServiceItem: View {
         Menu {
           actions
         } label: {
-          Label("更多操作", systemImage: "ellipsis").labelStyle(.iconOnly)
-        }.fixedSize().help("更多操作")
+          Image(systemName: "ellipsis")
+            .foregroundStyle(.secondary)
+        }
+        .menuStyle(.button)
+        .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("更多操作")
+        .accessibilityLabel("更多操作")
       }
     }.disabled(result.busy).controlSize(.regular)
   }

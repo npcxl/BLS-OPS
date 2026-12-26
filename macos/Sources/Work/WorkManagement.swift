@@ -343,13 +343,33 @@ struct SecurityView: View {
       Text(row["assessment"].text).foregroundStyle(.secondary)
     }
     Spacer()
-    Menu(row["status"].text) {
+    Menu {
       Button("确认收到") { act(row, "ack") }
       Button("静音一小时") { act(row, "mute") }
       Button("标记为误报") { act(row, "false_positive") }
       Button("关闭事件") { act(row, "closed") }
       Button("重新打开") { act(row, "open") }
-    }.fixedSize()
+    } label: {
+      HStack(spacing: 4) {
+        Text(incidentStatus(row["status"].text))
+          .font(.callout)
+        Image(systemName: "chevron.down")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+    }
+    .menuStyle(.button)
+    .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 6, fillOpacity: 0.045, hoverFillOpacity: 0.085))
+    .menuIndicator(.hidden)
+    .fixedSize()
+  }
+  func incidentStatus(_ raw: String) -> String {
+    [
+      "open": "未处理", "ack": "已确认", "muted": "已静音",
+      "false_positive": "误报", "closed": "已关闭", "recovered": "已恢复",
+    ][raw] ?? raw
   }
   func act(_ row: JSON, _ action: String) {
     store.perform {

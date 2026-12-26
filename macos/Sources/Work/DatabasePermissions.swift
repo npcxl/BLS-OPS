@@ -34,13 +34,29 @@ struct DatabasePermissions: View {
         Divider()
         Button("恢复只读") { store.dbGrants[row.id] = nil }
       } label: {
-        Label(
-          grants.isEmpty ? "只读" : "单次审批",
-          systemImage: grants.isEmpty ? "lock.shield" : "hand.raised")
+        HStack(spacing: 4) {
+          Image(systemName: grants.isEmpty ? "lock.shield" : "hand.raised")
+            .font(.system(size: 12))
+            .foregroundStyle(grants.isEmpty ? Color.secondary : Color.orange)
+          Text(grants.isEmpty ? "只读" : "单次审批")
+            .font(.callout)
+          Image(systemName: "chevron.down")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 24)
       }
-      .disabled(row.current?.active == true).fixedSize()
+      .menuStyle(.button)
+      .buttonStyle(
+        WorkHoverCardButtonStyle(
+          cornerRadius: 6, fillOpacity: 0.045, hoverFillOpacity: 0.085, borderOpacity: 0,
+          hoverBorderOpacity: 0.12))
+      .menuIndicator(.hidden)
+      .disabled(row.current?.active == true)
+      .fixedSize()
     } else {
-      Label("只读", systemImage: "lock.shield")
+      Label("只读", systemImage: "lock.shield").font(.callout).foregroundStyle(.secondary)
     }
   }
 }

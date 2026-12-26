@@ -94,7 +94,6 @@ struct ConversationHeader: View {
   let row: ExtremeWorkspace
   @State private var failed = false
   @State private var receipt: String?
-  @State private var hoveringTitle = false
   private var offline: Bool {
     row.database == nil && store.session == nil
   }
@@ -134,16 +133,15 @@ struct ConversationHeader: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(
-          RoundedRectangle(cornerRadius: 7)
-            .fill(hoveringTitle ? Color.primary.opacity(0.06) : Color.clear)
-        )
-        .contentShape(Rectangle())
       }
-      .menuStyle(.borderlessButton)
+      .menuStyle(.button)
+      .buttonStyle(
+        WorkHoverCardButtonStyle(
+          cornerRadius: 7, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+          hoverBorderOpacity: 0))
+      .menuIndicator(.hidden)
       .fixedSize()
-      .onHover { hoveringTitle = $0 }
-      .help(row.title + " · 对话操作")
+      .help((row.title.isEmpty ? "新任务" : row.title) + " · 对话操作")
 
       serverStatusPill
 

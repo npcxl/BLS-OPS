@@ -112,15 +112,46 @@ struct AttachmentShelf: View {
                   .foregroundStyle(.secondary)
                   .lineLimit(1)
                   .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                  .font(.system(size: 9, weight: .semibold))
+                  .foregroundStyle(.secondary)
               }
               .font(.caption)
-            }.fixedSize().help(receipt.directory)
+              .padding(.horizontal, 4)
+              .padding(.vertical, 2)
+            }
+            .menuStyle(.button)
+            .buttonStyle(
+              WorkHoverCardButtonStyle(
+                cornerRadius: 5, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+                hoverBorderOpacity: 0))
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(receipt.directory)
             if !receipt.compose.isEmpty {
-              Menu("部署计划") {
+              Menu {
                 ForEach(receipt.compose, id: \.self) { path in
                   Button(path) { store.prepareCompose(path) }
                 }
-              }.fixedSize().controlSize(.small).disabled(row.current?.active == true)
+              } label: {
+                HStack(spacing: 4) {
+                  Text("部署计划")
+                  Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+              }
+              .menuStyle(.button)
+              .buttonStyle(
+                WorkHoverCardButtonStyle(
+                  cornerRadius: 5, fillOpacity: 0.05, hoverFillOpacity: 0.09, borderOpacity: 0,
+                  hoverBorderOpacity: 0.14))
+              .menuIndicator(.hidden)
+              .fixedSize()
+              .disabled(row.current?.active == true)
             }
           }
           Spacer()

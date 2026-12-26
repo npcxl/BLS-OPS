@@ -156,10 +156,16 @@ struct Composer: View {
           store.openSettings(.mcpConnections)
         }
       } label: {
-        Label("添加附件与工具", systemImage: "plus").labelStyle(.iconOnly)
-      }.menuStyle(.borderlessButton).fixedSize().frame(minWidth: 26, minHeight: 26).help(
-        "添加附件与工具"
-      )
+        Image(systemName: "plus")
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(.secondary)
+      }
+      .menuStyle(.button)
+      .buttonStyle(WorkHoverIconButtonStyle())
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("添加附件与工具")
+      .accessibilityLabel("添加附件与工具")
       .disabled(busy)
       if row.database != nil {
         DatabasePermissions(store: store, row: row)
@@ -181,14 +187,23 @@ struct Composer: View {
               Text(store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
                 .font(.callout)
             }
+            Image(systemName: "chevron.down")
+              .font(.system(size: 9, weight: .semibold))
+              .foregroundStyle(.secondary)
           }
-          .padding(.horizontal, 6)
+          .padding(.horizontal, 7)
           .frame(height: 24)
-          .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.045)))
-        }.menuStyle(.borderlessButton).fixedSize()
-          .help("权限模式").accessibilityLabel("权限模式")
-          .accessibilityValue(
-            store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
+        }
+        .menuStyle(.button)
+        .buttonStyle(
+          WorkHoverCardButtonStyle(
+            cornerRadius: 6, fillOpacity: 0.045, hoverFillOpacity: 0.085, borderOpacity: 0,
+            hoverBorderOpacity: 0.12))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("权限模式").accessibilityLabel("权限模式")
+        .accessibilityValue(
+          store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
       }
       modelPicker(compact: compact)
       Spacer(minLength: 1)
@@ -206,11 +221,21 @@ struct Composer: View {
             Button("补充给当前任务") { store.edit(row.id) { $0.queueWhileBusy = false } }
             Button("完成后发送") { store.edit(row.id) { $0.queueWhileBusy = true } }
           } label: {
-            Image(
-              systemName: queue
-                ? "text.line.first.and.arrowtriangle.forward" : "arrow.turn.up.left")
-          }.menuStyle(.borderlessButton).frame(width: 33).accessibilityLabel("运行中发送方式")
-            .accessibilityValue(sendLabel).help(sendLabel + " · ⌥↩ 立即补充")
+            HStack(spacing: 3) {
+              Image(
+                systemName: queue
+                  ? "text.line.first.and.arrowtriangle.forward" : "arrow.turn.up.left")
+              Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+            }
+          }
+          .menuStyle(.button)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 32, height: 26, horizontalPadding: 4))
+          .menuIndicator(.hidden)
+          .fixedSize()
+          .accessibilityLabel("运行中发送方式")
+          .accessibilityValue(sendLabel).help(sendLabel + " · ⌥↩ 立即补充")
         }
       }
       Group {
@@ -376,8 +401,18 @@ struct Composer: View {
         }
         Text(title.shortened(to: compact ? 60 : 154, font: .preferredFont(forTextStyle: .body)))
           .lineLimit(1).truncationMode(.middle)
-      }.frame(minHeight: 28).contentShape(Rectangle())
-    }.buttonStyle(.borderless).accessibilityIdentifier("work.modelPicker").help("切换模型 · " + title)
+        Image(systemName: "chevron.down")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 6)
+      .frame(minHeight: 26)
+    }
+    .buttonStyle(
+      WorkHoverCardButtonStyle(
+        cornerRadius: 6, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+        hoverBorderOpacity: 0))
+    .accessibilityIdentifier("work.modelPicker").help("切换模型 · " + title)
       .accessibilityLabel("选择模型").accessibilityValue(title)
       .popover(isPresented: $choosingModel, arrowEdge: .top) {
         QuickModelPicker(store: store) { preset in

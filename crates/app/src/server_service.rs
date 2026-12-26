@@ -440,7 +440,7 @@ impl ToolExecutor for ServerToolExecutor {
                 }
                 ToolInvocation::ServiceSnapshot => {
                     match crate::resources::snapshot(&self.service, self.server_id).await {
-                        Ok(body) => ToolOutcome::success(body),
+                        Ok(outcome) => outcome,
                         Err(e) => ToolOutcome::failure(e.to_string()),
                     }
                 }

@@ -201,3 +201,48 @@ fn never_downgrade_tunnels_or_trust_changed_keys() -> Result<()> {
     assert!(s.store.get_host_key("dev.invalid", 22)?.is_none());
     Ok(())
 }
+
+#[test]
+fn service_history_backfills_existing_chat_once_and_follows_message_deletion() -> Result<()> {
+    let s = Setup::new()?;
+    let src = Connection::open(&s.old)?;
+    let list = json!({"kind":"service-list","list":{"type":"service-list.v1","serverId":s.server,"workspaceId":s.chat,
+        "serverName":"dev","items":[{"serverId":s.server,"workspaceId":s.chat,"name":"custom-daemon","kind":"process","status":"running","identity":"discard"}]}});
+    let msg = json!({"id":s.chat,"serverId":s.server,"messages":[
+        {"role":"user","text":"list services","createdAt":1},
+        {"role":"assistant","text":"already inspected","createdAt":2,"parts":[list]}
+    ]});
+    src.execute(
+        "UPDATE extreme_workspaces SET payload_json=? WHERE id=?",
+        params![msg.to_string(), s.chat.to_string()],
+    )?;
+    drop(src);
+    s.launch()?;
+    let before = ChatState::load(&s.store, s.workspace);
+    let reply = &before.messages[1];
+    assert!(reply.history_layout.cards.is_empty());
+    for _ in 0..2 {
+        cards::restore(&s.old, &s.store, s.workspace)?;
+        let after = ChatState::load(&s.store, s.workspace);
+        assert_eq!(after.messages.len(), 2);
+        let view = &after.messages[1];
+        assert_eq!(view.id, reply.id);
+        assert_eq!(view.content, reply.content);
+        assert_eq!(view.history_layout.cards.len(), 1);
+        let item = &view.history_layout.cards[0].items[0];
+        assert_eq!(item.name, "custom-daemon");
+        assert!(item.identity.is_empty());
+        assert!(!after.active_in_current());
+    }
+    let db = s.store.open()?;
+    db.execute(
+        "DELETE FROM chat_messages WHERE id=?",
+        [reply.id.to_string()],
+    )?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM work_service_history", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}

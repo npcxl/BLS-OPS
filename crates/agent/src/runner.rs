@@ -21,6 +21,8 @@ pub struct ToolOutcome {
     pub success: bool,
     /// Evidence text fed back to the model.
     pub content: String,
+    /// A verified, display-only service list. Never copied into the model history.
+    pub service_card: Option<String>,
 }
 
 impl ToolOutcome {
@@ -29,6 +31,7 @@ impl ToolOutcome {
         Self {
             success: true,
             content: content.into(),
+            service_card: None,
         }
     }
 
@@ -37,6 +40,7 @@ impl ToolOutcome {
         Self {
             success: false,
             content: content.into(),
+            service_card: None,
         }
     }
 }
@@ -121,7 +125,7 @@ fn system_prompt(mode: PermissionMode, executor_context: &str) -> String {
          2. 只能通过提供的工具获取服务器事实；禁止编造命令输出、退出码、服务状态或文件内容。\n\
          3. 明确区分：已验证事实（附命令/文件证据）、合理推断、未知信息。\n\
          4. 信息不足时继续调用只读工具调查；遇到被拒绝的命令或工具失败，遵守决定，禁止通过换写法绕过审批。修改前核对目标并备份，完成后单独验证。\n\
-         5. 当前权限模式：{}。\n\
+         5. 本轮服务器执行权限：{}。只以本轮权限为准，不能沿用旧回复的权限判断。只读检查不等于只读权限。提问只问缺少的目标或选择，不要推测权限。\n\
          6. 最终回答使用简洁中文，列出关键证据（实际命令/结果）和仍需关注的问题。\n\
          环境说明：{}",
         mode.label(),
@@ -253,10 +257,7 @@ async fn run_loop(
             observer.on_delta("\n\n");
         }
         let start = messages.len();
-        messages.push(ChatTurn::assistant_tool_calls(
-            reply.content.clone(),
-            reply.tool_calls.clone(),
-        ));
+        messages.push(reply.assistant_turn());
         // Clarification takes precedence over every operation in a mixed response.
         // Even a malformed question must not let a sibling write slip through.
         let asking = scope == Scope::Work
@@ -371,14 +372,13 @@ async fn run_loop(
                 } else {
                     failure
                 },
-                output: tail_truncate(
-                    &outcome.content,
-                    if label == "service_snapshot" {
-                        TOOL_OUTPUT_LIMIT
-                    } else {
-                        2000
-                    },
-                ),
+                output: if outcome.success && label == "service_snapshot" {
+                    outcome
+                        .service_card
+                        .unwrap_or_else(|| outcome.content.clone())
+                } else {
+                    tail_truncate(&outcome.content, 2000)
+                },
             });
             if cancel.is_cancelled() {
                 return Err(AgentError::Ai(AiError::Cancelled));
@@ -637,6 +637,55 @@ mod tests {
             assert!(!worker.contains("parallel_inspections") && !worker.contains("主任务历史"));
         }
         assert!(sent[5].contains("default-output"));
+    }
+
+    #[tokio::test]
+    async fn service_inventory_is_local_and_only_its_summary_reaches_the_model() {
+        let first = sse_response(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"server_info","arguments":"{\"view\":\"services\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        let second = sse_response(&[
+            r#"{"choices":[{"delta":{"content":"检查完成"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ]);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let base_url = spawn_model_server(vec![first, second], requests.clone()).await;
+        let client = OpenAiClient::new(AiClientConfig {
+            base_url,
+            model: "stub-model".into(),
+            api_key: "test-key".into(),
+            allow_insecure_http: true,
+            timeout_seconds: 10,
+        })
+        .unwrap();
+        let json = serde_json::json!({"items":["private-fixture-detail".repeat(1400)]}).to_string();
+        let mut outcome = ToolOutcome::success("limited_summary");
+        outcome.service_card = Some(json.clone());
+        let executor = MockExecutor {
+            calls: Mutex::new(vec![]),
+            replies: Mutex::new(vec![outcome]),
+        };
+        let mut observer = RecordingObserver {
+            deltas: String::new(),
+            steps: vec![],
+        };
+        run_agent(
+            &client,
+            &executor,
+            PermissionMode::ReadOnly,
+            vec![ChatTurn::new("user", "查看服务")],
+            &CancellationToken::new(),
+            &mut observer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(observer.steps.len(), 1);
+        assert_eq!(observer.steps[0].tool, "service_snapshot");
+        assert_eq!(observer.steps[0].output, json);
+        let sent = requests.lock().unwrap();
+        assert!(sent[1].contains("limited_summary"));
+        assert!(!sent[1].contains("private-fixture-detail"));
     }
 
     #[tokio::test]

@@ -245,9 +245,11 @@ impl DesktopApp {
             return;
         }
         let original = content.clone();
+        let answer_to = self.prepare_answer(&mut content);
         if !self.collect_attachments(&mut content, cx)
-            || self.local_command(&original, window, cx)
-            || self.schedule_from_chat(&original, window, cx)
+            || (answer_to.is_none()
+                && (self.local_command(&original, window, cx)
+                    || self.schedule_from_chat(&original, window, cx)))
         {
             return;
         }
@@ -298,6 +300,15 @@ impl DesktopApp {
                 return;
             }
         };
+        let request_access = self.selected_server.map(|_| self.access());
+        if let Some(last) = self
+            .chat
+            .messages
+            .last_mut()
+            .filter(|m| m.id == user_record.id)
+        {
+            last.sent_access = request_access;
+        }
         let store_for_user = self.store.clone();
         let workspace_id = self.chat.workspace_id;
         let persisted_record = user_record.clone();
@@ -306,12 +317,11 @@ impl DesktopApp {
             cx,
             async move {
                 let write = store_for_user
-                    .append_message_with_id(
+                    .append_request(
                         persisted_record.id,
                         persisted_record.session_id,
-                        "user",
                         &persisted_record.content,
-                        "",
+                        request_access.map(|a| a.as_wire()),
                     )
                     .map_err(|error| format!("保存用户消息失败：{error}"));
                 let _ = saved.send(write.is_ok());
@@ -356,6 +366,11 @@ impl DesktopApp {
         if turns.len() > limit + 1 {
             turns.drain(1..turns.len() - limit);
         }
+        if limit == 1 {
+            if let Some(question) = answer_to {
+                turns.insert(1, rust_ops_ai::ChatTurn::new("assistant", question));
+            }
+        }
         let request = ChatRequest {
             provider,
             session_id,
@@ -364,7 +379,7 @@ impl DesktopApp {
             server: self
                 .selected_server
                 .map(|server_id| chat_task::ServerBinding {
-                    access: self.access(),
+                    access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
                     gate: self.workspace.native.approvals.gate(session_id, server_id),
                     service: self.server_service.clone(),
                     server_id,
@@ -378,6 +393,7 @@ impl DesktopApp {
         ) {
             Ok(task_id) => {
                 self.chat.register_reply(task_id, session_id, message_id);
+                self.workspace.replying_to = None;
                 self.workspace.attachments.remove(&session_id);
                 self.workspace.error = None;
                 self.composer

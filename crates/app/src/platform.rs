@@ -53,8 +53,20 @@ pub fn window_options(state: &WindowState, cx: &mut App) -> WindowOptions {
         Some([x, y]) => Bounds::new(point(px(x), px(y)), window_size),
         None => Bounds::centered(None, window_size, cx),
     };
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|d| d.bounds().contains(&bounds.center()))
+        .or_else(|| cx.primary_display());
+    let bounds = display
+        .as_ref()
+        .map_or(bounds, |d| fit_window(bounds, d.visible_bounds()));
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(if state.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }),
         titlebar: Some(titlebar_options()),
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
         focus: true,
@@ -64,6 +76,51 @@ pub fn window_options(state: &WindowState, cx: &mut App) -> WindowOptions {
         app_id: Some(APP_ID.to_owned()),
         ..Default::default()
     }
+}
+
+// Restore on the saved monitor, or return to the primary display if it was
+// removed. Keep room for the native resize frame outside GPUI's client area.
+fn fit_window(mut bounds: Bounds<Pixels>, work: Bounds<Pixels>) -> Bounds<Pixels> {
+    if work.size.width <= px(0.) || work.size.height <= px(0.) {
+        return bounds;
+    }
+    let axis = |start: Pixels, span: Pixels, position: Pixels, length: Pixels, min: f32| {
+        let edge = px(8.).min(((span - px(min)) * 0.5).max(px(0.)));
+        let room = span - edge - edge;
+        let length = length.min(room);
+        (
+            (position - start - edge).clamp(px(0.), room - length) + start + edge,
+            length,
+        )
+    };
+    (bounds.origin.x, bounds.size.width) = axis(
+        work.left(),
+        work.size.width,
+        bounds.left(),
+        bounds.size.width,
+        MIN_WIDTH,
+    );
+    (bounds.origin.y, bounds.size.height) = axis(
+        work.top(),
+        work.size.height,
+        bounds.top(),
+        bounds.size.height,
+        MIN_HEIGHT,
+    );
+    bounds
+}
+
+// window.bounds() combines the current outer origin with the client size.
+// Only window_bounds() gives the inverse of GPUI's Windows placement logic.
+pub(crate) fn restore_state(placement: WindowBounds, previous: &WindowState) -> WindowState {
+    let (bounds, maximized) = match placement {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+        WindowBounds::Fullscreen(b) => (b, previous.maximized),
+    };
+    let mut state = state_from_bounds(bounds, previous);
+    state.maximized = maximized;
+    state
 }
 
 /// Converts live GPUI bounds into persisted window state, keeping the
@@ -95,6 +152,20 @@ pub fn state_from_bounds(bounds: Bounds<Pixels>, previous: &WindowState) -> Wind
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_inside_work_area_without_drift_or_loss_of_negative_monitor_coordinates() {
+        let work = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1040.)));
+        let last = Bounds::new(point(px(-1720.), px(-12.)), size(px(1536.), px(1080.)));
+        let fit = fit_window(last, work);
+        assert_eq!(fit.left(), last.left());
+        assert!(fit.top() >= work.top() && fit.bottom() <= work.bottom());
+        assert_eq!(fit_window(fit, work), fit);
+        let maximized = restore_state(WindowBounds::Maximized(fit), &WindowState::default());
+        assert!(maximized.maximized);
+        let normal = restore_state(WindowBounds::Windowed(fit), &maximized);
+        assert!(!normal.maximized);
+        assert_eq!(normal.position, maximized.position);
+    }
 
     #[test]
     fn integrated_titlebar_keeps_the_window_name_and_native_mac_controls() {

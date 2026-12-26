@@ -62,7 +62,7 @@ pub fn spawn_chat(
     request: ChatRequest,
 ) -> Result<TaskId, ScheduleError> {
     scheduler.spawn(CHAT_TASK_TITLE, move |ctx| async move {
-        run_chat(ctx, store, request).await
+        run_chat(ctx, store, request, false).await
     })
 }
 
@@ -84,6 +84,14 @@ pub(crate) fn spawn_saved_chat(
             ));
         }
         if ctx.is_cancelled() {
+            crate::checkpoint::save(
+                &store,
+                request.session_id,
+                request.assistant_message_id,
+                request.provider.as_ref().map_or("", |p| p.model.as_str()),
+                &[],
+                None,
+            );
             ctx.publish(AppEvent::ChatCompleted {
                 session_id: request.session_id,
                 message_id: request.assistant_message_id,
@@ -93,7 +101,7 @@ pub(crate) fn spawn_saved_chat(
             });
             return Ok(());
         }
-        run_chat(ctx, store, request).await
+        run_chat(ctx, store, request, true).await
     })
 }
 fn fail_reply(
@@ -112,17 +120,30 @@ fn fail_reply(
     anyhow::anyhow!(message)
 }
 
-async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyhow::Result<()> {
+async fn run_chat(
+    ctx: TaskContext,
+    store: Store,
+    request: ChatRequest,
+    saved_request: bool,
+) -> anyhow::Result<()> {
     let session_id = request.session_id;
     let message_id = request.assistant_message_id;
 
+    let reject = |message: String| {
+        if saved_request {
+            crate::checkpoint::save(
+                &store,
+                session_id,
+                message_id,
+                request.provider.as_ref().map_or("", |p| p.model.as_str()),
+                &[],
+                Some(&message),
+            );
+        }
+        fail_reply(&ctx, session_id, message_id, message)
+    };
     let Some(provider) = request.provider.clone() else {
-        return Err(fail_reply(
-            &ctx,
-            session_id,
-            message_id,
-            "还没有配置 AI 模型，请先在设置中添加模型。".into(),
-        ));
+        return Err(reject("还没有配置 AI 模型，请先在设置中添加模型。".into()));
     };
     match store.get_provider(provider.id) {
         Ok(Some(current))
@@ -130,37 +151,19 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
                 && current.base_url == provider.base_url
                 && current.api_key_ref == provider.api_key_ref
                 && current.allow_insecure_http == provider.allow_insecure_http => {}
-        Ok(Some(_)) => {
-            return Err(fail_reply(
-                &ctx,
-                session_id,
-                message_id,
-                "模型连接配置已变化，请重新选择模型。".into(),
-            ))
-        }
+        Ok(Some(_)) => return Err(reject("模型连接配置已变化，请重新选择模型。".into())),
         Ok(None) => {
-            return Err(fail_reply(
-                &ctx,
-                session_id,
-                message_id,
+            return Err(reject(
                 "还没有配置 AI 模型，请先在“设置 → 模型”中配置模型提供商".to_owned(),
             ));
         }
         Err(error) => {
-            return Err(fail_reply(
-                &ctx,
-                session_id,
-                message_id,
-                format!("读取模型配置失败：{error}"),
-            ));
+            return Err(reject(format!("读取模型配置失败：{error}")));
         }
     };
 
     if provider.api_key_ref.is_none() {
-        return Err(fail_reply(
-            &ctx,
-            session_id,
-            message_id,
+        return Err(reject(
             "该模型提供商还没有保存 API Key，请在设置中重新填写".to_owned(),
         ));
     };
@@ -169,20 +172,10 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
         match tokio::task::spawn_blocking(move || crate::legacy::provider_key(&key_source)).await {
             Ok(Ok(key)) => key,
             Ok(Err(error)) => {
-                return Err(fail_reply(
-                    &ctx,
-                    session_id,
-                    message_id,
-                    format!("读取 API Key 失败：{error}"),
-                ));
+                return Err(reject(format!("读取 API Key 失败：{error}")));
             }
             Err(error) => {
-                return Err(fail_reply(
-                    &ctx,
-                    session_id,
-                    message_id,
-                    format!("读取 API Key 的后台任务失败：{error}"),
-                ));
+                return Err(reject(format!("读取 API Key 的后台任务失败：{error}")));
             }
         };
 
@@ -195,12 +188,7 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
     }) {
         Ok(client) => client,
         Err(error) => {
-            return Err(fail_reply(
-                &ctx,
-                session_id,
-                message_id,
-                error.user_message(),
-            ));
+            return Err(reject(error.user_message()));
         }
     };
 
@@ -244,6 +232,7 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
             Ok(())
         }
         Err(AiError::Cancelled) => {
+            crate::checkpoint::save(&store, session_id, message_id, &provider.model, &[], None);
             ctx.publish(AppEvent::ChatCompleted {
                 session_id,
                 message_id,
@@ -255,6 +244,14 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
         }
         Err(error) => {
             let message = error.user_message();
+            crate::checkpoint::save(
+                &store,
+                session_id,
+                message_id,
+                &provider.model,
+                &[],
+                Some(&message),
+            );
             ctx.publish(AppEvent::ChatCompleted {
                 session_id,
                 message_id,

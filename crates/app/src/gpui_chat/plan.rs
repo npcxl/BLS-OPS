@@ -115,13 +115,13 @@ pub(super) fn panel(
                             .child(l.pick("未全部完成", "Incomplete")),
                     )
                 })
-                .on_click(move |_: &ClickEvent, _, cx| {
+                .on_click(move |_: &ClickEvent, window, cx| {
                     let _ = owner.update(cx, |a, cx| {
                         if !a.workspace.expanded_plans.remove(&id) {
                             a.workspace.expanded_plans.insert(id);
                         }
                         if let Some(i) = a.chat.messages.iter().position(|m| m.id == id) {
-                            a.chat_list.remeasure_items(i..i + 1);
+                            a.resize_disclosure(i, window, cx);
                         }
                         cx.notify()
                     });

@@ -40,6 +40,7 @@ impl Render for DesktopApp {
                 &self.workspace.mcp.setup.address,
                 &self.workspace.mcp.setup.args,
                 &self.workspace.service_query,
+                &self.workspace.card_query,
                 &self.workspace.memory.title,
                 &self.workspace.mcp.query,
                 &self.workspace.logs.input,
@@ -100,6 +101,12 @@ impl Render for DesktopApp {
             self.workspace.transfers.rename.update(cx, |input, cx| {
                 input.set_placeholder(language.pick("可选 · 新文件名", "Optional new name"), cx)
             });
+            self.workspace.card_query.update(cx, |input, cx| {
+                input.set_placeholder(
+                    language.pick("筛选名称、类型或状态…", "Filter by name, type or status…"),
+                    cx,
+                )
+            });
             self.workspace.service_query.update(cx, |input, cx| {
                 input.set_placeholder(
                     language.pick("搜索服务、状态或标识…", "Search name, status or ID…"),
@@ -131,7 +138,6 @@ impl Render for DesktopApp {
                 )
             });
         }
-        self.last_bounds = Some(window.bounds());
 
         self.sync_native(window, cx);
         let viewport_width: f32 = window.viewport_size().width.into();

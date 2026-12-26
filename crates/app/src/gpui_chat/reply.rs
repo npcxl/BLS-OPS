@@ -51,6 +51,7 @@ impl timeline::Timeline<'_> {
         if user {
             tools = tools
                 .justify_end()
+                .when_some(self.access_at_send(), |el, label| el.child(label))
                 .when(!self.app.config.ui.hide_timestamps, |el| {
                     el.child(time.clone())
                 });
@@ -88,18 +89,14 @@ impl timeline::Timeline<'_> {
             tools = if user {
                 tools.child(action.motion_icon(Icon::Compose, 13., p.icon()))
             } else {
-                tools.child(
-                    action.child(
-                        div()
-                            .text_size(p.text(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("❞"),
-                    ),
-                )
+                tools.child(action.motion_icon(Icon::Quote, 14., p.icon()))
             };
         }
         if !user {
             tools = tools.child(div().flex_1());
+            if let Some(label) = self.different_access() {
+                tools = tools.child(label);
+            }
             if !msg.model.is_empty() {
                 tools = tools.child(div().min_w(px(0.)).truncate().child(format!(
                     "{}{}",
@@ -178,24 +175,21 @@ impl timeline::Timeline<'_> {
             m.content.to_string()
         };
         let bubble = div()
-            .max_w(relative(0.89))
+            .max_w(relative(0.82))
             .min_w(px(0.))
             .flex()
             .flex_col()
             .overflow_hidden()
             .gap(px(5.))
-            .px(px(14.))
-            .py(px(10.))
-            .rounded(px(13.))
-            .bg(if p.dark {
-                p.surface2
-            } else {
-                gpui::rgb(0xeeeeee)
-            })
+            .px(px(15.))
+            .py(px(9.))
+            .rounded(px(14.))
+            .shadow_sm()
+            .bg(if p.dark { p.surface2 } else { p.content })
             .border_1()
             .border_color(p.fg.opacity(0.065))
             .text_size(p.text(14.))
-            .line_height(relative(1.55))
+            .line_height(relative(1.65))
             .text_color(p.fg)
             .child(
                 div()
@@ -213,14 +207,14 @@ impl timeline::Timeline<'_> {
                             } else {
                                 l.pick("展开全文", "Show full message")
                             })
-                            .on_click(move |_: &ClickEvent, _, cx| {
+                            .on_click(move |_: &ClickEvent, window, cx| {
                                 let _ = owner.update(cx, |a, cx| {
                                     if !a.workspace.expanded_text.remove(&id) {
                                         a.workspace.expanded_text.insert(id);
                                     }
                                     if let Some(i) = a.chat.messages.iter().position(|m| m.id == id)
                                     {
-                                        a.chat_list.remeasure_items(i..i + 1);
+                                        a.resize_disclosure(i, window, cx);
                                     }
                                     cx.notify();
                                 });
@@ -291,31 +285,66 @@ impl timeline::Timeline<'_> {
                     .rev()
                     .find(|x| x.role == "user")
             });
+        let key = format!("error-{id}");
+        let expanded = self.app.workspace.expanded_text.contains(&id) && !m.cancelled;
+        let latest = self
+            .app
+            .chat
+            .messages
+            .last()
+            .is_some_and(|last| last.id == id);
+        let raw = m.error.as_deref().unwrap_or("").trim();
+        let reason = if m.cancelled {
+            l.pick("已停止", "Stopped")
+        } else {
+            error_title(raw, l)
+        };
+        let show_details = !raw.is_empty() && !m.cancelled && raw != reason;
+        let detail_owner = owner.clone();
         let mut el = div()
-            .w_full()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(9.))
-            .rounded(px(10.))
-            .py(px(6.))
-            .px(px(11.))
+            .gap(px(5.))
             .text_size(p.text(12.5))
-            .bg(if m.cancelled {
-                p.hover
-            } else {
-                p.danger.opacity(0.075)
+            .text_color(p.fg_muted)
+            .when(m.cancelled, |d| {
+                d.child(div().size(px(7.)).rounded(px(2.)).bg(p.fg_subtle))
             })
-            .text_color(if m.cancelled { p.fg_muted } else { p.danger })
-            .child(div().flex_1().min_w(px(0.)).child(if m.cancelled {
-                l.pick("已停止", "Stopped").to_string()
-            } else {
-                m.error
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| l.pick("回复中断", "Reply interrupted").into())
-            }));
-        if let Some(request) = previous {
+            .when(!m.cancelled, |d| {
+                d.child(Icon::Info.tinted(14., if latest { p.danger } else { p.fg_subtle }))
+            })
+            .child(reason.to_owned())
+            .when(show_details, |d| {
+                d.child(
+                    button(p, ButtonKind::Ghost)
+                        .id(key)
+                        .px(px(5.))
+                        .py(px(3.))
+                        .child(if expanded {
+                            l.pick("收起", "Hide")
+                        } else {
+                            l.pick("详情", "Details")
+                        })
+                        .child(
+                            if expanded { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle),
+                        )
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            let _ = detail_owner.update(cx, |a, cx| {
+                                if let Some(i) = a.chat.messages.iter().position(|m| m.id == id) {
+                                    if !a.workspace.expanded_text.remove(&id) {
+                                        a.workspace.expanded_text.insert(id);
+                                    }
+                                    a.resize_disclosure(i, window, cx);
+                                    cx.notify()
+                                }
+                            });
+                        }),
+                )
+            });
+        if let Some(request) =
+            previous.filter(|_| (latest || expanded) && !self.app.chat.active_in_current())
+        {
             let safe_retry = m.steps.is_empty();
             let prompt = if safe_retry {
                 request.content.clone()
@@ -360,6 +389,58 @@ impl timeline::Timeline<'_> {
                     }),
             );
         }
-        el
+        div()
+            .w_full()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(el)
+            .when(expanded && show_details, |d| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .bg(p.surface2)
+                        .rounded(px(8.))
+                        .text_size(p.text(12.))
+                        .line_height(relative(1.65))
+                        .text_color(p.fg_muted)
+                        .child(
+                            gpui_kit::base::SelectableText::new("error-details", raw.to_owned())
+                                .in_paint_order(),
+                        ),
+                )
+            })
+    }
+}
+
+fn error_title(detail: &str, l: Language) -> &str {
+    let msg = detail.to_ascii_lowercase();
+    if msg.contains("reasoning") && msg.contains("tool") {
+        l.pick(
+            "模型接口与工具调用不兼容",
+            "Model endpoint incompatible with tools",
+        )
+    } else if msg.contains("http 401") || msg.contains("http 403") {
+        l.pick(
+            "请检查密钥和模型访问权限",
+            "Check the API key and model access",
+        )
+    } else if msg.contains("http 429") {
+        l.pick(
+            "模型请求受限，请检查额度或稍后再试",
+            "Model rate or quota limit reached",
+        )
+    } else if msg.contains("http 400") {
+        l.pick("模型未接受这次请求", "Model rejected this request")
+    } else if msg.contains("超时") || msg.contains("timeout") {
+        l.pick("请求超时", "Request timed out")
+    } else if msg.contains("网络请求失败") {
+        l.pick("无法连接模型服务", "Could not reach the model")
+    } else if !detail.is_empty() && detail.chars().count() < 40 && !detail.contains('\n') {
+        detail
+    } else {
+        l.pick("回复中断", "Reply interrupted")
     }
 }

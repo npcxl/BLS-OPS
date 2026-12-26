@@ -39,6 +39,8 @@ pub struct ChatMessageView {
     pub error: Option<String>,
     /// Visible tool execution steps for this reply.
     pub steps: Vec<AgentToolStep>,
+    pub(crate) sent_access: Option<rust_ops_agent::PermissionMode>,
+    pub(crate) history_layout: std::sync::Arc<crate::legacy::cards::Layout>,
 }
 
 impl From<ChatMessageRecord> for ChatMessageView {
@@ -64,6 +66,8 @@ impl From<ChatMessageRecord> for ChatMessageView {
             streaming: false,
             cancelled: stopped,
             steps: Vec::new(),
+            sent_access: None,
+            history_layout: Default::default(),
         }
     }
 }
@@ -385,6 +389,8 @@ impl ChatState {
             cancelled: false,
             error: None,
             steps: Vec::new(),
+            sent_access: None,
+            history_layout: Default::default(),
         };
         self.drafts.insert((session_id, id), view.clone());
         self.messages.push(view);
@@ -409,6 +415,8 @@ impl ChatState {
             cancelled: false,
             error: None,
             steps: Vec::new(),
+            sent_access: None,
+            history_layout: Default::default(),
         };
         self.drafts.insert((session_id, id), view.clone());
         if self.current_session == Some(session_id)
@@ -527,6 +535,8 @@ impl ChatState {
                             cancelled: false,
                             error: None,
                             steps: Vec::new(),
+                            sent_access: None,
+                            history_layout: Default::default(),
                         });
                         view.content = content.clone();
                         if !model.is_empty() {
@@ -548,6 +558,8 @@ impl ChatState {
                             cancelled: true,
                             error: None,
                             steps: Vec::new(),
+                            sent_access: None,
+                            history_layout: Default::default(),
                         });
                         if !partial.is_empty() {
                             view.content.clone_from(partial);
@@ -568,6 +580,8 @@ impl ChatState {
                             cancelled: false,
                             error: None,
                             steps: Vec::new(),
+                            sent_access: None,
+                            history_layout: Default::default(),
                         });
                         // The error has its own card. Keep any streamed explanation
                         // and the original offsets of the operations above it.
@@ -685,6 +699,8 @@ impl ChatState {
                 cancelled: false,
                 error: None,
                 steps: Vec::new(),
+                sent_access: None,
+                history_layout: Default::default(),
             });
             if !persisted_has {
                 unknown.streaming = false;
@@ -719,6 +735,15 @@ impl ChatState {
         let history: Vec<&ChatMessageView> = self
             .messages
             .iter()
+            .enumerate()
+            .filter(|(i, m)| {
+                !(m.role == "user"
+                    && self
+                        .messages
+                        .get(i + 1)
+                        .is_some_and(|next| next.role == "user"))
+            })
+            .map(|(_, m)| m)
             .filter(|message| !message.streaming && !message.cancelled && message.error.is_none())
             .filter(|message| message.role == "user" || message.role == "assistant")
             .collect();
@@ -735,10 +760,14 @@ impl ChatState {
             "system",
             "你是 BLS-OPS 超能模式的运维助手。回答要简洁、诚实；只根据已经观察到的证据下结论，不要编造未执行的命令结果。",
         )];
-        let history: Vec<ChatMessageRecord> = store
-            .list_messages(session_id)
-            .unwrap_or_default()
-            .into_iter()
+        let records = store.list_messages(session_id).unwrap_or_default();
+        let history: Vec<_> = records
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| {
+                !(m.role == "user" && records.get(i + 1).is_some_and(|next| next.role == "user"))
+            })
+            .map(|(_, m)| m)
             .filter(|message| {
                 (message.role == "user" || message.role == "assistant")
                     && !message.content.trim().is_empty()
@@ -760,10 +789,18 @@ pub(crate) fn load_session_messages(
         .list_messages(session_id)
         .map_err(|error| format!("加载消息失败：{error}"))?;
     let steps = store.list_message_steps(session_id).unwrap_or_default();
+    let labels = store.request_labels(session_id).unwrap_or_default();
+    let mut history = crate::legacy::cards::for_session(store, session_id).unwrap_or_default();
     Ok(records
         .into_iter()
         .map(|record| {
             let mut view = ChatMessageView::from(record);
+            view.sent_access = labels
+                .get(&view.id)
+                .map(|s| rust_ops_agent::PermissionMode::from_wire(s));
+            if let Some(cards) = history.remove(&view.id) {
+                view.history_layout = cards;
+            }
             if let Some(stored) = steps.get(&view.id) {
                 view.steps = stored.clone();
             }

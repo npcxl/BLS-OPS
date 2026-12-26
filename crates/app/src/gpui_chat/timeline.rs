@@ -9,8 +9,51 @@ use std::time::Duration;
 #[derive(Clone, Debug)]
 pub(super) enum Part {
     Text(Vec<MarkdownBlock>),
+    Archive(usize),
     Activity(std::ops::Range<usize>),
 }
+pub(super) fn restored(content: &str, layout: &crate::legacy::cards::Layout) -> Vec<Part> {
+    use crate::legacy::cards::Segment;
+    let ordered = || -> Option<Vec<Part>> {
+        let mut result = vec![];
+        let mut cursor = 0;
+        let mut cards = 0;
+        for seg in &layout.segments {
+            match *seg {
+                Segment::TextEnd(end) => {
+                    let text = content.get(cursor..end)?.trim();
+                    if !text.is_empty() {
+                        result.push(Part::Text(rust_ops_ui::markdown::parse_blocks(text)));
+                    }
+                    cursor = end;
+                }
+                Segment::Card(index) if index == cards => {
+                    result.push(Part::Archive(index));
+                    cards += 1;
+                }
+                _ => return None,
+            }
+        }
+        if cursor == content.len() && cards == layout.cards.len() && !result.is_empty() {
+            return Some(result);
+        }
+        None
+    };
+    if let Some(parts) = ordered() {
+        return parts;
+    }
+    let mut result = (0..layout.cards.len())
+        .map(Part::Archive)
+        .collect::<Vec<_>>();
+    if !content.trim().is_empty() && (layout.cards.is_empty() || content != "旧版服务列表快照")
+    {
+        result.push(Part::Text(rust_ops_ui::markdown::parse_blocks(
+            content.trim(),
+        )));
+    }
+    result
+}
+
 pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
     let text = content.trim_start();
     let mut parts = Vec::new();
@@ -137,6 +180,7 @@ fn toggle(
     msg: MessageId,
     key: ToolCallId,
     detail: bool,
+    window: &mut gpui::Window,
     cx: &mut App,
 ) {
     let _ = owner.update(cx, |a, cx| {
@@ -151,11 +195,11 @@ fn toggle(
         if !open.remove(&key) {
             open.insert(key);
         }
-        a.chat_list.remeasure_items(i..i + 1);
+        a.resize_disclosure(i, window, cx);
         cx.notify();
     });
 }
-pub(super) fn dots(p: &OpsPalette, reduce: bool) -> Div {
+pub(crate) fn dots(p: &OpsPalette, reduce: bool) -> Div {
     let mut line = div()
         .flex()
         .items_center()
@@ -200,6 +244,7 @@ pub(super) struct Timeline<'a> {
     pub app: &'a DesktopApp,
     pub owner: WeakEntity<DesktopApp>,
     pub message: &'a RenderMessage,
+    pub index: usize,
     pub reduce: bool,
 }
 impl Timeline<'_> {
@@ -210,21 +255,33 @@ impl Timeline<'_> {
         let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(12.));
         for (i, part) in m.parts.iter().enumerate() {
             match part {
+                Part::Archive(index) => {
+                    let snapshot = &m.history_layout.cards[*index];
+                    body = body.child(self.services(
+                        format!("archive-{}-{index}", m.id),
+                        snapshot,
+                        true,
+                    ));
+                }
                 Part::Text(blocks) => {
                     body = body.child(
                         div()
                             .id(format!("text-{}-{i}", m.id))
                             .w_full()
-                            .child(markdown_blocks_view(p, blocks, l.pick("复制", "Copy"))),
+                            .child(self.report(i, blocks)),
                     )
                 }
                 Part::Activity(range) => {
                     let group = &m.steps[range.clone()];
                     body = body.child(self.group(group));
-                    if let Some((key, snapshot)) =
-                        group.iter().rev().find_map(super::services::from_step)
-                    {
-                        body = body.child(self.services(key, snapshot));
+                    for step in group {
+                        if let Some(snapshot) = m.service_cards.get(&step.step_id) {
+                            body = body.child(self.services(
+                                step.step_id.to_string(),
+                                snapshot,
+                                false,
+                            ));
+                        }
                     }
                 }
             }
@@ -268,7 +325,34 @@ impl Timeline<'_> {
             .filter(|_| m.streaming);
         let failed = steps.iter().any(|s| s.status == AgentToolStatus::Failed);
         let tone = if failed { p.warning } else { p.fg_subtle };
-        let icon = kind(&running.unwrap_or(&steps[0]).tool, l).0;
+        let inventory = steps
+            .iter()
+            .filter_map(|step| m.service_cards.get(&step.step_id))
+            .next_back()
+            .filter(|_| {
+                steps.iter().all(|s| {
+                    s.status == AgentToolStatus::Succeeded
+                        && matches!(
+                            s.tool.as_str(),
+                            "run_command" | "server_info" | "service_snapshot"
+                        )
+                })
+            });
+        let icon = if inventory.is_some() {
+            Icon::Server
+        } else {
+            kind(&running.unwrap_or(&steps[0]).tool, l).0
+        };
+        let summary = if let Some(snapshot) = inventory {
+            let actions = steps.len();
+            if l == Language::En {
+                format!("Inspected {} services · {actions} actions", snapshot.count)
+            } else {
+                format!("已检查 {} 项服务 · {actions} 项操作", snapshot.count)
+            }
+        } else {
+            describe(steps, m.streaming, self.app.pending_approval(), l)
+        };
         let owner = self.owner.clone();
         let pending = self.app.pending_approval();
         let hover = p.hover;
@@ -285,13 +369,8 @@ impl Timeline<'_> {
             .text_size(p.text(13.))
             .text_color(tone)
             .child(icon.tinted(14., tone))
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .truncate()
-                    .child(describe(steps, m.streaming, pending, l)),
-            )
-            .on_click(move |_: &ClickEvent, _, cx| toggle(&owner, msg, key, false, cx));
+            .child(div().min_w(px(0.)).truncate().child(summary))
+            .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, false, w, cx));
         if let Some(step) = running {
             header = header
                 .child(if pending {
@@ -379,13 +458,13 @@ impl Timeline<'_> {
                 .child(div().text_color(color).child(status))
                 .when_some(s.elapsed_ms, |el, ms| el.child(elapsed(ms, l)))
                 .child(if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle))
-                .on_click(move |_: &ClickEvent, _, cx| toggle(&owner, msg, key, true, cx)),
+                .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, true, w, cx)),
         );
         if open {
-            let output = if let Some((_, data)) = super::services::from_step(s) {
+            let output = if let Some(data) = self.message.service_cards.get(&s.step_id) {
                 data.items
-                    .into_iter()
-                    .map(|r| r.evidence)
+                    .iter()
+                    .map(|r| r.evidence.as_str())
                     .collect::<Vec<_>>()
                     .join("\n")
             } else if s.output.is_empty() {

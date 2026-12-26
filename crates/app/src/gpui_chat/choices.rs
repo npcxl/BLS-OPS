@@ -29,31 +29,72 @@ impl timeline::Timeline<'_> {
         let p = self.p;
         let l = self.lang;
         let id = self.message.id;
-        let answered = self
-            .app
-            .chat
-            .messages
-            .iter()
-            .rev()
-            .take_while(|m| m.id != id)
-            .any(|m| m.role == "user");
-        let mut card = self.decision(q.question.clone());
-        if answered {
-            return card.child(
+        let active = self.app.chat.messages.last().is_some_and(|m| m.id == id)
+            && !self.app.chat.active_in_current();
+        let open = self.app.workspace.expanded_text.contains(&id);
+        let owner = self.owner.clone();
+        let mut card = div().flex().flex_col().min_w(px(0.)).w_full().gap(px(7.));
+        if !active {
+            card = card.child(
                 div()
-                    .text_size(p.text(12.))
+                    .id(format!("past-ask-{id}"))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
                     .text_color(p.fg_muted)
-                    .child(l.pick("已回复", "Replied")),
+                    .text_size(p.text(13.))
+                    .py(px(4.))
+                    .hover(move |d| d.text_color(p.fg))
+                    .child(Icon::Chat.tinted(14., p.fg_muted))
+                    .child(l.pick("此前提问", "Previous question"))
+                    .when(!open, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(q.question.clone()),
+                        )
+                    })
+                    .child(if open { Icon::Down } else { Icon::Next }.tinted(12., p.fg_muted))
+                    .on_click(move |_: &ClickEvent, w, cx| {
+                        let _ = owner.update(cx, |a, cx| {
+                            if let Some(i) = a.chat.messages.iter().position(|m| m.id == id) {
+                                if !a.workspace.expanded_text.remove(&id) {
+                                    a.workspace.expanded_text.insert(id);
+                                }
+                                a.resize_disclosure(i, w, cx);
+                                cx.notify()
+                            }
+                        });
+                    }),
             );
+            if !open {
+                return card;
+            }
         }
+        let transcript = if active {
+            q.question.clone()
+        } else {
+            q.transcript()
+        };
+        card = card.child(
+            div()
+                .text_size(p.text(14.))
+                .line_height(relative(1.72))
+                .text_color(p.fg)
+                .child(
+                    gpui_kit::base::SelectableText::new(format!("question-{id}"), transcript)
+                        .in_paint_order(),
+                ),
+        );
+        if !active {
+            return card;
+        }
+        let hover = p.hover;
         for (i, choice) in q.options.iter().enumerate() {
             let owner = self.owner.clone();
-            let hover = p.hover;
-            let answer = if l == Language::En {
-                format!("I choose option {} ({choice}).", i + 1)
-            } else {
-                format!("我选择第 {} 项（{choice}）。", i + 1)
-            };
             card = card.child(
                 div()
                     .id(format!("ask-{id}-{i}"))
@@ -61,49 +102,38 @@ impl timeline::Timeline<'_> {
                     .items_center()
                     .w_full()
                     .min_w(px(0.))
-                    .gap(px(10.))
-                    .border_1()
-                    .border_color(p.hairline)
+                    .gap(px(9.))
                     .rounded(px(8.))
                     .px(px(10.))
                     .py(px(7.))
+                    .bg(p.fg.opacity(0.035))
+                    .text_size(p.text(13.))
                     .cursor_pointer()
                     .hover(move |e| e.bg(hover))
                     .child(div().text_color(p.fg_muted).child(format!("{}", i + 1)))
                     .child(div().flex_1().min_w(px(0.)).child(choice.clone()))
                     .child(Icon::Next.tinted(13., p.fg_muted))
                     .on_click(move |_: &ClickEvent, w, cx| {
-                        let _ = owner.update(cx, |a, cx| {
-                            if a.chat.active_in_current()
-                                || !a.chat.messages.iter().any(|m| m.id == id)
-                            {
-                                return;
-                            }
-                            if !a.composer.read(cx).is_empty() {
-                                a.notify_error(a.lang().pick(
-                                    "已保留当前草稿，请先处理草稿。",
-                                    "Finish the current draft first.",
-                                ));
-                                return;
-                            }
-                            a.composer
-                                .update(cx, |input, cx| input.set_text(answer.clone(), w, cx));
-                            a.focus_composer(w, cx);
-                            cx.notify();
-                        });
+                        let _ = owner.update(cx, |a, cx| a.answer_question(id, Some(i), w, cx));
                     }),
             );
         }
-        card.child(div().text_size(p.text(12.)).text_color(p.fg_muted).child(
-            if q.options.is_empty() {
-                l.pick("请在输入框中补充信息。", "Reply in the composer.")
-            } else {
-                l.pick(
-                    "选择一项填入草稿，或直接在输入框回复。",
-                    "Choose a draft or type your own response.",
-                )
-            },
-        ))
+        let owner = self.owner.clone();
+        card.child(
+            div().flex().items_center().child(
+                button(p, ButtonKind::Secondary)
+                    .id(format!("answer-{id}"))
+                    .motion_icon(Icon::Compose, 13., p.icon())
+                    .child(if q.options.is_empty() {
+                        l.pick("直接回复", "Reply")
+                    } else {
+                        l.pick("自己填写", "Other answer")
+                    })
+                    .on_click(move |_: &ClickEvent, w, cx| {
+                        let _ = owner.update(cx, |a, cx| a.answer_question(id, None, w, cx));
+                    }),
+            ),
+        )
     }
     pub(super) fn database_card(&self) -> Div {
         let p = self.p;
@@ -181,5 +211,146 @@ impl timeline::Timeline<'_> {
                         }),
                 ),
         )
+    }
+}
+
+fn option_text(q: &Question, i: usize, l: Language) -> Option<String> {
+    let choice = q.options.get(i)?;
+    Some(if l == Language::En {
+        format!("Option {} ({choice})", i + 1)
+    } else {
+        format!("第 {} 项（{choice}）", i + 1)
+    })
+}
+fn choice_number(input: &str, n: usize) -> Option<usize> {
+    let i = match input.trim().as_bytes() {
+        [d @ b'1'..=b'5'] => usize::from(*d - b'1'),
+        _ => return None,
+    };
+    (i < n).then_some(i)
+}
+impl DesktopApp {
+    fn pending_question(&self) -> Option<(MessageId, Question)> {
+        let last = self.chat.messages.last()?;
+        if last.role != "assistant"
+            || last.streaming
+            || last.cancelled
+            || last.error.is_some()
+            || self.chat.active_in_current()
+        {
+            return None;
+        }
+        Some((last.id, Question::from_steps(&last.steps)?))
+    }
+    fn answer_question(
+        &mut self,
+        id: MessageId,
+        index: Option<usize>,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, q)) = self.pending_question().filter(|(key, _)| *key == id) else {
+            return;
+        };
+        let l = self.lang();
+        if let Some(choice) = index.and_then(|i| option_text(&q, i, l)) {
+            let old = self.composer.read(cx).text();
+            let replaced = if old.is_empty()
+                || (0..q.options.len()).any(|i| option_text(&q, i, l).as_ref() == Some(&old))
+            {
+                choice
+            } else if old.lines().any(|line| line == choice) {
+                old
+            } else {
+                format!("{old}\n{choice}")
+            };
+            self.composer
+                .update(cx, |input, cx| input.set_text(replaced, w, cx));
+        }
+        self.workspace.replying_to = Some(id);
+        self.follow_output();
+        self.focus_composer(w, cx);
+        cx.notify();
+    }
+    pub(super) fn answer_bar(&self, p: &OpsPalette, cx: &mut Context<Self>) -> Option<Div> {
+        let id = self.workspace.replying_to?;
+        let (_, q) = self.pending_question().filter(|(key, _)| *key == id)?;
+        let l = self.lang();
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .mb(px(5.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .bg(p.fg.opacity(0.035))
+                .text_size(p.text(12.))
+                .text_color(p.fg_muted)
+                .child(Icon::Chat.tinted(14., p.fg_muted))
+                .child(l.pick("回复", "Reply to"))
+                .child(
+                    div()
+                        .id("reply-preview")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .cursor_pointer()
+                        .tooltip(crate::gpui_chrome::hint(p, &q.question))
+                        .child(q.question)
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            a.answer_question(id, None, w, cx)
+                        })),
+                )
+                .child(
+                    rust_ops_ui::widgets::icon_button(p)
+                        .id("reply-close")
+                        .motion_icon(Icon::Close, 13., p.icon())
+                        .tooltip(crate::gpui_chrome::hint(
+                            p,
+                            l.pick("取消引用，保留草稿", "Remove reference and keep draft"),
+                        ))
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.workspace.replying_to = None;
+                            a.focus_composer(w, cx);
+                            cx.notify()
+                        })),
+                ),
+        )
+    }
+    /// Interpret a number only for a currently pending structured question.
+    pub(crate) fn prepare_answer(&self, content: &mut String) -> Option<String> {
+        let (id, q) = self.pending_question()?;
+        let single = self
+            .chat
+            .current_session
+            .is_some_and(|id| self.config.ui.single_turn.contains(&id));
+        let explicit = self.workspace.replying_to == Some(id);
+        if !explicit && single {
+            return None;
+        }
+        if let Some(answer) =
+            choice_number(content, q.options.len()).and_then(|i| option_text(&q, i, self.lang()))
+        {
+            *content = answer;
+        } else if !explicit {
+            return None;
+        }
+        // In single-turn mode include only the question the user deliberately referenced.
+        Some(q.transcript())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn numbers_must_match_a_current_option() {
+        assert_eq!(choice_number("1", 0), None);
+        assert_eq!(choice_number(" 2 ", 2), Some(1));
+        for raw in ["0", "3", "1.0", "1 + 1", "10", "1\\n2"] {
+            assert_eq!(choice_number(raw, 2), None);
+        }
     }
 }

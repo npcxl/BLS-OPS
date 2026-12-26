@@ -4,9 +4,13 @@ mod choices;
 pub(crate) mod pending;
 mod plan;
 mod reply;
+mod report;
+mod service_delta;
 mod services;
 mod timeline;
+mod turn;
 use std::rc::Rc;
+pub(crate) use timeline::dots as activity_dots;
 
 use chrono::{Local, TimeZone};
 use gpui::prelude::*;
@@ -55,6 +59,9 @@ pub(crate) struct RenderMessage {
     pub error: Option<String>,
     /// Visible agent tool steps.
     pub steps: Rc<Vec<AgentToolStep>>,
+    service_cards:
+        Rc<std::collections::HashMap<rust_ops_common::ids::ToolCallId, crate::resources::Snapshot>>,
+    history_layout: std::sync::Arc<crate::legacy::cards::Layout>,
 }
 
 impl RenderMessage {
@@ -79,12 +86,18 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
             .as_ref()
             .and_then(|q| message.content.strip_suffix(&q.transcript()))
             .unwrap_or(&message.content);
-        timeline::parts(text, &steps)
+        let layout = &message.history_layout;
+        if steps.is_empty() && (!layout.cards.is_empty() || !layout.segments.is_empty()) {
+            timeline::restored(text, layout)
+        } else {
+            timeline::parts(text, &steps)
+        }
     } else {
         Vec::new()
     };
     RenderMessage {
         id: message.id,
+        history_layout: message.history_layout.clone(),
         role: message.role.clone(),
         content: Rc::from(message.content.as_str()),
         plan,
@@ -96,12 +109,14 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
         streaming: message.streaming,
         cancelled: message.cancelled,
         error: message.error.clone(),
+        service_cards: Rc::new(steps.iter().filter_map(services::from_step).collect()),
         steps: Rc::new(steps),
     }
 }
 
 fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
     cached.content.as_ref() != message.content
+        || cached.history_layout != message.history_layout
         || cached.streaming != message.streaming
         || cached.cancelled != message.cancelled
         || cached.error != message.error
@@ -115,6 +130,20 @@ fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
 }
 
 impl DesktopApp {
+    // A disclosure can grow by several screens. Preserve the reader's top
+    // anchor so the newly revealed rows appear directly below the click.
+    fn resize_disclosure(&mut self, i: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.chat_list.pause_following_tail();
+        self.chat_list.remeasure_items(i..i + 1);
+        cx.on_next_frame(window, |app, _, cx| {
+            // Short disclosures and collapsing back to the end can re-engage
+            // tail mode during layout without generating a wheel event.
+            let following = app.chat_list.is_following_tail();
+            app.following = following;
+            cx.notify();
+        });
+    }
+
     /// Fully rebuilds the render snapshot after switching sessions or deleting.
     pub(crate) fn reset_chat_snapshot(&mut self) {
         self.snapshot_session = self.chat.current_session;
@@ -248,6 +277,7 @@ impl DesktopApp {
                                 &p,
                                 lang,
                                 &message,
+                                index,
                                 a.read(cx),
                                 owner.clone(),
                                 cx.reduce_motion(),
@@ -267,22 +297,52 @@ impl DesktopApp {
                 .min_h(px(0.))
                 .w_full()
                 .child(list_view);
-            if !self.following {
+            if (!self.following || !self.chat_list.is_following_tail())
+                && !self.chat_list.is_scrolled_to_end().unwrap_or_else(|| {
+                    let remaining = self.chat_list.max_offset_for_scrollbar().y
+                        + self.chat_list.scroll_px_offset_for_scrollbar().y;
+                    remaining <= px(2.)
+                })
+            {
+                let busy = self.chat.active_in_current();
+                let label = lang.pick("回到最新", "Jump to latest");
                 container = container.child(
-                    div().absolute().bottom(px(12.)).right(px(26.)).child(
-                        button(&p, ButtonKind::Secondary)
-                            .id("scroll-to-bottom")
-                            .shadow_md()
-                            .child(if self.chat.active_in_current() {
-                                lang.pick("回到底部 · 继续跟随", "Jump to bottom · follow")
-                            } else {
-                                lang.pick("回到底部", "Jump to bottom")
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.follow_output();
-                                cx.notify();
-                            })),
-                    ),
+                    div()
+                        .absolute()
+                        .bottom(px(9.))
+                        .left(px(0.))
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("scroll-to-bottom")
+                                .occlude()
+                                .aria_label(label)
+                                .tooltip(crate::gpui_chrome::hint(&p, label))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.))
+                                .h(px(34.))
+                                .min_w(px(34.))
+                                .px(px(if busy { 11. } else { 7. }))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(p.hairline)
+                                .bg(p.content)
+                                .shadow_md()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface2))
+                                .text_size(p.text(12.))
+                                .text_color(p.fg_muted)
+                                .motion_icon(Icon::ArrowDown, 16., p.icon())
+                                .when(busy, |b| b.child(label))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    a.follow_output();
+                                    cx.notify()
+                                })),
+                        ),
                 );
             }
             container.into_any_element()
@@ -693,6 +753,7 @@ impl DesktopApp {
                     .items_center()
                     .when_some(connection, |el, status| el.child(status))
                     .when_some(self.pending_bar(p, cx), |el, row| el.child(row))
+                    .when_some(self.answer_bar(p, cx), |d, bar| d.child(bar))
                     .when_some(self.live_plan(cx), |el, row| el.child(row))
                     .when(changes > 0, |d| {
                         d.child(
@@ -810,6 +871,7 @@ fn render_message_item(
     p: &OpsPalette,
     lang: Language,
     message: &RenderMessage,
+    index: usize,
     app: &DesktopApp,
     owner: gpui::WeakEntity<DesktopApp>,
     reduce: bool,
@@ -818,6 +880,7 @@ fn render_message_item(
         p,
         lang,
         message,
+        index,
         app,
         owner: owner.clone(),
         reduce,
@@ -829,6 +892,19 @@ fn render_message_item(
             && app.chat.messages.last().is_some_and(|m| m.id == message.id)
         {
             user = user.child(view.orphaned());
+        } else if message.role == "user"
+            && app
+                .chat
+                .messages
+                .get(index + 1)
+                .is_some_and(|next| next.role == "user")
+        {
+            user = user.child(
+                div()
+                    .text_size(p.text(11.5))
+                    .text_color(p.fg_subtle)
+                    .child(lang.pick("没有保存的回复", "No reply recorded")),
+            );
         }
         user
     } else {
@@ -849,7 +925,11 @@ fn render_message_item(
         if message.cancelled || message.error.is_some() {
             body = body.child(view.interrupted());
         }
-        if !message.streaming {
+        if !message.streaming
+            && (!message.content.is_empty()
+                || !message.steps.is_empty()
+                || (message.error.is_none() && !message.cancelled))
+        {
             body = body.child(view.footer())
         }
         body
@@ -891,9 +971,13 @@ fn render_message_item(
                 .w_full()
                 .max_w(px(CHAT_MAX_WIDTH + 56.))
                 .px(px(28.))
-                .py(px(13.))
+                .py(px(if message.error.is_some() { 6. } else { 11. }))
                 .min_w(px(0.))
                 .overflow_hidden()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .when_some(view.date_line(), |d, line| d.child(line))
                 .child(inner),
         )
         .into_any_element()

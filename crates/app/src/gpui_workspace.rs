@@ -31,9 +31,11 @@ pub(crate) struct WorkspaceUi {
     pub input_usage: HashMap<SessionId, usize>,
     pub compacting: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub has_draft: bool,
+    pub replying_to: Option<rust_ops_common::ids::MessageId>,
     pub expanded_steps: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub show_output: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub expanded_services: std::collections::HashSet<String>,
+    pub service_pages: std::collections::HashMap<String, (String, usize)>,
     pub expanded_plans: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub expanded_text: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub reply_durations: HashMap<rust_ops_common::ids::MessageId, u64>,
@@ -45,6 +47,8 @@ pub(crate) struct WorkspaceUi {
     pub panels: crate::inspector_tabs::OpenPanels,
     pub trail: crate::navigation::Trail,
     pub service_query: Entity<TextInput>,
+    pub card_query: Entity<TextInput>,
+    pub card_search: Option<(rust_ops_common::ids::MessageId, String, String)>,
     pub service_owner: Option<(SessionId, ServerId)>,
     pub running_only: bool,
     pub files: FilesState,
@@ -58,6 +62,26 @@ pub(crate) struct WorkspaceUi {
 
 impl WorkspaceUi {
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
+        let card_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
+        cx.subscribe(&card_query, |app, input, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Changed) {
+                if let Some((id, key, terms)) = &mut app.workspace.card_search {
+                    let value = input.read(cx).text().trim().to_lowercase();
+                    if *terms == value {
+                        return;
+                    }
+                    *terms = value;
+                    // A new search is global to this snapshot. Filters can then narrow its hits.
+                    app.workspace.service_pages.remove(key);
+                    if let Some(i) = app.chat.messages.iter().position(|m| m.id == *id) {
+                        app.chat_list.pause_following_tail();
+                        app.chat_list.remeasure_items(i..i + 1);
+                    }
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
         let service_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
         cx.subscribe(&service_query, |app, _, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Changed) {
@@ -73,7 +97,10 @@ impl WorkspaceUi {
         Self {
             native: crate::native::Native::new(p, cx),
             service_query,
+            card_query,
+            card_search: None,
             service_owner: None,
+            replying_to: None,
             panels: Default::default(),
             trail: Default::default(),
             memory: crate::gpui_memory::MemoryUi::new(p, cx),
@@ -89,6 +116,7 @@ impl WorkspaceUi {
             has_draft: false,
             expanded_steps: Default::default(),
             expanded_services: Default::default(),
+            service_pages: Default::default(),
             expanded_plans: Default::default(),
             expanded_text: Default::default(),
             show_output: Default::default(),
@@ -152,7 +180,13 @@ impl DesktopApp {
         self.workspace.expanded_steps.clear();
         self.workspace.show_output.clear();
         self.workspace.expanded_text.clear();
+        self.workspace.replying_to = None;
         self.workspace.expanded_services.clear();
+        self.workspace.service_pages.clear();
+        self.workspace.card_search = None;
+        self.workspace
+            .card_query
+            .update(cx, |i, cx| i.reset_text(cx));
         self.workspace.native.data.reset_service_selection();
         self.workspace.expanded_plans.clear();
         self.workspace.error = None;

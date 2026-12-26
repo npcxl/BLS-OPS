@@ -148,7 +148,7 @@ impl DesktopApp {
             return false;
         }
         if !book.has_drafts(None, None) {
-            self.prepare_exit(cx);
+            self.prepare_exit(window);
             return true;
         }
         let saving = book.tabs.iter().any(|tab| tab.busy && tab.review.is_some());
@@ -177,10 +177,10 @@ impl DesktopApp {
             .spawn(cx, async move |cx| {
                 let discard = matches!(choice.await, Ok(1)) && !saving;
                 let _ = cx.update(|window, cx| {
-                    let _ = weak.update(cx, |app, cx| {
+                    let _ = weak.update(cx, |app, _| {
                         app.workspace.editors.closing = false;
                         if discard {
-                            app.prepare_exit(cx);
+                            app.prepare_exit(window);
                             window.remove_window();
                         }
                     });

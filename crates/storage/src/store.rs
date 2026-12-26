@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session
     ON chat_messages (session_id, created_at);
 
+-- Display-only provenance. This table never restores a permission grant.
+CREATE TABLE IF NOT EXISTS chat_request_access (
+    message_id TEXT PRIMARY KEY NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chat_message_steps (
     message_id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL,

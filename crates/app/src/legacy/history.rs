@@ -6,7 +6,7 @@ fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-fn body(m: &Value) -> String {
+pub(super) fn body(m: &Value) -> String {
     let raw = text(&m["text"]);
     if !raw.trim().is_empty() {
         return redact_str(raw);

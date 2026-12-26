@@ -106,11 +106,12 @@ impl Button {
 /// handler. The height and padding are consistent across the interface.
 pub fn button(p: &OpsPalette, kind: ButtonKind) -> Button {
     let base = div()
-        .px(px(11.))
+        .px(px(10.))
         .py(px(5.))
-        .rounded_md()
-        .text_size(p.text(12.))
-        .line_height(px(18.))
+        .rounded(px(8.))
+        .text_size(p.text(12.5))
+        .line_height(p.text(18.))
+        .justify_center()
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .flex_row()
@@ -123,11 +124,9 @@ pub fn button(p: &OpsPalette, kind: ButtonKind) -> Button {
             .text_color(p.on_accent)
             .hover(move |s| s.bg(p.accent_hover)),
         ButtonKind::Secondary => base
-            .bg(p.surface1)
-            .border_1()
-            .border_color(p.line)
+            .bg(p.fg.opacity(if p.dark { 0.085 } else { 0.052 }))
             .text_color(p.fg)
-            .hover(move |s| s.bg(p.hover).border_color(p.line_strong)),
+            .hover(move |s| s.bg(p.fg.opacity(if p.dark { 0.15 } else { 0.095 }))),
         ButtonKind::Ghost => base
             .text_color(p.fg_muted)
             .hover(move |s| s.bg(p.hover).text_color(p.fg)),
@@ -144,9 +143,9 @@ pub fn icon_button(p: &OpsPalette) -> Button {
         div()
             .px(px(7.))
             .py(px(4.))
-            .rounded_md()
-            .text_size(p.text(12.))
-            .line_height(px(18.))
+            .rounded(px(7.))
+            .text_size(p.text(12.5))
+            .line_height(p.text(18.))
             .text_color(p.fg_muted)
             .flex()
             .flex_row()

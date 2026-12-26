@@ -7,6 +7,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod responses;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -83,6 +86,9 @@ pub struct ChatTurn {
     /// Tool call id this `tool` turn answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    // Only needed inside the running tool loop, never stored with chat history.
+    #[serde(skip)]
+    replay: Option<responses::Replay>,
 }
 
 impl ChatTurn {
@@ -93,6 +99,7 @@ impl ChatTurn {
             content: content.into(),
             tool_calls: None,
             tool_call_id: None,
+            replay: None,
         }
     }
 
@@ -103,6 +110,7 @@ impl ChatTurn {
             content: content.into(),
             tool_calls: Some(tool_calls),
             tool_call_id: None,
+            replay: None,
         }
     }
 
@@ -113,6 +121,7 @@ impl ChatTurn {
             content: content.into(),
             tool_calls: None,
             tool_call_id: Some(call_id.into()),
+            replay: None,
         }
     }
 
@@ -165,6 +174,17 @@ pub struct ChatReply {
     pub finish_reason: Option<String>,
     /// Token usage when the provider reported it.
     pub usage: Option<TokenUsage>,
+    replay: Option<responses::Replay>,
+}
+
+impl ChatReply {
+    /// Preserve paired output items in memory until this tool round is compacted.
+    pub fn assistant_turn(&self) -> ChatTurn {
+        let mut turn =
+            ChatTurn::assistant_tool_calls(self.content.clone(), self.tool_calls.clone());
+        turn.replay = self.replay.clone();
+        turn
+    }
 }
 
 /// Client errors with sanitized user-facing messages.
@@ -211,6 +231,7 @@ pub struct OpenAiClient {
     config: AiClientConfig,
     base_url: String,
     http: reqwest::Client,
+    responses: AtomicBool,
 }
 
 impl fmt::Debug for OpenAiClient {
@@ -248,6 +269,7 @@ impl OpenAiClient {
             .build()
             .map_err(|error| AiError::Network(error.to_string()))?;
         Ok(Self {
+            responses: AtomicBool::new(responses::preferred(&base_url)),
             base_url,
             config,
             http,
@@ -297,6 +319,37 @@ impl OpenAiClient {
         Ok(models)
     }
 
+    async fn post_stream(
+        &self,
+        target: String,
+        body: &serde_json::Value,
+        cancel: &CancellationToken,
+    ) -> Result<reqwest::Response, AiError> {
+        let request = self
+            .http
+            .post(target)
+            .bearer_auth(&self.config.api_key)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .json(body)
+            .send();
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Err(AiError::Cancelled),
+            result = request => result.map_err(map_transport_error)?,
+        };
+
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let bytes = tokio::select! {
+                _ = cancel.cancelled()=>return Err(AiError::Cancelled),
+                bytes = response.bytes()=>bytes.map_err(map_transport_error)?,
+            };
+            return Err(status_error(status, &bytes));
+        }
+
+        Ok(response)
+    }
+
     /// Streams a plain chat completion, invoking `on_delta` for each text chunk.
     pub async fn chat_stream<F>(
         &self,
@@ -327,36 +380,36 @@ impl OpenAiClient {
     where
         F: FnMut(&str),
     {
+        if self.responses.load(Ordering::Relaxed) {
+            return self
+                .respond(&messages, tools.as_ref(), cancel, &mut on_delta)
+                .await;
+        }
         let mut body = serde_json::json!({
             "model": self.config.model,
             "messages": messages.iter().map(ChatTurn::to_wire).collect::<Vec<_>>(),
             "stream": true,
             "stream_options": { "include_usage": true },
         });
-        if let Some(tools) = tools {
-            body["tools"] = tools;
+        if let Some(tools) = &tools {
+            body["tools"] = tools.clone();
             body["tool_choice"] = serde_json::json!("auto");
         }
         let target = completions_url(&self.base_url);
-        let request = self
-            .http
-            .post(target)
-            .bearer_auth(&self.config.api_key)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .json(&body)
-            .send();
-        let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(AiError::Cancelled),
-            result = request => result.map_err(map_transport_error)?,
+        let response = match self.post_stream(target, &body, cancel).await {
+            Ok(response) => response,
+            // Retry only a rejected HTTP request, before any output or action.
+            Err(err) if tools.is_some() && responses::tool_conflict(&err) => {
+                let reply = self
+                    .respond(&messages, tools.as_ref(), cancel, &mut on_delta)
+                    .await?;
+                self.responses.store(true, Ordering::Relaxed);
+                return Ok(reply);
+            }
+            Err(err) => return Err(err),
         };
 
         let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let bytes = response.bytes().await.unwrap_or_default();
-            return Err(status_error(status, &bytes));
-        }
-
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -452,6 +505,7 @@ impl StreamState {
             tool_calls,
             finish_reason: self.finish_reason.take(),
             usage: self.usage.take(),
+            replay: None,
         })
     }
 }
@@ -526,6 +580,7 @@ where
             .as_str()
             .map(str::to_owned),
         usage: parse_usage(&payload["usage"]),
+        replay: None,
     })
 }
 
@@ -673,7 +728,7 @@ pub fn completions_url(base_url: &str) -> String {
 
 /// Resolves the models endpoint from a base URL.
 pub fn models_url(base_url: &str) -> String {
-    let base = base_url.trim_end_matches('/');
+    let base = responses::root(base_url);
     if base.ends_with("/models") {
         base.to_owned()
     } else {
@@ -715,284 +770,4 @@ fn status_error(status: u16, bytes: &[u8]) -> AiError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn line_state() -> StreamState {
-        StreamState::default()
-    }
-
-    #[test]
-    fn base_url_validation_enforces_scheme_policy() {
-        assert_eq!(
-            validate_base_url("https://api.example.com/v1/", false).expect("https"),
-            "https://api.example.com/v1"
-        );
-        assert!(validate_base_url("http://localhost:11434/v1", false).is_err());
-        assert_eq!(
-            validate_base_url("http://localhost:11434/v1/", true).expect("http allowed"),
-            "http://localhost:11434/v1"
-        );
-        assert!(validate_base_url("ftp://example.com", true).is_err());
-        assert!(validate_base_url("", true).is_err());
-    }
-
-    #[test]
-    fn endpoint_resolution_appends_paths_once() {
-        assert_eq!(
-            completions_url("https://api.example.com/v1/"),
-            "https://api.example.com/v1/chat/completions"
-        );
-        assert_eq!(
-            completions_url("https://api.example.com/v1/chat/completions"),
-            "https://api.example.com/v1/chat/completions"
-        );
-        assert_eq!(
-            models_url("https://api.example.com/v1"),
-            "https://api.example.com/v1/models"
-        );
-    }
-
-    #[test]
-    fn client_rejects_missing_api_key_without_leaking_it() {
-        let config = AiClientConfig {
-            base_url: "https://api.example.com/v1".to_owned(),
-            model: "m".to_owned(),
-            api_key: String::new(),
-            allow_insecure_http: false,
-            timeout_seconds: 30,
-        };
-        assert!(OpenAiClient::new(config).is_err());
-        let ok = AiClientConfig {
-            base_url: "https://api.example.com/v1".to_owned(),
-            model: "m".to_owned(),
-            api_key: "super-secret-key".to_owned(),
-            allow_insecure_http: false,
-            timeout_seconds: 30,
-        };
-        let debug = format!("{:?}", OpenAiClient::new(ok).expect("client"));
-        assert!(!debug.contains("super-secret-key"));
-        assert!(debug.contains("<redacted>"));
-    }
-
-    #[test]
-    fn sse_lines_decode_utf8_chunks_errors_and_usage() {
-        let mut state = line_state();
-        let mut deltas = Vec::new();
-        let line =
-            b"data: {\"choices\":[{\"delta\":{\"content\":\"\xe4\xbd\xa0\xe5\xa5\xbd\"}}]}\n";
-        parse_sse_line(line, 200, &mut state, &mut |delta| {
-            deltas.push(delta.to_owned())
-        })
-        .expect("parse");
-        assert_eq!(deltas, vec!["你好"]);
-
-        let done = b"data: [DONE]\n";
-        parse_sse_line(done, 200, &mut state, &mut |_| {}).expect("done");
-        assert!(state.saw_done);
-
-        let comment = b": keep-alive\n";
-        parse_sse_line(comment, 200, &mut state, &mut |_| {}).expect("comment");
-
-        let mut error_state = line_state();
-        let error = b"data: {\"error\":{\"message\":\"bad key sk-abcdefghijklmnop\"}}";
-        let error =
-            parse_sse_line(error, 200, &mut error_state, &mut |_| {}).expect_err("error event");
-        assert!(!error.user_message().contains("sk-abcdefghijklmnop"));
-        assert!(error.user_message().contains("[REDACTED]"));
-
-        let mut usage_state = line_state();
-        let usage = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}";
-        parse_sse_line(usage, 200, &mut usage_state, &mut |_| {}).expect("usage");
-        assert_eq!(
-            usage_state.usage,
-            Some(TokenUsage {
-                prompt_tokens: 10,
-                completion_tokens: 5,
-                total_tokens: 15,
-            })
-        );
-    }
-
-    #[test]
-    fn incremental_tool_calls_are_accumulated_and_finish_reason_parsed() {
-        let mut state = line_state();
-        let chunks: &[&[u8]] = &[
-            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"pa\"}}]}}]}\n",
-            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\":\\\"/etc/hosts\\\"}\"}}]}}]}\n",
-            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n",
-            b"data: [DONE]\n",
-        ];
-        let mut deltas = Vec::new();
-        for line in chunks {
-            parse_sse_line(line, 200, &mut state, &mut |delta| {
-                deltas.push(delta.to_owned())
-            })
-            .expect("parse tool line");
-        }
-        assert!(deltas.is_empty());
-        let reply = state.finish(200, "stub-model").expect("reply");
-        assert_eq!(reply.tool_calls.len(), 1);
-        assert_eq!(reply.tool_calls[0].id, "call_1");
-        assert_eq!(reply.tool_calls[0].name, "read_file");
-        assert_eq!(reply.tool_calls[0].arguments, "{\"path\":\"/etc/hosts\"}");
-        assert_eq!(reply.finish_reason.as_deref(), Some("tool_calls"));
-    }
-
-    #[test]
-    fn truncated_stream_is_rejected_without_done_or_finish_reason() {
-        let mut state = line_state();
-        parse_sse_line(
-            b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n",
-            200,
-            &mut state,
-            &mut |_| {},
-        )
-        .expect("partial line");
-        assert_eq!(
-            state.finish(200, "m").err(),
-            Some(AiError::IncompleteStream)
-        );
-    }
-
-    #[test]
-    fn finish_reason_without_done_is_accepted() {
-        let mut state = line_state();
-        parse_sse_line(
-            b"data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n",
-            200,
-            &mut state,
-            &mut |_| {},
-        )
-        .expect("line");
-        let reply = state.finish(200, "m").expect("reply");
-        assert_eq!(reply.content, "done");
-        assert_eq!(reply.finish_reason.as_deref(), Some("stop"));
-    }
-
-    #[tokio::test]
-    async fn chat_stream_reads_sse_and_supports_json_reply() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        async fn spawn_stub(response: Vec<u8>) -> String {
-            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let addr = listener.local_addr().expect("addr");
-            tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.expect("accept");
-                let mut buffer = vec![0u8; 8192];
-                let _ = socket.read(&mut buffer).await;
-                let _ = socket.write_all(&response).await;
-                let _ = socket.shutdown().await;
-            });
-            format!("http://{addr}/v1")
-        }
-
-        let sse_body = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n",
-            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-            "data: [DONE]\n\n"
-        );
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse_body}"
-        );
-        let base_url = spawn_stub(response.into_bytes()).await;
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url,
-            model: "stub-model".to_owned(),
-            api_key: "test-key".to_owned(),
-            allow_insecure_http: true,
-            timeout_seconds: 10,
-        })
-        .expect("client");
-        let mut deltas = Vec::new();
-        let reply = client
-            .chat_stream(
-                vec![ChatTurn::new("user", "hi")],
-                &CancellationToken::new(),
-                |delta| deltas.push(delta.to_owned()),
-            )
-            .await
-            .expect("reply");
-        assert_eq!(deltas, vec!["你".to_owned(), "好".to_owned()]);
-        assert_eq!(reply.content, "你好");
-        assert_eq!(reply.model, "stub-model");
-        assert_eq!(reply.finish_reason.as_deref(), Some("stop"));
-
-        let json_body = r#"{"choices":[{"message":{"content":"完整回复"}}]}"#;
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
-            json_body.len()
-        );
-        let base_url = spawn_stub(response.into_bytes()).await;
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url,
-            model: "stub-model".to_owned(),
-            api_key: "test-key".to_owned(),
-            allow_insecure_http: true,
-            timeout_seconds: 10,
-        })
-        .expect("client");
-        let reply = client
-            .chat_stream(
-                vec![ChatTurn::new("user", "hi")],
-                &CancellationToken::new(),
-                |_| {},
-            )
-            .await
-            .expect("json reply");
-        assert_eq!(reply.content, "完整回复");
-    }
-
-    #[tokio::test]
-    async fn truncated_sse_response_is_reported_as_error() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buffer = vec![0u8; 2048];
-            let _ = socket.read(&mut buffer).await;
-            let body = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n\n";
-            let _ = socket.write_all(body.as_bytes()).await;
-            let _ = socket.shutdown().await;
-        });
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url: format!("http://{addr}/v1"),
-            model: "m".to_owned(),
-            api_key: "k".to_owned(),
-            allow_insecure_http: true,
-            timeout_seconds: 10,
-        })
-        .expect("client");
-        let result = client
-            .chat_stream(
-                vec![ChatTurn::new("user", "hi")],
-                &CancellationToken::new(),
-                |_| {},
-            )
-            .await;
-        assert_eq!(result.err(), Some(AiError::IncompleteStream));
-    }
-
-    #[tokio::test]
-    async fn cancelled_chat_returns_cancelled_error() {
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url: "http://127.0.0.1:9/v1".to_owned(),
-            model: "m".to_owned(),
-            api_key: "k".to_owned(),
-            allow_insecure_http: true,
-            timeout_seconds: 5,
-        })
-        .expect("client");
-        let result = client
-            .chat_stream(vec![ChatTurn::new("user", "hi")], &cancel, |_| {})
-            .await;
-        assert_eq!(result, Err(AiError::Cancelled));
-    }
-}
+mod tests;

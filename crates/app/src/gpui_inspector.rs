@@ -1,4 +1,5 @@
 //! Native workspace views backed by the existing SSH service and task snapshots.
+mod files_status;
 use crate::{
     gpui_app::{AuxTab, DesktopApp},
     gpui_picker::Picker,
@@ -20,6 +21,8 @@ pub(crate) struct FilesState {
     pub(crate) generation: u64,
     pub(crate) target: Option<(SessionId, ServerId)>,
     pub(crate) pending: bool,
+    reader: Option<tokio::task::AbortHandle>,
+    request: Option<(Option<String>, bool)>,
     pub(crate) folder: Option<rust_ops_ssh::TransferFolder>,
     pub(crate) upload: Option<std::path::PathBuf>,
     pub(crate) entries: Vec<RemoteFileEntry>,
@@ -39,9 +42,18 @@ impl FilesState {
             self.preview.is_some()
         )
     }
+    fn stop_read(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+        self.pending = false;
+        self.request = None;
+    }
     pub fn clear(&mut self) {
+        self.stop_read();
         *self = Self {
-            generation: self.generation.wrapping_add(1),
+            generation: self.generation,
             ..Self::default()
         };
     }
@@ -143,7 +155,7 @@ impl DesktopApp {
         }
         files.target = Some(target);
         files.error = None;
-        files.generation = files.generation.wrapping_add(1);
+        files.stop_read();
         let generation = files.generation;
         if file {
             if let Some(large) = files
@@ -157,25 +169,33 @@ impl DesktopApp {
             }
         }
         files.pending = true;
+        files.request = Some((path.clone(), file));
+        let timeout_label = self.lang().pick(
+            "读取超时，请检查连接后重试",
+            "Read timed out. Check the connection and retry.",
+        );
         let task = handle.spawn(async move {
-            if file {
-                service
-                    .read_file(target.1, path.as_deref().unwrap_or_default(), PREVIEW_LIMIT)
-                    .await
-                    .map(FileView::File)
-            } else {
-                service
-                    .sessions
-                    .browse_folder(&crate::server_service::server_session_key(target.1), path)
-                    .await
-                    .map(|(path, entries)| FileView::Directory(path, entries))
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task
-                .await
+            tokio::time::timeout(std::time::Duration::from_secs(20), async move {
+                if file {
+                    service
+                        .read_file(target.1, path.as_deref().unwrap_or_default(), PREVIEW_LIMIT)
+                        .await
+                        .map(FileView::File)
+                } else {
+                    service
+                        .sessions
+                        .browse_folder(&crate::server_service::server_session_key(target.1), path)
+                        .await
+                        .map(|(path, entries)| FileView::Directory(path, entries))
+                }
                 .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.to_string()));
+            })
+            .await
+            .unwrap_or_else(|_| Err(timeout_label.to_owned()))
+        });
+        self.workspace.files.reader = Some(task.abort_handle());
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
                 if app.file_target() != Some(target) || app.workspace.files.generation != generation
                 {
@@ -183,6 +203,10 @@ impl DesktopApp {
                 }
                 let files = &mut app.workspace.files;
                 files.pending = false;
+                files.reader = None;
+                if result.is_ok() {
+                    files.request = None;
+                }
                 match result {
                     Ok(FileView::Directory(dir, entries)) => {
                         if files.folder.as_ref().map(|f| f.path()) != Some(dir.path()) {
@@ -237,24 +261,7 @@ impl DesktopApp {
             }
         }
         let Some(target) = self.file_target() else {
-            return panel
-                .child(l.pick(
-                    "连接服务器后即可浏览远程文件。",
-                    "Connect a server to browse files.",
-                ))
-                .child(
-                    button(&p, ButtonKind::Secondary)
-                        .id("files-connect")
-                        .child(l.pick("服务器管理", "Manage servers"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            if this.selected_server.is_none() {
-                                this.open_picker(Picker::Servers, w, cx);
-                            } else {
-                                this.show_inspector(AuxTab::Server, cx);
-                            }
-                        })),
-                )
-                .into_any_element();
+            return panel.child(self.files_offline(cx)).into_any_element();
         };
         if files.target != Some(target) {
             return panel
@@ -272,13 +279,78 @@ impl DesktopApp {
         if let Some(summary) = self.transfer_summary(target, cx) {
             panel = panel.child(summary);
         }
-        if files.pending {
-            return panel
-                .child(l.pick("读取中…", "Loading…"))
-                .into_any_element();
+        if let Some((path, file)) = &files.request {
+            let dest = path.as_deref().unwrap_or("~");
+            let pending = files.pending;
+            let title = if !pending {
+                l.pick("读取失败", "Read failed")
+            } else if *file {
+                l.pick("正在打开文件", "Opening file")
+            } else if files.folder.as_ref().map(|f| f.path()) == Some(dest) {
+                l.pick("正在刷新", "Refreshing")
+            } else {
+                l.pick("正在打开目录", "Opening folder")
+            };
+            let bar = div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(p.text(12.))
+                .text_color(p.fg_muted)
+                .when(pending, |d| {
+                    d.child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
+                })
+                .child(title)
+                .child(
+                    div()
+                        .id("read-path")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .font(mono_font())
+                        .text_color(p.fg)
+                        .tooltip(crate::gpui_chrome::hint(&p, dest))
+                        .child(dest.to_owned()),
+                )
+                .child(
+                    button(&p, ButtonKind::Ghost)
+                        .id("files-read-action")
+                        .child(if pending {
+                            l.pick("取消", "Cancel")
+                        } else {
+                            l.pick("重试", "Retry")
+                        })
+                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                            if a.file_target() != Some(target)
+                                || a.workspace.files.generation != generation
+                            {
+                                return;
+                            }
+                            let state = &mut a.workspace.files;
+                            if pending && state.pending {
+                                state.stop_read();
+                                cx.notify();
+                            } else if !pending && !state.pending {
+                                if let Some((path, file)) = state.request.clone() {
+                                    a.load_remote(path, file, cx);
+                                }
+                            }
+                        })),
+                );
+            panel = panel.child(
+                div()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(bar),
+            );
         }
         if let Some(error) = &files.error {
-            panel = panel.child(div().text_color(p.danger).child(error.clone()));
+            panel = panel.child(div().px(px(10.)).text_color(p.danger).child(error.clone()));
+        }
+        if files.request.is_some() && files.folder.is_none() {
+            return panel.into_any_element();
         }
         if files.upload.is_some() {
             return panel
@@ -431,9 +503,10 @@ impl DesktopApp {
         let Some(path) = path else {
             return panel
                 .child(
-                    icon_button(&p)
+                    button(&p, ButtonKind::Secondary)
                         .id("retry-files")
-                        .child(l.pick("刷新", "Reload"))
+                        .motion_icon(Icon::Refresh, 14., p.icon())
+                        .child(l.pick("打开主目录", "Open home directory"))
                         .on_click(
                             cx.listener(|a, _: &ClickEvent, _, cx| a.load_remote(None, false, cx)),
                         ),
@@ -498,6 +571,30 @@ impl DesktopApp {
                                 }))
                         },
                     )),
+            )
+            .child(
+                icon_button(&p)
+                    .id("files-refresh")
+                    .motion_icon(Icon::Refresh, 14., p.icon())
+                    .tooltip(crate::gpui_chrome::hint(
+                        &p,
+                        l.pick("刷新当前目录", "Refresh folder"),
+                    ))
+                    .when(!files.pending, |b| {
+                        b.on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                            if a.file_target() == Some(target)
+                                && a.workspace.files.generation == generation
+                            {
+                                let path = a
+                                    .workspace
+                                    .files
+                                    .folder
+                                    .as_ref()
+                                    .map(|f| f.path().to_owned());
+                                a.load_remote(path, false, cx)
+                            }
+                        }))
+                    }),
             )
             .child(
                 icon_button(&p)
@@ -770,7 +867,22 @@ impl DesktopApp {
         let mut empty = true;
         for step in steps {
             empty = false;
-            let output = step.output.clone();
+            let output = if step.tool == "service_snapshot"
+                && step.status == rust_ops_common::events::AgentToolStatus::Succeeded
+            {
+                serde_json::from_str::<crate::resources::Snapshot>(&step.output)
+                    .map(|data| {
+                        data.items
+                            .into_iter()
+                            .map(|r| r.evidence)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_else(|_| step.output.clone())
+            } else {
+                step.output.clone()
+            };
+            let display = output.clone();
             panel = panel.child(
                 div()
                     .w_full()
@@ -809,7 +921,7 @@ impl DesktopApp {
                             .p(px(10.))
                             .text_size(p.text(12.))
                             .font(mono_font())
-                            .child(step.output.clone()),
+                            .child(display),
                     ),
             );
         }

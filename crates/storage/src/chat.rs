@@ -242,12 +242,56 @@ impl Store {
         content: &str,
         model: &str,
     ) -> Result<ChatMessageRecord> {
+        self.append_record(id, session_id, role, content, model, None)
+    }
+
+    /// Store the sent message and the permission label observed at dispatch atomically.
+    pub fn append_request(
+        &self,
+        id: MessageId,
+        session_id: SessionId,
+        content: &str,
+        access: Option<&str>,
+    ) -> Result<ChatMessageRecord> {
+        self.append_record(id, session_id, "user", content, "", access)
+    }
+
+    /// History labels only. Never use these to authorize an operation.
+    pub fn request_labels(
+        &self,
+        session_id: SessionId,
+    ) -> Result<std::collections::HashMap<MessageId, String>> {
+        let conn = self.open()?;
+        let mut stmt=conn.prepare("SELECT m.id, a.mode FROM chat_messages m JOIN chat_request_access a ON a.message_id=m.id WHERE m.session_id=?1 AND m.role='user'")?;
+        let rows = stmt.query_map([session_id.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut labels = std::collections::HashMap::new();
+        for row in rows {
+            let (id, label) = row?;
+            if let Ok(id) = id.parse() {
+                labels.insert(id, label);
+            }
+        }
+        Ok(labels)
+    }
+
+    fn append_record(
+        &self,
+        id: MessageId,
+        session_id: SessionId,
+        role: &str,
+        content: &str,
+        model: &str,
+        access: Option<&str>,
+    ) -> Result<ChatMessageRecord> {
         let role = role.trim();
         if role.is_empty() {
             anyhow::bail!("消息角色不能为空");
         }
         let now = Store::now();
-        let conn = self.open()?;
+        let mut db = self.open()?;
+        let conn = db.transaction()?;
         conn.execute(
             "INSERT INTO chat_messages (id, session_id, role, content, model, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -267,6 +311,13 @@ impl Store {
         if role == "user" {
             self.auto_title(&conn, session_id, content)?;
         }
+        if let Some(mode) = access {
+            conn.execute(
+                "INSERT INTO chat_request_access (message_id, mode) VALUES (?1,?2)",
+                params![id.to_string(), mode],
+            )?;
+        }
+        conn.commit()?;
         Ok(ChatMessageRecord {
             id,
             session_id,

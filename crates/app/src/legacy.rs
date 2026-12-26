@@ -1,6 +1,7 @@
 //! One-way import of a desktop Work snapshot. No task registry, live session,
 //! approval, credential value or execution capability crosses this boundary.
 pub(crate) mod archive;
+pub(crate) mod cards;
 mod history;
 mod links;
 #[cfg(test)]
@@ -58,7 +59,9 @@ pub(crate) fn on_start(
     let Some(path) = source_path() else {
         return Ok(None);
     };
-    migrate(&path, store, space, cfg, config)
+    let report = migrate(&path, store, space, cfg, config)?;
+    cards::restore(&path, store, space)?;
+    Ok(report)
 }
 
 #[derive(Default, Serialize, Deserialize)]

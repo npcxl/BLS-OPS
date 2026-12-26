@@ -23,7 +23,7 @@ pub struct Question {
 pub(super) fn extend(schema: &mut Value) {
     if let Some(tools) = schema.as_array_mut() {
         tools.push(json!({"type":"function","function":{"name":NAME,
-            "description":"目标、范围或处理方式无法从已有信息确定时，单独调用并等待用户补充。不能索取凭据或代替操作审批。",
+            "description":"目标、范围或处理方式不明确时，只问一个简短问题。有明确备选项时提供 options，自由输入时省略。不能索取凭据、推断权限或代替审批。",
             "parameters":{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"},"maxItems":5}},"required":["question"]}}}));
     }
 }

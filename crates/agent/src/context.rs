@@ -5,6 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 const HISTORY_BYTES: usize = 48 * 1024;
 fn size(m: &ChatTurn) -> usize {
     m.content.len()
+        + m.replay_bytes()
         + m.tool_calls
             .iter()
             .flatten()
@@ -34,7 +35,8 @@ pub fn prepare_input(m: &mut Vec<ChatTurn>, schema: Option<&serde_json::Value>) 
             count(&tool.name)
         }
     }
-    (tokens + m.len() * 5, after < before)
+    let replay = m.iter().map(ChatTurn::replay_bytes).sum::<usize>();
+    (tokens + m.len() * 5 + replay.div_ceil(4), after < before)
 }
 
 pub(crate) fn compact(m: &mut Vec<ChatTurn>) {

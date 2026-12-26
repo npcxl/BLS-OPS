@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    actions, div, px, App, Bounds, Context, Entity, FollowMode, KeyDownEvent, ListAlignment,
-    ListState, Pixels, Render, Window, WindowAppearance,
+    actions, div, px, Context, Entity, FollowMode, KeyDownEvent, ListAlignment, ListState, Render,
+    Window, WindowAppearance,
 };
 use rust_ops_common::events::{
     EventReceiver, NoticeLevel, ServerCheckResult, ServerConnectionState,
@@ -176,7 +176,6 @@ pub struct DesktopApp {
     pub(crate) render_messages: Rc<RefCell<Vec<RenderMessage>>>,
     pub(crate) snapshot_session: Option<SessionId>,
     pub(crate) following: bool,
-    pub(crate) last_bounds: Option<Bounds<Pixels>>,
     pub(crate) exit_prepared: bool,
 }
 
@@ -350,7 +349,6 @@ impl DesktopApp {
             render_messages: Rc::new(RefCell::new(Vec::new())),
             snapshot_session: None,
             following: true,
-            last_bounds: None,
             exit_prepared: false,
         };
         let weak = cx.weak_entity();
@@ -889,15 +887,13 @@ impl DesktopApp {
     }
 
     /// Persists config and stops the background runtime exactly once.
-    pub fn prepare_exit(&mut self, _cx: &mut App) {
+    pub fn prepare_exit(&mut self, window: &Window) {
         if self.exit_prepared {
             return;
         }
         self.exit_prepared = true;
         log::info!("开始正常退出流程");
-        if let Some(bounds) = self.last_bounds {
-            self.config.window = platform::state_from_bounds(bounds, &self.config.window);
-        }
+        self.config.window = platform::restore_state(window.window_bounds(), &self.config.window);
         self.config_writer.finish(&self.config);
         self.workspace.logs.clear();
         self.runtime.shutdown(DEFAULT_SHUTDOWN_TIMEOUT);

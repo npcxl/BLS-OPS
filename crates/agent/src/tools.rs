@@ -89,7 +89,7 @@ pub fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "server_info",
-                "description": "Bound SSH identity/status. For service listings use view=services. Work shows a service card, so summarize findings without duplicating the list. Investigate gaps using generic tools.",
+                "description": "Bound SSH identity/status. Use view=services for service listings. Work displays the observed list and grouped counts. Report only findings, gaps and next steps, without a second list/table. Investigate gaps with generic tools.",
                 "parameters": { "type": "object", "properties": {"view":{"type":"string","enum":["identity","services"]}} }
             }
         },

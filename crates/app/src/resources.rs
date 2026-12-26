@@ -13,7 +13,7 @@ else printf '\n::processes\n'; ps -eo pid=,comm=; fi
 if command -v docker >/dev/null; then
 printf '\n::containers\n'; docker ps -a --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Status}}'; fi"#;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
     pub server: ServerId,
     pub label: String,
@@ -21,7 +21,7 @@ pub(crate) struct Snapshot {
     pub count: usize,
     pub items: Vec<Observed>,
 }
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Observed {
     pub name: String,
     pub kind: String,
@@ -29,12 +29,14 @@ pub(crate) struct Observed {
     pub state: String,
     pub evidence: String,
 }
+mod digest;
+
 fn build_snapshot(
     server: ServerId,
     label: String,
     text: &str,
     partial: bool,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Snapshot> {
     let rows = entries(text);
     anyhow::ensure!(
         !rows.is_empty(),
@@ -47,7 +49,7 @@ fn build_snapshot(
         count: rows.len(),
         items: Vec::new(),
     };
-    for row in rows.into_iter().take(48) {
+    for row in rows {
         if row.id.len() > 180 || row.name.len() > 180 || row.state.len() > 60 {
             result.partial = true;
             continue;
@@ -61,20 +63,16 @@ fn build_snapshot(
                 &row.evidence.chars().take(260).collect::<String>(),
             ),
         });
-        if serde_json::to_string(&result)?.len() > 11_800 {
-            result.items.pop();
-            break;
-        }
     }
     result.partial |= result.count > result.items.len();
     anyhow::ensure!(!result.items.is_empty(), "没有可展示的有效服务记录");
-    Ok(serde_json::to_string(&result)?)
+    Ok(result)
 }
 
 pub(crate) async fn snapshot(
     ssh: &crate::server_service::ServerService,
     server: ServerId,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<rust_ops_agent::ToolOutcome> {
     let store = ssh.store.clone();
     let record = tokio::task::spawn_blocking(move || store.get_server(server))
         .await??
@@ -88,12 +86,13 @@ pub(crate) async fn snapshot(
     } else {
         &r.stdout
     };
-    build_snapshot(
+    let result = build_snapshot(
         server,
         format!("{} · {}", record.name, record.host),
         out,
         partial,
-    )
+    )?;
+    result.outcome()
 }
 
 #[derive(Debug)]
@@ -154,10 +153,17 @@ fn entries(text: &str) -> Vec<Row<'_>> {
             evidence: line,
         });
     }
-    out.sort_by_key(|row| match row.state {
-        "failed" | "dead" | "restarting" => 0,
-        "running" | "active" => 1,
-        _ => 2,
+    out.sort_by_key(|row| {
+        if needs_attention(row) {
+            0
+        } else {
+            match row.state {
+                "exited" | "stopped" if row.kind == "Docker" => 1,
+                "running" | "active" if row.kind == "Docker" => 2,
+                "running" | "active" => 3,
+                _ => 4,
+            }
+        }
     });
     out
 }
@@ -537,7 +543,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let snap: Snapshot = serde_json::from_str(&value).unwrap();
+        let snap = value;
         assert_eq!(snap.server, server);
         assert_eq!(snap.items[0].identity, "unknown-worker.service");
         assert_eq!(snap.items[0].state, "running");

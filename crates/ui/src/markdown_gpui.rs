@@ -25,19 +25,39 @@ pub fn markdown_view(p: &OpsPalette, text: &str) -> Div {
 /// Renders pre-parsed Markdown blocks; used by the virtualized message list so
 /// streaming or scrolling does not re-parse unchanged messages.
 pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label: &str) -> Div {
-    let mut column = div().flex().flex_col().gap(px(5.)).w_full();
+    let mut column = div().flex().flex_col().w_full().min_w(px(0.));
+    let mut previous = None;
     for (index, block) in blocks.iter().enumerate() {
+        if matches!(block, MarkdownBlock::Blank) {
+            continue;
+        }
+        if let Some(last) = previous {
+            let list_item = |v: &MarkdownBlock| {
+                matches!(v, MarkdownBlock::Bullet(_) | MarkdownBlock::Ordered { .. })
+            };
+            let gap = if list_item(last) && list_item(block) {
+                9.
+            } else if matches!(last, MarkdownBlock::Heading { .. }) {
+                10.
+            } else if matches!(block, MarkdownBlock::Heading { .. }) {
+                20.
+            } else {
+                16.
+            };
+            column = column.child(div().flex_none().h(p.text(gap)));
+        }
+        previous = Some(block);
         match block {
             MarkdownBlock::Heading { level, text } => {
                 let size = match level {
-                    1 => 21.0,
-                    2 => 17.5,
-                    _ => 15.5,
+                    1 => 18.0,
+                    2 => 15.5,
+                    _ => 14.5,
                 };
                 column = column.child(
                     inline_text(("md", index), p, text, size, p.fg)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .pt(px(4.)),
+                        .line_height(relative(1.6)),
                 );
             }
             MarkdownBlock::Bullet(text) => {
@@ -50,7 +70,10 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                         .gap(px(8.))
                         .child(
                             div()
-                                .pt(px(2.))
+                                .flex_none()
+                                .w(px(16.))
+                                .pl(px(5.))
+                                .line_height(relative(2.))
                                 .text_size(p.text(14.))
                                 .text_color(p.fg_subtle)
                                 .child("•"),
@@ -70,6 +93,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                             div()
                                 .flex_none()
                                 .min_w(px(18.))
+                                .line_height(relative(2.))
                                 .text_size(p.text(14.))
                                 .text_color(p.fg_subtle)
                                 .child(marker.clone()),
@@ -95,7 +119,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                 column = column.child(table_view(index, p, header, rows));
             }
             MarkdownBlock::Paragraph(text) => {
-                column = column.child(inline_text(("md", index), p, text, 14.5, p.fg));
+                column = column.child(inline_text(("md", index), p, text, 14., p.fg));
             }
             MarkdownBlock::Rule => {
                 column = column.child(div().h(px(1.)).w_full().bg(p.hairline).my(px(4.)));
@@ -229,7 +253,7 @@ fn inline_text(
         .w_full()
         .min_w(px(0.))
         .text_size(p.text(base))
-        .line_height(relative(1.68))
+        .line_height(relative(2.0))
         .text_color(color)
         .child(text)
 }

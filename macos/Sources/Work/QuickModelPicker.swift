@@ -52,7 +52,9 @@ struct QuickModelPicker: View {
         .onChange(of: query) { _, _ in index = 0 }
         Divider()
         if items.isEmpty {
-          Text("暂无匹配型号").foregroundStyle(.secondary).padding(.vertical, 14)
+          Text("暂无匹配型号")
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 80)
         } else {
           ScrollViewReader { reader in
             List(
@@ -104,6 +106,14 @@ struct QuickModelPicker: View {
             (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
           else { return .ignored }
           index = (index + (key.key == .downArrow ? 1 : -1) + items.count) % items.count
+          return .handled
+        }
+        .onKeyPress(.return, phases: .down) { event in
+          guard event.modifiers.isEmpty,
+            items.indices.contains(index),
+            !(NSApp.keyWindow?.firstResponder is NSTextView)
+          else { return .ignored }
+          pick(items[index])
           return .handled
         }
         .onExitCommand {

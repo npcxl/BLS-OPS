@@ -155,8 +155,22 @@ struct DatabaseView: View {
           }.buttonStyle(.plain)
         }
       } else if profile == .null {
-        ContentUnavailableView("请选择数据库", systemImage: "cylinder.split.1x2")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ContentUnavailableView {
+          Label(
+            profiles.isEmpty ? "尚未添加数据库连接" : "请选择数据库",
+            systemImage: "cylinder.split.1x2"
+          )
+        } description: {
+          if profiles.isEmpty {
+            Text("添加一个数据库连接即可查看对象或执行只读查询")
+          }
+        } actions: {
+          if profiles.isEmpty {
+            Button("添加数据库连接") { adding = true }
+              .buttonStyle(.borderedProminent)
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         if tab == "查询" || tab == "监听" {
           if redis {
@@ -178,7 +192,7 @@ struct DatabaseView: View {
               let sample = ([result.columns] + result.rows.prefix(10)).map {
                 $0.joined(separator: "\t")
               }.joined(separator: "\n")
-              store.appendDraft("请分析以下只读查询结果。\n" + String(sample.prefix(6000)))
+              store.reference(TextReference(kind: "命令输出", text: String(sample.prefix(6000))))
             }.disabled(result.rows.isEmpty || store.chat == nil)
           }
         } else if tab == "对象" {
@@ -205,6 +219,19 @@ struct DatabaseView: View {
               }
             }
           })
+        .overlay {
+          if result.columns.isEmpty && result.rows.isEmpty {
+            let emptyTitle =
+              tab == "历史"
+              ? "暂无查询历史"
+              : (tab == "对象" ? "暂无对象列表" : (tab == "监听" ? "开始监听后在此显示实时消息" : "执行查询后在此显示结果"))
+            ContentUnavailableView(
+              emptyTitle,
+              systemImage: tab == "历史" ? "clock" : (tab == "对象" ? "tablecells" : "tablecells.badge.ellipsis")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        }
         HStack {
           Text(result.note.isEmpty ? "\(result.rows.count) 行" : result.note).foregroundStyle(
             .secondary

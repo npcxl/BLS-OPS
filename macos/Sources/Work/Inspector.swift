@@ -288,16 +288,58 @@ struct Logs: View {
       }.pickerStyle(.menu).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
       HStack {
         TextField(log.kind == "file" ? "日志绝对路径" : "名称", text: $log.target)
+          .textFieldStyle(.roundedBorder)
           .multilineTextAlignment(.leading)
+          .onSubmit {
+            if log.streamID.isEmpty,
+              !log.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+              log.start()
+            }
+          }
         Button(log.streamID.isEmpty ? "跟踪" : "停止") {
           if log.streamID.isEmpty { log.start() } else { log.stop() }
         }
-        .disabled(log.target.isEmpty && log.streamID.isEmpty)
+        .disabled(
+          log.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && log.streamID.isEmpty
+        )
+        if !log.output.isEmpty {
+          Button("引用到对话", systemImage: "text.quote") {
+            store.reference(TextReference(kind: "命令输出", text: String(log.output.suffix(6000))))
+          }
+          .labelStyle(.iconOnly)
+          .help("引用日志输出到对话")
+          .disabled(store.chat == nil)
+          Button("清空", systemImage: "trash") {
+            log.output = ""
+          }
+          .labelStyle(.iconOnly)
+          .help("清空已加载日志")
+        }
       }
       ScrollView {
         Text(log.output).font(.caption.monospaced()).textSelection(.enabled).frame(
           maxWidth: .infinity, alignment: .leading)
-      }.defaultScrollAnchor(.bottom)
+      }
+      .defaultScrollAnchor(.bottom)
+      .overlay {
+        if log.output.isEmpty {
+          if log.streamID.isEmpty {
+            ContentUnavailableView(
+              "尚未跟踪日志",
+              systemImage: "doc.text.magnifyingglass",
+              description: Text("选择来源并输入路径或名称后点击「跟踪」")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          } else {
+            VStack(spacing: 8) {
+              ProgressView()
+              Text("正在等待日志输出…").font(.callout).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        }
+      }
     }.padding(12).onAppear {
       if scope == store.selected, let source = store.serviceLog, source.session == session,
         source.id != log.sourceID
@@ -333,6 +375,7 @@ struct BrowserPreview: View {
     VStack {
       HStack {
         TextField("https://", text: $address)
+          .textFieldStyle(.roundedBorder)
           .multilineTextAlignment(.leading)
           .onSubmit { navigate() }
         Button("打开", systemImage: "arrow.right") { navigate() }.labelStyle(.iconOnly).help("打开网址")
@@ -357,12 +400,14 @@ struct BrowserPreview: View {
     }
   }
   func navigate() {
-    guard let u = URL(string: address), ["https", "http"].contains(u.scheme?.lowercased()),
+    let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let u = URL(string: raw), ["https", "http"].contains(u.scheme?.lowercased()),
       u.host != nil, u.user == nil, u.password == nil
     else {
       invalid = true
       return
     }
+    address = raw
     invalid = false
     store.browserURLs[store.toolScope] = u
   }

@@ -85,6 +85,7 @@ import AppKit
       guard let value = item.representedObject as? String else { return }
       UserDefaults.standard.set(
         value, forKey: command == .appearance ? "appearance" : "replyLanguage")
+      if command == .appearance { applyWorkAppearance(value) }
     }
   }
 }

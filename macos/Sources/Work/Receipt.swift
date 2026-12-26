@@ -181,8 +181,9 @@ struct HistoryPanel: View {
       WorkSearchField(
         "查找消息、命令、输出和文件", text: $store.filter, focus: $focus, cancel: { store.history = false }
       ).onAppear { focus = true }
+      let matched = (store.chat?.turns ?? []).reversed().filter(matches)
       List {
-        ForEach((store.chat?.turns ?? []).reversed().filter(matches)) { turn in
+        ForEach(matched) { turn in
           VStack(alignment: .leading, spacing: 6) {
             HStack {
               Button(turn.prompt) {
@@ -197,6 +198,19 @@ struct HistoryPanel: View {
               TurnDetails(turn: turn).padding(.vertical, 9)
             }
           }.padding(.vertical, 6)
+        }
+      }
+      .scrollContentBackground(.hidden)
+      .overlay {
+        if matched.isEmpty {
+          Group {
+            if store.filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              ContentUnavailableView("当前对话暂无历史记录", systemImage: "clock")
+            } else {
+              ContentUnavailableView.search(text: store.filter)
+            }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       }
     }.padding(20).frame(width: 570, height: 490)

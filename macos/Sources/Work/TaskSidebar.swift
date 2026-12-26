@@ -129,7 +129,7 @@ struct WorkSettingsMenu: View {
       HStack(spacing: 8) {
         Label("设置", systemImage: "gearshape")
         Spacer()
-        Text("⌘,").font(.caption.monospaced()).foregroundStyle(.tertiary)
+        Text("⌘,").font(.caption.monospaced()).foregroundStyle(.secondary.opacity(0.75))
       }
       .padding(.horizontal, 10)
       .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
@@ -358,10 +358,20 @@ struct TaskSidebar: View {
       }.listStyle(.sidebar).scrollContentBackground(.hidden)
         .accessibilityLabel("会话列表")
         .overlay {
-          if ordered.isEmpty && store.sidebarFilter != .all {
-            VStack(spacing: 8) {
-              Text("当前筛选下没有对话").font(.callout).foregroundStyle(.secondary)
-              Button("查看全部") { store.sidebarFilter = .all }
+          if ordered.isEmpty {
+            if store.sidebarFilter != .all {
+              VStack(spacing: 8) {
+                Text("当前筛选下没有对话").font(.callout).foregroundStyle(.secondary)
+                Button("查看全部") { store.sidebarFilter = .all }
+              }
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.chats.isEmpty {
+              ContentUnavailableView(
+                "暂无历史对话",
+                systemImage: "bubble.left.and.bubble.right",
+                description: Text("点击上方「新聊天」开始")
+              )
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
           }
         }

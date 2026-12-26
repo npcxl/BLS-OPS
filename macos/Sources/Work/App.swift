@@ -393,8 +393,15 @@ struct SearchView: View {
           if items.indices.contains(i) { proxy.scrollTo(items[i].id) }
         }
         .overlay {
-          if !query.isEmpty && items.isEmpty {
-            ContentUnavailableView.search(text: query)
+          if items.isEmpty {
+            Group {
+              if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ContentUnavailableView("暂无可搜索内容", systemImage: "magnifyingglass")
+              } else {
+                ContentUnavailableView.search(text: query)
+              }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
         }
       }

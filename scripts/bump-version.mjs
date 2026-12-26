@@ -6,7 +6,8 @@
  *
  *   package.json  →  src-tauri/Cargo.toml (`[package] version`)
  *                 →  src-tauri/tauri.conf.json (`version`)
- *                 →  Cargo.lock (`ops-workbench` entry)
+ *                 →  crates/ops-core/Cargo.toml
+ *                 →  Cargo.lock (ops-workbench and ops-core)
  *                 →  pnpm-lock.yaml (nothing to do: the app is `private`)
  *
  * Usage:
@@ -87,7 +88,7 @@ function bumpCargoToml(source, version) {
   fail("no version field under [package] in src-tauri/Cargo.toml");
 }
 
-/* Cargo.lock: the `ops-workbench` package entry, which is our own crate. */
+/* Update one workspace package entry while preserving the file format. */
 function bumpCargoLock(source, version, name) {
   const eol = eolOf(source);
   const lines = source.split(/\r?\n/);

@@ -13,6 +13,7 @@ else
     cargo build --locked -p ops-ffi --release --target "$arch-apple-darwin"
   done
   xcrun lipo -create "${CARGO_TARGET_DIR:-target}"/{aarch64,x86_64}-apple-darwin/release/libops_ffi.a -output "$dest/libops_ffi.a"
-  xcrun lipo -verify_arch arm64 x86_64 "$dest/libops_ffi.a"
+  slices=" $(xcrun lipo -archs "$dest/libops_ffi.a") "
+  [[ "$slices" == *" arm64 "* && "$slices" == *" x86_64 "* ]]
 fi
 cp crates/ops-ffi/include/{ops.h,module.modulemap} "$dest/"

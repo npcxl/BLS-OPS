@@ -5,9 +5,9 @@ use std::{
     sync::RwLock,
 };
 
-pub type Event = extern "C" fn(usize, *const c_char, *const c_char);
-pub type Bytes = extern "C" fn(usize, *const c_char, *const u8, usize);
-pub type Native = extern "C" fn(usize, *const c_char, *const c_char) -> *mut c_char;
+pub type Event = extern "C" fn(*mut c_void, *const c_char, *const c_char);
+pub type Bytes = extern "C" fn(*mut c_void, *const c_char, *const u8, usize);
+pub type Native = extern "C" fn(*mut c_void, *const c_char, *const c_char) -> *mut c_char;
 
 #[derive(Default)]
 pub struct Callbacks {
@@ -21,7 +21,7 @@ impl EventSink for Callbacks {
         if let Some((f, ctx)) = self.event {
             let name = CString::new(topic).map_err(|e| e.to_string())?;
             let json = CString::new(payload.to_string()).map_err(|e| e.to_string())?;
-            f(ctx, name.as_ptr(), json.as_ptr());
+            f(ctx as *mut c_void, name.as_ptr(), json.as_ptr());
         }
         Ok(())
     }
@@ -32,7 +32,7 @@ impl EventSink for Callbacks {
         let Ok(key) = CString::new(id) else {
             return false;
         };
-        callback(ctx, key.as_ptr(), buf.as_ptr(), buf.len());
+        callback(ctx as *mut c_void, key.as_ptr(), buf.as_ptr(), buf.len());
         true
     }
 }
@@ -44,7 +44,7 @@ impl Callbacks {
     ) -> Result<T, String> {
         let (f, ctx) = self.native.read().unwrap().ok_or("Host unavailable")?;
         let result = f(
-            ctx,
+            ctx as *mut c_void,
             CString::new(action).unwrap().as_ptr(),
             CString::new(args.to_string()).unwrap().as_ptr(),
         );

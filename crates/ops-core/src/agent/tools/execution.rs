@@ -216,9 +216,9 @@ pub fn plan_tool_for_locale(
     lang: Lang,
 ) -> Result<PlannedTool, String> {
     let tool = name.trim();
-    /// 无法可靠解析的片段（只有 `run_shell` 会有）。
+    // 无法可靠解析的片段（只有 `run_shell` 会有）。
     let mut unknown: Option<String> = None;
-    /// 模型自述（目的 / 预期 / 只读还是改动）。
+    // 模型自述（目的 / 预期 / 只读还是改动）。
     let mut declared: Option<DeclaredOp> = None;
     let (call_name, risk, command, display, summary, timeout, path, impact, rollback, backup_path) =
         match tool {

@@ -359,6 +359,13 @@ pub const AGENT_OPERATIONS_SCHEMA_SQL: &str = agent_operations_schema_sql!();
 
 pub(crate) const SCHEMA_SQL: &str = concat!(
     r#"
+-- The Tauri client replaces its entire workspace table on sync. Native
+-- conversations use a different wire format and must survive that operation.
+CREATE TABLE IF NOT EXISTS native_workspaces (
+    id TEXT PRIMARY KEY NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS servers (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,

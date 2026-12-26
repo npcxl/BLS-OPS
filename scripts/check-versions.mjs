@@ -2,12 +2,12 @@
 /**
  * Single source of truth for the release version.
  *
- * A Tauri app carries its version in four places; if they drift, the updater
+ * The desktop workspace shares a release version. If copies drift, the updater
  * compares the wrong numbers (or refuses to update at all). The release
  * workflow runs this **before** building, so a forgotten bump fails fast.
  *
  * Usage:
- *   node scripts/check-versions.mjs                 # compare the four sources
+ *   node scripts/check-versions.mjs                 # compare the release versions
  *   EXPECTED_VERSION=0.1.1 node scripts/check-versions.mjs   # + git tag match
  *
  * Exits 1 with every mismatch listed; never tries to "fix" anything.
@@ -56,7 +56,9 @@ const sources = [
   ["package.json", pkg.version],
   ["src-tauri/Cargo.toml", cargoPackageVersion(cargoToml)],
   ["src-tauri/tauri.conf.json", conf.version],
-  ["Cargo.lock", cargoLockVersion(cargoLock, "ops-workbench")],
+  ["crates/ops-core/Cargo.toml", cargoPackageVersion(read("crates/ops-core/Cargo.toml"))],
+  ["Cargo.lock (ops-workbench)", cargoLockVersion(cargoLock, "ops-workbench")],
+  ["Cargo.lock (ops-core)", cargoLockVersion(cargoLock, "ops-core")],
 ];
 
 const errors = [];

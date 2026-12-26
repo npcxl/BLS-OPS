@@ -87,7 +87,7 @@ jobs:
   # `continue-on-error: true` 就变成必过门禁 —— 不需要改其它任何一行。
   # ---------------------------------------------------------------------------
   backend-macos:
-    name: Rust / macOS compile + unit (advisory)
+    name: Rust and native Work / macOS (advisory)
     runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 45
@@ -108,6 +108,18 @@ jobs:
       - name: Unit tests
         working-directory: src-tauri
         run: cargo test --workspace --lib
+
+      - name: Work SSH, PTY and scripted agent through the C ABI
+        run: cargo test --locked -p ops-workbench --test ssh_e2e native::work_round_trip
+
+      - name: Native Work Swift and Xcode smoke tests
+        run: |
+          macos/Scripts/build-rust.sh --debug
+          cd macos
+          swift test
+          xcodebuild -project BLSWork.xcodeproj -scheme BLSWork \
+            -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$RUNNER_TEMP/Work" \
+            -onlyUsePackageVersionsFromResolvedFile CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES test
 
       # 比 check 更有价值：link 一遍 WebView / AppKit 相关符号，能提前暴露
       # 只有 macOS 才需要的那部分（透明窗口、托盘、keyring）链接错误。

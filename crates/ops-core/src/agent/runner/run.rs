@@ -103,11 +103,11 @@ pub(crate) async fn run_loop(
     };
     // 已表态的操作：true = 允许过，false = 拒绝过；两种都不再第二次弹确认。
     let mut decided_ops: HashMap<String, bool> = HashMap::new();
-    /// 已经因为"看不懂"被打回给模型的命令（同一条只打回一次，第二次交用户）。
+    // 已经因为"看不懂"被打回给模型的命令（同一条只打回一次，第二次交用户）。
     let mut asked_unknown: HashSet<String> = HashSet::new();
-    /// 打回次数上限：模型每次都换个新写法时，不能无限打回（超出就直接问用户）。
+    // 打回次数上限：模型每次都换个新写法时，不能无限打回（超出就直接问用户）。
     let mut unknown_bounces: usize = 0;
-    /**
+    /*
      * 结果**不确定**的写操作（签名 → 发生时的轮次）。
      *
      * SSH 中断 / 超时会让"命令到底执行了没有"没有答案。这种写操作不能直接
@@ -115,7 +115,7 @@ pub(crate) async fn run_loop(
      * 避免同一次部署做两遍。
      */
     let mut uncertain_ops: HashMap<String, u32> = HashMap::new();
-    /// 最近一次**只读**操作成功的轮次：用于判断"不确定的写"之前是否已核对过。
+    // 最近一次**只读**操作成功的轮次：用于判断"不确定的写"之前是否已核对过。
     let mut read_ok_round: u32 = 0;
     // 用量归到**这个 taskId**：续跑时从上一段带过来，不重新从 0 开始。
     let goal = task_goal(&input.messages);
@@ -139,7 +139,7 @@ pub(crate) async fn run_loop(
      */
     let mut completed_ops: HashMap<String, (bool, String)> = HashMap::new();
     let mut op_attempts: HashMap<String, u32> = HashMap::new();
-    /** 上一次归档操作：目标 / 覆盖策略变了要写在新的确认卡上。 */
+    /* 上一次归档操作：目标 / 覆盖策略变了要写在新的确认卡上。 */
     let mut last_archive: Option<ArchiveOperation> = None;
     // 续跑：新步骤从历史步骤之后编号，不能把旧步骤按 index 覆盖。
     let mut next_index: u32 = input
@@ -150,15 +150,15 @@ pub(crate) async fn run_loop(
         .unwrap_or(0);
     let mut total_bytes: usize = 0;
     let mut delegated_children: usize = 0;
-    /// 改写后已催过验证的最大写步骤下标与总次数：同一批不来回拉扯，后续新写入仍能再催一次。
+    // 改写后已催过验证的最大写步骤下标与总次数：同一批不来回拉扯，后续新写入仍能再催一次。
     let mut verification_nudged_write: Option<u32> = None;
     let mut verification_nudges: u32 = 0;
-    /// 输出被截断（OutputLimit）时同轮最多自动纠偏重试 2 次，避免长任务前功尽弃。
+    // 输出被截断（OutputLimit）时同轮最多自动纠偏重试 2 次，避免长任务前功尽弃。
     let mut output_limit_retries: u32 = 0;
-    /// 计划尚有待执行步骤或模型只预告"我先去查"却没发工具调用时，最多自动续推 2 次。
+    // 计划尚有待执行步骤或模型只预告"我先去查"却没发工具调用时，最多自动续推 2 次。
     let mut continuation_nudges: u32 = 0;
     let mut last_batch_had_stop_signal = false;
-    /// 无轮数上限时防只读死循环：连续 3 轮请求与输出完全一致且无写入/新指令时停止。
+    // 无轮数上限时防只读死循环：连续 3 轮请求与输出完全一致且无写入/新指令时停止。
     let mut last_readonly_batch: Option<(Vec<(String, String)>, Vec<String>)> = None;
     let mut identical_readonly_batches: u32 = 0;
     let mut inventory = inventory::Inventory::default();

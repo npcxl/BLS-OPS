@@ -14,7 +14,6 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 encoding_rs = "0.8.35"
-keyring = "4.1.6"
 notify = "7"
 # 高性能数据库工作台（第二阶段）：原生 MySQL 协议驱动。
 #
@@ -100,3 +99,6 @@ rand = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring = "4.1.6"

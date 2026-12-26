@@ -7,6 +7,7 @@ pub(super) async fn run(
     _request: u64,
 ) -> Reply {
     match method {
+        "extreme_native_workspace_list" => encode(commands::extreme_native_workspace_list(state)),
         "extreme_native_workspace" => encode(commands::extreme_native_workspace(
             state,
             arg(args, "id")?,
@@ -217,7 +218,10 @@ pub(super) async fn run(
             ))
             .await,
         ),
-        "extreme_task_save" => encode(commands::extreme_task_save(state, arg(args, "task")?)),
+        "extreme_task_save" => encode(commands::extreme_native_checkpoint(
+            state,
+            arg(args, "task")?,
+        )),
         "extreme_task_list" => encode(commands::extreme_task_list(
             state,
             arg(args, "limit")?,

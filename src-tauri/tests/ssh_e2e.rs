@@ -867,3 +867,7 @@ async fn read_until(reader: &mut russh::ChannelReadHalf, needle: &str) -> String
 // ---------------------------------------------------------------------------
 
 include!("ssh_e2e/connections.rs");
+
+#[cfg(target_os = "macos")]
+#[path = "ssh_e2e/native.rs"]
+mod native;

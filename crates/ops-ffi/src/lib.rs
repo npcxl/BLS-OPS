@@ -7,14 +7,14 @@ use futures_util::FutureExt;
 use ops_core::{commands, db::AppDb, host::Host, state::AppState};
 use serde_json::{json, Value};
 use std::{
-    ffi::{c_char, CStr, CString},
+    ffi::{c_char, c_void, CStr, CString},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr,
     sync::Arc,
 };
 use tokio::{runtime::Runtime, sync::mpsc};
 
-type Done = extern "C" fn(usize, u64, bool, *mut c_char);
+type Done = extern "C" fn(*mut c_void, u64, bool, *mut c_char);
 type Reply = Result<Value, Value>;
 struct Completion {
     callback: Option<Done>,
@@ -27,7 +27,7 @@ impl Completion {
             let ok = result.is_ok();
             let text = result.unwrap_or_else(|e| e).to_string();
             f(
-                self.ctx,
+                self.ctx as *mut c_void,
                 self.id,
                 ok,
                 CString::new(text).unwrap().into_raw(),
@@ -123,13 +123,13 @@ fn start(
 pub unsafe extern "C" fn ops_runtime_init(
     dir: *const c_char,
     cb: Option<Event>,
-    ctx: usize,
+    ctx: *mut c_void,
 ) -> *mut RuntimeHandle {
     catch_unwind(|| {
         let Some(dir) = (unsafe { copy_text(dir) }).filter(|s| !s.is_empty()) else {
             return ptr::null_mut();
         };
-        match start(dir, cb, ctx) {
+        match start(dir, cb, ctx as usize) {
             Ok(rt) => Box::into_raw(Box::new(rt)),
             Err(e) => {
                 eprintln!("ops_runtime_init: {e}");
@@ -164,7 +164,7 @@ pub unsafe extern "C" fn ops_invoke(
     args: *const c_char,
     id: u64,
     cb: Option<Done>,
-    ctx: usize,
+    ctx: *mut c_void,
 ) -> bool {
     let (Some(rt), Some(method), Some(args), Some(f)) = (
         unsafe { handle.as_ref() },
@@ -178,7 +178,7 @@ pub unsafe extern "C" fn ops_invoke(
     let host = rt.host.clone();
     let mut completion = Completion {
         callback: Some(f),
-        ctx,
+        ctx: ctx as usize,
         id,
     };
     rt.runtime.spawn(async move {
@@ -202,10 +202,10 @@ pub unsafe extern "C" fn ops_invoke(
 pub unsafe extern "C" fn ops_set_bytes_callback(
     handle: *mut RuntimeHandle,
     cb: Option<Bytes>,
-    ctx: usize,
+    ctx: *mut c_void,
 ) {
     if let Some(rt) = unsafe { handle.as_ref() } {
-        *rt.callbacks.bytes.write().unwrap() = cb.map(|f| (f, ctx))
+        *rt.callbacks.bytes.write().unwrap() = cb.map(|f| (f, ctx as usize))
     }
 }
 /// # Safety
@@ -214,10 +214,10 @@ pub unsafe extern "C" fn ops_set_bytes_callback(
 pub unsafe extern "C" fn ops_set_host_callback(
     handle: *mut RuntimeHandle,
     cb: Option<Native>,
-    ctx: usize,
+    ctx: *mut c_void,
 ) {
     if let Some(rt) = unsafe { handle.as_ref() } {
-        *rt.callbacks.native.write().unwrap() = cb.map(|f| (f, ctx))
+        *rt.callbacks.native.write().unwrap() = cb.map(|f| (f, ctx as usize))
     }
 }
 /// # Safety

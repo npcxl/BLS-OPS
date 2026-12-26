@@ -101,7 +101,7 @@ impl DesktopApp {
     }
 
     pub(crate) fn delete_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        if self.chat.active_for(id).is_some() {
+        if self.chat.active_for(id).is_some() || self.scheduling(id) {
             return;
         }
         let workspace_id = self.chat.workspace_id;
@@ -196,7 +196,7 @@ impl DesktopApp {
         if content.is_empty() {
             return;
         }
-        if self.schedule_draft(&content, window, cx) {
+        if self.schedule_from_chat(&content, window, cx) {
             return;
         }
         if let Some((name, text)) = self

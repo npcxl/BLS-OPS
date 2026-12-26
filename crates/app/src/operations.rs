@@ -2,6 +2,8 @@
 pub(crate) use crate::job_store::Page;
 #[path = "job_drafts.rs"]
 mod drafts;
+#[path = "schedule/mod.rs"]
+pub(crate) mod schedule;
 use crate::{
     gpui_app::{run_background, DesktopApp},
     job_store::{self, Job},
@@ -13,7 +15,7 @@ use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Entity, FontWei
 use rust_ops_agent::{run_agent, AgentObserver, PermissionMode};
 use rust_ops_ai::{AiClientConfig, ChatTurn, OpenAiClient};
 use rust_ops_common::{
-    events::{AgentToolStep, NoticeLevel},
+    events::{AgentToolStatus, AgentToolStep, NoticeLevel},
     ids::ServerId,
 };
 use rust_ops_ui::{
@@ -35,10 +37,38 @@ tail -n 3000 /var/log/nginx/access.log | awk '{if($9>=500 && $9<600)e++;if($9==4
 else printf '无法读取 Nginx 日志\n'; fi
 printf '\n文件系统\n'; df -hP -x tmpfs -x devtmpfs | head -15"#;
 
-struct Observer;
+#[derive(Default)]
+struct Observer {
+    success: usize,
+    failed: usize,
+}
+impl Observer {
+    fn report(self, content: String) -> Result<String> {
+        ensure!(
+            self.success > 0,
+            "没有取得可核实的巡检结果（{} 项检查失败），请检查连接、权限和模型工具支持",
+            self.failed
+        );
+        ensure!(!content.trim().is_empty(), "AI 未返回报告");
+        if self.failed > 0 {
+            Ok(format!(
+                "部分检查失败 · {} 项成功，{} 项失败\n{content}",
+                self.success, self.failed
+            ))
+        } else {
+            Ok(content)
+        }
+    }
+}
 impl AgentObserver for Observer {
     fn on_delta(&mut self, _: &str) {}
-    fn on_step(&mut self, _: &AgentToolStep) {}
+    fn on_step(&mut self, step: &AgentToolStep) {
+        match step.status {
+            AgentToolStatus::Succeeded => self.success += 1,
+            AgentToolStatus::Failed => self.failed += 1,
+            AgentToolStatus::Running => {}
+        }
+    }
 }
 
 async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
@@ -99,23 +129,25 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
         gate: None,
     };
     let cancel = CancellationToken::new();
+    let mut observer = Observer::default();
+    let prompt=format!("这是已到执行时间的只读巡检。请立即用只读工具核实，按证据给出结果和未检查项。不要创建任务、安排定时或修改服务器。原始要求如下。\n{}",j.prompt);
     let response = tokio::time::timeout(
         Duration::from_secs(600),
         run_agent(
             &client,
             &executor,
             PermissionMode::ReadOnly,
-            vec![ChatTurn::new("user", &j.prompt)],
+            vec![ChatTurn::new("user", &prompt)],
             &cancel,
-            &mut Observer,
+            &mut observer,
         ),
     )
     .await??;
-    ensure!(!response.content.trim().is_empty(), "AI 未返回报告");
-    Ok(response.content)
+    observer.report(response.content)
 }
 
 pub struct Jobs {
+    conversation: schedule::Conversation,
     loaded: bool,
     started: bool,
     items: Vec<Job>,
@@ -131,6 +163,8 @@ pub struct Jobs {
     pub(crate) src: Entity<TextInput>,
     pub(crate) dst: Entity<TextInput>,
     preparing: bool,
+    saving: bool,
+    baseline: Option<Job>,
     review: Option<(ServerId, crate::publication::Publication)>,
     details: Option<String>,
     deleting: Option<String>,
@@ -142,6 +176,7 @@ impl Jobs {
             cx.new(|cx| TextInput::new(placeholder, false, p.fg.into(), p.text(13.), cx))
         };
         Self {
+            conversation: Default::default(),
             loaded: false,
             started: false,
             items: vec![],
@@ -157,6 +192,8 @@ impl Jobs {
             src: field("待发布的 HTML 文件路径"),
             dst: field("已有线上 HTML 文件路径"),
             preparing: false,
+            saving: false,
+            baseline: None,
             review: None,
             details: None,
             deleting: None,
@@ -188,6 +225,7 @@ impl DesktopApp {
                 }
                 Err(e) => jobs.error = Some(e.to_string()),
             }
+            a.refresh_schedule_cards();
         });
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -252,14 +290,17 @@ impl DesktopApp {
                         Err(e) => {
                             old.enabled = false;
                             old.failed = true;
+                            old.report = e.to_string();
                             jobs.error = Some(e.to_string());
                         }
                     }
                 }
+                a.refresh_schedule_cards();
                 cx.notify()
             });
         })
         .detach();
+        self.refresh_schedule_cards();
         cx.notify();
     }
     fn store_job(&mut self, job: Job, remove: bool, cx: &mut Context<Self>) {
@@ -268,32 +309,47 @@ impl DesktopApp {
         if !jobs.loaded || !jobs.busy.insert(id.clone()) {
             return;
         }
+        let from_form = jobs.editing.is_some();
+        if from_form {
+            jobs.saving = true
+        }
+        let before = if from_form {
+            jobs.baseline.clone()
+        } else {
+            jobs.items.iter().find(|j| j.id == id).cloned()
+        };
         let path = self.paths.config_file("jobs.db");
         let item = job.clone();
         run_background(
             cx,
             async move {
                 if remove {
-                    job_store::remove(&path, &item.id)
+                    job_store::remove(&path, &item)
                 } else {
-                    job_store::save(&path, &item)
+                    job_store::save(&path, &item, before.as_ref())
                 }
             },
             move |a, r, _| {
                 let jobs = &mut a.workspace.native.jobs;
                 jobs.busy.remove(&id);
                 jobs.deleting = None;
+                if from_form {
+                    jobs.saving = false;
+                }
                 match r {
                     Ok(()) => {
                         jobs.items.retain(|j| j.id != id);
                         if !remove {
                             jobs.items.insert(0, job);
                         }
-                        jobs.editing = None;
+                        if from_form {
+                            jobs.editing = None;
+                        }
                         jobs.error = None;
                     }
                     Err(e) => jobs.error = Some(e.to_string()),
                 }
+                a.refresh_schedule_cards();
             },
         );
         cx.notify()
@@ -301,6 +357,10 @@ impl DesktopApp {
     fn job_form(&mut self, page: Page, old: Option<Job>, w: &mut Window, cx: &mut Context<Self>) {
         let jobs = &mut self.workspace.native.jobs;
         let sec = page == Page::Security;
+        if jobs.saving {
+            return;
+        }
+        jobs.baseline = old.clone();
         jobs.editing = Some(old.as_ref().map(|j| j.id.clone()).unwrap_or_default());
         jobs.error = None;
         jobs.target = old
@@ -363,6 +423,9 @@ impl DesktopApp {
     }
     fn save_job(&mut self, page: Page, cx: &mut Context<Self>) {
         let state = &self.workspace.native.jobs;
+        if state.saving || state.preparing || state.editing.is_none() {
+            return;
+        }
         let make = || -> Result<Job> {
             let target = state
                 .target
@@ -607,6 +670,9 @@ impl DesktopApp {
                             .id("cancel")
                             .child("取消")
                             .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                if a.workspace.native.jobs.saving {
+                                    return;
+                                }
                                 a.workspace.native.jobs.editing = None;
                                 cx.notify()
                             })),
@@ -614,7 +680,9 @@ impl DesktopApp {
                     .child(
                         button(&p, ButtonKind::Primary)
                             .id("save-job")
-                            .child(if jobs.publish {
+                            .child(if jobs.saving {
+                                "正在保存…"
+                            } else if jobs.publish {
                                 if jobs.preparing {
                                     "核对中…"
                                 } else if jobs.reviewed(cx).is_some() {
@@ -656,7 +724,13 @@ impl DesktopApp {
                     })),
             )
         }
-        for j in jobs.items.iter().filter(|j| j.page == page) {
+        let mut visible = jobs
+            .items
+            .iter()
+            .filter(|j| j.page == page)
+            .collect::<Vec<_>>();
+        visible.sort_by_key(|j| jobs.details.as_ref() != Some(&j.id));
+        for j in visible {
             let busy = jobs.busy.contains(&j.id);
             let target = self
                 .servers
@@ -718,14 +792,19 @@ impl DesktopApp {
                         )),
                 );
             if let Some(plan) = &j.publication {
-                card = card.child(
-                    div()
-                        .text_size(p.text(12.))
-                        .text_color(p.fg_muted)
-                        .child(format!("HTML · {} → {}", plan.source, plan.destination)),
-                )
+                card = card.child(div().text_size(p.text(12.)).text_color(p.fg_muted).child(
+                    format!(
+                        "HTML · {} → {}",
+                        if plan.test_id.is_some() {
+                            "内置测试页"
+                        } else {
+                            &plan.source
+                        },
+                        plan.destination
+                    ),
+                ))
             }
-            if jobs.details.as_ref() == Some(&j.id) {
+            if jobs.details.as_ref() == Some(&j.id) && !j.report.is_empty() {
                 card = card.child(
                     div()
                         .bg(p.hover)
@@ -752,6 +831,10 @@ impl DesktopApp {
                 ] {
                     if (j.publication.is_some()
                         && (action == "run" || (action == "toggle" && !j.enabled)))
+                        || (action == "edit"
+                            && j.publication
+                                .as_ref()
+                                .is_some_and(|p| p.test_id.is_some() || p.verify_url.is_some()))
                         || (action == "details" && j.report.is_empty())
                         || (action == "toggle" && j.every == 0 && j.updated > 0)
                     {

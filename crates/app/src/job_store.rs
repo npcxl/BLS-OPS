@@ -70,11 +70,17 @@ impl Job {
             publication: None,
         })
     }
+    pub fn retryable(&self) -> bool {
+        self.failed
+            && self.updated > 0
+            && self.publication.is_none()
+            && (self.enabled || self.every == 0)
+    }
     pub fn due(&self, now: i64) -> bool {
         self.enabled && self.next <= now
     }
 }
-fn db(path: &Path) -> Result<Connection> {
+pub(crate) fn db(path: &Path) -> Result<Connection> {
     let c = Connection::open(path)?;
     c.busy_timeout(std::time::Duration::from_secs(3))?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,data TEXT NOT NULL,claimed INTEGER NOT NULL DEFAULT 0)")?;
@@ -96,14 +102,31 @@ pub fn list(path: &Path) -> Result<Vec<Job>> {
     }
     Ok(out)
 }
-pub fn save(path: &Path, j: &Job) -> Result<()> {
-    let changed=db(path)?.execute("INSERT INTO jobs(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE jobs.claimed=0",params![j.id,serde_json::to_string(j)?])?;
-    ensure!(changed == 1, "该任务正在运行或上一次执行结果待核实");
+pub fn save(path: &Path, j: &Job, before: Option<&Job>) -> Result<()> {
+    let db = db(path)?;
+    let value = serde_json::to_string(j)?;
+    let changed = match before {
+        None => db.execute(
+            "INSERT INTO jobs(id,data) VALUES(?,?) ON CONFLICT(id) DO NOTHING",
+            params![j.id, value],
+        )?,
+        Some(old) => {
+            ensure!(j.id == old.id, "任务标识已变化");
+            db.execute(
+                "UPDATE jobs SET data=? WHERE id=? AND data=? AND claimed=0",
+                params![value, j.id, serde_json::to_string(old)?],
+            )?
+        }
+    };
+    ensure!(changed == 1, "任务已变动或正在执行，请重新打开后核对");
     Ok(())
 }
-pub fn remove(path: &Path, id: &str) -> Result<()> {
+pub fn remove(path: &Path, job: &Job) -> Result<()> {
     ensure!(
-        db(path)?.execute("DELETE FROM jobs WHERE id=? AND claimed=0", [id])? == 1,
+        db(path)?.execute(
+            "DELETE FROM jobs WHERE id=? AND data=? AND claimed=0",
+            params![job.id, serde_json::to_string(job)?]
+        )? == 1,
         "未删除，任务正在运行或已被修改"
     );
     Ok(())
@@ -116,6 +139,14 @@ pub fn claim(path: &Path, j: &Job) -> Result<()> {
     ensure!(n == 1, "任务已被另一个窗口修改或领取，请重新加载");
     Ok(())
 }
+// Anchor periodic work to the plan. Finishing late skips missed slots rather
+// than repeatedly firing or adding run time to every future interval.
+fn next_slot(first: i64, period: i64, now: i64) -> i64 {
+    if first > now {
+        return first;
+    }
+    now.saturating_add(period - now.saturating_sub(first).rem_euclid(period))
+}
 pub fn finish(path: &Path, mut j: Job, result: Result<String>) -> Result<Job> {
     let now = Utc::now().timestamp();
     j.failed = result.is_err();
@@ -125,9 +156,9 @@ pub fn finish(path: &Path, mut j: Job, result: Result<String>) -> Result<Job> {
         .chars()
         .take(16000)
         .collect();
-    j.enabled = j.every > 0;
+    j.enabled = j.enabled && j.every > 0;
     if j.enabled {
-        j.next = now + j.every
+        j.next = next_slot(j.next, j.every, now)
     }
     let n = db(path)?.execute(
         "UPDATE jobs SET data=?,claimed=0 WHERE id=? AND claimed=1",
@@ -154,15 +185,71 @@ mod tests {
             false,
         )
         .unwrap();
-        save(&path, &j).unwrap();
+        save(&path, &j, None).unwrap();
         claim(&path, &j).unwrap();
         assert!(claim(&path, &j).is_err());
-        assert!(remove(&path, &j.id).is_err());
+        assert!(remove(&path, &j).is_err());
         assert!(!list(&path).unwrap()[0].enabled);
         let done = finish(&path, j.clone(), Ok("complete".into())).unwrap();
         assert!(!done.enabled);
         assert!(claim(&path, &j).is_err());
         assert_eq!(list(&path).unwrap()[0].report, "complete");
+    }
+    #[test]
+    fn repeating_jobs_preserve_the_planned_time() {
+        assert_eq!(next_slot(100, 60, 142), 160);
+        assert_eq!(next_slot(100, 60, 293), 340);
+        assert_eq!(next_slot(100, 60, 220), 280);
+        assert_eq!(next_slot(100, 60, 80), 100);
+    }
+    #[test]
+    fn stale_editor_cannot_overwrite_a_report_or_recreate_a_deleted_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.db");
+        let first = Job::new(
+            Page::Automation,
+            ServerId::new(),
+            "a".into(),
+            String::new(),
+            2,
+            5,
+            false,
+        )
+        .unwrap();
+        save(&path, &first, None).unwrap();
+        let mut paused = first.clone();
+        paused.enabled = false;
+        save(&path, &paused, Some(&first)).unwrap();
+        assert!(save(&path, &first, Some(&first)).is_err());
+        assert!(remove(&path, &first).is_err());
+        remove(&path, &paused).unwrap();
+        assert!(save(&path, &first, Some(&paused)).is_err());
+        assert!(list(&path).unwrap().is_empty());
+    }
+    #[test]
+    fn retry_only_known_read_only_failures_and_keep_paused_jobs_paused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("jobs.db");
+        let mut j = Job::new(
+            Page::Automation,
+            ServerId::new(),
+            "检查磁盘".into(),
+            String::new(),
+            0,
+            0,
+            false,
+        )
+        .unwrap();
+        j.failed = true;
+        assert!(!j.retryable());
+        j.updated = 1;
+        assert!(j.retryable());
+        j.every = 600;
+        j.enabled = false;
+        assert!(!j.retryable());
+        save(&path, &j, None).unwrap();
+        claim(&path, &j).unwrap();
+        assert!(!finish(&path, j, Ok("检查完成".into())).unwrap().enabled);
     }
     #[test]
     fn rejects_negative_schedule() {

@@ -1,4 +1,5 @@
-//! Explicit one-time HTML publication between two existing files on the same SSH host.
+//! One-time HTML publication on an existing, trusted SSH connection.
+mod site;
 use crate::server_service::{server_session_key, ServerService};
 use anyhow::{bail, ensure, Context, Result};
 use rust_ops_common::ids::ServerId;
@@ -12,22 +13,47 @@ pub struct Publication {
     pub version: String,
     pub previous: String,
     endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_url: Option<String>,
 }
-fn validate(src: &str, dst: &str) -> Result<()> {
+pub(crate) fn normalize_url(raw: &str) -> Result<String> {
+    Ok(site::address(raw)?.to_string())
+}
+pub(crate) fn validate(src: &str, dst: &str) -> Result<()> {
     ensure!(src != dst, "源文件和目标文件不能相同");
-    for path in [src, dst] {
-        ensure!(
-            path.starts_with('/')
-                && path.to_ascii_lowercase().ends_with(".html")
-                && !path.chars().any(|c| c.is_control() || c == '\\')
-                && path
-                    .split('/')
-                    .skip(1)
-                    .all(|part| !matches!(part, "" | "." | "..")),
-            "请填写远端 .html 文件的完整绝对路径，不支持相对路径"
-        );
-    }
+    validate_target(src)?;
+    validate_target(dst)
+}
+pub(crate) fn validate_target(path: &str) -> Result<()> {
+    ensure!(
+        path.starts_with('/')
+            && path.to_ascii_lowercase().ends_with(".html")
+            && !path.chars().any(|c| c.is_control() || c == '\\')
+            && path
+                .split('/')
+                .skip(1)
+                .all(|part| !matches!(part, "" | "." | "..")),
+        "请填写远端 .html 文件的完整绝对路径，不支持相对路径"
+    );
     Ok(())
+}
+async fn candidate(
+    ssh: &ServerService,
+    id: ServerId,
+    src: &str,
+    marker: Option<&str>,
+) -> Result<String> {
+    let html = match marker {
+        Some(marker) => site::test_page(marker)?,
+        None => snapshot(ssh, id, src)
+            .await?
+            .content
+            .context("文件内容为空")?,
+    };
+    check_markup(&html)?;
+    Ok(html)
 }
 fn check_markup(text: &str) -> Result<()> {
     let t = text.to_ascii_lowercase();
@@ -68,25 +94,54 @@ async fn snapshot(ssh: &ServerService, id: ServerId, path: &str) -> Result<Remot
 }
 impl Publication {
     pub async fn prepare(ssh: &ServerService, id: ServerId, src: &str, dst: &str) -> Result<Self> {
-        validate(src, dst)?;
+        Self::preview(ssh, id, src, dst, None, None).await
+    }
+    pub async fn preview(
+        ssh: &ServerService,
+        id: ServerId,
+        src: &str,
+        dst: &str,
+        test_id: Option<String>,
+        verify_url: Option<String>,
+    ) -> Result<Self> {
+        if test_id.is_some() {
+            ensure!(src.is_empty(), "请在测试页和源文件中选择一项");
+            validate_target(dst)?
+        } else {
+            validate(src, dst)?
+        }
+        let verify_url = verify_url
+            .as_deref()
+            .map(site::address)
+            .transpose()?
+            .map(|url| url.to_string());
         let endpoint = endpoint(ssh, id).await?;
         let original = snapshot(ssh, id, dst).await?;
-        let candidate = snapshot(ssh, id, src).await?;
-        check_markup(candidate.content.as_deref().unwrap_or_default())?;
+        let html = candidate(ssh, id, src, test_id.as_deref()).await?;
+        let version = site::digest(&html);
         ensure!(
-            original.version.sha256 != candidate.version.sha256,
+            original.version.sha256 != version,
             "文件内容已一致，无需发布"
         );
         Ok(Self {
             source: src.to_owned(),
             destination: dst.to_owned(),
-            version: candidate.version.sha256,
+            version,
             previous: original.version.sha256,
             endpoint,
+            test_id,
+            verify_url,
         })
     }
     pub async fn publish(&self, ssh: &ServerService, id: ServerId) -> Result<String> {
-        validate(&self.source, &self.destination)?;
+        if self.test_id.is_some() {
+            validate_target(&self.destination)?
+        } else {
+            validate(&self.source, &self.destination)?
+        }
+        if let Some(url) = &self.verify_url {
+            site::address(url)?;
+        }
         ensure!(
             endpoint(ssh, id).await? == self.endpoint,
             "服务器身份或账户已改变，请重新核对"
@@ -102,19 +157,17 @@ impl Publication {
             "目标目录已变化，已停止发布"
         );
         let old = snapshot(ssh, id, &self.destination).await?;
-        let new = snapshot(ssh, id, &self.source).await?;
+        let html = candidate(ssh, id, &self.source, self.test_id.as_deref()).await?;
         ensure!(
-            new.version.sha256 == self.version && old.version.sha256 == self.previous,
+            site::digest(&html) == self.version && old.version.sha256 == self.previous,
             "文件版本与预览不一致，未替换目标"
         );
-        let html = new.content.as_deref().context("文件内容为空")?;
-        check_markup(html)?;
         ensure!(
             endpoint(ssh, id).await? == self.endpoint,
             "服务器身份或账户已改变，请重新核对"
         );
         match folder
-            .save_edit(name, &old.version, html, || Ok(()))
+            .save_edit(name, &old.version, &html, || Ok(()))
             .await?
         {
             EditResult::Saved { file, backup } => {
@@ -122,8 +175,12 @@ impl Publication {
                     file.version.sha256 == self.version,
                     "回读版本不一致，请检查备份 {backup}"
                 );
+                let report = match &self.verify_url {
+                    Some(url) => site::verify(&folder, name, &old, &file, &backup, url).await?,
+                    None => "未指定网页地址，未验证网站 HTTP 响应".to_string(),
+                };
                 Ok(format!(
-                    "已替换并通过 SFTP 回读核验\n{}\nSHA-256 {}\n保留备份 {}\n未验证网站 HTTP 响应",
+                    "已替换并通过 SFTP 回读核验\n{}\nSHA-256 {}\n保留备份 {}\n{report}",
                     file.path, self.version, backup
                 ))
             }

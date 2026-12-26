@@ -52,7 +52,7 @@ pub(crate) struct RenderMessage {
 
 impl RenderMessage {
     fn is_user(&self) -> bool {
-        self.role == "user"
+        matches!(self.role.as_str(), "user" | "work_request")
     }
 }
 
@@ -223,6 +223,9 @@ impl DesktopApp {
                     })
                     .unwrap_or_default();
                 match item {
+                    Some(message) if message.role == "work_plan" => {
+                        crate::operations::schedule::render(&p, &message, owner.clone(), cx)
+                    }
                     Some(message) => render_message_item(
                         &p,
                         lang,

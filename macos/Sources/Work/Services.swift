@@ -253,6 +253,14 @@ struct ServiceInspector: View {
         let info = ServiceFacts(value)
         let details = panel.details[key] ?? .null
         VStack(alignment: .leading, spacing: 12) {
+          Button {
+            panel.selectedID = nil
+          } label: {
+            Label("返回全部服务", systemImage: "chevron.left")
+              .font(.callout)
+          }
+          .buttonStyle(.borderless)
+          .foregroundStyle(.secondary)
           Label(value["name"].text, systemImage: "server.rack").font(.headline)
           Text(
             value["serverName"].text + " · "
@@ -329,7 +337,7 @@ struct ServiceInspector: View {
                   store.inspect(.files)
                 }.labelStyle(.iconOnly).help("打开所在目录")
               }
-              Button("复制路径", systemImage: "doc.on.doc") { copyText(path) }.labelStyle(.iconOnly)
+              Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }.labelStyle(.iconOnly)
                 .help("复制路径")
             }
           }
@@ -364,7 +372,7 @@ struct ServiceInspector: View {
                             store.inspect(.files)
                           }.labelStyle(.iconOnly).help("打开所在目录")
                         }
-                        Button("复制路径", systemImage: "doc.on.doc") { copyText(path) }.labelStyle(
+                        Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }.labelStyle(
                           .iconOnly
                         ).help("复制路径")
                       }
@@ -376,7 +384,7 @@ struct ServiceInspector: View {
                           if config["redacted"].flag { Text("已脱敏").foregroundStyle(.secondary) }
                           Spacer()
                           Button("复制内容", systemImage: "doc.on.doc") {
-                            copyText(config["content"].text)
+                            store.copyInChat(config["content"].text)
                           }.controlSize(.small)
                         }
                         ScrollView([.horizontal, .vertical]) {

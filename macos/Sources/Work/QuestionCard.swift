@@ -219,9 +219,16 @@ struct QuestionCard: View {
             ) { choose(i) }
             .controlSize(.large).focused($focusedOption, equals: i)
             if !other && i < 9 {
-              Text("\(i+1)").font(.body.monospacedDigit())
-                .frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
-                .onTapGesture { choose(i) }.accessibilityHidden(true)
+              Button {
+                choose(i)
+              } label: {
+                Text("\(i+1)")
+                  .font(.caption.monospacedDigit().weight(.medium))
+                  .foregroundStyle(.secondary)
+                  .frame(minWidth: 24, minHeight: 24)
+              }
+              .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 6, fillOpacity: 0.05, hoverFillOpacity: 0.10))
+              .accessibilityHidden(true)
             }
           }
           if other && draft.customActive {
@@ -236,7 +243,7 @@ struct QuestionCard: View {
               }
               .padding(.leading, 22).padding(.trailing, 4).padding(.bottom, 4)
             if !draft.custom.isEmpty && draft.answer.isEmpty {
-              Text("请输入有效内容").font(.callout).foregroundStyle(.primary).padding(.leading, 22)
+              Text("请输入有效内容").font(.callout).foregroundStyle(.orange).padding(.leading, 22)
             }
           }
         }.id(i)

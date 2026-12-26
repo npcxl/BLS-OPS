@@ -17,6 +17,8 @@ struct WorkPanes: View {
   @Bindable var store: Workspace
   @AppStorage("work.paneWidth") private var preferred: Double = 370
   @State private var origin: CGFloat?
+  @State private var hoveringDivider = false
+  @State private var draggingDivider = false
   var body: some View {
     GeometryReader { area in
       let layout = WorkLayout(preferred: preferred, available: area.size.width)
@@ -35,7 +37,14 @@ struct WorkPanes: View {
             .overlay(alignment: .leading) {
               if !full {
                 // An overlay alone gives Divider no stack axis, so it draws horizontally.
-                HStack(spacing: 0) { Divider() }
+                HStack(spacing: 0) {
+                  Divider()
+                  Rectangle()
+                    .fill(
+                      Color.accentColor.opacity(
+                        draggingDivider ? 0.55 : (hoveringDivider ? 0.30 : 0)))
+                    .frame(width: 2)
+                }
                   .frame(width: 7, alignment: .leading)
                   .contentShape(Rectangle())
                   .accessibilityElement()
@@ -46,13 +55,31 @@ struct WorkPanes: View {
                     preferred = WorkLayout(preferred: next, available: area.size.width).actual
                   }
                   .onHover { inside in
-                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    if inside && !hoveringDivider {
+                      hoveringDivider = true
+                      NSCursor.resizeLeftRight.push()
+                    } else if !inside && hoveringDivider {
+                      hoveringDivider = false
+                      NSCursor.pop()
+                    }
+                  }
+                  .onDisappear {
+                    if hoveringDivider {
+                      hoveringDivider = false
+                      NSCursor.pop()
+                    }
+                    draggingDivider = false
+                    origin = nil
                   }
                   .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { event in
                       if origin == nil { origin = layout.actual }
+                      draggingDivider = true
                       preferred = max(300, (origin ?? layout.actual) - event.translation.width)
-                    }.onEnded { _ in origin = nil })
+                    }.onEnded { _ in
+                      origin = nil
+                      draggingDivider = false
+                    })
               }
             }
         }
@@ -261,7 +288,7 @@ struct ConversationHeader: View {
             .help("打开右栏  ⌥⌘I")
         }
       }
-      .buttonStyle(.borderless)
+      .buttonStyle(WorkHoverIconButtonStyle())
       .foregroundStyle(.secondary)
     }.font(.body)
   }

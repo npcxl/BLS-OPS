@@ -57,6 +57,8 @@ struct AntigravityReferenceChip: View {
   let expanded: Bool
   let onToggle: () -> Void
   let onRemove: () -> Void
+  @State private var hovering = false
+  @State private var copied = false
 
   private var iconName: String {
     switch item.kind {
@@ -128,15 +130,26 @@ struct AntigravityReferenceChip: View {
 
         if expanded {
           Spacer(minLength: 6)
+          Button(copied ? "已复制" : "复制原文", systemImage: copied ? "checkmark" : "doc.on.doc") {
+            copyText(item.text)
+            copied = true
+            Task { @MainActor in
+              try? await Task.sleep(for: .seconds(2))
+              copied = false
+            }
+          }
+          .labelStyle(.iconOnly)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 20, height: 20, cornerRadius: 5))
+          .font(.system(size: 10, weight: .medium))
+          .foregroundStyle(copied ? Color.accentColor : .secondary)
+          .help(copied ? "已复制" : "复制引用内容")
         }
 
         Button("移除" + item.kind, systemImage: "xmark", action: onRemove)
           .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 18, height: 18, cornerRadius: 9))
           .font(.system(size: 9, weight: .semibold))
           .foregroundStyle(.secondary)
-          .frame(width: 16, height: 16)
-          .contentShape(Circle())
           .help("移除" + item.kind)
       }
 
@@ -158,12 +171,13 @@ struct AntigravityReferenceChip: View {
     .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
     .background(
       RoundedRectangle(cornerRadius: 8)
-        .fill(Color.primary.opacity(0.04))
+        .fill(Color.primary.opacity(hovering ? 0.075 : 0.04))
     )
     .overlay(
       RoundedRectangle(cornerRadius: 8)
-        .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+        .stroke(Color.primary.opacity(hovering ? 0.16 : 0.10), lineWidth: 1)
     )
+    .onHover { hovering = $0 }
   }
 }
 
@@ -171,6 +185,7 @@ struct AntigravityMediaChip: View {
   let part: MediaPart
   let onPreview: () -> Void
   let onRemove: () -> Void
+  @State private var hovering = false
 
   private var thumbnail: NSImage? {
     guard let url = part.local, part.value["type"] == "image_url" else { return nil }
@@ -206,15 +221,14 @@ struct AntigravityMediaChip: View {
 
       Button("移除", systemImage: "xmark", action: onRemove)
         .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
+        .buttonStyle(WorkHoverIconButtonStyle(width: 18, height: 18, cornerRadius: 9))
         .font(.system(size: 9, weight: .semibold))
         .foregroundStyle(.secondary)
-        .frame(width: 16, height: 16)
-        .contentShape(Circle())
     }
     .padding(.horizontal, 8)
     .padding(.vertical, 4)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.10), lineWidth: 1))
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(hovering ? 0.075 : 0.04)))
+    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(hovering ? 0.16 : 0.10), lineWidth: 1))
+    .onHover { hovering = $0 }
   }
 }

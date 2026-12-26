@@ -64,8 +64,12 @@ struct ComposerTray: View {
                       systemImage: "doc.text"
                     ).lineLimit(1).truncationMode(.middle).frame(
                       maxWidth: .infinity, alignment: .leading
-                    ).padding(.vertical, 4)
+                    ).padding(.horizontal, 8).padding(.vertical, 5)
                   }
+                  .buttonStyle(
+                    WorkHoverCardButtonStyle(
+                      cornerRadius: 7, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
+                      hoverBorderOpacity: 0))
                 }
               }
             }.frame(height: min(112, CGFloat(changes.count) * 30))
@@ -254,15 +258,22 @@ struct QueueLine: View {
         Button("上移", systemImage: "arrow.up") { move(-1) }.help("上移")
       }
       if reason == nil {
-        Button(active ? "补充并发送" : entry.error == nil ? "发送" : "重试") { store.sendQueued(entry) }
+        let sendActionLabel = active ? "补充并发送" : entry.error == nil ? "发送" : "重试"
+        Button(sendActionLabel) { store.sendQueued(entry) }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .labelStyle(.titleOnly)
           .help(active ? "立即补充给当前任务" : entry.error == nil ? "发送" : "重试发送")
       }
       Button("编辑", systemImage: "pencil") { store.queueEditing[row.id] = entry }.help("编辑")
+        .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
         .disabled(store.queueEditing[row.id] != nil)
       Button("移除", systemImage: "trash", role: .destructive) {
         store.updateQueue(row.id) { $0.removeAll { $0.id == entry.id } }
-      }.help("移除")
-    }.buttonStyle(.borderless).labelStyle(.iconOnly).frame(minHeight: 38).padding(.horizontal, 6)
+      }
+      .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
+      .help("移除")
+    }.labelStyle(.iconOnly).frame(minHeight: 38).padding(.horizontal, 6)
       .contextMenu {
         Button("恢复到输入框") { store.restoreQueued(entry, row: row) }
         Button("上移") { move(-1) }.disabled(i == 0)

@@ -163,9 +163,17 @@ struct TerminalPane: View {
       } else if let session = store.session {
         ShellView(store: store, session: session, scope: scope).id(session + "#" + scope)
       } else if let server = store.server {
-        Spacer()
-        Button("连接 " + server.name) { store.perform { _ = try await store.connect(server) } }
-        Spacer()
+        ContentUnavailableView {
+          Label("服务器未连接", systemImage: "terminal")
+        } description: {
+          Text("连接「\(server.name)」后可使用交互式终端")
+        } actions: {
+          Button("连接 " + server.name) {
+            store.perform { _ = try await store.connect(server) }
+          }
+          .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
@@ -238,13 +246,27 @@ struct OutputEntry: View {
       } else {
         Text(body).font(.caption.monospaced()).textSelection(.enabled)
         HStack {
-          Button("复制") { copyText(body) }
+          Button("复制") { store.copyInChat(body) }
           Button("引用到对话") {
             store.reference(TextReference(id: "quote:" + key, kind: "引用文本", text: body))
           }
-          if !step["path"].text.isEmpty { Button("复制路径") { copyText(step["path"].text) } }
+          if !step["path"].text.isEmpty {
+            Button("复制路径") { store.copyInChat(step["path"].text) }
+          }
         }.controlSize(.small)
       }
-    }.padding(.vertical, 4).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    .padding(selected ? 8 : 0)
+    .padding(.vertical, selected ? 2 : 4)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 8)
+        .fill(selected ? Color.accentColor.opacity(0.06) : Color.clear)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8)
+        .stroke(selected ? Color.accentColor.opacity(0.30) : Color.clear, lineWidth: 1)
+    )
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }

@@ -25,17 +25,32 @@ struct RemoteFiles: View {
       HStack {
         Button("上一级", systemImage: "arrow.up") {
           load((path as NSString).deletingLastPathComponent)
-        }.labelStyle(.iconOnly)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(WorkHoverIconButtonStyle())
+        .disabled(path.isEmpty || path == "/")
+        .help("上一级目录")
         TextField("远程目录", text: $path)
+          .textFieldStyle(.roundedBorder)
           .multilineTextAlignment(.leading)
           .onSubmit { load(path) }
-        Button("刷新", systemImage: "arrow.clockwise") { load(path) }.labelStyle(.iconOnly)
+        Button("刷新", systemImage: "arrow.clockwise") { load(path) }
+          .labelStyle(.iconOnly)
+          .buttonStyle(WorkHoverIconButtonStyle())
+          .help("刷新目录")
       }.padding([.horizontal, .top], 12).disabled(busy)
       FileList(
         files: files, store: store, session: session, open: load, refresh: { load(path) },
         onPreview: { data in previewData = data }
       )
-      .overlay { if busy { ProgressView() } }
+      .overlay {
+        if busy {
+          ProgressView()
+        } else if files.isEmpty && !path.isEmpty {
+          ContentUnavailableView("此目录为空", systemImage: "folder")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      }
     }
     .sheet(item: $previewData) { item in
       RemoteFilePreviewSheet(store: store, data: item)
@@ -511,6 +526,10 @@ private struct RemoteFilePreviewSheet: View {
           Button(copied ? "已复制" : "复制内容", systemImage: copied ? "checkmark" : "doc.on.doc") {
             copyText(text)
             copied = true
+            Task { @MainActor in
+              try? await Task.sleep(for: .seconds(2))
+              copied = false
+            }
           }
         }
         Button("保存本地…", systemImage: "square.and.arrow.down") {

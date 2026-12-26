@@ -157,11 +157,13 @@ struct InspectorNewTab: View {
               uploadsSection
             }
             if matchingTools.isEmpty && matchingUploads.isEmpty {
-              Text("未找到匹配工具或文件。可输入以 / 开头的远程路径，或 http(s):// 网址。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 8)
+              ContentUnavailableView(
+                "未找到匹配工具或文件",
+                systemImage: "magnifyingglass",
+                description: Text("可输入以 / 开头的远程路径，或 http(s):// 网址")
+              )
+              .frame(maxWidth: .infinity)
+              .padding(.top, 8)
             }
           }
 
@@ -177,6 +179,15 @@ struct InspectorNewTab: View {
       }
     }
     .onAppear { searchFocus = true }
+    .onExitCommand {
+      if !query.isEmpty {
+        query = ""
+        failed = false
+      } else if editing {
+        editing = false
+        searchFocus = true
+      }
+    }
   }
 
   @ViewBuilder private var addressActionButton: some View {
@@ -205,16 +216,8 @@ struct InspectorNewTab: View {
       }
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(
-        RoundedRectangle(cornerRadius: 12)
-          .fill(Color.primary.opacity(0.045))
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 12)
-          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-      )
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 12))
     .disabled(parsedPath != nil && store.session == nil)
   }
 
@@ -276,20 +279,8 @@ struct InspectorNewTab: View {
               .padding(.horizontal, 12)
               .padding(.vertical, 12)
               .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
-              .background(
-                RoundedRectangle(cornerRadius: 12)
-                  .fill(
-                    editing && pinned
-                      ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.045))
-              )
-              .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                  .stroke(
-                    editing && pinned ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 1)
-              )
-              .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 12, borderOpacity: 0, selected: editing && pinned))
           }
         }
 
@@ -313,13 +304,9 @@ struct InspectorNewTab: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(
-                  RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.primary.opacity(0.03))
-                )
-                .contentShape(Rectangle())
               }
-              .buttonStyle(.plain)
+              .buttonStyle(
+                WorkHoverCardButtonStyle(cornerRadius: 8, fillOpacity: 0.03, hoverFillOpacity: 0.08, borderOpacity: 0))
             }
           }
           .padding(.top, 2)
@@ -344,9 +331,8 @@ struct InspectorNewTab: View {
           }
           .padding(.horizontal, 8)
           .padding(.vertical, 5)
-          .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.04)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 7, fillOpacity: 0.04, hoverFillOpacity: 0.08, borderOpacity: 0))
       }
     }
   }

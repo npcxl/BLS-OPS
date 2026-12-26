@@ -152,17 +152,8 @@ struct NewChat: View {
                       }
                       .padding(.horizontal, 12)
                       .padding(.vertical, 8)
-                      .background(
-                        RoundedRectangle(cornerRadius: 10)
-                          .fill(Color.primary.opacity(0.035))
-                      )
-                      .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                      )
-                      .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 10, fillOpacity: 0.035))
                   }
                 }
                 .frame(maxWidth: 380)
@@ -189,17 +180,8 @@ struct NewChat: View {
                       }
                       .padding(.horizontal, 12)
                       .padding(.vertical, 8)
-                      .background(
-                        RoundedRectangle(cornerRadius: 10)
-                          .fill(Color.primary.opacity(0.035))
-                      )
-                      .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                      )
-                      .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 10, fillOpacity: 0.035))
                   }
                 }
                 .frame(maxWidth: 380)

@@ -230,8 +230,12 @@ struct AgentApprovalCard: View {
       Button(copied ? "已复制" : "复制命令", systemImage: copied ? "checkmark" : "doc.on.doc") {
         copyText(item["command"].text)
         copied = true
+        Task { @MainActor in
+          try? await Task.sleep(for: .seconds(2))
+          copied = false
+        }
       }
-      .labelStyle(.iconOnly).help("复制命令")
+      .labelStyle(.iconOnly).help(copied ? "已复制" : "复制命令")
     }
   }
   var answers: some View {

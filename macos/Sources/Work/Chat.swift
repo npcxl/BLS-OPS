@@ -46,8 +46,20 @@ struct ChatView: View {
           }
           if let current = row.current, current.active {
             if let problem = store.cardFailures[current.id] {
-              WorkIssue(problem)
-                .textSelection(.enabled)
+              HStack(spacing: 8) {
+                WorkIssue(problem)
+                  .textSelection(.enabled)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                Button("关闭", systemImage: "xmark") {
+                  store.cardFailures[current.id] = nil
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22, cornerRadius: 11))
+                .foregroundStyle(.secondary)
+                .help("关闭提示")
+              }
+              .padding(.horizontal, metrics.gutter)
+              .padding(.bottom, 6)
             }
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).overlay {
@@ -155,10 +167,8 @@ struct Welcome: View {
                         .font(.callout)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.primary.opacity(0.045)))
-                        .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 999))
                   }
                   ForEach(Array(store.databaseList.prefix(2).enumerated()), id: \.offset) { _, db in
                     Button {
@@ -168,10 +178,8 @@ struct Welcome: View {
                         .font(.callout)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.primary.opacity(0.045)))
-                        .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 999))
                   }
                 }
                 .frame(maxWidth: 520)
@@ -189,10 +197,8 @@ struct Welcome: View {
                     .font(.callout)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.primary.opacity(0.045)))
-                    .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 999))
               }
               if store.chat?.database != nil {
                 Button {
@@ -202,10 +208,8 @@ struct Welcome: View {
                     .font(.callout)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.primary.opacity(0.045)))
-                    .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 999))
               } else {
                 Button {
                   store.pickUpload(folder: true)
@@ -214,10 +218,8 @@ struct Welcome: View {
                     .font(.callout)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.primary.opacity(0.045)))
-                    .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 999))
               }
             }
             .frame(maxWidth: 540)

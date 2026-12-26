@@ -51,7 +51,7 @@ final class TranscriptView: NSTextView {
   private var hoveredReply: Turn?
   private func actionBar(forPrompt: Bool) -> NSStackView {
     let bar = NSStackView()
-    bar.spacing = 6
+    bar.spacing = 4
     if forPrompt {
       stamp.font = .preferredFont(forTextStyle: .subheadline)
       stamp.textColor = .secondaryLabelColor
@@ -67,9 +67,12 @@ final class TranscriptView: NSTextView {
       let button = NSButton(image: icon, target: self, action: #selector(performPrompt(_:)))
       button.tag = tag
       button.toolTip = title
-      button.isBordered = false
+      button.isBordered = true
+      button.bezelStyle = .accessoryBarAction
+      button.showsBorderOnlyWhileMouseInside = true
       button.contentTintColor = .secondaryLabelColor
-      button.widthAnchor.constraint(equalToConstant: 22).isActive = true
+      button.widthAnchor.constraint(equalToConstant: 23).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 20).isActive = true
       bar.addArrangedSubview(button)
     }
     bar.isHidden = true
@@ -131,8 +134,10 @@ final class TranscriptView: NSTextView {
           hovered = nil
         }
         hoveredReply = promptTurns[i]
+        let size = responseControls.fittingSize
         responseControls.frame = NSRect(
-          x: origin.x + container.lineFragmentPadding, y: rect.midY - 10, width: 50, height: 20)
+          x: origin.x + container.lineFragmentPadding, y: rect.midY - size.height / 2,
+          width: size.width, height: size.height)
         responseControls.isHidden = false
         return
       }
@@ -863,7 +868,7 @@ struct Transcript: NSViewRepresentable {
                     link("查看文件变更") { store?.showHistory(turn, tab: .changes) }
                     add("\n", small)
                   }
-                } else if state == "failed" {
+                } else if step.liveState == "failed" {
                   let reason = [step["stderr"].text, step["stdout"].text]
                     .joined(separator: "\n")
                     .split(whereSeparator: \.isNewline)

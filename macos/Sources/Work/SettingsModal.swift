@@ -317,6 +317,8 @@ private struct ThemePreviewCard: View {
   let previewDark: Bool
   var splitSystem = false
   let action: () -> Void
+  @State private var hovering = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     Button(action: action) {
@@ -335,7 +337,11 @@ private struct ThemePreviewCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(
           RoundedRectangle(cornerRadius: 8)
-            .stroke(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: selected ? 2 : 1)
+            .stroke(
+              selected
+                ? Color.accentColor
+                : Color.primary.opacity(hovering ? 0.24 : 0.12),
+              lineWidth: selected ? 2 : 1)
         )
         HStack {
           Text(title).font(.callout.weight(selected ? .semibold : .regular))
@@ -348,11 +354,17 @@ private struct ThemePreviewCard: View {
       .padding(8)
       .background(
         RoundedRectangle(cornerRadius: 10)
-          .fill(selected ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.03))
+          .fill(
+            selected
+              ? Color.accentColor.opacity(0.09)
+              : Color.primary.opacity(hovering ? 0.065 : 0.03))
       )
       .contentShape(Rectangle())
+      .scaleEffect(!reduceMotion && !selected && hovering ? 1.01 : 1.0)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
     }
     .buttonStyle(.plain)
+    .onHover { hovering = $0 }
     .frame(maxWidth: .infinity)
   }
 

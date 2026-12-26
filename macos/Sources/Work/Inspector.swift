@@ -496,10 +496,9 @@ struct InspectorBar: View {
                 if showClose {
                   Button("关闭标签", systemImage: "xmark") { close(tab) }
                     .labelStyle(.iconOnly)
+                    .buttonStyle(WorkHoverIconButtonStyle(width: 18, height: 18, cornerRadius: 9))
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 16, height: 16)
-                    .contentShape(Rectangle())
                     .help("关闭标签")
                 }
               }
@@ -539,10 +538,8 @@ struct InspectorBar: View {
       } label: {
         Image(systemName: "plus")
           .font(.system(size: 13, weight: .medium))
-          .frame(width: 26, height: 26)
-          .contentShape(Rectangle())
       }
-      .buttonStyle(.borderless)
+      .buttonStyle(WorkHoverIconButtonStyle())
       .foregroundStyle(.secondary)
       .help("新建标签页")
       .contextMenu {
@@ -576,7 +573,7 @@ struct InspectorBar: View {
       }
       .foregroundStyle(.secondary)
     }
-    .buttonStyle(.borderless)
+    .buttonStyle(WorkHoverIconButtonStyle())
     .padding(.horizontal, 10)
     .frame(minHeight: 40)
   }

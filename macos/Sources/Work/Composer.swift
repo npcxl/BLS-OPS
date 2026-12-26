@@ -11,6 +11,7 @@ struct Composer: View {
   @State private var choosingModel = false
   @State private var configure: ProviderPreset?
   @State private var sendLaunching = false
+  @State private var hoveringSend = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var active: Bool { row.current?.active == true }
   var queue: Bool {
@@ -178,8 +179,9 @@ struct Composer: View {
       Button("任务工具", systemImage: "point.3.connected.trianglepath.dotted") {
         store.taskTools = true
       }
-      .labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 26, minHeight: 26).help(
-        "任务工具")
+      .labelStyle(.iconOnly)
+      .buttonStyle(WorkHoverIconButtonStyle())
+      .help("任务工具")
       if active {
         if store.queueConstraint(
           row, hasMedia: store.media[row.id]?.isEmpty == false, hasMaterial: row.context.hasMaterial
@@ -213,8 +215,10 @@ struct Composer: View {
             } else {
               Image(systemName: "gauge.with.dots.needle.0percent")
             }
-          }.frame(minWidth: 32, minHeight: 28).contentShape(Rectangle())
-        }.buttonStyle(.borderless).accessibilityLabel("上下文用量").accessibilityValue(meter.summary)
+          }
+        }
+        .buttonStyle(WorkHoverIconButtonStyle(width: 32, height: 26, horizontalPadding: 6))
+        .accessibilityLabel("上下文用量").accessibilityValue(meter.summary)
           .help(meter.budget == 0 && active ? "正在计算上下文用量…" : meter.summary).popover(
             isPresented: $usage
           ) {
@@ -318,9 +322,15 @@ struct Composer: View {
             .opacity(sendLaunching ? 0.2 : 1.0)
             .frame(width: 28, height: 28)
             .background(
-              Circle().fill(ready ? Color.accentColor : Color.primary.opacity(0.10))
+              Circle().fill(
+                ready
+                  ? Color.accentColor.opacity(hoveringSend ? 0.86 : 1.0)
+                  : Color.primary.opacity(0.10))
             )
+            .scaleEffect(!reduceMotion && ready && hoveringSend ? 1.05 : 1.0)
             .clipShape(Circle())
+            .onHover { hoveringSend = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hoveringSend)
         }
         .buttonStyle(.plain)
         .disabled(!ready)

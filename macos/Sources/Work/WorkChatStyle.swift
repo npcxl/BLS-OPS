@@ -185,3 +185,107 @@ struct WorkFormTextArea: View {
     .padding(.vertical, 2)
   }
 }
+
+struct WorkHoverCardButtonStyle: ButtonStyle {
+  var cornerRadius: CGFloat = 12
+  var fillOpacity: Double = 0.045
+  var hoverFillOpacity: Double = 0.09
+  var borderOpacity: Double = 0.09
+  var hoverBorderOpacity: Double = 0.18
+  var selected = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    HoverCardBody(
+      configuration: configuration,
+      cornerRadius: cornerRadius,
+      fillOpacity: fillOpacity,
+      hoverFillOpacity: hoverFillOpacity,
+      borderOpacity: borderOpacity,
+      hoverBorderOpacity: hoverBorderOpacity,
+      selected: selected)
+  }
+
+  private struct HoverCardBody: View {
+    let configuration: ButtonStyle.Configuration
+    let cornerRadius: CGFloat
+    let fillOpacity: Double
+    let hoverFillOpacity: Double
+    let borderOpacity: Double
+    let hoverBorderOpacity: Double
+    let selected: Bool
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+      configuration.label
+        .background(
+          shape.fill(
+            selected
+              ? Color.accentColor.opacity(hovering ? 0.14 : 0.09)
+              : Color.primary.opacity(
+                !isEnabled
+                  ? fillOpacity
+                  : (configuration.isPressed
+                    ? hoverFillOpacity + 0.03
+                    : (hovering ? hoverFillOpacity : fillOpacity))))
+        )
+        .overlay(
+          shape.stroke(
+            selected
+              ? Color.accentColor.opacity(0.45)
+              : Color.primary.opacity(hovering && isEnabled ? hoverBorderOpacity : borderOpacity),
+            lineWidth: 1)
+        )
+        .contentShape(shape)
+        .scaleEffect(reduceMotion || !configuration.isPressed || !isEnabled ? 1.0 : 0.985)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: configuration.isPressed)
+        .onHover { hovering = $0 }
+    }
+  }
+}
+
+struct WorkHoverIconButtonStyle: ButtonStyle {
+  var width: CGFloat = 26
+  var height: CGFloat = 26
+  var cornerRadius: CGFloat = 6
+  var horizontalPadding: CGFloat = 0
+
+  func makeBody(configuration: Configuration) -> some View {
+    HoverIconBody(
+      configuration: configuration,
+      width: width,
+      height: height,
+      cornerRadius: cornerRadius,
+      horizontalPadding: horizontalPadding)
+  }
+
+  private struct HoverIconBody: View {
+    let configuration: ButtonStyle.Configuration
+    let width: CGFloat
+    let height: CGFloat
+    let cornerRadius: CGFloat
+    let horizontalPadding: CGFloat
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+      configuration.label
+        .padding(.horizontal, horizontalPadding)
+        .frame(minWidth: width, minHeight: height)
+        .background(
+          shape.fill(
+            isEnabled && (hovering || configuration.isPressed)
+              ? Color.primary.opacity(configuration.isPressed ? 0.12 : 0.07)
+              : Color.clear)
+        )
+        .contentShape(shape)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
+        .onHover { hovering = $0 }
+    }
+  }
+}

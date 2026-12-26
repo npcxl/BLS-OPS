@@ -11,9 +11,9 @@ import XCTest
     }
     return nil
   }
-  func window(_ store: Workspace) -> NSWindow {
+  func window(_ store: Workspace, settings: UserDefaults = .standard) -> NSWindow {
     _ = NSApplication.shared
-    let host = NSHostingView(rootView: WorkWindow(store: store))
+    let host = NSHostingView(rootView: WorkWindow(store: store).defaultAppStorage(settings))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1310, height: 820), styleMask: [.titled, .resizable],
       backing: .buffered, defer: false)
@@ -49,6 +49,86 @@ import XCTest
     XCTAssertGreaterThan(card.bounds.height, 130)
     XCTAssertLessThan(document.frame.maxY - card.frame.maxY, 85)
     XCTAssertLessThanOrEqual(card.frame.maxY, scroll.documentVisibleRect.maxY + 2)
+  }
+  func testServiceFilterKeepsControlsInPlace() async throws {
+    let store = Workspace()
+    store.sidebar = true
+    store.ready = true
+    store.startServiceDemo()
+    let turn = try XCTUnwrap(store.chat?.current)
+    let panel = store.panel(for: try XCTUnwrap(turn.serviceCards.first), turn: turn)
+    let name = "TranscriptTests." + UUID().uuidString
+    let settings = try XCTUnwrap(UserDefaults(suiteName: name))
+    // A narrow column also wraps the reply above the service card.
+    settings.set(681, forKey: "work.paneWidth")
+    let w = window(store, settings: settings)
+    defer {
+      w.close()
+      settings.removePersistentDomain(forName: name)
+    }
+    try await settle(w)
+    let scroll = try XCTUnwrap(findScroll(try XCTUnwrap(w.contentView)))
+    let doc = try XCTUnwrap(scroll.documentView)
+    let card = try XCTUnwrap(doc.subviews.first { $0 is CardHostingView })
+    func search(_ view: NSView) -> NSSearchField? {
+      if let field = view as? NSSearchField { return field }
+      for child in view.subviews {
+        if let field = search(child) { return field }
+      }
+      return nil
+    }
+    let field = try XCTUnwrap(search(card))
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: card.frame.minY + 6))
+    try await settle(w)
+    let offset = scroll.offset
+    let top = field.convert(field.bounds, to: nil).midY
+    let relativeOffset = offset - card.frame.minY
+    XCTAssertGreaterThan(offset, 100)
+
+    func verifyPosition() async throws {
+      // Check the SwiftUI layout before the queued TextKit update as well as after it.
+      w.contentView?.layoutSubtreeIfNeeded()
+      XCTAssertEqual(field.convert(field.bounds, to: nil).midY, top, accuracy: 1)
+      try await settle(w)
+      XCTAssertEqual(field.convert(field.bounds, to: nil).midY, top, accuracy: 1)
+      XCTAssertEqual(scroll.offset - card.frame.minY, relativeOffset, accuracy: 1)
+    }
+
+    for split in [false, true] {
+      if split {
+        store.inspect(.plan)
+        try await verifyPosition()
+        XCTAssertLessThan(card.frame.width, 555)
+      }
+      let fullHeight = card.frame.height
+      panel.filter = .running
+      try await verifyPosition()
+      panel.filter = .issue
+      try await verifyPosition()
+      XCTAssertEqual(panel.visible.map(\.serviceKey), ["sample-1"])
+      XCTAssertLessThan(card.frame.height, fullHeight / 2)
+      panel.filter = .all
+      try await verifyPosition()
+      XCTAssertEqual(card.frame.height, fullHeight, accuracy: 1)
+    }
+    panel.query = "orbit"
+    try await verifyPosition()
+    store.inspector = false
+    try await verifyPosition()
+    panel.query = "no-match"
+    try await verifyPosition()
+    XCTAssertTrue(panel.visible.isEmpty)
+    panel.query = ""
+    try await verifyPosition()
+    panel.filter = .issue
+    try await verifyPosition()
+    scroll.contentView.scroll(to: .zero)
+    try await settle(w)
+    scroll.returnToLatest()
+    try await settle(w)
+    XCTAssertLessThan(scroll.maxOffset, offset)
+    XCTAssertTrue(scroll.pinned)
+    XCTAssertEqual(scroll.gap, 0, accuracy: 1)
   }
   func testServiceSearchExpansionDetailsAndScroll() async throws {
     let store = Workspace()

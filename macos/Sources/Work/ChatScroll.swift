@@ -79,7 +79,11 @@ final class TranscriptScrollView: NSScrollView {
     let sending = previousTurn != last?.id && last?.active == true
     let saved = restored ? nil : co.store?.readingPositions[owner]
     let keep = saved ?? old
-    if let keep, let y = anchors.first(where: { $0.0 == keep.turn })?.1,
+    if let offset = view.serviceOffset, !sending {
+      pendingFinish?.cancel()
+      move(offset)
+      pinned = pinned && gap <= 48
+    } else if let keep, let y = anchors.first(where: { $0.0 == keep.turn })?.1,
       !sending || !restored || force
     {
       pinned = false
@@ -134,6 +138,10 @@ final class TranscriptScrollView: NSScrollView {
   }
   func returnToLatest(smooth: Bool = false) {
     pendingFinish?.cancel()
+    if let view = transcript?.view, view.serviceOffset != nil {
+      view.serviceOffset = nil
+      view.sizeToFit()
+    }
     transcript?.store?.focusedHistory = nil
     transcript?.store?.turnFocus = nil
     transcript?.store?.readingPositions[owner] = nil

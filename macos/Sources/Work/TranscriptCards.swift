@@ -8,6 +8,7 @@ import SwiftUI
     var location = 0
     var height: CGFloat = 0
     var width: CGFloat = 0
+    var filtered = false
     var host: NSHostingView<AnyView>?
   }
   enum Key: Hashable {
@@ -21,14 +22,33 @@ import SwiftUI
   private var slots = [Key: Slot]()
   private var used = Set<Key>()
   private var scheduled = false
-  func begin() { used.removeAll() }
+  private var serviceAnchor: (slot: Slot, top: CGFloat)?
+  func begin() {
+    used.removeAll()
+    serviceAnchor = nil
+  }
   func append(
     _ list: ServiceList, turn: Turn, to doc: NSMutableAttributedString, co: Transcript.Coordinator
   ) {
     guard let store = co.store else { return }
     let panel = store.panel(for: list, turn: turn)
-    insert(.service(panel.key), to: doc, co: co) { width in
+    let key = Key.service(panel.key)
+    let previous = slots[key]?.host?.frame
+    insert(key, to: doc, co: co) { width in
       ServiceCard(store: store, panel: panel, compact: width < 555)
+    }
+    guard let slot = slots[key] else { return }
+    let wasFiltered = slot.filtered
+    slot.filtered = panel.filter != .all || !panel.query.isEmpty
+    guard let previous, let visible = co.view?.visibleRect, previous.intersects(visible),
+      previous.minY + slot.height > visible.minY
+    else { return }
+    // A status change can arrive through either the inline list or the inspector.
+    // Only hold a card that's still on screen after filtering.
+    if previous.width != slot.width
+      || ((wasFiltered || slot.filtered) && previous.height != slot.height)
+    {
+      serviceAnchor = (slot, previous.minY - visible.minY)
     }
   }
   func pending(_ turn: Turn, to doc: NSMutableAttributedString, co: Transcript.Coordinator) {
@@ -83,7 +103,9 @@ import SwiftUI
             else { return }
             slot.height = ceil(h)
             self.requestLayout(co)
-          })
+          }
+          // Keep the controls at the top while TextKit still has the old line height.
+          .frame(minHeight: 0, maxHeight: .infinity, alignment: .topLeading))
       if let host = slot.host {
         host.rootView = body
       } else {
@@ -135,6 +157,17 @@ import SwiftUI
         y: rect.minY + view.textContainerOrigin.y + 7,
         width: slot.width, height: slot.height)
       slot.host?.frame = frame
+      if let anchor = serviceAnchor, slot === anchor.slot {
+        // Text above the card can wrap differently when the inspector changes width.
+        let offset = max(0, frame.minY - anchor.top)
+        view.serviceOffset = offset
+        if let scroll = view.enclosingScrollView {
+          let height = offset + scroll.contentSize.height
+          if height > view.frame.height {
+            view.setFrameSize(NSSize(width: view.frame.width, height: height))
+          }
+        }
+      }
     }
   }
 }

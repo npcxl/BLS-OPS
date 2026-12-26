@@ -1,6 +1,17 @@
 import SwiftUI
 
 final class TranscriptView: NSTextView {
+  // AppKit resets the text view's minimum size when the inspector resizes.
+  // Leave just enough room after the last reply to keep the visible filter still.
+  var serviceOffset: CGFloat?
+  override func setFrameSize(_ newSize: NSSize) {
+    var size = newSize
+    if let serviceOffset, let scroll = enclosingScrollView {
+      size.height = max(size.height, serviceOffset + scroll.contentSize.height)
+    }
+    super.setFrameSize(size)
+  }
+
   var prompts = [NSRange]()
   weak var store: Workspace?
   var promptTurns = [Turn]()
@@ -813,6 +824,7 @@ struct Transcript: NSViewRepresentable {
           range: NSRange(location: footerStart, length: doc.length - footerStart))
       }
       view.highlightDisclosure(at: nil)
+      view.serviceOffset = nil
       TranscriptRevision.replaceChangedText(in: storage, with: doc)
       cards.position(view)
       if view.prompts != prompts || view.responseFooters != footers

@@ -9,13 +9,13 @@ struct QueryResult: Sendable {
 enum WorkDatabase {
   static func profile(
     _ name: String, _ engine: String, _ host: String, _ port: Int, _ user: String,
-    _ database: String, _ tls: Bool
+    _ database: String, _ tls: Bool, readOnly: Bool = true
   ) -> JSON {
     var args: Args = [
       "id": .string(UUID().uuidString), "name": .string(name), "engine": .string(engine),
       "host": .string(host), "port": .int(Int64(port)), "username": .string(user),
       "default_database": database.isEmpty ? .null : .string(database), "has_password": false,
-      "tls_mode": tls ? "verify_identity" : "disabled", "read_only": true,
+      "tls_mode": tls ? "verify_identity" : "disabled", "read_only": .bool(readOnly),
       "connect_timeout_ms": 10000, "query_timeout_ms": 30000, "created_at": .now,
       "updated_at": .now,
     ]
@@ -23,30 +23,45 @@ enum WorkDatabase {
     if engine == "redis" { args["redis_mode"] = "standalone" }
     return .object(args)
   }
-  static func access(_ profile: JSON, _ db: JSON, _ kind: JSON, listen: Bool = false) -> JSON {
+  static func access(
+    _ profile: JSON, _ db: JSON, _ kind: JSON, listen: Bool = false, confirmation: String? = nil
+  ) -> JSON {
     .object([
       "profileId": profile["id"], "revision": profile["updated_at"], "timeoutMs": 30000,
       "grants": .array(listen ? ["read", "listen"] : [kind]), "expected": kind, "database": db,
-      "monitoring": .bool(listen),
+      "monitoring": .bool(listen), "deleteConfirmation": confirmation.map(JSON.string) ?? .null,
     ])
   }
   static func read(_ runtime: OpsRuntime, _ profile: JSON, _ sql: String, watch: Bool = false)
     async throws -> QueryResult
   {
+    try await execute(runtime, profile, sql, expected: "read", watch: watch)
+  }
+  static func execute(
+    _ runtime: OpsRuntime, _ profile: JSON, _ sql: String, expected: String, watch: Bool = false,
+    confirmation: String? = nil
+  ) async throws -> QueryResult {
     let kind = try await runtime.call("db_chat_query_kind", ["sql": .string(sql)])
-    guard kind == "read" else { throw WorkError("此查询入口只允许单条只读语句") }
+    if expected == "read" && kind != "read" { throw WorkError("此查询入口只允许单条只读语句。") }
+    guard kind.text == expected, kind == "read" || (!watch && profile["read_only"] == false),
+      kind != "delete" || (confirmation != nil && confirmation == profile["name"].text)
+    else { throw WorkError("语句类型、连接权限或删除确认与审批不符。") }
+    try Task.checkCancellation()
     let info = try await runtime.call("db_chat_connect", ["profileId": profile["id"]])
     let session = info["session_id"]
     var q: JSON = .null
     do {
+      try Task.checkCancellation()
       let query = try await runtime.call(
         "db_chat_query_start",
         [
           "sessionId": session, "sql": .string(sql),
-          "access": access(profile, info["current_database"], kind, listen: watch),
+          "access": access(
+            profile, info["current_database"], kind, listen: watch, confirmation: confirmation),
         ])
       q = query["query_id"]
       var result = QueryResult()
+      var affected = 0
       loop: while true {
         try Task.checkCancellation()
         let next = try await runtime.call("db_query_next", ["queryId": q])
@@ -60,18 +75,22 @@ enum WorkDatabase {
                 ? "NULL" : cell["value"] == .null ? cell["kind"].text : cell["value"].text
             }
           }
+        case "result_set_end": affected += Int(b["affected_rows"].text) ?? 0
         case "error": throw WorkError(b["error"]["message"].text)
         case "finished":
           guard b["state"] == "completed" else { throw WorkError(b["state"].text) }
           result.note =
-            "\(result.rows.count) 行 · \(b["elapsed_ms"].text) ms"
+            (kind == "read" ? "\(result.rows.count) 行" : "操作成功，影响 \(affected) 行")
+            + " · \(b["elapsed_ms"].text) ms"
             + (b["truncated"].flag ? " · 已截断" : "")
           if !watch {
             let entry: Args = [
               "profile_id": profile["id"], "session_id": session, "sql": .string(sql),
               "succeeded": true, "rows": b["rows"], "elapsed_ms": b["elapsed_ms"],
             ]
-            try await runtime.call("db_history_record", ["request": .object(entry)])
+            do { try await runtime.call("db_history_record", ["request": .object(entry)]) } catch {
+              result.note += " · 历史保存失败，勿重复执行"
+            }
           }
           break loop
         default:
@@ -81,8 +100,8 @@ enum WorkDatabase {
           }
         }
       }
-      try await runtime.call("db_query_release", ["queryId": q])
-      try await runtime.call("db_disconnect", ["sessionId": session])
+      _ = try? await runtime.call("db_query_release", ["queryId": q])
+      _ = try? await runtime.call("db_disconnect", ["sessionId": session])
       return result
     } catch {
       if q != .null {
@@ -165,8 +184,29 @@ struct DatabaseView: View {
             Button("查看") { browse() }
           }
         }
-        ResultTable(result: result)
-        Text(result.note).foregroundStyle(.secondary).font(.caption)
+        ResultTable(
+          result: result,
+          activate: { row in
+            guard let first = row.first else { return }
+            if tab == "历史" {
+              sql = first
+              tab = "查询"
+            } else if tab == "对象" && !redis && result.columns == ["名称"] {
+              if db.isEmpty {
+                db = first
+                browse()
+              } else {
+                schema(table: first)
+              }
+            }
+          })
+        HStack {
+          Text(result.note.isEmpty ? "\(result.rows.count) 行" : result.note).foregroundStyle(
+            .secondary
+          ).font(.caption)
+          Spacer()
+          CSVExportButton(result: result)
+        }
       }
     }.padding(12).task { await load() }.sheet(isPresented: $adding) {
       ConnectionForm(store: store, done: { Task { await load() } })
@@ -176,6 +216,14 @@ struct DatabaseView: View {
       if let next {
         sql = next
         tab = "查询"
+      }
+    }
+    .onChange(of: store.dbLastQuery[store.selected]?.1.id) { _, _ in
+      if tab == "查询", query == nil, let latest = store.dbLastQuery[store.selected],
+        sql == "SELECT 1" || sql == latest.0
+      {
+        sql = latest.0
+        result = latest.1
       }
     }
     .onDisappear { stop() }
@@ -193,7 +241,12 @@ struct DatabaseView: View {
       } else {
         selected = profiles.first?["id"].text ?? ""
       }
-      if let draft = store.dbSQL[store.selected] { sql = draft }
+      if let draft = store.dbSQL[store.selected] {
+        sql = draft
+      } else if let latest = store.dbLastQuery[store.selected] {
+        sql = latest.0
+        result = latest.1
+      }
     } catch { store.error = error.localizedDescription }
   }
   func stop() {
@@ -204,11 +257,35 @@ struct DatabaseView: View {
     stop()
     result = QueryResult()
     if tab == "对象" || tab == "历史" { browse() }
+    if tab == "查询", store.chat?.database?.id == selected,
+      let latest = store.dbLastQuery[store.selected], latest.0 == sql
+    {
+      result = latest.1
+    }
+  }
+  func schema(table: String) {
+    let pid = selected
+    let database = db
+    store.perform {
+      let meta = try await store.runtime.call(
+        "db_metadata_table",
+        ["profileId": .string(pid), "database": .string(database), "table": .string(table)])
+      guard selected == pid, tab == "对象", db == database else { return }
+      result = QueryResult(
+        columns: ["字段", "类型", "主键", "可空"],
+        rows: meta["columns"].list.map {
+          [
+            $0["name"].text, $0["column_type"].text, $0["primary_key"].flag ? "是" : "否",
+            $0["nullable"].flag ? "是" : "否",
+          ]
+        }, note: table + " · 点击查看返回表列表")
+    }
   }
   func browse() {
     guard !selected.isEmpty else { return }
     let p = profile
     let pid = p["id"]
+    let database = db
     let section = tab
     store.perform {
       var output = QueryResult()
@@ -221,12 +298,12 @@ struct DatabaseView: View {
         output = try await scan(p)
       } else {
         let rows = try await store.runtime.call(
-          db.isEmpty ? "db_metadata_databases" : "db_metadata_tables",
-          ["profileId": pid, "database": .string(db)]
+          database.isEmpty ? "db_metadata_databases" : "db_metadata_tables",
+          ["profileId": pid, "database": .string(database)]
         ).list
         output = QueryResult(columns: ["名称"], rows: rows.map { [$0["name"].text] })
       }
-      if selected == pid.text && tab == section { result = output }
+      if selected == pid.text && tab == section && db == database { result = output }
     }
   }
   func scan(_ p: JSON) async throws -> QueryResult {
@@ -297,53 +374,6 @@ struct DatabaseView: View {
     try await store.runtime.call("db_redis_unsubscribe", ["subId": id])
   }
 }
-struct ResultTable: NSViewRepresentable {
-  let result: QueryResult
-  func makeCoordinator() -> DataSource { DataSource() }
-  func makeNSView(context: Context) -> NSScrollView {
-    let table = NSTableView()
-    table.usesAlternatingRowBackgroundColors = true
-    table.dataSource = context.coordinator
-    table.delegate = context.coordinator
-    let view = NSScrollView()
-    view.documentView = table
-    view.hasVerticalScroller = true
-    view.hasHorizontalScroller = true
-    return view
-  }
-  func updateNSView(_ view: NSScrollView, context: Context) {
-    guard let table = view.documentView as? NSTableView, context.coordinator.result.id != result.id
-    else { return }
-    if context.coordinator.result.columns != result.columns {
-      for c in table.tableColumns { table.removeTableColumn(c) }
-      for (i, title) in result.columns.enumerated() {
-        let column = NSTableColumn(identifier: .init(String(i)))
-        column.title = title
-        column.width = 155
-        table.addTableColumn(column)
-      }
-    }
-    context.coordinator.result = result
-    table.reloadData()
-  }
-  @MainActor final class DataSource: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    var result = QueryResult()
-    func numberOfRows(in tableView: NSTableView) -> Int { result.rows.count }
-    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-      guard let column, let index = Int(column.identifier.rawValue),
-        result.rows[row].indices.contains(index)
-      else { return nil }
-      let field =
-        tableView.makeView(withIdentifier: column.identifier, owner: self) as? NSTextField
-        ?? NSTextField(labelWithString: "")
-      field.identifier = column.identifier
-      field.isSelectable = true
-      field.lineBreakMode = .byTruncatingTail
-      field.stringValue = result.rows[row][index]
-      return field
-    }
-  }
-}
 struct ConnectionForm: View {
   let store: Workspace
   let done: () -> Void
@@ -356,6 +386,9 @@ struct ConnectionForm: View {
   @State var database = ""
   @State var port = 3306
   @State var tls = false
+  @State var readOnly = true
+  @State var busy = false
+  @State var latency: String?
   @State var issue = ""
   var body: some View {
     Form {
@@ -364,6 +397,7 @@ struct ConnectionForm: View {
       }.onChange(of: engine) { _, kind in
         port = kind == "postgres" ? 5432 : kind == "redis" ? 6379 : 3306
         host = ""
+        readOnly = true
         tls = kind == "mysql"
       }
       TextField("连接名称", text: $name)
@@ -372,7 +406,10 @@ struct ConnectionForm: View {
           TextField("数据库路径", text: $host)
           Button("选择…") {
             let p = NSOpenPanel()
-            if p.runModal() == .OK { host = p.url?.path ?? "" }
+            if p.runModal() == .OK, let url = p.url {
+              host = url.path
+              if name.isEmpty { name = url.deletingPathExtension().lastPathComponent }
+            }
           }
         }
       } else {
@@ -384,26 +421,49 @@ struct ConnectionForm: View {
         Toggle("TLS 身份验证", isOn: $tls).disabled(engine == "postgres")
         if !tls { Text("此连接未启用 TLS，仅适用于可信网络。").foregroundStyle(.orange) }
       }
-      Text(issue).foregroundStyle(.red)
-      HStack {
-        Button("取消") { dismiss() }
-        Button("保存只读连接") {
-          Task {
-            do {
-              let p = WorkDatabase.profile(name, engine, host, port, user, database, tls)
-              try await store.runtime.call(
-                "db_profile_save",
-                [
-                  "request": .object([
-                    "profile": p, "password": password.isEmpty ? .null : .string(password),
-                  ])
-                ])
-              done()
-              dismiss()
-            } catch { issue = error.localizedDescription }
-          }
-        }.disabled(host.isEmpty || name.isEmpty)
+      if engine != "redis" {
+        Toggle("限制为只读连接", isOn: $readOnly)
+        if !readOnly { Text("新增、修改、删除与维护需要在对话中单独开启权限，每次执行前仍会请求确认。").foregroundStyle(.orange) }
       }
-    }.padding(24).frame(width: 430)
+      if let latency { Label(latency, systemImage: "checkmark.circle").foregroundStyle(.green) }
+      Text(issue).foregroundStyle(.red).textSelection(.enabled)
+      HStack {
+        Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+        if busy { ProgressView().controlSize(.small) }
+        Spacer()
+        Button("测试连接") { submit(save: false) }.disabled(host.isEmpty || name.isEmpty)
+        Button(readOnly ? "保存只读连接" : "保存可写连接") { submit(save: true) }.disabled(
+          host.isEmpty || name.isEmpty)
+      }
+    }.padding(24).frame(width: 470).disabled(busy).interactiveDismissDisabled(busy)
+      .onChange(of: [
+        host, String(port), user, database, engine, String(tls), String(readOnly), password,
+      ]) { latency = nil }
+  }
+  func submit(save: Bool) {
+    busy = true
+    latency = nil
+    issue = ""
+    Task {
+      defer { busy = false }
+      do {
+        let profile = WorkDatabase.profile(
+          name, engine, host, port, user, database, tls, readOnly: readOnly)
+        let request: JSON = .object([
+          "profile": profile, "password": password.isEmpty ? .null : .string(password),
+        ])
+        let reply = try await store.runtime.call(
+          save ? "db_profile_save" : "db_test_connection", ["request": request])
+        if save {
+          done()
+          dismiss()
+        } else if reply["ok"].flag {
+          latency = "连接成功 · " + reply["latency_ms"].text + " ms"
+        } else {
+          issue =
+            reply["error"]["message"].text.isEmpty ? "无法连接数据库" : reply["error"]["message"].text
+        }
+      } catch { issue = error.localizedDescription }
+    }
   }
 }

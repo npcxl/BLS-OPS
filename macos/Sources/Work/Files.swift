@@ -78,6 +78,9 @@ private struct FileList: NSViewRepresentable {
       .target = coord
     menu.addItem(withTitle: "复制远程路径", action: #selector(Coordinator.copyPath), keyEquivalent: "")
       .target = coord
+    menu.addItem(
+      withTitle: "生成 Compose 部署计划", action: #selector(Coordinator.deploy), keyEquivalent: ""
+    ).target = coord
     menu.addItem(.separator())
     let trash = menu.addItem(
       withTitle: "移入远端回收站", action: #selector(Coordinator.trash), keyEquivalent: "")
@@ -135,7 +138,19 @@ private struct FileList: NSViewRepresentable {
       guard let f = row(table?.clickedRow) else { return }
       if f.folder { owner.open(f.path) } else { preview() }
     }
+    @objc func deploy() {
+      guard let f = row(table?.clickedRow), owner.store.session == owner.session else { return }
+      guard ComposeReview.matches(f.path) else {
+        owner.store.error = "请选择 compose.yaml、compose.yml 或 docker-compose.yml 文件。"
+        return
+      }
+      owner.store.prepareCompose(f.path)
+    }
     @objc func trash() {
+      guard owner.store.permission != "readonly" else {
+        owner.store.error = "只读模式不允许删除远程文件。"
+        return
+      }
       guard let f = row(table?.clickedRow), let window = table?.window else { return }
       let a = NSAlert()
       a.messageText = "将「" + f.name + "」移入远端回收站？"
@@ -144,6 +159,9 @@ private struct FileList: NSViewRepresentable {
       let model = owner
       model.store.perform {
         guard await a.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+        guard model.store.permission != "readonly", model.store.session == model.session else {
+          throw WorkError("连接或权限发生变化。")
+        }
         try await model.store.runtime.call(
           "trash_move", ["sessionId": .string(model.session), "path": .string(f.path)])
         model.refresh()

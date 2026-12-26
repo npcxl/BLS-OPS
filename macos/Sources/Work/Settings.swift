@@ -73,63 +73,177 @@ struct SettingsView: View {
 }
 struct ModelsSettings: View {
   let store: Workspace
-  @State var name = ""
-  @State var url = ""
-  @State var model = ""
-  @State var key = ""
-  @State var id = ""
-  @State var feedback = ""
+  @State private var name = ""
+  @State private var url = ""
+  @State private var model = ""
+  @State private var key = ""
+  @State private var id = ""
+  @State private var feedback = ""
+  @State private var saved: JSON = .null
+  @State private var catalog = [String]()
+  @State private var busy = false
+  @State private var removing = false
+  @State private var timeout = 120
+  @State private var tokens = 4096
+  var valid: Bool {
+    !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && (1...3600).contains(timeout) && tokens > 0
+  }
   var body: some View {
     Form {
       Section("OpenAI 兼容服务") {
         Picker("配置", selection: $id) {
           Text("添加模型…").tag("")
-          ForEach(store.providers) { p in Text(p.name).tag(p.id) }
-        }.onChange(of: id) { _, v in
-          let p = store.providers.first { $0.id == v }
-          name = p?.name ?? ""
-          url = p?.base_url ?? ""
-          model = p?.model ?? ""
-          key = ""
-          feedback = ""
-        }
+          ForEach(store.providers) { p in Text(p.name + (p.is_default ? "（默认）" : "")).tag(p.id) }
+        }.onChange(of: id) { _, v in load(v) }
         TextField("名称", text: $name)
-        TextField("基础 URL", text: $url, prompt: Text("https://…/v1"))
-        TextField("模型 ID", text: $model)
-        SecureField("API 密钥", text: $key, prompt: Text("留空保留已有密钥"))
-        HStack {
-          Button("保存并设为默认") {
-            Task {
-              do {
-                let request: Args = [
-                  "id": id.isEmpty ? .null : .string(id), "name": .string(name),
-                  "base_url": .string(url), "provider_kind": "openai_compatible",
-                  "api_key": .string(key), "model": .string(model), "enabled": true,
-                  "is_default": true, "timeout_seconds": 120, "max_output_tokens": 4096,
-                ]
-                let saved = try await store.runtime.call(
-                  "ai_provider_save", ["request": .object(request)])
-                key = ""
-                try await store.refresh()
-                id = saved["id"].text
-                store.provider = id
-                store.model = model
-                feedback = "已保存"
-              } catch { feedback = error.localizedDescription }
-            }
-          }.disabled(name.isEmpty || model.isEmpty || url.isEmpty)
-          Button("测试连接") {
-            Task {
-              do {
-                let check = try await store.runtime.call("ai_provider_test", ["id": .string(id)])
-                feedback = check["ok"].flag ? "连接成功" : check["message"].text
-              } catch { feedback = error.localizedDescription }
-            }
-          }.disabled(id.isEmpty)
+        TextField("基础 URL", text: $url, prompt: Text("https://…/v1")).onChange(of: url) { _, new in
+          if new != saved["base_url"].text { catalog = [] }
         }
-        Text(feedback).textSelection(.enabled)
+        SecureField("API 密钥", text: $key, prompt: Text(id.isEmpty ? "仅保存在本机加密凭据库" : "留空保留已有密钥"))
+        HStack {
+          TextField("模型 ID", text: $model)
+          if !catalog.isEmpty {
+            Menu("选择模型") { ForEach(catalog, id: \.self) { m in Button(m) { model = m } } }
+              .fixedSize()
+          }
+          Button("获取列表") { fetch() }.disabled(url.isEmpty)
+        }
+        DisclosureGroup("高级参数") {
+          TextField("请求超时（秒）", value: $timeout, format: .number.grouping(.never))
+          TextField("最大输出 Token", value: $tokens, format: .number.grouping(.never))
+        }
       }
-    }.formStyle(.grouped)
+      Section {
+        HStack {
+          if !id.isEmpty {
+            Button("删除", role: .destructive) { removing = true }
+          }
+          Spacer()
+          Button("测试当前配置") { test() }.disabled(!valid)
+          Button("保存并设为默认") { save() }.buttonStyle(.borderedProminent).disabled(
+            !valid || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        if busy { ProgressView().controlSize(.small) }
+        if !feedback.isEmpty { Text(feedback).font(.callout).textSelection(.enabled) }
+      }
+    }.formStyle(.grouped).disabled(busy).onAppear {
+      if id.isEmpty && !store.provider.isEmpty { id = store.provider }
+    }
+    .alert("删除此模型配置和密钥？", isPresented: $removing) {
+      Button("取消", role: .cancel) {}
+      Button("删除", role: .destructive) { remove() }
+    } message: {
+      Text("删除后，使用此提供方的对话和自动化任务需要重新选择模型。")
+    }
+  }
+  func work(_ operation: @escaping @MainActor () async throws -> Void) {
+    guard !busy else { return }
+    busy = true
+    feedback = ""
+    Task {
+      defer { busy = false }
+      do { try await operation() } catch { feedback = error.localizedDescription }
+    }
+  }
+  func load(_ id: String) {
+    key = ""
+    feedback = ""
+    saved = .null
+    name = ""
+    model = ""
+    url = ""
+    catalog = []
+    timeout = 120
+    tokens = 4096
+    guard !id.isEmpty else { return }
+    work {
+      let p = try await store.runtime.call("ai_provider_get", ["id": .string(id)])
+      guard p["id"].text == id else { throw WorkError("提供方不存在。") }
+      saved = p
+      name = p["name"].text
+      model = p["model"].text
+      url = p["base_url"].text
+      catalog = p["model_ids"].list.map(\.text)
+      timeout = Int(p["timeout_seconds"].text) ?? 120
+      tokens = Int(p["max_output_tokens"].text) ?? 4096
+    }
+  }
+  func request() throws -> JSON {
+    if !id.isEmpty && saved["id"].text != id { throw WorkError("无法取得原配置，请重新选择提供方。") }
+    if (id.isEmpty || url != saved["base_url"].text)
+      && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      throw WorkError("新建或更改基础 URL 时请填写对应服务的 API 密钥。")
+    }
+    let caps = saved["capability_override"]
+    return .object([
+      "id": id.isEmpty ? .null : .string(id), "name": .string(name),
+      "base_url": .string(url),
+      "provider_kind": id.isEmpty ? "openai_compatible" : saved["provider_kind"],
+      "api_key": .string(key), "model": .string(model), "enabled": true, "is_default": true,
+      "timeout_seconds": .int(Int64(timeout)), "max_output_tokens": .int(Int64(tokens)),
+      "context_window": caps["context_window"], "context_budgets": caps["budgets"],
+      "reasoning_efforts": caps["efforts"], "supports_image": caps["supports_image"],
+      "supports_video": caps["supports_video"],
+      "allow_insecure_http": .bool(
+        url == saved["base_url"].text && saved["allow_insecure_http"].flag),
+    ])
+  }
+  func fetch() {
+    work {
+      let args = try request()
+      catalog = try await store.runtime.call(
+        "ai_provider_models",
+        [
+          "id": args["id"], "baseUrl": args["base_url"], "apiKey": args["api_key"],
+          "allowInsecureHttp": args["allow_insecure_http"],
+        ]
+      ).list.map(\.text)
+      feedback = "已获取 \(catalog.count) 个模型"
+      if model.isEmpty, let first = catalog.first { model = first }
+      if !id.isEmpty { try await store.refresh() }
+    }
+  }
+  func test() {
+    work {
+      let response = try await store.runtime.call(
+        "ai_provider_test_draft", ["request": try request()])
+      feedback =
+        response["ok"].flag
+        ? "连接成功 · " + response["latency_ms"].text + " ms" : response["message"].text
+    }
+  }
+  func save() {
+    work {
+      let provider = try await store.runtime.call("ai_provider_save", ["request": try request()])
+      key = ""
+      saved = provider
+      try await store.refresh()
+      id = provider["id"].text
+      store.provider = id
+      store.model = provider["model"].text
+      if let chat = store.chat, !chat.isDemo, chat.current?.active != true,
+        chat.modelChoice?.provider == id || chat.modelChoice == nil
+      {
+        store.saveChoice()
+      }
+      feedback = "已保存并设为默认"
+    }
+  }
+  func remove() {
+    work {
+      guard
+        !store.chats.contains(where: {
+          $0.modelChoice?.provider == id && $0.current?.active == true
+        })
+      else { throw WorkError("仍有任务在使用此模型，请先结束任务。") }
+      try await store.runtime.call("ai_provider_delete", ["id": .string(id), "deleteSecret": true])
+      key = ""
+      id = ""
+      try await store.refresh()
+    }
   }
 }
 struct GitSettings: View {

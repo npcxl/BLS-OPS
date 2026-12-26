@@ -62,7 +62,7 @@ struct ChatView: View {
             ).id(row.id)
           }
         }
-        if let id = row.current?.id, let result = store.dbReplies[id] {
+        if let id = row.current?.id, row.current?.active != true, let result = store.dbReplies[id] {
           QueryResultCard(store: store, result: result).padding(.horizontal, 18)
         }
         if let current = row.current, current.active {
@@ -83,10 +83,13 @@ struct ChatView: View {
               .foregroundStyle(.secondary)
             Spacer()
             Button("编辑") { store.draft = current.prompt }
-            if current.filenames?.isEmpty != false {
+            if current.deployment != true && current.filenames?.isEmpty != false {
               Button("重新发送") { store.submit(override: current.prompt) }
             }
-            if (row.database == nil && !current.steps.isEmpty) || row.isDemo {
+            if (row.database == nil && current.deployment != true && current.archived != true
+              && !current.steps.isEmpty)
+              || row.isDemo
+            {
               Button("从上一步继续", systemImage: "play") { store.submit(resume: true) }
             }
           }.padding(.horizontal, 22).disabled(store.loading.contains(row.id))
@@ -97,6 +100,7 @@ struct ChatView: View {
         Welcome(store: store)
       }
     }
+    .sheet(item: $store.composeReview) { ComposeReviewSheet(store: store, review: $0) }
     .sheet(isPresented: $store.history) { HistoryPanel(store: store) }
     .sheet(item: $store.review) { turn in
       VStack(alignment: .leading) {
@@ -131,7 +135,7 @@ struct Welcome: View {
       Text(
         store.chat?.database != nil
           ? "描述查询目标，核对语句后执行。"
-          : store.chat == nil ? "选择或添加一台服务器，开始你的第一个超能运维任务。" : "上传项目文件，或描述你想在这台服务器上完成的任务。"
+          : store.chat == nil ? "选择服务器或数据库，开始你的第一个超能任务。" : "上传项目文件，或描述你想在这台服务器上完成的任务。"
       )
       .foregroundStyle(.secondary).multilineTextAlignment(.center)
       if store.chat == nil {
@@ -141,6 +145,7 @@ struct Welcome: View {
         HStack(spacing: 18) {
           Button("体验对话演示", systemImage: "play.circle") { store.startDemo() }
           SettingsLink { Label("配置模型", systemImage: "gearshape") }
+          Button("导入历史", systemImage: "square.and.arrow.down") { store.importingHistory = true }
         }.buttonStyle(.link)
       } else if let target = store.chat?.database {
         Button(target.engine == "redis" ? "列出 Redis 键" : "查看数据库列表") {
@@ -151,7 +156,17 @@ struct Welcome: View {
         Button("选择本机文件夹（可选）", systemImage: "folder.badge.plus") { store.pickUpload(folder: true) }
         HStack {
           ForEach(["检查服务器状态", "查看所有服务", "生成部署计划"], id: \.self) { prompt in
-            Button(prompt) { store.draft = prompt }.buttonBorderShape(.capsule)
+            Button(prompt) {
+              if prompt == "生成部署计划" {
+                if let path = store.uploads[store.selected]?.compose.first {
+                  store.prepareCompose(path)
+                } else {
+                  store.pickUpload(folder: true, plan: true)
+                }
+              } else {
+                store.draft = prompt
+              }
+            }.buttonBorderShape(.capsule)
           }
         }.controlSize(.small)
       }

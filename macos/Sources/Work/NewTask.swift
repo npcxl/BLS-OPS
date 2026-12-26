@@ -4,11 +4,7 @@ struct NewChat: View {
   @Bindable var store: Workspace
   @State var serverID = ""
   @State var query = ""
-  @State var name = ""
-  @State var host = ""
-  @State var user = ""
-  @State var password = ""
-  @State var port = 22
+  @State var entry = ServerEntry()
   @State var issue = ""
   @State var saving = false
   @State var addingDatabase = false
@@ -17,8 +13,7 @@ struct NewChat: View {
   var server: Server? { store.servers.first { $0.id == serverID } }
   var canStart: Bool {
     profile != nil || server != nil
-      || (!name.isEmpty && !host.isEmpty && !user.isEmpty && !password.isEmpty
-        && (1...65535).contains(port))
+      || entry.valid
   }
   var body: some View {
     HStack(spacing: 0) {
@@ -41,6 +36,7 @@ struct NewChat: View {
               }
             }
             Button("新增服务器", systemImage: "plus") {
+              entry = ServerEntry()
               serverID = ""
               databaseID = ""
               issue = ""
@@ -79,23 +75,28 @@ struct NewChat: View {
           Label(p["name"].text, systemImage: "cylinder").font(.title2.bold())
           LabeledContent("引擎", value: p["engine"].text.uppercased())
           LabeledContent("数据库", value: p["default_database"].text)
-          Text("查询前会显示原文供你确认。查询结果仅在本机展示，可以手动引用到对话。").foregroundStyle(.secondary)
+          Text("查询前会显示原文供你确认。默认只在本机展示结果，可逐次授权模型分析样本。").foregroundStyle(.secondary)
         } else if let server {
           Label(server.name, systemImage: "server.rack").font(.title2.bold())
           LabeledContent("主机地址", value: server.host)
           LabeledContent("SSH 端口", value: String(server.port))
           LabeledContent("用户名", value: server.username)
           Text("创建时连接服务器。首次连接请核对主机指纹。").foregroundStyle(.secondary)
-        } else {
-          Label("新增服务器", systemImage: "server.rack").font(.title2.bold())
-          Form {
-            TextField("名称", text: $name)
-            TextField("主机地址", text: $host)
-            TextField("SSH 端口", value: $port, format: .number.grouping(.never))
-            TextField("用户名", text: $user)
-            SecureField("密码", text: $password)
+          HStack {
+            if let session = store.sessions[server.id] {
+              Button("断开连接") { disconnect(server, session) }
+            } else {
+              Button("测试连接") { connect(server, create: false) }
+              Button("编辑服务器") { edit(server) }
+            }
           }.disabled(saving)
-          Text("密码保存在系统钥匙串。保存后将连接服务器并核对主机指纹。").font(.callout).foregroundStyle(.secondary)
+          if store.sessions[server.id] != nil {
+            Label("已连接", systemImage: "checkmark.circle").foregroundStyle(.green)
+          }
+        } else {
+          Label(entry.id.isEmpty ? "新增服务器" : "编辑服务器", systemImage: "server.rack").font(
+            .title2.bold())
+          ServerFields(store: store, entry: $entry, issue: $issue).disabled(saving)
         }
         Spacer()
         if !issue.isEmpty {
@@ -109,12 +110,13 @@ struct NewChat: View {
           }
           Spacer()
           Button("取消") { store.creating = false }.keyboardShortcut(.cancelAction).disabled(saving)
-          Button(issue.isEmpty ? "新建任务" : "重试") { create() }.keyboardShortcut(.defaultAction)
+          Button(profile == nil && server == nil ? "保存并新建任务" : "新建任务") { create() }
+            .keyboardShortcut(.defaultAction)
             .disabled(saving || !canStart)
         }
       }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(
         Color(nsColor: .textBackgroundColor))
-    }.frame(width: 690, height: 436)
+    }.frame(width: 764, height: 558)
       .interactiveDismissDisabled(saving)
       .onAppear {
         databaseID = store.chat?.database?.id ?? ""
@@ -141,6 +143,49 @@ struct NewChat: View {
       store.newDatabaseChat(profile)
       return
     }
+    connect(server, create: true)
+  }
+  func edit(_ server: Server) {
+    saving = true
+    Task {
+      defer { saving = false }
+      do {
+        let value = try await store.runtime.call("server_get", ["id": .string(server.id)])
+        entry = try ServerEntry.edit(value)
+        serverID = ""
+        issue = ""
+      } catch { issue = error.localizedDescription }
+    }
+  }
+  func disconnect(_ server: Server, _ session: String) {
+    guard
+      !store.chats.contains(where: {
+        $0.serverId == server.id
+          && ($0.current?.active == true || store.loading.contains($0.id)
+            || store.uploading.contains($0.id))
+      })
+    else {
+      issue = "请先结束该服务器上的任务。"
+      return
+    }
+    guard let window = NSApp.keyWindow else { return }
+    saving = true
+    Task {
+      defer { saving = false }
+      let alert = NSAlert()
+      alert.messageText = "断开与「\(server.name)」的连接？"
+      alert.informativeText = "此服务器的终端和实时日志也会关闭。"
+      alert.addButton(withTitle: "取消")
+      alert.addButton(withTitle: "断开连接")
+      guard await alert.beginSheetModal(for: window) == .alertSecondButtonReturn else { return }
+      do {
+        try await store.runtime.call("ssh_disconnect", ["sessionId": .string(session)])
+        if store.sessions[server.id] == session { store.sessions[server.id] = nil }
+        issue = ""
+      } catch { issue = error.localizedDescription }
+    }
+  }
+  func connect(_ server: Server?, create: Bool) {
     saving = true
     issue = ""
     Task {
@@ -150,37 +195,13 @@ struct NewChat: View {
         if let server {
           endpoint = server
         } else {
-          endpoint = try await saveServer()
+          endpoint = try await entry.save(in: store)
           serverID = endpoint.id
-          password = ""
+          entry = ServerEntry()
         }
         _ = try await store.connect(endpoint)
-        store.newChat(endpoint)
+        if create { store.newChat(endpoint) }
       } catch is CancellationError { issue = "已取消连接。" } catch { issue = error.localizedDescription }
-    }
-  }
-  func saveServer() async throws -> Server {
-    let cred: Args = [
-      "id": .string(UUID().uuidString), "name": .string(name), "username": .string(user),
-      "credential_type": "password", "created_at": .now, "updated_at": .now,
-    ]
-    let saved = try await store.runtime.call(
-      "credential_save", ["credential": .object(cred), "secret": .string(password)])
-    let row: Args = [
-      "id": .string(UUID().uuidString), "name": .string(name), "host": .string(host),
-      "username": .string(user), "port": .int(Int64(port)), "credential_id": saved["id"],
-      "tags": .array([]), "favorite": false, "status": "disconnected", "created_at": .now,
-      "updated_at": .now,
-    ]
-    do {
-      let server = try await store.runtime.invoke(
-        "server_save", ["server": .object(row)], as: Server.self)
-      store.servers.append(server)
-      return server
-    } catch {
-      _ = try? await store.runtime.call(
-        "credential_delete", ["id": saved["id"], "force": false])
-      throw error
     }
   }
 }

@@ -405,7 +405,9 @@ struct Transcript: NSViewRepresentable {
         add("    ", small)
         link("编辑") { store?.appendDraft(turn.prompt) }
         add("    ", small)
-        if turn.filenames?.isEmpty == false {
+        if turn.deployment == true, let path = turn.steps.first?["path"].text {
+          link("重新审阅部署计划") { store?.prepareCompose(path) }
+        } else if turn.filenames?.isEmpty == false {
           link("恢复到输入框") {
             store?.appendDraft(turn.prompt)
             store?.error = "请重新选择媒体附件。"

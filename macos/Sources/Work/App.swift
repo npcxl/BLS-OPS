@@ -146,6 +146,7 @@ struct WorkWindow: View {
         Button("全局搜索", systemImage: "magnifyingglass") { store.search = true }.keyboardShortcut("k")
         Menu("任务工具", systemImage: "ellipsis.circle") {
           Button("新聊天") { store.creating = true }
+          Button("导入旧版 Work 对话…") { store.importingHistory = true }
           Button("体验对话演示") { store.startDemo() }
           ForEach(
             store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
@@ -167,6 +168,7 @@ struct WorkWindow: View {
     }
     .toolbarBackground(.hidden, for: .windowToolbar)
     .sheet(isPresented: $store.search) { SearchView(store: store) }
+    .sheet(isPresented: $store.importingHistory) { LegacyHistoryView(store: store) }
     .sheet(isPresented: $store.creating) { NewChat(store: store) }
     .alert(
       "操作未完成",
@@ -252,6 +254,7 @@ struct TaskSidebar: View {
         Text("\(store.chats.count) 个对话").foregroundStyle(.secondary)
         Spacer()
         Menu("更多", systemImage: "ellipsis") {
+          Button("导入旧版 Work 对话…") { store.importingHistory = true }
           Button("清空已结束的对话", role: .destructive) {
             store.remove(store.chats.filter { !$0.isDemo && $0.current?.active != true })
           }

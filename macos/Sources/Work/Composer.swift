@@ -32,24 +32,7 @@ struct Composer: View {
           }
         }.controlSize(.small)
       }
-      if let items = store.media[row.id], !items.isEmpty {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack {
-            ForEach(items) { part in
-              Button(part.name, systemImage: "xmark.circle") {
-                store.media[row.id]?.removeAll { $0.id == part.id }
-              }.help("移除附件")
-            }
-          }
-        }.fixedSize(horizontal: false, vertical: true)
-      }
-      if store.uploading.contains(row.id) {
-        HStack {
-          ProgressView().controlSize(.small)
-          Text("正在上传到服务器…")
-          Spacer()
-        }
-      }
+      AttachmentShelf(store: store, row: row)
       ZStack(alignment: .topLeading) {
         if row.draft.isEmpty {
           Text(
@@ -109,7 +92,7 @@ struct Composer: View {
           }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 21).help(
             "思考强度 · " + effortLabel(store.effort))
           if row.database != nil {
-            Label("只读", systemImage: "lock.shield")
+            DatabasePermissions(store: store, row: row)
           } else {
             Menu {
               Button("只读") { store.permission = "readonly" }
@@ -141,7 +124,7 @@ struct Composer: View {
           }
         }
         if active {
-          if !store.pending && row.database == nil {
+          if !store.pending && row.database == nil && row.current?.deployment != true {
             Menu {
               Button("补充给当前任务") { store.edit(row.id) { $0.queueWhileBusy = false } }
               Button("完成后发送") { store.edit(row.id) { $0.queueWhileBusy = true } }
@@ -212,6 +195,7 @@ struct Composer: View {
 struct MediaPart: Identifiable, Sendable {
   let id = UUID()
   let name: String
+  var local: URL? = nil
   let value: JSON
   static func load(_ urls: [URL]) async throws -> [MediaPart] {
     try await Task.detached {
@@ -233,6 +217,7 @@ struct MediaPart: Identifiable, Sendable {
         let urlString = "data:" + mime + ";base64," + data.base64EncodedString()
         return MediaPart(
           name: url.lastPathComponent,
+          local: url,
           value: .object([
             "type": type.conforms(to: .image) ? "image_url" : "video_url",
             "url": .string(urlString), "mimeType": .string(mime),
@@ -263,17 +248,22 @@ extension Workspace {
       }
     }
   }
-  func pickUpload(folder: Bool) {
+  func pickUpload(folder: Bool, plan: Bool = false) {
     guard let row = chat, !row.isDemo, let window = NSApp.keyWindow else { return }
     let panel = NSOpenPanel()
+    if plan { panel.message = "选择包含 Compose 文件的项目。上传后先审阅部署计划。" }
     panel.canChooseDirectories = folder
     panel.canChooseFiles = !folder
     panel.allowsMultipleSelection = true
     panel.beginSheetModal(for: window) { response in
-      if response == .OK { self.confirmUpload(panel.urls, row: row) }
+      if response == .OK { self.confirmUpload(panel.urls, row: row, plan: plan) }
     }
   }
-  func confirmUpload(_ urls: [URL], row: ExtremeWorkspace) {
+  func confirmUpload(_ urls: [URL], row: ExtremeWorkspace, plan: Bool = false) {
+    guard permission != "readonly" else {
+      error = "只读模式无法上传文件。"
+      return
+    }
     guard !row.isDemo, let server = servers.first(where: { $0.id == row.serverId }),
       let window = NSApp.keyWindow
     else { return }
@@ -289,26 +279,24 @@ extension Workspace {
       guard response == .alertSecondButtonReturn, self.uploading.insert(row.id).inserted else {
         return
       }
-      self.perform {
-        defer { self.uploading.remove(row.id) }
-        try await UploadCheck.validate(urls)
-        let session = try await self.connect(server)
-        let home = try await self.runtime.call(
-          "sftp_realpath", ["sessionId": .string(session), "path": "."])
-        guard home.text.hasPrefix("/") else { throw WorkError("无法定位服务器主目录。") }
-        let path = try await self.runtime.call(
-          "sftp_mkdir",
-          ["sessionId": .string(session), "path": .string(home.text + "/" + destination)])
-        let files = try await self.runtime.call(
-          "sftp_upload",
-          [
-            "sessionId": .string(session), "localPaths": .array(urls.map { .string($0.path) }),
-            "remoteDir": path,
-          ])
-        let reference =
-          "已上传至服务器 " + path.text + "（\(files.list.count) 个文件）："
-          + urls.map(\.lastPathComponent).joined(separator: "、")
-        self.edit(row.id) { $0.draft += ($0.draft.isEmpty ? "" : "\n") + reference + "\n" }
+      self.uploads[row.id] = UploadReceipt(urls: urls, plan: plan)
+      Task {
+        defer {
+          self.uploading.remove(row.id)
+          self.advance(row.id)
+        }
+        do {
+          let paths = try await self.upload(
+            urls, server: server, row: row, destination: destination)
+          if plan && self.selected == row.id {
+            self.uploading.remove(row.id)
+            if paths.count == 1 {
+              self.prepareCompose(paths[0])
+            } else if paths.isEmpty {
+              self.error = "上传完成，但没有找到 Compose 文件。请补充 compose.yaml 或 docker-compose.yml。"
+            }
+          }
+        } catch { self.uploads[row.id]?.failure = error.localizedDescription }
       }
     }
   }

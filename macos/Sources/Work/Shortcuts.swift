@@ -44,7 +44,8 @@ enum WorkCommand: String, CaseIterable {
 extension Workspace {
   func shouldQueue(_ row: ExtremeWorkspace, option: Bool, hasMedia: Bool = false) -> Bool {
     let state = snapshots[row.current?.id ?? ""]
-    return row.database != nil || row.current?.status == "waiting" || state?.pendingQuestion != nil
+    return row.database != nil || row.current?.deployment == true
+      || row.current?.status == "waiting" || state?.pendingQuestion != nil
       || state?.pendingApproval != nil || hasMedia
       || (!option
         && (row.queueWhileBusy ?? UserDefaults.standard.object(forKey: "sendQueue") as? Bool ?? true))

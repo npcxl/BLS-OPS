@@ -37,15 +37,26 @@ struct AgentApprovalCard: View {
   var dangerous: Bool {
     ["danger", "dangerous", "destructive", "delete"].contains(item["risk"].text)
   }
+  @State private var confirmation = ""
+  @State private var analyze = false
+  var databaseDelete: Bool { item["tool"] == "database" && item["risk"] == "delete" }
+  var missingConfirmation: Bool {
+    databaseDelete && (confirmation.isEmpty || confirmation != item["target"].text)
+  }
   func select(_ value: Bool) { focused = value }
   func submit(_ value: Bool) {
     guard !busy, deadline == 0 || Double(deadline) > Date.now.timeIntervalSince1970 * 1000 else {
       return
     }
-    store.decide("approve", ["callId": item["callId"], "allow": .bool(value)])
+    guard !value || !missingConfirmation else { return }
+    var args: Args = ["callId": item["callId"], "allow": .bool(value)]
+    if databaseDelete { args["deleteConfirmation"] = .string(confirmation) }
+    if item["canContinue"].flag { args["analyze"] = .bool(analyze) }
+    store.decide("approve", args)
   }
   func action(_ value: Bool) -> some View {
     Button(value ? "允许本次" : "拒绝执行") { submit(value) }
+      .disabled(value && missingConfirmation)
       .focused($focused, equals: value)
       .keyboardShortcut(focused == value ? KeyboardShortcut(.return, modifiers: .command) : nil)
       .onKeyPress(.leftArrow) {
@@ -118,6 +129,13 @@ struct AgentApprovalCard: View {
             }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(7)
           }.frame(height: details ? 121 : 58).background(
             .quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+          if databaseDelete {
+            TextField("输入连接名称「" + item["target"].text + "」确认删除", text: $confirmation)
+              .textFieldStyle(.roundedBorder)
+          }
+          if item["canContinue"].flag {
+            Toggle("将列名和最多 10 行结果发给模型继续分析", isOn: $analyze).font(.callout)
+          }
           HStack(spacing: 9) {
             ForEach(0..<2, id: \.self) { i in
               Button {
@@ -127,7 +145,8 @@ struct AgentApprovalCard: View {
               }.buttonStyle(.bordered).controlSize(.small)
                 .help(i == 0 ? "选择拒绝，⌘↩ 提交" : "选择允许，⌘↩ 提交")
                 .keyboardShortcut(
-                  !store.inputFocused ? KeyboardShortcut(i == 0 ? "1" : "2", modifiers: []) : nil)
+                  !store.inputFocused && !databaseDelete
+                    ? KeyboardShortcut(i == 0 ? "1" : "2", modifiers: []) : nil)
             }
             if focused != nil { Text("⌘ ↩").font(.caption).foregroundStyle(.secondary) }
             Spacer()

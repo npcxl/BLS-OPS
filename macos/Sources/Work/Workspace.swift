@@ -38,6 +38,7 @@ enum Destination: String, CaseIterable, Identifiable {
   var inspector = false
   var search = false
   var creating = false
+  var importingHistory = false
   var error: String?
   var permission = "ask"
   var locked = false
@@ -67,6 +68,11 @@ enum Destination: String, CaseIterable, Identifiable {
   var previousChat = ""
   var media = [String: [MediaPart]]()
   var uploading = Set<String>()
+  var uploads = [String: UploadReceipt]()
+  var uploadProgress = [String: (String, Int)]()
+  var composeReview: ComposeReview?
+  var composeProjects = [String: [String: String]]()
+  var composeRuns = [String: Task<Void, Never>]()
   var isDemo: Bool { chat?.isDemo == true }
   var displayServer: String { isDemo ? "演示服务器" : chat?.database?.name ?? server?.name ?? "服务器已删除" }
   var pending: Bool { snapshot?.pendingApproval != nil || snapshot?.pendingQuestion != nil }
@@ -89,9 +95,12 @@ enum Destination: String, CaseIterable, Identifiable {
   var dbReplies = [String: QueryResult]()
   var sideThreads = [String: SideThread]()
   var dbStreams = [String: String]()
+  var dbGrants = [String: Set<String>]()
+  var dbDialogs = [String: DatabaseDialog]()
   var dbPending = [String: DatabaseProposal]()
   var dbTasks = [String: Task<Void, Never>]()
   var databaseList = [JSON]()
+  var dbLastQuery = [String: (String, QueryResult)]()
   var dbSQL = [String: String]()
   var draft: String {
     get { chat?.draft ?? "" }
@@ -128,6 +137,7 @@ enum Destination: String, CaseIterable, Identifiable {
     autoQueue.removeAll()
     demoTask?.cancel()
     for task in dbTasks.values { task.cancel() }
+    for task in composeRuns.values { task.cancel() }
     poll?.cancel()
     eventTask?.cancel()
     for save in pendingSaves.values { await save.value }
@@ -148,7 +158,7 @@ enum Destination: String, CaseIterable, Identifiable {
       choose(chats.first?.id ?? "")
       ready = true
       for row in chats where row.current?.active == true {
-        if row.database != nil {
+        if row.database != nil || row.current?.deployment == true {
           edit(row.id) { $0.turns[$0.turns.count - 1].status = "interrupted" }
           continue
         }
@@ -285,6 +295,11 @@ enum Destination: String, CaseIterable, Identifiable {
         self.autoQueue.remove(row.id)
         self.sideThreads.removeValue(forKey: row.id)?.stop(self)
         self.media[row.id] = nil
+        self.dbGrants[row.id] = nil
+        self.dbLastQuery[row.id] = nil
+        self.dbSQL[row.id] = nil
+        self.composeProjects[row.id] = nil
+        self.uploads[row.id] = nil
         for entry in row.queue { self.queuedMedia[entry.id] = nil }
         self.loading.insert(row.id)
         defer { self.loading.remove(row.id) }
@@ -295,7 +310,9 @@ enum Destination: String, CaseIterable, Identifiable {
           await self.checkpoints.removeValue(forKey: turn.id)?.value
           self.snapshots.removeValue(forKey: turn.id)
           self.dbReplies[turn.id] = nil
-          if current.database != nil { continue }
+          if current.database != nil || turn.deployment == true || turn.archived == true {
+            continue
+          }
           try await self.runtime.call("extreme_task_delete", ["id": .string(turn.id)])
         }
         if clearOnly {
@@ -312,7 +329,19 @@ enum Destination: String, CaseIterable, Identifiable {
       if self.chat == nil { self.choose(self.chats.first?.id ?? "") }
     }
   }
+  @ObservationIgnored private var connectingTasks = [String: Task<String, Error>]()
   func connect(_ server: Server) async throws -> String {
+    if let pending = connectingTasks[server.id] { return try await pending.value }
+    let connection = Task { try await openSSH(server) }
+    connectingTasks[server.id] = connection
+    connecting.insert(server.id)
+    defer {
+      connectingTasks[server.id] = nil
+      connecting.remove(server.id)
+    }
+    return try await connection.value
+  }
+  private func openSSH(_ server: Server) async throws -> String {
     if let id = sessions[server.id],
       try await runtime.call("ssh_status", ["sessionId": .string(id)]).flag
     {
@@ -343,6 +372,9 @@ enum Destination: String, CaseIterable, Identifiable {
       alert.messageText = status["status"] == "host_key_changed" ? "主机密钥已更改" : "首次连接此主机"
       alert.informativeText =
         "请通过可信渠道核对 \(status["challenge_host"].text):\(status["challenge_port"].text) 的指纹。\n\n\(status["fingerprint"].text)"
+      if !status["known_fingerprint"].text.isEmpty {
+        alert.informativeText += "\n\n原指纹\n" + status["known_fingerprint"].text
+      }
       alert.addButton(withTitle: "取消")
       alert.addButton(withTitle: "已核对，信任")
       guard await alert.beginSheetModal(for: window) == .alertSecondButtonReturn else {
@@ -387,7 +419,11 @@ enum Destination: String, CaseIterable, Identifiable {
     let style = row.preference ?? "自动"
     let turn: Turn
     if resume {
-      guard let current = row.current, !current.steps.isEmpty else { return }
+      guard let current = row.current, current.deployment != true, current.archived != true,
+        !current.steps.isEmpty
+      else {
+        return
+      }
       turn = current
     } else {
       turn = Turn(
@@ -516,12 +552,19 @@ enum Destination: String, CaseIterable, Identifiable {
         return
       }
       if a.kind == "approval_required", notified.insert(a.taskId + (a.callId ?? "")).inserted,
-        !NSApp.isActive || chats[i].id != selected || page != .chat
+        NSApp?.isActive != true || chats[i].id != selected || page != .chat
       {
         notify(chats[i].title, workspace: chats[i].id)
       }
       if a.kind != "tool_output" { Task { await sync(a.taskId) } }
     case .named(let topic, let data):
+      if topic.hasPrefix("sftp-upload-"),
+        let (id, count) = uploadProgress[String(topic.dropFirst("sftp-upload-".count))]
+      {
+        uploadProgress[String(topic.dropFirst("sftp-upload-".count))] = (id, count + 1)
+        uploads[id]?.completed = count + 1
+        uploads[id]?.latest = data.text
+      }
       if topic == "ai-chat-delta" {
         let id = data["taskId"].text
         if let thread = sideThreads.values.first(where: { $0.pending == id }) {
@@ -533,7 +576,6 @@ enum Destination: String, CaseIterable, Identifiable {
       if topic == "security-changed" || topic == "work-automation-changed" {
         perform { try await self.counts() }
       }
-      if topic == "pty-error" { error = data["message"].text }
     default: break
     }
   }

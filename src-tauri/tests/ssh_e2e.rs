@@ -203,6 +203,58 @@ impl Handler for TestHandler {
         Ok(())
     }
 
+    // Only the native integration fixture accepts the specific proposed
+    // command. Mutate its virtual filesystem and never invoke a host shell.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(data);
+        let output = if self.banner == "native-work"
+            && command.contains("mkdir /tmp/work-approval-fixture")
+        {
+            self.fs.insert("/tmp/work-approval-fixture", dir());
+            "created virtual folder\n"
+        } else if self.banner == "native-work"
+            && command.starts_with("docker compose -p 'bls-")
+            && command.contains("/BLS-fixture/compose.yaml'")
+        {
+            if command.ends_with("config --services") {
+                "web\n"
+            } else if command.contains("ps --all --format") {
+                "web running healthy\n"
+            } else if command.ends_with("pull --ignore-buildable")
+                || command.ends_with("up -d --no-build")
+            {
+                "done\n"
+            } else {
+                let _ = session.channel_failure(channel);
+                let _ = session.close(channel);
+                return Ok(());
+            }
+        } else if self.banner == "native-work"
+            && command.starts_with("__bls_snap='/tmp/work-approval-fixture'")
+        {
+            if self.fs.get("/tmp/work-approval-fixture").is_some() {
+                "__BLS_SNAP_DIR__\n"
+            } else {
+                "__BLS_SNAP_MISSING__\n"
+            }
+        } else {
+            let _ = session.channel_failure(channel);
+            let _ = session.close(channel);
+            return Ok(());
+        };
+        let _ = session.channel_success(channel);
+        let _ = session.data(channel, output.as_bytes().to_vec());
+        let _ = session.exit_status_request(channel, 0);
+        let _ = session.eof(channel);
+        let _ = session.close(channel);
+        Ok(())
+    }
+
     /// Echoes input back with a marker, so a test can verify the round trip.
     async fn data(
         &mut self,

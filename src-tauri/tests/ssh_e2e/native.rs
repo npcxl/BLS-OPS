@@ -117,7 +117,7 @@ fn exercise(root: &Path) {
     let server = tokio::runtime::Runtime::new().unwrap();
     let (addr, ssh) = server.block_on(spawn_server("native-pty", false));
     let (release, gate) = tokio::sync::oneshot::channel();
-    let url = server.block_on(model(gate));
+    let url = server.block_on(model(gate, "Only check development"));
     let (tx, rx) = channel::<Packet>();
     let ctx = std::ptr::from_ref(&tx).cast_mut().cast::<c_void>();
     let dir = CString::new(root.to_str().unwrap()).unwrap();
@@ -204,7 +204,7 @@ fn exercise(root: &Path) {
     ssh.shutdown("done".into());
 }
 
-async fn model(gate: tokio::sync::oneshot::Receiver<()>) -> String {
+async fn model(gate: tokio::sync::oneshot::Receiver<()>, steer: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -233,20 +233,37 @@ async fn model(gate: tokio::sync::oneshot::Receiver<()>) -> String {
                 }
             }
             let arg = json!({"kind":"single","question":"Choose an environment","options":[{"id":"dev","label":"Development"},{"id":"prod","label":"Production"}],"allowCustom":false});
-            round += 1;
-            let (delta, reason) = if round == 1 {
+            // A steer accepted while the first response is in flight invalidates
+            // its tool call. Repeat the question once the request includes it.
+            if round != 0 || String::from_utf8_lossy(&req).contains(steer) {
+                round += 1;
+            }
+            let content = String::from_utf8_lossy(&req);
+            let (delta, reason) = if round <= 1 {
                 (
                     json!({"tool_calls":[{"index":0,"id":"choice","type":"function","function":{"name":"ask_user","arguments":arg.to_string()}}]}),
                     "tool_calls",
                 )
-            } else if round == 3 || round == 5 {
+            } else if matches!(round, 3 | 5 | 7) {
                 let args = json!({"command":"mkdir /tmp/work-approval-fixture","intent":"create test folder","effect":"write"});
                 (
                     json!({"tool_calls":[{"index":0,"id":format!("confirmation{round}"),"type":"function","function":{"name":"run_shell","arguments":args.to_string()}}]}),
                     "tool_calls",
                 )
             } else {
-                (json!({"content":"Selected development."}), "stop")
+                let answer = if content.contains("Query example") {
+                    if content.contains("DATABASE_RESULT: ")
+                        && content.contains("123")
+                        && content.contains("sample")
+                    {
+                        "SQL sample acknowledged."
+                    } else {
+                        r#"{"tool":"sql","sql":"SELECT 123 AS n"}"#
+                    }
+                } else {
+                    "Selected development."
+                };
+                (json!({"content":answer}), "stop")
             };
             let body = format!(
                 "data: {}\n\ndata: [DONE]\n\n",
@@ -257,4 +274,62 @@ async fn model(gate: tokio::sync::oneshot::Receiver<()>) -> String {
         }
     });
     url
+}
+
+/// Run the Swift UI's actual Workspace against the same isolated services.
+/// Invoke after building WorkTests.xctest with SwiftPM. No external host,
+/// application data or provider is used.
+#[test]
+#[ignore = "requires a SwiftPM WorkTests.xctest build on macOS"]
+fn swift_workspace() {
+    let bundle = std::env::var_os("BLS_WORK_XCTEST").expect("BLS_WORK_XCTEST");
+    let bundle = std::fs::canonicalize(bundle).unwrap();
+    let root = std::env::temp_dir().join(format!("work-swift-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("fixture.marker"), b"").unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let fs = TestFs::with(
+        "/home/opsuser",
+        HashMap::from([
+            ("/home/opsuser".to_string(), dir()),
+            ("/home/opsuser/welcome.txt".to_string(), file(4)),
+            ("/tmp".to_string(), dir()),
+        ]),
+    );
+    let (addr, ssh) = rt.block_on(spawn_server_fs("native-work", false, true, fs.clone()));
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let url = rt.block_on(model(gate, "Only development"));
+    let ready = root.join("release");
+    rt.spawn(async move {
+        while !ready.is_file() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = release.send(());
+    });
+    let status = std::process::Command::new("xcrun")
+        .args([
+            "xctest",
+            "-XCTest",
+            "WorkTests.LiveWorkTests/testNativeSession",
+        ])
+        .arg(bundle)
+        .env("HOME", &root)
+        .env("CFFIXED_USER_HOME", &root)
+        .env("BLS_WORK_TEST_HOME", &root)
+        .env("BLS_WORK_TEST_PORT", addr.port().to_string())
+        .env("BLS_WORK_TEST_MODEL", url)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .output()
+        .unwrap();
+    ssh.shutdown("done".into());
+    std::fs::remove_dir_all(root).unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&status.stdout),
+        String::from_utf8_lossy(&status.stderr)
+    );
+    println!("{report}");
+    assert!(fs.get("/tmp/work-approval-fixture").is_some());
+    assert!(status.status.success() && report.contains("Executed 1 test, with 0 failures"));
 }

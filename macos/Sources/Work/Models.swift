@@ -86,6 +86,7 @@ struct ExtremeWorkspace: Codable, Identifiable, Sendable {
   var id = "native-" + UUID().uuidString
   var title: String
   var serverId: String
+  var legacyID: String?
   var pinned = false
   var turns: [Turn] = []
   var updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
@@ -116,6 +117,8 @@ struct Turn: Codable, Sendable, Identifiable {
   var finished: Int64?
   var notes: [TurnNote]?
   var preceding: [StepText]?
+  var deployment: Bool?
+  var archived: Bool?
   var filenames: [String]?
   var active: Bool { ["running", "waiting"].contains(status) }
 }

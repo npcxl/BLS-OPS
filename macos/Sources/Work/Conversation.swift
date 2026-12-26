@@ -26,7 +26,8 @@ extension Workspace {
     let s = servers.first { $0.id == row.serverId }
     let choice = choiceFor(row)
     let fields = [
-      row.database?.id ?? "", row.serverId, s?.host ?? "", String(s?.port ?? 0), s?.username ?? "",
+      (dbGrants[row.id] ?? []).sorted().joined(separator: ","), row.database?.id ?? "",
+      row.serverId, s?.host ?? "", String(s?.port ?? 0), s?.username ?? "",
       s?.credential_id ?? "",
       choice.provider, providers.first(where: { $0.id == choice.provider })?.base_url ?? "",
       choice.model, permission,
@@ -96,7 +97,7 @@ extension Workspace {
     }
   }
   func advance(_ id: String) {
-    guard autoQueue.contains(id), !loading.contains(id),
+    guard autoQueue.contains(id), !loading.contains(id), !uploading.contains(id),
       let row = chats.first(where: { $0.id == id }),
       row.current?.status == "success", let entry = row.queue.first
     else { return }
@@ -110,7 +111,8 @@ extension Workspace {
   func sendQueued(_ entry: QueuedMessage) {
     guard let row = chat, !loading.contains(row.id), !pending else { return }
     if row.current?.active == true {
-      guard row.database == nil, entry.filenames?.isEmpty != false else { return }
+      guard row.database == nil, row.current?.deployment != true, entry.filenames?.isEmpty != false
+      else { return }
       steer(row, entry.text, queued: entry.id)
     } else {
       startTurn(row, input: entry.text, resume: false, queued: entry.id, fromDraft: false)
@@ -177,6 +179,10 @@ extension Workspace {
       return
     }
     cardFailures[task] = nil
+    if row.current?.deployment == true {
+      if method == "cancel" { composeRuns[task]?.cancel() }
+      return
+    }
     if row.database != nil {
       decideDatabase(row, task: task, method: method, args: args)
       return

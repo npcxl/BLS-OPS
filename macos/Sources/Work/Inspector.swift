@@ -123,7 +123,10 @@ struct ShellView: NSViewRepresentable {
         for await e in stream {
           switch e {
           case .bytes(let key, let bytes) where key == id: view.feed(byteArray: ArraySlice(bytes))
+          case .named("pty-error", let data) where data["id"].text == id:
+            if !Task.isCancelled && open { store.error = data["message"].text }
           case .named(let name, _) where name == "ssh-shell-closed-" + id:
+            guard !Task.isCancelled else { return }
             store.sessions = store.sessions.filter { $0.value != session }
             return
           default: break
@@ -136,6 +139,7 @@ struct ShellView: NSViewRepresentable {
     task?.cancel()
     task = nil
     if open {
+      open = false
       let shell = id
       let runtime = store.runtime
       Task { try? await runtime.call("ssh_shell_close", ["shellId": .string(shell)]) }

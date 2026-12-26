@@ -139,10 +139,10 @@ struct AttachmentShelf: View {
           .foregroundStyle(.secondary)
         }
       }
-      .padding(.horizontal, 9)
-      .padding(.vertical, 6)
-      .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.035)))
-      .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.09), lineWidth: 1))
+      .padding(.horizontal, 8)
+      .padding(.vertical, 5)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+      .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.10), lineWidth: 1))
     }
   }
 }

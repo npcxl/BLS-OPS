@@ -88,7 +88,7 @@ struct ComposerTray: View {
                   next.toggle(tab, active: selected, visible: visible)
                   store.trayStates[row.id] = next
                 })
-            ).toggleStyle(.button).lineLimit(1).help(name)
+            ).toggleStyle(.button).controlSize(.small).lineLimit(1).help(name)
           }
           Spacer(minLength: 0)
           if selected == .queue && !store.autoQueue.contains(row.id) {

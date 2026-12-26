@@ -10,8 +10,8 @@ struct WorkTaskCenter: View {
   @State private var scheduled = ""
   @AppStorage("workTemplates") private var encoded = Data()
   let tabs = [
-    ("任务总览", "checklist"), ("调用与报告", "doc.text.magnifyingglass"), ("模板与定时", "clock"),
-    ("版本与分支", "arrow.triangle.branch"), ("模型用量", "waveform.path.ecg"),
+    ("总览", "checklist"), ("报告", "doc.text.magnifyingglass"), ("模板与定时", "clock"),
+    ("分支", "arrow.triangle.branch"), ("用量", "waveform.path.ecg"),
   ]
   var templates: [String] {
     get { (try? JSONDecoder().decode([String].self, from: encoded)) ?? [] }
@@ -25,34 +25,51 @@ struct WorkTaskCenter: View {
   }
   var body: some View {
     let tasks = store.loadedTasks
-    VStack(alignment: .leading, spacing: 14) {
-      HStack {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 12) {
         Text("任务工具").font(.headline)
         Picker("工具", selection: $section) {
-          ForEach(tabs.indices, id: \.self) { i in Label(tabs[i].0, systemImage: tabs[i].1).tag(i) }
-        }.labelsHidden().pickerStyle(.menu).fixedSize().onChange(of: section) {
-          _, page in
+          ForEach(tabs.indices, id: \.self) { i in
+            Text(tabs[i].0).tag(i)
+          }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .onChange(of: section) { _, page in
           query = ""
           if page != 1 { reportTarget = "" }
         }
-        Spacer()
-        Button("关闭", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).help("关闭")
+        Spacer(minLength: 8)
+        Button("关闭", systemImage: "xmark") { dismiss() }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .help("关闭")
           .keyboardShortcut(.cancelAction)
       }
+      .padding(.horizontal, 18)
+      .padding(.vertical, 12)
+
       Divider()
-      switch section {
-      case 0:
-        if tasks.isEmpty {
-          Text("当前没有任务").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 120)
-        } else {
-          overview(tasks).frame(
-            height: min(380, CGFloat(tasks.count * 38 + Set(tasks.map(\.group)).count * 40 + 16)))
+
+      Group {
+        switch section {
+        case 0:
+          if tasks.isEmpty {
+            ContentUnavailableView(
+              "当前没有运行中的任务", systemImage: "checklist",
+              description: Text("发起对话巡检或安排定时任务后，可在此实时查看并切换。"))
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+          } else {
+            overview(tasks)
+          }
+        case 1: CallReport(store: store, target: $reportTarget).padding(16)
+        case 2: templatesPanel
+        default: timeline.padding(16)
         }
-      case 1: CallReport(store: store, target: $reportTarget).frame(height: 355)
-      case 2: templatesPanel.frame(height: 355)
-      default: timeline.frame(height: 355)
       }
-    }.padding(20).frame(width: 760, alignment: .topLeading)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+    .frame(width: 780, height: 500, alignment: .topLeading)
   }
   func overview(_ tasks: [LoadedTask]) -> some View {
     let groups = Dictionary(grouping: tasks, by: \.group)
@@ -152,40 +169,74 @@ struct WorkTaskCenter: View {
     }
   }
   var templatesPanel: some View {
-    HSplitView {
-      VStack(alignment: .leading) {
-        Text("常用提示词").font(.headline)
-        Text("模板仅存本机，请勿填写密钥。").font(.caption).foregroundStyle(.secondary)
-        TextField("输入模板内容", text: $template, axis: .vertical).lineLimit(2...5)
+    HStack(alignment: .top, spacing: 0) {
+      VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("常用提示词").font(.title3.weight(.semibold))
+          Text("仅保存在本机，请勿填写密钥。").font(.caption).foregroundStyle(.secondary)
+        }
+        TextField("输入可复用指令…", text: $template, axis: .vertical)
+          .textFieldStyle(.plain)
+          .lineLimit(2...4)
+          .padding(8)
+          .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+          .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.10), lineWidth: 1))
         Button("保存为模板", systemImage: "plus") {
-          templates.insert(template, at: 0)
+          let trimmed = template.trimmingCharacters(in: .whitespacesAndNewlines)
+          guard !trimmed.isEmpty, !templates.contains(trimmed) else { return }
+          templates.insert(trimmed, at: 0)
           template = ""
         }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
         .disabled(
           template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || templates.contains(template))
-        List(templates, id: \.self) { text in
-          HStack {
-            Button {
-              store.appendDraft(text)
-              dismiss()
-              store.focusInput()
-            } label: {
-              Text(text).lineLimit(3)
-            }.buttonStyle(.plain)
-            Spacer()
-            Button("用于定时", systemImage: "clock") { scheduled = text }.labelStyle(.iconOnly)
-              .buttonStyle(.borderless).help("用于定时")
-            Button("删除模板", systemImage: "trash", role: .destructive) {
-              templates.removeAll { $0 == text }
-            }.labelStyle(.iconOnly).buttonStyle(.borderless)
+            || templates.contains(template.trimmingCharacters(in: .whitespacesAndNewlines)))
+        List {
+          ForEach(templates, id: \.self) { text in
+            HStack(spacing: 6) {
+              Button {
+                store.appendDraft(text)
+                dismiss()
+                store.focusInput()
+              } label: {
+                Text(text).font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .buttonStyle(.plain)
+              Button("用于定时", systemImage: "clock") { scheduled = text }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("用于定时")
+              Button("删除模板", systemImage: "trash", role: .destructive) {
+                templates.removeAll { $0 == text }
+              }
+              .labelStyle(.iconOnly)
+              .buttonStyle(.borderless)
+            }
+            .padding(.vertical, 2)
           }
         }
-      }.padding(10).frame(minWidth: 208, idealWidth: 245)
-      Automations(store: store).formStyle(.grouped).frame(minWidth: 465).environment(
-        \.scheduledTemplate, scheduled
-      )
-      .onChange(of: store.creating) { _, creating in if creating { dismiss() } }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .overlay {
+          if templates.isEmpty {
+            Text("暂无模板，上方可快速收藏常用巡检词。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.center)
+              .padding()
+          }
+        }
+      }
+      .padding(14)
+      .frame(width: 268, maxHeight: .infinity, alignment: .topLeading)
+
+      Divider()
+
+      Automations(store: store, embedded: true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .environment(\.scheduledTemplate, scheduled)
+        .onChange(of: store.creating) { _, creating in if creating { dismiss() } }
     }
   }
 }

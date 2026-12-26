@@ -136,10 +136,43 @@ struct Welcome: View {
           }
 
           if store.chat == nil {
-            Button("新建任务", systemImage: "plus") { store.creating = true }
-              .buttonStyle(.borderedProminent)
-              .controlSize(.large)
-              .padding(.top, 4)
+            VStack(spacing: 12) {
+              Button("新建任务", systemImage: "plus") { store.creating = true }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+              if !store.servers.isEmpty || !store.databaseList.isEmpty {
+                FlowChipLayout(spacing: 8, rowSpacing: 8) {
+                  ForEach(store.servers.prefix(4)) { server in
+                    Button {
+                      store.openHere(server)
+                    } label: {
+                      Label(server.name, systemImage: "server.rack")
+                        .font(.callout)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.primary.opacity(0.045)))
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                  }
+                  ForEach(Array(store.databaseList.prefix(2).enumerated()), id: \.offset) { _, db in
+                    Button {
+                      store.newDatabaseChat(db)
+                    } label: {
+                      Label(db["name"].text, systemImage: "cylinder")
+                        .font(.callout)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.primary.opacity(0.045)))
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                  }
+                }
+                .frame(maxWidth: 520)
+              }
+            }
+            .padding(.top, 4)
           } else {
             FlowChipLayout(spacing: 8, rowSpacing: 8) {
               ForEach(starters, id: \.title) { item in

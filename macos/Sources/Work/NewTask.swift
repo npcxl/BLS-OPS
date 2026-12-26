@@ -102,16 +102,117 @@ struct NewChat: View {
         if !canStart && !addingServer { Spacer(minLength: 0) }
         VStack(alignment: .leading, spacing: 14) {
           if !addingServer && server == nil && profile == nil {
-            ContentUnavailableView {
-              Label(
-                databases ? "选择数据库" : "选择服务器", systemImage: databases ? "cylinder" : "server.rack")
-            } actions: {
-              if databases ? store.databaseList.isEmpty : store.servers.isEmpty {
-                Button(databases ? "添加数据库" : "新增服务器", systemImage: "plus") {
-                  if databases { addingDatabase = true } else { addingServer = true }
-                }
+            VStack(spacing: 16) {
+              Image(systemName: databases ? "cylinder" : "server.rack")
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 56, height: 56)
+                .background(
+                  RoundedRectangle(cornerRadius: 14)
+                    .fill(Color.accentColor.opacity(0.10))
+                )
+              VStack(spacing: 6) {
+                Text(
+                  databases
+                    ? (store.databaseList.isEmpty ? "还没有已保存的数据库" : "选择一个数据库开始查询")
+                    : (store.servers.isEmpty ? "还没有已保存的服务器" : "选择一台服务器开始任务")
+                )
+                .font(.title3.weight(.semibold))
+                Text(
+                  databases
+                    ? "支持 MySQL、PostgreSQL、SQLite 与 Redis，支持只读校验与结构浏览。"
+                    : "添加或从左侧点选 SSH 服务器，即可启动巡检、查看服务、排查日志或执行部署。"
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
               }
+
+              if !databases && !store.servers.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                  ForEach(store.servers.prefix(4)) { item in
+                    Button {
+                      serverID = item.id
+                    } label: {
+                      HStack(spacing: 10) {
+                        Image(systemName: "server.rack")
+                          .foregroundStyle(.secondary)
+                          .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 1) {
+                          Text(item.name).font(.callout.weight(.medium))
+                          Text("\(item.username)@\(item.host):\(item.port)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                          .font(.caption.weight(.semibold))
+                          .foregroundStyle(.tertiary)
+                      }
+                      .padding(.horizontal, 12)
+                      .padding(.vertical, 8)
+                      .background(
+                        RoundedRectangle(cornerRadius: 10)
+                          .fill(Color.primary.opacity(0.035))
+                      )
+                      .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                      )
+                      .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                  }
+                }
+                .frame(maxWidth: 380)
+              } else if databases && !store.databaseList.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                  ForEach(Array(store.databaseList.prefix(4).enumerated()), id: \.offset) { _, db in
+                    Button {
+                      databaseID = db["id"].text
+                    } label: {
+                      HStack(spacing: 10) {
+                        Image(systemName: "cylinder")
+                          .foregroundStyle(.secondary)
+                          .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 1) {
+                          Text(db["name"].text).font(.callout.weight(.medium))
+                          Text(db["engine"].text.uppercased())
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                          .font(.caption.weight(.semibold))
+                          .foregroundStyle(.tertiary)
+                      }
+                      .padding(.horizontal, 12)
+                      .padding(.vertical, 8)
+                      .background(
+                        RoundedRectangle(cornerRadius: 10)
+                          .fill(Color.primary.opacity(0.035))
+                      )
+                      .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                      )
+                      .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                  }
+                }
+                .frame(maxWidth: 380)
+              }
+
+              Button(databases ? "添加数据库" : "新增服务器", systemImage: "plus") {
+                if databases { addingDatabase = true } else { addingServer = true }
+              }
+              .buttonStyle(.borderedProminent)
+              .controlSize(.large)
+              .padding(.top, 2)
             }
+            .frame(maxWidth: .infinity)
           } else if let p = profile {
             Label(p["name"].text, systemImage: "cylinder").font(.title2.bold())
             LabeledContent("引擎", value: p["engine"].text.uppercased())

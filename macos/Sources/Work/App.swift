@@ -185,21 +185,19 @@ struct WorkWindow: View {
       Button(name, systemImage: store.usesTaskSidebar ? "sidebar.left" : "chevron.left") {
         store.toggleSidebar()
       }.labelStyle(.iconOnly).help(name)
-      if store.usesTaskSidebar {
+      if store.usesTaskSidebar && !store.sidebar {
         Button("上一个对话", systemImage: "chevron.left") { store.goBack() }
           .labelStyle(.iconOnly).disabled(!store.canGoBack).help("上一个对话")
         Button("下一个对话", systemImage: "chevron.right") { store.goForward() }
           .labelStyle(.iconOnly).disabled(!store.canGoForward).help("下一个对话")
-        if !store.sidebar {
-          Button {
-            store.search = true
-          } label: {
-            Label("全局搜索", systemImage: "magnifyingglass")
-          }
-          .help("全局搜索  ⌘K")
-          Button("新聊天", systemImage: "square.and.pencil") { store.creating = true }
-            .labelStyle(.iconOnly).help("新聊天  ⌘N")
+        Button {
+          store.search = true
+        } label: {
+          Label("全局搜索", systemImage: "magnifyingglass")
         }
+        .help("全局搜索  ⌘K")
+        Button("新聊天", systemImage: "square.and.pencil") { store.creating = true }
+          .labelStyle(.iconOnly).help("新聊天  ⌘N")
       }
     }
   }

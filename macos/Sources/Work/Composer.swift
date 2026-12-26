@@ -10,6 +10,8 @@ struct Composer: View {
   @State var usage = false
   @State private var choosingModel = false
   @State private var configure: ProviderPreset?
+  @State private var sendLaunching = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var active: Bool { row.current?.active == true }
   var queue: Bool {
     store.shouldQueue(row, option: false, hasMedia: store.media[row.id]?.isEmpty == false)
@@ -41,7 +43,20 @@ struct Composer: View {
       blockedDraft = store.draft
       return
     }
+    triggerSendLaunch()
     store.submit(alternate: current?.current?.active == true && alternate && !store.pending)
+  }
+  private func triggerSendLaunch() {
+    guard !reduceMotion else { return }
+    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+      sendLaunching = true
+    }
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(240))
+      withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+        sendLaunching = false
+      }
+    }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: WorkChatMetrics.toolGap) {
@@ -160,9 +175,6 @@ struct Composer: View {
             store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
       }
       modelPicker(compact: compact)
-      if !welcome && row.database == nil {
-        effortPicker(compact: compact)
-      }
       Spacer(minLength: 1)
       Button("任务工具", systemImage: "point.3.connected.trianglepath.dotted") {
         store.taskTools = true
@@ -295,13 +307,21 @@ struct Composer: View {
         Button {
           send()
         } label: {
-          Image(systemName: active && queue ? "plus" : "arrow.up")
-            .font(.system(size: 13, weight: .semibold))
+          Image(systemName: active && queue ? "plus" : "paperplane.fill")
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(ready ? Color.white : Color.secondary)
+            .rotationEffect(.degrees(sendLaunching ? 10 : 0))
+            .offset(
+              x: sendLaunching ? 9 : (active && queue ? 0 : -0.5),
+              y: sendLaunching ? -9 : (active && queue ? 0 : 0.5)
+            )
+            .scaleEffect(sendLaunching ? 0.72 : 1.0)
+            .opacity(sendLaunching ? 0.2 : 1.0)
             .frame(width: 28, height: 28)
             .background(
               Circle().fill(ready ? Color.accentColor : Color.primary.opacity(0.10))
             )
+            .clipShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(!ready)
@@ -309,47 +329,6 @@ struct Composer: View {
         .help(disconnected || welcome ? blockedReason : sendLabel)
       }
     }
-  }
-  private var effortTitle: String {
-    switch store.effort {
-    case "low": "低"
-    case "medium": "中"
-    case "high": "高"
-    case "max": "MAX"
-    default: "自动"
-    }
-  }
-  func effortPicker(compact: Bool) -> some View {
-    Menu {
-      Picker(
-        "思考强度",
-        selection: Binding(
-          get: { store.effort },
-          set: {
-            store.effort = $0
-            store.saveChoice()
-          })
-      ) {
-        Text("自动").tag("auto")
-        Text("低").tag("low")
-        Text("中").tag("medium")
-        Text("高").tag("high")
-        Text("MAX · 先制定计划").tag("max")
-      }.pickerStyle(.inline)
-    } label: {
-      HStack(spacing: 3) {
-        Image(systemName: "bolt.fill").font(.system(size: 10)).foregroundStyle(.secondary)
-        if !compact {
-          Text(effortTitle).font(.callout).foregroundStyle(.secondary)
-        }
-      }
-      .padding(.horizontal, 6)
-      .frame(height: 24)
-      .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.045)))
-    }
-    .menuStyle(.borderlessButton)
-    .fixedSize()
-    .help("思考强度 · \(effortTitle)")
   }
   func modelPicker(compact: Bool) -> some View {
     let selected = store.providers.first { $0.id == store.provider }

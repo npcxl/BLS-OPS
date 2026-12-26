@@ -341,7 +341,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     {
       provider = chosen.provider
       model = chosen.model
-      effort = chosen.effort
+      effort = "auto"
       budget = chosen.budget
     }
     inspectorExpanded = false

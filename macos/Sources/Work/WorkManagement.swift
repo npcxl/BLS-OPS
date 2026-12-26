@@ -8,6 +8,7 @@ extension Workspace {
 struct Automations: View {
   @Environment(\.scheduledTemplate) private var scheduledTemplate
   let store: Workspace
+  var embedded = false
   @State private var selected = ""
   @State private var editing: JSON?
   @State private var deleting = false
@@ -25,7 +26,9 @@ struct Automations: View {
       if store.jobs.isEmpty {
         ContentUnavailableView(
           "安排一次巡检或发布", systemImage: "calendar.badge.clock",
-          description: Text("也可以在对话里附上 ZIP 或 Git 地址，安排发布。\n调度以本地电脑时间为准。"))
+          description: Text("也可以在对话里附上 ZIP 或 Git 地址，安排发布。\n调度以本地电脑时间为准。")
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         HSplitView {
           List(selection: $selected) {
@@ -75,7 +78,7 @@ struct Automations: View {
           }
         }
       }
-    }.padding(20)
+    }.padding(embedded ? 14 : 20)
       .onChange(of: scheduledTemplate, initial: true) { _, value in
         if !value.isEmpty { editing = .object([:]) }
       }

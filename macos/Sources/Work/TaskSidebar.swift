@@ -190,6 +190,25 @@ struct TaskSidebar: View {
     let ordered = store.chats.sorted { $0.updatedAt > $1.updatedAt }.filter(matchesSidebarFilter)
     let grouped = Dictionary(grouping: ordered.filter { !$0.pinned }, by: groupKey)
     VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 4) {
+        Spacer(minLength: 92)
+        Button("上一个对话", systemImage: "chevron.left") { store.goBack() }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .disabled(!store.canGoBack)
+          .frame(width: 24, height: 24)
+          .help("上一个对话")
+        Button("下一个对话", systemImage: "chevron.right") { store.goForward() }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .disabled(!store.canGoForward)
+          .frame(width: 24, height: 24)
+          .help("下一个对话")
+      }
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 10)
+      .frame(height: 36)
+
       HStack(spacing: 8) {
         Text("BLS Work").font(.headline.weight(.semibold))
         Spacer()
@@ -359,7 +378,7 @@ struct TaskSidebar: View {
       Divider().padding(.horizontal, 10)
       WorkSettingsMenu(store: store)
     }
-      .padding(.top, 42)
+      .padding(.top, 4)
       .padding(.bottom, 8)
       .onChange(of: blocked) { _, b in if !b { store.blockedDelete = nil } }
       .onChange(of: store.selected) { _, _ in

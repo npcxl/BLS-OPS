@@ -186,21 +186,6 @@ struct ChatModelPicker: View {
           Label("管理模型", systemImage: "gearshape")
         }
         Spacer()
-        Picker(
-          "思考强度",
-          selection: Binding(
-            get: { store.effort },
-            set: {
-              store.effort = $0
-              store.saveChoice()
-            })
-        ) {
-          Text("自动").tag("auto")
-          Text("低").tag("low")
-          Text("中").tag("medium")
-          Text("高").tag("high")
-          Text("MAX · 先制定计划").tag("max")
-        }.fixedSize()
       }
     }.padding(16).frame(width: 680, height: 460)
       .task(id: category) { if category == 2 && free.isEmpty { await loadFree() } }

@@ -14,13 +14,14 @@ struct FlowChipLayout: Layout {
 
     for view in subviews {
       let size = view.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-      if x > 0 && x + size.width > maxWidth {
+      let w = min(size.width, maxWidth)
+      if x > 0 && x + w > maxWidth {
         totalWidth = max(totalWidth, x - spacing)
         x = 0
         y += rowHeight + rowSpacing
         rowHeight = 0
       }
-      x += size.width + spacing
+      x += w + spacing
       rowHeight = max(rowHeight, size.height)
     }
     totalWidth = max(totalWidth, max(0, x - spacing))
@@ -36,15 +37,16 @@ struct FlowChipLayout: Layout {
 
     for view in subviews {
       let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-      if x > bounds.minX && x + size.width > bounds.maxX {
+      let w = min(size.width, bounds.width)
+      if x > bounds.minX && x + w > bounds.maxX {
         x = bounds.minX
         y += rowHeight + rowSpacing
         rowHeight = 0
       }
       view.place(
         at: CGPoint(x: x, y: y),
-        proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height))
-      x += size.width + spacing
+        proposal: ProposedViewSize(width: w, height: size.height))
+      x += w + spacing
       rowHeight = max(rowHeight, size.height)
     }
   }
@@ -58,7 +60,7 @@ struct AntigravityReferenceChip: View {
 
   private var iconName: String {
     switch item.kind {
-    case "远程路径": return "folder"
+    case "远程路径", "远程文件": return "doc.text"
     case "命令输出": return "terminal"
     case "附件": return "paperclip"
     case "计划步骤": return "list.bullet"
@@ -69,7 +71,7 @@ struct AntigravityReferenceChip: View {
 
   private var iconTint: Color {
     switch item.kind {
-    case "远程路径", "附件": return .accentColor
+    case "远程路径", "远程文件", "附件": return .accentColor
     case "命令输出": return .orange
     case "计划步骤": return .green
     default: return .secondary
@@ -84,41 +86,39 @@ struct AntigravityReferenceChip: View {
 
   private var previewText: String {
     let single = item.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    return single.utf16.count > 96
-      ? String(decoding: single.utf16.prefix(96), as: UTF16.self) + "…" : single
+    let limit = 38
+    return single.count > limit ? String(single.prefix(limit)) + "…" : single
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         Button(action: onToggle) {
-          HStack(spacing: 6) {
+          HStack(spacing: 5) {
             Image(systemName: iconName)
-              .font(.system(size: 11, weight: .semibold))
+              .font(.system(size: 10, weight: .semibold))
               .foregroundStyle(iconTint)
-              .frame(width: 18, height: 18)
-              .background(RoundedRectangle(cornerRadius: 5).fill(iconTint.opacity(0.12)))
-            VStack(alignment: .leading, spacing: 1) {
-              HStack(spacing: 5) {
-                Text(item.kind)
-                  .font(.caption.weight(.semibold))
-                  .foregroundStyle(.primary)
-                if lineCount > 1 {
-                  Text("\(lineCount) 行")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.primary.opacity(0.06)))
-                }
-              }
-              if !expanded {
-                Text(previewText)
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              }
+              .frame(width: 17, height: 17)
+              .background(RoundedRectangle(cornerRadius: 4).fill(iconTint.opacity(0.12)))
+            Text(item.kind)
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.primary)
+              .fixedSize()
+            if !expanded {
+              Text(previewText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(item.kind.contains("路径") || item.kind.contains("文件") ? .middle : .tail)
+            }
+            if lineCount > 1 {
+              Text("\(lineCount) 行")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                .fixedSize()
             }
           }
           .contentShape(Rectangle())
@@ -126,12 +126,17 @@ struct AntigravityReferenceChip: View {
         .buttonStyle(.plain)
         .help(expanded ? "收起原文" : item.text)
 
+        if expanded {
+          Spacer(minLength: 6)
+        }
+
         Button("移除" + item.kind, systemImage: "xmark", action: onRemove)
           .labelStyle(.iconOnly)
           .buttonStyle(.borderless)
-          .font(.system(size: 10, weight: .semibold))
+          .font(.system(size: 9, weight: .semibold))
           .foregroundStyle(.secondary)
-          .frame(width: 20, height: 20)
+          .frame(width: 16, height: 16)
+          .contentShape(Circle())
           .help("移除" + item.kind)
       }
 
@@ -143,20 +148,20 @@ struct AntigravityReferenceChip: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 110)
-        .padding(7)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+        .frame(maxHeight: 120)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .textBackgroundColor)))
       }
     }
     .padding(.horizontal, 8)
-    .padding(.vertical, 6)
-    .frame(maxWidth: expanded ? .infinity : 320, alignment: .leading)
+    .padding(.vertical, expanded ? 7 : 4)
+    .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
     .background(
-      RoundedRectangle(cornerRadius: 9)
-        .fill(Color.primary.opacity(0.035))
+      RoundedRectangle(cornerRadius: 8)
+        .fill(Color.primary.opacity(0.04))
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 9)
+      RoundedRectangle(cornerRadius: 8)
         .stroke(Color.primary.opacity(0.10), lineWidth: 1)
     )
   }
@@ -173,21 +178,21 @@ struct AntigravityMediaChip: View {
   }
 
   var body: some View {
-    HStack(spacing: 7) {
+    HStack(spacing: 6) {
       Button(action: onPreview) {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
           if let thumb = thumbnail {
             Image(nsImage: thumb)
               .resizable()
               .scaledToFill()
-              .frame(width: 22, height: 22)
-              .clipShape(RoundedRectangle(cornerRadius: 5))
+              .frame(width: 18, height: 18)
+              .clipShape(RoundedRectangle(cornerRadius: 4))
           } else {
             Image(systemName: part.value["type"] == "video_url" ? "film" : "photo")
-              .font(.system(size: 12))
+              .font(.system(size: 10, weight: .semibold))
               .foregroundStyle(Color.accentColor)
-              .frame(width: 22, height: 22)
-              .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)))
+              .frame(width: 18, height: 18)
+              .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.12)))
           }
           Text(part.name)
             .font(.caption.weight(.medium))
@@ -202,12 +207,14 @@ struct AntigravityMediaChip: View {
       Button("移除", systemImage: "xmark", action: onRemove)
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
-        .font(.system(size: 10, weight: .semibold))
+        .font(.system(size: 9, weight: .semibold))
         .foregroundStyle(.secondary)
+        .frame(width: 16, height: 16)
+        .contentShape(Circle())
     }
     .padding(.horizontal, 8)
-    .padding(.vertical, 5)
-    .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
-    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.10), lineWidth: 1))
+    .padding(.vertical, 4)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.10), lineWidth: 1))
   }
 }

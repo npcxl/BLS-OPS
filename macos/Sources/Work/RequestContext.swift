@@ -212,6 +212,6 @@ struct ReferenceStrip: View {
       .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
     }
     .scrollBounceBehavior(.basedOnSize)
-    .frame(height: min(limit, max(height, 28)))
+    .frame(height: min(limit, max(height, 26)))
   }
 }

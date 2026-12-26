@@ -2,6 +2,16 @@ import Quartz
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct RemoteFilePreviewData: Identifiable {
+  let id = UUID()
+  let file: RemoteFile
+  let tempURL: URL
+  let image: NSImage?
+  let text: String?
+  let truncated: Bool
+  let binary: Bool
+}
+
 struct RemoteFiles: View {
   let store: Workspace
   let session: String
@@ -9,6 +19,7 @@ struct RemoteFiles: View {
   @State var files = [RemoteFile]()
   @State var path = ""
   @State var busy = false
+  @State private var previewData: RemoteFilePreviewData?
   var body: some View {
     VStack {
       HStack {
@@ -18,9 +29,16 @@ struct RemoteFiles: View {
         TextField("远程目录", text: $path).onSubmit { load(path) }
         Button("刷新", systemImage: "arrow.clockwise") { load(path) }.labelStyle(.iconOnly)
       }.padding([.horizontal, .top], 12).disabled(busy)
-      FileList(files: files, store: store, session: session, open: load, refresh: { load(path) })
-        .overlay { if busy { ProgressView() } }
-    }.task {
+      FileList(
+        files: files, store: store, session: session, open: load, refresh: { load(path) },
+        onPreview: { data in previewData = data }
+      )
+      .overlay { if busy { ProgressView() } }
+    }
+    .sheet(item: $previewData) { item in
+      RemoteFilePreviewSheet(store: store, data: item)
+    }
+    .task {
       do {
         let root = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
         if scope == store.selected, let target = store.remoteFolder, target.session == session {
@@ -64,6 +82,7 @@ private struct FileList: NSViewRepresentable {
   let session: String
   let open: (String) -> Void
   let refresh: () -> Void
+  let onPreview: (RemoteFilePreviewData) -> Void
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSScrollView()
@@ -176,7 +195,8 @@ private struct FileList: NSViewRepresentable {
     }
     @objc func reference() {
       guard let file = row(table?.clickedRow), owner.store.session == owner.session else { return }
-      owner.store.appendDraft((file.folder ? "远程目录" : "远程文件") + "「" + file.path + "」")
+      owner.store.reference(
+        TextReference(id: "path:" + file.path, kind: "远程路径", text: file.path))
     }
     @objc func copyPath() { if let file = row(table?.clickedRow) { copyText(file.path) } }
     @objc func activate() {
@@ -233,14 +253,46 @@ private struct FileList: NSViewRepresentable {
               "sessionId": .string(model.session), "path": .string(f.path),
               "localPath": .string(target.path),
             ])
-          guard self.table?.window != nil, let panel = QLPreviewPanel.shared() else {
-            try? FileManager.default.removeItem(at: dir)
+          let ext = (f.name as NSString).pathExtension.lowercased()
+          let utType = ext.isEmpty ? nil : UTType(filenameExtension: ext)
+          let isRichMedia =
+            utType?.conforms(to: .pdf) == true || utType?.conforms(to: .audiovisualContent) == true
+          if isRichMedia, self.table?.window != nil, let panel = QLPreviewPanel.shared() {
+            self.local = target
+            panel.dataSource = self
+            panel.reloadData()
+            panel.makeKeyAndOrderFront(nil)
             return
           }
-          self.local = target
-          panel.dataSource = self
-          panel.reloadData()
-          panel.makeKeyAndOrderFront(nil)
+          if utType?.conforms(to: .image) == true, let img = NSImage(contentsOf: target) {
+            self.local = target
+            self.owner.onPreview(
+              RemoteFilePreviewData(
+                file: f, tempURL: target, image: img, text: nil, truncated: false, binary: false))
+            return
+          }
+          let handle = try FileHandle(forReadingFrom: target)
+          defer { try? handle.close() }
+          let maxBytes = 512 * 1024
+          let raw = (try? handle.read(upToCount: maxBytes + 1)) ?? Data()
+          let truncated = raw.count > maxBytes
+          let sample = truncated ? raw.prefix(maxBytes) : raw
+          let hasNul = sample.prefix(8192).contains(0)
+          if hasNul {
+            self.local = target
+            self.owner.onPreview(
+              RemoteFilePreviewData(
+                file: f, tempURL: target, image: nil, text: nil, truncated: false, binary: true))
+          } else {
+            let decoded =
+              String(data: sample, encoding: .utf8)
+              ?? String(decoding: sample, as: UTF8.self)
+            self.local = target
+            self.owner.onPreview(
+              RemoteFilePreviewData(
+                file: f, tempURL: target, image: nil, text: decoded, truncated: truncated,
+                binary: false))
+          }
         } catch {
           try? FileManager.default.removeItem(at: dir)
           throw error
@@ -408,6 +460,125 @@ struct FileDiffLines: View {
           }
         }
       }
+    }
+  }
+}
+
+private struct RemoteFilePreviewSheet: View {
+  let store: Workspace
+  let data: RemoteFilePreviewData
+  @Environment(\.dismiss) private var dismiss
+  @State private var copied = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Image(
+          nsImage: NSWorkspace.shared.icon(
+            for: UTType(filenameExtension: (data.file.name as NSString).pathExtension) ?? .plainText)
+        )
+        .resizable()
+        .frame(width: 24, height: 24)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(data.file.name).font(.headline).lineLimit(1)
+          Text(
+            "\(data.file.path) · \(ByteCountFormatter.string(fromByteCount: Int64(clamping: data.file.size), countStyle: .file))"
+          )
+          .font(.caption.monospaced())
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        }
+        Spacer()
+        Button("引用到对话", systemImage: "text.quote") {
+          if let text = data.text, !text.isEmpty {
+            store.reference(
+              TextReference(
+                id: "file:" + data.file.path, kind: "远程文件",
+                text: data.file.path + "\n" + String(text.prefix(4000))))
+          } else {
+            store.reference(
+              TextReference(id: "path:" + data.file.path, kind: "远程路径", text: data.file.path))
+          }
+          dismiss()
+        }
+        if let text = data.text {
+          Button(copied ? "已复制" : "复制内容", systemImage: copied ? "checkmark" : "doc.on.doc") {
+            copyText(text)
+            copied = true
+          }
+        }
+        Button("保存本地…", systemImage: "square.and.arrow.down") {
+          let panel = NSSavePanel()
+          panel.nameFieldStringValue = data.file.name
+          if panel.runModal() == .OK, let dest = panel.url {
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: data.tempURL, to: dest)
+          }
+        }
+        Button("关闭", systemImage: "xmark") { dismiss() }
+          .labelStyle(.iconOnly)
+          .keyboardShortcut(.cancelAction)
+      }
+      .padding(14)
+
+      Divider()
+
+      if let image = data.image {
+        ScrollView([.horizontal, .vertical]) {
+          Image(nsImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(maxWidth: 680, maxHeight: 460)
+            .padding(16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if let text = data.text {
+        let lines = text.components(separatedBy: "\n")
+        VStack(alignment: .leading, spacing: 0) {
+          if data.truncated {
+            Text("文件较大，仅展示前 512 KB 内容。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 14)
+              .padding(.vertical, 6)
+            Divider()
+          }
+          if text.isEmpty {
+            ContentUnavailableView("空文件", systemImage: "doc.text", description: Text("该文件当前没有任何内容。"))
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+          } else {
+            ScrollView([.horizontal, .vertical]) {
+              LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                  HStack(alignment: .top, spacing: 10) {
+                    Text("\(index + 1)")
+                      .font(.caption.monospacedDigit())
+                      .foregroundStyle(.tertiary)
+                      .frame(minWidth: 34, alignment: .trailing)
+                    Text(line.isEmpty ? " " : line)
+                      .font(.callout.monospaced())
+                      .textSelection(.enabled)
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                  }
+                  .padding(.horizontal, 12)
+                }
+              }
+              .padding(.vertical, 10)
+            }
+          }
+        }
+      } else {
+        ContentUnavailableView(
+          "二进制文件", systemImage: "doc.zipper",
+          description: Text("无法作为文本直接预览，可点击右上角「保存本地…」后使用系统应用打开。"))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+    .frame(width: 680, height: 480)
+    .background(Color(nsColor: .textBackgroundColor))
+    .onDisappear {
+      try? FileManager.default.removeItem(at: data.tempURL.deletingLastPathComponent())
     }
   }
 }

@@ -193,6 +193,11 @@ pub const SERVICES: &str = crate::resources::DISCOVER;
 impl DesktopApp {
     pub fn init_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.sync_sql_session(cx);
+        if self.aux_tab == AuxTab::Sql {
+            if let Some(id) = self.workspace.native.data.sql.library.restore.take() {
+                self.use_profile(id, w, cx)
+            }
+        }
         let data = &mut self.workspace.native.data.sql;
         if self.aux_tab == AuxTab::Sql && data.editor.is_none() {
             data.editor =

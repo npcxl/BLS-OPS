@@ -39,6 +39,7 @@ mod gpui_transfers;
 pub mod gpui_views;
 mod gpui_workspace;
 mod job_store;
+mod legacy;
 mod live_logs;
 mod local_commands;
 pub mod mcp;
@@ -100,6 +101,9 @@ pub fn run() -> anyhow::Result<()> {
     let store = Store::new(paths.db_file());
     store.init().context("初始化本地数据库失败")?;
     let workspace = store.default_workspace().context("初始化默认工作区失败")?;
+    let config_store = ConfigStore::new(paths.config_file(UI_STATE_FILE));
+    let mut config = config_store.load();
+    let imported = legacy::on_start(&store, workspace.id, &config_store, &mut config);
     let mut chat = ChatState::load(&store, workspace.id);
     chat.workspace_name = workspace.name.clone();
     let servers = store.list_servers().unwrap_or_else(|error| {
@@ -121,8 +125,6 @@ pub fn run() -> anyhow::Result<()> {
         providers.len()
     );
 
-    let config_store = ConfigStore::new(paths.config_file(UI_STATE_FILE));
-    let config = config_store.load();
     if let Some(id) = config
         .ui
         .last_chat
@@ -134,6 +136,19 @@ pub fn run() -> anyhow::Result<()> {
     let events = EventBus::new();
     // Subscribe before any task can start so no event is missed.
     let receiver = events.subscribe();
+    match imported {
+        Ok(Some(report)) => {
+            log::info!("{}", report.summary());
+        }
+        Err(_) => {
+            log::warn!("旧版数据读取失败，将在下次启动时重试");
+            events.notify(
+                rust_ops_common::events::NoticeLevel::Warning,
+                "旧版数据导入未完成，请关闭旧版后重新启动原生版重试",
+            );
+        }
+        Ok(None) => {}
+    }
     let runtime = runtime::AppRuntime::new(events.clone()).context("无法创建 Tokio 运行时")?;
     log::info!(
         "Tokio 后台运行时已启动，工作线程 {} 个",

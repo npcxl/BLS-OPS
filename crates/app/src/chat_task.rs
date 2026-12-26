@@ -10,6 +10,7 @@ use rust_ops_agent::{
 use rust_ops_ai::{AiClientConfig, AiError, ChatTurn, OpenAiClient};
 use rust_ops_common::events::{AgentToolStep, AppEvent, ChatOutcome, NoticeLevel};
 use rust_ops_common::ids::{MessageId, ServerId, SessionId, TaskId};
+#[cfg(test)]
 use rust_ops_common::secrets;
 use rust_ops_storage::Store;
 
@@ -155,7 +156,7 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
         }
     };
 
-    let Some(account) = provider.api_key_ref.clone() else {
+    if provider.api_key_ref.is_none() {
         return Err(fail_reply(
             &ctx,
             session_id,
@@ -163,25 +164,27 @@ async fn run_chat(ctx: TaskContext, store: Store, request: ChatRequest) -> anyho
             "该模型提供商还没有保存 API Key，请在设置中重新填写".to_owned(),
         ));
     };
-    let api_key = match tokio::task::spawn_blocking(move || secrets::read_secret(&account)).await {
-        Ok(Ok(key)) => key,
-        Ok(Err(error)) => {
-            return Err(fail_reply(
-                &ctx,
-                session_id,
-                message_id,
-                format!("读取 API Key 失败：{error}"),
-            ));
-        }
-        Err(error) => {
-            return Err(fail_reply(
-                &ctx,
-                session_id,
-                message_id,
-                format!("读取 API Key 的后台任务失败：{error}"),
-            ));
-        }
-    };
+    let key_source = provider.clone();
+    let api_key =
+        match tokio::task::spawn_blocking(move || crate::legacy::provider_key(&key_source)).await {
+            Ok(Ok(key)) => key,
+            Ok(Err(error)) => {
+                return Err(fail_reply(
+                    &ctx,
+                    session_id,
+                    message_id,
+                    format!("读取 API Key 失败：{error}"),
+                ));
+            }
+            Err(error) => {
+                return Err(fail_reply(
+                    &ctx,
+                    session_id,
+                    message_id,
+                    format!("读取 API Key 的后台任务失败：{error}"),
+                ));
+            }
+        };
 
     let client = match OpenAiClient::new(AiClientConfig {
         base_url: provider.base_url.clone(),

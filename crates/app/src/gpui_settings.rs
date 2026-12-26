@@ -624,6 +624,10 @@ impl DesktopApp {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .when_some(self.config.ui.import_report.as_ref(),|d,report| d
+              .child(section_label(p, lang.pick("旧版 Work", "Previous Work data")))
+              .child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(if *lang==Language::Zh{report.summary()}else{report.english_summary()}))
+              .child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(lang.pick("密码和密钥仍在原系统凭据库中。定时任务和值守未启用。","Credentials remain in the original vault. No schedules or watches were enabled."))))
             .child(section_label(p, lang.pick("运行环境", "Runtime")))
             .child(meta_line(
                 p,

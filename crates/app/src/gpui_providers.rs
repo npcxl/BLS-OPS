@@ -365,7 +365,8 @@ impl DesktopApp {
                 .filter(|record| {
                     record.base_url.trim_end_matches('/') == base_url.trim_end_matches('/')
                 })
-                .and_then(|record| record.api_key_ref.clone())
+                .filter(|record| record.api_key_ref.is_some())
+                .cloned()
         } else {
             None
         };
@@ -397,8 +398,9 @@ impl DesktopApp {
                 let api_key = if !plain_key.is_empty() {
                     plain_key
                 } else {
-                    let account = saved_account.unwrap_or_default();
-                    tokio::task::spawn_blocking(move || secrets::read_secret(&account))
+                    let account =
+                        saved_account.ok_or_else(|| anyhow::anyhow!("请先配置 API Key"))?;
+                    tokio::task::spawn_blocking(move || crate::legacy::provider_key(&account))
                         .await
                         .map_err(|error| anyhow::anyhow!("读取 API Key 失败：{error}"))?
                         .map_err(|error| anyhow::anyhow!("读取 API Key 失败：{error}"))?

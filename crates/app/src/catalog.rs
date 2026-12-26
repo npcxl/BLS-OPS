@@ -3,7 +3,7 @@ use crate::gpui_app::{DesktopApp, SettingsTab};
 use anyhow::{ensure, Result};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight};
 use rust_ops_ai::{AiClientConfig, OpenAiClient};
-use rust_ops_common::{ids::ProviderId, secrets};
+use rust_ops_common::ids::ProviderId;
 use rust_ops_storage::{AiProviderRecord, Store};
 use rust_ops_ui::{
     icons::{Icon, MotionIcon},
@@ -67,11 +67,8 @@ fn saved(store: &Store, p: &AiProviderRecord) -> Result<Option<(i64, Vec<String>
     Ok(result.and_then(|(at, json)| serde_json::from_str(&json).ok().map(|v| (at, v))))
 }
 async fn download(store: Store, p: AiProviderRecord) -> Result<Vec<String>> {
-    let key = p
-        .api_key_ref
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("请先配置 API Key"))?;
-    let api_key = tokio::task::spawn_blocking(move || secrets::read_secret(&key))
+    let key_source = p.clone();
+    let api_key = tokio::task::spawn_blocking(move || crate::legacy::provider_key(&key_source))
         .await?
         .map_err(anyhow::Error::msg)?;
     let client = OpenAiClient::new(AiClientConfig {

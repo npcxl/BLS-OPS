@@ -18,6 +18,13 @@ pub(crate) const RAIL_WIDTH: f32 = 52.;
 pub(crate) const GUTTER: f32 = 8.;
 pub(crate) const FRAME_WIDTH: f32 = RAIL_WIDTH + 2. * GUTTER;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum TaskGroup {
+    Server(ServerId),
+    Database(uuid::Uuid),
+    Local,
+}
+
 pub(crate) struct WorkspaceUi {
     pub native: crate::native::Native,
     pub notices: crate::gpui_notifications::NoticeUi,
@@ -37,7 +44,7 @@ pub(crate) struct WorkspaceUi {
     pub reply_durations: HashMap<rust_ops_common::ids::MessageId, u64>,
     pub create_after_save: bool,
     pub task_target: Option<ServerId>,
-    pub folded_servers: std::collections::HashSet<Option<ServerId>>,
+    pub folded_groups: std::collections::HashSet<TaskGroup>,
     pub memory: crate::gpui_memory::MemoryUi,
     pub mcp: crate::gpui_mcp::McpUi,
     pub task_query: Entity<TextInput>,
@@ -98,7 +105,7 @@ impl WorkspaceUi {
             reply_durations: Default::default(),
             create_after_save: false,
             task_target: None,
-            folded_servers: Default::default(),
+            folded_groups: Default::default(),
             running_only: false,
             files: FilesState::default(),
             editors: Default::default(),

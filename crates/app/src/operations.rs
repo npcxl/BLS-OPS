@@ -116,9 +116,7 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
         let p = store
             .default_provider()?
             .ok_or_else(|| anyhow::anyhow!("请先设置默认 AI 模型"))?;
-        let api_key =
-            rust_ops_common::secrets::read_secret(p.api_key_ref.as_deref().unwrap_or_default())
-                .map_err(anyhow::Error::msg)?;
+        let api_key = crate::legacy::provider_key(&p).map_err(anyhow::Error::msg)?;
         Ok(OpenAiClient::new(AiClientConfig {
             api_key,
             base_url: p.base_url,
@@ -156,6 +154,7 @@ pub struct Jobs {
     loaded: bool,
     started: bool,
     items: Vec<Job>,
+    archive: crate::legacy::archive::Archive,
     busy: HashSet<String>,
     pub editing: Option<String>,
     target: Option<ServerId>,
@@ -186,6 +185,7 @@ impl Jobs {
             loaded: false,
             started: false,
             items: vec![],
+            archive: Default::default(),
             busy: HashSet::new(),
             editing: None,
             target: None,
@@ -208,7 +208,7 @@ impl Jobs {
         }
     }
     pub fn count(&self, page: Page) -> usize {
-        self.items.iter().filter(|j| j.page == page).count()
+        self.items.iter().filter(|j| j.page == page).count() + self.archive.count(page)
     }
 }
 fn clock(t: i64) -> String {
@@ -223,17 +223,31 @@ impl DesktopApp {
         }
         self.workspace.native.jobs.started = true;
         let path = self.paths.config_file("jobs.db");
-        run_background(cx, async move { job_store::list(&path) }, |a, r, _| {
-            let jobs = &mut a.workspace.native.jobs;
-            match r {
-                Ok(items) => {
-                    jobs.items = items;
-                    jobs.loaded = true
+        let linked = self.config.ui.import_report.is_some();
+        run_background(
+            cx,
+            async move {
+                let native = job_store::list(&path)?;
+                let archive = if linked {
+                    crate::legacy::archive::Archive::load()
+                } else {
+                    Default::default()
+                };
+                Ok::<_, anyhow::Error>((native, archive))
+            },
+            |a, r, _| {
+                let jobs = &mut a.workspace.native.jobs;
+                match r {
+                    Ok((items, archive)) => {
+                        jobs.archive = archive;
+                        jobs.items = items;
+                        jobs.loaded = true
+                    }
+                    Err(e) => jobs.error = Some(e.to_string()),
                 }
-                Err(e) => jobs.error = Some(e.to_string()),
-            }
-            a.refresh_schedule_cards();
-        });
+                a.refresh_schedule_cards();
+            },
+        );
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if this
@@ -937,6 +951,10 @@ impl DesktopApp {
             }
             panel = panel.child(card)
         }
-        panel.into_any_element()
+        panel
+            .when_some(jobs.archive.panel(page, &p), |el, archive| {
+                el.child(archive)
+            })
+            .into_any_element()
     }
 }

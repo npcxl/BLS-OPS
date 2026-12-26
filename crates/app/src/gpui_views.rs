@@ -259,6 +259,12 @@ impl DesktopApp {
 
         let servers: std::collections::HashMap<_, _> =
             self.servers.iter().map(|s| (s.id, s)).collect();
+        use crate::gpui_workspace::TaskGroup;
+        let databases: std::collections::HashMap<_, _> = ui
+            .database_profiles
+            .iter()
+            .map(|v| v.group_label())
+            .collect();
         let mut pinned = Vec::new();
         let mut groups = std::collections::HashMap::<_, Vec<&ChatSessionRecord>>::new();
         let mut count = 0;
@@ -271,7 +277,13 @@ impl DesktopApp {
                 .get(&s.id)
                 .and_then(|id| servers.get(id))
                 .copied();
+            let database = ui
+                .database_targets
+                .get(&s.id)
+                .filter(|id| databases.contains_key(id))
+                .copied();
             if !query.is_empty()
+                && !database.is_some_and(|id| databases[&id].to_lowercase().contains(query))
                 && !crate::display::session_title(l, &s.title)
                     .to_lowercase()
                     .contains(query)
@@ -285,7 +297,11 @@ impl DesktopApp {
             if ui.pinned.contains(&s.id) {
                 pinned.push(s);
             } else {
-                groups.entry(server.map(|v| v.id)).or_default().push(s);
+                let key = server
+                    .map(|v| TaskGroup::Server(v.id))
+                    .or_else(|| database.map(TaskGroup::Database))
+                    .unwrap_or(TaskGroup::Local);
+                groups.entry(key).or_default().push(s);
             }
         }
         if !pinned.is_empty() {
@@ -306,30 +322,46 @@ impl DesktopApp {
             );
         }
         let mut groups = groups.into_iter().collect::<Vec<_>>();
-        groups.sort_by_cached_key(|(id, entries)| {
-            let name = id
-                .map(|id| servers[&id].name.to_lowercase())
-                .unwrap_or_default();
+        let group_label = |key: TaskGroup| match key {
+            TaskGroup::Server(id) => servers[&id].name.as_str(),
+            TaskGroup::Database(id) => databases[&id].as_str(),
+            TaskGroup::Local => l.pick("未关联服务器", "No server"),
+        };
+        groups.sort_by_cached_key(|(key, entries)| {
             (
-                id.is_none(),
-                name,
+                match key {
+                    TaskGroup::Server(_) => 0,
+                    TaskGroup::Database(_) => 1,
+                    TaskGroup::Local => 2,
+                },
+                group_label(*key).to_lowercase(),
                 std::cmp::Reverse(entries[0].updated_at),
-                *id,
+                *key,
             )
         });
-        for (id, entries) in groups {
-            let label = id
-                .map(|id| servers[&id].name.as_str())
-                .unwrap_or_else(|| l.pick("未关联服务器", "No server"));
+        for (key, entries) in groups {
+            let label = group_label(key);
+            let id = if let TaskGroup::Server(id) = key {
+                Some(id)
+            } else {
+                None
+            };
             let can_fold = query.is_empty() && !running;
-            let folded = can_fold && self.workspace.folded_servers.contains(&id);
+            let folded = can_fold && self.workspace.folded_groups.contains(&key);
             let header = icon_button(&p)
-                .id(format!("server-group-{id:?}"))
+                .id(format!("task-group-{key:?}"))
                 .active(move |s| s.bg(p.active))
                 .flex_1()
                 .min_w(px(0.))
                 .child(if folded { Icon::Next } else { Icon::Down }.tinted(11., p.fg_subtle))
-                .child(Icon::Folder.tinted(14., p.fg_subtle))
+                .child(
+                    if matches!(key, TaskGroup::Database(_)) {
+                        Icon::Disk
+                    } else {
+                        Icon::Folder
+                    }
+                    .tinted(14., p.fg_subtle),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -339,8 +371,8 @@ impl DesktopApp {
                 )
                 .when(can_fold, |b| {
                     b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !this.workspace.folded_servers.remove(&id) {
-                            this.workspace.folded_servers.insert(id);
+                        if !this.workspace.folded_groups.remove(&key) {
+                            this.workspace.folded_groups.insert(key);
                         }
                         cx.notify();
                     }))
@@ -366,7 +398,9 @@ impl DesktopApp {
                             .motion_icon(Icon::Plus, 14., p.icon())
                             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                                 if this.servers.iter().any(|v| v.id == target) {
-                                    this.workspace.folded_servers.remove(&Some(target));
+                                    this.workspace
+                                        .folded_groups
+                                        .remove(&TaskGroup::Server(target));
                                     this.create_task(Some(target), w, cx);
                                 }
                             })),

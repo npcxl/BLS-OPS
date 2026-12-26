@@ -44,6 +44,27 @@ pub fn read_secret(account: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Reads a legacy desktop credential without exposing writes to its namespace.
+/// Callers must verify the saved target before requesting the account.
+pub fn read_work_credential(account: &str) -> Result<String, String> {
+    let raw = account
+        .strip_prefix("ai-provider:")
+        .or_else(|| account.strip_prefix("db-profile:"))
+        .or_else(|| {
+            account
+                .strip_prefix("cred-")
+                .map(|s| s.strip_suffix("-pass").unwrap_or(s))
+        });
+    if !cfg!(windows)
+        || !raw.is_some_and(|s| uuid::Uuid::parse_str(s).is_ok_and(|u| u.to_string() == s))
+    {
+        return Err("无效的旧版凭据引用".into());
+    }
+    Entry::new("ops-workbench", account)
+        .and_then(|e| e.get_password())
+        .map_err(|_| "旧版凭据不可用".to_owned())
+}
+
 /// Deletes a stored secret. Missing entries are treated as success so provider
 /// cleanup stays idempotent.
 pub fn delete_secret(account: &str) -> Result<(), String> {

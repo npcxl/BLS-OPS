@@ -62,6 +62,9 @@ impl ServerService {
     }
 
     fn load_credential(&self, record: &ServerRecord) -> Result<CredentialSecrets> {
+        if record.credential_ref.as_deref() == Some(crate::legacy::IMPORTED) {
+            return crate::legacy::server_credential(record);
+        }
         if record.credential_type == "none" {
             return Err(anyhow!("该服务器没有配置 SSH 凭据"));
         }
@@ -126,6 +129,9 @@ impl ServerService {
 
     /// Removes the server credential from the OS credential store.
     pub fn delete_credential(&self, record: &ServerRecord) {
+        if record.credential_ref.as_deref() == Some(crate::legacy::IMPORTED) {
+            return;
+        }
         let account = record
             .credential_ref
             .clone()

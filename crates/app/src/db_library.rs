@@ -16,8 +16,64 @@ pub(crate) struct Profile {
     user: String,
     path: Option<PathBuf>,
     protected: bool,
+    #[serde(default)]
+    work_name: Option<String>,
 }
 impl Profile {
+    pub(crate) fn from_work(db: &Connection, skipped: &mut usize) -> Result<Vec<Self>> {
+        if !crate::legacy::table(db, "database_profiles")? {
+            return Ok(Vec::new());
+        }
+        let mut stmt=db.prepare("SELECT id,engine,host,port,COALESCE(default_database,''),COALESCE(username,''),secret_ref,name,
+        ssh_server_id IS NULL AND tls_mode='disabled' AND COALESCE(redis_mode,'standalone')='standalone' AND COALESCE(engine_options,'{}') IN ('','{}')
+        FROM database_profiles ORDER BY updated_at DESC")?;
+        let mut rows = stmt.query([])?;
+        let mut result = Vec::new();
+        while let Some(r) = rows.next()? {
+            let key: String = r.get(0)?;
+            let (Ok(id), true) = (key.parse::<Uuid>(), r.get::<_, bool>(8)?) else {
+                *skipped += 1;
+                continue;
+            };
+            let engine = match r.get::<_, String>(1)?.as_str() {
+                "mysql" | "mariadb" => Engine::MySQL,
+                "postgres" | "postgresql" => Engine::Postgres,
+                "redis" => Engine::Redis,
+                _ => {
+                    *skipped += 1;
+                    continue;
+                }
+            };
+            let port: i64 = r.get(3)?;
+            let reference: Option<String> = r.get(6)?;
+            if !(1..=65535).contains(&port)
+                || reference
+                    .as_ref()
+                    .is_some_and(|s| *s != format!("db-profile:{id}"))
+            {
+                *skipped += 1;
+                continue;
+            }
+            let request = Request {
+                kind: engine,
+                host: r.get(2)?,
+                port: port as u16,
+                db: r.get(4)?,
+                user: r.get(5)?,
+                password: String::new(),
+                query: String::new(),
+            };
+            let Ok(mut profile) = Self::new(&request) else {
+                *skipped += 1;
+                continue;
+            };
+            profile.id = id;
+            profile.protected = reference.is_some();
+            profile.work_name = Some(r.get(7)?);
+            result.push(profile);
+        }
+        Ok(result)
+    }
     fn new(r: &Request) -> Result<Self> {
         r.validate_address()?;
         Ok(Self {
@@ -29,6 +85,7 @@ impl Profile {
             user: r.user.clone(),
             path: None,
             protected: !r.password.is_empty(),
+            work_name: None,
         })
     }
     fn matches(&self, r: &Request) -> bool {
@@ -37,6 +94,16 @@ impl Profile {
             && self.database == r.db
             && self.host == r.host
             && self.port == r.port
+    }
+    pub(crate) fn group_label(&self) -> (Uuid, String) {
+        (
+            self.id,
+            self.work_name
+                .as_ref()
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| self.engine.label().to_owned()),
+        )
     }
     pub(crate) fn chat_label(&self) -> (Uuid, String) {
         let label = match self.path.as_ref() {
@@ -51,6 +118,10 @@ impl Profile {
                 self.host,
                 self.port
             ),
+        };
+        let label = match &self.work_name {
+            Some(name) => format!("{name} · {label}"),
+            None => label,
         };
         (self.id, label)
     }
@@ -94,6 +165,10 @@ impl Profile {
             return Ok(());
         }
         ensure!(self.matches(req), "连接信息已变更，无法沿用已保存的密码");
+        if self.work_name.is_some() {
+            req.password = crate::legacy::database_password(self)?;
+            return Ok(());
+        }
         let raw = secrets::read_secret(&self.account())
             .map_err(|_| anyhow!("无法读取已保存的密码，请重新填写"))?;
         req.password = self.unlock(&raw)?;
@@ -104,6 +179,7 @@ impl Profile {
 pub(super) struct Library {
     pub(super) open: bool,
     pub(super) selected: Option<Uuid>,
+    pub(super) restore: Option<Uuid>,
     removing: Option<Uuid>,
     busy: bool,
     history: Vec<(Engine, String)>,
@@ -183,6 +259,10 @@ impl DesktopApp {
             .and_then(|i| d.saved_sql.remove(i))
             .map(|(_, s)| s)
             .unwrap_or_else(|| SqlState {
+                library: Library {
+                    restore: id.and_then(|key| self.config.ui.database_targets.get(&key).copied()),
+                    ..Default::default()
+                },
                 key: Uuid::new_v4(),
                 ..Default::default()
             });
@@ -256,6 +336,7 @@ impl DesktopApp {
                 database: String::new(),
                 user: String::new(),
                 protected: false,
+                work_name: None,
             },
             String::new(),
         ))
@@ -310,7 +391,7 @@ impl DesktopApp {
         }
         cx.notify();
     }
-    fn use_profile(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn use_profile(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         let d = &self.workspace.native.data.sql;
         if d.querying || d.library.busy {
             return;
@@ -340,6 +421,7 @@ impl DesktopApp {
         }
         d.library.open = false;
         d.library.selected = Some(id);
+        d.library.restore = None;
         d.library.removing = None;
         d.table = Table::default();
         d.error = None;
@@ -371,7 +453,7 @@ impl DesktopApp {
         run_background(
             cx,
             async move {
-                if p.protected {
+                if p.protected && p.work_name.is_none() {
                     secrets::delete_secret(&p.account())
                 } else {
                     Ok(())
@@ -384,6 +466,7 @@ impl DesktopApp {
                 }
                 if r.is_ok() {
                     a.config.ui.database_profiles.retain(|p| p.id != id);
+                    a.config.ui.database_targets.retain(|_, k| *k != id);
                     a.persist_config()
                 } else {
                     a.notify_error("系统凭据删除失败，已保留连接")

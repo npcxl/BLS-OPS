@@ -124,6 +124,7 @@ impl DesktopApp {
         self.workspace.input_usage.remove(&id);
         self.config.ui.pinned.remove(&id);
         self.config.ui.targets.remove(&id);
+        self.config.ui.database_targets.remove(&id);
         self.config.ui.chat_models.remove(&id);
         self.config.ui.single_turn.remove(&id);
         self.config.ui.history_limit.remove(&id);

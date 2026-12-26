@@ -225,6 +225,25 @@ impl DesktopApp {
             None
         };
         let is_new = existing.is_none();
+        if secret_choice.is_none()
+            && existing.as_ref().is_some_and(|s| {
+                s.credential_ref.as_deref() == Some(crate::legacy::IMPORTED)
+                    && (s.host != record.host
+                        || s.username != record.username
+                        || s.port != record.port
+                        || s.proxy_jump_id != record.proxy_jump_id)
+            })
+        {
+            self.server_error = Some(
+                lang.pick(
+                    "连接目标已改变，请重新填写密码或私钥",
+                    "Enter a new password or private key for this destination",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
         if secret_choice.is_none() && (is_new || record.credential_ref.is_none()) {
             self.server_error = Some(
                 lang.pick(

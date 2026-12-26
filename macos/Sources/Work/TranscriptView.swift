@@ -214,7 +214,7 @@ final class TranscriptView: NSTextView {
     let colWidth = max(40, container.containerSize.width - 2 * container.lineFragmentPadding)
     let docRange = NSRange(location: 0, length: storage.length)
 
-    // 1. Transcript rounded cards (tool steps, thinking, plan, notes, verification outcomes)
+    // 1. Transcript rounded pills (collapsed) & full-width cards (expanded)
     var seenCards = Set<Int>()
     storage.enumerateAttribute(.workCardGroup, in: range) { mark, chars, _ in
       guard mark != nil else { return }
@@ -222,22 +222,60 @@ final class TranscriptView: NSTextView {
       _ = storage.attribute(
         .workCardGroup, at: chars.location, longestEffectiveRange: &full, in: docRange)
       guard full.length > 0, seenCards.insert(full.location).inserted else { return }
-      let glyphs = manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
+      let visibleLen = (storage.string as NSString).substring(with: full).hasSuffix("\n")
+        ? max(1, full.length - 1) : full.length
+      let contentChars = NSRange(location: full.location, length: visibleLen)
+      let glyphs = manager.glyphRange(forCharacterRange: contentChars, actualCharacterRange: nil)
       guard glyphs.length > 0 else { return }
-      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
-      guard !rect.isEmpty else { return }
-      let topPad =
-        (storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil)
-          as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
-      let bottomPad =
-        (storage.attribute(.paragraphStyle, at: NSMaxRange(full) - 1, effectiveRange: nil)
-          as? NSParagraphStyle)?.paragraphSpacing ?? 0
-      let trimTop = max(0, topPad - 7)
-      let trimBottom = max(0, bottomPad - 7)
-      let box = NSRect(
-        x: colLeft, y: rect.minY + origin.y + trimTop, width: colWidth,
-        height: max(28, rect.height - trimTop - trimBottom))
-      let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+
+      let style = storage.attribute(.workCardStyle, at: full.location, effectiveRange: nil) as? String
+      let firstLine = manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+      let firstLoc = manager.location(forGlyphAt: glyphs.location)
+      var detectedFirstFont: NSFont?
+      storage.enumerateAttribute(.font, in: contentChars) { value, _, stop in
+        if let f = value as? NSFont {
+          detectedFirstFont = f
+          stop.pointee = true
+        }
+      }
+      let firstFont = detectedFirstFont ?? NSFont.preferredFont(forTextStyle: .callout)
+      let lastGlyph = NSMaxRange(glyphs) - 1
+      let lastChar = min(max(full.location, NSMaxRange(contentChars) - 1), storage.length - 1)
+      let lastLine = manager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+      let lastLoc = manager.location(forGlyphAt: lastGlyph)
+      var detectedLastFont: NSFont?
+      storage.enumerateAttribute(.font, in: contentChars, options: .reverse) { value, _, stop in
+        if let f = value as? NSFont {
+          detectedLastFont = f
+          stop.pointee = true
+        }
+      }
+      let lastFont =
+        (storage.attribute(.font, at: lastChar, effectiveRange: nil) as? NSFont)
+        ?? detectedLastFont ?? firstFont
+
+      let box: NSRect
+      let radius: CGFloat
+      if style == "pill" {
+        let contentRect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+        let baselineY = origin.y + firstLine.minY + firstLoc.y
+        let topY = baselineY - firstFont.ascender - 5.5
+        let bottomY = baselineY - firstFont.descender + 5.5
+        let rightEdge = min(colLeft + colWidth, origin.x + contentRect.maxX + 12)
+        box = NSRect(
+          x: colLeft, y: topY, width: max(48, rightEdge - colLeft), height: max(24, bottomY - topY))
+        radius = 8
+      } else {
+        let firstBaseline = origin.y + firstLine.minY + firstLoc.y
+        let lastBaseline = origin.y + lastLine.minY + lastLoc.y
+        let topY = firstBaseline - firstFont.ascender - 9
+        let bottomY = lastBaseline - lastFont.descender + 9
+        box = NSRect(x: colLeft, y: topY, width: colWidth, height: max(30, bottomY - topY))
+        radius = 10
+      }
+
+      let path = NSBezierPath(
+        roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
       let tone = storage.attribute(.workCardTone, at: full.location, effectiveRange: nil) as? String
       switch tone {
       case "warn":

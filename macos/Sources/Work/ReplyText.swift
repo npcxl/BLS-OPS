@@ -7,6 +7,7 @@ extension NSAttributedString.Key {
   static let workFilePill = NSAttributedString.Key("BLSWork.filePill")
   static let workCardGroup = NSAttributedString.Key("BLSWork.cardGroup")
   static let workCardTone = NSAttributedString.Key("BLSWork.cardTone")
+  static let workCardStyle = NSAttributedString.Key("BLSWork.cardStyle")
   static let workInnerCode = NSAttributedString.Key("BLSWork.innerCode")
   static let workStatusPill = NSAttributedString.Key("BLSWork.statusPill")
 }

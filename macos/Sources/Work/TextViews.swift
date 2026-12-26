@@ -115,21 +115,24 @@ struct Transcript: NSViewRepresentable {
     var dark = false
     var knownPlans = Set<String>()
     private var symbols = [String: NSTextAttachment]()
-    private func symbol(_ name: String, label: String, dim: Bool) -> NSTextAttachment? {
-      let identifier = "\(dark)\(dim)/\(name)/\(label)"
+    private func symbol(
+      _ name: String, label: String, dim: Bool, tint: NSColor? = nil
+    ) -> NSTextAttachment? {
+      let tintKey = tint.map { String(describing: $0) } ?? (dim ? "dim" : "label")
+      let identifier = "\(dark)/\(tintKey)/\(name)/\(label)"
       if let attachment = symbols[identifier] { return attachment }
       guard let image = NSImage(systemSymbolName: name, accessibilityDescription: label) else {
         return nil
       }
-      let gray: NSColor = dim ? .secondaryLabelColor : .labelColor
-      let symbol = image.withSymbolConfiguration(.init(paletteColors: [gray])) ?? image
+      let resolved = tint ?? (dim ? NSColor.secondaryLabelColor : NSColor.labelColor)
+      let symbol = image.withSymbolConfiguration(.init(paletteColors: [resolved])) ?? image
       symbol.isTemplate = false
       let attachment = NSTextAttachment()
       attachment.image = symbol
-      let height: CGFloat = dim ? 12 : 14
-      let scale = min(15 / max(symbol.size.width, 1), height / max(symbol.size.height, 1))
+      let height: CGFloat = dim ? 12 : 13
+      let scale = min(14 / max(symbol.size.width, 1), height / max(symbol.size.height, 1))
       attachment.bounds = NSRect(
-        x: 0, y: -2, width: symbol.size.width * scale, height: symbol.size.height * scale)
+        x: 0, y: -1.8, width: symbol.size.width * scale, height: symbol.size.height * scale)
       symbols[identifier] = attachment
       return attachment
     }
@@ -205,8 +208,10 @@ struct Transcript: NSViewRepresentable {
         actions[key] = action
         add(label, small, .secondaryLabelColor, extra: [.link: key])
       }
-      func glyph(_ icon: String, _ label: String, _ key: String, dim: Bool = false) {
-        guard let item = symbol(icon, label: label, dim: dim) else { return }
+      func glyph(
+        _ icon: String, _ label: String, _ key: String, dim: Bool = false, tint: NSColor? = nil
+      ) {
+        guard let item = symbol(icon, label: label, dim: dim, tint: tint) else { return }
         let span = NSMutableAttributedString(attachment: item)
         span.addAttributes(
           [.link: key, .toolTip: label], range: NSRange(location: 0, length: span.length))
@@ -392,6 +397,9 @@ struct Transcript: NSViewRepresentable {
             }
           }
           doc.addAttribute(.workCardGroup, value: key, range: NSRange(location: planStart, length: doc.length - planStart))
+          if !planOpen {
+            doc.addAttribute(.workCardStyle, value: "pill", range: NSRange(location: planStart, length: doc.length - planStart))
+          }
         }
         func markdown(_ prose: String, afterPhase: Bool = false) {
           for (i, part) in prose.components(separatedBy: "```").enumerated() {
@@ -522,6 +530,12 @@ struct Transcript: NSViewRepresentable {
             let noteRange = NSRange(location: start, length: doc.length - start)
             doc.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: start, length: min(doc.length - start, (doc.string as NSString).paragraphRange(for: NSRange(location: start, length: 0)).length)))
             doc.addAttribute(.workCardGroup, value: noteCardID, range: noteRange)
+            if note.kind != "approve"
+              || !expanded.contains("work:step-note-" + turn.id + "-" + note.id)
+              || note.detail.isEmpty
+            {
+              doc.addAttribute(.workCardStyle, value: "pill", range: noteRange)
+            }
           }
         }
         var prose = ""
@@ -557,6 +571,11 @@ struct Transcript: NSViewRepresentable {
           doc.addAttribute(
             .workCardGroup, value: thinkKey,
             range: NSRange(location: thinkStart, length: doc.length - thinkStart))
+          if !expanded.contains(thinkKey) {
+            doc.addAttribute(
+              .workCardStyle, value: "pill",
+              range: NSRange(location: thinkStart, length: doc.length - thinkStart))
+          }
         }
         let deciding = turn.id == turns.last?.id && decision != nil
         let blocks = turn.blocks(
@@ -626,6 +645,9 @@ struct Transcript: NSViewRepresentable {
               }
               let phaseRange = NSRange(location: phaseStart, length: doc.length - phaseStart)
               doc.addAttribute(.workCardGroup, value: group.id, range: phaseRange)
+              if !indices.contains(where: { turn.steps[$0].liveState == "running" && !turn.steps[$0].livePreviewLine.isEmpty }) {
+                doc.addAttribute(.workCardStyle, value: "pill", range: phaseRange)
+              }
               if phaseAlert { doc.addAttribute(.workCardTone, value: "warn", range: phaseRange) }
               continue
             }
@@ -825,7 +847,7 @@ struct Transcript: NSViewRepresentable {
         if !failed, let info = turn.outcomeDisplay() {
           let key = "work:step-result-" + turn.id
           let resultOpen = expanded.contains(key)
-          let shield = info.verified ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
+          let shield = info.verified ? "checkmark.shield" : "exclamationmark.shield"
           let outStart = doc.length
           let outStyle = NSMutableParagraphStyle()
           outStyle.firstLineHeadIndent = 12
@@ -834,13 +856,15 @@ struct Transcript: NSViewRepresentable {
           outStyle.minimumLineHeight = 23
           outStyle.paragraphSpacingBefore = 8
           outStyle.paragraphSpacing = resultOpen ? 6 : 14
-          glyph(shield, "核验结论", key, dim: !info.verified)
+          glyph(
+            shield, "核验结论", key, dim: true,
+            tint: info.verified ? .systemGreen : .systemOrange)
           add("  ", small, extra: [.link: key])
           add(
             info.headline,
             NSFont.preferredFont(forTextStyle: .callout),
             info.verified ? .systemGreen : .systemOrange,
-            extra: [.link: key, .workStatusPill: info.verified ? "good" : "warn"])
+            extra: [.link: key])
           add(resultOpen ? "   ⌄" : "   ›", small, .tertiaryLabelColor, extra: [.link: key])
           if !info.verified, turn.id == turns.last?.id,
             store?.session != nil || store?.chat?.database != nil
@@ -877,6 +901,7 @@ struct Transcript: NSViewRepresentable {
           }
           let outRange = NSRange(location: outStart, length: doc.length - outStart)
           doc.addAttribute(.workCardGroup, value: key, range: outRange)
+          if !resultOpen { doc.addAttribute(.workCardStyle, value: "pill", range: outRange) }
           doc.addAttribute(.workCardTone, value: info.verified ? "good" : "warn", range: outRange)
         }
         let footerStart = doc.length

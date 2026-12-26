@@ -26,10 +26,12 @@ struct Composer: View {
   }
   var sendLabel: String { active ? (queue ? "完成后发送" : "补充给当前任务") : "发送" }
   var reconnecting: Bool { !welcome && store.connecting.contains(row.serverId) }
+  var hasEnabledModel: Bool { store.providers.contains(where: \.enabled) }
   var hasContent: Bool { !empty || store.media[row.id]?.isEmpty == false }
   var blockedReason: String {
     if welcome { return "未连接服务器：请先选择或添加一台服务器后再发送。" }
-    return "服务器未连接：请先重新连接服务器后再发送。"
+    if disconnected { return "服务器未连接：请先重新连接服务器后再发送。" }
+    return "尚未配置可用模型：请先启用或添加一个 AI 模型。"
   }
   func send(alternate: Bool = false) {
     // AppKit can deliver Return in the same run loop as insertText.
@@ -40,7 +42,7 @@ struct Composer: View {
       !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || current?.context.references.isEmpty == false || store.media[row.id]?.isEmpty == false
     else { return }
-    if welcome || disconnected {
+    if welcome || disconnected || !hasEnabledModel {
       blockedDraft = store.draft
       return
     }
@@ -60,9 +62,19 @@ struct Composer: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: WorkChatMetrics.toolGap) {
-      if blockedDraft == row.draft && (welcome || disconnected) && !reconnecting {
-        Text(blockedReason).font(.callout).foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
+      if blockedDraft == row.draft && (welcome || disconnected || !hasEnabledModel) && !reconnecting {
+        HStack(spacing: 8) {
+          Text(blockedReason).font(.callout).foregroundStyle(.secondary)
+          Spacer(minLength: 4)
+          if disconnected, let server = store.server {
+            Button("重新连接") { store.perform { _ = try await store.connect(server) } }
+              .controlSize(.small)
+          } else if !welcome && !hasEnabledModel {
+            Button("选择模型") { choosingModel = true }
+              .controlSize(.small)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
       AttachmentShelf(store: store, row: row)
       if !row.context.references.isEmpty { ReferenceStrip(store: store, row: row) }
@@ -72,7 +84,10 @@ struct Composer: View {
             row.database != nil
               ? "描述数据库运维需求…"
               : store.connecting.contains(row.serverId)
-                ? "连接恢复后即可输入，草稿已保留" : "描述要做什么，或把文件拖到这里（输入 @ 引用、/ 命令）"
+                ? "连接恢复后即可输入，草稿已保留"
+                : (store.pending && active)
+                  ? "当前正在等待你处理上方卡片 · 此处输入将自动排队"
+                  : "描述要做什么，或把文件拖到这里（输入 @ 引用、/ 命令）"
           )
           .font(.body).foregroundStyle(Color(nsColor: .placeholderTextColor)).padding(.top, 2)
           .accessibilityHidden(true)
@@ -306,7 +321,7 @@ struct Composer: View {
       if busy {
         ProgressView().controlSize(.small)
       } else if !active || (hasContent && !disconnected && !reconnecting) {
-        let ready = hasContent && !reconnecting && !disconnected && !welcome
+        let ready = hasContent && !reconnecting && !disconnected && !welcome && hasEnabledModel
         Button {
           send()
         } label: {

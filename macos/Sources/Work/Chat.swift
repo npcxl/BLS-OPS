@@ -67,6 +67,43 @@ struct ChatView: View {
             TranscriptControls(navigation: navigation, store: store, row: row)
           }
         }
+        if row.current?.active == true,
+          let decision = store.snapshot?.pendingApproval ?? store.snapshot?.pendingQuestion,
+          navigation.away
+        {
+          let isApproval = store.snapshot?.pendingApproval != nil
+          let title =
+            isApproval
+            ? (decision["summary"].text.isEmpty ? "有操作等待你审批确认" : decision["summary"].text)
+            : (decision["question"].text.isEmpty ? "有提问等待你回答" : decision["question"].text)
+          Button {
+            navigation.latest()
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: isApproval ? "shield.lefthalf.filled" : "questionmark.circle.fill")
+                .foregroundStyle(isApproval ? Color.orange : Color.accentColor)
+              Text(isApproval ? "等待审批：" : "等待回答：")
+                .font(.caption.weight(.semibold))
+              Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+              Spacer(minLength: 4)
+              Text("定位卡片")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+              Image(systemName: "arrow.down.circle")
+                .foregroundStyle(Color.accentColor)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+          }
+          .buttonStyle(WorkHoverCardButtonStyle(cornerRadius: 10, fillOpacity: 0.05, hoverFillOpacity: 0.09))
+          .frame(maxWidth: metrics.column)
+          .padding(.horizontal, metrics.gutter)
+          .padding(.bottom, 6)
+        }
         let tray = ComposerTray(store: store, row: row)
         tray.id(row.id).frame(maxWidth: metrics.column).padding(.horizontal, metrics.gutter)
         Composer(store: store, row: row, metrics: metrics).id(row.id).frame(
@@ -89,15 +126,18 @@ struct ChatView: View {
     }
     .sheet(item: $store.composeReview) { ComposeReviewSheet(store: store, review: $0) }
     .sheet(item: $store.review) { turn in
+      let active = store.chat?.turns.first(where: { $0.id == turn.id }) ?? turn
       VStack(alignment: .leading) {
         HStack {
           Text("执行回执").font(.title2.bold())
           Spacer()
+          Button("复制回执", systemImage: "doc.on.doc") {
+            store.copyInChat(active.receiptMarkdown)
+          }
           Button("完成") { store.review = nil }.keyboardShortcut(.cancelAction)
         }
         ScrollView {
           if let result = store.dbReplies[turn.id] { QueryResultCard(store: store, result: result) }
-          let active = store.chat?.turns.first(where: { $0.id == turn.id }) ?? turn
           ForEach(active.steps.indices, id: \.self) { i in
             if active.steps[i]["childRun"] != .null {
               ChildRunCard(store: store, taskID: active.id, step: active.steps[i])

@@ -53,6 +53,10 @@ struct UsageDetails: View {
           Text("本轮压缩节省约 \((reading.before-reading.after).formatted()) Token").foregroundStyle(
             .secondary)
         }
+        let compactedCount = Int(context["compaction"]["count"].text) ?? 0
+        if compactedCount > 0 {
+          LabeledContent("自动压缩上下文", value: "\(compactedCount) 次")
+        }
       }
       if !context["goal"].text.isEmpty {
         Text("用户目标").fontWeight(.medium)
@@ -88,10 +92,25 @@ struct PlanCard: View {
           }
           ForEach(turn.planSteps.indices, id: \.self) { i in
             let step = turn.planSteps[i]
-            let done = step["state"] == "done"
+            let state = step["state"].text
+            let iconName =
+              state == "done" || state == "success"
+              ? "checkmark.circle.fill"
+              : state == "failed"
+                ? "xmark.circle.fill"
+                : state == "verifying"
+                  ? "checkmark.shield"
+                  : state == "running" ? "play.circle.fill" : "circle"
+            let iconTint: Color =
+              state == "done" || state == "success"
+              ? .green
+              : state == "failed"
+                ? .red
+                : state == "verifying"
+                  ? .accentColor
+                  : state == "running" ? .orange : .secondary
             HStack(alignment: .top) {
-              Image(systemName: done ? "checkmark.circle.fill" : "circle").foregroundStyle(
-                done ? Color.green : Color.secondary)
+              Image(systemName: iconName).foregroundStyle(iconTint)
               VStack(alignment: .leading, spacing: 3) {
                 Text(step["title"].text)
                 if !step["action"].text.isEmpty { Text(step["action"].text).font(.callout) }
@@ -153,8 +172,12 @@ struct TurnDetails: View {
             ) { k in
               if !step[k].text.isEmpty { Text(k + "  " + step[k].text).font(.caption.monospaced()) }
             }
-            Button("复制输出") { copyText(step["stdout"].text + "\n" + step["stderr"].text) }
-              .buttonStyle(.link)
+            let stepOut = [step["stdout"].text, step["stderr"].text].filter { !$0.isEmpty }.joined(
+              separator: "\n")
+            if !stepOut.isEmpty {
+              Button("复制输出") { copyText(stepOut) }
+                .buttonStyle(.link)
+            }
           }.frame(maxWidth: .infinity, alignment: .leading)
         }
       }
@@ -166,6 +189,41 @@ struct TurnDetails: View {
       }
       if let usage = turn.usage { UsageDetails(context: usage) }
     }.textSelection(.enabled)
+  }
+}
+
+extension Turn {
+  var receiptMarkdown: String {
+    var lines = ["# 执行回执"]
+    lines.append("- **目标**：" + prompt.replacingOccurrences(of: "\n", with: " "))
+    let meta = [statusTitle, model ?? "", elapsed].filter { !$0.isEmpty }.joined(separator: " · ")
+    if !meta.isEmpty { lines.append("- **状态**：" + meta) }
+    if let outcome, !outcome["reason"].text.isEmpty {
+      lines.append("- **核验结论**：" + outcome["reason"].text)
+      for ev in outcome["evidence"].list where !ev.text.isEmpty {
+        lines.append("  - " + ev.text)
+      }
+    }
+    if !planSteps.isEmpty {
+      lines.append("\n## 计划步骤 (\(planProgress))")
+      for s in planSteps {
+        lines.append("- [\(Turn.stepLabel(s["state"].text))] \(s["title"].text)")
+      }
+    }
+    if !steps.isEmpty {
+      lines.append("\n## 工具执行 (\(steps.count))")
+      for (i, s) in steps.enumerated() {
+        let title = s["summary"].text.isEmpty ? s["tool"].text : s["summary"].text
+        let state = Turn.stepLabel(s["state"].text)
+        let cmd = s["command"].text.isEmpty ? "" : " · `\(s["command"].text)`"
+        lines.append("\(i + 1). [\(state)] \(title)\(cmd)")
+      }
+    }
+    if !paths.isEmpty {
+      lines.append("\n## 涉及路径")
+      for p in paths { lines.append("- `" + p + "`") }
+    }
+    return lines.joined(separator: "\n")
   }
 }
 struct HistoryPanel: View {

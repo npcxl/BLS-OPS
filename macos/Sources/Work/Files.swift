@@ -381,19 +381,36 @@ struct ChangesView: View {
   @State var rows = [JSON]()
   @State var detail: JSON = .null
   var body: some View {
-    VStack(alignment: .leading) {
+    VStack(alignment: .leading, spacing: 6) {
+      let activeID = detail["summary"]["id"].text.isEmpty
+        ? (store.pendingChange[store.selected] ?? rows.first?["id"].text ?? "")
+        : detail["summary"]["id"].text
       List(rows.indices, id: \.self) { i in
         let row = rows[i]
+        let selected = row["id"].text == activeID
         Button {
           store.pendingChange[store.selected] = row["id"].text
         } label: {
-          HStack {
-            Text(row["path"].text).lineLimit(1).truncationMode(.middle)
+          HStack(spacing: 8) {
+            Text(row["path"].text)
+              .font(.callout.monospaced())
+              .lineLimit(1)
+              .truncationMode(.middle)
             Spacer()
-            Text("+\(row["additions"].text) −\(row["deletions"].text)")
+            HStack(spacing: 4) {
+              Text("+\(row["additions"].text)").foregroundStyle(.green)
+              Text("−\(row["deletions"].text)").foregroundStyle(.red)
+            }
+            .font(.caption.monospacedDigit())
           }
-        }.buttonStyle(.plain)
-      }.frame(maxHeight: detail == .null ? .infinity : 120).scrollContentBackground(.hidden).overlay
+          .padding(.horizontal, 8)
+          .padding(.vertical, 4)
+        }
+        .buttonStyle(
+          WorkHoverCardButtonStyle(
+            cornerRadius: 6, fillOpacity: selected ? 0.08 : 0, hoverFillOpacity: 0.05,
+            borderOpacity: 0, hoverBorderOpacity: 0, selected: selected))
+      }.frame(maxHeight: detail == .null ? .infinity : 136).scrollContentBackground(.hidden).overlay
       {
         if rows.isEmpty {
           ContentUnavailableView("当前任务暂无文件变更", systemImage: "doc.text")
@@ -401,16 +418,50 @@ struct ChangesView: View {
         }
       }
       if detail != .null {
+        let item = detail["summary"]
+        HStack(spacing: 8) {
+          Text(item["path"].text)
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          Spacer(minLength: 4)
+          Button("复制路径", systemImage: "doc.on.doc") {
+            store.copyInChat(item["path"].text)
+          }
+          .labelStyle(.iconOnly)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
+          .help("复制路径")
+          Button("复制差异", systemImage: "plus.forwardslash.minus") {
+            store.copyInChat(
+              lines.map {
+                ($0["kind"] == "add" ? "+" : $0["kind"] == "del" ? "-" : " ") + $0["text"].text
+              }.joined(separator: "\n"))
+          }
+          .labelStyle(.iconOnly)
+          .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
+          .disabled(lines.isEmpty)
+          .help("复制差异补丁")
+        }
+        .padding(.horizontal, 10)
+        Divider()
         FileDiffLines(lines: lines)
         if !detail["limits"].list.isEmpty {
           Text(detail["limits"].list.map(\.text).joined(separator: "\n")).foregroundStyle(
             .secondary)
+            .font(.caption)
+            .padding(.horizontal, 10)
         }
-        let item = detail["summary"]
         if item["backupVerified"].flag {
-          Button("在对话中还原备份…") {
-            store.draft = "请核对服务器和备份 \(item["backupPath"].text)，确认后将 \(item["path"].text) 还原并验证结果。"
-          }.padding()
+          HStack {
+            Spacer()
+            Button("在对话中还原备份…", systemImage: "arrow.uturn.backward") {
+              store.inspectorExpanded = false
+              store.draft = "请核对服务器和备份 \(item["backupPath"].text)，确认后将 \(item["path"].text) 还原并验证结果。"
+              store.focusInput()
+            }
+          }
+          .padding([.horizontal, .bottom], 10)
         }
       }
     }.task(id: [
@@ -476,6 +527,7 @@ struct FileDiffLines: View {
               Spacer(minLength: 2)
             }.font(.callout.monospaced()).padding(.horizontal, 5).padding(.vertical, 3)
               .frame(minWidth: area.size.width, alignment: .leading)
+              .background(add ? Color.green.opacity(0.08) : del ? Color.red.opacity(0.08) : Color.clear)
 
           }
         }

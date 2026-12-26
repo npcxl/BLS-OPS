@@ -87,6 +87,7 @@ struct AgentApprovalCard: View {
   }
   @State private var details = false
   @State private var copied = false
+  @State private var inlineDiff = false
   var busy: Bool { store.deciding.contains(store.chat?.current?.id ?? "") }
   var risk: String {
     [
@@ -170,6 +171,12 @@ struct AgentApprovalCard: View {
           if item["canContinue"].flag {
             Toggle("将列名和最多 10 行结果发给模型继续分析", isOn: $analyze).font(.callout)
           }
+          if inlineDiff && !item["changeId"].text.isEmpty {
+            ApprovalDiff(store: store, item: item)
+              .frame(height: 196)
+              .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+              .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.10), lineWidth: 1))
+          }
           Divider()
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 16) {
@@ -221,10 +228,18 @@ struct AgentApprovalCard: View {
     }
     .foregroundStyle(.secondary).fixedSize()
     if !item["changeId"].text.isEmpty {
-      Button("查看变更", systemImage: "doc.text") {
+      Button(inlineDiff ? "收起差异" : "预览差异", systemImage: "plus.forwardslash.minus") {
+        inlineDiff.toggle()
+      }
+      .foregroundStyle(.primary)
+      .fixedSize()
+      Button("右栏对比", systemImage: "sidebar.right") {
         store.focusedHistory = nil
+        store.pendingChange[store.selected] = item["changeId"].text
         store.inspect(.changes)
-      }.foregroundStyle(.primary).fixedSize()
+      }
+      .foregroundStyle(.secondary)
+      .fixedSize()
     }
     if details {
       Button(copied ? "已复制" : "复制命令", systemImage: copied ? "checkmark" : "doc.on.doc") {
@@ -251,17 +266,19 @@ struct ApprovalDiff: View {
   let item: JSON
   @State private var lines = [JSON]()
   @State private var issue = ""
+  @State private var loading = false
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
         Text(item["path"].text).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle)
           .textSelection(.enabled)
         Spacer()
-        Button("复制路径", systemImage: "doc.on.doc") { copyText(item["path"].text) }.labelStyle(
+        if loading { ProgressView().controlSize(.mini) }
+        Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(item["path"].text) }.labelStyle(
           .iconOnly
         ).help("复制路径")
         Button("复制差异", systemImage: "doc.text") {
-          copyText(
+          store.copyInChat(
             lines.map {
               ($0["kind"] == "add" ? "+" : $0["kind"] == "del" ? "-" : " ") + $0["text"].text
             }.joined(separator: "\n"))
@@ -285,6 +302,8 @@ struct ApprovalDiff: View {
     }.padding(12).task(id: item["changeId"].text) {
       issue = ""
       lines = []
+      loading = true
+      defer { loading = false }
       do {
         let detail = try await store.runtime.call(
           "agent_file_change_detail", ["changeId": item["changeId"]])

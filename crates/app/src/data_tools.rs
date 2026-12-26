@@ -63,6 +63,7 @@ pub struct DataTools {
     saved_sql: std::collections::VecDeque<(SessionId, SqlState)>,
     pub paused: bool,
     pub(crate) raw: bool,
+    pub(crate) filter: crate::resources::ServiceFilter,
     pub(crate) limit: usize,
     pub(crate) detail: Option<crate::resources::Identity>,
     pub(crate) previous_state: Option<String>,
@@ -462,7 +463,7 @@ impl DesktopApp {
         if self.selected_server != Some(server) {
             return;
         }
-        self.workspace.native.data.reset_service_selection();
+        self.reset_service_filters(cx);
         self.show_inspector(AuxTab::Services, cx);
         self.sample(true, cx);
     }
@@ -483,6 +484,7 @@ impl DesktopApp {
             self.show_inspector(AuxTab::Server, cx);
             return;
         }
+        self.reset_service_filters(cx);
         self.workspace.native.data.detail = Some(target.clone());
         self.workspace.native.data.previous_state = Some(previous.to_owned());
         self.show_inspector(AuxTab::Services, cx);
@@ -521,7 +523,7 @@ impl DesktopApp {
                     } else {
                         &r.stdout
                     };
-                    let mut output = raw.chars().take(30000).collect::<String>();
+                    let mut output = raw.chars().take(262144).collect::<String>();
                     if raw.len() > output.len() {
                         output.truncate(output.rfind('\n').unwrap_or(0));
                     }
@@ -648,6 +650,7 @@ impl DesktopApp {
                         )
                     }),
             )
+            .when(services, |el| el.child(self.service_search(cx)))
             .when_some(sample.and_then(|s| s.last), |el, last| {
                 el.child(
                     div()

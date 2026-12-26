@@ -73,7 +73,14 @@ pub(crate) fn render(
         ("处理中", p.accent)
     } else if let Some(j) = job {
         if j.failed {
-            ("执行异常", p.danger)
+            (
+                j.failure_title(),
+                if j.recovery == Some(crate::publication::Recovery::Verified) {
+                    p.warning
+                } else {
+                    p.danger
+                },
+            )
         } else if j.warning {
             ("需关注", p.warning)
         } else if j.enabled {
@@ -305,7 +312,29 @@ pub(crate) fn render(
         };
         Some((hint, p.fg_muted))
     } else if let Some(j) = job {
-        if !j.report.is_empty() {
+        if let Some(recovery) = j.recovery {
+            use crate::publication::Recovery;
+            Some(match recovery {
+                Recovery::Verified => (
+                    "网页验证未通过。已恢复发布前的文件，SFTP 回读与旧版一致。".to_owned(),
+                    p.warning,
+                ),
+                Recovery::NeedsReview => (
+                    "网页验证未通过，无法确认旧版已恢复。请打开报告核对现场和备份。".to_owned(),
+                    p.danger,
+                ),
+            })
+        } else if !j.failed
+            && j.updated > 0
+            && j.publication
+                .as_ref()
+                .is_some_and(|v| v.bundle.is_none() && v.verify_url.is_some())
+        {
+            Some((
+                "已通过 SFTP 回读和网页验证，HTTP 200，内容与发布版本一致。".to_owned(),
+                p.fg_muted,
+            ))
+        } else if !j.report.is_empty() {
             Some((
                 j.report
                     .lines()

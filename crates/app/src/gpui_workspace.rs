@@ -41,6 +41,8 @@ pub(crate) struct WorkspaceUi {
     pub memory: crate::gpui_memory::MemoryUi,
     pub mcp: crate::gpui_mcp::McpUi,
     pub task_query: Entity<TextInput>,
+    pub service_query: Entity<TextInput>,
+    pub service_owner: Option<(SessionId, ServerId)>,
     pub running_only: bool,
     pub files: FilesState,
     pub editors: crate::gpui_editor::EditorBook,
@@ -60,8 +62,22 @@ impl WorkspaceUi {
             }
         })
         .detach();
+        let service_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
+        cx.subscribe(&service_query, |app, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Changed) {
+                if !app.workspace.service_query.read(cx).is_empty() {
+                    app.workspace.native.data.reset_service_selection();
+                } else {
+                    app.workspace.native.data.limit = 0;
+                }
+                cx.notify()
+            }
+        })
+        .detach();
         Self {
             native: crate::native::Native::new(p, cx),
+            service_query,
+            service_owner: None,
             task_query,
             memory: crate::gpui_memory::MemoryUi::new(p, cx),
             mcp: crate::gpui_mcp::McpUi::new(p, cx),

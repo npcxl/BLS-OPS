@@ -297,7 +297,7 @@ impl DesktopApp {
                     match r {
                         Ok(j) => {
                             let (level, msg) = if j.failed {
-                                (NoticeLevel::Error, "执行失败")
+                                (NoticeLevel::Error, j.failure_title())
                             } else if j.warning {
                                 (NoticeLevel::Warning, "需关注")
                             } else {
@@ -312,6 +312,7 @@ impl DesktopApp {
                         Err(e) => {
                             old.enabled = false;
                             old.failed = true;
+                            old.recovery = None;
                             old.report = e.to_string();
                             jobs.error = Some(e.to_string());
                         }
@@ -781,7 +782,7 @@ impl DesktopApp {
                     clock(j.next)
                 )
             } else if j.failed {
-                "执行失败".into()
+                j.failure_title().into()
             } else if j.warning {
                 "需关注".into()
             } else if j.updated != 0 && j.every == 0 {

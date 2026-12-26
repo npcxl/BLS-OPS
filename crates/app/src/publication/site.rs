@@ -1,5 +1,5 @@
 //! Optional verification of a URL explicitly supplied for this deployment.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use reqwest::Url;
 use rust_ops_ssh::{EditResult, RemoteFileContent, TransferFolder, MAX_EDIT_BYTES};
 use sha2::{Digest, Sha256};
@@ -53,6 +53,20 @@ async fn check(url: &str, expected: &str) -> Result<()> {
     Ok(())
 }
 
+/// Only emitted by the post-write HTTP check. Never infer recovery from server text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Recovery {
+    Verified,
+    NeedsReview,
+}
+#[derive(Debug, thiserror::Error)]
+#[error("网站验证失败，{reason}\n{detail}\n旧版备份 {backup}")]
+pub(crate) struct VerificationFailure {
+    pub recovery: Recovery,
+    pub reason: String,
+    pub detail: String,
+    pub backup: String,
+}
 pub(super) async fn verify(
     folder: &TransferFolder,
     name: &str,
@@ -71,18 +85,26 @@ pub(super) async fn verify(
         .content
         .as_deref()
         .context("缺少旧版内容，未执行恢复")?;
+    let mut recovery = Recovery::NeedsReview;
     let status = match folder
         .save_edit(name, &current.version, old, || Ok(()))
         .await
     {
         Ok(EditResult::Saved { file, .. }) if file.version.sha256 == previous.version.sha256 => {
+            recovery = Recovery::Verified;
             "已恢复旧版并通过 SFTP 回读".to_string()
         }
         Ok(EditResult::Conflict(_)) => "文件已被其他操作修改，未覆盖当前文件".to_string(),
         Ok(EditResult::Saved { .. }) => "恢复后版本不匹配，请人工核对".to_string(),
         Err(e) => format!("无法确认恢复结果，{e:#}"),
     };
-    bail!("网站验证失败，{error}。{status}。旧版备份 {backup}")
+    Err(VerificationFailure {
+        recovery,
+        reason: error.to_string(),
+        detail: status,
+        backup: backup.to_owned(),
+    }
+    .into())
 }
 
 pub(super) fn test_page(marker: &str) -> Result<String> {

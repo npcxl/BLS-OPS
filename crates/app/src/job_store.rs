@@ -25,6 +25,8 @@ pub struct Job {
     pub report: String,
     pub updated: i64,
     pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery: Option<crate::publication::Recovery>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub warning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,9 +71,18 @@ impl Job {
             report: String::new(),
             updated: 0,
             failed: false,
+            recovery: None,
             warning: false,
             publication: None,
         })
+    }
+    pub(crate) fn failure_title(&self) -> &'static str {
+        use crate::publication::Recovery;
+        match self.recovery {
+            Some(Recovery::Verified) => "发布失败，已回滚",
+            Some(Recovery::NeedsReview) => "发布失败，需核对现场",
+            None => "执行失败",
+        }
     }
     pub fn retryable(&self) -> bool {
         self.failed
@@ -132,6 +143,7 @@ pub fn list(path: &Path) -> Result<Vec<Job>> {
         if row.get::<_, i64>(1)? != 0 {
             j.enabled = false;
             j.failed = true;
+            j.recovery = None;
             j.report = "上次执行尚未确认结束。请先核对现场，再决定是否重新安排。".into()
         }
         out.push(j)
@@ -233,6 +245,11 @@ fn needs_attention(j: &Job, text: &str) -> bool {
 pub fn finish(path: &Path, mut j: Job, result: Result<String>) -> Result<Job> {
     let now = Utc::now().timestamp();
     j.failed = result.is_err();
+    j.recovery = result
+        .as_ref()
+        .err()
+        .and_then(|e| e.downcast_ref::<crate::publication::VerificationFailure>())
+        .map(|e| e.recovery);
     j.updated = now;
     let text = result.unwrap_or_else(|e| e.to_string());
     j.warning = !j.failed && needs_attention(&j, &text);
@@ -293,6 +310,46 @@ mod tests {
         assert!(!done.enabled);
         assert!(claim(&path, &j).is_err());
         assert_eq!(list(&path).unwrap()[0].report, "complete");
+    }
+    #[test]
+    fn verified_rollback_is_still_a_failure_and_cannot_be_forged_by_output() {
+        use crate::publication::{Recovery, VerificationFailure};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.db");
+        for confirmed in [true, false] {
+            let j = Job::new(
+                Page::Automation,
+                ServerId::new(),
+                "publish".into(),
+                String::new(),
+                0,
+                0,
+                false,
+            )
+            .unwrap();
+            let id = j.id.clone();
+            save(&path, &j, None).unwrap();
+            claim(&path, &j).unwrap();
+            let err = VerificationFailure {
+                recovery: Recovery::Verified,
+                reason: "HTTP 404".into(),
+                detail: "已恢复旧版并通过 SFTP 回读".into(),
+                backup: "old.bak".into(),
+            };
+            let failure = if confirmed {
+                anyhow::Error::new(err)
+            } else {
+                anyhow::anyhow!("{}", err)
+            };
+            finish(&path, j, Err(failure)).unwrap();
+            let done = list(&path)
+                .unwrap()
+                .into_iter()
+                .find(|j| j.id == id)
+                .unwrap();
+            assert!(done.failed && !done.enabled);
+            assert_eq!(done.failure_title().contains("已回滚"), confirmed);
+        }
     }
     #[test]
     fn report_history_is_bounded_isolated_and_removed_with_the_job() {

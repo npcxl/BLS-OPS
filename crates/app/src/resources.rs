@@ -2,7 +2,10 @@
 use crate::gpui_app::DesktopApp;
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight};
 use rust_ops_common::ids::ServerId;
-use rust_ops_ui::widgets::{button, dot, ButtonKind};
+use rust_ops_ui::{
+    icons::Icon,
+    widgets::{button, dot, icon_button, ButtonKind},
+};
 
 pub const DISCOVER: &str = r#"export LC_ALL=C
 if command -v systemctl >/dev/null && systemctl list-units --type=service --all --no-pager --no-legend --plain --full; then :
@@ -171,7 +174,71 @@ fn prioritize(rows: &mut [Row<'_>], target: &Identity) -> bool {
     }
     false
 }
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum ServiceFilter {
+    #[default]
+    All,
+    Attention,
+    Docker,
+}
+
+fn needs_attention(row: &Row<'_>) -> bool {
+    matches!(row.state, "dead" | "restarting" | "failed" | "unhealthy")
+        || (row.kind == "Docker" && row.evidence.contains("(unhealthy)"))
+}
+
+fn matches_row(row: &Row<'_>, filter: ServiceFilter, terms: &str) -> bool {
+    match filter {
+        ServiceFilter::Attention if !needs_attention(row) => return false,
+        ServiceFilter::Docker if row.kind != "Docker" => return false,
+        _ => {}
+    }
+    terms.split_whitespace().all(|term| {
+        [row.name, row.id, row.kind, row.state]
+            .iter()
+            .any(|v| v.to_ascii_lowercase().contains(term))
+            || (term == "unhealthy" && row.kind == "Docker" && row.evidence.contains("(unhealthy)"))
+    })
+}
+
 impl DesktopApp {
+    pub(crate) fn reset_service_filters(&mut self, cx: &mut Context<Self>) {
+        self.workspace
+            .service_query
+            .update(cx, |s, cx| s.reset_text(cx));
+        self.workspace.native.data.filter = ServiceFilter::All;
+        self.workspace.native.data.reset_service_selection();
+    }
+
+    pub(crate) fn service_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let l = self.lang();
+        let input = &self.workspace.service_query;
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .p(px(8.))
+            .rounded_md()
+            .bg(p.surface2)
+            .child(Icon::Search.tinted(15., p.fg_subtle))
+            .child(div().min_w(px(0.)).flex_1().child(input.clone()))
+            .when(!input.read(cx).is_empty(), |el| {
+                el.child(
+                    icon_button(&p)
+                        .id("service-clear")
+                        .aria_label(l.pick("清空搜索", "Clear search"))
+                        .child(Icon::Close.tinted(13., p.fg_muted))
+                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                            a.workspace
+                                .service_query
+                                .update(cx, |s, cx| s.reset_text(cx))
+                        })),
+                )
+            })
+            .into_any_element()
+    }
     pub(crate) fn render_resources(
         &self,
         id: ServerId,
@@ -182,6 +249,73 @@ impl DesktopApp {
         let p = self.palette();
         let state = &self.workspace.native.data;
         let mut view = div().flex().flex_col().gap(px(5.)).w_full();
+        let total = rows.len();
+        let l = self.lang();
+        let query = self
+            .workspace
+            .service_query
+            .read(cx)
+            .text()
+            .to_ascii_lowercase();
+        if total > 0 {
+            let filters = [
+                (ServiceFilter::All, l.pick("全部", "All"), total),
+                (
+                    ServiceFilter::Attention,
+                    l.pick("异常", "Issues"),
+                    rows.iter().filter(|r| needs_attention(r)).count(),
+                ),
+                (
+                    ServiceFilter::Docker,
+                    "Docker",
+                    rows.iter().filter(|r| r.kind == "Docker").count(),
+                ),
+            ];
+            let mut strip = div().flex().flex_wrap().gap(px(3.)).mb(px(4.));
+            for (filter, label, count) in filters {
+                if filter == ServiceFilter::Docker && count == 0 && state.filter != filter {
+                    continue;
+                }
+                strip = strip.child(
+                    button(
+                        &p,
+                        if state.filter == filter {
+                            ButtonKind::Secondary
+                        } else {
+                            ButtonKind::Ghost
+                        },
+                    )
+                    .id(format!("service-filter-{label}"))
+                    .child(format!("{label} {count}"))
+                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                        let d = &mut a.workspace.native.data;
+                        d.reset_service_selection();
+                        d.filter = filter;
+                        cx.notify();
+                    })),
+                );
+            }
+            view = view.child(strip);
+            rows.retain(|r| matches_row(r, state.filter, &query));
+            if rows.is_empty() {
+                return view
+                    .child(
+                        div()
+                            .text_color(p.fg_muted)
+                            .p(px(9.))
+                            .child(l.pick("没有符合条件的服务", "No matching services")),
+                    )
+                    .child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("show-all-services")
+                            .child(l.pick("清除筛选", "Reset filters"))
+                            .on_click(
+                                cx.listener(|a, _: &ClickEvent, _, cx| a.reset_service_filters(cx)),
+                            ),
+                    )
+                    .into_any_element();
+            }
+        }
         if let Some(key) = state.detail.as_ref().filter(|key| key.0 == id) {
             if !prioritize(&mut rows, key) {
                 view = view.child(
@@ -215,18 +349,19 @@ impl DesktopApp {
         if !empty {
             let count = rows.len();
             let limit = state.limit.max(30);
-            view = view.child(
-                div()
-                    .text_color(p.fg_muted)
-                    .text_size(p.text(12.))
-                    .child(format!("{count} 项观测结果")),
-            );
+            view = view.child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(
+                if total == count {
+                    format!("{count} {}", l.pick("项观测结果", "observations"))
+                } else {
+                    format!("{} {count} / {total}", l.pick("匹配", "Matched"))
+                },
+            ));
             for (index, r) in rows.into_iter().take(limit).enumerate() {
                 let key = (id, r.kind.to_string(), r.id.to_owned(), r.name.to_string());
                 let open = state.detail.as_ref() == Some(&key);
                 let color = match r.state {
+                    _ if needs_attention(&r) => p.danger,
                     "running" | "active" => p.success,
-                    "failed" | "dead" => p.danger,
                     "restarting" => p.warning,
                     _ => p.fg_subtle,
                 };
@@ -353,6 +488,30 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_finds_items_beyond_the_chat_preview_and_keeps_health_distinct() {
+        let lines = (0..160)
+            .map(|i| format!("worker-{i}.service loaded active running worker"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let data=format!("{lines}\nother.service loaded failed failed Demo\n::containers\n{} db-prod running redis Up (unhealthy)","a".repeat(64));
+        let rows = entries(&data);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches_row(r, ServiceFilter::Attention, ""))
+                .count(),
+            2
+        );
+        assert!(rows
+            .iter()
+            .any(|r| matches_row(r, ServiceFilter::All, "worker-149 running")));
+        assert!(rows
+            .iter()
+            .any(|r| matches_row(r, ServiceFilter::Docker, "db-prod unhealthy")));
+        assert!(!rows
+            .iter()
+            .any(|r| matches_row(r, ServiceFilter::Docker, "worker-149")));
+    }
     #[test]
     fn recheck_matches_identity_and_name_even_when_list_order_changes() {
         let server = ServerId::new();

@@ -54,7 +54,11 @@ impl timeline::Timeline<'_> {
             header = header.child(
                 button(p, ButtonKind::Ghost)
                     .id(format!("live-services-{key}"))
-                    .child(lang.pick("查看当前状态", "Live view"))
+                    .child(if snapshot.partial {
+                        lang.pick("查看和搜索", "Browse & filter")
+                    } else {
+                        lang.pick("查看当前状态", "Live view")
+                    })
                     .on_click(move |_: &ClickEvent, _, cx| {
                         let _ = owner.update(cx, |a, cx| a.open_live_services(server, cx));
                     }),

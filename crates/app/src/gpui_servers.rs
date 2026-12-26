@@ -429,9 +429,7 @@ impl DesktopApp {
                 match outcome {
                     Ok(outcome) => {
                         match &outcome {
-                            ConnectOutcome::Connected { .. } => {
-                                ctx.notice(NoticeLevel::Success, "服务器连接成功");
-                            }
+                            ConnectOutcome::Connected { .. } => {}
                             challenge => {
                                 ctx.notice(NoticeLevel::Warning, challenge_summary(challenge));
                             }

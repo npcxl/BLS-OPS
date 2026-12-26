@@ -45,6 +45,11 @@ impl Native {
 }
 impl DesktopApp {
     pub(crate) fn sync_native(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let target = self.file_target();
+        if self.workspace.service_owner != target {
+            self.workspace.service_owner = target;
+            self.reset_service_filters(cx);
+        }
         self.restore_chat_focus(w, cx);
         self.sync_connected_send(w, cx);
         self.sync_file_send(w, cx);

@@ -7,6 +7,7 @@ pub(crate) use bundle::{repo_ok, segment, Bundle};
 use rust_ops_common::ids::ServerId;
 use rust_ops_ssh::{EditResult, RemoteFileContent, MAX_EDIT_BYTES};
 use serde::{Deserialize, Serialize};
+pub(crate) use site::{Recovery, VerificationFailure};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub struct Publication {

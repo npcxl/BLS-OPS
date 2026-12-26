@@ -116,7 +116,7 @@ fn summary(j: &Job) -> String {
         "自动化巡检"
     };
     let result = if j.failed {
-        "执行失败"
+        j.failure_title()
     } else if j.warning {
         "需关注"
     } else {

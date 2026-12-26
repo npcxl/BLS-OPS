@@ -111,6 +111,13 @@ impl DesktopApp {
         let l = self.lang();
         let (level, message) = match &envelope.event {
             AppEvent::Notice { level, message } => (*level, redact_str(message)),
+            AppEvent::ServerState {
+                server_id,
+                state: rust_ops_common::events::ServerConnectionState::Connected { .. },
+            } if self.selected_server != Some(*server_id) || self.workspace.notices.hidden => (
+                NoticeLevel::Success,
+                l.pick("服务器连接成功", "Connected").to_owned(),
+            ),
             AppEvent::TaskFinished { task_id, outcome } => {
                 if self.workspace.notices.reported.remove(task_id) {
                     return;

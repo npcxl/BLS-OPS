@@ -156,6 +156,7 @@ struct DatabaseView: View {
         }
       } else if profile == .null {
         ContentUnavailableView("请选择数据库", systemImage: "cylinder.split.1x2")
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         if tab == "查询" || tab == "监听" {
           if redis {

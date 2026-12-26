@@ -177,6 +177,7 @@ struct LegacyHistoryView: View {
           ProgressView()
         } else if sources.isEmpty {
           ContentUnavailableView("没有可导入的旧版对话", systemImage: "clock")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       }.disabled(busy)
       if !issue.isEmpty { WorkIssue(issue) }

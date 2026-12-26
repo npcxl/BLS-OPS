@@ -71,8 +71,7 @@ struct Management: View {
         case .automation: Automations(store: store)
         case .chat: EmptyView()
         }
-      }.frame(maxWidth: store.usesTaskSidebar ? 950 : 725, maxHeight: .infinity, alignment: .top)
-        .frame(maxWidth: .infinity)
+      }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
     .background {
       Button("返回对话") { store.navigate(.chat) }.keyboardShortcut("[", modifiers: .command).hidden()

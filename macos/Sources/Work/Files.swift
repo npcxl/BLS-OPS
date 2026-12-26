@@ -380,7 +380,10 @@ struct ChangesView: View {
         }.buttonStyle(.plain)
       }.frame(maxHeight: detail == .null ? .infinity : 120).scrollContentBackground(.hidden).overlay
       {
-        if rows.isEmpty { Text("当前任务暂无文件变更").foregroundStyle(.secondary) }
+        if rows.isEmpty {
+          ContentUnavailableView("当前任务暂无文件变更", systemImage: "doc.text")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
       }
       if detail != .null {
         FileDiffLines(lines: lines)

@@ -80,7 +80,9 @@ struct Services: View {
               Text(docker["unavailable_reason"].text).multilineTextAlignment(.center)
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity)
             } else if docker["available"].flag && docker["containers"].list.isEmpty {
-              Text("暂无容器").foregroundStyle(.secondary).frame(maxWidth: .infinity)
+              Text("暂无容器").foregroundStyle(.secondary)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             ForEach(docker["containers"].list.indices, id: \.self) { i in
               let c = docker["containers"].list[i]

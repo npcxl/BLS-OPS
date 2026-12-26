@@ -55,7 +55,8 @@ struct Inspector: View {
             } else if store.chat != nil {
               ProgressView().task { _ = store.sideThread(store.selected) }
             } else {
-              Text("请先选择任务")
+              ContentUnavailableView("请先选择任务", systemImage: "bubble.left.and.bubble.right")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
           case .browser: BrowserPreview(store: store).id(store.toolScope)
           case .terminal: TerminalPane(store: store, scope: store.toolScope)
@@ -75,15 +76,23 @@ struct Inspector: View {
               default: Services(store: store, session: id).id(id + (store.inspectedTurn?.id ?? ""))
               }
             } else if let server = store.server {
-              Button("连接 " + server.name) {
-                connecting = true
-                store.perform {
-                  defer { connecting = false }
-                  _ = try await store.connect(server)
+              ContentUnavailableView {
+                Label("未连接 " + server.name, systemImage: "cable.connector")
+              } actions: {
+                Button("连接服务器") {
+                  connecting = true
+                  store.perform {
+                    defer { connecting = false }
+                    _ = try await store.connect(server)
+                  }
                 }
-              }.disabled(connecting)
+                .buttonStyle(.borderedProminent)
+                .disabled(connecting)
+              }
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-              Text("请先选择服务器对话").foregroundStyle(.secondary)
+              ContentUnavailableView("请先选择服务器对话", systemImage: "server.rack")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
           }
         }
@@ -309,7 +318,8 @@ struct PlanView: View {
     if let turn = store.inspectedTurn, !turn.planSteps.isEmpty {
       ScrollView { PlanCard(turn: turn).padding(14) }
     } else {
-      Text("当前任务没有计划").foregroundStyle(.secondary)
+      ContentUnavailableView("当前任务没有计划", systemImage: "list.bullet.clipboard")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }
 }
@@ -335,7 +345,12 @@ struct BrowserPreview: View {
         }
       }.padding(10)
       if invalid { WorkIssue("请输入完整的 HTTP 或 HTTPS 网址") }
-      if let target { IsolatedBrowser(url: target).id(reload) } else { Spacer() }
+      if let target {
+        IsolatedBrowser(url: target).id(reload)
+      } else {
+        ContentUnavailableView("输入网址或从「+ 新标签页」打开页面", systemImage: "globe")
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
     }.onChange(of: target, initial: true) { _, value in
       address = value?.absoluteString ?? ""
       invalid = false

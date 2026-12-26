@@ -79,6 +79,7 @@ struct Automations: View {
         }
       }
     }.padding(embedded ? 14 : 20)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .onChange(of: scheduledTemplate, initial: true) { _, value in
         if !value.isEmpty { editing = .object([:]) }
       }
@@ -269,9 +270,12 @@ struct SecurityView: View {
             scope = "全部类型"
           }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if rows.isEmpty {
         ContentUnavailableView(
-          ["暂无值守任务", "暂无安全事件", "暂无通知渠道", "暂无操作记录"][tab], systemImage: "shield")
+          ["暂无值守任务", "暂无安全事件", "暂无通知渠道", "暂无操作记录"][tab], systemImage: "shield"
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         List {
           ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -290,6 +294,7 @@ struct SecurityView: View {
         }.listStyle(.plain)
       }
     }.padding(20)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
         if let editing { WatchEditor(store: store, item: editing) }
       }
@@ -351,6 +356,13 @@ struct SecurityView: View {
     }
   }
 }
+private struct WatchCandidate: Identifiable, Hashable {
+  let id: String
+  let target: String
+  let detail: String
+  let badge: String
+}
+
 struct WatchEditor: View {
   let store: Workspace
   let item: JSON
@@ -363,9 +375,166 @@ struct WatchEditor: View {
   @State private var issue = ""
   @State private var busy = false
   @State private var confirm = false
+  @State private var probing = false
+  @State private var probedLogs = [String]()
+  @State private var probedUnits = [String]()
+  @State private var probedContainers = [String]()
+  @State private var autoMatchedValue = ""
+
+  private var isCreate: Bool { item["id"] == .null }
+  private var isServiceSource: Bool {
+    ["nginx", "systemd", "docker", "kubernetes", "nodes"].contains(source)
+  }
+
+  private var chatPaths: [String] {
+    var result = [String]()
+    for row in store.chats where row.serverId == server {
+      for turn in row.turns {
+        for svc in turn.services {
+          for key in ["logPaths", "configPaths"] {
+            for p in svc[key].list where p.text.hasPrefix("/") {
+              if !result.contains(p.text) { result.append(p.text) }
+            }
+          }
+        }
+        for step in turn.steps {
+          let p = step["path"].text
+          if p.hasPrefix("/") && !result.contains(p) { result.append(p) }
+        }
+      }
+    }
+    return result
+  }
+
+  private var chatServices: [(kind: String, name: String)] {
+    var seen = Set<String>()
+    var list = [(kind: String, name: String)]()
+    for row in store.chats where row.serverId == server {
+      for turn in row.turns {
+        for svc in turn.services {
+          let t = svc["target"]
+          let kind = t["kind"].text
+          if !t["unit"].text.isEmpty, seen.insert("systemd:" + t["unit"].text).inserted {
+            list.append(("systemd", t["unit"].text))
+          } else if !t["containerName"].text.isEmpty,
+            seen.insert("docker:" + t["containerName"].text).inserted
+          {
+            list.append(("docker", t["containerName"].text))
+          } else if !kind.isEmpty, !svc["name"].text.isEmpty,
+            seen.insert(kind + ":" + svc["name"].text).inserted
+          {
+            list.append((kind, svc["name"].text))
+          }
+        }
+      }
+    }
+    return list
+  }
+
+  private static let allowedLogPrefixes = [
+    "/var/log/", "/usr/local/openresty/nginx/logs/", "/usr/local/nginx/logs/", "/www/wwwlogs/",
+  ]
+
+  private var allCandidates: [WatchCandidate] {
+    var items = [WatchCandidate]()
+    var seen = Set<String>()
+    func add(_ target: String, detail: String, badge: String) {
+      guard !target.isEmpty, seen.insert(target).inserted else { return }
+      items.append(WatchCandidate(id: target, target: target, detail: detail, badge: badge))
+    }
+
+    switch source {
+    case "nginx":
+      for unit in probedUnits where ["nginx.service", "openresty.service"].contains(unit) {
+        add("nginx:" + unit, detail: "已发现的服务单元", badge: "在线")
+      }
+      add("nginx:nginx.service", detail: "Nginx 主服务", badge: "推荐")
+      add("nginx:openresty.service", detail: "OpenResty 网关服务", badge: "推荐")
+    case "systemd":
+      for unit in probedUnits where unit.hasSuffix(".service") {
+        add("systemd:" + unit, detail: "systemd 单元", badge: "在线")
+      }
+      for entry in chatServices where entry.kind == "systemd" && entry.name.hasSuffix(".service") {
+        add("systemd:" + entry.name, detail: "对话中发现", badge: "历史")
+      }
+      for unit in ["nginx.service", "sshd.service", "docker.service"] {
+        add("systemd:" + unit, detail: "常见系统服务", badge: "预设")
+      }
+    case "docker":
+      add("docker:*", detail: "监控全部容器状态", badge: "推荐")
+      for c in probedContainers where c.first?.isLetter == true || c.first?.isNumber == true {
+        add("docker:" + c, detail: "运行中容器", badge: "在线")
+      }
+      for entry in chatServices where ["docker", "compose"].contains(entry.kind) {
+        add("docker:" + entry.name, detail: "对话中发现", badge: "历史")
+      }
+    case "kubernetes":
+      add("kubernetes:*", detail: "全部命名空间与 Pod", badge: "推荐")
+    case "nodes":
+      add("nodes:*", detail: "服务器节点健康与负载", badge: "推荐")
+    default:
+      let discovered = (probedLogs + chatPaths).filter { candidate in
+        Self.allowedLogPrefixes.contains { candidate.hasPrefix($0) }
+      }
+      let keywordMap: [String: [String]] = [
+        "access": ["access", "nginx", "openresty", "wwwlogs"],
+        "waf": ["error", "waf", "modsec", "nginx", "openresty"],
+        "lua": ["error", "lua", "openresty", "nginx"],
+        "auth": ["auth", "secure", "ssh"],
+        "audit": ["audit"],
+        "firewall": ["ufw", "firewall", "kern", "iptables"],
+        "service": ["syslog", "messages", "daemon", "error"],
+      ]
+      let keys = keywordMap[source] ?? []
+      let prioritized = discovered.sorted { a, b in
+        let hitA = keys.contains { a.localizedCaseInsensitiveContains($0) }
+        let hitB = keys.contains { b.localizedCaseInsensitiveContains($0) }
+        if hitA != hitB { return hitA }
+        return a < b
+      }
+      for p in prioritized {
+        let matched = keys.contains { p.localizedCaseInsensitiveContains($0) }
+        add(p, detail: matched ? "匹配当前日志来源" : "服务器可用日志", badge: probedLogs.contains(p) ? "在线" : "历史")
+      }
+      let presets: [String: [String]] = [
+        "access": ["/var/log/nginx/access.log", "/usr/local/openresty/nginx/logs/access.log"],
+        "waf": ["/var/log/nginx/error.log", "/usr/local/openresty/nginx/logs/error.log"],
+        "lua": ["/usr/local/openresty/nginx/logs/error.log", "/var/log/nginx/error.log"],
+        "auth": ["/var/log/auth.log", "/var/log/secure"],
+        "audit": ["/var/log/audit/audit.log"],
+        "firewall": ["/var/log/ufw.log", "/var/log/messages"],
+        "service": ["/var/log/syslog", "/var/log/messages"],
+      ]
+      for p in presets[source] ?? [] {
+        add(p, detail: "默认路径", badge: "预设")
+      }
+    }
+    return items
+  }
+
+  private var visibleCandidates: [WatchCandidate] {
+    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+    let all = allCandidates
+    if trimmed.isEmpty || trimmed == autoMatchedValue {
+      return Array(all.prefix(8))
+    }
+    let filtered = all.filter {
+      $0.target.localizedCaseInsensitiveContains(trimmed)
+        || $0.detail.localizedCaseInsensitiveContains(trimmed)
+    }
+    return Array((filtered.isEmpty ? all : filtered).prefix(8))
+  }
+
   var body: some View {
-    VStack(alignment: .leading) {
-      Text(item["id"] == .null ? "新建值守" : "编辑值守").font(.title3.weight(.semibold))
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text(isCreate ? "新建值守" : "编辑值守").font(.title3.weight(.semibold))
+        Spacer()
+        if probing {
+          ProgressView().controlSize(.small)
+          Text("自动探测目标…").font(.caption).foregroundStyle(.secondary)
+        }
+      }
       Form {
         Group {
           Picker("服务器", selection: $server) { ForEach(store.servers) { Text($0.name).tag($0.id) } }
@@ -377,8 +546,67 @@ struct WatchEditor: View {
               ], id: \.self
             ) { Text($0) }
           }
-          WorkFormField("日志绝对路径或服务目标", text: $path)
-        }.disabled(item["id"] != .null)
+          LabeledContent("日志路径或服务目标") {
+            HStack(spacing: 6) {
+              TextField(
+                isServiceSource ? "例如 \(source):..." : "/var/log/...",
+                text: $path,
+                prompt: Text(allCandidates.first?.target ?? (isServiceSource ? "\(source):*" : "/var/log/..."))
+              )
+              .labelsHidden()
+              .textFieldStyle(.roundedBorder)
+              .multilineTextAlignment(.leading)
+              .frame(maxWidth: 215, alignment: .leading)
+              Button("自动匹配") {
+                applyBestMatch(force: true)
+              }
+              .controlSize(.small)
+              .disabled(allCandidates.isEmpty)
+              .help("自动匹配当前来源的最佳路径或服务目标")
+            }
+          }
+        }.disabled(!isCreate)
+
+        if isCreate && !visibleCandidates.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("自动识别候选（点击填入）").font(.caption).foregroundStyle(.secondary)
+            FlowChipLayout(spacing: 6, rowSpacing: 6) {
+              ForEach(visibleCandidates) { candidate in
+                let active = path == candidate.target
+                Button {
+                  autoMatchedValue = candidate.target
+                  path = candidate.target
+                } label: {
+                  HStack(spacing: 5) {
+                    Text(candidate.badge)
+                      .font(.caption2.weight(.semibold))
+                      .foregroundStyle(candidate.badge == "在线" ? Color.green : Color.accentColor)
+                    Text(candidate.target)
+                      .font(.caption.monospaced())
+                      .lineLimit(1)
+                      .truncationMode(.middle)
+                  }
+                  .padding(.horizontal, 8)
+                  .padding(.vertical, 4)
+                  .background(
+                    RoundedRectangle(cornerRadius: 7)
+                      .fill(active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
+                  )
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                      .stroke(
+                        active ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.10),
+                        lineWidth: 1)
+                  )
+                }
+                .buttonStyle(.plain)
+                .help(candidate.detail)
+              }
+            }
+          }
+          .padding(.vertical, 2)
+        }
+
         Stepper("告警阈值 \(threshold)", value: $threshold, in: 1...10000)
         Toggle("允许模型分析值守事件", isOn: $ai).disabled(store.security["model"] == .null)
         if store.sessions[server] == nil { Text("请先在服务器对话中建立连接。").foregroundStyle(.secondary) }
@@ -391,7 +619,7 @@ struct WatchEditor: View {
         Button("保存并开启值守") { confirm = true }.disabled(
           server.isEmpty || path.isEmpty || store.sessions[server] == nil)
       }.disabled(busy)
-    }.padding(20).frame(width: 480, height: 420).interactiveDismissDisabled(busy)
+    }.padding(20).frame(width: 540, height: 500).interactiveDismissDisabled(busy)
       .onAppear {
         server =
           item["serverId"].text.isEmpty
@@ -400,6 +628,13 @@ struct WatchEditor: View {
         if !item["source"].text.isEmpty { source = item["source"].text }
         threshold = Int(item["threshold"].text) ?? 10
         ai = item["ai"].flag || item["ai"].text == "1"
+        if isCreate { applyBestMatch(force: path.isEmpty) }
+      }
+      .onChange(of: source) { _, _ in
+        if isCreate { applyBestMatch(force: path.isEmpty || path == autoMatchedValue) }
+      }
+      .task(id: server + "|" + (store.sessions[server] ?? "")) {
+        await probeTargets()
       }
       .alert("确认读取远程日志并开启值守？", isPresented: $confirm) {
         Button("取消", role: .cancel) {}
@@ -410,12 +645,65 @@ struct WatchEditor: View {
             + (ai ? "\n允许模型分析值守事件" : ""))
       }
   }
+
+  private func applyBestMatch(force: Bool) {
+    guard force, let best = allCandidates.first?.target else { return }
+    autoMatchedValue = best
+    path = best
+  }
+
+  private func probeTargets() async {
+    guard isCreate, !server.isEmpty, let sid = store.sessions[server] else {
+      probedLogs = []
+      probedUnits = []
+      probedContainers = []
+      return
+    }
+    probing = true
+    defer { probing = false }
+    var logs = [String]()
+    if let probe = try? await store.runtime.call(
+      "security_probe", ["serverId": .string(server), "site": "", "logsOnly": true])
+    {
+      let issues = probe["issues"].object
+      logs += probe["paths"].list.map(\.text).filter {
+        !$0.isEmpty && issues[$0]?.text != "missing" && issues[$0]?.text != "not_file"
+      }
+    }
+    for dir in ["/var/log", "/var/log/nginx", "/usr/local/openresty/nginx/logs"] {
+      if let listing = try? await store.runtime.call(
+        "sftp_list_dir", ["sessionId": .string(sid), "path": .string(dir)])
+      {
+        for entry in listing["entries"].list {
+          let kind = entry["kind"].text
+          let filePath = entry["path"].text
+          if kind != "dir" && kind != "directory" && filePath.hasPrefix("/") && !logs.contains(filePath) {
+            logs.append(filePath)
+          }
+        }
+      }
+    }
+    probedLogs = logs
+
+    if let units = try? await store.runtime.call("service_list", ["sessionId": .string(sid)]) {
+      probedUnits = units.list.map { $0["unit"].text }.filter { !$0.isEmpty }
+    }
+    if let docker = try? await store.runtime.call("docker_snapshot", ["sessionId": .string(sid)]) {
+      if docker["available"].flag {
+        probedContainers = docker["containers"].list.map { $0["name"].text }.filter { !$0.isEmpty }
+      }
+    }
+    if path.isEmpty || path == autoMatchedValue {
+      applyBestMatch(force: true)
+    }
+  }
+
   func save() {
     let request: Args = [
       "serverId": .string(server), "path": .string(path), "source": .string(source),
       "threshold": .int(Int64(threshold)), "ai": .bool(ai),
       "mail": item["mail"] == .null ? 0 : item["mail"], "channels": item["channels"],
-      "createOnly": .bool(item["id"] == .null),
+      "createOnly": .bool(isCreate),
     ]
     busy = true
     Task {

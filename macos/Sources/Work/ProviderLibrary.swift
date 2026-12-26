@@ -197,11 +197,13 @@ struct ProviderLibrary: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.overlay {
         if selectedCategory == 0 && store.providers.isEmpty {
-          Text("还没有接入模型").foregroundStyle(.secondary)
+          ContentUnavailableView("还没有接入模型", systemImage: "cpu")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if (selectedCategory == 0 && connected.isEmpty)
           || (selectedCategory == 1 && suggested.isEmpty)
         {
           ContentUnavailableView.search(text: query)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       }
     }.padding(.horizontal, 22).padding(.top, 18)

@@ -192,8 +192,13 @@ struct CommandOutputs: View {
             }
           }
         }.padding(12)
-      }.overlay {
-        if turns.isEmpty { ContentUnavailableView("暂无执行输出", systemImage: "terminal") }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .overlay {
+        if turns.isEmpty {
+          ContentUnavailableView("暂无执行输出", systemImage: "terminal")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
       }.onChange(of: target, initial: true) { _, value in
         if let value {
           DispatchQueue.main.async { proxy.scrollTo(value.step, anchor: .top) }

@@ -1,0 +1,292 @@
+import Quartz
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct RemoteFiles: View {
+  let store: Workspace
+  let session: String
+  @State var files = [RemoteFile]()
+  @State var path = ""
+  @State var busy = false
+  var body: some View {
+    VStack {
+      HStack {
+        Button("上一级", systemImage: "arrow.up") {
+          load((path as NSString).deletingLastPathComponent)
+        }.labelStyle(.iconOnly)
+        TextField("远程目录", text: $path).onSubmit { load(path) }
+        Button("刷新", systemImage: "arrow.clockwise") { load(path) }.labelStyle(.iconOnly)
+      }.padding([.horizontal, .top], 12).disabled(busy)
+      FileList(files: files, store: store, session: session, open: load, refresh: { load(path) })
+        .overlay { if busy { ProgressView() } }
+    }.task {
+      do {
+        let root = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
+        load(root.text)
+      } catch { store.error = error.localizedDescription }
+    }
+  }
+  func load(_ folder: String) {
+    busy = true
+    store.perform {
+      defer { busy = false }
+      let data = try await store.runtime.call(
+        "sftp_list_dir", ["sessionId": .string(session), "path": .string(folder)])
+      files = try data["entries"].decode([RemoteFile].self)
+      path = data["path"].text
+    }
+  }
+}
+extension RemoteFile {
+  fileprivate var folder: Bool { kind == "dir" || kind == "directory" }
+  fileprivate var safeName: String {
+    let base = (name as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "_")
+    return ["", ".", "..", "/"].contains(base) ? "download" : base
+  }
+}
+private final class FileRows: NSTableView {
+  var preview: (() -> Void)?
+  override func keyDown(with event: NSEvent) {
+    if event.keyCode == 49 { preview?() } else { super.keyDown(with: event) }
+  }
+}
+private struct FileList: NSViewRepresentable {
+  let files: [RemoteFile]
+  let store: Workspace
+  let session: String
+  let open: (String) -> Void
+  let refresh: () -> Void
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = NSScrollView()
+    let table = FileRows()
+    for (id, title, width) in [("name", "名称", 225.0), ("size", "大小", 90.0)] {
+      let c = NSTableColumn(identifier: .init(id))
+      c.title = title
+      c.width = width
+      table.addTableColumn(c)
+    }
+    let coord = context.coordinator
+    table.delegate = coord
+    table.dataSource = coord
+    table.target = coord
+    table.doubleAction = #selector(Coordinator.activate)
+    table.preview = { [weak coord] in coord?.preview() }
+    table.setDraggingSourceOperationMask(.copy, forLocal: false)
+    let menu = NSMenu()
+    let trash = menu.addItem(
+      withTitle: "移入远端回收站", action: #selector(Coordinator.trash), keyEquivalent: "")
+    trash.target = coord
+    trash.attributedTitle = NSAttributedString(
+      string: trash.title, attributes: [.foregroundColor: NSColor.systemRed])
+    table.menu = menu
+    table.rowHeight = 26
+    table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+    coord.table = table
+    scroll.documentView = table
+    scroll.hasVerticalScroller = true
+    return scroll
+  }
+  func updateNSView(_ scroll: NSScrollView, context: Context) {
+    let old = context.coordinator.owner.files
+    context.coordinator.owner = self
+    if old != files { context.coordinator.table?.reloadData() }
+  }
+  static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) {
+    coordinator.cleanup()
+  }
+  @MainActor
+  final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate,
+    @preconcurrency QLPreviewPanelDataSource
+  {
+    var owner: FileList
+    weak var table: NSTableView?
+    var local: URL?
+    var promises = [Promise]()
+    init(_ owner: FileList) { self.owner = owner }
+    func numberOfRows(in tableView: NSTableView) -> Int { owner.files.count }
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+      let file = owner.files[row]
+      let cell = NSTextField(
+        labelWithString: column?.identifier.rawValue == "name"
+          ? (file.folder ? "▸ " : "") + file.name
+          : (file.folder
+            ? "—"
+            : ByteCountFormatter.string(
+              fromByteCount: Int64(clamping: file.size), countStyle: .file)))
+      cell.lineBreakMode = .byTruncatingMiddle
+      return cell
+    }
+    func row(_ n: Int?) -> RemoteFile? {
+      guard let n, owner.files.indices.contains(n) else { return nil }
+      return owner.files[n]
+    }
+    @objc func activate() {
+      guard let f = row(table?.clickedRow) else { return }
+      if f.folder { owner.open(f.path) } else { preview() }
+    }
+    @objc func trash() {
+      guard let f = row(table?.clickedRow), let window = table?.window else { return }
+      let a = NSAlert()
+      a.messageText = "将「" + f.name + "」移入远端回收站？"
+      a.addButton(withTitle: "移入回收站").hasDestructiveAction = true
+      a.addButton(withTitle: "取消")
+      let model = owner
+      model.store.perform {
+        guard await a.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+        try await model.store.runtime.call(
+          "trash_move", ["sessionId": .string(model.session), "path": .string(f.path)])
+        model.refresh()
+      }
+    }
+    func preview() {
+      guard let f = row(table?.selectedRow), !f.folder else { return }
+      if let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self {
+        panel.orderOut(nil)
+        cleanup()
+        return
+      }
+      let model = owner
+      model.store.perform {
+        self.cleanup()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(
+          at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let target = dir.appendingPathComponent(f.safeName)
+        do {
+          try await model.store.runtime.call(
+            "sftp_download_file",
+            [
+              "sessionId": .string(model.session), "path": .string(f.path),
+              "localPath": .string(target.path),
+            ])
+          guard self.table?.window != nil, let panel = QLPreviewPanel.shared() else {
+            try? FileManager.default.removeItem(at: dir)
+            return
+          }
+          self.local = target
+          panel.dataSource = self
+          panel.reloadData()
+          panel.makeKeyAndOrderFront(nil)
+        } catch {
+          try? FileManager.default.removeItem(at: dir)
+          throw error
+        }
+      }
+    }
+    func cleanup() {
+      if let local {
+        try? FileManager.default.removeItem(at: local.deletingLastPathComponent())
+        self.local = nil
+      }
+    }
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { local == nil ? 0 : 1 }
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+      local as NSURL?
+    }
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (
+      any NSPasteboardWriting
+    )? {
+      let f = owner.files[row]
+      guard !f.folder else { return nil }
+      let p = Promise(file: f, runtime: owner.store.runtime, session: owner.session)
+      promises = [p]
+      let provider = NSFilePromiseProvider(fileType: UTType.data.identifier, delegate: p)
+      provider.userInfo = p
+      return provider
+    }
+  }
+}
+// AppKit's ObjC completion is not annotated Sendable. Hand ownership to
+// one task and call it exactly once on the promised main operation queue.
+private struct PromiseReply: @unchecked Sendable {
+  let complete: (Error?) -> Void
+}
+private final class Promise: NSObject, NSFilePromiseProviderDelegate {
+  let file: RemoteFile
+  let runtime: OpsRuntime
+  let session: String
+  init(file: RemoteFile, runtime: OpsRuntime, session: String) {
+    self.file = file
+    self.runtime = runtime
+    self.session = session
+  }
+  func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String)
+    -> String
+  { file.safeName }
+  func operationQueue(for provider: NSFilePromiseProvider) -> OperationQueue { .main }
+  func filePromiseProvider(
+    _ provider: NSFilePromiseProvider, writePromiseTo url: URL,
+    completionHandler finish: @escaping (Error?) -> Void
+  ) {
+    let args: Args = [
+      "sessionId": .string(session), "path": .string(file.path), "localPath": .string(url.path),
+    ]
+    let runtime = runtime
+    let reply = PromiseReply(complete: finish)
+    // AppKit delivers promises on the main operation queue. Only the Rust
+    // worker touches the network; complete the promise on the main actor.
+    Task { @MainActor in
+      do {
+        try await runtime.call("sftp_download_file", args)
+        reply.complete(nil)
+      } catch { reply.complete(error) }
+    }
+  }
+}
+struct ChangesView: View {
+  let store: Workspace
+  @State var rows = [JSON]()
+  @State var detail: JSON = .null
+  var body: some View {
+    VStack(alignment: .leading) {
+      List(rows.indices, id: \.self) { i in
+        let row = rows[i]
+        Button {
+          store.perform {
+            detail = try await store.runtime.call(
+              "agent_file_change_detail", ["changeId": row["id"]])
+          }
+        } label: {
+          HStack {
+            Text(row["path"].text).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Text("+\(row["additions"].text) −\(row["deletions"].text)")
+          }
+        }.buttonStyle(.plain)
+      }.scrollContentBackground(.hidden).overlay {
+        if rows.isEmpty { Text("当前任务暂无文件变更").foregroundStyle(.secondary) }
+      }
+      if detail != .null {
+        ScrollView([.horizontal, .vertical]) {
+          VStack(alignment: .leading, spacing: 2) {
+            ForEach(lines.indices, id: \.self) { n in
+              let l = lines[n]
+              Text(
+                "\(l["oldNo"].text)\t\(l["newNo"].text)\t"
+                  + (l["kind"] == "add" ? "+ " : l["kind"] == "del" ? "− " : "  ") + l["text"].text
+              )
+              .foregroundStyle(
+                l["kind"] == "add" ? Color.green : l["kind"] == "del" ? Color.red : Color.primary)
+            }
+            Text(detail["limits"].list.map(\.text).joined(separator: "\n"))
+          }.font(.caption.monospaced()).textSelection(.enabled)
+        }.padding()
+        let item = detail["summary"]
+        if item["backupVerified"].flag {
+          Button("在对话中还原备份…") {
+            store.draft = "请核对服务器和备份 \(item["backupPath"].text)，确认后将 \(item["path"].text) 还原并验证结果。"
+          }.padding()
+        }
+      }
+    }.task(id: store.snapshot?.updatedAt) {
+      guard let id = store.chat?.current?.id else { return }
+      do {
+        rows = try await store.runtime.call(
+          "agent_file_changes", ["workspaceId": .string(store.selected), "taskId": .string(id)]
+        ).list
+      } catch { store.error = error.localizedDescription }
+    }
+  }
+  var lines: [JSON] { detail["diff"]["hunks"].list.flatMap { $0["lines"].list } }
+}

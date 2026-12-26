@@ -1,113 +1,144 @@
 import Foundation
 
-typealias Args = [String:JSON]
-enum JSON: Codable, Sendable, Equatable, ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral {
-    case string(String),int(Int64),number(Double),bool(Bool),array([JSON]),object(Args),null
-    init(stringLiteral value:String){self = .string(value)}
-    init(booleanLiteral value:Bool){self = .bool(value)}
-    init(integerLiteral value:Int64){self = .int(value)}
-    init(from decoder:Decoder)throws {
-        let c=try decoder.singleValueContainer()
-        if c.decodeNil(){self = .null}
-        else if let v=try? c.decode(Bool.self){self = .bool(v)}
-        else if let v=try? c.decode(Int64.self){self = .int(v)}
-        else if let v=try? c.decode(Double.self){self = .number(v)}
-        else if let v=try? c.decode(String.self){self = .string(v)}
-        else if let v=try? c.decode(Args.self){self = .object(v)}
-        else{self = .array(try c.decode([JSON].self))}
+typealias Args = [String: JSON]
+enum JSON: Codable, Sendable, Equatable, ExpressibleByStringLiteral, ExpressibleByBooleanLiteral,
+  ExpressibleByIntegerLiteral
+{
+  case string(String)
+  case int(Int64)
+  case number(Double)
+  case bool(Bool)
+  case array([JSON])
+  case object(Args)
+  case null
+  init(stringLiteral value: String) { self = .string(value) }
+  init(booleanLiteral value: Bool) { self = .bool(value) }
+  init(integerLiteral value: Int64) { self = .int(value) }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    if c.decodeNil() {
+      self = .null
+    } else if let v = try? c.decode(Bool.self) {
+      self = .bool(v)
+    } else if let v = try? c.decode(Int64.self) {
+      self = .int(v)
+    } else if let v = try? c.decode(Double.self) {
+      self = .number(v)
+    } else if let v = try? c.decode(String.self) {
+      self = .string(v)
+    } else if let v = try? c.decode(Args.self) {
+      self = .object(v)
+    } else {
+      self = .array(try c.decode([JSON].self))
     }
-    func encode(to encoder:Encoder)throws{
-        var c=encoder.singleValueContainer()
-        switch self{
-        case .null:try c.encodeNil()
-        case .string(let x):try c.encode(x)
-        case .int(let x):try c.encode(x)
-        case .number(let x):try c.encode(x)
-        case .bool(let x):try c.encode(x)
-        case .array(let x):try c.encode(x)
-        case .object(let x):try c.encode(x)
-        }
+  }
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.singleValueContainer()
+    switch self {
+    case .null: try c.encodeNil()
+    case .string(let x): try c.encode(x)
+    case .int(let x): try c.encode(x)
+    case .number(let x): try c.encode(x)
+    case .bool(let x): try c.encode(x)
+    case .array(let x): try c.encode(x)
+    case .object(let x): try c.encode(x)
     }
-    var object:Args{if case .object(let x)=self{return x};return [:]}
-    var list:[JSON]{if case .array(let x)=self{return x};return []}
-    subscript(_ key:String)->JSON{object[key] ?? .null}
-    var text:String{switch self{
-        case .string(let s):s
-        case .null:""
-        default:serialized
-    }}
-    var flag:Bool{self == .bool(true)}
-    var serialized:String{String(decoding:(try? JSONEncoder().encode(self)) ?? Data(),as:UTF8.self)}
-    func decode<T:Decodable>(_ type:T.Type)throws->T{try JSONDecoder().decode(type,from:JSONEncoder().encode(self))}
-    static func encode(_ model:some Encodable)throws->Self{try JSONDecoder().decode(Self.self,from:JSONEncoder().encode(model))}
-    static var now:Self{.int(Int64(Date().timeIntervalSince1970*1000))}
+  }
+  var object: Args {
+    if case .object(let x) = self { return x }
+    return [:]
+  }
+  var list: [JSON] {
+    if case .array(let x) = self { return x }
+    return []
+  }
+  subscript(_ key: String) -> JSON { object[key] ?? .null }
+  var text: String {
+    switch self {
+    case .string(let s): s
+    case .null: ""
+    default: serialized
+    }
+  }
+  var flag: Bool { self == .bool(true) }
+  var serialized: String {
+    String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self)
+  }
+  func decode<T: Decodable>(_ type: T.Type) throws -> T {
+    try JSONDecoder().decode(type, from: JSONEncoder().encode(self))
+  }
+  static func encode(_ model: some Encodable) throws -> Self {
+    try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(model))
+  }
+  static var now: Self { .int(Int64(Date().timeIntervalSince1970 * 1000)) }
 }
-struct Server:Codable,Identifiable,Sendable {
-    let id,name,host,username:String
-    let port:Int
-    let credential_id:String?
+struct Server: Codable, Identifiable, Sendable {
+  let id, name, host, username: String
+  let port: Int
+  let credential_id: String?
 }
-struct Provider:Codable,Identifiable,Sendable {
-    let id,name,model,base_url:String
-    let enabled,is_default:Bool
-    let model_ids:[String]?
+struct Provider: Codable, Identifiable, Sendable {
+  let id, name, model, base_url: String
+  let enabled, is_default: Bool
+  let model_ids: [String]?
 }
-struct ExtremeWorkspace:Codable,Identifiable,Sendable {
-    var id="native-"+UUID().uuidString
-    var title:String
-    var serverId:String
-    var pinned=false
-    var turns:[Turn]=[]
-    var updatedAt=Int64(Date().timeIntervalSince1970*1000)
-    var draft=""
-    var current:Turn?{turns.last}
+struct ExtremeWorkspace: Codable, Identifiable, Sendable {
+  var id = "native-" + UUID().uuidString
+  var title: String
+  var serverId: String
+  var pinned = false
+  var turns: [Turn] = []
+  var updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+  var draft = ""
+  var current: Turn? { turns.last }
 }
-struct Turn:Codable,Sendable,Identifiable {
-    var id=UUID().uuidString
-    let prompt:String
-    var answer=""
-    var status="running"
-    var steps:[JSON]=[]
-    var plan:JSON?
-    var services:[JSON]=[]
-    var active:Bool{["running","waiting"].contains(status)}
+struct Turn: Codable, Sendable, Identifiable {
+  var id = UUID().uuidString
+  let prompt: String
+  var answer = ""
+  var status = "running"
+  var steps: [JSON] = []
+  var plan: JSON?
+  var services: [JSON] = []
+  var active: Bool { ["running", "waiting"].contains(status) }
 }
-struct AgentSnapshot:Codable,Sendable {
-    let taskId,status,content,cwd,server,sessionId:String
-    let updatedAt:Int64
-    let error:String?
-    let steps:[JSON]
-    let pendingApproval,pendingQuestion,plan,context:JSON?
-    let serviceLists:[JSON]?
+struct AgentSnapshot: Codable, Sendable {
+  let taskId, status, content, cwd, server, sessionId: String
+  let updatedAt: Int64
+  let error: String?
+  let steps: [JSON]
+  let pendingApproval, pendingQuestion, plan, context: JSON?
+  let serviceLists: [JSON]?
+  let outcome: JSON?
 }
-struct AgentEvent:Codable,Sendable {
-    let taskId,kind:String
-    let content,message,callId:String?
-    let context:JSON?
+struct AgentEvent: Codable, Sendable {
+  let taskId, kind: String
+  let content, message, callId: String?
+  let context: JSON?
 }
-struct ExtremeMemory:Codable,Identifiable,Sendable {
-    var id=UUID().uuidString
-    var title="", content="",scope="global",source="user"
-    var serverId:String?
-    var workspaceId:String?
-    var updatedAt:Int64=0
+struct ExtremeMemory: Codable, Identifiable, Sendable {
+  var id = UUID().uuidString
+  var title = "", content = "", scope = "global", source = "user"
+  var serverId: String?
+  var workspaceId: String?
+  var updatedAt: Int64 = 0
 }
-struct ExtremeService:Codable,Sendable,Identifiable {
-    var id:String{serviceId}
-    let serviceId,name,statusText,serverName,sessionId:String
-    let actions:[JSON]
+struct ExtremeService: Codable, Sendable, Identifiable {
+  var id: String { serviceId }
+  let serviceId, name, statusText, serverName, sessionId: String
+  let actions: [JSON]
 }
-struct McpServer:Codable,Identifiable,Sendable {
-    let id,name:String
-    let tools:[JSON]?
+struct McpServer: Codable, Identifiable, Sendable {
+  let id, name: String
+  let tools: [JSON]?
 }
-struct RemoteFile:Codable,Identifiable,Sendable{
-    var id:String{path}
-    let name,path,kind:String
-    let size:UInt64
+struct RemoteFile: Codable, Identifiable, Sendable, Equatable {
+  var id: String { path }
+  let name, path, kind: String
+  let size: UInt64
 }
-struct WorkError:LocalizedError,Sendable {
-    let message:String
-    init(_ message:String){self.message=message}
-    var errorDescription:String?{message}
+struct WorkError: LocalizedError, Sendable {
+  let message: String
+  init(_ message: String) { self.message = message }
+  var errorDescription: String? { message }
 }

@@ -13,22 +13,14 @@ pub(super) fn snapshot(steps: &[AgentToolStep]) -> Option<&str> {
 pub(super) fn read(steps: &[AgentToolStep]) -> Option<Plan> {
     snapshot(steps).and_then(Plan::parse)
 }
-impl DesktopApp {
-    pub(super) fn live_plan(&self, cx: &Context<Self>) -> Option<Div> {
-        if self.pending_approval() {
-            return None;
-        }
-        let id = self.chat.current_active()?.message_id;
-        let message = self
-            .chat
-            .messages
-            .last()
-            .filter(|m| m.id == id && m.streaming)?;
-        let plan = read(&message.steps)?;
-        Some(panel(self, cx.weak_entity(), id, &plan, true))
-    }
-}
-fn line(p: &OpsPalette, l: Language, status: Status, title: &str, nested: bool, live: bool) -> Div {
+pub(super) fn line(
+    p: &OpsPalette,
+    l: Language,
+    status: Status,
+    title: &str,
+    nested: bool,
+    live: bool,
+) -> Div {
     let (color, label) = match status {
         Status::Completed => (p.success, l.pick("完成", "Done")),
         Status::Blocked => (p.warning, l.pick("受阻", "Blocked")),

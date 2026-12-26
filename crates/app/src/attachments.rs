@@ -52,7 +52,7 @@ impl Files {
             .iter()
             .any(|i| matches!(i.state, FileState::Reading | FileState::Upload { .. }))
     }
-    fn ready(&self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
         !self.items.is_empty()
             && self
                 .items
@@ -159,6 +159,12 @@ impl DesktopApp {
             .get(&id)
             .map(|f| f.items.iter().map(|i| i.key).collect())
             .unwrap_or_default()
+    }
+    pub(crate) fn has_files(&self) -> bool {
+        self.chat
+            .current_session
+            .and_then(|id| self.workspace.attachments.get(&id))
+            .is_some_and(|f| !f.items.is_empty())
     }
     pub(crate) fn waiting_for_files(&self) -> bool {
         self.chat

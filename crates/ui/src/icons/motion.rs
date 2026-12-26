@@ -80,7 +80,11 @@ impl RenderOnce for HoverGlyph {
         let Self {
             icon, side, ink, ..
         } = self;
-        if !*hovered.read(cx) {
+        let active = *hovered.read(cx);
+        if let Some(symbol) = icon.system_symbol(side, if active { ink.hover } else { ink.rest }) {
+            return symbol;
+        }
+        if !active {
             return icon.tinted(side, ink.rest).into_any_element();
         }
         if cx.reduce_motion() {

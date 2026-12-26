@@ -2,6 +2,8 @@
 //! scrolling, selection, clipboard and IME support.
 
 mod editor;
+mod materials;
+pub use materials::{Draft, Material};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -34,6 +36,7 @@ actions!(
         End,
         InsertNewline,
         Submit,
+        Steer,
         Paste,
         Cut,
         Copy,
@@ -68,6 +71,7 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("home", Home, context),
         gpui::KeyBinding::new("end", End, context),
         gpui::KeyBinding::new("enter", Submit, context),
+        gpui::KeyBinding::new("alt-enter", Steer, context),
         gpui::KeyBinding::new("shift-enter", InsertNewline, context),
         gpui::KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
     ]);
@@ -75,6 +79,8 @@ pub fn bind_keys(cx: &mut App) {
 
 /// Editable multi-line text area used by the chat composer.
 pub struct TextArea {
+    materials: Vec<Material>,
+    fold_paste: bool,
     editor: Option<editor::History>,
     focus_handle: FocusHandle,
     content: SharedString,
@@ -102,6 +108,8 @@ impl TextArea {
     ) -> Self {
         Self {
             editor: None,
+            materials: Vec::new(),
+            fold_paste: false,
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.into(),
@@ -121,12 +129,12 @@ impl TextArea {
 
     /// Current text content.
     pub fn text(&self) -> String {
-        self.content.to_string()
+        materials::serialize(&self.content, &self.materials)
     }
 
     /// Whether the content is empty.
     pub fn is_empty(&self) -> bool {
-        self.content.is_empty()
+        self.content.is_empty() && self.materials.is_empty()
     }
 
     /// Clone of the focus handle for parent views.
@@ -142,7 +150,8 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) {
         let next: SharedString = text.into();
-        let changed = next != self.content;
+        let changed = next != self.content || !self.materials.is_empty();
+        self.materials.clear();
         if changed {
             self.checkpoint();
         }
@@ -165,6 +174,7 @@ impl TextArea {
 
     /// Restore a conversation's in-memory draft after an asynchronous session switch.
     pub fn restore_draft(&mut self, text: String, cx: &mut Context<Self>) {
+        self.materials.clear();
         self.content = text.into();
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
@@ -176,7 +186,8 @@ impl TextArea {
 
     /// Clears the content without a window handle (for background callbacks).
     pub fn reset_text(&mut self, cx: &mut Context<Self>) {
-        let changed = !self.content.is_empty();
+        let changed = !self.is_empty();
+        self.materials.clear();
         self.content = SharedString::default();
         self.selected_range = 0..0;
         self.selection_reversed = false;
@@ -381,7 +392,9 @@ impl TextArea {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text, window, cx);
+            if !self.fold_clipboard(&text, window, cx) {
+                self.replace_text_in_range(None, &text, window, cx);
+            }
         }
     }
 
@@ -403,6 +416,9 @@ impl TextArea {
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
         if self.editor.is_some() {
             self.replace_text_in_range(None, "\n", window, cx);
             return;
@@ -557,6 +573,7 @@ impl EntityInputHandler for TextArea {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let range = clamp_utf8_range(&self.content, range);
+        materials::shift(&mut self.materials, &range, new_text.len());
         let next: SharedString =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -589,6 +606,7 @@ impl EntityInputHandler for TextArea {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let range = clamp_utf8_range(&self.content, range);
+        materials::shift(&mut self.materials, &range, new_text.len());
         let next: SharedString =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -914,6 +932,16 @@ impl Render for TextArea {
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::insert_newline))
             .on_action(cx.listener(Self::show_character_palette))
+            .on_action(cx.listener(|a, _: &Steer, w, cx| {
+                if a.marked_range.is_some() {
+                    return;
+                }
+                if a.fold_paste {
+                    cx.emit(Supplement);
+                } else {
+                    a.replace_text_in_range(None, "\n", w, cx);
+                }
+            }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -956,3 +984,7 @@ impl Focusable for TextArea {
 }
 
 impl gpui::EventEmitter<TextInputEvent> for TextArea {}
+
+/// Explicitly request delivery to the active task.
+pub struct Supplement;
+impl gpui::EventEmitter<Supplement> for TextArea {}

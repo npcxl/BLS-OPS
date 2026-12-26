@@ -209,6 +209,7 @@ fn matches_row(row: &Row<'_>, filter: ServiceFilter, terms: &str) -> bool {
 
 impl DesktopApp {
     pub(crate) fn reset_service_filters(&mut self, cx: &mut Context<Self>) {
+        self.workspace.service_preview = None;
         self.workspace
             .service_query
             .update(cx, |s, cx| s.reset_text(cx));

@@ -144,17 +144,32 @@ impl DesktopApp {
         let ui = &self.config.ui;
         let base = div().flex().flex_col().gap(px(12.)).w_full();
         let open = |label: &str, id: &'static str, tab: AuxTab| {
-            div().flex().child(
-                button(&p, ButtonKind::Secondary)
-                    .id(id)
-                    .child(label.to_owned())
-                    .child(Icon::Next.tinted(14., p.fg_muted))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                        this.leave_page(w, cx);
-                        this.workspace.expanded = false;
-                        this.show_inspector(tab, cx);
-                    })),
-            )
+            let (icon, _) = tab.presentation(l);
+            div()
+                .id(id)
+                .w_full()
+                .min_h(px(44.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover))
+                .child(icon.tinted(16., p.fg_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(p.text(13.))
+                        .text_color(p.fg)
+                        .child(label.to_owned()),
+                )
+                .child(Icon::Next.tinted(14., p.fg_muted))
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    this.leave_page(w, cx);
+                    this.workspace.expanded = false;
+                    this.show_inspector(tab, cx);
+                }))
         };
         macro_rules! preference {
             ($field:ident,$title:expr,$help:expr) => {
@@ -198,8 +213,10 @@ impl DesktopApp {
                     l.pick("展开执行输出","Show step output"),
                     l.pick("收起后仍保留步骤状态，完整结果可在执行输出中查看。",
                        "Keep status visible and read the results in the output panel.")))
-                .child(open(l.pick("查看执行输出","View output"),"see-steps",AuxTab::Output))
-                .child(open(l.pick("后台任务","Background tasks"),"see-tasks",AuxTab::Tasks)),
+                .child(div().w_full().mt(px(6.)).flex().flex_col().gap(px(4.))
+                    .child(note(&p,l.pick("在右侧面板打开","Open in side panel")))
+                    .child(open(l.pick("执行输出","Execution output"),"see-steps",AuxTab::Output))
+                    .child(open(l.pick("后台任务","Background tasks"),"see-tasks",AuxTab::Tasks))),
             Notifications => self.notification_settings(cx),
             MemoryOptions => base
                 .child(preference!(hide_memory_preview,

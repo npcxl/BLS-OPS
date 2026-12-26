@@ -32,6 +32,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<crate::publication::Publication>,
 }
+pub(super) const MAX_MINUTES: i64 = 525_600;
+
 impl Job {
     pub fn new(
         page: Page,
@@ -43,7 +45,7 @@ impl Job {
         ai: bool,
     ) -> Result<Self> {
         ensure!(
-            (0..=525600).contains(&delay) && (0..=525600).contains(&every),
+            (0..=MAX_MINUTES).contains(&delay) && (0..=MAX_MINUTES).contains(&every),
             "分钟数需要在 0 到 525600 之间"
         );
         ensure!(

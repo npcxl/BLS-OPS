@@ -176,6 +176,8 @@ pub struct DesktopApp {
     pub(crate) render_messages: Rc<RefCell<Vec<RenderMessage>>>,
     pub(crate) snapshot_session: Option<SessionId>,
     pub(crate) following: bool,
+    #[cfg(windows)]
+    pub(crate) window_pinned: bool,
     pub(crate) exit_prepared: bool,
 }
 
@@ -210,6 +212,7 @@ impl DesktopApp {
                 palette.text(14.),
                 cx,
             )
+            .with_materials()
         });
         let form_name = cx.new(|cx| {
             TextInput::new(
@@ -349,6 +352,8 @@ impl DesktopApp {
             render_messages: Rc::new(RefCell::new(Vec::new())),
             snapshot_session: None,
             following: true,
+            #[cfg(windows)]
+            window_pinned: false,
             exit_prepared: false,
         };
         let weak = cx.weak_entity();
@@ -708,13 +713,37 @@ impl DesktopApp {
         }
     }
 
+    pub(crate) fn decision_keys_enabled(&self) -> bool {
+        !self.settings_open
+            && !self.palette_open
+            && !self.workspace.create_after_save
+            && self.workspace.picker.is_none()
+            && self.workspace.menu.is_none()
+            && self.workspace.native.page.is_none()
+            && self.workspace.loading.is_none()
+            && !self.workspace.expanded
+    }
+
     fn on_root_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.palette_open {
+            if event.keystroke.key == "tab"
+                && !event.keystroke.modifiers.modified()
+                && self.decision_keys_enabled()
+                && self
+                    .composer
+                    .read(cx)
+                    .focus_handle_clone()
+                    .is_focused(window)
+                && (self.pending_approval() || self.pending_question().is_some())
+            {
+                window.focus_next(cx);
+                cx.stop_propagation();
+            }
             return;
         }
         match event.keystroke.key.as_str() {
@@ -734,21 +763,10 @@ impl DesktopApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = *event.drag(cx);
-        let pointer_x: f32 = event.event.position.x.into();
-        match kind {
-            crate::gpui_views::ResizeDrag::Sidebar => {
-                self.config.ui.sidebar_width =
-                    (pointer_x - crate::gpui_workspace::GUTTER).clamp(190.0, 440.0);
-            }
-            crate::gpui_views::ResizeDrag::RightPanel => {
-                let viewport_width: f32 = window.viewport_size().width.into();
-                self.config.ui.right_panel_width =
-                    (viewport_width - pointer_x - crate::gpui_workspace::GUTTER)
-                        .clamp(230.0, 560.0);
-            }
-        }
-        cx.notify();
+        let pointer: f32 = event.event.position.x.into();
+        let viewport: f32 = window.viewport_size().width.into();
+        let side = *event.drag(cx);
+        self.resize_pane(side, side.width_at(pointer, viewport), viewport, cx);
     }
 
     fn subscribe_inputs(&mut self, cx: &mut Context<Self>) {
@@ -767,11 +785,26 @@ impl DesktopApp {
         .detach();
         cx.subscribe(
             &self.composer,
+            |a, _, _: &rust_ops_ui::text_area::Supplement, cx| {
+                if a.chat.active_in_current()
+                    && !a.settings_open
+                    && a.workspace.menu.is_none()
+                    && a.workspace.picker.is_none()
+                {
+                    a.queue_chat_prepared(true, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &self.composer,
             |this, input, event: &TextInputEvent, cx| match event {
                 TextInputEvent::Submit => cx.dispatch_action(&SubmitInput),
                 TextInputEvent::Changed
-                    if this.workspace.has_draft == input.read(cx).is_empty() =>
+                    if this.workspace.has_draft == input.read(cx).is_empty()
+                        || input.read(cx).materials().len() != this.workspace.material_count =>
                 {
+                    this.workspace.material_count = input.read(cx).materials().len();
                     this.workspace.has_draft = !input.read(cx).is_empty();
                     cx.notify();
                 }

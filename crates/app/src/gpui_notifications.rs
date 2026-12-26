@@ -27,6 +27,9 @@ pub(crate) struct NoticeUi {
     recent: VecDeque<(NoticeLevel, String, String)>,
     banner: Option<(NoticeLevel, String)>,
     timer: Option<gpui::Task<()>>,
+    expanded: bool,
+    hovering: bool,
+    serial: usize,
     last_desktop: Option<(Instant, NoticeLevel)>,
     hidden: bool,
     delivery_error: bool,
@@ -35,9 +38,25 @@ pub(crate) struct NoticeUi {
 impl NoticeUi {
     pub fn mark_read(&mut self) {
         self.unread = 0;
+        self.hovering = false;
+        self.expanded = false;
         self.banner = None;
         self.timer = None;
     }
+}
+
+// Keep the original redacted message intact for history and clipboard.
+fn preview(message: &str) -> (&str, bool) {
+    let mut breaks = 0;
+    for (i, (offset, c)) in message.char_indices().enumerate() {
+        if c == '\n' {
+            breaks += 1;
+        }
+        if i == 130 || breaks >= 4 {
+            return (message[..offset].trim_end(), true);
+        }
+    }
+    (message, false)
 }
 
 fn enabled(ui: &UiConfig, level: NoticeLevel) -> bool {
@@ -107,6 +126,22 @@ impl DesktopApp {
         );
     }
 
+    fn dismiss_after(&mut self, seconds: u64, cx: &mut Context<Self>) {
+        let state = &mut self.workspace.notices;
+        state.timer = None;
+        if state.hovering || state.expanded || state.banner.is_none() {
+            return;
+        }
+        let delay = cx.background_executor().timer(Duration::from_secs(seconds));
+        state.timer = Some(cx.spawn(async move |this, cx| {
+            delay.await;
+            let _ = this.update(cx, |app, cx| {
+                app.workspace.notices.banner = None;
+                cx.notify();
+            });
+        }));
+    }
+
     pub(crate) fn accept_notice(&mut self, envelope: &EventEnvelope, cx: &mut Context<Self>) {
         let l = self.lang();
         let (level, message) = match &envelope.event {
@@ -168,16 +203,14 @@ impl DesktopApp {
             return;
         }
         state.unread = (state.unread + 1).min(50);
-        if !ui.hide_banners && !state.hidden {
+        let show_banner = !ui.hide_banners
+            && !state.hidden
+            && !(state.banner.is_some() && (state.expanded || state.hovering));
+        if show_banner {
             state.banner = Some((level, message));
-            let delay = cx.background_executor().timer(Duration::from_secs(4));
-            state.timer = Some(cx.spawn(async move |this, cx| {
-                delay.await;
-                let _ = this.update(cx, |app, cx| {
-                    app.workspace.notices.banner = None;
-                    cx.notify();
-                });
-            }));
+            state.serial = state.serial.wrapping_add(1);
+            state.expanded = false;
+            state.hovering = false;
         }
         // Keep chat text, server names and file paths out of the OS notification center.
         if ui.desktop_notifications
@@ -206,9 +239,40 @@ impl DesktopApp {
             };
             self.desktop_alert(text, sound, false, cx);
         }
+        if show_banner {
+            self.dismiss_after(
+                if matches!(level, NoticeLevel::Error | NoticeLevel::Warning) {
+                    9
+                } else {
+                    5
+                },
+                cx,
+            );
+        }
     }
 
-    pub(crate) fn notice_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn copy_notice(&self, id: impl Into<gpui::ElementId>, message: &str) -> AnyElement {
+        let p = self.palette();
+        let copy = self.lang().pick("复制完整通知", "Copy full notification");
+        let value = message.to_owned();
+        icon_button(&p)
+            .id(id.into())
+            .motion_icon(Icon::Copy, 14., p.icon())
+            .aria_label(copy)
+            .tooltip(crate::gpui_chrome::hint(&p, copy))
+            .on_click(move |_: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
+            })
+            .into_any_element()
+    }
+
+    pub(crate) fn notice_banner(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let state = &self.workspace.notices;
         let (level, message) = state.banner.as_ref()?;
         if self.config.ui.hide_banners || self.workspace.picker.is_some() || self.palette_open {
@@ -222,51 +286,122 @@ impl DesktopApp {
             NoticeLevel::Success => p.success,
             _ => p.ai,
         };
+        let (summary, long) = preview(message);
+        let body = if long && !state.expanded {
+            format!("{summary}…")
+        } else {
+            message.clone()
+        };
+        // A failed send can open the provider dialog at the same time as the
+        // banner. Never put the notification over the dialog's close button.
+        let top = if self.settings_open {
+            let (_, dialog_height, _) = crate::preferences::dialog_size(width, height);
+            (height - dialog_height) * 0.5 + 56.
+        } else {
+            51.
+        };
+        let close = l.pick("关闭通知", "Dismiss notification");
         Some(
             div()
                 .id("notice-banner")
                 .absolute()
-                .top(px(51.))
+                .top(px(top))
                 .right(px(16.))
-                .w(px(315.))
+                .w(px((width - 32.).clamp(0., 386.)))
                 .occlude()
-                .p(px(12.))
-                .rounded(px(12.))
+                .px(px(14.))
+                .pt(px(9.))
+                .pb(px(13.))
+                .rounded(px(11.))
                 .shadow_lg()
                 .border_1()
                 .border_color(p.line)
                 .bg(p.surface1)
                 .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(Icon::Bell.tinted(17., color))
+                .flex_col()
+                .gap(px(3.))
+                .on_hover(cx.listener(|a, over: &bool, _, cx| {
+                    a.workspace.notices.hovering = *over;
+                    a.dismiss_after(4, cx);
+                }))
                 .child(
                     div()
-                        .id("notice-details")
-                        .flex_1()
-                        .min_w(px(0.))
-                        .cursor_pointer()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(Icon::Bell.tinted(16., color))
                         .child(
                             div()
+                                .flex_1()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color)
                                 .child(label(*level, l)),
                         )
-                        .child(div().truncate().child(message.clone()))
-                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            this.leave_page(w, cx);
-                            this.open_settings(SettingsTab::Notifications, cx);
-                        })),
+                        .child(self.copy_notice("copy-banner", message))
+                        .child(
+                            icon_button(&p)
+                                .id("dismiss-notice")
+                                .motion_icon(Icon::Close, 15., p.icon())
+                                .aria_label(close)
+                                .tooltip(crate::gpui_chrome::hint(&p, close))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    let state = &mut a.workspace.notices;
+                                    state.banner = None;
+                                    state.timer = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
                 .child(
-                    icon_button(&p)
-                        .id("dismiss-notice")
-                        .motion_icon(Icon::Close, 16., p.icon())
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.workspace.notices.banner = None;
-                            cx.notify();
-                        })),
+                    div()
+                        .id(("notice-details", state.serial))
+                        .w_full()
+                        .pl(px(23.))
+                        .max_h(px((height * 0.4).clamp(100., 320.)))
+                        .overflow_y_scroll()
+                        .whitespace_normal()
+                        .text_size(p.text(13.))
+                        .line_height(p.text(21.))
+                        .text_color(p.fg)
+                        .child(body)
+                        .when(!state.expanded && (long || !self.settings_open), |view| {
+                            view.cursor_pointer().on_click(cx.listener(
+                                move |a, _: &ClickEvent, w, cx| {
+                                    if long {
+                                        a.workspace.notices.expanded = true;
+                                        a.dismiss_after(5, cx);
+                                        cx.notify();
+                                    } else {
+                                        a.leave_page(w, cx);
+                                        a.open_settings(SettingsTab::Notifications, cx);
+                                    }
+                                },
+                            ))
+                        }),
                 )
+                .when(long, |b| {
+                    b.child(
+                        div().flex().pl(px(23.)).pt(px(4.)).child(
+                            div()
+                                .id("toggle-notice")
+                                .cursor_pointer()
+                                .text_size(p.text(12.))
+                                .text_color(p.ai)
+                                .child(if state.expanded {
+                                    l.pick("收起", "Show less")
+                                } else {
+                                    l.pick("展开全文", "Show more")
+                                })
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    let n = &mut a.workspace.notices;
+                                    n.expanded = !n.expanded;
+                                    a.dismiss_after(5, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -316,30 +451,60 @@ impl DesktopApp {
                         .child(note(&p, l.pick("暂无通知", "No notifications"))),
                 )
             })
-            .children(recent.iter().take(5).map(|(level, message, time)| {
-                let color = match level {
-                    NoticeLevel::Error => p.danger,
-                    NoticeLevel::Warning => p.warning,
-                    NoticeLevel::Success => p.success,
-                    NoticeLevel::Info => p.ai,
-                };
+            .child(
                 div()
-                    .py(px(5.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
+                    .id("notice-history")
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .children(
+                        recent
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (level, message, time))| {
+                                let color = match level {
+                                    NoticeLevel::Error => p.danger,
+                                    NoticeLevel::Warning => p.warning,
+                                    NoticeLevel::Success => p.success,
+                                    NoticeLevel::Info => p.ai,
+                                };
                                 div()
-                                    .text_color(color)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(label(*level, l)),
-                            )
-                            .child(note(&p, time.clone())),
-                    )
-                    .child(div().w_full().truncate().child(message.clone()))
-            }))
+                                    .py(px(5.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_color(color)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(label(*level, l)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .child(note(&p, time.clone()))
+                                                    .child(
+                                                        self.copy_notice(
+                                                            ("copy-notice", i),
+                                                            message,
+                                                        ),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .whitespace_normal()
+                                            .text_size(p.text(13.))
+                                            .line_height(p.text(20.))
+                                            .child(message.clone()),
+                                    )
+                            }),
+                    ),
+            )
     }
 
     pub(crate) fn notification_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -460,22 +625,44 @@ impl DesktopApp {
             .when(state.recent.is_empty(), |b| {
                 b.child(note(&p, l.pick("暂无通知", "No notifications")))
             })
-            .children(state.recent.iter().map(|(level, message, time)| {
-                div()
-                    .py(px(8.))
-                    .flex()
-                    .gap(px(12.))
-                    .border_b_1()
-                    .border_color(p.hairline)
-                    .child(note(&p, time.clone()))
-                    .child(label(*level, l))
-                    .child(div().flex_1().min_w(px(0.)).child(message.clone()))
-            }))
+            .children(
+                state
+                    .recent
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (level, message, time))| {
+                        div()
+                            .py(px(8.))
+                            .flex()
+                            .gap(px(12.))
+                            .border_b_1()
+                            .border_color(p.hairline)
+                            .child(note(&p, time.clone()))
+                            .child(label(*level, l))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .whitespace_normal()
+                                    .line_height(p.text(21.))
+                                    .child(message.clone()),
+                            )
+                            .child(self.copy_notice(("settings-copy-notice", i), message))
+                    }),
+            )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_only_shortens_long_banners() {
+        let short = "还没有配置 AI 模型，请先在设置 → 模型与供应商中添加。";
+        assert_eq!(preview(short), (short, false));
+        let long = "通知".repeat(90);
+        assert_eq!(preview(&long), (&long[..390], true));
+        assert_eq!(preview("1\n2\n3\n4\n5"), ("1\n2\n3\n4", true));
+    }
     #[test]
     fn independent_outcome_filters() {
         let mut ui = UiConfig {

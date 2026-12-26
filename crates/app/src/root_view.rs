@@ -74,7 +74,7 @@ impl Render for DesktopApp {
             }
             self.composer.update(cx, |input, cx| {
                 input.set_color(color, cx);
-                input.set_font_size(palette.text(15.), cx);
+                input.set_font_size(palette.text(14.), cx);
             });
             self.palette_input.update(cx, |input, cx| {
                 input.set_color(color, cx);
@@ -103,7 +103,7 @@ impl Render for DesktopApp {
             });
             self.workspace.card_query.update(cx, |input, cx| {
                 input.set_placeholder(
-                    language.pick("筛选名称、类型或状态…", "Filter by name, type or status…"),
+                    language.pick("搜索服务名或摘要…", "Search name or summary…"),
                     cx,
                 )
             });
@@ -141,24 +141,29 @@ impl Render for DesktopApp {
 
         self.sync_native(window, cx);
         let viewport_width: f32 = window.viewport_size().width.into();
-        let (sidebar_width, right_width) =
-            crate::gpui_views::panel_widths(viewport_width, &self.config.ui);
-        let expanded = self.workspace.expanded && self.config.ui.right_panel_visible;
-        let work_width = viewport_width - crate::gpui_workspace::FRAME_WIDTH;
-        let center_width = work_width - sidebar_width - right_width;
+        let new_task = self.workspace.picker == Some(Picker::NewTask);
+        let managing = self.workspace.native.page.is_some();
+        let expanded =
+            !managing && !new_task && self.workspace.expanded && self.config.ui.right_panel_visible;
+        let panes = crate::gpui_views::PaneLayout::new(viewport_width, &self.config.ui, expanded);
+        let sidebar_width = panes.sidebar;
+        let center_width = panes.chat;
         let height: f32 = window.viewport_size().height.into();
-        let max_card = if self.chat.messages.is_empty() {
-            crate::gpui_chat::WELCOME_WIDTH
+        let reading = crate::gpui_workspace::Reading::new(viewport_width);
+        if !expanded
+            && (self.workspace.reading != reading || self.workspace.center_width != center_width)
+        {
+            self.workspace.reading = reading;
+            self.workspace.center_width = center_width;
+            self.chat_list
+                .remeasure_items(0..self.render_messages.borrow().len());
+        }
+        let card_width = if self.chat.messages.is_empty() {
+            (center_width - 48.).clamp(200., crate::gpui_chat::WELCOME_WIDTH)
         } else {
-            crate::gpui_chat::CHAT_MAX_WIDTH
+            reading.inner(center_width)
         };
-        let card_width = (center_width
-            - if self.chat.messages.is_empty() {
-                48.
-            } else {
-                62.
-            })
-        .clamp(200.0, max_card);
+        self.wrap_queue_editors(card_width, cx);
         let wrap_width = (card_width - 28.0).max(120.0);
         self.composer
             .update(cx, |input, cx| input.set_wrap_width(px(wrap_width), cx));
@@ -186,45 +191,91 @@ impl Render for DesktopApp {
             .on_key_down(cx.listener(Self::on_root_key_down))
             .on_drag_move::<crate::gpui_views::ResizeDrag>(cx.listener(Self::on_resize_drag));
 
-        let surface = || {
-            div()
-                .min_w(px(0.))
-                .flex_1()
-                .h_full()
-                .flex()
-                .bg(palette.content)
-                .rounded(px(12.))
-                .border_1()
-                .border_color(palette.hairline)
-                .overflow_hidden()
-        };
+        // Draw the paper once. GPUI's overflow mask is rectangular, so painting
+        // another full-size child under a rounded edge leaves square corner pixels.
         let work = div()
             .flex_1()
             .min_w(px(0.))
-            .m(px(crate::gpui_workspace::GUTTER))
-            .rounded(px(12.))
+            .min_h(px(0.))
+            .relative()
             .overflow_hidden()
-            .bg(palette.app)
             .flex()
             .map(|el| {
-                if self.workspace.picker == Some(Picker::NewTask) {
-                    el.child(self.render_task_page(cx))
-                } else if self.workspace.native.page.is_some() {
-                    el.child(self.render_sidebar(sidebar_width, cx))
-                        .child(surface().child(self.render_operations(cx)))
-                } else {
-                    el.when(!expanded, |el| {
-                        el.child(self.render_sidebar(sidebar_width, cx))
-                            .child(surface().child(self.render_center(center_width, height, cx)))
-                    })
-                    .child(
-                        self.render_right_panel(
-                            if expanded { work_width } else { right_width },
-                            cx,
+                use crate::gpui_workspace::GUTTER;
+                if new_task {
+                    return el
+                        .mx(px(GUTTER))
+                        .mb(px(GUTTER))
+                        .child(self.render_task_page(cx));
+                }
+                if expanded {
+                    return el.child(self.render_right_panel(panes.inspector, cx));
+                }
+                let el = el
+                    .pl(px(panes.inset))
+                    .child(self.render_sidebar(sidebar_width, cx));
+                let surface = div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .h_full()
+                    .flex()
+                    .bg(palette.content)
+                    .border_t_1()
+                    .when(sidebar_width > 0., |s| s.border_l_1().rounded_tl(px(8.)))
+                    .border_color(palette.hairline)
+                    .overflow_hidden();
+                if managing {
+                    return el.child(surface.child(self.render_operations(
+                        viewport_width - panes.inset - sidebar_width - 1.,
+                        cx,
+                    )));
+                }
+                let canvas = surface.child(self.render_center(center_width, height, window, cx));
+                if !self.config.ui.right_panel_visible {
+                    return el.child(canvas);
+                }
+                let panel = self.render_right_panel(panes.inspector, cx);
+                if panes.overlay {
+                    el.child(
+                        canvas.child(
+                            div()
+                                .absolute()
+                                .right(px(0.))
+                                .top(px(0.))
+                                .h_full()
+                                .w(px(panes.inspector))
+                                .bg(palette.content)
+                                .occlude()
+                                .shadow_md()
+                                .child(panel),
                         ),
                     )
+                } else {
+                    el.child(canvas.child(panel))
                 }
-            });
+            })
+            // Keep both halves of each hit area above the clipped pane contents.
+            .when(!new_task && sidebar_width > 0., |row| {
+                row.child(self.split_handle(
+                    crate::gpui_views::ResizeDrag::Sidebar,
+                    panes.inset + sidebar_width,
+                    sidebar_width,
+                    cx,
+                ))
+            })
+            .when(
+                !new_task && !managing && !expanded && panes.inspector > 0.,
+                |row| {
+                    row.child(self.split_handle(
+                        crate::gpui_views::ResizeDrag::RightPanel,
+                        viewport_width - panes.inspector,
+                        panes.inspector,
+                        cx,
+                    ))
+                },
+            );
         let body = div().flex().flex_1().min_h(px(0.)).w_full().child(work);
         let root = root
             .child(gpui_kit::base::TextSelectionLayer)
@@ -244,7 +295,7 @@ impl Render for DesktopApp {
             body = body.child(self.render_picker(mode, cx));
         }
         if self.palette_open {
-            body = body.child(self.render_palette(cx));
+            body = body.child(self.render_palette(viewport_width, cx));
         }
         let mut root = root.child(body);
         if self.settings_open {
@@ -272,7 +323,10 @@ impl Render for DesktopApp {
             }
             root = root.child(self.render_settings(viewport_width, height, cx));
         }
-        root.when_some(self.notice_banner(cx), |el, notice| el.child(notice))
-            .when_some(self.render_menu(cx), |el, menu| el.child(menu))
+        root.when_some(
+            self.notice_banner(viewport_width, height, cx),
+            |el, notice| el.child(notice),
+        )
+        .when_some(self.render_menu(cx), |el, menu| el.child(menu))
     }
 }

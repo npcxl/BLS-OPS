@@ -47,6 +47,7 @@ mod local_commands;
 pub mod mcp;
 mod mcp_ui;
 pub mod model;
+mod monitor;
 mod native;
 mod navigation;
 mod operations;
@@ -163,6 +164,8 @@ pub fn run() -> anyhow::Result<()> {
     let model = model::UiModel::new();
 
     application().run(move |cx: &mut App| {
+        #[cfg(windows)]
+        rust_ops_ui::theme::init_windows_fonts(cx);
         gpui_kit::init(cx);
         rust_ops_ui::text_input::bind_keys(cx);
         rust_ops_ui::text_area::bind_keys(cx);

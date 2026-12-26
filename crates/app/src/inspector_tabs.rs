@@ -83,6 +83,11 @@ impl DesktopApp {
         for &tab in &visible {
             let selected = tab == self.aux_tab;
             let (icon, label) = tab.presentation(l);
+            let (icon, label) = if tab == AuxTab::Services && self.selected_service().is_some() {
+                (Icon::Server, l.pick("服务详情", "Service details"))
+            } else {
+                (icon, label)
+            };
             bar = bar.child(
                 div()
                     .id(format!("panel-tab-{tab:?}"))
@@ -90,15 +95,27 @@ impl DesktopApp {
                     .max_w(px(tab_width))
                     .flex()
                     .items_center()
-                    .h(px(28.))
-                    .rounded(px(8.))
+                    .h(px(36.))
+                    .relative()
+                    .rounded(px(4.))
                     .cursor_pointer()
                     .gap(px(5.))
                     .pl(px(8.))
                     .pr(px(if selected { 3. } else { 8. }))
-                    .text_size(p.text(12.5))
+                    .text_size(p.text(13.))
                     .text_color(if selected { p.fg } else { p.fg_muted })
-                    .when(selected, |b| b.bg(p.fg.opacity(0.075)))
+                    .when(selected, |b| {
+                        b.child(
+                            div()
+                                .absolute()
+                                .left(px(8.))
+                                .right(px(8.))
+                                .bottom(px(-4.))
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(p.accent),
+                        )
+                    })
                     .hover(move |b| b.bg(p.hover))
                     .tooltip(crate::gpui_chrome::hint(&p, label))
                     .motion_icon(icon, 14., p.nav_icon(selected))
@@ -121,6 +138,9 @@ impl DesktopApp {
                                         return;
                                     }
                                     if let Some(id) = session {
+                                        if tab == AuxTab::Services {
+                                            a.reset_service_filters(cx);
+                                        }
                                         if tab == AuxTab::Logs {
                                             a.workspace.logs.forget(id);
                                         }
@@ -159,21 +179,21 @@ impl DesktopApp {
             )
             .child(div().flex_1());
         for tab in [
-            AuxTab::Services,
-            AuxTab::Monitor,
             AuxTab::Files,
             AuxTab::Terminal,
-            AuxTab::Logs,
-            AuxTab::Changes,
-            AuxTab::Browser,
-            AuxTab::Sql,
-            AuxTab::Output,
+            AuxTab::Monitor,
+            AuxTab::Services,
         ]
         .into_iter()
         .filter(|t| !visible.contains(t))
-        .take(shortcuts)
+        .take(shortcuts.min(3))
         {
             let (icon, label) = tab.presentation(l);
+            let (icon, label) = if tab == AuxTab::Services && self.selected_service().is_some() {
+                (Icon::Server, l.pick("服务详情", "Service details"))
+            } else {
+                (icon, label)
+            };
             bar = bar.child(
                 icon_button(&p)
                     .id(format!("shortcut-{tab:?}"))

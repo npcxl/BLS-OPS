@@ -1,7 +1,7 @@
 //! The same message changes from draft to receipt and then reads the live job.
 use super::super::clock;
 use super::{Action, DesktopApp, Kind, Plan, Stage};
-use crate::gpui_chat::{RenderMessage, CHAT_MAX_WIDTH};
+use crate::gpui_chat::RenderMessage;
 use gpui::{div, prelude::*, px, AnyElement, App, ClickEvent, FontWeight, WeakEntity};
 use rust_ops_agent::PermissionMode;
 use rust_ops_ui::{
@@ -447,8 +447,8 @@ pub(crate) fn render(
         .child(
             div()
                 .w_full()
-                .max_w(px(CHAT_MAX_WIDTH))
-                .px(px(24.))
+                .max_w(px(app.workspace.reading.outer()))
+                .px(px(app.workspace.reading.inset))
                 .py(px(12.))
                 .child(card),
         )

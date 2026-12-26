@@ -10,7 +10,11 @@ impl DesktopApp {
             .items_center()
             .gap(px(10.))
             .px(px(12.))
-            .pt(px(72.))
+            .flex_1()
+            .min_h(px(180.))
+            .min_w(px(0.))
+            .w_full()
+            .justify_center()
             .text_color(p.fg_muted)
             .text_size(p.text(13.))
             .child(Icon::Folder.tinted(26., p.fg_subtle));
@@ -69,14 +73,41 @@ impl DesktopApp {
                     ),
             );
         }
-        view.child(l.pick("连接后可浏览远程文件", "Connect to browse remote files"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        button(&p, ButtonKind::Secondary)
+        let missing = self.needs_ssh_setup(id);
+        let reason = match self.server_states.get(&id) {
+            _ if missing => l
+                .pick(
+                    "需先配置 SSH 凭据才能浏览文件",
+                    "Set up SSH credentials to browse files",
+                )
+                .to_owned(),
+            Some(ServerConnectionState::Failed { message }) => {
+                rust_ops_common::redact::redact_str(message)
+            }
+            _ => l
+                .pick("连接后可浏览远程文件", "Connect to browse remote files")
+                .to_owned(),
+        };
+        view.child(
+            div()
+                .id("offline-reason")
+                .max_w_full()
+                .truncate()
+                .text_size(p.text(12.))
+                .text_color(p.fg_subtle)
+                .tooltip(crate::gpui_chrome::hint(&p, &reason))
+                .child(reason),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .flex_wrap()
+                .justify_center()
+                .when(!missing, |row| {
+                    row.child(
+                        button(&p, ButtonKind::Primary)
                             .id("files-connect")
                             .child(l.pick("连接服务器", "Connect"))
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
@@ -85,25 +116,29 @@ impl DesktopApp {
                                 }
                             })),
                     )
-                    .when(
-                        matches!(
-                            self.server_states.get(&id),
-                            Some(ServerConnectionState::Failed { .. })
-                        ),
-                        |row| {
-                            row.child(
-                                button(&p, ButtonKind::Ghost)
-                                    .id("files-edit")
-                                    .child(l.pick("编辑连接", "Edit connection"))
-                                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                                        if a.selected_server == Some(id) {
-                                            a.edit_server(id, w, cx)
-                                        }
-                                    })),
-                            )
+                })
+                .child(
+                    button(
+                        &p,
+                        if missing {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Ghost
                         },
-                    ),
-            )
+                    )
+                    .id("files-edit")
+                    .child(if missing {
+                        l.pick("配置连接", "Set up connection")
+                    } else {
+                        l.pick("编辑连接", "Edit connection")
+                    })
+                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                        if a.selected_server == Some(id) {
+                            a.edit_server(id, w, cx)
+                        }
+                    })),
+                ),
+        )
     }
 }
 

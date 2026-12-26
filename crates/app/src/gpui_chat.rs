@@ -1,12 +1,19 @@
 //! Chat center: virtualized message list, native Markdown cards and composer.
 
 mod choices;
+mod composer;
+mod dock;
+pub(crate) use dock::Dock;
 pub(crate) mod pending;
 mod plan;
 mod reply;
 mod report;
+mod ruler;
 mod service_delta;
+mod service_preview;
+pub(crate) use service_preview::ServicePreview;
 mod services;
+pub(crate) mod steering;
 mod timeline;
 mod turn;
 use std::rc::Rc;
@@ -30,7 +37,6 @@ use crate::chat_state::ChatMessageView;
 use crate::gpui_app::DesktopApp;
 use crate::gpui_picker::Picker;
 
-pub(crate) const CHAT_MAX_WIDTH: f32 = 864.;
 pub(crate) const WELCOME_WIDTH: f32 = 680.;
 
 /// Immutable view data for one message in the virtualized list.
@@ -135,11 +141,16 @@ impl DesktopApp {
     fn resize_disclosure(&mut self, i: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.chat_list.pause_following_tail();
         self.chat_list.remeasure_items(i..i + 1);
-        cx.on_next_frame(window, |app, _, cx| {
+        cx.on_next_frame(window, |app, window, cx| {
+            // The first layout after remeasurement can still have unknown row
+            // heights. Re-read the final scroll range once, even without a wheel event.
+            cx.on_next_frame(window, |a, _, cx| {
+                a.following = a.chat_list.is_following_tail();
+                cx.notify();
+            });
             // Short disclosures and collapsing back to the end can re-engage
             // tail mode during layout without generating a wheel event.
-            let following = app.chat_list.is_following_tail();
-            app.following = following;
+            app.following = app.chat_list.is_following_tail();
             cx.notify();
         });
     }
@@ -255,17 +266,38 @@ impl DesktopApp {
         &self,
         width: f32,
         height: f32,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
         let lang = self.lang();
+        if self.workspace.loading.is_some() && self.chat.messages.is_empty() {
+            return div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(
+                    div()
+                        .h(px(46.))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .flex()
+                        .items_center()
+                        .pl(px(14.))
+                        .child(bound_server_pill(self, &p, &lang, cx)),
+                )
+                .child(self.render_composer(&p, &lang, false, width, window, cx))
+                .into_any_element();
+        }
         let body: AnyElement = if self.chat.messages.is_empty() {
-            self.render_welcome(&p, &lang, width, height, cx)
+            self.render_welcome(&p, &lang, width, height, window, cx)
                 .into_any_element()
         } else {
             let owner = cx.weak_entity();
             let messages = self.render_messages.clone();
-            let list_view = list(self.chat_list.clone(), move |index, _window, cx| {
+            let list_view = list(self.chat_list.clone(), move |index, window, cx| {
                 let item = messages.borrow().get(index).cloned();
                 match item {
                     Some(message) if message.role == "work_plan" => {
@@ -273,6 +305,16 @@ impl DesktopApp {
                     }
                     Some(message) => {
                         if let Some(a) = owner.upgrade() {
+                            let approval = if message.streaming
+                                && a.read(cx)
+                                    .chat
+                                    .current_active()
+                                    .is_some_and(|r| r.message_id == message.id)
+                            {
+                                a.update(cx, |a, cx| a.approval_card(cx))
+                            } else {
+                                None
+                            };
                             render_message_item(
                                 &p,
                                 lang,
@@ -280,7 +322,7 @@ impl DesktopApp {
                                 index,
                                 a.read(cx),
                                 owner.clone(),
-                                cx.reduce_motion(),
+                                (window, cx.reduce_motion(), approval),
                             )
                         } else {
                             div().into_any_element()
@@ -291,19 +333,24 @@ impl DesktopApp {
             })
             .size_full();
 
+            let top = self.chat_list.logical_scroll_top();
+            let clipped_top = top.item_ix > 0 || top.offset_in_item > px(1.);
+            let clipped_bottom = !self.chat_list.is_scrolled_to_end().unwrap_or_else(|| {
+                self.chat_list.max_offset_for_scrollbar().y
+                    + self.chat_list.scroll_px_offset_for_scrollbar().y
+                    <= px(2.)
+            });
             let mut container = div()
                 .relative()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
-                .child(list_view);
-            if (!self.following || !self.chat_list.is_following_tail())
-                && !self.chat_list.is_scrolled_to_end().unwrap_or_else(|| {
-                    let remaining = self.chat_list.max_offset_for_scrollbar().y
-                        + self.chat_list.scroll_px_offset_for_scrollbar().y;
-                    remaining <= px(2.)
-                })
-            {
+                .overflow_hidden()
+                .child(list_view)
+                .when(clipped_top, |d| d.child(chat_edge(&p, true)))
+                .when(clipped_bottom, |d| d.child(chat_edge(&p, false)))
+                .when_some(self.turn_ruler(height, cx), |d, r| d.child(r));
+            if clipped_bottom {
                 let busy = self.chat.active_in_current();
                 let label = lang.pick("回到最新", "Jump to latest");
                 container = container.child(
@@ -360,18 +407,38 @@ impl DesktopApp {
             .h_full()
             .flex()
             .flex_col()
-            .bg(p.content)
             .relative()
             .overflow_hidden()
-            .when(self.chat.messages.is_empty(), |el| {
-                el.child(crate::gpui_chrome::welcome_art(&p))
+            .when(!self.chat.messages.is_empty(), |el| {
+                el.child(
+                    div()
+                        .h(px(46.))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .pl(px(14.))
+                        .pr(px(10.))
+                        .gap(px(6.))
+                        .child(bound_server_pill(self, &p, &lang, cx))
+                        .child(div().flex_1())
+                        .child(self.task_tools(cx)),
+                )
             })
-            .child(body);
+            .child(body)
+            .when(self.chat.messages.is_empty(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(10.))
+                        .right(px(12.))
+                        .child(self.task_tools(cx)),
+                )
+            });
 
         if !self.chat.messages.is_empty() {
-            column = column
-                .when_some(self.approval_card(cx), |el, card| el.child(card))
-                .child(self.render_composer(&p, &lang, false, width, cx));
+            column = column.child(self.render_composer(&p, &lang, false, width, window, cx));
         }
         column.into_any_element()
     }
@@ -382,6 +449,7 @@ impl DesktopApp {
         lang: &Language,
         width: f32,
         height: f32,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = width < 600. * p.scale;
@@ -409,7 +477,7 @@ impl DesktopApp {
             ),
         ];
         let selected = self.selected_server.is_some();
-        let title = lang.pick("下一步，交给超能。", "What's next? Leave it to Extreme.");
+        let title = lang.pick("今天要处理什么？", "What would you like to work on?");
         let subtitle = if selected {
             lang.pick(
                 "描述你想在这台服务器上完成的任务。",
@@ -417,7 +485,7 @@ impl DesktopApp {
             )
         } else {
             lang.pick(
-                "选择或添加一台服务器，开始你的第一个超能运维任务。",
+                "选择或添加服务器，开始运维对话。",
                 "Choose or add a server to start your first task.",
             )
         };
@@ -443,16 +511,17 @@ impl DesktopApp {
                     .w_full()
                     .max_w(px(WELCOME_WIDTH))
                     .flex_none()
+                    .child(
+                        div()
+                            .mb(px(18.))
+                            .child(rust_ops_ui::icons::app_mark(p, 48.)),
+                    )
                     .flex()
                     .flex_col()
                     .items_center()
                     .child(
                         div()
-                            .text_size(p.text(if compact {
-                                26.
-                            } else {
-                                (width * 0.044).clamp(30., 40.)
-                            }))
+                            .text_size(p.text(if compact { 24. } else { 30. }))
                             .line_height(relative(1.35))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_center()
@@ -476,14 +545,14 @@ impl DesktopApp {
                                 .h(px(32.))
                                 .rounded(px(8.))
                                 .motion_icon(Icon::Plus, 14., p.icon())
-                                .child(lang.pick("新建任务", "New task"))
+                                .child(lang.pick("新建对话", "New chat"))
                                 .on_click(
                                     cx.listener(|this, _: &ClickEvent, w, cx| this.new_chat(w, cx)),
                                 ),
                         )
                     })
                     .child(div().h(px((height * 0.05).clamp(20., 62.))))
-                    .child(self.render_composer(p, lang, true, width, cx))
+                    .child(self.render_composer(p, lang, true, width, window, cx))
                     .child(
                         div()
                             .w_full()
@@ -501,12 +570,15 @@ impl DesktopApp {
                                         div()
                                             .id(SharedString::from(format!("suggest-{en}")))
                                             .active(|s| s.opacity(0.68))
+                                            .border_1()
+                                            .border_color(p.line)
+                                            .bg(p.surface1)
                                             .flex()
                                             .items_center()
                                             .gap(px(7.))
                                             .px(px(if compact { 9. } else { 14. }))
                                             .py(px(5.))
-                                            .rounded(px(8.))
+                                            .rounded(px(5.))
                                             .text_size(p.text(13.))
                                             .text_color(p.fg_muted)
                                             .cursor_pointer()
@@ -528,259 +600,23 @@ impl DesktopApp {
             )
             .into_any_element()
     }
+}
 
-    fn render_composer(
-        &self,
-        p: &OpsPalette,
-        lang: &Language,
-        large: bool,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let connection = self.reconnect_controls(cx);
-        if self.connecting() {
-            return div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .px(px(26.))
-                .pb(px(16.))
-                .when_some(connection, |el, status| {
-                    el.child(status.rounded(px(12.)).bg(p.hover))
-                })
-                .when(self.chat.active_in_current(), |el| {
-                    el.child(
-                        button(p, ButtonKind::Ghost)
-                            .id("stop-while-offline")
-                            .child(lang.pick("停止任务", "Stop task"))
-                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.stop_reply(cx))),
-                    )
-                });
-        }
-        let compact = width < 580. * p.scale;
-        let model = self
-            .chat_provider()
-            .as_ref()
-            .map(|v| v.model.clone())
-            .unwrap_or_else(|| {
-                if self.chat_choice().is_some() {
-                    lang.pick("重新选择模型", "Reselect model")
-                } else {
-                    lang.pick("配置模型", "Set up model")
-                }
-                .to_owned()
-            });
-        let model_button = div()
-            .id("composer-model")
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .min_w(px(0.))
-            .max_w(px(if width < 405. {
-                84.
-            } else if compact {
-                140.
-            } else {
-                215.
-            }))
-            .tooltip(crate::gpui_chrome::hint(p, &model))
-            .rounded(px(8.))
-            .py(px(6.))
-            .px(px(6.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(p.hover))
-            .text_size(p.text(13.))
-            .when_some(self.chat_provider(), |el, v| {
-                el.child(crate::brands::ai(&v.base_url, &v.model, 20.))
-            })
-            .child(div().truncate().min_w(px(0.)).child(model))
-            .motion_icon(Icon::Down, 12., p.icon())
-            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                if this.providers.iter().any(|v| v.enabled) {
-                    this.open_picker(Picker::Models, w, cx);
-                } else {
-                    this.open_settings(crate::gpui_app::SettingsTab::Model, cx);
-                }
-            }));
-        let active = self.chat.active_in_current();
-        let ready = self.workspace.has_draft && !self.waiting_for_files();
-        let changes = self.changed_file_count();
-        let action = if active {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .flex_none()
-                .when(ready, |row| {
-                    row.child(
-                        button(p, ButtonKind::Secondary)
-                            .id("queue-chat")
-                            .rounded_full()
-                            .text_size(p.text(12.))
-                            .child(lang.pick("排队", "Queue"))
-                            .on_click(
-                                cx.listener(|a, _: &ClickEvent, w, cx| a.send_message(w, cx)),
-                            ),
-                    )
-                })
-                .child(
-                    div()
-                        .id("stop-generate")
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .rounded_full()
-                        .bg(p.fg)
-                        .hover(|s| s.opacity(0.82))
-                        .tooltip(crate::gpui_chrome::hint(p, lang.pick("停止任务", "Stop")))
-                        .child(div().size(px(7.)).rounded(px(1.)).bg(p.content))
-                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.stop_reply(cx))),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .id(if large { "send-welcome" } else { "send-docked" })
-                .tooltip(crate::gpui_chrome::hint(
-                    p,
-                    if self.offline() {
-                        lang.pick("连接服务器并发送", "Connect and send")
-                    } else {
-                        lang.pick("发送", "Send")
-                    },
-                ))
-                .size(px(24.))
-                .rounded_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if ready { p.accent } else { p.fg.opacity(0.08) })
-                .when(ready, |b| {
-                    b.cursor_pointer().hover(move |s| s.opacity(0.84))
-                })
-                .active(|s| s.opacity(0.65))
-                .map(|b| {
-                    if ready {
-                        b.motion_icon(Icon::Send, 15., IconInk::solid(p.on_accent))
-                    } else {
-                        b.child(Icon::Send.tinted(15., p.fg_muted))
-                    }
-                })
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.send_message(window, cx)),
-                )
-                .into_any_element()
-        };
-        let controls = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(if compact { 3. } else { 8. }))
-            .text_size(p.text(12.5))
-            .text_color(p.fg_muted)
-            .child(
-                rust_ops_ui::widgets::icon_button(p)
-                    .id("add-text")
-                    .px(px(4.))
-                    .motion_icon(Icon::Plus, 18., p.icon())
-                    .aria_label(lang.pick("附件、任务和工具", "Attachments, tasks and tools"))
-                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                        a.compose_menu_at(w.mouse_position(), cx)
-                    })),
-            )
-            .child(model_button)
-            .child(div().flex_1())
-            .child(self.composer_options(p, width < 500. * p.scale, cx))
-            .child(action);
-        let card =
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .rounded(px(17.))
-                .bg(if p.dark {
-                    p.surface1
-                } else {
-                    gpui::rgb(0xf9f9f9)
-                })
-                .border_1()
-                .border_color(p.fg.opacity(0.105))
-                .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
-                    a.attach_dropped_text(paths, cx)
-                }))
-                .shadow_sm()
-                .child(
-                    div()
-                        .id("composer-area")
-                        .w_full()
-                        .px(px(13.))
-                        .pt(px(13.))
-                        .min_h(px(54.))
-                        .cursor_text()
-                        .child(self.composer.clone())
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.focus_composer(window, cx)
-                        })),
-                )
-                .when(
-                    self.workspace.error.is_some()
-                        || self
-                            .chat
-                            .current_session
-                            .is_some_and(|id| self.workspace.attachments.contains_key(&id)),
-                    |el| el.child(div().px(px(12.)).child(self.composer_notices(p, cx))),
-                )
-                .child(div().px(px(12.)).pb(px(10.)).child(controls));
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .flex_none()
-            .when(!large, |el| {
-                el.px(px(if width < 520. { 14. } else { 31. }))
-                    .pt(px(8.))
-                    .pb(px(10.))
-            })
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(CHAT_MAX_WIDTH))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .when_some(connection, |el, status| el.child(status))
-                    .when_some(self.pending_bar(p, cx), |el, row| el.child(row))
-                    .when_some(self.answer_bar(p, cx), |d, bar| d.child(bar))
-                    .when_some(self.live_plan(cx), |el, row| el.child(row))
-                    .when(changes > 0, |d| {
-                        d.child(
-                            rust_ops_ui::widgets::icon_button(p)
-                                .id("composer-changes")
-                                .w_full()
-                                .h(px(40.))
-                                .mb(px(5.))
-                                .px(px(18.))
-                                .rounded(px(11.))
-                                .bg(p.fg.opacity(0.025))
-                                .border_1()
-                                .border_color(p.hairline)
-                                .motion_icon(Icon::Down, 12., p.icon())
-                                .child(format!(
-                                    "{}  {}",
-                                    lang.pick("变更文件", "Changed files"),
-                                    changes
-                                ))
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    a.show_inspector(crate::gpui_app::AuxTab::Changes, cx)
-                                })),
-                        )
-                    })
-                    .child(card),
-            )
-    }
+// Match the paper under the timeline. The fades have no hitbox and leave
+// the ruler, text selection and return-to-latest control interactive.
+fn chat_edge(p: &OpsPalette, top: bool) -> gpui::Div {
+    use gpui::{linear_color_stop, linear_gradient};
+    div()
+        .absolute()
+        .left(px(0.))
+        .w_full()
+        .when(top, |d| d.top(px(0.)).h(px(28.)))
+        .when(!top, |d| d.bottom(px(0.)).h(px(24.)))
+        .bg(linear_gradient(
+            if top { 180. } else { 0. },
+            linear_color_stop(p.content, 0.),
+            linear_color_stop(p.content.opacity(0.), 1.),
+        ))
 }
 
 pub(crate) fn bound_server_pill(
@@ -815,7 +651,8 @@ pub(crate) fn bound_server_pill(
         .rounded(px(8.))
         .cursor_pointer()
         .hover(move |s| s.bg(p.hover))
-        .text_size(p.text(13.))
+        .text_size(p.text(14.))
+        .child(Icon::Server.tinted(16., p.fg_muted))
         .when_some(server, |row, s| {
             row.tooltip(crate::gpui_chrome::hint(
                 p,
@@ -823,12 +660,14 @@ pub(crate) fn bound_server_pill(
             ))
             .child(
                 div()
-                    .max_w(px(144.))
+                    .max_w(px(180.))
                     .truncate()
                     .text_color(p.fg_muted)
                     .child(s.name.clone()),
             )
-            .child(div().size(px(5.)).rounded_full().bg(color))
+            .when(color != p.fg_subtle && color != p.success, |d| {
+                d.child(div().size(px(5.)).rounded_full().bg(color))
+            })
         })
         .when(server.is_none(), |row| {
             row.child(
@@ -849,13 +688,13 @@ pub(crate) fn bound_server_pill(
                 ),
             )
         })
-        .child(div().text_color(p.fg_subtle).child("/"))
+        .child(Icon::Next.symbol(11., p.fg_subtle))
         .child(
             div()
                 .min_w(px(0.))
-                .max_w(px(310.))
                 .truncate()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(p.text(15.))
                 .child(crate::display::session_title(
                     *lang,
                     &app.chat.current_title,
@@ -874,8 +713,9 @@ fn render_message_item(
     index: usize,
     app: &DesktopApp,
     owner: gpui::WeakEntity<DesktopApp>,
-    reduce: bool,
+    frame: (&mut gpui::Window, bool, Option<AnyElement>),
 ) -> AnyElement {
+    let (window, reduce, approval) = frame;
     let view = timeline::Timeline {
         p,
         lang,
@@ -886,7 +726,7 @@ fn render_message_item(
         reduce,
     };
     let inner = if message.is_user() {
-        let mut user = view.user();
+        let mut user = view.user(window);
         if message.role == "user"
             && !app.chat.active_in_current()
             && app.chat.messages.last().is_some_and(|m| m.id == message.id)
@@ -908,7 +748,7 @@ fn render_message_item(
         }
         user
     } else {
-        let mut body = view.render();
+        let mut body = view.render().when_some(approval, |d, c| d.child(c));
         if let Some(plan) = message.plan.as_ref().filter(|_| !message.streaming) {
             body = body.child(plan::panel(app, owner.clone(), message.id, plan, false));
         }
@@ -935,33 +775,45 @@ fn render_message_item(
         body
     };
     let selected = owner.clone();
+    let session = app.chat.current_session;
     let payload = message.content.clone();
+    let whole = payload.clone();
     div()
         .w_full()
         .id(format!("conversation-message-{}", message.id))
         .on_mouse_up(gpui::MouseButton::Left, move |e, w, cx| {
+            if !gpui_kit::base::TextSelection::has_selection(w, cx) {
+                return;
+            }
             let point = e.position;
             let owner = selected.clone();
-            w.defer(cx, move |w, cx| {
-                let text = gpui_kit::base::TextSelection::selected_text(w, cx);
-                if !text.trim().is_empty() {
-                    let _ = owner.update(cx, |a, cx| a.message_menu(text, point, cx));
-                }
-            })
+            let whole = whole.clone();
+            // Rich paragraphs and plain runs project their selected ranges at
+            // paint time. Wait for the final drag position before snapshotting.
+            w.refresh();
+            w.on_next_frame(move |w, _| {
+                w.on_next_frame(move |w, cx| {
+                    let text = gpui_kit::base::TextSelection::selected_text(w, cx);
+                    if text.trim().is_empty() {
+                        return;
+                    }
+                    let _ = owner.update(cx, |a, cx| {
+                        if a.chat.current_session == session
+                            && a.workspace.menu.is_none()
+                            && !a.settings_open
+                            && a.workspace.picker.is_none()
+                        {
+                            a.message_menu(text, whole, point, cx);
+                        }
+                    });
+                });
+            });
         })
         .on_mouse_down(gpui::MouseButton::Right, move |e, w, cx| {
             cx.stop_propagation();
             let chosen = gpui_kit::base::TextSelection::selected_text(w, cx);
             let _ = owner.update(cx, |a, cx| {
-                a.message_menu(
-                    if chosen.is_empty() {
-                        payload.to_string()
-                    } else {
-                        chosen
-                    },
-                    e.position,
-                    cx,
-                )
+                a.message_menu(chosen, payload.clone(), e.position, cx)
             });
         })
         .flex()
@@ -969,9 +821,16 @@ fn render_message_item(
         .child(
             div()
                 .w_full()
-                .max_w(px(CHAT_MAX_WIDTH + 56.))
-                .px(px(28.))
-                .py(px(if message.error.is_some() { 6. } else { 11. }))
+                .max_w(px(app.workspace.reading.outer()))
+                .px(px(app.workspace.reading.inset))
+                .pt(px(if message.error.is_some() { 6. } else { 11. }))
+                .pb(px(if message.error.is_some() {
+                    6.
+                } else if message.role == "user" {
+                    11.
+                } else {
+                    24.
+                }))
                 .min_w(px(0.))
                 .overflow_hidden()
                 .flex()

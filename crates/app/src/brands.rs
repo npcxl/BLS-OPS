@@ -109,3 +109,79 @@ fn model_family_and_provider_are_distinct() {
     assert!(resolve("", "gpt-6.2-sol").is_some());
     assert!(resolve("", "custom").is_none());
 }
+
+// Same display convention as Work's model-display.ts. The result is never an API ID.
+pub(crate) fn model_label(raw: &str) -> String {
+    fn word(token: &str) -> String {
+        let lower = token.to_ascii_lowercase();
+        match lower.as_str() {
+            "gpt" | "tts" | "stt" | "asr" | "ocr" | "vl" | "hd" | "ai" | "it" | "r1" | "t1"
+            | "glm" | "ernie" | "hy4" | "xl" | "xxl" | "oss" | "llm" | "sql" | "nvidia" => {
+                return token.to_ascii_uppercase()
+            }
+            "deepseek" => "DeepSeek",
+            "mimo" => "MiMo",
+            "minimax" => "MiniMax",
+            "openai" => "OpenAI",
+            "openrouter" => "OpenRouter",
+            "opencode" => "OpenCode",
+            "chatgpt" => "ChatGPT",
+            "stepfun" => "StepFun",
+            "codellama" => "CodeLlama",
+            "xai" => "xAI",
+            "bytedance" => "ByteDance",
+            "moe" => "MoE",
+            "4o" => "4o",
+            _ => {
+                if let Some(size) = lower.strip_suffix('b') {
+                    let n = size.strip_prefix('a').unwrap_or(size);
+                    if !n.is_empty()
+                        && n.split('.').count() <= 2
+                        && n.split('.').all(|part| {
+                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                        })
+                    {
+                        return token.to_ascii_uppercase();
+                    }
+                }
+                let mut out = token.to_owned();
+                if !token.bytes().any(|c| c.is_ascii_uppercase()) {
+                    if let Some(first) = out.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                }
+                return out;
+            }
+        }
+        .to_string()
+    }
+    let raw = raw.trim();
+    let mut out = String::with_capacity(raw.len());
+    let mut start = 0;
+    for (i, c) in raw.char_indices() {
+        if c.is_whitespace() || matches!(c, '-' | '/' | ':' | '_') {
+            out.push_str(&word(&raw[start..i]));
+            out.push(c);
+            start = i + c.len_utf8();
+        }
+    }
+    out.push_str(&word(&raw[start..]));
+    out
+}
+
+#[test]
+fn model_display_preserves_segments_and_brand_names() {
+    for (id, label) in [
+        ("gpt-6.2-sol", "GPT-6.2-Sol"),
+        ("gpt-4o-mini", "GPT-4o-Mini"),
+        (
+            "openrouter/deepseek-flash:free",
+            "OpenRouter/DeepSeek-Flash:Free",
+        ),
+        ("mimo-v2.6-pro", "MiMo-V2.6-Pro"),
+        ("qwen3-vl-30b-a3b", "Qwen3-VL-30B-A3B"),
+        ("MiniMax-M4", "MiniMax-M4"),
+    ] {
+        assert_eq!(model_label(id), label);
+    }
+}

@@ -18,7 +18,7 @@ use rusqlite::{types::ValueRef, Connection, OpenFlags};
 use rust_ops_common::ids::ServerId;
 use rust_ops_common::ids::SessionId;
 use rust_ops_ui::{
-    theme::{mono_font, OpsPalette},
+    theme::OpsPalette,
     widgets::{button, ButtonKind},
 };
 use std::{
@@ -61,14 +61,13 @@ pub struct DataTools {
     pub(crate) sql: SqlState,
     session: Option<SessionId>,
     saved_sql: std::collections::VecDeque<(SessionId, SqlState)>,
-    pub paused: bool,
+    pub(crate) monitors: HashMap<ServerId, crate::monitor::Monitor>,
     pub(crate) raw: bool,
     pub(crate) filter: crate::resources::ServiceFilter,
     pub(crate) limit: usize,
     pub(crate) detail: Option<crate::resources::Identity>,
     pub(crate) previous_state: Option<String>,
-    interval: usize,
-    values: HashMap<(ServerId, bool), Sample>,
+    values: HashMap<ServerId, Sample>,
 }
 impl DataTools {
     pub(crate) fn reset_service_selection(&mut self) {
@@ -78,8 +77,8 @@ impl DataTools {
         self.limit = 0;
     }
     pub(crate) fn invalidate_samples(&mut self, id: ServerId) {
-        self.values.remove(&(id, true));
-        self.values.remove(&(id, false));
+        self.values.remove(&id);
+        self.monitors.remove(&id);
         if self.detail.as_ref().is_some_and(|v| v.0 == id) {
             self.reset_service_selection();
         }
@@ -87,14 +86,13 @@ impl DataTools {
     fn finish_sample(
         &mut self,
         id: ServerId,
-        services: bool,
         request: Uuid,
         issue: Option<String>,
         result: String,
     ) -> bool {
         let Some(s) = self
             .values
-            .get_mut(&(id, services))
+            .get_mut(&id)
             .filter(|s| s.busy && s.request == request)
         else {
             return false;
@@ -106,10 +104,7 @@ impl DataTools {
         std::mem::take(&mut s.refresh_again)
     }
     pub fn new(_p: &OpsPalette, _cx: &mut Context<DesktopApp>) -> Self {
-        Self {
-            interval: 5,
-            ..Default::default()
-        }
+        Self::default()
     }
 }
 fn query(path: Option<PathBuf>, sql: String) -> Result<Table> {
@@ -443,25 +438,25 @@ impl DesktopApp {
         {
             return;
         }
-        let services = self.aux_tab == AuxTab::Services;
-        if !services && self.aux_tab != AuxTab::Monitor {
+        if self.aux_tab == AuxTab::Monitor {
+            self.poll_monitor(false, cx);
+            return;
+        }
+        if self.aux_tab != AuxTab::Services || self.workspace.service_preview.is_some() {
             return;
         }
         let Some((_, id)) = self.file_target() else {
             return;
         };
-        let d = &self.workspace.native.data;
-        if !services && d.paused {
-            return;
-        }
-        let due = d.values.get(&(id, services)).is_none_or(|s| {
-            !s.busy
-                && s.last.is_none_or(|t| {
-                    t.elapsed().as_secs() >= if services { 60 } else { d.interval as u64 }
-                })
-        });
-        if due {
-            self.sample(services, cx)
+        if self
+            .workspace
+            .native
+            .data
+            .values
+            .get(&id)
+            .is_none_or(|s| !s.busy && s.last.is_none_or(|t| t.elapsed().as_secs() >= 60))
+        {
+            self.sample_services(cx);
         }
     }
     pub(crate) fn open_live_services(&mut self, server: ServerId, cx: &mut Context<Self>) {
@@ -470,7 +465,7 @@ impl DesktopApp {
         }
         self.reset_service_filters(cx);
         self.show_inspector(AuxTab::Services, cx);
-        self.sample(true, cx);
+        self.sample_services(cx);
     }
     pub(crate) fn recheck_service(
         &mut self,
@@ -493,22 +488,16 @@ impl DesktopApp {
         self.workspace.native.data.detail = Some(target.clone());
         self.workspace.native.data.previous_state = Some(previous.to_owned());
         self.show_inspector(AuxTab::Services, cx);
-        self.sample(true, cx);
+        self.sample_services(cx);
     }
-    fn sample(&mut self, services: bool, cx: &mut Context<Self>) {
+    fn sample_services(&mut self, cx: &mut Context<Self>) {
         let Some((_, id)) = self.file_target() else {
             return;
         };
         let Some(rt) = self.runtime.handle() else {
             return;
         };
-        let state = self
-            .workspace
-            .native
-            .data
-            .values
-            .entry((id, services))
-            .or_default();
+        let state = self.workspace.native.data.values.entry(id).or_default();
         if state.busy {
             state.refresh_again = true;
             return;
@@ -517,12 +506,12 @@ impl DesktopApp {
         state.request = request;
         state.busy = true;
         let ssh = self.server_service.clone();
-        let cmd = if services { SERVICES } else { METRICS };
+        let cmd = SERVICES;
         let task = rt.spawn(async move { ssh.exec(id, cmd, Duration::from_secs(15)).await });
         cx.spawn(async move |weak, cx| {
             let mut issue = None;
             let result = match task.await {
-                Ok(Ok(r)) if services => {
+                Ok(Ok(r)) => {
                     let raw = if r.truncated {
                         r.stdout.rsplit_once('\n').map_or("", |v| v.0)
                     } else {
@@ -547,38 +536,23 @@ impl DesktopApp {
                     }
                     output
                 }
-                Ok(Ok(r)) => format!(
-                    "{}{}{}",
-                    r.stdout,
-                    r.stderr,
-                    if r.exit_code == Some(0) && !r.truncated {
-                        ""
-                    } else {
-                        "\n采集不完整，请查看上述错误"
-                    }
-                )
-                .chars()
-                .take(30000)
-                .collect(),
-                Ok(Err(e)) if services => {
+                Ok(Err(e)) => {
                     issue = Some(e.to_string());
                     String::new()
                 }
-                Err(e) if services => {
+                Err(e) => {
                     issue = Some(e.to_string());
                     String::new()
                 }
-                Ok(Err(e)) => e.to_string(),
-                Err(e) => e.to_string(),
             };
             let _ = weak.update(cx, |a, cx| {
                 let refresh = a
                     .workspace
                     .native
                     .data
-                    .finish_sample(id, services, request, issue, result);
+                    .finish_sample(id, request, issue, result);
                 if refresh && a.file_target().is_some_and(|(_, current)| current == id) {
-                    a.sample(services, cx);
+                    a.sample_services(cx);
                 }
                 cx.notify()
             });
@@ -586,13 +560,11 @@ impl DesktopApp {
         .detach();
         cx.notify();
     }
-    pub fn monitor_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.report(false, cx)
-    }
     pub fn services_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.report(true, cx)
+        self.render_service_preview(cx)
+            .unwrap_or_else(|| self.service_report(cx))
     }
-    fn report(&self, services: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn service_report(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let d = &self.workspace.native.data;
         let Some((_, id)) = self.file_target() else {
@@ -604,58 +576,27 @@ impl DesktopApp {
                 )
                 .into_any_element();
         };
-        let sample = d.values.get(&(id, services));
+        let sample = d.values.get(&id);
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .w_full()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .child(
-                        button(&p, ButtonKind::Secondary)
-                            .id("report-refresh")
-                            .child(if sample.is_some_and(|s| s.busy) {
-                                "采集中…"
-                            } else {
-                                "刷新"
-                            })
-                            .on_click(
-                                cx.listener(move |a, _: &ClickEvent, _, cx| a.sample(services, cx)),
-                            ),
-                    )
-                    .when(!services, |el| {
-                        el.child(
-                            button(&p, ButtonKind::Ghost)
-                                .id("pause-report")
-                                .child(if d.paused { "继续" } else { "暂停" })
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    let d = &mut a.workspace.native.data;
-                                    d.paused = !d.paused;
-                                    cx.notify()
-                                })),
-                        )
-                        .child(
-                            button(&p, ButtonKind::Ghost)
-                                .id("report-rate")
-                                .child(format!("{} 秒 ▾", d.interval))
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    let d = &mut a.workspace.native.data;
-                                    d.interval = match d.interval {
-                                        5 => 10,
-                                        10 => 30,
-                                        30 => 60,
-                                        _ => 5,
-                                    };
-                                    cx.notify()
-                                })),
-                        )
-                    }),
+                div().flex().flex_wrap().gap(px(4.)).child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("report-refresh")
+                        .child(if sample.is_some_and(|s| s.busy) {
+                            "采集中…"
+                        } else {
+                            "刷新"
+                        })
+                        .on_click(
+                            cx.listener(move |a, _: &ClickEvent, _, cx| a.sample_services(cx)),
+                        ),
+                ),
             )
-            .when(services, |el| el.child(self.service_search(cx)))
+            .child(self.service_search(cx))
             .when_some(sample.and_then(|s| s.last), |el, last| {
                 el.child(
                     div()
@@ -675,28 +616,17 @@ impl DesktopApp {
                     )
                 },
             )
-            .child(if services && sample.is_some_and(|s| s.busy) {
+            .child(if sample.is_some_and(|s| s.busy) {
                 div()
                     .text_color(p.fg_muted)
                     .child("正在重新核验服务…")
                     .into_any_element()
-            } else if services {
+            } else {
                 self.render_resources(
                     id,
                     sample.map(|s| s.result.as_str()).unwrap_or("等待采集…"),
                     cx,
                 )
-            } else {
-                div()
-                    .font(mono_font())
-                    .text_size(p.text(12.))
-                    .line_height(p.text(21.))
-                    .child(
-                        sample
-                            .map(|s| s.result.clone())
-                            .unwrap_or_else(|| "等待采集…".into()),
-                    )
-                    .into_any_element()
             })
             .into_any_element()
     }
@@ -725,7 +655,7 @@ mod sample_tests {
         let old = Uuid::new_v4();
         let new = Uuid::new_v4();
         d.values.insert(
-            (id, true),
+            id,
             Sample {
                 request: old,
                 busy: true,
@@ -737,7 +667,7 @@ mod sample_tests {
         d.invalidate_samples(id);
         assert!(d.detail.is_none() && d.previous_state.is_none());
         d.values.insert(
-            (id, true),
+            id,
             Sample {
                 request: new,
                 busy: true,
@@ -745,10 +675,10 @@ mod sample_tests {
                 ..Default::default()
             },
         );
-        assert!(!d.finish_sample(id, true, old, None, "old".into()));
-        assert!(d.values[&(id, true)].busy);
-        assert!(d.finish_sample(id, true, new, None, "fresh".into()));
-        assert_eq!(d.values[&(id, true)].result, "fresh");
-        assert!(!d.values[&(id, true)].refresh_again);
+        assert!(!d.finish_sample(id, old, None, "old".into()));
+        assert!(d.values[&id].busy);
+        assert!(d.finish_sample(id, new, None, "fresh".into()));
+        assert_eq!(d.values[&id].result, "fresh");
+        assert!(!d.values[&id].refresh_again);
     }
 }

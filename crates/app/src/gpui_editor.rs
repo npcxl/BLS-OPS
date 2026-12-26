@@ -102,6 +102,11 @@ impl EditorBook {
     fn tab(&mut self, id: u64) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
+    pub(crate) fn showing_editor(&self, target: Target) -> bool {
+        self.active
+            .get(&target)
+            .is_some_and(|id| self.tabs.iter().any(|t| t.id == *id && t.target == target))
+    }
     pub fn has_drafts(&self, session: Option<SessionId>, server: Option<ServerId>) -> bool {
         self.tabs.iter().any(|tab| {
             (tab.busy || tab.dirty)

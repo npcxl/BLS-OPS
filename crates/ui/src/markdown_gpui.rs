@@ -9,8 +9,9 @@ use std::hash::{Hash, Hasher};
 use gpui::prelude::*;
 use gpui::{
     div, px, relative, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, SharedString,
-    StyledText, UnderlineStyle,
+    StyleRefinement, UnderlineStyle,
 };
+use gpui_base::text::{TextView, TextViewStyle};
 
 use crate::markdown::{inline_document, parse_blocks, InlineKind, MarkdownBlock};
 use crate::syntax::highlight_code;
@@ -113,7 +114,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                 );
             }
             MarkdownBlock::Code { language, code } => {
-                column = column.child(code_block(p, language, code, copy_label));
+                column = column.child(code_block(index, p, language, code, copy_label));
             }
             MarkdownBlock::Table { header, rows } => {
                 column = column.child(table_view(index, p, header, rows));
@@ -201,6 +202,42 @@ fn inline_text(
     base: f32,
     color: gpui::Rgba,
 ) -> Div {
+    let row = div()
+        .w_full()
+        .min_w(px(0.))
+        .text_size(p.text(base))
+        .line_height(relative(2.0))
+        .text_color(color);
+    // A text highlight fills the entire line height. TextView measures each
+    // inline box when wrapping and keeps its padding out of copied text.
+    if raw
+        .split_once('`')
+        .is_some_and(|(_, tail)| tail.contains('`'))
+    {
+        let code = StyleRefinement::default()
+            .font(mono_font())
+            .text_size(p.text(base * 0.94))
+            .text_color(p.fg)
+            .bg(p.code_inline)
+            .rounded(p.text(5.))
+            .px(p.text(4.))
+            .py(px(0.));
+        let style = TextViewStyle::default()
+            .with_dark(p.dark)
+            .with_foreground(color.into())
+            .with_link(p.ai.into())
+            .with_inline_code_style(code);
+        return row.child(
+            TextView::markdown(id, raw.to_owned())
+                .style(style)
+                .w_full()
+                .min_w(px(0.))
+                .markdown_raw_html(false)
+                // Rich text must not fetch resources or open URLs from a reply.
+                .image_source(|_| gpui::ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
+                .on_link_click(|_, _, _, _| {}),
+        );
+    }
     let doc = inline_document(raw);
     let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
 
@@ -221,16 +258,7 @@ fn inline_text(
                     ..Default::default()
                 },
             )),
-            InlineKind::Code => {
-                highlights.push((
-                    range.range.clone(),
-                    HighlightStyle {
-                        color: Some(p.fg.into()),
-                        background_color: Some(p.code_inline.into()),
-                        ..Default::default()
-                    },
-                ));
-            }
+            InlineKind::Code => continue,
             InlineKind::Link => highlights.push((
                 range.range.clone(),
                 HighlightStyle {
@@ -249,16 +277,10 @@ fn inline_text(
     let text = gpui_base::SelectableText::new(id, doc.text)
         .in_paint_order()
         .highlights(highlights);
-    div()
-        .w_full()
-        .min_w(px(0.))
-        .text_size(p.text(base))
-        .line_height(relative(2.0))
-        .text_color(color)
-        .child(text)
+    row.child(text)
 }
 
-fn code_block(p: &OpsPalette, language: &str, code: &str, copy_label: &str) -> Div {
+fn code_block(index: usize, p: &OpsPalette, language: &str, code: &str, copy_label: &str) -> Div {
     let mut hasher = DefaultHasher::new();
     language.hash(&mut hasher);
     code.hash(&mut hasher);
@@ -285,7 +307,7 @@ fn code_block(p: &OpsPalette, language: &str, code: &str, copy_label: &str) -> D
             ))
             .child(
                 div()
-                    .id(SharedString::from(format!("copy-code-{key}")))
+                    .id(SharedString::from(format!("copy-code-{index}-{key}")))
                     .px(px(6.))
                     .py(px(2.))
                     .rounded_md()
@@ -300,10 +322,10 @@ fn code_block(p: &OpsPalette, language: &str, code: &str, copy_label: &str) -> D
             );
 
     let ranges = highlight_code(p, language, code);
-    let mut text = StyledText::new(code.to_owned());
-    if !ranges.is_empty() {
-        text = text.with_highlights(ranges);
-    }
+    // Include fenced code in drag selection, even when two blocks are identical.
+    let text = gpui_base::SelectableText::new(("md-code", index), code.to_owned())
+        .in_paint_order()
+        .highlights(ranges);
 
     div()
         .w_full()

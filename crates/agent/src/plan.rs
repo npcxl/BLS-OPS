@@ -83,10 +83,7 @@ impl Plan {
                 return None;
             }
             if phase.status == Status::Completed
-                && phase
-                    .checks
-                    .iter()
-                    .any(|c| matches!(c.status, Status::InProgress | Status::Pending))
+                && phase.checks.iter().any(|c| c.status != Status::Completed)
             {
                 return None;
             }
@@ -104,6 +101,7 @@ pub(super) fn update(id: ToolCallId, raw: &str, observer: &mut dyn AgentObserver
         .filter(|p| p.status == Status::Completed)
         .count();
     observer.on_step(&AgentToolStep {
+        context: None,
         step_id: id,
         tool: NAME.into(),
         output: serde_json::to_string(&plan).unwrap_or_default(),

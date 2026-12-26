@@ -119,6 +119,8 @@ impl DesktopApp {
         self.workspace.expanded = false;
         if self.chat.current_session != Some(id) {
             self.switch_task(id, cx);
+            let loading = Some((id, uuid::Uuid::new_v4()));
+            self.workspace.loading = loading;
             self.reset_chat_snapshot();
             self.follow_output();
             self.focus_composer(window, cx);
@@ -127,10 +129,23 @@ impl DesktopApp {
                 cx,
                 async move { chat_state::load_session_messages(&store, id) },
                 move |app, result, _cx| {
-                    if app.chat.current_session == Some(id) {
+                    if app.chat.current_session == Some(id) && app.workspace.loading == loading {
+                        app.workspace.loading = None;
                         app.chat.apply_loaded_messages(id, result);
                         app.reset_chat_snapshot();
-                        app.follow_output();
+                        if let Some((index, offset)) =
+                            app.workspace.anchors.get(&id).and_then(|(id, offset)| {
+                                app.chat
+                                    .messages
+                                    .iter()
+                                    .position(|m| m.id == *id)
+                                    .map(|i| (i, *offset))
+                            })
+                        {
+                            app.jump_to_message(index, offset);
+                        } else {
+                            app.follow_output();
+                        }
                     }
                 },
             );
@@ -159,7 +174,10 @@ impl DesktopApp {
         self.workspace.transfers.forget(id);
         self.workspace.attachments.remove(&id);
         self.workspace.drafts.remove(&id);
+        self.workspace.anchors.remove(&id);
         self.workspace.pending.remove(&id);
+        self.workspace.prefer_steer.remove(&id);
+        self.workspace.dock.remove(&id);
         self.workspace.input_usage.remove(&id);
         self.config.ui.pinned.remove(&id);
         self.config.ui.targets.remove(&id);
@@ -228,12 +246,16 @@ impl DesktopApp {
     }
 
     pub(crate) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.connecting() {
+        if self.connecting() || self.workspace.loading.is_some() {
             return;
         }
         let lang = self.lang();
-        let mut content = self.composer.read(cx).text().trim().to_owned();
-        if content.is_empty() {
+        let composer = self.composer.read(cx);
+        let mut content = composer.text();
+        if composer.materials().is_empty() {
+            content = content.trim().to_owned();
+        }
+        if content.trim().is_empty() && !self.has_files() {
             return;
         }
         if content.contains("-----BEGIN ") && content.contains("PRIVATE KEY-----") {
@@ -241,13 +263,15 @@ impl DesktopApp {
             return;
         }
         if self.chat.active_in_current() {
-            self.queue_chat(window, cx);
+            self.queue_chat(false, window, cx);
             return;
         }
         let original = content.clone();
         let answer_to = self.prepare_answer(&mut content);
         if !self.collect_attachments(&mut content, cx)
             || (answer_to.is_none()
+                && self.composer.read(cx).materials().is_empty()
+                && !original.is_empty()
                 && (self.local_command(&original, window, cx)
                     || self.schedule_from_chat(&original, window, cx)))
         {
@@ -267,8 +291,8 @@ impl DesktopApp {
                 self.runtime.events().notify(
                     NoticeLevel::Error,
                     lang.pick(
-                        "还没有配置 AI 模型，请先在“设置 → 模型”中配置模型提供商",
-                        "No AI model is configured yet. Add a provider in Settings → Models.",
+                        "还没有配置 AI 模型，请在「模型与供应商」中添加。",
+                        "Add an AI model in Settings → Models & providers.",
                     ),
                 );
                 self.open_settings(SettingsTab::Model, cx);
@@ -371,6 +395,7 @@ impl DesktopApp {
                 turns.insert(1, rust_ops_ai::ChatTurn::new("assistant", question));
             }
         }
+        let mailbox = crate::gpui_chat::steering::Mailbox::default();
         let request = ChatRequest {
             provider,
             session_id,
@@ -379,6 +404,7 @@ impl DesktopApp {
             server: self
                 .selected_server
                 .map(|server_id| chat_task::ServerBinding {
+                    mailbox: mailbox.clone(),
                     access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
                     gate: self.workspace.native.approvals.gate(session_id, server_id),
                     service: self.server_service.clone(),
@@ -392,6 +418,11 @@ impl DesktopApp {
             wait,
         ) {
             Ok(task_id) => {
+                if self.selected_server.is_some() {
+                    self.workspace
+                        .steering
+                        .insert(message_id, (mailbox, self.send_scope()));
+                }
                 self.chat.register_reply(task_id, session_id, message_id);
                 self.workspace.replying_to = None;
                 self.workspace.attachments.remove(&session_id);

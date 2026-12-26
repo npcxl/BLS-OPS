@@ -108,6 +108,14 @@ fn parent_dir(path: &str) -> String {
 
 impl DesktopApp {
     pub(crate) fn show_inspector(&mut self, tab: AuxTab, cx: &mut Context<Self>) {
+        // The first visible pane can be restored by config before any tab click.
+        if self.config.ui.right_panel_visible {
+            if let Some(id) = self.chat.current_session {
+                if self.workspace.panels.last(id).is_none() {
+                    self.workspace.panels.show(id, self.aux_tab);
+                }
+            }
+        }
         self.aux_tab = tab;
         self.config.ui.right_panel_visible = true;
         self.persist_config();
@@ -121,6 +129,9 @@ impl DesktopApp {
         }
         if let Some(id) = self.chat.current_session {
             self.workspace.panels.show(id, self.aux_tab);
+        }
+        if self.aux_tab == AuxTab::Monitor {
+            self.sample_tick(cx);
         }
         if self.aux_tab == AuxTab::Logs {
             self.open_logs(cx);
@@ -261,7 +272,11 @@ impl DesktopApp {
             }
         }
         let Some(target) = self.file_target() else {
-            return panel.child(self.files_offline(cx)).into_any_element();
+            return panel
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.files_offline(cx))
+                .into_any_element();
         };
         if files.target != Some(target) {
             return panel

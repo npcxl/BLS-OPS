@@ -7,7 +7,7 @@ use gpui::{div, px, AnyElement, ClickEvent, Context, FontWeight, SharedString};
 use rust_ops_common::events::NoticeLevel;
 use rust_ops_ui::icons::{Icon, MotionIcon};
 use rust_ops_ui::theme::{mono_font, Language, OpsPalette};
-use rust_ops_ui::widgets::{badge, button, caption, dot, h_line, kbd, progress_bar, ButtonKind};
+use rust_ops_ui::widgets::{badge, button, caption, dot, h_line, progress_bar, ButtonKind};
 
 use crate::gpui_app::{AuxTab, DesktopApp};
 use crate::model::{TaskStatus, TaskView};
@@ -21,7 +21,7 @@ impl DesktopApp {
         let lang = self.lang();
         let content: AnyElement = match self.aux_tab {
             AuxTab::Terminal => self.terminal_pane(cx),
-            AuxTab::Monitor => self.monitor_pane(cx),
+            AuxTab::Monitor => self.monitor_pane(width, cx),
             AuxTab::Services => self.services_pane(cx),
             AuxTab::Sql => self.sql_pane(cx),
             AuxTab::Browser => self.browser_pane(cx),
@@ -43,14 +43,23 @@ impl DesktopApp {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(p.content)
-            .rounded_r(px(12.))
+            .bg(
+                if matches!(self.aux_tab, AuxTab::Monitor | AuxTab::Services) {
+                    p.surface2
+                } else {
+                    p.content
+                },
+            )
             .overflow_hidden()
-            .border_l_1()
-            .border_color(p.hairline)
+            .when(!self.workspace.expanded, |el| {
+                el.border_l_1().border_color(p.hairline)
+            })
             .child(
                 div()
-                    .h(px(40.))
+                    .h(px(46.))
+                    .border_b_1()
+                    .border_color(p.hairline)
+                    .bg(p.content)
                     .flex_none()
                     .px(px(5.))
                     .flex()
@@ -111,8 +120,13 @@ impl DesktopApp {
             .child(
                 div()
                     .id(format!(
-                        "aux-scroll-{:?}-{:?}-{}-{}",
+                        "aux-scroll-{:?}-{:?}-{:?}-{}-{}",
                         self.aux_tab,
+                        if self.aux_tab == AuxTab::Services {
+                            self.selected_service()
+                        } else {
+                            None
+                        },
                         self.selected_server,
                         self.workspace.files.scroll_key(),
                         self.workspace.editors.scroll_key(self.file_target())
@@ -122,37 +136,35 @@ impl DesktopApp {
                     .when(
                         !matches!(
                             self.aux_tab,
-                            AuxTab::Logs | AuxTab::Terminal | AuxTab::Browser | AuxTab::Sql
+                            AuxTab::Logs
+                                | AuxTab::Terminal
+                                | AuxTab::Browser
+                                | AuxTab::Sql
+                                | AuxTab::Monitor
                         ),
                         |el| el.overflow_y_scroll(),
                     )
                     .when(
-                        self.aux_tab != AuxTab::Files
-                            || self.file_target().is_none()
-                            || self.workspace.files.preview.is_some(),
-                        |b| b.p(px(12.)),
+                        self.aux_tab != AuxTab::Monitor
+                            && (self.aux_tab != AuxTab::Files
+                                || self.file_target().is_none()
+                                || self.workspace.files.preview.is_some()),
+                        |b| {
+                            b.p(px(if self.aux_tab == AuxTab::Services {
+                                16.
+                            } else {
+                                12.
+                            }))
+                        },
                     )
                     .flex()
                     .flex_col()
                     .gap(px(10.))
                     .child(content),
             )
-            .child(
-                div()
-                    .id("resize-right-panel")
-                    .when(self.workspace.expanded, |el| el.invisible())
-                    .absolute()
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .left(px(-2.))
-                    .w(px(4.))
-                    .cursor_col_resize()
-                    .hover(move |s| s.bg(p.line_strong))
-                    .on_drag(
-                        crate::gpui_views::ResizeDrag::RightPanel,
-                        |_, _, _window, cx| cx.new(|_| crate::gpui_views::ResizeGhost),
-                    ),
-            )
+            .when_some(self.connection_strip(true, cx), |pane, row| {
+                pane.child(div().flex_none().px(px(12.)).pb(px(6.)).child(row))
+            })
             .into_any_element()
     }
 
@@ -437,25 +449,7 @@ impl DesktopApp {
         column = column
             .child(h_line(p.hairline))
             .child(caption(p, lang.pick("快捷键", "Shortcuts")));
-        for (keys, zh, en) in [
-            ("cmd-shift-p", "命令面板", "Command palette"),
-            ("cmd-n", "新建对话", "New chat"),
-            ("cmd-b", "切换侧边栏", "Toggle sidebar"),
-            ("cmd-shift-b", "切换辅助面板", "Toggle auxiliary panel"),
-            ("cmd-1", "任务面板", "Tasks panel"),
-            ("cmd-2", "服务器面板", "Server panel"),
-            ("cmd-3", "系统面板", "System panel"),
-            ("cmd-l", "聚焦输入框", "Focus composer"),
-            ("cmd-,", "打开设置", "Open settings"),
-            ("enter", "发送消息", "Send message"),
-            ("escape", "关闭弹层", "Close overlay"),
-        ] {
-            column = column.child(shortcut_row(
-                p,
-                &rust_ops_ui::theme::shortcut_label(keys),
-                lang.pick(zh, en),
-            ));
-        }
+        column = column.child(shortcut_groups(p, *lang));
         column.child(
             div()
                 .pt(px(4.))
@@ -524,19 +518,97 @@ pub(crate) fn meta_line(p: &OpsPalette, label: &str, value: String) -> gpui::Div
         )
 }
 
-pub(crate) fn shortcut_row(p: &OpsPalette, keys: &str, action: &str) -> gpui::Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.))
-        .child(div().w(px(112.)).flex_none().child(kbd(p, keys.to_owned())))
-        .child(
+pub(crate) fn shortcut_groups(p: &OpsPalette, lang: Language) -> gpui::Div {
+    let mut column = div().w_full().flex().flex_col().gap(px(14.));
+    for (title, rows) in [
+        (
+            lang.pick("常用", "General"),
+            &[
+                ("cmd-shift-p", "命令面板", "Command palette"),
+                ("cmd-n", "新建对话", "New chat"),
+                ("cmd-,", "打开设置", "Open settings"),
+                ("escape", "关闭弹层", "Close overlay"),
+            ][..],
+        ),
+        (
+            lang.pick("对话", "Chat"),
+            &[
+                ("cmd-l", "聚焦输入框", "Focus composer"),
+                ("enter", "发送消息", "Send message"),
+                ("shift-enter", "插入换行", "Insert line break"),
+            ][..],
+        ),
+        (
+            lang.pick("工作区", "Workspace"),
+            &[
+                ("cmd-b", "切换侧边栏", "Toggle sidebar"),
+                ("cmd-shift-b", "切换辅助面板", "Toggle auxiliary panel"),
+                ("cmd-1", "后台任务", "Background tasks"),
+                ("cmd-2", "服务器详情", "Server details"),
+                ("cmd-3", "系统信息", "System information"),
+            ][..],
+        ),
+    ] {
+        let mut group = div().flex().flex_col().w_full().flex_none().child(
             div()
-                .text_size(p.text(11.5))
-                .text_color(p.fg_muted)
-                .child(action.to_owned()),
-        )
+                .pb(px(4.))
+                .text_size(p.text(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        );
+        for &(key, zh, en) in rows {
+            let keys = rust_ops_ui::theme::shortcut_label(key);
+            let caps = keys.split('+').map(|k| {
+                let label = match k {
+                    "ENTER" => "Enter",
+                    "ESCAPE" => "Esc",
+                    _ => k,
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(25.))
+                    .h(p.text(24.))
+                    .px(px(7.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.surface2)
+                    .text_size(p.text(12.))
+                    .text_color(p.fg)
+                    .child(label.to_owned())
+            });
+            group = group.child(
+                div()
+                    .w_full()
+                    .min_h(p.text(38.))
+                    .py(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .border_b_1()
+                    .border_color(p.hairline)
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .flex_1()
+                            .text_size(p.text(13.))
+                            .child(lang.pick(zh, en)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .items_center()
+                            .children(caps),
+                    ),
+            );
+        }
+        column = column.child(group);
+    }
+    column
 }
 
 impl AuxTab {

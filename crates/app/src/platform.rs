@@ -37,6 +37,33 @@ pub fn configure_platform() {
     }
 }
 
+/// Only accept the GPUI window receiving this click. A native picker or
+/// another application window must never be pinned by mistake.
+#[cfg(windows)]
+pub(crate) fn toggle_window_pin(window: &gpui::Window) -> Option<bool> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winsafe::{co, HwndPlace, HWND, POINT, SIZE};
+    let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        return None;
+    };
+    let hwnd = HWND::GetActiveWindow().filter(|h| h.ptr() as isize == raw.hwnd.get())?;
+    let pinned = hwnd.style_ex().has(co::WS_EX::TOPMOST);
+    let position = if pinned {
+        co::HWND_PLACE::NOTOPMOST
+    } else {
+        co::HWND_PLACE::TOPMOST
+    };
+    hwnd.SetWindowPos(
+        HwndPlace::Place(position),
+        POINT::default(),
+        SIZE::default(),
+        co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOACTIVATE,
+    )
+    .ok()?;
+    let current = hwnd.style_ex().has(co::WS_EX::TOPMOST);
+    (pinned != current).then_some(current)
+}
+
 fn titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
         title: Some(SharedString::from(WINDOW_TITLE)),
@@ -45,7 +72,8 @@ fn titlebar_options() -> TitlebarOptions {
     }
 }
 
-/// Builds GPUI window options from persisted geometry.
+/// Windows uses the saved position to pick a display, then opens at the
+/// original Work size. Other hosts keep their normal restore behavior.
 pub fn window_options(state: &WindowState, cx: &mut App) -> WindowOptions {
     let state = state.clone().sanitize();
     let window_size = size(px(state.width), px(state.height));
@@ -58,15 +86,37 @@ pub fn window_options(state: &WindowState, cx: &mut App) -> WindowOptions {
         .into_iter()
         .find(|d| d.bounds().contains(&bounds.center()))
         .or_else(|| cx.primary_display());
-    let bounds = display
-        .as_ref()
-        .map_or(bounds, |d| fit_window(bounds, d.visible_bounds()));
-    WindowOptions {
-        window_bounds: Some(if state.maximized {
+    let work = display.as_ref().map(|d| d.visible_bounds());
+    let placement = if cfg!(windows) {
+        let initial = work
+            .filter(|w| w.size.width > px(0.) && w.size.height > px(0.))
+            .map(work_startup_bounds)
+            .unwrap_or_else(|| {
+                Bounds::centered(
+                    None,
+                    size(
+                        px(crate::config::DEFAULT_WIDTH),
+                        px(crate::config::DEFAULT_HEIGHT),
+                    ),
+                    cx,
+                )
+            });
+        WindowBounds::Windowed(initial)
+    } else {
+        let bounds = work.map_or(bounds, |work| fit_window(bounds, work));
+        if state.maximized {
             WindowBounds::Maximized(bounds)
         } else {
             WindowBounds::Windowed(bounds)
-        }),
+        }
+    };
+    WindowOptions {
+        window_bounds: Some(placement),
+        display_id: if cfg!(windows) {
+            display.map(|d| d.id())
+        } else {
+            None
+        },
         titlebar: Some(titlebar_options()),
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
         focus: true,
@@ -76,6 +126,17 @@ pub fn window_options(state: &WindowState, cx: &mut App) -> WindowOptions {
         app_id: Some(APP_ID.to_owned()),
         ..Default::default()
     }
+}
+
+// Match the Tauri main window before its first frame. GPUI has already
+// converted the monitor work area to logical pixels and excluded the taskbar.
+fn work_startup_bounds(work: Bounds<Pixels>) -> Bounds<Pixels> {
+    use crate::config::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+    let width = (work.size.width - px(32.)).clamp(px(MIN_WIDTH), px(DEFAULT_WIDTH));
+    let height = (work.size.height - px(32.)).clamp(px(MIN_HEIGHT), px(DEFAULT_HEIGHT));
+    let x = work.left() + ((work.size.width - width) * 0.5).max(px(0.));
+    let y = work.top() + ((work.size.height - height) * 0.5).max(px(0.));
+    Bounds::new(point(x, y), size(width, height))
 }
 
 // Restore on the saved monitor, or return to the primary display if it was
@@ -152,6 +213,27 @@ pub fn state_from_bounds(bounds: Bounds<Pixels>, previous: &WindowState) -> Wind
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn work_starts_centered_at_the_original_logical_size() {
+        let work = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.)));
+        let initial = work_startup_bounds(work);
+        assert_eq!(initial.size, size(px(1440.), px(820.)));
+        assert_eq!(initial.origin, point(px(240.), px(110.)));
+        assert_eq!(WindowState::default().width, 1440.);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn work_fits_the_logical_desktop_on_smaller_or_scaled_displays() {
+        let work = Bounds::new(point(px(-1280.), px(40.)), size(px(1280.), px(680.)));
+        let initial = work_startup_bounds(work);
+        assert_eq!(initial.size, size(px(1248.), px(648.)));
+        assert_eq!(initial.origin, point(px(-1264.), px(56.)));
+        let small = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(640.)));
+        assert_eq!(work_startup_bounds(small).size, size(px(980.), px(620.)));
+    }
+
     #[test]
     fn restore_inside_work_area_without_drift_or_loss_of_negative_monitor_coordinates() {
         let work = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1040.)));

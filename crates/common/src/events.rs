@@ -95,9 +95,23 @@ pub enum AgentToolStatus {
     Unapproved,
 }
 
+/// Execution context recorded at the start of a call, absent in older histories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepContext {
+    /// Bound host, never derived from the text of a command.
+    pub server: ServerId,
+    /// Model request that initiated this batch.
+    pub batch: usize,
+    /// A single unambiguous active phase in the last accepted plan.
+    pub phase: Option<(usize, String)>,
+}
+
 /// One visible tool execution step inside an assistant reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentToolStep {
+    /// Optional for callers and older history without an explicit task plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<StepContext>,
     /// UTF-8 boundary in the public reply at which execution began.
     #[serde(default)]
     pub content_offset: usize,
@@ -350,6 +364,10 @@ impl AppEvent {
                 session_id,
                 message_id,
                 step: AgentToolStep {
+                    context: step.context.map(|mut c| {
+                        c.phase = c.phase.map(|(i, title)| (i, redact_str(&title)));
+                        c
+                    }),
                     summary: redact_str(&step.summary),
                     output: redact_str(&step.output),
                     ..step

@@ -30,6 +30,7 @@ pub(crate) struct Menu {
     items: Vec<Item>,
     selected: Option<usize>,
     notifications: bool,
+    message: bool,
 }
 impl Menu {
     fn at(point: Point<Pixels>) -> Self {
@@ -38,6 +39,7 @@ impl Menu {
             items: vec![],
             selected: None,
             notifications: false,
+            message: false,
         }
     }
     fn add(
@@ -236,6 +238,80 @@ impl DesktopApp {
         );
         self.show_menu(menu, cx);
     }
+    pub(crate) fn monitor_interval_menu(
+        &mut self,
+        id: ServerId,
+        selected: u64,
+        point: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = Menu::at(point);
+        let l = self.lang();
+        for (seconds, label) in [
+            (5, l.pick("5 秒", "5 sec")),
+            (10, l.pick("10 秒", "10 sec")),
+            (30, l.pick("30 秒", "30 sec")),
+            (60, l.pick("60 秒", "60 sec")),
+        ] {
+            menu.add(
+                Icon::Clock,
+                label,
+                if selected == seconds { "✓" } else { "" },
+                true,
+                move |a, _, cx| a.set_monitor_interval(id, seconds, cx),
+            );
+        }
+        self.show_menu(menu, cx);
+    }
+
+    pub(crate) fn appearance_menu(
+        &mut self,
+        language: bool,
+        point: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        use rust_ops_ui::theme::{Language, ThemeMode};
+        let l = self.lang();
+        let mut menu = Menu::at(gpui::point(
+            point.x - px(14.),
+            px(crate::gpui_chrome::TITLE_HEIGHT - 2.),
+        ));
+        if language {
+            for (value, label) in [(Language::Zh, "简体中文"), (Language::En, "English")] {
+                menu.add(
+                    Icon::Languages,
+                    label,
+                    if l == value { "✓" } else { "" },
+                    true,
+                    move |a, w, cx| a.execute_command(CommandAction::SetLanguage(value), w, cx),
+                );
+            }
+        } else {
+            for (value, icon, label) in [
+                (
+                    ThemeMode::System,
+                    Icon::Display,
+                    l.pick("跟随系统", "System"),
+                ),
+                (ThemeMode::Light, Icon::Sun, l.pick("浅色", "Light")),
+                (ThemeMode::Dark, Icon::Moon, l.pick("深色", "Dark")),
+            ] {
+                menu.add(
+                    icon,
+                    label,
+                    if self.config.ui.theme == value {
+                        "✓"
+                    } else {
+                        ""
+                    },
+                    true,
+                    move |a, w, cx| a.execute_command(CommandAction::SetTheme(value), w, cx),
+                );
+            }
+        }
+        self.show_menu(menu, cx);
+    }
+
     pub(crate) fn access_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         use crate::gpui_app::SettingsTab;
         use rust_ops_agent::PermissionMode;
@@ -401,7 +477,7 @@ impl DesktopApp {
         {
             menu.add(
                 Icon::Plus,
-                l.pick("在此服务器新建任务", "New task here"),
+                l.pick("在此服务器新建对话", "New chat here"),
                 "",
                 true,
                 move |a, w, cx| {
@@ -422,30 +498,27 @@ impl DesktopApp {
     }
 
     pub(crate) fn quote_draft(&self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
-        self.composer.update(cx, |input, cx| {
-            let mut draft = input.text();
-            if !draft.is_empty() {
-                draft.push('\n');
-            }
-            for line in text.lines() {
-                draft.push_str("> ");
-                draft.push_str(line);
-                draft.push('\n');
-            }
-            input.set_text(draft, w, cx);
-        });
-
+        self.composer
+            .update(cx, |input, cx| input.add_quote(text, cx));
         self.focus_composer(w, cx);
     }
 
     pub(crate) fn message_menu(
         &mut self,
-        text: String,
+        selection: String,
+        whole: Rc<str>,
         point: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         let mut menu = Menu::at(point);
         let l = self.lang();
+        menu.message = true;
+        let partial = !selection.is_empty() && !whole.is_empty() && selection != whole.as_ref();
+        let text = if selection.is_empty() {
+            whole.to_string()
+        } else {
+            selection
+        };
         let copy = text.clone();
         menu.add(
             Icon::Copy,
@@ -472,6 +545,15 @@ impl DesktopApp {
                 a.quote_draft(&text, w, cx);
             },
         );
+        if partial {
+            menu.add(
+                Icon::Copy,
+                l.pick("复制整条消息", "Copy full message"),
+                "",
+                true,
+                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(whole.to_string())),
+            );
+        }
         if let Some(url) = link {
             menu.add(
                 Icon::Globe,
@@ -665,6 +747,25 @@ impl DesktopApp {
         let Some(menu) = self.workspace.menu.as_mut() else {
             return;
         };
+        if menu.message
+            && matches!(
+                event.keystroke.key.as_str(),
+                "control" | "ctrl" | "shift" | "alt" | "cmd"
+            )
+        {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if menu.message
+            && event.keystroke.key == "c"
+            && (modifiers.control || modifiers.platform)
+            && !modifiers.alt
+            && !modifiers.shift
+        {
+            self.menu_select(0, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         match event.keystroke.key.as_str() {
             "up" => menu.navigate(false),
             "down" => menu.navigate(true),
@@ -689,7 +790,17 @@ impl DesktopApp {
         let menu = self.workspace.menu.as_ref()?;
         let popup = div()
             .occlude()
-            .w(px(if menu.notifications { 356. } else { 224. }))
+            .w(px(if menu.notifications {
+                386.
+            } else if menu.message {
+                if self.lang() == rust_ops_ui::theme::Language::Zh {
+                    156.
+                } else {
+                    198.
+                }
+            } else {
+                224.
+            }))
             .p(px(5.))
             .rounded(px(11.))
             .border_1()

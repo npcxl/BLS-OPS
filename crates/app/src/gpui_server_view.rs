@@ -205,7 +205,7 @@ impl DesktopApp {
                         .child(if self.server_busy {
                             lang.pick("保存中…", "Saving…").to_owned()
                         } else if self.workspace.create_after_save {
-                            lang.pick("保存并新建任务", "Save and start task")
+                            lang.pick("保存并新建对话", "Save and start chat")
                                 .to_owned()
                         } else {
                             lang.pick("保存", "Save").to_owned()

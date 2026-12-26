@@ -393,12 +393,13 @@ impl ToolExecutor for ServerToolExecutor {
     }
     fn confirm<'a>(
         &'a self,
+        step: rust_ops_common::ids::ToolCallId,
         request: &'a ToolInvocation,
         reason: String,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
             let Some(gate) = &self.gate else { return false };
-            gate.ask(request, reason).await
+            gate.ask(step, request, reason).await
         })
     }
 

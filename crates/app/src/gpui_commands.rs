@@ -92,13 +92,13 @@ pub fn build_commands(
         entry(
             lang,
             CommandAction::NewChat,
-            "新建任务",
+            "新建对话",
             "New chat",
             "选择服务器，或仅对话",
             "Start a new conversation",
             "对话",
             "Chat",
-            "new chat session 新建 会话 对话",
+            "new chat session 新建 会话 对话 新建任务",
             Some("cmd-n"),
         ),
         entry(

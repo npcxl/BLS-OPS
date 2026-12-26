@@ -42,6 +42,7 @@ mod tests {
         let s = store.create_session(w.id, None).unwrap();
         store.append_message(s.id, "user", "检查磁盘", "").unwrap();
         let step = AgentToolStep {
+            context: None,
             step_id: ToolCallId::new(),
             tool: "run_command".into(),
             summary: "检查".into(),

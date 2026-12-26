@@ -108,11 +108,11 @@ pub fn button(p: &OpsPalette, kind: ButtonKind) -> Button {
     let base = div()
         .px(px(10.))
         .py(px(5.))
-        .rounded(px(8.))
-        .text_size(p.text(12.5))
+        .rounded(px(4.))
+        .text_size(p.text(13.))
         .line_height(p.text(18.))
         .justify_center()
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::NORMAL)
         .flex()
         .flex_row()
         .items_center()
@@ -124,9 +124,11 @@ pub fn button(p: &OpsPalette, kind: ButtonKind) -> Button {
             .text_color(p.on_accent)
             .hover(move |s| s.bg(p.accent_hover)),
         ButtonKind::Secondary => base
-            .bg(p.fg.opacity(if p.dark { 0.085 } else { 0.052 }))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.surface1)
             .text_color(p.fg)
-            .hover(move |s| s.bg(p.fg.opacity(if p.dark { 0.15 } else { 0.095 }))),
+            .hover(move |s| s.bg(p.hover)),
         ButtonKind::Ghost => base
             .text_color(p.fg_muted)
             .hover(move |s| s.bg(p.hover).text_color(p.fg)),
@@ -143,8 +145,8 @@ pub fn icon_button(p: &OpsPalette) -> Button {
         div()
             .px(px(7.))
             .py(px(4.))
-            .rounded(px(7.))
-            .text_size(p.text(12.5))
+            .rounded(px(4.))
+            .text_size(p.text(13.))
             .line_height(p.text(18.))
             .text_color(p.fg_muted)
             .flex()
@@ -188,4 +190,15 @@ pub fn progress_bar(p: &OpsPalette, fraction: f32, color: Rgba) -> Div {
         .rounded_full()
         .bg(p.surface3)
         .child(div().h_full().w(relative(clamped)).rounded_full().bg(color))
+}
+
+/// Leading indicator shared by selected navigation items and list rows.
+pub fn selection_bar(p: &OpsPalette) -> Div {
+    div()
+        .absolute()
+        .left(px(0.))
+        .w(px(3.))
+        .h(px(18.))
+        .rounded_full()
+        .bg(p.accent)
 }

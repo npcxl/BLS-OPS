@@ -1,4 +1,4 @@
-//! Rust-OPS design tokens: Codex Desktop-inspired palette, typography and
+//! Work surfaces, Windows system typography and
 //! scaling helpers rendered by GPUI.
 
 use gpui::{px, rgb, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, Pixels, Rgba};
@@ -40,7 +40,7 @@ impl Language {
 
 /// Resolved Rust-OPS palette for light or dark appearance.
 ///
-/// The visual language is intentionally quiet: neutral, slightly warm grays,
+/// The visual language is intentionally quiet: neutral grays,
 /// stable surfaces with hairline borders, and a restrained blue accent used
 /// only for focus, links and primary emphasis.
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +75,7 @@ pub struct OpsPalette {
     pub fg_muted: Rgba,
     /// Subtle text for metadata and captions.
     pub fg_subtle: Rgba,
-    /// Primary action color (near-black in light, near-white in dark).
+    /// Primary action fill, also used for focus and navigation indicators.
     pub accent: Rgba,
     /// Hover color for primary actions.
     pub accent_hover: Rgba,
@@ -125,35 +125,35 @@ impl OpsPalette {
         Self {
             dark: false,
             scale: 1.0,
-            app: rgb(0xf3f4f5),
+            app: rgb(0xeff4f9),
             content: rgb(0xffffff),
             surface1: rgb(0xffffff),
-            surface2: rgb(0xf5f5f5),
-            surface3: rgb(0xebebeb),
-            hover: rgb(0xe9eaeb),
-            active: rgb(0xe2e3e5),
-            line: rgb(0xe4e5e7),
-            line_strong: rgb(0xc9cacd),
+            surface2: rgb(0xf5f7fa),
+            surface3: rgb(0xe9eef3),
+            hover: rgb(0xe6edf4),
+            active: rgb(0xdfe7ef),
+            line: rgb(0xdfe3e8),
+            line_strong: rgb(0xaeb8c2),
             hairline: rgb(0x242527).opacity(0.07),
-            fg: rgb(0x242527),
-            fg_muted: rgb(0x58595c),
-            fg_subtle: rgb(0x737477),
-            accent: rgb(0x232425),
-            accent_hover: rgb(0x373839),
+            fg: rgb(0x1a1a1a),
+            fg_muted: rgb(0x444b53),
+            fg_subtle: rgb(0x606b75),
+            accent: rgb(0x0067c0),
+            accent_hover: rgb(0x005fb1),
             on_accent: rgb(0xffffff),
-            accent_soft: rgb(0xebebee),
-            ai: rgb(0x465bd8),
-            ai_soft: rgb(0xe7ecff),
-            success: rgb(0x15803d),
-            warning: rgb(0xb45309),
-            danger: rgb(0xdc2626),
-            user_bubble: rgb(0xffffff),
-            user_border: rgb(0x242527).opacity(0.07),
-            code_bg: rgb(0xf7f7f8),
+            accent_soft: rgb(0xe5effa),
+            ai: rgb(0x005fb8),
+            ai_soft: rgb(0xeaf3fc),
+            success: rgb(0x10713a),
+            warning: rgb(0x975600),
+            danger: rgb(0xc42b1c),
+            user_bubble: rgb(0xedf4fc),
+            user_border: rgb(0xdbe9f9),
+            code_bg: rgb(0xf5f7fa),
             code_inline: rgb(0x242527).opacity(0.06),
             overlay: rgb(0x111114).opacity(0.34),
-            selection: rgb(0x465bd8).opacity(0.20),
-            focus_ring: rgb(0x465bd8).opacity(0.55),
+            selection: rgb(0x0078d4).opacity(0.21),
+            focus_ring: rgb(0x0067c0),
             syn_keyword: rgb(0x7c3aed),
             syn_string: rgb(0x15803d),
             syn_comment: rgb(0x7a7c84),
@@ -162,40 +162,40 @@ impl OpsPalette {
         }
     }
 
-    /// Dark theme: Codex-style near-black conversation with quiet gray surfaces.
+    /// Dark theme: charcoal conversation with quiet gray surfaces.
     pub fn dark() -> Self {
         Self {
             dark: true,
             scale: 1.0,
-            app: rgb(0x13151b),
-            content: rgb(0x191c23),
-            surface1: rgb(0x21252e),
-            surface2: rgb(0x272c37),
-            surface3: rgb(0x303744),
-            hover: rgb(0x252a35),
-            active: rgb(0x30394c),
-            line: rgb(0x303643),
-            line_strong: rgb(0x465067),
+            app: rgb(0x1c2025),
+            content: rgb(0x24272c),
+            surface1: rgb(0x2d3137),
+            surface2: rgb(0x343940),
+            surface3: rgb(0x3b4149),
+            hover: rgb(0x30363d),
+            active: rgb(0x383f47),
+            line: rgb(0x41464e),
+            line_strong: rgb(0x687581),
             hairline: rgb(0xffffff).opacity(0.07),
-            fg: rgb(0xeff2f8),
-            fg_muted: rgb(0xb6bfce),
-            fg_subtle: rgb(0x94a1b6),
-            accent: rgb(0xf0f0f2),
-            accent_hover: rgb(0xd8d8dc),
-            on_accent: rgb(0x121214),
-            accent_soft: rgb(0x2b2c31),
-            ai: rgb(0x98aaff),
-            ai_soft: rgb(0x2b3557),
-            success: rgb(0x3fcc7c),
-            warning: rgb(0xf0b34a),
-            danger: rgb(0xf26b62),
-            user_bubble: rgb(0x272c37),
-            user_border: rgb(0xffffff).opacity(0.08),
-            code_bg: rgb(0x111214),
+            fg: rgb(0xf8f9fb),
+            fg_muted: rgb(0xd4dae0),
+            fg_subtle: rgb(0xabb4be),
+            accent: rgb(0x60cdff),
+            accent_hover: rgb(0x99e0ff),
+            on_accent: rgb(0x0b202b),
+            accent_soft: rgb(0x223f52),
+            ai: rgb(0x76d5ff),
+            ai_soft: rgb(0x263e4e),
+            success: rgb(0x67db94),
+            warning: rgb(0xffbf71),
+            danger: rgb(0xff9999),
+            user_bubble: rgb(0x253e51),
+            user_border: rgb(0x355569),
+            code_bg: rgb(0x1e2126),
             code_inline: rgb(0xffffff).opacity(0.08),
             overlay: rgb(0x000000).opacity(0.55),
-            selection: rgb(0x98aaff).opacity(0.26),
-            focus_ring: rgb(0x98aaff).opacity(0.60),
+            selection: rgb(0x60cdff).opacity(0.21),
+            focus_ring: rgb(0x60cdff),
             syn_keyword: rgb(0xc4a1ff),
             syn_string: rgb(0x7ddba0),
             syn_comment: rgb(0x7c7f87),
@@ -260,11 +260,27 @@ pub fn contrast_ratio(first: Rgba, second: Rgba) -> f32 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
+#[cfg(windows)]
+static WINDOWS_TEXT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Resolve locally installed fonts once, before any cached text layouts.
+#[cfg(windows)]
+pub fn init_windows_fonts(cx: &gpui::App) {
+    let names = cx.text_system().all_font_names();
+    let available = |name: &&str| names.iter().any(|n| n == *name);
+    let family = ["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"]
+        .into_iter()
+        .find(available)
+        .unwrap_or("Segoe UI");
+    let _ = WINDOWS_TEXT.set(family);
+    crate::icons::init_symbols(&names);
+}
+
 /// Primary UI font family for the host platform.
 pub fn font_family() -> &'static str {
     #[cfg(target_os = "windows")]
     {
-        "Segoe UI"
+        WINDOWS_TEXT.get().copied().unwrap_or("Segoe UI")
     }
     #[cfg(target_os = "macos")]
     {

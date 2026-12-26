@@ -24,6 +24,7 @@ pub const CHAT_TASK_TITLE: &str = "AI 对话";
 /// permanently bound to this stable server id.
 #[derive(Clone)]
 pub struct ServerBinding {
+    pub(crate) mailbox: crate::gpui_chat::steering::Mailbox,
     pub access: PermissionMode,
     pub gate: crate::approval::Gate,
     /// Shared server backend.
@@ -154,7 +155,7 @@ async fn run_chat(
         Ok(Some(_)) => return Err(reject("模型连接配置已变化，请重新选择模型。".into())),
         Ok(None) => {
             return Err(reject(
-                "还没有配置 AI 模型，请先在“设置 → 模型”中配置模型提供商".to_owned(),
+                "还没有配置 AI 模型，请在「模型与供应商」中添加。".to_owned(),
             ));
         }
         Err(error) => {
@@ -300,6 +301,8 @@ fn finish_success(
 }
 
 struct ChatAgentObserver<'a> {
+    phase: rust_ops_common::events::StepContext,
+    mailbox: crate::gpui_chat::steering::Mailbox,
     ctx: &'a TaskContext,
     session_id: SessionId,
     message_id: MessageId,
@@ -309,7 +312,11 @@ struct ChatAgentObserver<'a> {
 }
 
 impl AgentObserver for ChatAgentObserver<'_> {
+    fn take_supplements(&mut self) -> Vec<String> {
+        self.mailbox.receive()
+    }
     fn on_context(&mut self, tokens: usize, compacted: bool) {
+        self.phase.batch += 1;
         self.ctx.publish(AppEvent::ChatContext {
             session_id: self.session_id,
             message_id: self.message_id,
@@ -331,6 +338,20 @@ impl AgentObserver for ChatAgentObserver<'_> {
         step.content_offset = self.accumulated.trim_start().len();
         step.summary = rust_ops_common::redact::redact_str(&step.summary);
         step.output = rust_ops_common::redact::redact_str(&step.output);
+        if step.tool == rust_ops_agent::plan::NAME
+            && step.status == rust_ops_common::events::AgentToolStatus::Succeeded
+        {
+            self.phase.phase = rust_ops_agent::plan::Plan::parse(&step.output).and_then(|plan| {
+                let mut active = plan
+                    .phases
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.status == rust_ops_agent::plan::Status::InProgress);
+                let (i, p) = active.next()?;
+                active.next().is_none().then_some((i, p.title))
+            });
+        }
+        step.context = Some(self.phase.clone());
         if step.status == rust_ops_common::events::AgentToolStatus::Running {
             self.started
                 .entry(step.step_id)
@@ -344,6 +365,9 @@ impl AgentObserver for ChatAgentObserver<'_> {
             .find(|item| item.step_id == step.step_id)
         {
             step.content_offset = existing.content_offset;
+            if step.tool != rust_ops_agent::plan::NAME {
+                step.context = existing.context.clone();
+            }
             *existing = step.clone();
         } else {
             self.steps.push(step.clone());
@@ -377,6 +401,12 @@ async fn run_agent_reply(
         executor.environment_summary()
     );
     let mut observer = ChatAgentObserver {
+        phase: rust_ops_common::events::StepContext {
+            server: binding.server_id,
+            batch: 0,
+            phase: None,
+        },
+        mailbox: binding.mailbox,
         ctx: &ctx,
         session_id,
         message_id,

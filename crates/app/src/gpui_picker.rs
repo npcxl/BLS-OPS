@@ -130,7 +130,7 @@ impl DesktopApp {
                 .gap(px(12.))
                 .px(px(12.))
                 .py(px(9.))
-                .rounded(px(9.))
+                .rounded(px(5.))
                 .cursor_pointer()
                 .when(selected, |el| el.bg(p.accent_soft))
                 .hover(move |s| s.bg(p.fg.opacity(if selected { 0.105 } else { 0.055 })))
@@ -318,7 +318,7 @@ impl DesktopApp {
                                         .id("new-on-server")
                                         .motion_icon(Icon::Plus, 16., p.icon())
                                         .child(
-                                            l.pick("在此服务器新建任务", "New task on this server"),
+                                            l.pick("在此服务器新建对话", "New chat on this server"),
                                         )
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, w, cx| {
@@ -413,7 +413,7 @@ impl DesktopApp {
                 div()
                     .occlude()
                     .w(px(490.))
-                    .rounded(px(16.))
+                    .rounded(px(8.))
                     .bg(p.surface1)
                     .p(px(20.))
                     .shadow_lg()

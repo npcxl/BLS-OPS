@@ -228,7 +228,7 @@ impl DesktopApp {
         let p = self.palette();
         let state = &self.workspace.mcp;
         let setup = &state.setup;
-        let mut body = div().flex().flex_col().gap(px(10.));
+        let mut body = div().w_full().flex().flex_col().gap(px(10.));
         for s in &state.local {
             let mut row = div()
                 .flex()
@@ -284,46 +284,89 @@ impl DesktopApp {
                     let enabled = t.enabled;
                     let name = t.name.clone();
                     row = row.child(
-                        button(&p, ButtonKind::Secondary)
-                            .id(format!("tool-{id}-{name}"))
-                            .child(format!("{}  {name}", if enabled { "✓" } else { "○" }))
-                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                a.update_connection(
-                                    "toggle",
-                                    id.clone(),
-                                    Some((name.clone(), !enabled)),
-                                    cx,
-                                )
-                            })),
+                        div().flex().child(
+                            button(&p, ButtonKind::Secondary)
+                                .id(format!("tool-{id}-{name}"))
+                                .child(format!("{}  {name}", if enabled { "✓" } else { "○" }))
+                                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                    a.update_connection(
+                                        "toggle",
+                                        id.clone(),
+                                        Some((name.clone(), !enabled)),
+                                        cx,
+                                    )
+                                })),
+                        ),
                     );
                 }
             }
             body = body.child(row)
         }
-        body=body.child(div().mt(px(9.)).child("添加 MCP 连接"))
-            .child(div().text_size(p.text(12.)).text_color(p.fg_muted).child("保存并检测会访问该服务或启动本地程序。仅填写信任的地址，参数和地址请勿包含密钥。工具在 Work 对话中按需检索，每次调用前需要确认。"));
-        for input in [&setup.name, &setup.address, &setup.args] {
+        let l = self.lang();
+        body=body.child(div().mt(px(10.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(l.pick("添加 MCP 连接","Add MCP connection")))
+            .child(div().text_size(p.text(12.)).line_height(p.text(19.)).text_color(p.fg_muted)
+                .child(l.pick("保存并检测会访问服务或启动本地程序。请使用可信地址，地址和参数中请勿包含密钥。工具按需检索，调用前需确认。",
+                    "Testing contacts the server or starts a local program. Only use trusted endpoints and keep secrets out of addresses and arguments. Tool use requires confirmation.")));
+        for (label, input) in [
+            (l.pick("连接名称", "Name"), &setup.name),
+            (
+                l.pick("服务地址或程序路径", "URL or executable"),
+                &setup.address,
+            ),
+            (
+                l.pick("启动参数（可选）", "Arguments (optional)"),
+                &setup.args,
+            ),
+        ] {
             body = body.child(
                 div()
-                    .bg(p.hover)
-                    .rounded_md()
-                    .p(px(9.))
-                    .child(input.clone()),
-            )
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(div().text_size(p.text(13.)).child(label))
+                    .child(
+                        div()
+                            .bg(p.surface1)
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(p.line)
+                            .px(px(10.))
+                            .py(px(8.))
+                            .child(input.clone()),
+                    ),
+            );
         }
         body.child(
-            button(&p, ButtonKind::Primary)
-                .id("mcp-add-native")
-                .child(if setup.busy {
-                    "处理中…"
-                } else {
-                    "保存并检测"
-                })
-                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                    a.update_connection("add", String::new(), None, cx)
-                })),
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .pt(px(4.))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .text_size(p.text(12.))
+                        .text_color(p.fg_muted)
+                        .when_some(setup.message.clone(), |el, msg| el.child(msg)),
+                )
+                .child(
+                    button(&p, ButtonKind::Primary)
+                        .id("mcp-add-native")
+                        .flex_none()
+                        .child(if setup.busy {
+                            l.pick("处理中…", "Working…")
+                        } else {
+                            l.pick("保存并检测", "Save & test")
+                        })
+                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                            a.update_connection("add", String::new(), None, cx)
+                        })),
+                ),
         )
-        .when_some(setup.message.clone(), |el, msg| el.child(msg))
         .into_any_element()
     }
 }

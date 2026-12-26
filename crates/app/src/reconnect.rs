@@ -286,19 +286,58 @@ impl DesktopApp {
                 || matches!(self.server_states.get(&id), Some(State::Connecting))
         })
     }
+    /// Only a live directory tab can carry the connection controls instead of chat.
+    fn offline_files_visible(&self, id: ServerId) -> bool {
+        self.config.ui.right_panel_visible
+            && self.aux_tab == crate::gpui_app::AuxTab::Files
+            && self.servers.iter().any(|s| s.id == id)
+            && self
+                .chat
+                .current_session
+                .is_some_and(|s| !self.workspace.editors.showing_editor((s, id)))
+    }
+
+    pub(crate) fn needs_ssh_setup(&self, id: ServerId) -> bool {
+        self.servers.iter().find(|s| s.id == id).is_some_and(|s| {
+            s.credential_type == "none"
+                && s.credential_ref.as_deref() != Some(crate::legacy::IMPORTED)
+        })
+    }
+
     pub(crate) fn reconnect_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.connection_strip(false, cx)
+    }
+
+    // Pin offline actions to the visible snapshot. Switching Files → Services
+    // should not add another row above the composer or shift the transcript.
+    pub(crate) fn connection_strip(&self, panel: bool, cx: &mut Context<Self>) -> Option<Div> {
         let id = self.selected_server?;
+        let in_services = self.config.ui.right_panel_visible
+            && self.aux_tab == crate::gpui_app::AuxTab::Services
+            && self.workspace.service_preview.is_some()
+            && !self.workspace.native.health.pending.contains_key(&id)
+            && matches!(
+                self.server_states.get(&id),
+                None | Some(State::Failed { .. } | State::Disconnected)
+            );
+        if panel != in_services {
+            return None;
+        }
         let p = self.palette();
         let l = self.lang();
         let row = div()
             .w_full()
+            .min_w(px(0.))
+            .mb(px(6.))
+            .rounded(px(10.))
+            .bg(p.surface2)
             .flex()
             .flex_wrap()
             .gap(px(8.))
             .items_center()
             .text_size(p.text(12.))
             .text_color(p.fg_muted)
-            .py(px(9.))
+            .py(px(5.))
             .px(px(11.));
         if self.workspace.native.health.pending.contains_key(&id) {
             return Some(
@@ -360,6 +399,26 @@ impl DesktopApp {
                                 a.show_inspector(crate::gpui_app::AuxTab::Server, cx)
                             })),
                     ),
+            ),
+            State::Failed { .. } | State::Disconnected if self.offline_files_visible(id) => None,
+            State::Failed { .. } | State::Disconnected if self.needs_ssh_setup(id) => Some(
+                row.child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
+                        .child(l.pick("未配置 SSH 凭据", "SSH credentials required")),
+                )
+                .child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("setup-credential")
+                        .child(l.pick("配置连接", "Set up connection"))
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            if a.selected_server == Some(id) {
+                                a.edit_server(id, w, cx)
+                            }
+                        })),
+                ),
             ),
             State::Failed { .. } | State::Disconnected => Some(
                 row.child(div().flex_1().min_w(px(0.)).truncate().child(

@@ -1,5 +1,5 @@
 //! Full-workspace pages use the same two columns as the Extreme task picker and settings.
-use crate::{gpui_app::DesktopApp, gpui_panels::meta_line, gpui_picker::Picker};
+use crate::{gpui_app::DesktopApp, gpui_picker::Picker};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, FontWeight, Window};
 use rust_ops_ui::{
     icons::{Icon, MotionIcon},
@@ -14,14 +14,14 @@ pub(crate) fn page_navigation(p: &OpsPalette, heading: &str) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .px(px(12.))
-        .py(px(25.))
-        .bg(p.fg.opacity(0.026))
+        .pr(px(9.))
+        .pt(px(12.))
+        .pb(px(4.))
         .child(
             div()
                 .px(px(12.))
-                .mb(px(20.))
-                .text_size(p.text(20.))
+                .mb(px(14.))
+                .text_size(p.text(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(heading.to_owned()),
         )
@@ -40,15 +40,17 @@ pub(crate) fn page_link(
         .min_h(px(38.))
         .px(px(12.))
         .py(px(9.))
-        .rounded(px(7.))
+        .rounded(px(5.))
         .flex()
         .items_center()
         .gap(px(10.))
-        .text_size(p.text(13.))
+        .text_size(p.text(14.))
         .cursor_pointer()
         .text_color(if active { p.fg } else { p.fg_muted })
         .when(active, |b| {
-            b.bg(p.fg.opacity(0.085)).font_weight(FontWeight::MEDIUM)
+            b.relative()
+                .bg(p.active)
+                .child(rust_ops_ui::widgets::selection_bar(p))
         })
         .hover(move |s| s.bg(p.fg.opacity(if active { 0.105 } else { 0.055 })))
         .motion_icon(icon, 15., p.nav_icon(active))
@@ -58,8 +60,7 @@ pub(crate) fn page_header(p: &OpsPalette, title: &str) -> Div {
     div()
         .w_full()
         .flex_none()
-        .px(px(28.))
-        .h(px(70.))
+        .h(px(78.))
         .flex()
         .items_center()
         .justify_between()
@@ -91,10 +92,7 @@ impl DesktopApp {
         let adding = self.workspace.create_after_save;
         let query = self.workspace.input.read(cx).text().trim().to_lowercase();
         // Filtering only affects the list. Never bind the old conversation to a preview target.
-        let selected = self
-            .servers
-            .iter()
-            .find(|s| Some(s.id) == self.workspace.task_target);
+        let mut selected = None;
         let mut list = div()
             .id("task-servers")
             .mt(px(8.))
@@ -116,6 +114,9 @@ impl DesktopApp {
                 continue;
             }
             any = true;
+            if self.workspace.task_target == Some(id) {
+                selected = Some(server);
+            }
             list = list.child(
                 page_link(
                     format!("task-server-{id}"),
@@ -134,7 +135,7 @@ impl DesktopApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(p.text(11.))
+                                .text_size(p.text(12.))
                                 .text_color(p.fg_subtle)
                                 .child(address),
                         ),
@@ -176,7 +177,7 @@ impl DesktopApp {
                     .flex_none()
                     .px(px(10.))
                     .h(px(35.))
-                    .rounded(px(7.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .hover(move |d| d.bg(p.hover))
                     .child(profile.badge(&p))
@@ -210,11 +211,11 @@ impl DesktopApp {
                     .gap(px(8.))
                     .h(px(34.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(px(5.))
                     .border_1()
                     .border_color(p.line)
                     .bg(p.content)
-                    .child(Icon::Search.tinted(15., p.fg_subtle))
+                    .child(Icon::Search.symbol(14., p.fg_subtle))
                     .child(
                         div()
                             .flex_1()
@@ -246,7 +247,7 @@ impl DesktopApp {
             if adding {
                 l.pick("添加服务器", "Add server")
             } else {
-                l.pick("新建任务", "New task")
+                l.pick("新建对话", "New chat")
             },
         )
         .child(
@@ -260,6 +261,12 @@ impl DesktopApp {
             div()
                 .w_full()
                 .max_w(px(720.))
+                .flex_none()
+                .bg(p.surface1)
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.line)
+                .p(px(20.))
                 .flex()
                 .flex_col()
                 .gap(px(12.))
@@ -270,41 +277,94 @@ impl DesktopApp {
                 .into_any_element()
         } else if let Some(server) = selected {
             let id = server.id;
+            let field = |name: &'static str, value: String| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(20.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(p.hairline)
+                    .child(div().w(px(108.)).text_color(p.fg_muted).child(name))
+                    .child(div().flex_1().min_w(px(0.)).child(value))
+            };
             div()
                 .w_full()
                 .max_w(px(720.))
-                .flex()
-                .flex_col()
-                .gap(px(15.))
+                .flex_none()
+                .text_size(p.text(14.))
+                .rounded(px(8.))
+                .bg(p.surface1)
+                .border_1()
+                .border_color(p.line)
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(p.text(15.))
-                        .child(server.name.clone()),
+                        .px(px(24.))
+                        .pt(px(24.))
+                        .pb(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(14.))
+                                .mb(px(20.))
+                                .child(
+                                    div()
+                                        .size(px(42.))
+                                        .rounded(px(8.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(p.ai_soft)
+                                        .child(Icon::Server.tinted(22., p.ai)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(p.text(18.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(server.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .mt(px(3.))
+                                                .text_size(p.text(13.))
+                                                .text_color(p.fg_muted)
+                                                .child(l.pick(
+                                                    "使用此服务器开始新对话",
+                                                    "Start a chat with this server",
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(field(l.pick("主机", "Host"), server.host.clone()))
+                        .child(field(l.pick("端口", "Port"), server.port.to_string()))
+                        .child(field(l.pick("用户名", "Username"), server.username.clone())),
                 )
-                .child(meta_line(&p, l.pick("主机", "Host"), server.host.clone()))
-                .child(meta_line(
-                    &p,
-                    l.pick("端口", "Port"),
-                    server.port.to_string(),
-                ))
-                .child(meta_line(
-                    &p,
-                    l.pick("用户名", "Username"),
-                    server.username.clone(),
-                ))
                 .child(
-                    div().flex().justify_end().child(
-                        button(&p, ButtonKind::Primary)
-                            .id("task-start")
-                            .child(l.pick("新建任务", "New task"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                                if this.servers.iter().any(|s| s.id == id) {
-                                    this.close_picker(w, cx);
-                                    this.create_task(Some(id), w, cx);
-                                }
-                            })),
-                    ),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .p(px(16.))
+                        .child(
+                            button(&p, ButtonKind::Primary)
+                                .id("task-start")
+                                .px(px(22.))
+                                .min_h(px(32.))
+                                .child(l.pick("开始对话", "Start chat"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                    if this.servers.iter().any(|s| s.id == id) {
+                                        this.close_picker(w, cx);
+                                        this.create_task(Some(id), w, cx);
+                                    }
+                                })),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -321,7 +381,11 @@ impl DesktopApp {
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(p.text(17.))
-                        .child(l.pick("选择服务器", "Choose a server")),
+                        .child(if query.is_empty() || any {
+                            l.pick("选择服务器", "Choose a server")
+                        } else {
+                            l.pick("没有匹配的连接", "No matching connections")
+                        }),
                 )
                 .child(
                     button(&p, ButtonKind::Secondary)
@@ -344,15 +408,23 @@ impl DesktopApp {
                     .min_w(px(0.))
                     .flex()
                     .flex_col()
-                    .child(head)
+                    .bg(p.surface2)
+                    .rounded_tl(px(8.))
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(p.line)
                     .child(
                         div()
                             .id(if adding { "task-form" } else { "task-details" })
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
-                            .px(px(28.))
+                            .px(px(24.))
                             .pb(px(24.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(div().w_full().max_w(px(720.)).flex_none().child(head))
                             .child(content),
                     ),
             )

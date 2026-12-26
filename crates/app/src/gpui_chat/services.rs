@@ -4,7 +4,7 @@ use super::*;
 use crate::resources::{Observed, Snapshot};
 use gpui::Div;
 use rust_ops_common::ids::ToolCallId;
-use rust_ops_ui::theme::mono_font;
+
 pub(super) fn from_step(s: &AgentToolStep) -> Option<(ToolCallId, Snapshot)> {
     if s.status != AgentToolStatus::Succeeded || s.tool != "service_snapshot" {
         return None;
@@ -16,7 +16,7 @@ pub(super) fn from_step(s: &AgentToolStep) -> Option<(ToolCallId, Snapshot)> {
     Some((s.step_id, data))
 }
 
-fn kind_label(kind: &str) -> &str {
+pub(super) fn kind_label(kind: &str) -> &str {
     match kind {
         "docker" | "container" => "Docker",
         "compose" => "Compose",
@@ -47,7 +47,15 @@ fn state_label(state: &str, l: Language) -> &str {
     }
 }
 
-const PAGE: usize = 5;
+const PREVIEW: usize = 6;
+fn shown(count: usize, expanded: bool) -> usize {
+    if expanded {
+        count
+    } else {
+        count.min(PREVIEW)
+    }
+}
+
 fn matches_text(item: &Observed, query: &str, lang: Language) -> bool {
     if query.is_empty() {
         return true;
@@ -64,14 +72,52 @@ fn matches_text(item: &Observed, query: &str, lang: Language) -> bool {
     .to_lowercase();
     query.split_whitespace().all(|word| fields.contains(word))
 }
-fn matches_filter(item: &Observed, filter: &str) -> bool {
-    match filter {
-        "" => true,
-        "!issues" => item.attention(),
-        "!stopped" => item.stopped(),
-        kind => kind_label(&item.kind) == kind,
+fn state_group(item: &Observed) -> &'static str {
+    match item.display_state() {
+        "running" | "active" => "!running",
+        "enabled" => "!enabled",
+        "restarting" => "!restarting",
+        "failed" | "unhealthy" | "degraded" | "error" | "dead" | "stopped" | "inactive"
+        | "disabled" | "exited" => "!issues",
+        _ => "!other",
     }
 }
+
+pub(super) fn state_badge(p: &OpsPalette, item: &Observed, l: Language) -> Div {
+    let tone = match state_group(item) {
+        "!issues" => p.danger,
+        "!running" | "!enabled" => p.success,
+        "!restarting" => p.warning,
+        _ => p.fg_subtle,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .min_w(px(0.))
+        .child(div().size(px(7.)).rounded_full().flex_none().bg(tone))
+        .line_height(p.text(18.))
+        .text_size(p.text(13.))
+        .text_color(tone)
+        .child(
+            div()
+                .min_w(px(0.))
+                .truncate()
+                .child(state_label(item.display_state(), l).to_owned()),
+        )
+}
+
+/// Keep generic services usable without an icon or product-specific adapter.
+pub(super) fn service_icon(kind: &str) -> Icon {
+    match kind {
+        "docker" | "container" | "compose" => Icon::Server,
+        "systemd" => Icon::Terminal,
+        "nginx_site" | "nginx_instance" => Icon::Globe,
+        "k8s" => Icon::Network,
+        _ => Icon::Tasks,
+    }
+}
+
 impl timeline::Timeline<'_> {
     fn toggle_card_search(
         &self,
@@ -106,11 +152,11 @@ impl timeline::Timeline<'_> {
             });
         }
     }
-    fn service_page(
+    fn service_filter(
         &self,
         key: String,
         filter: String,
-        page: usize,
+        expanded: bool,
     ) -> impl Fn(&ClickEvent, &mut gpui::Window, &mut App) + 'static {
         let owner = self.owner.clone();
         let id = self.message.id;
@@ -121,8 +167,10 @@ impl timeline::Timeline<'_> {
                 };
                 a.workspace
                     .service_pages
-                    .insert(key.clone(), (filter.clone(), page));
-                a.resize_disclosure(i, window, cx);
+                    .insert(key.clone(), (filter.clone(), expanded));
+                if !key.starts_with("panel-") {
+                    a.resize_disclosure(i, window, cx);
+                }
                 cx.notify();
             });
         }
@@ -142,13 +190,30 @@ impl timeline::Timeline<'_> {
                 if !a.workspace.expanded_services.remove(&key) {
                     a.workspace.expanded_services.insert(key.clone());
                 }
-                a.resize_disclosure(i, window, cx);
+                if !key.starts_with("panel-") {
+                    a.resize_disclosure(i, window, cx);
+                }
                 cx.notify();
             });
         }
     }
 
     pub(super) fn services(&self, key: String, snapshot: &Snapshot, history: bool) -> Div {
+        div()
+            .w_full()
+            .min_w(px(0.))
+            .my(px(8.))
+            .child(self.inventory(key, snapshot, history, None))
+    }
+
+    pub(super) fn inventory(
+        &self,
+        key: String,
+        snapshot: &Snapshot,
+        history: bool,
+        side_query: Option<&str>,
+    ) -> Div {
+        let side = side_query.is_some();
         let p = self.p;
         let l = self.lang;
         let server = snapshot.server;
@@ -158,11 +223,8 @@ impl timeline::Timeline<'_> {
         } else {
             &snapshot.label
         };
-        let subtitle = if history || (!self.message.streaming && self.app.file_target().is_none()) {
-            l.pick("历史快照", "History")
-        } else {
-            l.pick("服务列表", "Services")
-        };
+        let saved = history || (!self.message.streaming && self.app.file_target().is_none());
+        let subtitle = l.pick("服务清单", "Services");
         let partial = snapshot.partial || snapshot.items.len() < snapshot.count;
         let total = if snapshot.items.len() < snapshot.count {
             format!(
@@ -183,85 +245,108 @@ impl timeline::Timeline<'_> {
         let mut header = div()
             .flex()
             .items_center()
-            .gap(px(7.))
-            .px(px(9.))
-            .pb(px(6.))
-            .pt(px(4.))
+            .min_w(px(0.))
+            .gap(px(8.))
+            .px(px(10.))
+            .pt(px(5.))
+            .pb(px(10.))
             .text_size(p.text(12.))
             .text_color(p.fg_muted)
-            .child(Icon::Server.tinted(14., p.fg_muted))
+            .child(Icon::Server.tinted(17., p.ai))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg)
+                    .text_size(p.text(15.))
+                    .line_height(p.text(22.))
+                    .child(subtitle),
+            )
             .child(
                 div()
                     .min_w(px(0.))
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.fg)
-                    .child(name.to_owned()),
+                    .text_color(p.fg_subtle)
+                    .text_size(p.text(13.))
+                    .child(total),
             )
-            .child(format!("{subtitle} · {total}"))
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .when(saved, |h| {
+                h.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .flex_none()
+                        .child(Icon::History.symbol(13., p.fg_subtle))
+                        .child(l.pick("历史快照", "Snapshot")),
+                )
+            })
+            .child(
+                div()
+                    .id(format!("snapshot-host-{key}"))
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(p.text(12.))
+                    .tooltip(crate::gpui_chrome::hint(p, name))
+                    .child(
+                        self.app
+                            .servers
+                            .iter()
+                            .find(|s| s.id == server)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| name.to_owned()),
+                    ),
+            );
         let search = self
             .app
             .workspace
             .card_search
             .as_ref()
             .filter(|(_, k, _)| *k == key);
-        let query = search.map_or("", |(_, _, q)| q.as_str());
-        if snapshot.items.len() > PAGE {
-            let toggle = self.toggle_card_search(key.clone());
-            header = header.child(
-                rust_ops_ui::widgets::icon_button(p)
-                    .id(format!("find-services-{key}"))
-                    .motion_icon(
-                        if search.is_some() {
-                            Icon::Close
-                        } else {
-                            Icon::Search
-                        },
-                        14.,
-                        p.icon(),
-                    )
-                    .tooltip(crate::gpui_chrome::hint(
-                        p,
-                        if search.is_some() {
-                            l.pick("关闭筛选", "Close filter")
-                        } else {
-                            l.pick("搜索这份清单", "Search snapshot")
-                        },
-                    ))
-                    .on_click(toggle),
-            );
-        }
-        if self.app.selected_server == Some(server) {
-            let connected = self.app.file_target().is_some_and(|t| t.1 == server);
+        let query = side_query.unwrap_or_else(|| search.map_or("", |(_, _, q)| q.as_str()));
+        if !side {
+            let id = self.message.id;
+            let item_key = key.clone();
+            let owner = self.owner.clone();
             header = header.child(
                 button(p, ButtonKind::Ghost)
+                    .id(format!("side-{key}"))
+                    .flex_none()
+                    .px(px(5.))
+                    .py(px(0.))
+                    .line_height(p.text(19.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(p.text(12.))
+                    .h(px(24.))
+                    .motion_icon(Icon::RightPanel, 15., p.icon())
+                    .aria_label(l.pick("在右侧查看", "Open in panel"))
+                    .tooltip(crate::gpui_chrome::hint(
+                        p,
+                        l.pick("在右侧查看", "Open in panel"),
+                    ))
+                    .on_click(move |_: &ClickEvent, w, cx| {
+                        let _ = owner
+                            .update(cx, |a, cx| a.preview_services(id, &item_key, None, w, cx));
+                    }),
+            );
+        }
+        if self.app.selected_server == Some(server)
+            && !history
+            && self.app.file_target().is_some_and(|t| t.1 == server)
+        {
+            header = header.child(
+                rust_ops_ui::widgets::icon_button(p)
                     .id(format!("live-services-{key}"))
-                    .px(px(6.))
-                    .py(px(3.))
-                    .motion_icon(
-                        if connected {
-                            Icon::Refresh
-                        } else {
-                            Icon::Server
-                        },
-                        13.,
-                        p.icon(),
-                    )
-                    .child(if connected {
-                        l.pick("更新清单", "Refresh")
-                    } else {
-                        l.pick("服务器详情", "Server")
-                    })
+                    .motion_icon(Icon::Refresh, 14., p.icon())
+                    .tooltip(crate::gpui_chrome::hint(
+                        p,
+                        l.pick("更新清单", "Refresh live services"),
+                    ))
                     .on_click(move |_: &ClickEvent, _, cx| {
                         let _ = owner.update(cx, |a, cx| {
-                            if a.selected_server != Some(server) {
-                                return;
-                            }
                             if a.file_target().is_some_and(|t| t.1 == server) {
-                                a.open_live_services(server, cx)
-                            } else {
-                                a.show_inspector(crate::gpui_app::AuxTab::Server, cx);
+                                a.open_live_services(server, cx);
                             }
                         });
                     }),
@@ -273,37 +358,18 @@ impl timeline::Timeline<'_> {
             .w_full()
             .min_w(px(0.))
             .p(px(6.))
-            .rounded(px(12.))
-            .bg(p.fg.opacity(if p.dark { 0.055 } else { 0.035 }))
+            .rounded(px(8.))
+            .bg(p.surface1)
+            .border_1()
+            .border_color(p.line)
             .child(header);
-        if search.is_some() {
-            card = card.child(
-                div()
-                    .mx(px(7.))
-                    .mb(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded_md()
-                    .px(px(8.))
-                    .py(px(5.))
-                    .bg(p.content)
-                    .child(Icon::Search.tinted(14., p.fg_muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(self.app.workspace.card_query.clone()),
-                    ),
-            );
-        }
-        let (filter, page) = self
+        let (filter, expanded) = self
             .app
             .workspace
             .service_pages
             .get(&key)
             .map(|(f, p)| (f.as_str(), *p))
-            .unwrap_or(("", 0));
+            .unwrap_or(("", false));
         let mut rows = snapshot
             .items
             .iter()
@@ -319,7 +385,7 @@ impl timeline::Timeline<'_> {
             if f == "!changed" {
                 changed.contains_key(&i)
             } else {
-                matches_filter(r, f)
+                f.is_empty() || state_group(r) == f
             }
         };
         rows.sort_by_key(|(i, r)| {
@@ -333,73 +399,181 @@ impl timeline::Timeline<'_> {
                 3
             }
         });
-        let mut kinds = std::collections::BTreeMap::new();
-        for item in &snapshot.items {
-            let kind = kind_label(&item.kind);
-            if !kind.is_empty() {
-                *kinds.entry(kind).or_insert(0usize) += 1;
-            }
-        }
         let n = |f: &str| rows.iter().filter(|(i, r)| matches(*i, r, f)).count();
-        let mut filters = vec![
+        let filters = [
             (
                 "",
-                if !query.is_empty() {
-                    l.pick("匹配", "Matches")
-                } else if partial {
+                if partial {
                     l.pick("已保存", "Saved")
                 } else {
                     l.pick("全部", "All")
                 },
                 rows.len(),
             ),
-            ("!issues", l.pick("异常", "Issues"), n("!issues")),
+            ("!running", l.pick("运行中", "Running"), n("!running")),
+            (
+                "!issues",
+                l.pick("异常/停止", "Issues/stopped"),
+                n("!issues"),
+            ),
+            ("!enabled", l.pick("已启用", "Enabled"), n("!enabled")),
+            (
+                "!restarting",
+                l.pick("重启中", "Restarting"),
+                n("!restarting"),
+            ),
+            ("!other", l.pick("其他", "Other"), n("!other")),
             ("!changed", l.pick("状态变化", "Changed"), n("!changed")),
-            ("!stopped", l.pick("已停止", "Stopped"), n("!stopped")),
         ];
-        if kinds.len() > 1 {
-            filters.extend(kinds.into_keys().map(|kind| (kind, kind, n(kind))));
-        }
-        if snapshot.items.len() > PAGE || filters.iter().skip(1).any(|(_, _, n)| *n > 0) {
+        if side || snapshot.items.len() >= PREVIEW || !filter.is_empty() || search.is_some() {
             let mut strip = div()
                 .flex()
                 .items_center()
                 .flex_wrap()
-                .gap(px(5.))
-                .px(px(7.))
-                .pb(px(5.));
+                .gap(px(4.))
+                .px(px(8.))
+                .pb(px(7.));
+            if side {
+                strip = strip.child(
+                    div()
+                        .id(format!("panel-field-{key}"))
+                        .flex_1()
+                        .min_w(px(128.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(4.))
+                        .h(p.text(30.))
+                        .px(px(9.))
+                        .bg(p.content)
+                        .border_1()
+                        .border_color(p.line)
+                        .in_focus(|style| style.border_color(p.accent))
+                        .child(Icon::Search.symbol(13., p.fg_muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(self.app.workspace.service_query.clone()),
+                        )
+                        .when(!query.is_empty(), |d| {
+                            let owner = self.owner.clone();
+                            d.child(
+                                rust_ops_ui::widgets::icon_button(p)
+                                    .id("clear-panel-search")
+                                    .p(px(3.))
+                                    .aria_label(l.pick("清除搜索", "Clear search"))
+                                    .motion_icon(Icon::Close, 12., p.icon())
+                                    .on_click(move |_: &ClickEvent, w, cx| {
+                                        let _ = owner.update(cx, |a, cx| {
+                                            a.workspace
+                                                .service_query
+                                                .update(cx, |input, cx| input.reset_text(cx));
+                                            w.focus(
+                                                &a.workspace
+                                                    .service_query
+                                                    .read(cx)
+                                                    .focus_handle_clone(),
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                        }),
+                );
+            } else {
+                let narrow = self
+                    .app
+                    .workspace
+                    .reading
+                    .inner(self.app.workspace.center_width)
+                    < 475. * p.scale;
+                let activate = self.toggle_card_search(key.clone());
+                let mut field = div()
+                    .id(format!("filter-field-{key}"))
+                    .min_w(px(0.))
+                    .when(narrow, |d| d.w_full())
+                    .when(!narrow, |d| d.flex_1().min_w(px(130.)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(4.))
+                    .px(px(9.))
+                    .h(p.text(30.))
+                    .bg(p.content)
+                    .border_1()
+                    .border_color(p.line)
+                    .in_focus(|style| style.border_color(p.accent))
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_subtle)
+                    .child(Icon::Search.symbol(13., p.fg_muted));
+                if search.is_some() {
+                    field = field
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(self.app.workspace.card_query.clone()),
+                        )
+                        .child(
+                            rust_ops_ui::widgets::icon_button(p)
+                                .id(format!("clear-search-{key}"))
+                                .p(px(3.))
+                                .aria_label(l.pick("清除搜索", "Clear search"))
+                                .motion_icon(Icon::Close, 12., p.icon())
+                                .on_click(activate),
+                        );
+                } else {
+                    field = field
+                        .cursor_text()
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(l.pick("搜索服务名或摘要…", "Search name or summary…")),
+                        )
+                        .on_click(activate);
+                }
+                strip = strip.child(field);
+            }
             for (i, (mode, title, count)) in filters.into_iter().enumerate() {
                 if count == 0 && mode != filter && !mode.is_empty() {
                     continue;
                 }
                 let selected = filter == mode;
-                let tone = if mode == "!issues" {
-                    p.danger
-                } else if selected {
-                    p.fg
-                } else {
-                    p.fg_muted
-                };
                 strip = strip.child(
-                    button(
-                        p,
-                        if selected {
-                            ButtonKind::Secondary
-                        } else {
-                            ButtonKind::Ghost
-                        },
-                    )
-                    .id(format!("service-tab-{key}-{i}"))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(p.text(12.))
-                    .text_color(tone)
-                    .child(format!("{title} {count}"))
-                    .on_click(self.service_page(
-                        key.clone(),
-                        mode.to_owned(),
-                        0,
-                    )),
+                    button(p, ButtonKind::Ghost)
+                        .id(format!("service-tab-{key}-{i}"))
+                        .relative()
+                        .px(px(9.))
+                        .h(p.text(30.))
+                        .py(px(0.))
+                        .flex_none()
+                        .text_size(p.text(13.))
+                        .text_color(if selected { p.fg } else { p.fg_muted })
+                        .when(selected, |b| {
+                            b.font_weight(FontWeight::SEMIBOLD).child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(0.))
+                                    .h(px(3.))
+                                    .w(px(18.))
+                                    .rounded_full()
+                                    .bg(p.accent),
+                            )
+                        })
+                        .child(title)
+                        .child(
+                            div()
+                                .text_size(p.text(12.))
+                                .text_color(if mode == "!issues" {
+                                    p.danger
+                                } else {
+                                    p.fg_muted
+                                })
+                                .child(count.to_string()),
+                        )
+                        .on_click(self.service_filter(key.clone(), mode.to_owned(), expanded)),
                 );
             }
             let issues = rows
@@ -407,7 +581,12 @@ impl timeline::Timeline<'_> {
                 .filter(|(i, r)| matches(*i, r, filter) && r.attention())
                 .map(|(_, r)| *r)
                 .collect::<Vec<_>>();
-            if !history && !issues.is_empty() && self.app.selected_server == Some(server) {
+            if side
+                && filter == "!issues"
+                && !history
+                && !issues.is_empty()
+                && self.app.selected_server == Some(server)
+            {
                 let prompt = investigate(&issues, l);
                 let owner = self.owner.clone();
                 let id = self.message.id;
@@ -419,7 +598,7 @@ impl timeline::Timeline<'_> {
                             "{} {} {}",
                             l.pick("排查", "Investigate"),
                             issues.len(),
-                            l.pick("项异常", "issues")
+                            l.pick("项异常", if issues.len() == 1 { "issue" } else { "issues" })
                         ))
                         .tooltip(crate::gpui_chrome::hint(
                             p,
@@ -431,11 +610,12 @@ impl timeline::Timeline<'_> {
                         }),
                 );
             }
-            card = card.child(strip);
+            card = card
+                .child(strip)
+                .child(div().mx(px(8.)).h(px(1.)).bg(p.hairline));
         }
         let count = n(filter);
-        let page = page.min(count.saturating_sub(1) / PAGE);
-        let start = page * PAGE;
+        let visible = shown(count, side || expanded);
         if count == 0 {
             card = card.child(
                 div()
@@ -445,173 +625,196 @@ impl timeline::Timeline<'_> {
                     .child(l.pick("没有匹配的服务", "No matching services")),
             );
         }
-        let multiple_issues = rows
-            .iter()
-            .filter(|(i, r)| matches(*i, r, filter) && r.attention())
-            .take(2)
-            .count()
-            > 1;
         for (index, item) in rows
             .into_iter()
             .filter(|(i, r)| matches(*i, r, filter))
-            .skip(start)
-            .take(PAGE)
+            .take(visible)
         {
             card = card.child(self.service_row(
-                format!("{key}-{index}"),
+                &key,
+                index,
                 item,
                 server,
                 history,
-                multiple_issues,
                 changed.get(&index).map(String::as_str),
             ));
         }
-        if count > PAGE {
-            let mut footer = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(8.))
-                .pt(px(4.))
-                .text_size(p.text(12.))
-                .text_color(p.fg_muted)
-                .child(format!(
-                    "{}–{} / {}",
-                    start + 1,
-                    (start + PAGE).min(count),
-                    count
-                ))
-                .child(div().flex_1());
-            if page > 0 {
-                footer = footer.child(
-                    button(p, ButtonKind::Ghost)
-                        .id(format!("prev-{key}"))
-                        .child(l.pick("上一页", "Previous"))
-                        .on_click(self.service_page(key.clone(), filter.to_owned(), page - 1)),
-                );
-            }
-            if start + PAGE < count {
-                footer = footer.child(
-                    button(p, ButtonKind::Ghost)
-                        .id(format!("next-{key}"))
-                        .child(l.pick("下一页", "Next"))
-                        .child(Icon::Next.tinted(12., p.fg_muted))
-                        .on_click(self.service_page(key.clone(), filter.to_owned(), page + 1)),
-                );
-            }
-            card = card.child(footer);
+        if !side && count > PREVIEW {
+            let label = if expanded {
+                l.pick("收起服务列表", "Show fewer services").to_owned()
+            } else if l == Language::En {
+                format!("Show all {count} services")
+            } else {
+                format!("展开全部 {count} 个服务")
+            };
+            card = card.child(
+                button(p, ButtonKind::Ghost)
+                    .id(format!("more-{key}"))
+                    .w_full()
+                    .justify_center()
+                    .mt(px(4.))
+                    .h(px(32.))
+                    .py(px(0.))
+                    .text_size(p.text(12.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(p.ai)
+                    .child(if expanded { Icon::Up } else { Icon::Down }.symbol(12., p.ai))
+                    .child(label)
+                    .on_click(self.service_filter(key, filter.to_owned(), !expanded)),
+            );
         }
         card
     }
 
     fn service_row(
         &self,
-        key: String,
+        list: &str,
+        index: usize,
         item: &Observed,
         server: rust_ops_common::ids::ServerId,
         history: bool,
-        multiple_issues: bool,
         prior: Option<&str>,
     ) -> Div {
         let p = self.p;
         let l = self.lang;
-        let color = match item.display_state() {
-            "failed" | "dead" | "unhealthy" | "error" => p.danger,
-            "running" | "active" | "enabled" => p.success,
-            "restarting" => p.warning,
-            _ => p.fg_subtle,
-        };
-        let expanded = self.app.workspace.expanded_services.contains(&key);
-        let badge = |label: String| {
-            div()
-                .px(px(5.))
-                .py(px(1.))
-                .rounded(px(5.))
-                .flex_none()
-                .text_size(p.text(11.))
-                .text_color(p.fg_muted)
-                .bg(p.fg.opacity(0.055))
-                .child(label)
+        let id = self.message.id;
+        let owner = self.owner.clone();
+        let key = format!("{list}/{index}");
+        let source = list.strip_prefix("panel-").unwrap_or(list);
+        let selected = self.app.config.ui.right_panel_visible
+            && self.app.aux_tab == crate::gpui_app::AuxTab::Services
+            && self.app.selected_service() == Some((id, source, index));
+        let side = list.starts_with("panel-");
+        let compact = if side {
+            !self.app.workspace.expanded && self.app.config.ui.right_panel_width < 380. * p.scale
+        } else {
+            self.app
+                .workspace
+                .reading
+                .inner(self.app.workspace.center_width)
+                < 380. * p.scale
         };
         let kind = kind_label(&item.kind);
-        let name = div()
-            .flex()
+        let desc = item.description();
+        let subline = if kind.is_empty() {
+            desc.to_owned()
+        } else if desc.is_empty() {
+            kind.to_owned()
+        } else {
+            format!("{kind}  ·  {desc}")
+        };
+        let body = div()
+            .flex_1()
             .min_w(px(0.))
-            .items_center()
-            .flex_wrap()
-            .gap(px(5.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
             .child(
                 div()
-                    .min_w(px(0.))
+                    .w_full()
                     .truncate()
-                    .text_size(p.text(13.))
-                    .font(mono_font())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg)
+                    .text_size(p.text(14.))
+                    .line_height(p.text(20.))
                     .child(item.name.clone()),
             )
-            .when(!kind.is_empty(), |d| d.child(badge(kind.to_owned())))
+            .when(!subline.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_color(p.fg_subtle)
+                        .text_size(p.text(12.))
+                        .line_height(p.text(17.))
+                        .child(subline),
+                )
+            });
+        let action = |icon: Icon, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .px(px(if compact { 4. } else { 7. }))
+                .h(p.text(28.))
+                .rounded(px(4.))
+                .flex_none()
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.fg.opacity(0.065)))
+                .text_size(p.text(12.))
+                .text_color(p.fg_muted)
+                .line_height(p.text(17.))
+                .child(icon.symbol(if icon == Icon::Next { 11. } else { 14. }, p.fg_muted))
+                .when(!compact && icon != Icon::Next, |d| d.child(label))
+        };
+        let list = list.to_owned();
+        let mut row = div()
+            .id(format!("svc-{key}"))
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w(px(0.))
+            .relative()
+            .rounded(px(5.))
+            .px(px(9.))
+            .py(px(7.))
+            .gap(px(if compact { 6. } else { 10. }))
+            .cursor_pointer()
+            .when(selected, |r| {
+                r.bg(p.active).child(rust_ops_ui::widgets::selection_bar(p))
+            })
+            .hover(move |r| r.bg(if selected { p.active } else { p.hover }))
+            .aria_label(format!("{} {}", l.pick("详情", "Details"), item.name))
+            .tooltip(crate::gpui_chrome::hint(p, &item.name))
+            .when(!compact, |r| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .size(px(30.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(if selected { p.surface1 } else { p.surface2 })
+                        .child(
+                            service_icon(&item.kind)
+                                .tinted(17., if selected { p.ai } else { p.fg_muted }),
+                        ),
+                )
+            })
+            .child(body)
             .when_some(prior, |d, s| {
                 d.child(
                     div()
-                        .text_size(p.text(11.5))
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(p.text(12.))
                         .text_color(p.fg_muted)
                         .child(format!("{} →", state_label(s, l))),
                 )
             })
             .child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded_full()
-                    .bg(color.opacity(if p.dark { 0.15 } else { 0.075 }))
-                    .text_size(p.text(11.5))
-                    .text_color(color)
-                    .child(state_label(item.display_state(), l).to_owned()),
-            );
-        let description = item.description();
-        let row = div()
-            .id(format!("svc-{key}"))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded(px(8.))
-            .px(px(10.))
-            .py(px(7.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(p.hover))
-            .child(div().size(px(6.)).rounded_full().flex_none().bg(color))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_h(px(23.))
-                    .child(name)
-                    .when(!description.is_empty() && !expanded, |d| {
-                        d.child(
-                            div()
-                                .min_w(px(0.))
-                                .flex_1()
-                                .text_color(p.fg_muted)
-                                .text_size(p.text(12.))
-                                .truncate()
-                                .child(description),
-                        )
-                    }),
+                state_badge(p, item, l)
+                    .w(p.text(if l == Language::En { 103. } else { 65. }))
+                    .flex_none(),
             )
-            .child(if expanded { Icon::Down } else { Icon::Next }.tinted(14., p.fg_muted))
-            .on_click(self.expand_card(key.clone()));
-        let current =
-            !history && !item.identity.is_empty() && self.app.selected_server == Some(server);
-        let message_id = self.message.id;
-        let mut outer = div().w_full().min_w(px(0.)).child(row);
-        if expanded {
-            let proof = item.evidence.clone();
-            let recheck = self.owner.clone();
+            .child(
+                action(Icon::Next, l.pick("详情", "Details"))
+                    .id(format!("open-{key}"))
+                    .aria_label(l.pick("详情", "Details"))
+                    .tooltip(crate::gpui_chrome::hint(
+                        p,
+                        l.pick("在右侧查看详情", "View details"),
+                    )),
+            )
+            .on_click(move |_: &ClickEvent, w, cx| {
+                let _ = owner.update(cx, |a, cx| a.inspect_snapshot(id, &list, index, w, cx));
+            });
+        if !history
+            && !item.identity.is_empty()
+            && self.app.selected_server == Some(server)
+            && self.app.file_target().is_some_and(|t| t.1 == server)
+        {
             let target = (
                 server,
                 item.kind.clone(),
@@ -620,91 +823,22 @@ impl timeline::Timeline<'_> {
             );
             let previous = item.state.clone();
             let owner = self.owner.clone();
-            let prompt = investigate(&[item], l);
-            let mut details = div()
-                .flex()
-                .flex_col()
-                .gap(px(7.))
-                .mx(px(10.))
-                .ml(px(22.))
-                .pb(px(8.))
-                .text_size(p.text(12.5))
-                .line_height(relative(1.65))
-                .text_color(p.fg_muted);
-            if history {
-                details = details.child(l.pick(
-                    "历史记录，仅供参考。当前状态需重新采集。",
-                    "Historical status. Check live data for the current state.",
-                ));
-            } else if item.identity != item.name
-                && !item.identity.is_empty()
-                && !proof.contains(&item.identity)
-            {
-                details = details.child(div().font(mono_font()).child(item.identity.clone()));
-            }
-            if !proof.is_empty() {
-                let evidence = if history {
-                    proof.clone()
-                } else {
-                    proof.split_whitespace().collect::<Vec<_>>().join(" ")
-                };
-                details = details.child(
-                    gpui_kit::base::SelectableText::new(format!("service-proof-{key}"), evidence)
-                        .in_paint_order(),
-                );
-            }
-            let actions = div()
-                .flex()
-                .gap(px(6.))
-                .flex_wrap()
-                .when(
-                    current && self.app.file_target().is_some_and(|t| t.1 == server),
-                    |d| {
-                        d.child(
-                            button(p, ButtonKind::Secondary)
-                                .id(format!("recheck-{key}"))
-                                .motion_icon(Icon::Refresh, 13., p.icon())
-                                .child(l.pick("重新核验", "Recheck"))
-                                .on_click(move |_: &ClickEvent, _, cx| {
-                                    let _ = recheck.update(cx, |a, cx| {
-                                        a.recheck_service(&target, &previous, cx)
-                                    });
-                                }),
-                        )
-                    },
-                )
-                .when(!proof.is_empty(), |d| {
-                    d.child(
-                        button(p, ButtonKind::Ghost)
-                            .id(format!("proof-{key}"))
-                            .motion_icon(Icon::Copy, 13., p.icon())
-                            .child(l.pick("复制依据", "Copy evidence"))
-                            .on_click(move |_: &ClickEvent, _, cx: &mut App| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(proof.clone()))
-                            }),
-                    )
-                })
-                .when(current && (!item.attention() || multiple_issues), |d| {
-                    d.child(
-                        button(p, ButtonKind::Ghost)
-                            .id(format!("inspect-{key}"))
-                            .motion_icon(Icon::Chat, 13., p.icon())
-                            .child(l.pick("追问", "Ask"))
-                            .on_click(move |_: &ClickEvent, w, cx| {
-                                let _ = owner.update(cx, |a, cx| {
-                                    a.service_draft(server, message_id, &prompt, w, cx);
-                                });
-                            }),
-                    )
-                });
-            outer = outer.child(details.child(actions));
+            row = row.child(
+                action(Icon::Refresh, l.pick("重新核验", "Recheck"))
+                    .id(format!("recheck-{key}"))
+                    .tooltip(crate::gpui_chrome::hint(p, l.pick("重新核验", "Recheck")))
+                    .on_click(move |_: &ClickEvent, _, cx: &mut App| {
+                        cx.stop_propagation();
+                        let _ = owner.update(cx, |a, cx| a.recheck_service(&target, &previous, cx));
+                    }),
+            );
         }
-        outer
+        div().w_full().min_w(px(0.)).my(px(1.)).child(row)
     }
 }
 
 // Only place observed identifiers in a draft. No generated command, no automatic dispatch.
-fn investigate(items: &[&Observed], l: Language) -> String {
+pub(super) fn investigate(items: &[&Observed], l: Language) -> String {
     let names = items
         .iter()
         .take(8)
@@ -738,7 +872,7 @@ fn investigate(items: &[&Observed], l: Language) -> String {
     }
 }
 impl DesktopApp {
-    fn service_draft(
+    pub(super) fn service_draft(
         &mut self,
         server: rust_ops_common::ids::ServerId,
         id: MessageId,
@@ -750,13 +884,8 @@ impl DesktopApp {
             return;
         }
         self.composer.update(cx, |input, cx| {
-            let mut text = input.text();
-            if !text.lines().any(|line| line == prompt) {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(prompt);
-                input.set_text(text, w, cx);
+            if !input.text().lines().any(|line| line == prompt) {
+                input.append_line(prompt, w, cx);
             }
         });
         self.workspace.replying_to = None;
@@ -785,12 +914,47 @@ mod tests {
     #[test]
     fn shell_or_failed_call_cannot_render_an_action() {
         let id = rust_ops_common::ids::ServerId::new();
-        let mut step=AgentToolStep{tool:"run_command".into(),summary:"test".into(),content_offset:0,elapsed_ms:None,
+        let mut step=AgentToolStep {context:None,tool:"run_command".into(),summary:"test".into(),content_offset:0,elapsed_ms:None,
             step_id:ToolCallId::new(),status:AgentToolStatus::Succeeded,output:serde_json::json!({"server":id,"label":"test","count":1,"partial":false,"items":[{"name":"worker","identity":"worker.service","kind":"systemd","state":"running","evidence":"worker.service loaded active running"}]}).to_string()};
         assert!(from_step(&step).is_none());
         step.tool = "service_snapshot".into();
         assert_eq!(from_step(&step).unwrap().1.server, id);
         step.status = AgentToolStatus::Failed;
         assert!(from_step(&step).is_none());
+    }
+
+    #[test]
+    fn service_groups_do_not_count_unhealthy_containers_as_running() {
+        let mut item = Observed {
+            kind: "docker".into(),
+            name: "custom-api".into(),
+            state: "running".into(),
+            identity: "api".into(),
+            evidence: "Up 3 days (unhealthy)".into(),
+        };
+        assert_eq!(state_group(&item), "!issues");
+        item.evidence.clear();
+        for (s, group) in [
+            ("running", "!running"),
+            ("restarting", "!restarting"),
+            ("exited", "!issues"),
+            ("inactive", "!issues"),
+            ("enabled", "!enabled"),
+            ("unknown", "!other"),
+        ] {
+            item.state = s.into();
+            assert_eq!(state_group(&item), group);
+        }
+        item.kind = "systemd".into();
+        item.state = "exited".into();
+        assert_eq!(state_group(&item), "!other");
+    }
+
+    #[test]
+    fn preview_counts_filtered_services_before_expansion() {
+        for (count, hidden) in [(0, 0), (1, 0), (6, 0), (7, 1), (39, 33)] {
+            assert_eq!(count - shown(count, false), hidden);
+            assert_eq!(shown(count, true), count);
+        }
     }
 }

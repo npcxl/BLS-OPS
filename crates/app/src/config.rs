@@ -13,13 +13,13 @@ use rust_ops_ui::theme::{Language, ThemeMode};
 /// Current configuration schema version.
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 /// Default inner width in logical points.
-pub const DEFAULT_WIDTH: f32 = 1280.0;
+pub const DEFAULT_WIDTH: f32 = if cfg!(windows) { 1440.0 } else { 1280.0 };
 /// Default inner height in logical points.
 pub const DEFAULT_HEIGHT: f32 = 820.0;
 /// Minimum inner width in logical points.
-pub const MIN_WIDTH: f32 = 900.0;
+pub const MIN_WIDTH: f32 = if cfg!(windows) { 980.0 } else { 900.0 };
 /// Minimum inner height in logical points.
-pub const MIN_HEIGHT: f32 = 600.0;
+pub const MIN_HEIGHT: f32 = if cfg!(windows) { 620.0 } else { 600.0 };
 /// Upper bound protecting against bogus saved sizes.
 pub const MAX_WIDTH: f32 = 7680.0;
 /// Upper bound protecting against bogus saved sizes.
@@ -185,7 +185,7 @@ impl UiConfig {
             DEFAULT_SIDEBAR_WIDTH
         };
         self.right_panel_width = if self.right_panel_width.is_finite() {
-            self.right_panel_width.clamp(230.0, 560.0)
+            self.right_panel_width.clamp(300.0, 4096.0)
         } else {
             DEFAULT_RIGHT_PANEL_WIDTH
         };
@@ -373,7 +373,7 @@ mod tests {
         .sanitize();
         assert_eq!(ui.font_scale, 1.0);
         assert_eq!(ui.sidebar_width, 190.0);
-        assert_eq!(ui.right_panel_width, 560.0);
+        assert_eq!(ui.right_panel_width, 4096.0);
     }
 
     #[test]

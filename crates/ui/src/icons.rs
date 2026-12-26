@@ -5,6 +5,9 @@ use gpui::{div, prelude::*, px, svg, Div, Rgba, Svg};
 use crate::theme::OpsPalette;
 
 mod art;
+mod fluent;
+#[cfg(windows)]
+pub(crate) use fluent::init_symbols;
 mod motion;
 mod poses;
 

@@ -249,6 +249,7 @@ fn agent_steps_update_in_place_and_survive_reload() {
         session_id,
         message_id,
         step: AgentToolStep {
+            context: None,
             content_offset: 0,
             elapsed_ms: None,
             step_id,
@@ -263,6 +264,7 @@ fn agent_steps_update_in_place_and_survive_reload() {
         session_id,
         message_id,
         step: AgentToolStep {
+            context: None,
             content_offset: 0,
             elapsed_ms: None,
             step_id,

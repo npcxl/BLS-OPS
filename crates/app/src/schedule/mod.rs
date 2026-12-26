@@ -444,7 +444,7 @@ impl DesktopApp {
                             } else {
                                 let draft = app.workspace.drafts.entry(session).or_default();
                                 if draft.is_empty() {
-                                    *draft = text;
+                                    *draft = text.into();
                                 }
                             }
                         }

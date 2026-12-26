@@ -101,10 +101,13 @@ impl timeline::Timeline<'_> {
                 tools = tools.child(div().min_w(px(0.)).truncate().child(format!(
                     "{}{}",
                     lang.pick("模型：", "Model: "),
-                    msg.model
+                    crate::brands::model_label(&msg.model)
                 )))
             }
             if !self.app.config.ui.hide_timestamps {
+                if !msg.model.is_empty() {
+                    tools = tools.child(div().px(px(5.)).child("·"));
+                }
                 tools = tools.child(time)
             }
         }
@@ -151,29 +154,35 @@ impl timeline::Timeline<'_> {
         }
         el
     }
-    pub fn user(&self) -> Div {
+    pub fn user(&self, window: &mut gpui::Window) -> Div {
         let m = self.message;
         let p = self.p;
         let l = self.lang;
         let id = m.id;
         let owner = self.owner.clone();
-        let long = m.content.chars().nth(600).is_some() || m.content.lines().nth(10).is_some();
-        let open = self.app.workspace.expanded_text.contains(&id);
-        let body = if long && !open {
-            let mut text = m
-                .content
-                .chars()
-                .take(380)
-                .collect::<String>()
-                .lines()
-                .take(7)
-                .collect::<Vec<_>>()
-                .join("\n");
-            text.push('…');
-            text
-        } else {
-            m.content.to_string()
+        let reading = self.app.workspace.reading;
+        let outer = reading.inner(self.app.workspace.center_width);
+        let wrap = px((outer * 0.82 - 32.).max(48.));
+        let body = m.content.to_string();
+        let run = gpui::TextRun {
+            len: body.len(),
+            font: rust_ops_ui::theme::ui_font(),
+            color: p.fg.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
         };
+        let long = window
+            .text_system()
+            .shape_text(body.clone().into(), p.text(14.), &[run], Some(wrap), None)
+            .is_ok_and(|lines| {
+                lines
+                    .iter()
+                    .map(|l| l.wrap_boundaries.len() + 1)
+                    .sum::<usize>()
+                    > 5
+            });
+        let open = self.app.workspace.expanded_text.contains(&id);
         let bubble = div()
             .max_w(relative(0.82))
             .min_w(px(0.))
@@ -183,17 +192,19 @@ impl timeline::Timeline<'_> {
             .gap(px(5.))
             .px(px(15.))
             .py(px(9.))
-            .rounded(px(14.))
-            .shadow_sm()
-            .bg(if p.dark { p.surface2 } else { p.content })
+            .rounded(px(8.))
+            .bg(p.user_bubble)
             .border_1()
-            .border_color(p.fg.opacity(0.065))
+            .border_color(p.user_border)
             .text_size(p.text(14.))
             .line_height(relative(1.65))
             .text_color(p.fg)
             .child(
                 div()
                     .min_w(px(0.))
+                    .when(long && !open, |d| {
+                        d.max_h(p.text(14. * 1.65 * 5.)).overflow_hidden()
+                    })
                     .child(gpui_kit::base::SelectableText::new("user-text", body).in_paint_order()),
             )
             .when(long, |el| {
@@ -378,7 +389,7 @@ impl timeline::Timeline<'_> {
                     .child(if safe_retry {
                         l.pick("重新编辑", "Edit request")
                     } else {
-                        l.pick("继续任务", "Resume task")
+                        l.pick("核对续做草稿", "Review continuation")
                     })
                     .tooltip(crate::gpui_chrome::hint(
                         p,

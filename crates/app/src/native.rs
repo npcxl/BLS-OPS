@@ -6,7 +6,7 @@ use crate::{
     operations::{Jobs, Page},
     terminal::Terminals,
 };
-use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight, Window};
+use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Window};
 use rust_ops_ui::{
     icons::{Icon, MotionIcon},
     theme::OpsPalette,
@@ -69,37 +69,52 @@ impl DesktopApp {
             .flex()
             .flex_none()
             .flex_col()
-            .gap(px(3.))
-            .mt(px(2.))
-            .mb(px(15.))
+            .gap(px(2.))
+            .mt(px(4.))
+            .mb(px(12.))
             .child(
                 div()
                     .id("new-chat")
                     .flex()
                     .items_center()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .mx(px(2.))
-                    .mb(px(2.))
-                    .gap(px(8.))
-                    .rounded(px(9.))
-                    .bg(p.content)
+                    .h(px(36.))
+                    .px(px(12.))
+                    .mb(px(6.))
+                    .gap(px(12.))
+                    .rounded(px(5.))
+                    .bg(p.surface1)
                     .border_1()
-                    .border_color(p.hairline)
-                    .shadow_sm()
+                    .border_color(p.line)
+                    .shadow(vec![gpui::BoxShadow::new(
+                        px(0.),
+                        px(1.),
+                        gpui::black().opacity(0.055),
+                    )
+                    .blur_radius(px(1.))])
                     .cursor_pointer()
-                    .hover(move |s| s.border_color(p.line_strong))
+                    .hover(move |s| s.bg(p.content).border_color(p.line_strong))
                     .active(move |s| s.bg(p.active))
-                    .child(Icon::Plus.tinted(15., p.fg_muted))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(p.text(13.))
+                    .motion_icon(
+                        Icon::Plus,
+                        16.,
+                        rust_ops_ui::icons::IconInk::solid(p.accent),
+                    )
+                    .text_size(p.text(14.))
+                    .text_color(p.fg)
                     .child(l.pick("新建对话", "New chat"))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(p.fg_subtle)
+                            .text_size(p.text(12.))
+                            .child(rust_ops_ui::theme::shortcut_label("ctrl-n")),
+                    )
                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.new_chat(w, cx))),
             );
         for (key, icon, page, label) in [
             (
                 "automations",
-                Icon::Clock,
+                Icon::Workflow,
                 Page::Automation,
                 l.pick("自动化任务", "Automations"),
             ),
@@ -114,23 +129,27 @@ impl DesktopApp {
             top = top.child(
                 div()
                     .id(key)
+                    .relative()
                     .flex()
-                    .h(px(32.))
+                    .h(px(36.))
                     .items_center()
-                    .rounded(px(8.))
-                    .px(px(11.))
-                    .gap(px(9.))
+                    .rounded(px(5.))
+                    .px(px(13.))
+                    .gap(px(12.))
+                    .text_size(p.text(14.))
+                    .text_color(p.fg)
                     .cursor_pointer()
                     .when(self.workspace.native.page == Some(page), |el| {
                         el.bg(p.active)
+                            .child(rust_ops_ui::widgets::selection_bar(&p))
                     })
                     .hover(move |el| el.bg(p.hover))
-                    .motion_icon(icon, 15., p.icon())
+                    .motion_icon(icon, 16., p.icon())
                     .child(div().flex_1().child(label))
                     .when(count > 0, |b| {
                         b.child(
                             div()
-                                .text_size(p.text(11.))
+                                .text_size(p.text(12.))
                                 .text_color(p.fg_subtle)
                                 .child(count.to_string()),
                         )

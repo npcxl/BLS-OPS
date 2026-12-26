@@ -93,11 +93,16 @@ impl timeline::Timeline<'_> {
             return card;
         }
         let hover = p.hover;
+        let len = q.options.len();
+        card = card.tab_group();
         for (i, choice) in q.options.iter().enumerate() {
             let owner = self.owner.clone();
             card = card.child(
                 div()
                     .id(format!("ask-{id}-{i}"))
+                    .tab_index(i as isize)
+                    .focus(|e| e.bg(p.hover).text_color(p.accent))
+                    .on_key_down(self.choice_keys(i, len))
                     .flex()
                     .items_center()
                     .w_full()
@@ -123,6 +128,9 @@ impl timeline::Timeline<'_> {
             div().flex().items_center().child(
                 button(p, ButtonKind::Secondary)
                     .id(format!("answer-{id}"))
+                    .tab_index(len as isize)
+                    .focus(|e| e.bg(p.hover).text_color(p.accent))
+                    .on_key_down(self.choice_keys(len, len))
                     .motion_icon(Icon::Compose, 13., p.icon())
                     .child(if q.options.is_empty() {
                         l.pick("直接回复", "Reply")
@@ -134,6 +142,52 @@ impl timeline::Timeline<'_> {
                     }),
             ),
         )
+    }
+    fn choice_keys(
+        &self,
+        index: usize,
+        len: usize,
+    ) -> impl Fn(&gpui::KeyDownEvent, &mut gpui::Window, &mut App) + 'static {
+        let owner = self.owner.clone();
+        let id = self.message.id;
+        move |e, w, cx| {
+            let _ = owner.update(cx, |a, cx| {
+                if !a.decision_keys_enabled()
+                    || !a.pending_question().is_some_and(|(last, _)| last == id)
+                {
+                    return;
+                }
+                let key = e.keystroke.key.as_str();
+                let m = &e.keystroke.modifiers;
+                if m.alt || m.platform || m.shift || (m.control && key != "enter") {
+                    return;
+                }
+                match key {
+                    "escape" => a.focus_composer(w, cx),
+                    "up" | "left" if index > 0 => w.focus_prev(cx),
+                    "down" | "right" if index < len => w.focus_next(cx),
+                    "enter" if !e.is_held => {
+                        // Never send an unrelated draft or attachment with a keyboard choice.
+                        let submit = m.control
+                            && index < len
+                            && a.composer.read(cx).is_empty()
+                            && !a.has_files();
+                        a.answer_question(id, (index < len).then_some(index), w, cx);
+                        if submit && a.workspace.replying_to == Some(id) {
+                            a.send_message(w, cx);
+                        }
+                    }
+                    _ if !e.is_held => {
+                        let Some(n) = choice_number(key, len) else {
+                            return;
+                        };
+                        a.answer_question(id, Some(n), w, cx);
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            });
+        }
     }
     pub(super) fn database_card(&self) -> Div {
         let p = self.p;
@@ -224,13 +278,13 @@ fn option_text(q: &Question, i: usize, l: Language) -> Option<String> {
 }
 fn choice_number(input: &str, n: usize) -> Option<usize> {
     let i = match input.trim().as_bytes() {
-        [d @ b'1'..=b'5'] => usize::from(*d - b'1'),
+        [d @ b'1'..=b'9'] => usize::from(*d - b'1'),
         _ => return None,
     };
     (i < n).then_some(i)
 }
 impl DesktopApp {
-    fn pending_question(&self) -> Option<(MessageId, Question)> {
+    pub(crate) fn pending_question(&self) -> Option<(MessageId, Question)> {
         let last = self.chat.messages.last()?;
         if last.role != "assistant"
             || last.streaming
@@ -255,17 +309,25 @@ impl DesktopApp {
         let l = self.lang();
         if let Some(choice) = index.and_then(|i| option_text(&q, i, l)) {
             let old = self.composer.read(cx).text();
-            let replaced = if old.is_empty()
-                || (0..q.options.len()).any(|i| option_text(&q, i, l).as_ref() == Some(&old))
-            {
-                choice
-            } else if old.lines().any(|line| line == choice) {
-                old
+            let existing_materials = !self.composer.read(cx).materials().is_empty();
+            if existing_materials {
+                if !old.lines().any(|line| line == choice) {
+                    self.composer
+                        .update(cx, |input, cx| input.append_line(&choice, w, cx));
+                }
             } else {
-                format!("{old}\n{choice}")
-            };
-            self.composer
-                .update(cx, |input, cx| input.set_text(replaced, w, cx));
+                let replaced = if old.is_empty()
+                    || (0..q.options.len()).any(|i| option_text(&q, i, l).as_ref() == Some(&old))
+                {
+                    choice
+                } else if old.lines().any(|line| line == choice) {
+                    old
+                } else {
+                    format!("{old}\n{choice}")
+                };
+                self.composer
+                    .update(cx, |input, cx| input.set_text(replaced, w, cx));
+            }
         }
         self.workspace.replying_to = Some(id);
         self.follow_output();
@@ -323,20 +385,13 @@ impl DesktopApp {
     /// Interpret a number only for a currently pending structured question.
     pub(crate) fn prepare_answer(&self, content: &mut String) -> Option<String> {
         let (id, q) = self.pending_question()?;
-        let single = self
-            .chat
-            .current_session
-            .is_some_and(|id| self.config.ui.single_turn.contains(&id));
-        let explicit = self.workspace.replying_to == Some(id);
-        if !explicit && single {
+        if self.workspace.replying_to != Some(id) {
             return None;
         }
         if let Some(answer) =
             choice_number(content, q.options.len()).and_then(|i| option_text(&q, i, self.lang()))
         {
             *content = answer;
-        } else if !explicit {
-            return None;
         }
         // In single-turn mode include only the question the user deliberately referenced.
         Some(q.transcript())
@@ -348,6 +403,7 @@ mod tests {
     #[test]
     fn numbers_must_match_a_current_option() {
         assert_eq!(choice_number("1", 0), None);
+        assert_eq!(choice_number("9", 9), Some(8));
         assert_eq!(choice_number(" 2 ", 2), Some(1));
         for raw in ["0", "3", "1.0", "1 + 1", "10", "1\\n2"] {
             assert_eq!(choice_number(raw, 2), None);

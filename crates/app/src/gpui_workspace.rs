@@ -11,7 +11,6 @@ use rust_ops_ui::{
 use std::{collections::HashMap, io::Read};
 
 pub(crate) const GUTTER: f32 = 8.;
-pub(crate) const FRAME_WIDTH: f32 = 2. * GUTTER;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum TaskGroup {
@@ -20,14 +19,54 @@ pub(crate) enum TaskGroup {
     Local,
 }
 
+/// Logical pixels. The window already handles DPI scaling.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Reading {
+    pub max: f32,
+    pub inset: f32,
+}
+impl Reading {
+    pub fn new(viewport: f32) -> Self {
+        Self {
+            max: if viewport >= 1800. {
+                960.
+            } else if viewport >= 1440. {
+                864.
+            } else {
+                800.
+            },
+            inset: if viewport >= 1180. { 32. } else { 16. },
+        }
+    }
+    pub fn inner(self, canvas_width: f32) -> f32 {
+        (canvas_width - 2. * self.inset).clamp(200., self.max)
+    }
+    pub fn outer(self) -> f32 {
+        self.max + 2. * self.inset
+    }
+}
+
 pub(crate) struct WorkspaceUi {
+    pub reading: Reading,
+    pub center_width: f32,
+    pub anchors: HashMap<SessionId, (rust_ops_common::ids::MessageId, gpui::Pixels)>,
+    pub loading: Option<(SessionId, uuid::Uuid)>,
     pub native: crate::native::Native,
     pub notices: crate::gpui_notifications::NoticeUi,
     pub menu: Option<crate::gpui_menu::Menu>,
     pub picker: Option<Picker>,
     pub input: Entity<TextInput>,
     pub expanded: bool,
-    pub pending: HashMap<SessionId, crate::gpui_chat::pending::Pending>,
+    pub pending: HashMap<SessionId, std::collections::VecDeque<crate::gpui_chat::pending::Pending>>,
+    pub steering: HashMap<
+        rust_ops_common::ids::MessageId,
+        (
+            crate::gpui_chat::steering::Mailbox,
+            crate::gpui_chat::pending::Scope,
+        ),
+    >,
+    pub prefer_steer: std::collections::HashSet<SessionId>,
+    pub dock: HashMap<SessionId, (crate::gpui_chat::Dock, bool)>,
     pub input_usage: HashMap<SessionId, usize>,
     pub compacting: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub has_draft: bool,
@@ -35,7 +74,8 @@ pub(crate) struct WorkspaceUi {
     pub expanded_steps: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub show_output: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub expanded_services: std::collections::HashSet<String>,
-    pub service_pages: std::collections::HashMap<String, (String, usize)>,
+    pub service_pages: std::collections::HashMap<String, (String, bool)>,
+    pub service_preview: Option<crate::gpui_chat::ServicePreview>,
     pub expanded_plans: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub expanded_text: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub reply_durations: HashMap<rust_ops_common::ids::MessageId, u64>,
@@ -56,13 +96,14 @@ pub(crate) struct WorkspaceUi {
     pub transfers: crate::gpui_transfers::Transfers,
     pub logs: crate::gpui_logs::LogTabs,
     pub attachments: HashMap<SessionId, crate::attachments::Files>,
-    pub drafts: HashMap<SessionId, String>,
+    pub drafts: HashMap<SessionId, rust_ops_ui::text_area::Draft>,
+    pub material_count: usize,
     pub error: Option<String>,
 }
 
 impl WorkspaceUi {
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
-        let card_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
+        let card_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(12.), cx));
         cx.subscribe(&card_query, |app, input, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Changed) {
                 if let Some((id, key, terms)) = &mut app.workspace.card_search {
@@ -99,6 +140,10 @@ impl WorkspaceUi {
             service_query,
             card_query,
             card_search: None,
+            reading: Reading::new(1440.),
+            center_width: 0.,
+            anchors: Default::default(),
+            loading: None,
             service_owner: None,
             replying_to: None,
             panels: Default::default(),
@@ -110,6 +155,9 @@ impl WorkspaceUi {
             picker: None,
             input: cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(14.), cx)),
             expanded: false,
+            steering: Default::default(),
+            prefer_steer: Default::default(),
+            dock: Default::default(),
             pending: Default::default(),
             input_usage: Default::default(),
             compacting: Default::default(),
@@ -117,6 +165,7 @@ impl WorkspaceUi {
             expanded_steps: Default::default(),
             expanded_services: Default::default(),
             service_pages: Default::default(),
+            service_preview: None,
             expanded_plans: Default::default(),
             expanded_text: Default::default(),
             show_output: Default::default(),
@@ -131,6 +180,7 @@ impl WorkspaceUi {
             logs: crate::gpui_logs::LogTabs::new(p, cx),
             attachments: HashMap::new(),
             drafts: HashMap::new(),
+            material_count: 0,
             error: None,
         }
     }
@@ -166,16 +216,27 @@ impl DesktopApp {
             if old == id {
                 return;
             }
+            if !self.chat_list.is_following_tail() {
+                let anchor = self.chat_list.logical_scroll_top();
+                if let Some(m) = self.chat.messages.get(anchor.item_ix) {
+                    self.workspace
+                        .anchors
+                        .insert(old, (m.id, anchor.offset_in_item));
+                }
+            } else {
+                self.workspace.anchors.remove(&old);
+            }
+            self.workspace.loading = None;
             self.workspace.trail.record(old);
             self.workspace.native.health.cancel_send();
             self.cancel_send_intent(old);
             self.workspace
                 .drafts
-                .insert(old, self.composer.read(cx).text());
+                .insert(old, self.composer.read(cx).draft());
         }
         let text = self.workspace.drafts.remove(&id).unwrap_or_default();
         self.composer
-            .update(cx, |input, cx| input.restore_draft(text, cx));
+            .update(cx, |input, cx| input.load_draft(text, cx));
         self.workspace.files.clear();
         self.workspace.expanded_steps.clear();
         self.workspace.show_output.clear();
@@ -183,6 +244,7 @@ impl DesktopApp {
         self.workspace.replying_to = None;
         self.workspace.expanded_services.clear();
         self.workspace.service_pages.clear();
+        self.workspace.service_preview = None;
         self.workspace.card_search = None;
         self.workspace
             .card_query
@@ -254,7 +316,7 @@ impl DesktopApp {
             Some(n) if n >= 1000 => format!("≈{:.1}K", n as f64 / 1000.),
             Some(n) => format!("≈{n}"),
             None if single || budget.is_some() => scope,
-            None => l.pick("自动", "Auto").to_owned(),
+            None => String::new(),
         };
         let locked = matches!(self.access(), rust_ops_agent::PermissionMode::ReadOnly);
         div()
@@ -265,9 +327,12 @@ impl DesktopApp {
             .child(
                 icon_button(p)
                     .id("permission-mode")
-                    .rounded(px(8.))
+                    .rounded(px(4.))
                     .px(px(if compact { 5. } else { 8. }))
-                    .bg(p.fg.opacity(0.045))
+                    .when(
+                        matches!(self.access(), rust_ops_agent::PermissionMode::Full),
+                        |d| d.bg(p.warning.opacity(0.095)),
+                    )
                     .motion_icon(
                         if locked { Icon::Lock } else { Icon::Shield },
                         14.,
@@ -289,9 +354,16 @@ impl DesktopApp {
                     .rounded_full()
                     .px(px(4.))
                     .text_size(p.text(11.5))
-                    .motion_icon(Icon::History, 14., p.icon())
+                    .child(Icon::ContextRing.tinted(
+                        18.,
+                        if estimate.is_some() {
+                            p.ai
+                        } else {
+                            p.fg_subtle
+                        },
+                    ))
                     .aria_label(l.pick("上下文用量与范围", "Context usage and scope"))
-                    .when(!compact || estimate.is_some(), |el| el.child(usage))
+                    .when(!usage.is_empty() && !compact, |el| el.child(usage))
                     .tooltip(crate::gpui_chrome::hint(p, &details))
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                         a.context_menu_at(id, w.mouse_position(), false, cx)

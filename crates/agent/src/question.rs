@@ -63,6 +63,7 @@ impl Question {
     }
     pub(super) fn step(&self) -> AgentToolStep {
         AgentToolStep {
+            context: None,
             step_id: ToolCallId::new(),
             tool: NAME.into(),
             summary: self.question.clone(),

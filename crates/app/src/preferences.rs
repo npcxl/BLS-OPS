@@ -77,7 +77,7 @@ pub(crate) fn first_match(query: &str) -> Option<SettingsTab> {
     })
 }
 
-fn dialog_size(width: f32, height: f32) -> (f32, f32, f32) {
+pub(crate) fn dialog_size(width: f32, height: f32) -> (f32, f32, f32) {
     let w = (width - 48.).min(1040.);
     let h = (height - 44.).min(720.);
     (w, h, if w < 840. { 172. } else { 208. })
@@ -123,20 +123,24 @@ impl DesktopApp {
                         .flex()
                         .items_center()
                         .w_full()
-                        .min_h(px(31.))
+                        .min_h(px(34.))
                         .my(px(1.))
                         .px(px(9.))
                         .gap(px(9.))
-                        .rounded(px(7.))
+                        .rounded(px(4.))
                         .cursor_pointer()
                         .aria_label(label)
                         .text_size(p.text(13.))
                         .text_color(if active { p.fg } else { p.fg_muted })
-                        .when(active, |d| d.bg(p.active).font_weight(FontWeight::MEDIUM))
+                        .when(active, |d| {
+                            d.relative()
+                                .bg(p.active)
+                                .child(rust_ops_ui::widgets::selection_bar(&p))
+                        })
                         .hover(move |s| s.bg(if active { p.active } else { p.hover }))
                         .child(
                             tab.icon()
-                                .tinted(15., if active { p.fg } else { p.fg_muted }),
+                                .symbol(16., if active { p.fg } else { p.fg_muted }),
                         )
                         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
                         .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
@@ -161,7 +165,9 @@ impl DesktopApp {
             .h_full()
             .flex()
             .flex_col()
-            .bg(p.fg.opacity(if p.dark { 0.035 } else { 0.023 }))
+            .rounded_tl(px(8.))
+            .rounded_bl(px(8.))
+            .bg(p.app)
             .child(
                 div()
                     .px(px(19.))
@@ -180,9 +186,11 @@ impl DesktopApp {
                     .h(px(30.))
                     .items_center()
                     .gap(px(6.))
-                    .rounded(px(7.))
-                    .bg(p.fg.opacity(0.046))
-                    .child(Icon::Search.tinted(14., p.fg_subtle))
+                    .rounded(px(4.))
+                    .bg(p.surface1)
+                    .border_1()
+                    .border_color(p.line)
+                    .child(Icon::Search.symbol(14., p.fg_muted))
                     .child(
                         div()
                             .flex_1()
@@ -224,7 +232,7 @@ impl DesktopApp {
             .w(px(w))
             .h(px(h))
             .flex()
-            .rounded(px(19.))
+            .rounded(px(8.))
             .overflow_hidden()
             .shadow_xl()
             .bg(p.content)
@@ -250,7 +258,7 @@ impl DesktopApp {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(p.text(16.))
+                                    .text_size(p.text(19.))
                                     .child(self.settings_tab.label(l)),
                             )
                             .child(

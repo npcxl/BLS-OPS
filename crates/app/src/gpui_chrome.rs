@@ -11,7 +11,7 @@ use rust_ops_ui::{
     widgets::{badge, icon_button},
 };
 
-pub(crate) const TITLE_HEIGHT: f32 = 40.;
+pub(crate) const TITLE_HEIGHT: f32 = 48.;
 
 fn drag_region() -> gpui::Div {
     div()
@@ -93,8 +93,13 @@ fn caption_controls(p: &OpsPalette, l: Language, maximized: bool) -> gpui::Div {
 struct Hint(OpsPalette, String);
 
 impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .max_w(px(
+                (f32::from(window.viewport_size().width) * 0.4).clamp(210., 356.)
+            ))
+            .whitespace_normal()
+            .line_height(self.0.text(19.))
             .bg(self.0.fg)
             .text_color(self.0.content)
             .text_size(self.0.text(12.))
@@ -116,6 +121,26 @@ pub(crate) fn hint(
 }
 
 impl DesktopApp {
+    pub(crate) fn task_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let l = self.lang();
+        let n = self.model.active_count();
+        let label = l.pick("任务工具", "Task tools");
+        icon_button(&p)
+            .id("open-tasks")
+            .flex_none()
+            .h(px(28.))
+            .aria_label(label)
+            .tooltip(hint(&p, label))
+            .motion_icon(Icon::Workflow, 16., p.icon())
+            .when(n > 0 && !self.config.ui.hide_task_badge, |b| {
+                b.child(badge(&p, n.to_string(), p.ai))
+            })
+            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                a.execute_command(CommandAction::ShowAux(AuxTab::Tasks), w, cx)
+            }))
+            .into_any_element()
+    }
     pub(crate) fn render_topbar(
         &self,
         sidebar: f32,
@@ -129,34 +154,48 @@ impl DesktopApp {
         let in_chat = self.workspace.picker != Some(crate::gpui_picker::Picker::NewTask)
             && self.workspace.native.page.is_none();
         let open = in_chat && self.config.ui.right_panel_visible;
-        let active = self.model.active_count();
+
         let back = self.history_arrow(false, cx);
         let forward = self.history_arrow(true, cx);
         let action = |id: &'static str, icon: Icon, label: &str, command: CommandAction| {
             icon_button(&p)
                 .id(id)
                 .flex_none()
-                .h(px(30.))
+                .h(px(32.))
                 .active(move |s| s.bg(p.active))
                 .aria_label(label.to_owned())
                 .tooltip(hint(&p, label))
-                .when(id == "toggle-right" && open, |button| {
-                    button.bg(p.fg.opacity(0.09))
-                })
-                .motion_icon(icon, 15., p.nav_icon(id == "toggle-right" && open))
+                .when(id == "toggle-right" && open, |button| button.bg(p.active))
+                .motion_icon(icon, 16., p.nav_icon(id == "toggle-right" && open))
                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                     this.execute_command(command.clone(), w, cx)
                 }))
+        };
+        let quick = |id: &'static str, icon: Icon, label: &'static str, language: bool| {
+            icon_button(&p)
+                .id(id)
+                .flex_none()
+                .size(px(32.))
+                .justify_center()
+                .aria_label(label)
+                .tooltip(hint(&p, label))
+                .motion_icon(icon, 16., p.icon())
+                .on_click(cx.listener(move |a, e: &ClickEvent, _, cx| {
+                    a.appearance_menu(language, e.position(), cx)
+                }))
+        };
+        let theme_icon = match self.config.ui.theme {
+            rust_ops_ui::theme::ThemeMode::System => Icon::Display,
+            rust_ops_ui::theme::ThemeMode::Light => Icon::Sun,
+            rust_ops_ui::theme::ThemeMode::Dark => Icon::Moon,
         };
         let brand = div()
             .flex()
             .flex_none()
             .items_center()
-            .w(px((sidebar + GUTTER).max(if native_buttons {
-                270.
-            } else {
-                208.
-            })))
+            .w(px((sidebar + GUTTER)
+                .clamp(232., 280.)
+                .max(if native_buttons { 306. } else { 0. })))
             .pl(px(if native_buttons { 80. } else { 10. }))
             .child(
                 icon_button(&p)
@@ -171,8 +210,15 @@ impl DesktopApp {
                             l.pick("工作区工具", "Workspace tools")
                         ),
                     ))
-                    .child(app_mark(&p, 23.))
-                    .child(Icon::Down.tinted(10., p.fg_muted))
+                    .child(app_mark(&p, 24.))
+                    .child(
+                        div()
+                            .text_color(p.fg)
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("BLS-OPS"),
+                    )
+                    .child(Icon::Down.symbol(10., p.fg_muted))
                     .on_click(cx.listener(|a, e: &ClickEvent, _, cx| {
                         a.workspace_menu_at(e.position(), cx)
                     })),
@@ -193,12 +239,6 @@ impl DesktopApp {
             })
             .child(back)
             .child(forward)
-            .child(action(
-                "open-palette",
-                Icon::Search,
-                l.pick("搜索命令和对话", "Search commands and chats"),
-                CommandAction::OpenPalette,
-            ))
             .child(drag_region().flex_1());
         div()
             .flex()
@@ -207,43 +247,66 @@ impl DesktopApp {
             .h(px(TITLE_HEIGHT))
             .items_center()
             .pr(px(if caption_buttons { 0. } else { 12. }))
+            .relative()
             .child(brand)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .when(in_chat, |el| {
-                        el.child(crate::gpui_chat::bound_server_pill(self, &p, &l, cx))
-                    })
-                    .when(in_chat && self.chat.active_in_current(), |b| {
-                        b.child(badge(&p, l.pick("生成中", "Replying"), p.ai))
-                    })
-                    .child(drag_region().flex_1().min_w(px(32.))),
-            )
-            .child(
-                action(
-                    "open-tasks",
-                    Icon::Tasks,
-                    l.pick("后台任务", "Background tasks"),
-                    CommandAction::ShowAux(AuxTab::Tasks),
-                )
-                .when(active > 0 && !self.config.ui.hide_task_badge, |b| {
-                    b.child(badge(&p, active.to_string(), p.ai))
-                }),
-            )
+            .child(drag_region().flex_1().min_w(px(12.)))
+            .child(quick(
+                "theme-menu",
+                theme_icon,
+                l.pick("主题", "Theme"),
+                false,
+            ))
+            .child(quick(
+                "language-menu",
+                Icon::Languages,
+                l.pick("语言", "Language"),
+                true,
+            ))
+            .map(|bar| {
+                #[cfg(windows)]
+                {
+                    let pinned = self.window_pinned;
+                    let label = if pinned {
+                        l.pick("取消窗口置顶", "Unpin window")
+                    } else {
+                        l.pick("窗口置顶", "Always on top")
+                    };
+                    bar.child(
+                        icon_button(&p)
+                            .id("pin-window")
+                            .flex_none()
+                            .size(px(32.))
+                            .justify_center()
+                            .aria_label(label)
+                            .tooltip(hint(&p, label))
+                            .when(pinned, |b| b.bg(p.active))
+                            .motion_icon(Icon::Pin, 16., p.nav_icon(pinned))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                if let Some(pinned) = crate::platform::toggle_window_pin(w) {
+                                    a.window_pinned = pinned;
+                                } else {
+                                    a.notify_error(l.pick(
+                                        "无法调整窗口置顶状态",
+                                        "Could not change window pinning",
+                                    ));
+                                }
+                                cx.notify()
+                            })),
+                    )
+                }
+                #[cfg(not(windows))]
+                {
+                    bar
+                }
+            })
             .child(
                 icon_button(&p)
                     .id("notice-center")
                     .aria_label(l.pick("通知中心", "Notifications"))
                     .flex_none()
-                    .h(px(30.))
+                    .h(px(32.))
                     .tooltip(hint(&p, l.pick("通知中心", "Notifications")))
-                    .motion_icon(Icon::Bell, 15., p.icon())
+                    .motion_icon(Icon::Bell, 16., p.icon())
                     .on_click(cx.listener(|app, event: &ClickEvent, _, cx| {
                         app.open_notice_menu(event.position(), cx);
                     }))
@@ -272,60 +335,10 @@ impl DesktopApp {
                 l.pick("任务历史", "Task history"),
                 CommandAction::TaskHistory,
             ))
+            .child(self.title_search(window, cx))
             .when(caption_buttons, |bar| {
                 bar.child(caption_controls(&p, l, window.is_maximized()))
             })
             .into_any_element()
     }
-}
-
-/// Keep the original light shards and dark star field still. Two cached masks
-/// avoid a separate layout node per particle and need no frame timer.
-pub(crate) fn welcome_art(p: &OpsPalette) -> gpui::Div {
-    use std::{fmt::Write as _, sync::OnceLock};
-    static LIGHT: OnceLock<[String; 2]> = OnceLock::new();
-    static DARK: OnceLock<[String; 2]> = OnceLock::new();
-    let cache = if p.dark { &DARK } else { &LIGHT };
-    let masks = cache.get_or_init(|| {
-        let mut seed = 1729u32;
-        let mut random = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            seed >> 16
-        };
-        std::array::from_fn(|layer| {
-            let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="760" viewBox="0 0 1000 760" preserveAspectRatio="none">"#);
-            let count = if layer == 0 { 290 } else { 100 };
-            for _ in 0..count {
-                let x = random() % 1000;
-                let y = random() % 760;
-                if (170..830).contains(&x) && (65..475).contains(&y) {
-                    continue;
-                }
-                let alpha = 2 + random() % 8;
-                if p.dark {
-                    let r = 4 + random() % 6;
-                    let _ = write!(svg, r#"<circle cx="{x}" cy="{y}" r="0.{r}" opacity="0.{alpha}"/>"#);
-                } else if random() % 8 == 0 {
-                    let _ = write!(svg, r#"<path d="M{x} {y}h7m-3.5 -3.5v7" stroke="black" opacity="0.{alpha}"/>"#);
-                } else {
-                    let dx = random() as i32 % 19 - 9;
-                    let dy = random() as i32 % 17 - 8;
-                    let _ = write!(svg, r#"<path d="M{x} {y}l{dx} {dy} 2 -1Z" opacity="0.{alpha}"/>"#);
-                }
-            }
-            svg.push_str("</svg>");
-            svg
-        })
-    });
-    div()
-        .absolute()
-        .inset_0()
-        .children(masks.iter().zip([p.fg_muted, p.ai]).map(|(mask, color)| {
-            gpui::svg()
-                .data(mask.as_bytes())
-                .absolute()
-                .inset_0()
-                .size_full()
-                .text_color(color.opacity(if p.dark { 0.55 } else { 0.18 }))
-        }))
 }

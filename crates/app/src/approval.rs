@@ -2,6 +2,7 @@
 use crate::gpui_app::DesktopApp;
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context};
 use rust_ops_agent::{PermissionMode, ToolInvocation};
+use rust_ops_common::ids::ToolCallId;
 use rust_ops_common::{
     events::NoticeLevel,
     ids::{ServerId, SessionId},
@@ -12,10 +13,9 @@ use rust_ops_ui::{
 };
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::oneshot;
-use uuid::Uuid;
 
 struct Request {
-    id: Uuid,
+    id: ToolCallId,
     expires: std::time::Instant,
     session: SessionId,
     server: ServerId,
@@ -30,7 +30,7 @@ pub struct Gate {
     server: ServerId,
 }
 impl Gate {
-    pub async fn ask(&self, invocation: &ToolInvocation, reason: String) -> bool {
+    pub async fn ask(&self, id: ToolCallId, invocation: &ToolInvocation, reason: String) -> bool {
         let (reply, receive) = oneshot::channel();
         let command = match invocation {
             ToolInvocation::RunCommand { command, .. } => command.clone(),
@@ -49,7 +49,7 @@ impl Gate {
             return false;
         }
         let request = Request {
-            id: Uuid::new_v4(),
+            id,
             expires: std::time::Instant::now() + Duration::from_secs(300),
             session: self.session,
             server: self.server,
@@ -69,7 +69,7 @@ impl Gate {
 pub struct Inbox {
     tx: async_channel::Sender<Request>,
     pending: Vec<Request>,
-    receipt: Option<(SessionId, ServerId, Uuid, bool)>,
+    receipt: Option<(SessionId, ServerId, ToolCallId, bool)>,
     modes: HashMap<(SessionId, ServerId), PermissionMode>,
 }
 impl Inbox {
@@ -299,6 +299,70 @@ impl DesktopApp {
                     .any(|r| (r.session, r.server) == key && !r.reply.is_closed())
             })
     }
+    pub(crate) fn approval_for(&self, step: ToolCallId) -> bool {
+        self.chat
+            .current_session
+            .zip(self.selected_server)
+            .is_some_and(|key| {
+                self.workspace
+                    .native
+                    .approvals
+                    .pending
+                    .iter()
+                    .any(|r| r.id == step && (r.session, r.server) == key && !r.reply.is_closed())
+            })
+    }
+
+    fn decide_once(
+        &mut self,
+        key: (SessionId, ServerId),
+        id: ToolCallId,
+        ok: bool,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let a = self;
+        if a.chat.current_session.zip(a.selected_server) != Some(key) || !a.decision_keys_enabled()
+        {
+            return;
+        }
+        let still_active = a.chat.active_in_current()
+            && a.chat.messages.last().is_some_and(|m| {
+                m.streaming
+                    && m.steps.iter().any(|s| {
+                        s.step_id == id
+                            && s.status == rust_ops_common::events::AgentToolStatus::Running
+                    })
+            })
+            && a.chat.current_session.zip(a.selected_server) == Some(key);
+        let pending = &mut a.workspace.native.approvals.pending;
+        if let Some(i) = pending
+            .iter()
+            .position(|r| r.id == id && (r.session, r.server) == key && !r.reply.is_closed())
+        {
+            let item = pending.remove(i);
+            let allowed = ok && still_active && std::time::Instant::now() < item.expires;
+            if item.reply.send(allowed).is_ok() {
+                a.focus_composer(w, cx);
+                a.workspace.native.approvals.receipt = Some((key.0, key.1, id, allowed));
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(720))
+                        .await;
+                    let _ = weak.update(cx, |a, cx| {
+                        let inbox = &mut a.workspace.native.approvals;
+                        if inbox.receipt.is_some_and(|(_, _, seen, _)| seen == id) {
+                            inbox.receipt = None;
+                            cx.notify()
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify()
+    }
+
     pub fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use gpui::{Animation, AnimationExt, FontWeight};
         use rust_ops_ui::icons::Icon;
@@ -366,7 +430,7 @@ impl DesktopApp {
             .iter()
             .find(|s| s.id == r.server)
             .map(|s| format!("{} · {}@{}:{}", s.name, s.username, s.host, s.port))?;
-        let mut row = div().flex().justify_end().gap(px(8.));
+        let mut row = div().tab_group().flex().justify_end().gap(px(8.));
         for (ok, label) in [
             (false, l.pick("拒绝执行", "Decline")),
             (true, l.pick("允许本次", "Allow once")),
@@ -381,34 +445,26 @@ impl DesktopApp {
                     },
                 )
                 .id(format!("{id}-{ok}"))
-                .child(label)
-                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                    let still_active = a.chat.active_in_current()
-                        && a.chat.current_session.zip(a.selected_server) == Some(key);
-                    let pending = &mut a.workspace.native.approvals.pending;
-                    if let Some(i) = pending.iter().position(|r| r.id == id) {
-                        let item = pending.remove(i);
-                        let allowed =
-                            ok && still_active && std::time::Instant::now() < item.expires;
-                        if item.reply.send(allowed).is_ok() {
-                            a.workspace.native.approvals.receipt =
-                                Some((key.0, key.1, id, allowed));
-                            cx.spawn(async move |weak, cx| {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(720))
-                                    .await;
-                                let _ = weak.update(cx, |a, cx| {
-                                    let inbox = &mut a.workspace.native.approvals;
-                                    if inbox.receipt.is_some_and(|(_, _, seen, _)| seen == id) {
-                                        inbox.receipt = None;
-                                        cx.notify()
-                                    }
-                                });
-                            })
-                            .detach();
-                        }
+                .tab_index(isize::from(ok))
+                .border_1()
+                .border_color(p.content.opacity(0.))
+                .focus(|s| s.border_color(p.warning))
+                .on_key_down(cx.listener(move |a, e: &gpui::KeyDownEvent, w, cx| {
+                    if !a.decision_keys_enabled() || e.keystroke.modifiers.modified() {
+                        return;
                     }
-                    cx.notify()
+                    match e.keystroke.key.as_str() {
+                        "left" if ok => w.focus_prev(cx),
+                        "right" if !ok => w.focus_next(cx),
+                        "escape" => a.focus_composer(w, cx),
+                        "enter" if !e.is_held => a.decide_once(key, id, ok, w, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(label)
+                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                    a.decide_once(key, id, ok, w, cx);
                 })),
             );
         }
@@ -440,7 +496,7 @@ impl DesktopApp {
             )));
         let card = div()
             .w_full()
-            .max_w(px(crate::gpui_chat::CHAT_MAX_WIDTH))
+            .max_w(px(self.workspace.reading.max))
             .rounded(px(13.))
             .border_1()
             .border_color(p.warning.opacity(0.37))
@@ -470,7 +526,7 @@ impl DesktopApp {
                 .w_full()
                 .justify_center()
                 .flex_none()
-                .px(px(30.))
+                .min_w(px(0.))
                 .child(card)
                 .into_any_element(),
         )
@@ -498,9 +554,9 @@ mod tests {
             assert_eq!(r.server, gate.server);
             r.reply.send(true).unwrap()
         };
-        let (accepted, _) = tokio::join!(gate.ask(&call, String::new()), answer);
+        let (accepted, _) = tokio::join!(gate.ask(ToolCallId::new(), &call, String::new()), answer);
         assert!(accepted);
         drop(rx);
-        assert!(!gate.ask(&call, String::new()).await)
+        assert!(!gate.ask(ToolCallId::new(), &call, String::new()).await)
     }
 }

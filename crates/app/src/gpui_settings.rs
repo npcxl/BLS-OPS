@@ -4,11 +4,11 @@ use gpui::prelude::*;
 use gpui::{div, px, relative, ClickEvent, Context, Div, Entity, FontWeight};
 
 use rust_ops_ui::text_input::TextInput;
-use rust_ops_ui::theme::{shortcut_label, Language, OpsPalette, ThemeMode};
+use rust_ops_ui::theme::{Language, OpsPalette, ThemeMode};
 use rust_ops_ui::widgets::{badge, button, h_line, ButtonKind};
 
 use crate::gpui_app::{DesktopApp, SettingsTab};
-use crate::gpui_panels::{empty_hint, meta_line, section_label, shortcut_row};
+use crate::gpui_panels::{empty_hint, meta_line, section_label, shortcut_groups};
 
 impl DesktopApp {
     pub(crate) fn settings_content(&self, cx: &mut Context<Self>) -> Div {
@@ -446,7 +446,11 @@ impl DesktopApp {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .child(format!("{} · {}", provider.base_url, provider.model)),
+                                .child(format!(
+                                    "{} · {}",
+                                    provider.base_url,
+                                    crate::brands::model_label(&provider.model)
+                                )),
                         ),
                 )
                 .child(actions);
@@ -563,28 +567,7 @@ impl DesktopApp {
     }
 
     fn shortcut_list(&self, p: &OpsPalette, lang: &Language) -> Div {
-        let mut column = div().flex().flex_col().gap(px(10.));
-        for (keys, zh, en) in [
-            ("cmd-shift-p", "命令面板", "Command palette"),
-            ("cmd-n", "新建对话", "New chat"),
-            ("cmd-b", "切换侧边栏", "Toggle sidebar"),
-            ("cmd-shift-b", "切换辅助面板", "Toggle auxiliary panel"),
-            ("cmd-l", "聚焦输入框", "Focus composer"),
-            ("cmd-,", "打开设置", "Open settings"),
-            (
-                "enter",
-                "发送消息 / 保存提供商",
-                "Send message / save provider",
-            ),
-            (
-                "escape",
-                "关闭弹层并返回输入框",
-                "Close overlay and refocus composer",
-            ),
-        ] {
-            column = column.child(shortcut_row(p, &shortcut_label(keys), lang.pick(zh, en)));
-        }
-        column
+        shortcut_groups(p, *lang)
     }
 
     fn settings_about(&self, p: &OpsPalette, lang: &Language, cx: &mut Context<Self>) -> Div {

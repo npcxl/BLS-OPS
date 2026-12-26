@@ -2,6 +2,8 @@
 pub(crate) use crate::job_store::Page;
 #[path = "job_drafts.rs"]
 mod drafts;
+#[path = "job_editor.rs"]
+mod editor;
 #[path = "job_history.rs"]
 mod job_history;
 #[path = "schedule/mod.rs"]
@@ -20,6 +22,7 @@ use rust_ops_common::{
     events::{AgentToolStatus, AgentToolStep, NoticeLevel},
     ids::ServerId,
 };
+use rust_ops_ui::icons::Icon;
 use rust_ops_ui::{
     text_input::TextInput,
     theme::OpsPalette,
@@ -222,6 +225,7 @@ impl DesktopApp {
             return;
         }
         self.workspace.native.jobs.started = true;
+        self.observe_job_editor(cx);
         let path = self.paths.config_file("jobs.db");
         let linked = self.config.ui.import_report.is_some();
         run_background(
@@ -248,6 +252,7 @@ impl DesktopApp {
                 a.refresh_schedule_cards();
             },
         );
+        let mut last_minute = Utc::now().timestamp().div_euclid(60);
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if this
@@ -256,6 +261,13 @@ impl DesktopApp {
                     a.sample_tick(cx);
                     let jobs = &a.workspace.native.jobs;
                     let now = Utc::now().timestamp();
+                    let minute = now.div_euclid(60);
+                    if minute != last_minute {
+                        last_minute = minute;
+                        if jobs.editing.is_some() && a.workspace.native.page.is_some() {
+                            cx.notify();
+                        }
+                    }
                     let available = 3usize.saturating_sub(jobs.busy.len());
                     let due = jobs
                         .items
@@ -474,20 +486,14 @@ impl DesktopApp {
                 .target
                 .filter(|id| self.servers.iter().any(|s| s.id == *id))
                 .ok_or_else(|| anyhow::anyhow!("请先选择服务器"))?;
-            let minutes = |i: &Entity<TextInput>| {
-                i.read(cx)
-                    .text()
-                    .trim()
-                    .parse::<i64>()
-                    .map_err(|_| anyhow::anyhow!("时间请填写整数分钟"))
-            };
+            let (delay, every) = state.timing(self.lang(), cx)?;
             let mut j = Job::new(
                 page,
                 target,
                 state.name.read(cx).text().trim().into(),
                 state.prompt.read(cx).text(),
-                minutes(&state.delay)?,
-                minutes(&state.every)?,
+                delay,
+                every,
                 state.ai,
             )?;
             if let Some(id) = state.editing.as_ref().filter(|id| !id.is_empty()) {
@@ -504,18 +510,27 @@ impl DesktopApp {
             }
         }
     }
-    pub fn render_operations(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_operations(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let jobs = &self.workspace.native.jobs;
         let page = self.workspace.native.page.unwrap();
+        if jobs.editing.is_some() {
+            return self.job_editor(page, width, cx);
+        }
         let sec = page == Page::Security;
+        let l = self.lang();
         let title = if sec {
-            "安全中心"
+            l.pick("安全中心", "Security")
         } else {
-            "自动化任务"
+            l.pick("自动化任务", "Automations")
+        };
+        let create_label = if sec {
+            l.pick("新建值守", "New watch")
+        } else {
+            l.pick("新建任务", "New task")
         };
         let mut panel = div()
-            .id("jobs")
+            .id("jobs").bg(p.surface2).rounded_tl(px(8.))
             .size_full()
             .flex_1()
             .min_w(px(0.))
@@ -534,220 +549,31 @@ impl DesktopApp {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(p.text(20.))
+                            .text_size(p.text(24.))
                             .child(title),
                     )
-                    .when(jobs.loaded && jobs.editing.is_none(), |el| {
+                    .when(jobs.loaded, |el| {
                         el.child(
                             button(&p, ButtonKind::Primary)
-                                .id("add-job")
-                                .child(if sec {
-                                    "+  新建值守"
-                                } else {
-                                    "+  新建任务"
-                                })
+                                .id("add-job").min_h(px(32.)).px(px(14.))
+                                .child(Icon::Plus.symbol(14.,p.on_accent)).child(create_label)
                                 .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                                     a.job_form(page, None, w, cx)
                                 })),
                         )
                     }),
             )
-            .child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(
-                "仅在客户端运行且目标服务器已连接时执行。报告保存在本机，结果通过通知中心提醒。",
-            ))
+            .child(div().text_color(p.fg_muted).text_size(p.text(13.)).child(
+                 l.pick("客户端运行且服务器已连接时才会执行任务。报告保存在本机，执行结果会在通知中心显示。",
+                 "Tasks run while the app is open and the server is connected. Reports are saved locally. Results appear in Notifications.")))
             .when_some(jobs.error.clone(), |el, s| {
                 el.child(div().text_color(p.danger).child(s))
             });
-        if jobs.editing.is_some() {
-            let mut card = div()
-                .flex_none()
-                .w_full()
-                .max_w(px(670.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .rounded(px(14.))
-                .border_1()
-                .border_color(p.hairline)
-                .p(px(20.));
-            let mut servers = div().flex().flex_wrap().items_center().gap(px(5.));
-            for s in &self.servers {
-                let id = s.id;
-                servers = servers.child(
-                    button(
-                        &p,
-                        if Some(id) == jobs.target {
-                            ButtonKind::Primary
-                        } else {
-                            ButtonKind::Secondary
-                        },
-                    )
-                    .id(format!("choose-{id}"))
-                    .child(format!("{} · {}", s.name, s.host))
-                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                        a.workspace.native.jobs.target = Some(id);
-                        cx.notify()
-                    })),
-                )
-            }
-            if self.servers.is_empty() {
-                servers = servers.child(
-                    button(&p, ButtonKind::Secondary)
-                        .id("register-job-target")
-                        .child("先添加服务器")
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            a.workspace.native.page = None;
-                            a.open_new_server(w, cx)
-                        })),
-                );
-            }
-            card = card.child("目标服务器").child(servers);
-            for (label, field) in [
-                ("名称", &jobs.name),
-                ("首次执行 · 多少分钟后", &jobs.delay),
-                ("每隔多少分钟执行 · 0 为仅一次", &jobs.every),
-            ] {
-                card = card
-                    .child(
-                        div()
-                            .text_size(p.text(12.))
-                            .text_color(p.fg_muted)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .bg(p.hover)
-                            .rounded_md()
-                            .p(px(10.))
-                            .child(field.clone()),
-                    )
-            }
-            let mut modes = div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .children([false, true].map(|ai| {
-                    button(
-                        &p,
-                        if !jobs.publish && jobs.ai == ai {
-                            ButtonKind::Primary
-                        } else {
-                            ButtonKind::Secondary
-                        },
-                    )
-                    .id(format!("mode-{ai}"))
-                    .child(if ai {
-                        "AI 自定义巡检"
-                    } else if sec {
-                        "综合值守"
-                    } else {
-                        "资源巡检"
-                    })
-                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                        a.workspace.native.jobs.ai = ai;
-                        a.workspace.native.jobs.publish = false;
-                        a.workspace.native.jobs.review = None;
-                        cx.notify()
-                    }))
-                }));
-            if !sec {
-                modes = modes.child(
-                    button(
-                        &p,
-                        if jobs.publish {
-                            ButtonKind::Primary
-                        } else {
-                            ButtonKind::Secondary
-                        },
-                    )
-                    .id("html-mode")
-                    .child("定时发布 HTML")
-                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                        let j = &mut a.workspace.native.jobs;
-                        j.publish = true;
-                        j.ai = false;
-                        if j.name.read(cx).text() == "服务器巡检" {
-                            j.name.update(cx, |i, cx| i.set_text("静态页面发布", w, cx));
-                        }
-                        j.every.update(cx, |i, cx| i.set_text("0", w, cx));
-                        w.focus(&j.src.read(cx).focus_handle_clone(), cx);
-                        cx.notify()
-                    })),
-                );
-            }
-            card = card.child(modes);
-            if jobs.publish {
-                card=card.child(div().text_color(p.fg_muted).child("同一台服务器上两个已有的 HTML 文件。仅一次，先检查基本结构和版本，再备份、替换并通过 SFTP 回读。"))
-                    .child(div().bg(p.hover).rounded_md().p(px(10.)).child(jobs.src.clone()))
-                    .child(div().bg(p.hover).rounded_md().p(px(10.)).child(jobs.dst.clone()));
-                if let Some(plan) = jobs.reviewed(cx) {
-                    card = card.child(div().text_color(p.warning).child(format!(
-                        "将替换 {}（{} → {}）。保留旧版备份。",
-                        plan.destination,
-                        plan.previous.chars().take(10).collect::<String>(),
-                        plan.version.chars().take(10).collect::<String>()
-                    )));
-                }
-            } else if jobs.ai {
-                card = card
-                    .child(div().text_color(p.fg_muted).child(
-                        "使用默认模型执行只读任务，检查结果将发送给所选模型。请勿填写密钥。",
-                    ))
-                    .child(
-                        div()
-                            .bg(p.hover)
-                            .rounded_md()
-                            .p(px(10.))
-                            .child(jobs.prompt.clone()),
-                    )
-            } else {
-                card=card.child(div().text_color(p.fg_muted).child(if sec{"检查失败登录、Nginx 异常请求样本、失败服务和磁盘。日志不可用时报告会标注缺失项。"}else{"采集 Linux 服务器的负载、内存、磁盘、进程。"}))
-            }
-            card = card.child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        button(&p, ButtonKind::Ghost)
-                            .id("cancel")
-                            .child("取消")
-                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                if a.workspace.native.jobs.saving {
-                                    return;
-                                }
-                                a.workspace.native.jobs.editing = None;
-                                cx.notify()
-                            })),
-                    )
-                    .child(
-                        button(&p, ButtonKind::Primary)
-                            .id("save-job")
-                            .child(if jobs.saving {
-                                "正在保存…"
-                            } else if jobs.publish {
-                                if jobs.preparing {
-                                    "核对中…"
-                                } else if jobs.reviewed(cx).is_some() {
-                                    "确认定时替换"
-                                } else {
-                                    "核对文件版本"
-                                }
-                            } else {
-                                "保存并启用"
-                            })
-                            .on_click(
-                                cx.listener(move |a, _: &ClickEvent, _, cx| a.save_job(page, cx)),
-                            ),
-                    ),
-            );
-            return panel.child(card).into_any_element();
-        }
         if jobs.count(page) == 0 && jobs.loaded {
             panel = panel.child(
                 div()
                     .h(px(240.))
-                    .rounded(px(14.))
+                    .rounded(px(8.)).bg(p.surface1)
                     .border_1()
                     .border_color(p.hairline)
                     .flex()
@@ -755,15 +581,14 @@ impl DesktopApp {
                     .justify_center()
                     .items_center()
                     .gap(px(10.))
-                    .child(if sec {
-                        "还没有安全值守"
+                    .child(div().size(px(44.)).rounded(px(8.)).flex().items_center().justify_center().bg(p.ai_soft)
+                        .child(if sec {Icon::Shield} else {Icon::Workflow}.symbol(24.,p.ai)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(p.text(17.)).child(
+                        if sec {l.pick("还没有安全值守","No security watches")} else {l.pick("还没有自动化任务","No automations yet")}))
+                    .child(div().text_color(p.fg_subtle).text_size(p.text(14.)).child(if sec {
+                        l.pick("选择一台服务器，定期检查登录、Web 请求与服务异常。","Select a server to monitor logins, web requests and service issues.")
                     } else {
-                        "还没有自动化任务"
-                    })
-                    .child(div().text_color(p.fg_subtle).child(if sec {
-                        "添加服务器，定时汇总登录、Web 请求与服务异常"
-                    } else {
-                        "选择一台服务器，设置首次执行时间与重复间隔"
+                        l.pick("选择一台服务器，设置首次执行时间和重复间隔。","Select a server and choose when and how often the task should run.")
                     })),
             )
         }
@@ -807,7 +632,8 @@ impl DesktopApp {
             let mut card = div()
                 .flex_none()
                 .w_full()
-                .rounded(px(12.))
+                .rounded(px(8.))
+                .bg(p.surface1)
                 .border_1()
                 .border_color(p.hairline)
                 .p(px(16.))

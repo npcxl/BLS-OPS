@@ -306,7 +306,7 @@ impl DesktopApp {
                                     .text_color(p.fg_muted)
                                     .text_size(p.text(11.))
                                     .truncate()
-                                    .child(provider.model.clone()),
+                                    .child(crate::brands::model_label(&provider.model)),
                             ),
                     )
                     .child(Icon::Next.tinted(12., p.fg_subtle))
@@ -373,7 +373,13 @@ impl DesktopApp {
                         .hover(move |s| s.bg(p.hover))
                         .gap(px(7.))
                         .child(crate::brands::ai(&v.base_url, &m, 23.))
-                        .child(div().flex_1().truncate().child(m.clone()))
+                        .tooltip(crate::gpui_chrome::hint(&p, &m))
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .child(crate::brands::model_label(&m)),
+                        )
                         .when(selected, |b| b.child("✓"))
                         .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                             a.close_picker(w, cx);

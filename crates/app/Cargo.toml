@@ -58,6 +58,10 @@ tokio-util.workspace = true
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 notify-rust = { version = "4.19", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "=0.6.2"
+winsafe = { version = "=0.0.29", features = ["user"] }
+
 [target.'cfg(windows)'.dependencies.wry]
 version = "=0.55.1"
 default-features = false

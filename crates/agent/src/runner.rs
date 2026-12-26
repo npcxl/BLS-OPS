@@ -57,6 +57,7 @@ pub trait ToolExecutor: Send + Sync {
     /// No implicit approval for executors without a UI (including scheduled checks).
     fn confirm<'a>(
         &'a self,
+        _: ToolCallId,
         _: &'a ToolInvocation,
         _: String,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
@@ -73,6 +74,10 @@ pub trait ToolExecutor: Send + Sync {
 
 /// Callbacks for streamed text and visible tool steps.
 pub trait AgentObserver: Send {
+    /// Explicit, user-authored additions for this run. Never interrupt a tool batch.
+    fn take_supplements(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Current request after packing the input.
     fn on_context(&mut self, _tokens: usize, _compacted: bool) {}
     /// New assistant text chunk.
@@ -227,6 +232,11 @@ async fn run_loop(
     let mut progress = Progress::default();
     loop {
         round += 1;
+        if round > 1 && !cancel.is_cancelled() {
+            for text in observer.take_supplements() {
+                messages.push(ChatTurn::new("user", text));
+            }
+        }
         let (tokens, compacted) = prepare_input(&mut messages, Some(&schema));
         observer.on_context(tokens, compacted);
         if cancel.is_cancelled() {
@@ -305,6 +315,7 @@ async fn run_loop(
                 Ok(invocation) => invocation,
                 Err(reason) => {
                     let step = AgentToolStep {
+                        context: None,
                         content_offset: 0,
                         elapsed_ms: None,
                         step_id,
@@ -333,6 +344,7 @@ async fn run_loop(
             let summary = invocation.summary();
             let label = invocation.tool_name();
             observer.on_step(&AgentToolStep {
+                context: None,
                 content_offset: 0,
                 elapsed_ms: None,
                 step_id,
@@ -351,7 +363,7 @@ async fn run_loop(
                 Decision::Confirm(reason) => {
                     let approved = tokio::select! {
                         _=cancel.cancelled()=>false,
-                        result=executor.confirm(&invocation,reason)=>result
+                        result=executor.confirm(step_id,&invocation,reason)=>result
                     };
                     if approved && !cancel.is_cancelled() {
                         executor.execute(invocation).await
@@ -362,6 +374,7 @@ async fn run_loop(
                 }
             };
             observer.on_step(&AgentToolStep {
+                context: None,
                 content_offset: 0,
                 elapsed_ms: None,
                 step_id,
@@ -409,11 +422,15 @@ mod tests {
     use tokio::net::TcpListener;
 
     struct RecordingObserver {
+        supplemental: Vec<String>,
         deltas: String,
         steps: Vec<AgentToolStep>,
     }
 
     impl AgentObserver for RecordingObserver {
+        fn take_supplements(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.supplemental)
+        }
         fn on_delta(&mut self, delta: &str) {
             self.deltas.push_str(delta);
         }
@@ -546,6 +563,7 @@ mod tests {
             replies: Mutex::new(vec![]),
         };
         let mut sink = RecordingObserver {
+            supplemental: vec![],
             deltas: String::new(),
             steps: vec![],
         };
@@ -609,6 +627,7 @@ mod tests {
             replies: Mutex::new(vec![]),
         };
         let mut sink = RecordingObserver {
+            supplemental: vec![],
             deltas: String::new(),
             steps: vec![],
         };
@@ -667,6 +686,7 @@ mod tests {
             replies: Mutex::new(vec![outcome]),
         };
         let mut observer = RecordingObserver {
+            supplemental: vec![],
             deltas: String::new(),
             steps: vec![],
         };
@@ -715,6 +735,7 @@ mod tests {
             )]),
         };
         let mut observer = RecordingObserver {
+            supplemental: vec!["report only the active services".into()],
             deltas: String::new(),
             steps: Vec::new(),
         };
@@ -750,6 +771,14 @@ mod tests {
         let captured = requests.lock().expect("requests");
         assert_eq!(captured.len(), 2);
         assert!(captured[0].contains("tools"));
+        assert!(!captured[0].contains("report only the active services"));
+        assert_eq!(
+            captured[1]
+                .matches("report only the active services")
+                .count(),
+            1
+        );
+        assert!(observer.supplemental.is_empty());
         assert!(captured[1].contains("tool_call_id"));
         assert!(captured[1].contains("nginx 1234 root"));
         assert!(captured[1].contains("已核实") || captured[1].contains("tool_calls"));
@@ -780,6 +809,7 @@ mod tests {
             replies: Mutex::new(Vec::new()),
         };
         let mut observer = RecordingObserver {
+            supplemental: vec![],
             deltas: String::new(),
             steps: Vec::new(),
         };

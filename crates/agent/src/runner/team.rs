@@ -77,6 +77,7 @@ pub(super) async fn inspect(
     let mut active = Vec::new();
     for (idx, task) in tasks.into_iter().enumerate() {
         let step = AgentToolStep {
+            context: None,
             content_offset: 0,
             elapsed_ms: None,
             step_id: ToolCallId::new(),

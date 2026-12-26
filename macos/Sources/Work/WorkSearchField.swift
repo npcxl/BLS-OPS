@@ -29,6 +29,8 @@ struct WorkSearchField: NSViewRepresentable {
     field.delegate = context.coordinator
     field.target = context.coordinator
     field.action = #selector(Coordinator.change(_:))
+    field.alignment = .left
+    field.baseWritingDirection = .leftToRight
     field.setContentHuggingPriority(.defaultLow, for: .horizontal)
     field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return field

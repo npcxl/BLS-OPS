@@ -110,6 +110,8 @@ struct InspectorNewTab: View {
               .font(.system(size: 14))
             TextField("搜索文件、工具或输入 URL", text: $query)
               .textFieldStyle(.plain)
+              .multilineTextAlignment(.leading)
+              .frame(maxWidth: .infinity, alignment: .leading)
               .font(.body)
               .focused($searchFocus)
               .disabled(editing)

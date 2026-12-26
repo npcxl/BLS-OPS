@@ -44,7 +44,7 @@ struct Composer: View {
     store.submit(alternate: current?.current?.active == true && alternate && !store.pending)
   }
   var body: some View {
-    VStack(spacing: WorkChatMetrics.toolGap) {
+    VStack(alignment: .leading, spacing: WorkChatMetrics.toolGap) {
       if blockedDraft == row.draft && (welcome || disconnected) && !reconnecting {
         Text(blockedReason).font(.callout).foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,8 +68,10 @@ struct Composer: View {
           welcome: metrics.welcome, maxRows: metrics.maxRows
         ) {
           send(alternate: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
-        }.disabled(busy || reconnecting)
-          .help(sendWithCommand ? "⌘↩ 发送，↩ 换行" : "↩ 发送，⇧↩ 换行")
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .disabled(busy || reconnecting)
+        .help(sendWithCommand ? "⌘↩ 发送，↩ 换行" : "↩ 发送，⇧↩ 换行")
       }
       GeometryReader { proxy in
         toolbar(compact: proxy.size.width < 555)
@@ -77,23 +79,23 @@ struct Composer: View {
     }
     .padding(.horizontal, WorkChatMetrics.editorInset + 6)
     .padding(.vertical, WorkChatMetrics.editorInset + 2)
-    .background(
+    .background {
       RoundedRectangle(cornerRadius: 16)
         .fill(Color(nsColor: WorkChatColor.bubbleFill))
         .shadow(color: Color.black.opacity(0.055), radius: 8, y: 2)
-    )
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .onTapGesture {
+          guard !busy, !reconnecting, let field = store.messageEditor, !field.hasMarkedText()
+          else { return }
+          field.window?.makeFirstResponder(field)
+        }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 16)
         .stroke(
           store.inputFocused ? Color.accentColor.opacity(0.42) : Color.primary.opacity(0.11),
           lineWidth: 1)
     )
-    .contentShape(RoundedRectangle(cornerRadius: 16))
-    .onTapGesture {
-      guard !busy, !reconnecting, let field = store.messageEditor, !field.hasMarkedText()
-      else { return }
-      field.window?.makeFirstResponder(field)
-    }
     .onChange(of: store.session) { blockedDraft = nil }
     .onChange(of: row.draft) { if row.draft != blockedDraft { blockedDraft = nil } }
     .dropDestination(for: URL.self) { urls, _ in

@@ -94,6 +94,7 @@ struct SettingsModalView: View {
   var updates: Updates? = nil
   var inScene = false
   @Environment(\.dismiss) private var dismiss
+  @AppStorage("appearance") private var appearance = "system"
   @State private var query = ""
   @State private var addMemory = false
   @State private var searchFocused = false
@@ -112,6 +113,9 @@ struct SettingsModalView: View {
       detailPane
     }
     .frame(width: inScene ? 860 : 880, height: inScene ? 580 : 600)
+    .preferredColorScheme(
+      appearance == "system" ? nil : (appearance == "dark" ? .dark : .light)
+    )
     .background(Color(nsColor: .windowBackgroundColor))
     .onChange(of: query) { _, value in
       guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -254,7 +258,7 @@ private struct AppearanceSettingsPane: View {
         HStack(spacing: 12) {
           ThemePreviewCard(
             title: "跟随系统", mode: "system", selected: appearance == "system",
-            previewDark: NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            previewDark: false, splitSystem: true
           ) { appearance = "system" }
           ThemePreviewCard(
             title: "浅色", mode: "light", selected: appearance == "light", previewDark: false
@@ -300,6 +304,9 @@ private struct AppearanceSettingsPane: View {
       }
     }
     .formStyle(.grouped)
+    .onChange(of: appearance) { _, value in
+      applyWorkAppearance(value)
+    }
   }
 }
 
@@ -308,37 +315,21 @@ private struct ThemePreviewCard: View {
   let mode: String
   let selected: Bool
   let previewDark: Bool
+  var splitSystem = false
   let action: () -> Void
 
   var body: some View {
-    let canvas: Color = previewDark ? Color(red: 0.10, green: 0.11, blue: 0.14) : .white
-    let rail: Color =
-      previewDark
-      ? Color(red: 0.14, green: 0.15, blue: 0.19) : Color(red: 0.96, green: 0.96, blue: 0.96)
-    let ink: Color = previewDark ? .white : .black
     Button(action: action) {
       VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 0) {
-          VStack(alignment: .leading, spacing: 4) {
-            RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.45)).frame(width: 18, height: 4)
-            RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.18)).frame(width: 24, height: 3)
-            RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.18)).frame(width: 16, height: 3)
-            Spacer()
+        Group {
+          if splitSystem {
+            HStack(spacing: 0) {
+              previewHalf(dark: false)
+              previewHalf(dark: true)
+            }
+          } else {
+            previewHalf(dark: previewDark)
           }
-          .padding(6)
-          .frame(width: 38, maxHeight: .infinity, alignment: .leading)
-          .background(rail)
-          VStack(alignment: .trailing, spacing: 5) {
-            RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.24)).frame(
-              width: 34, height: 8)
-            RoundedRectangle(cornerRadius: 3).fill(ink.opacity(0.14)).frame(
-              maxWidth: .infinity, minHeight: 5, maxHeight: 5)
-            RoundedRectangle(cornerRadius: 3).fill(ink.opacity(0.10)).frame(width: 52, height: 5)
-            Spacer()
-          }
-          .padding(7)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .background(canvas)
         }
         .frame(height: 62)
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -363,6 +354,35 @@ private struct ThemePreviewCard: View {
     }
     .buttonStyle(.plain)
     .frame(maxWidth: .infinity)
+  }
+
+  private func previewHalf(dark: Bool) -> some View {
+    let canvas: Color = dark ? Color(red: 0.10, green: 0.11, blue: 0.14) : .white
+    let rail: Color =
+      dark ? Color(red: 0.14, green: 0.15, blue: 0.19) : Color(red: 0.96, green: 0.96, blue: 0.96)
+    let ink: Color = dark ? .white : .black
+    return HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 4) {
+        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.45)).frame(width: 14, height: 4)
+        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.18)).frame(width: 18, height: 3)
+        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.18)).frame(width: 12, height: 3)
+        Spacer()
+      }
+      .padding(5)
+      .frame(width: 28, maxHeight: .infinity, alignment: .leading)
+      .background(rail)
+      VStack(alignment: .trailing, spacing: 5) {
+        RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.28)).frame(
+          width: 26, height: 7)
+        RoundedRectangle(cornerRadius: 3).fill(ink.opacity(0.14)).frame(
+          maxWidth: .infinity, minHeight: 5, maxHeight: 5)
+        RoundedRectangle(cornerRadius: 3).fill(ink.opacity(0.10)).frame(width: 30, height: 5)
+        Spacer()
+      }
+      .padding(6)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(canvas)
+    }
   }
 }
 

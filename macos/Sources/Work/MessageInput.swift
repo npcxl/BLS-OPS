@@ -33,6 +33,12 @@ final class DraftEditor: NSTextView {
   override func becomeFirstResponder() -> Bool {
     let result = super.becomeFirstResponder()
     if result {
+      alignment = .left
+      baseWritingDirection = .leftToRight
+      if string.isEmpty {
+        setSelectedRange(NSRange(location: 0, length: 0))
+        scrollRangeToVisible(NSRange(location: 0, length: 0))
+      }
       Task { @MainActor [weak self] in
         if let self, self.window?.firstResponder === self { self.owner?.inputFocused = true }
       }
@@ -64,6 +70,27 @@ final class DraftEditor: NSTextView {
     return super.performDragOperation(sender)
   }
 }
+private final class DraftScrollView: NSScrollView {
+  override func layout() {
+    super.layout()
+    guard let textView = documentView as? NSTextView else { return }
+    let w = max(1, contentSize.width)
+    let h = max(1, contentSize.height)
+    if abs(textView.minSize.width - w) > 0.5 || abs(textView.minSize.height - h) > 0.5 {
+      textView.minSize = NSSize(width: w, height: h)
+    }
+    if abs(textView.frame.width - w) > 0.5 {
+      textView.frame = NSRect(x: 0, y: 0, width: w, height: max(h, textView.frame.height))
+    }
+    if let container = textView.textContainer, abs(container.containerSize.width - w) > 0.5 {
+      container.containerSize = NSSize(width: w, height: .greatestFiniteMagnitude)
+    }
+    if contentView.bounds.origin.x != 0 {
+      contentView.scroll(to: NSPoint(x: 0, y: contentView.bounds.origin.y))
+    }
+  }
+}
+
 struct MessageInput: NSViewRepresentable {
   @Binding var text: String
   let store: Workspace
@@ -73,6 +100,8 @@ struct MessageInput: NSViewRepresentable {
   let submit: () -> Void
   static var paragraph: NSParagraphStyle {
     let p = NSMutableParagraphStyle()
+    p.alignment = .left
+    p.baseWritingDirection = .leftToRight
     p.minimumLineHeight = WorkChatMetrics.line
     p.maximumLineHeight = WorkChatMetrics.line
     return p
@@ -109,17 +138,20 @@ struct MessageInput: NSViewRepresentable {
   }
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
-    let scroll = NSScrollView()
-    let field = DraftEditor(frame: scroll.contentView.bounds)
+    let scroll = DraftScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: WorkChatMetrics.line))
+    scroll.userInterfaceLayoutDirection = .leftToRight
+    let field = DraftEditor(frame: NSRect(x: 0, y: 0, width: 320, height: WorkChatMetrics.line))
     field.isVerticallyResizable = true
     field.isHorizontallyResizable = false
     field.autoresizingMask = [.width]
+    field.minSize = NSSize(width: 1, height: WorkChatMetrics.line)
     field.maxSize = NSSize(
       width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    field.textContainerInset = .zero
     field.textContainer?.lineFragmentPadding = 0
     field.textContainer?.widthTracksTextView = true
     field.textContainer?.containerSize = NSSize(
-      width: scroll.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+      width: 320, height: CGFloat.greatestFiniteMagnitude)
     field.owner = store
     scroll.documentView = field
     scroll.hasVerticalScroller = true
@@ -128,10 +160,15 @@ struct MessageInput: NSViewRepresentable {
     store.messageEditor = field
     field.drawsBackground = false
     scroll.drawsBackground = false
+    field.alignment = .left
+    field.baseWritingDirection = .leftToRight
     field.font = Self.font
     field.textColor = .textColor
+    field.insertionPointColor = .textColor
     field.defaultParagraphStyle = Self.paragraph
-    field.typingAttributes[.paragraphStyle] = Self.paragraph
+    field.typingAttributes = [
+      .font: Self.font, .foregroundColor: NSColor.textColor, .paragraphStyle: Self.paragraph,
+    ]
     field.isRichText = false
     field.allowsUndo = true
     field.isAutomaticQuoteSubstitutionEnabled = false
@@ -144,7 +181,18 @@ struct MessageInput: NSViewRepresentable {
     let field = scroll.documentView as! NSTextView
     guard !field.hasMarkedText() else { return }
     let color = context.environment.isEnabled ? NSColor.textColor : .disabledControlTextColor
-    if field.textColor != color { field.textColor = color }
+    if field.textColor != color {
+      field.textColor = color
+      field.insertionPointColor = color
+    }
+    if field.alignment != .left { field.alignment = .left }
+    if field.baseWritingDirection != .leftToRight { field.baseWritingDirection = .leftToRight }
+    field.typingAttributes[.paragraphStyle] = Self.paragraph
+    field.typingAttributes[.font] = Self.font
+    field.typingAttributes[.foregroundColor] = color
+    if scroll.contentSize.width > 1 && abs(field.frame.width - scroll.contentSize.width) > 0.5 {
+      scroll.needsLayout = true
+    }
     field.setAccessibilityLabel("对话输入")
     field.setAccessibilityHelp(
       UserDefaults.standard.bool(forKey: "work.sendWithCommand")

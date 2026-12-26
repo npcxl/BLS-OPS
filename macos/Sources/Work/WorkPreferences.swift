@@ -35,7 +35,7 @@ struct ManagementSections: View {
         }
       }.listStyle(.sidebar).scrollContentBackground(.hidden)
       WorkSettingsMenu(store: store)
-    }.padding(.horizontal, 8).padding(.vertical, 10)
+    }.padding(.horizontal, 8).padding(.top, 42).padding(.bottom, 10)
   }
 }
 
@@ -58,6 +58,8 @@ struct Management: View {
             Button("管理 MCP", systemImage: "powerplug") { store.navigate(.mcp) }
           }
         }.padding(.horizontal, 24).frame(height: 56)
+      } else if !store.sidebar {
+        Spacer().frame(height: 36)
       }
       Group {
         switch store.page {

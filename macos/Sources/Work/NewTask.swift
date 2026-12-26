@@ -88,7 +88,9 @@ struct NewChat: View {
           }
           Button("添加数据库", systemImage: "plus") { addingDatabase = true }
         }.buttonStyle(.borderless)
-      }.padding(15).frame(width: WorkLayout.sidebar).disabled(saving)
+      }.padding(.horizontal, 15).padding(.top, 42).padding(.bottom, 15).frame(
+        width: WorkLayout.sidebar
+      ).disabled(saving)
       VStack(alignment: .leading, spacing: 14) {
         HStack {
           Text("新建任务").font(.title3.weight(.semibold))
@@ -169,6 +171,7 @@ struct NewChat: View {
           RoundedRectangle(cornerRadius: 12)
             .stroke(Color.primary.opacity(0.08), lineWidth: 1)
         )
+        .padding(.top, 6)
         .padding(.trailing, 6)
         .padding(.bottom, 6)
     }

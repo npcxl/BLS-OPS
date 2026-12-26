@@ -59,10 +59,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
         .frame(minWidth: 920, minHeight: 600)
         .task {
+          applyWorkAppearance(appearance)
           delegate.workspace = store
           delegate.workMenu.bind(store)
           if store.canNotify { UNUserNotificationCenter.current().delegate = delegate }
           await store.boot()
+        }
+        .onChange(of: appearance) { _, value in
+          applyWorkAppearance(value)
         }
     }
     .defaultSize(width: 1310, height: 820)
@@ -118,8 +122,26 @@ extension Workspace {
     if inspector { inspector = false } else { selectPane(activePane) }
   }
 }
+@MainActor func applyWorkAppearance(_ mode: String) {
+  let target: NSAppearance? =
+    mode == "dark"
+    ? NSAppearance(named: .darkAqua)
+    : (mode == "light" ? NSAppearance(named: .aqua) : nil)
+  if NSApp?.appearance != target {
+    NSApp?.appearance = target
+  }
+  for window in NSApp?.windows ?? [] where window.appearance != target {
+    window.appearance = target
+  }
+}
+
 struct Glass: NSViewRepresentable {
   let store: Workspace
+  @AppStorage("appearance") private var appearance = "system"
+  final class Coordinator {
+    var lastAppearance: String?
+  }
+  func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> NSVisualEffectView {
     let v = NSVisualEffectView()
     v.material = .sidebar
@@ -128,6 +150,9 @@ struct Glass: NSViewRepresentable {
     return v
   }
   func updateNSView(_ view: NSVisualEffectView, context: Context) {
+    let current = appearance
+    let changed = context.coordinator.lastAppearance != current
+    context.coordinator.lastAppearance = current
     DispatchQueue.main.async {
       if let w = view.window {
         store.messageWindow = w
@@ -135,6 +160,13 @@ struct Glass: NSViewRepresentable {
         w.titleVisibility = .hidden
         w.titlebarSeparatorStyle = .none
         w.isMovableByWindowBackground = true
+        if changed || current != "system" {
+          let target: NSAppearance? =
+            current == "dark"
+            ? NSAppearance(named: .darkAqua)
+            : (current == "light" ? NSAppearance(named: .aqua) : nil)
+          if w.appearance != target { w.appearance = target }
+        }
         if w.attachedSheet == nil, w.sheetParent == nil {
           let targetLevel: NSWindow.Level = store.windowPinned ? .floating : .normal
           if w.level != targetLevel { w.level = targetLevel }
@@ -196,6 +228,7 @@ struct WorkWindow: View {
             RoundedRectangle(cornerRadius: 12)
               .stroke(Color.primary.opacity(0.08), lineWidth: 1)
           )
+          .padding(.top, 6)
           .padding(.leading, store.sidebar ? 0 : 2)
           .padding(.trailing, 6)
           .padding(.bottom, 6)
@@ -208,6 +241,7 @@ struct WorkWindow: View {
         ProgressView("正在打开本地工作区…")
       }
     }
+    .ignoresSafeArea(.container, edges: .top)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Glass(store: store).ignoresSafeArea())
     .onChange(of: store.page) { _, _ in store.section = 0 }
@@ -216,7 +250,6 @@ struct WorkWindow: View {
       if !store.creating && store.ready {
         sidebarControl
       }
-      ToolbarItem(placement: .principal) { Spacer() }
     }
     .sheet(isPresented: $store.settingsOpen) {
       SettingsModalView(store: store, updates: updates)

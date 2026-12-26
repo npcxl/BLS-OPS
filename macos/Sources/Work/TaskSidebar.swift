@@ -358,7 +358,9 @@ struct TaskSidebar: View {
         }
       Divider().padding(.horizontal, 10)
       WorkSettingsMenu(store: store)
-    }.padding(.vertical, 8)
+    }
+      .padding(.top, 42)
+      .padding(.bottom, 8)
       .onChange(of: blocked) { _, b in if !b { store.blockedDelete = nil } }
       .onChange(of: store.selected) { _, _ in
         if let row = store.chat {

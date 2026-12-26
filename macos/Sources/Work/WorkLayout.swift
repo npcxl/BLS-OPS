@@ -72,22 +72,21 @@ struct ConversationHeader: View {
     row.database == nil && store.session == nil
   }
   var body: some View {
-    if !row.turns.isEmpty || offline || receipt != nil || !store.inspector {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 12) {
-          titleGroup.frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
-          actions.fixedSize(horizontal: true, vertical: false)
-        }.frame(minHeight: 42)
-        VStack(alignment: .leading, spacing: 6) {
-          titleGroup
-          actions.frame(maxWidth: .infinity, alignment: .trailing)
-        }.padding(.vertical, 8)
-      }
-      .padding(.horizontal, 16)
-      .onChange(of: store.session) { _, new in
-        if new != nil { failed = false }
-        if new != receipt { receipt = nil }
-      }
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 12) {
+        titleGroup.frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
+        actions.fixedSize(horizontal: true, vertical: false)
+      }.frame(minHeight: 40)
+      VStack(alignment: .leading, spacing: 6) {
+        titleGroup
+        actions.frame(maxWidth: .infinity, alignment: .trailing)
+      }.padding(.vertical, 8)
+    }
+    .padding(.leading, store.sidebar || !store.usesTaskSidebar ? 16 : 212)
+    .padding(.trailing, 16)
+    .onChange(of: store.session) { _, new in
+      if new != nil { failed = false }
+      if new != receipt { receipt = nil }
     }
   }
 

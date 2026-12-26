@@ -515,6 +515,6 @@ struct InspectorBar: View {
     }
     .buttonStyle(.borderless)
     .padding(.horizontal, 10)
-    .frame(minHeight: 42)
+    .frame(minHeight: 40)
   }
 }

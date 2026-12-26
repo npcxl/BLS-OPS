@@ -6,7 +6,7 @@
  *
  *   package.json  →  src-tauri/Cargo.toml (`[package] version`)
  *                 →  src-tauri/tauri.conf.json (`version`)
- *                 →  src-tauri/Cargo.lock (`ops-workbench` entry)
+ *                 →  Cargo.lock (`ops-workbench` entry)
  *                 →  pnpm-lock.yaml (nothing to do: the app is `private`)
  *
  * Usage:
@@ -88,16 +88,16 @@ function bumpCargoToml(source, version) {
 }
 
 /* Cargo.lock: the `ops-workbench` package entry, which is our own crate. */
-function bumpCargoLock(source, version) {
+function bumpCargoLock(source, version, name) {
   const eol = eolOf(source);
   const lines = source.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index].trim() !== 'name = "ops-workbench"') continue;
+    if (lines[index].trim() !== `name = "${name}"`) continue;
     if (!/^version\s*=\s*"/.test((lines[index + 1] ?? "").trim())) continue;
     lines[index + 1] = lines[index + 1].replace(/^(\s*version\s*=\s*")[^"]+(".*)$/, `$1${version}$2`);
     return lines.join(eol);
   }
-  fail("no ops-workbench entry in src-tauri/Cargo.lock — run `cargo check` first");
+  fail("missing workspace entry in Cargo.lock: " + name);
 }
 
 /*
@@ -115,7 +115,8 @@ const pkgSource = read("package.json");
 const edits = [
   ["package.json", JSON.stringify({ ...pkg, version: target }, null, 2) + eolOf(pkgSource)],
   ["src-tauri/Cargo.toml", bumpCargoToml(read("src-tauri/Cargo.toml"), target)],
-  ["src-tauri/Cargo.lock", bumpCargoLock(read("src-tauri/Cargo.lock"), target)],
+  ["crates/ops-core/Cargo.toml", bumpCargoToml(read("crates/ops-core/Cargo.toml"), target)],
+  ["Cargo.lock", ["ops-workbench", "ops-core"].reduce((lock, name) => bumpCargoLock(lock, target, name), read("Cargo.lock"))],
   ["src-tauri/tauri.conf.json", bumpTauriConf(read("src-tauri/tauri.conf.json"), target)],
 ];
 

@@ -50,13 +50,13 @@ function bare(value) {
 const pkg = JSON.parse(read("package.json"));
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
 const cargoToml = read("src-tauri/Cargo.toml");
-const cargoLock = read("src-tauri/Cargo.lock");
+const cargoLock = read("Cargo.lock");
 
 const sources = [
   ["package.json", pkg.version],
   ["src-tauri/Cargo.toml", cargoPackageVersion(cargoToml)],
   ["src-tauri/tauri.conf.json", conf.version],
-  ["src-tauri/Cargo.lock", cargoLockVersion(cargoLock, "ops-workbench")],
+  ["Cargo.lock", cargoLockVersion(cargoLock, "ops-workbench")],
 ];
 
 const errors = [];

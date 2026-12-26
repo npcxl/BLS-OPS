@@ -112,7 +112,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json pnpm-lock.yaml
+          git add package.json src-tauri/Cargo.toml crates/ops-core/Cargo.toml Cargo.lock src-tauri/tauri.conf.json pnpm-lock.yaml
           if git diff --cached --quiet; then
             echo "::error::version bump produced no change — was this version already released?"
             exit 1
@@ -190,7 +190,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
       - name: Formatting
         working-directory: src-tauri
@@ -204,7 +204,7 @@ jobs:
 
       - name: cargo test
         working-directory: src-tauri
-        run: cargo test --all-targets
+        run: cargo test --workspace --all-targets
 
   build:
     name: Build ${{ matrix.platform }}
@@ -258,7 +258,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
       - run: pnpm install --frozen-lockfile
 

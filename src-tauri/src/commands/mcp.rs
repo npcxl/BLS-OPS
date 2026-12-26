@@ -1,112 +1,85 @@
-//! MCP 服务管理 IPC：列表 / 保存 / 删除 / 测试连接 / 工具启停。
-//!
-//! 真正的 JSON-RPC 客户端在 `crate::mcp`；命令层只做参数与错误转换。
-
-use serde_json::Value;
-use tauri::State;
-
-use crate::mcp::{self, McpServerConfig, McpServerInput, McpTestResult};
-use crate::ops_error::{OpsError, OpsResult};
-use crate::state::AppState;
-
 #[tauri::command]
-pub fn mcp_server_list(state: State<'_, AppState>) -> OpsResult<Vec<McpServerConfig>> {
-    mcp::list_servers(&state.db).map_err(|error| OpsError::new("config", error.to_string()))
+pub async fn mcp_server_list(
+    state: tauri::State<'_, ops_core::state::AppState>,
+) -> ops_core::ops_error::OpsResult<Vec<ops_core::mcp::McpServerConfig>> {
+    ops_core::commands::mcp_server_list(state.inner())
 }
 
 #[tauri::command]
-pub fn mcp_server_save(
-    state: State<'_, AppState>,
-    request: McpServerInput,
-) -> OpsResult<McpServerConfig> {
-    mcp::save(&state.db, request).map_err(|error| OpsError::new("config", error.to_string()))
+pub async fn mcp_server_save(
+    state: tauri::State<'_, ops_core::state::AppState>,
+    request: ops_core::mcp::McpServerInput,
+) -> ops_core::ops_error::OpsResult<ops_core::mcp::McpServerConfig> {
+    ops_core::commands::mcp_server_save(state.inner(), request)
 }
 
 #[tauri::command]
-pub fn mcp_server_delete(state: State<'_, AppState>, id: String) -> OpsResult<()> {
-    mcp::delete(&state.db, &id).map_err(|error| OpsError::new("config", error.to_string()))
+pub async fn mcp_server_delete(
+    state: tauri::State<'_, ops_core::state::AppState>,
+    id: String,
+) -> ops_core::ops_error::OpsResult<()> {
+    ops_core::commands::mcp_server_delete(state.inner(), id)
 }
 
-/// 测试连接并刷新能力（tools / resources / prompts）。
 #[tauri::command]
-pub async fn mcp_server_test(state: State<'_, AppState>, id: String) -> OpsResult<McpTestResult> {
-    let db = state.db.clone();
-    mcp::test(&db, &id)
-        .await
-        .map_err(|error| OpsError::new("mcp", error.to_string()))
+pub async fn mcp_server_test(
+    state: tauri::State<'_, ops_core::state::AppState>,
+    id: String,
+) -> ops_core::ops_error::OpsResult<ops_core::mcp::McpTestResult> {
+    ops_core::commands::mcp_server_test(state.inner(), id).await
 }
 
 #[tauri::command]
 pub async fn mcp_preview(
-    state: State<'_, AppState>,
+    state: tauri::State<'_, ops_core::state::AppState>,
     id: String,
     method: String,
     target: String,
-    arguments: Value,
+    arguments: serde_json::Value,
     server_id: Option<String>,
     workspace_id: Option<String>,
-) -> OpsResult<Value> {
-    mcp::preview_capability(
-        &state.db,
-        &id,
-        &method,
-        &target,
+) -> ops_core::ops_error::OpsResult<serde_json::Value> {
+    ops_core::commands::mcp_preview(
+        state.inner(),
+        id,
+        method,
+        target,
         arguments,
-        server_id.as_deref(),
-        workspace_id.as_deref(),
+        server_id,
+        workspace_id,
     )
     .await
-    .map_err(|error| OpsError::new("mcp", error.to_string()))
 }
 
-/// 未保存配置的连接测试：表单里先测再存，不落库、不写钥匙串。
 #[tauri::command]
-pub async fn mcp_server_test_draft(request: McpServerInput) -> OpsResult<McpTestResult> {
-    let config =
-        mcp::draft_config(request).map_err(|error| OpsError::new("config", error.to_string()))?;
-    Ok(mcp::test_draft(&config).await)
+pub async fn mcp_server_test_draft(
+    request: ops_core::mcp::McpServerInput,
+) -> ops_core::ops_error::OpsResult<ops_core::mcp::McpTestResult> {
+    ops_core::commands::mcp_server_test_draft(request).await
 }
 
-/// 重新检测本机运行环境（uv / uvx / Node / npx / Docker）。
-///
-/// 每次都重新读 PATH / 用户级与系统级 PATH，所以用户装完环境后点"重新检测"
-/// 就能看到最新结果，不需要重启应用。传入 `command` 时额外探测该条自定义命令。
 #[tauri::command]
-pub async fn mcp_runtime_status(command: Option<String>) -> OpsResult<Value> {
-    let report = crate::mcp_runtime::probe_all().await;
-    let mut value =
-        serde_json::to_value(&report).map_err(|error| OpsError::new("mcp", error.to_string()))?;
-    if let Some(command) = command
-        .map(|item| item.trim().to_string())
-        .filter(|item| !item.is_empty())
-    {
-        let probe = crate::mcp_runtime::probe_command(&command).await;
-        value["command"] =
-            serde_json::to_value(probe).map_err(|error| OpsError::new("mcp", error.to_string()))?;
-    }
-    Ok(value)
+pub async fn mcp_runtime_status(
+    command: Option<String>,
+) -> ops_core::ops_error::OpsResult<serde_json::Value> {
+    ops_core::commands::mcp_runtime_status(command).await
 }
 
-/// 官方 MCP Registry 搜索（关键词 / 分页 / 失败重试在客户端实现）。
 #[tauri::command]
 pub async fn mcp_registry_search(
     query: String,
     cursor: Option<String>,
     limit: Option<u32>,
-) -> OpsResult<Value> {
-    mcp::registry_search(&query, cursor.as_deref(), limit.unwrap_or(20))
-        .await
-        .map_err(|error| OpsError::new("mcp", error.to_string()))
+) -> ops_core::ops_error::OpsResult<serde_json::Value> {
+    ops_core::commands::mcp_registry_search(query, cursor, limit).await
 }
 
-/// 单个工具启用状态（只改缓存，不触发连接）。
 #[tauri::command]
-pub fn mcp_tool_set_enabled(
-    state: State<'_, AppState>,
+pub async fn mcp_tool_set_enabled(
+    state: tauri::State<'_, ops_core::state::AppState>,
     id: String,
     tool: String,
     enabled: bool,
-) -> OpsResult<()> {
-    mcp::set_tool_enabled(&state.db, &id, &tool, enabled)
-        .map_err(|error| OpsError::new("config", error.to_string()))
+) -> ops_core::ops_error::OpsResult<()> {
+    ops_core::commands::mcp_tool_set_enabled(state.inner(), id, tool, enabled)
 }

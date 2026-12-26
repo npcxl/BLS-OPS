@@ -14,6 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dependencies]
+ops-core = { path = "../crates/ops-core" }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
@@ -134,9 +135,3 @@ objc2 = "0.6"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(mobile)'] }
-
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = "s"
-strip = true

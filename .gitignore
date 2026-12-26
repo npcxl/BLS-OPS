@@ -54,3 +54,9 @@ scripts/tmp-*
 website/
 landing/
 
+
+/target/
+/macos/.build/
+/macos/.swiftpm/
+/macos/Frameworks/
+**/xcuserdata/

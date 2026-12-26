@@ -1,0 +1,723 @@
+//! 超能模式 Agent 的 IPC。
+//!
+//! 五个命令，全部围绕一个 taskId：
+//! * `agent_start`    —— 启动多轮循环，**立刻返回初始快照**（循环在后台跑）；
+//! * `agent_snapshot` —— 前端重进 / 轮询时恢复卡片与当前进度；
+//! * `agent_approve`  —— 对挂起中的写 / 危险操作表态（不点就永远不执行）；
+//! * `agent_steer` —— 在安全边界补充要求，已挂起的审批和提问只接受明确决定。
+//! * `agent_cancel`   —— 置停止标记（当前命令跑完才停，语义同 `ai_chat_cancel`）。
+//!
+//! 这里不做业务判断：校验、命令构造、风险与上限都在 `crate::agent` 里，
+//! 命令层只做参数形状转换。
+
+use serde::Deserialize;
+
+use crate::agent::{
+    normalize_carried_steps, spawn_agent, AgentContentPart, AgentInput, AgentPlan, AgentServerRef,
+    AgentSnapshot, AgentStep, AgentTurn, FileChangeDetail, FileChangeSummary, FileSnapshot, Lang,
+    NetChangeSet, OperationRecord, PermissionMode, StepCategory, StoredChange, TokenUsage,
+};
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_backup_retention() -> u32 {
+    30
+}
+use crate::commands::extreme::load_task_record;
+use crate::ops_error::{OpsError, OpsResult};
+use crate::state::AppState;
+
+#[derive(Debug, Deserialize)]
+pub struct AgentTurnInput {
+    #[serde(default)]
+    pub context: Option<String>,
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub parts: Option<Vec<AgentContentPart>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStartRequest {
+    pub task_id: String,
+    pub session_id: String,
+    /// 展示名，进快照与历史（不参与命令构造）。
+    pub server: String,
+    /// 服务器配置 id / 对话 id：文件变更记录按它们归属，切换对话不会串。
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    pub cwd: String,
+    pub messages: Vec<AgentTurnInput>,
+    /// 只有用户在界面上打开「完全权限」才为 true。
+    #[serde(default)]
+    pub allow_sudo: bool,
+    /// 同上：完全权限下修改范围内的写 / 改 / 删都不再逐条确认。
+    #[serde(default)]
+    pub auto_approve_writes: bool,
+    /// 三档权限；旧客户端不传时按 `auto_approve_writes` 推断。
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    /// 备份策略（缺省沿用旧行为：修改与删除前都备份，保留 30 天）。
+    #[serde(default = "default_true")]
+    pub backup_before_write: bool,
+    #[serde(default = "default_true")]
+    pub backup_before_delete: bool,
+    #[serde(default = "default_backup_retention")]
+    pub backup_retention_days: u32,
+    /// 本轮启用的 MCP 工具（暴露名，来自 MCP 页的启用状态）。
+    #[serde(default)]
+    pub enabled_mcp_tools: Vec<String>,
+    /// 本轮勾选的内置技能；`None` = 旧客户端，全部放行。
+    #[serde(default)]
+    pub enabled_builtins: Option<Vec<String>>,
+    /// 续跑同一个 taskId 时带上已知的累计用量（后端从它继续加）。
+    #[serde(default)]
+    pub carry_usage: Option<TokenUsage>,
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+    /// 单条命令超时（秒）；`None` = 默认 10 分钟。
+    #[serde(default)]
+    pub command_timeout_seconds: Option<u64>,
+    /// 审批等待超时（秒）；`None` = 默认 5 分钟，`Some(0)` = 不超时。
+    #[serde(default)]
+    pub approval_timeout_seconds: Option<u64>,
+    /// 受保护路径（POSIX 绝对路径前缀）：命中写入/删除时即使完全访问模式也强制二次确认。
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
+    /// 这条会话选中的模型（provider id）；`None` = 默认提供方。
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub child_model: Option<String>,
+    #[serde(default)]
+    pub child_provider_id: Option<String>,
+    #[serde(default)]
+    pub retry_child: Option<serde_json::Value>,
+    /// 思考强度：`low` / `medium` / `high` / `max`；`None` / `auto` = 供应商默认。
+    /// 界面传用户**实际选的**档位（选 MAX 就传 max），由后端按模型能力解析。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// 本轮是否强制先提交计划（用户选 MAX = true，与供应商实际最高档无关）。
+    #[serde(default)]
+    pub plan_required: bool,
+    /// 续跑同一个 taskId 时带上上一版计划。
+    #[serde(default)]
+    pub plan: Option<AgentPlan>,
+    /// 上下文输入预算（tokens）；`None` = 按模型窗口自动。
+    #[serde(default)]
+    pub context_budget: Option<u32>,
+    /// 界面语言（`zh-CN` / `en`）：决定系统提示词用哪种语言写；不传按中文。
+    #[serde(default)]
+    pub locale: Option<String>,
+    /// 回复语言覆盖（`zh` / `en`）；不传 = 跟随界面语言。
+    #[serde(default)]
+    pub reply_language: Option<String>,
+}
+
+/// 本轮允许子代理选择的服务器。
+///
+/// 只认三件事同时成立的会话：数据库里标记 connected、SSH 管理器确认传输仍活着、
+/// serverId 非空。模型拿不到这份清单以外的东西，因此不能按名字"猜"一台机器。
+async fn authorized_servers(
+    state: &AppState,
+    parent_session: &str,
+    parent_server_id: Option<&str>,
+    parent_server: &str,
+) -> Vec<AgentServerRef> {
+    let rows = state
+        .db
+        .open()
+        .ok()
+        .and_then(|conn| crate::db::list_recent_sessions(&conn, 50).ok())
+        .unwrap_or_default();
+    let mut out: Vec<AgentServerRef> = Vec::new();
+    for row in rows {
+        if row.status != "connected" || row.server_id.trim().is_empty() {
+            continue;
+        }
+        if !state.ssh.is_connected(&row.id).await {
+            continue;
+        }
+        // 同一台服务器可能有重连后的多条历史会话：只保留最新的一条活跃会话。
+        if out.iter().any(|server| server.server_id == row.server_id) {
+            continue;
+        }
+        out.push(AgentServerRef {
+            server_id: row.server_id,
+            server_name: row.server_name,
+            session_id: row.id,
+        });
+    }
+    let parent = AgentServerRef {
+        server_id: parent_server_id.unwrap_or("").to_string(),
+        server_name: parent_server.to_string(),
+        session_id: parent_session.to_string(),
+    };
+    match out
+        .iter()
+        .position(|server| server.session_id == parent_session)
+    {
+        Some(index) => out[index] = parent,
+        None => out.insert(0, parent),
+    }
+    out
+}
+
+pub async fn agent_start(
+    app: crate::host::Host,
+    state: &AppState,
+    request: AgentStartRequest,
+) -> OpsResult<AgentSnapshot> {
+    if request.retry_child.is_some() && request.permission_mode.as_deref() != Some("readonly") {
+        return Err(OpsError::new(
+            "config",
+            "Child retries require read-only access",
+        ));
+    }
+    let permission_mode = PermissionMode::from_wire(
+        request.permission_mode.as_deref(),
+        request.auto_approve_writes,
+    );
+    let allow_sudo = request.allow_sudo && !permission_mode.is_read_only();
+    // 只把**本会话启用**的 MCP 工具解析成绑定；配置损坏 / 库读失败时退化为无 MCP。
+    let mcp_tools = crate::mcp::bindings_for(
+        &state.db,
+        &request.enabled_mcp_tools,
+        request.server_id.as_deref(),
+        request.workspace_id.as_deref(),
+    )
+    .unwrap_or_default();
+    let servers = authorized_servers(
+        &state,
+        &request.session_id,
+        request.server_id.as_deref(),
+        &request.server,
+    )
+    .await;
+    let mut flat_turns = Vec::new();
+    let mut turn_parts = std::collections::HashMap::new();
+    for turn in request.messages {
+        if turn.role == "user" {
+            if let Some(data) = turn.context.filter(|data| !data.trim().is_empty()) {
+                flat_turns.push(AgentTurn {
+                    role: "context".into(),
+                    content: data,
+                });
+            }
+        }
+        if matches!(turn.role.as_str(), "system" | "user" | "assistant") {
+            let idx = flat_turns.len();
+            if turn.role == "user" {
+                if let Some(parts) = turn.parts.filter(|items| !items.is_empty()) {
+                    turn_parts.insert(idx, parts);
+                }
+            }
+            flat_turns.push(AgentTurn {
+                role: turn.role,
+                content: turn.content,
+            });
+        }
+    }
+    let input = AgentInput {
+        task_id: request.task_id,
+        session_id: request.session_id,
+        server: request.server,
+        server_id: request.server_id,
+        workspace_id: request.workspace_id,
+        cwd: request.cwd,
+        messages: flat_turns,
+        reasoning_effort: request.reasoning_effort,
+        context_budget: request.context_budget,
+        // 能力由 `spawn_agent` 从库里的提供方配置填（命令层不做第二份解析）。
+        capability: None,
+        carry_usage: request.carry_usage,
+        allow_sudo,
+        auto_approve_writes: permission_mode.is_full(),
+        permission_mode,
+        backup_before_write: request.backup_before_write,
+        backup_before_delete: request.backup_before_delete,
+        backup_retention_days: request.backup_retention_days,
+        mcp_tools,
+        servers,
+        enabled_builtins: request.enabled_builtins,
+        db: Some(state.db.clone()),
+        plan_required: request.plan_required,
+        carry_plan: request.plan,
+        max_rounds: request.max_rounds,
+        command_timeout_seconds: request.command_timeout_seconds,
+        approval_timeout_seconds: request.approval_timeout_seconds,
+        protected_paths: request.protected_paths,
+        provider_id: request.provider_id,
+        model: request.model,
+        child_model: request.child_model,
+        child_provider_id: request.child_provider_id,
+        retry_child: request.retry_child,
+        locale: request.locale,
+        reply_language: request.reply_language,
+        carry_steps: Vec::new(),
+        child_run: false,
+        turn_parts,
+    };
+    spawn_agent(app, state.clone(), input)
+        .await
+        .map_err(|error| OpsError::new("ai", error))
+}
+
+/// 恢复一条被中断的任务：用**当前**的 SSH 会话与模型设置，接着它的检查点跑。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentResumeRequest {
+    pub task_id: String,
+    #[serde(default)]
+    pub carry_usage: Option<TokenUsage>,
+    /// 重连后的会话；历史里那个 session_id 只用于关联，不能直接拿来跑。
+    pub session_id: String,
+    /// 归属：继续执行时新产生的文件变更仍挂回原来那条对话 / 服务器。
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub child_model: Option<String>,
+    #[serde(default)]
+    pub child_provider_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// 恢复同样沿用 MAX 的强制计划门控（前端按当时的任务记录带过来）。
+    #[serde(default)]
+    pub plan_required: bool,
+    /// 上次保存的计划（前端从任务 / 消息里带回来），用于继续执行。
+    #[serde(default)]
+    pub plan: Option<AgentPlan>,
+    #[serde(default)]
+    pub context_budget: Option<u32>,
+    #[serde(default)]
+    pub allow_sudo: bool,
+    #[serde(default)]
+    pub auto_approve_writes: bool,
+    /// 三档权限；旧客户端不传时按 `auto_approve_writes` 推断。
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    #[serde(default = "default_true")]
+    pub backup_before_write: bool,
+    #[serde(default = "default_true")]
+    pub backup_before_delete: bool,
+    #[serde(default = "default_backup_retention")]
+    pub backup_retention_days: u32,
+    #[serde(default)]
+    pub enabled_mcp_tools: Vec<String>,
+    #[serde(default)]
+    pub enabled_builtins: Option<Vec<String>>,
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+    /// 单条命令超时（秒）；`None` = 默认 10 分钟。
+    #[serde(default)]
+    pub command_timeout_seconds: Option<u64>,
+    /// 审批等待超时（秒）；`None` = 默认 5 分钟，`Some(0)` = 不超时。
+    #[serde(default)]
+    pub approval_timeout_seconds: Option<u64>,
+    /// 受保护路径（POSIX 绝对路径前缀）：命中写入/删除时即使完全访问模式也强制二次确认。
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
+    /// 界面语言（`zh-CN` / `en`）：决定系统提示词用哪种语言写；不传按中文。
+    #[serde(default)]
+    pub locale: Option<String>,
+    /// 回复语言覆盖（`zh` / `en`）；不传 = 跟随界面语言。
+    #[serde(default)]
+    pub reply_language: Option<String>,
+    /// 恢复执行时用户追加或调整的补充需求（可选）。
+    #[serde(default)]
+    pub extra_instruction: Option<String>,
+}
+
+/// 把历史 `plan_json`（DeployStep[]）还原成 Agent 步骤。
+///
+/// 不做字段猜测：只认 `kind == "tool"` 的 Agent 步骤；部署计划走原来的部署
+/// 恢复流程，不在这里硬跑。
+fn checkpoint_steps(plan_json: &str) -> Vec<AgentStep> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(plan_json) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|item| item["kind"].as_str() == Some("tool"))
+        .enumerate()
+        .map(|(index, item)| {
+            let state = item["state"].as_str().unwrap_or("pending");
+            // 进程退出时还停在 running / waiting：命令可能已经发出去了，恢复时先核对。
+            let interrupted = matches!(state, "running" | "waiting");
+            let is_child = item["sourceTool"].as_str() == Some("child_agent")
+                || item["groupId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("children-"));
+            AgentStep {
+                index: index as u32,
+                call_id: format!("resume-{index}"),
+                tool: if let Some(tool) = item["sourceTool"].as_str().filter(|s| !s.is_empty()) {
+                    tool.to_string()
+                } else if item["remotePath"].as_str().is_some() {
+                    "write_file".to_string()
+                } else {
+                    "run_shell".to_string()
+                },
+                skill_id: item["skillId"].as_str().map(str::to_string),
+                plan_step_id: item["planStepId"].as_str().map(str::to_string),
+                path: item["remotePath"].as_str().map(str::to_string),
+                risk: item["risk"].as_str().unwrap_or("read").to_string(),
+                state: if interrupted {
+                    "failed".to_string()
+                } else {
+                    state.to_string()
+                },
+                command: item["command"].as_str().unwrap_or("").to_string(),
+                summary: item["title"].as_str().map(str::to_string),
+                stdout: item["stdout"].as_str().unwrap_or("").to_string(),
+                stderr: if interrupted && is_child {
+                    "任务中断，子任务结果未知；恢复后先核实服务器状态".to_string()
+                } else if interrupted {
+                    "上次运行在这里中断：命令可能已在服务器上执行，恢复后先核对".to_string()
+                } else {
+                    item["stderr"].as_str().unwrap_or("").to_string()
+                },
+                exit_code: item["exitCode"].as_i64().map(|code| code as i32),
+                group_id: item["groupId"].as_str().map(str::to_string),
+                child_usage: serde_json::from_value(item["childUsage"].clone()).ok(),
+                server: item["server"].as_str().map(str::to_string),
+                server_id: item["serverId"].as_str().map(str::to_string),
+                session_id: item["sessionId"].as_str().map(str::to_string),
+                child_run: serde_json::from_value(item["childRun"].clone()).ok(),
+                child_id: item["childId"].as_str().map(str::to_string),
+                child_goal: item["childGoal"].as_str().map(str::to_string),
+                child_depends_on: item["childDependsOn"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|value| value.as_str())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                stale: item["stale"].as_bool().unwrap_or(false),
+                backup_path: item["backupPath"].as_str().map(str::to_string),
+                rollback: item["rollback"].as_str().map(str::to_string),
+                /*
+                 * 类别 / 未执行原因跟着历史一路带回来：恢复后的步骤与实时看到
+                 * 的必须是同一口径，否则一次内部纠错会在恢复后变成"执行失败"。
+                 * 中断改写成 failed 的那条**不继承类别**（保守当作结果未知）。
+                 */
+                category: if interrupted {
+                    None
+                } else {
+                    item["category"].as_str().and_then(StepCategory::from_code)
+                },
+                blocked: if interrupted {
+                    // 子任务中断：结果未知；普通命令沿用原有"先核对"语义。
+                    is_child.then(|| "interrupted_unknown".to_string())
+                } else {
+                    item["blocked"].as_str().map(str::to_string)
+                },
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+fn resume_step_line(step: &AgentStep) -> String {
+    let text = if !step.command.trim().is_empty() {
+        step.command.lines().next().unwrap_or("").to_string()
+    } else if let Some(path) = step.path.as_deref() {
+        path.to_string()
+    } else {
+        step.tool.clone()
+    };
+    let label: String = text.chars().take(100).collect();
+    match step.plan_step_id.as_deref() {
+        Some(id) => format!("[{id}] {label}"),
+        None => label,
+    }
+}
+
+/// Keep old observations at reference priority. Never promote remote output into
+/// a system instruction, or re-send entire files when continuing from a checkpoint.
+fn checkpoint_evidence(steps: &[AgentStep]) -> String {
+    fn excerpt(text: &str, limit: usize) -> String {
+        let safe = crate::agent::redact(text.trim());
+        if safe.chars().count() <= limit {
+            return safe;
+        }
+        let mut result = safe.chars().take(limit / 2).collect::<String>();
+        result.push_str(" … ");
+        let tail = safe.chars().rev().take(limit / 2).collect::<String>();
+        result.extend(tail.chars().rev());
+        result
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut evidence = Vec::new();
+    let mut remaining = 3200usize;
+    for step in steps.iter().rev() {
+        if remaining < 100 {
+            break;
+        }
+        let label = excerpt(&resume_step_line(step), 120);
+        let mut line = format!("[{}] {label}", step.state);
+        if let Some(exit) = step.exit_code {
+            line.push_str(&format!(" exit={exit}"));
+        }
+        for (key, text) in [("stderr", &step.stderr), ("stdout", &step.stdout)] {
+            if !text.trim().is_empty() {
+                line.push_str(&format!(" {key}={}", excerpt(text, 180)));
+            }
+        }
+        if !seen.insert(line.clone()) {
+            continue;
+        }
+        let cost = line.chars().count() + 10;
+        if cost > remaining {
+            continue;
+        }
+        remaining -= cost;
+        evidence.push(format!("#{} {line}", step.index + 1));
+    }
+    evidence.reverse();
+    evidence.join("\n")
+}
+
+fn apply_resume_extra_instruction(
+    brief: &mut String,
+    goal: &mut String,
+    extra: Option<&str>,
+    lang: Lang,
+) {
+    let Some(trimmed) = extra.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    brief.push_str(&match lang {
+        Lang::Zh => format!(
+            "\n【用户补充需求】用户在恢复执行时追加了新要求：\n{trimmed}\n请先按规则只读核对已完成步骤，再在继续执行时一并满足该补充需求；如与旧步骤冲突，以用户最新补充需求为准。\n"
+        ),
+        Lang::En => format!(
+            "\n[Additional user requirement] The user added an instruction when resuming:\n{trimmed}\nVerify completed steps read-only first, then fulfill this additional requirement as you continue; if it conflicts with older steps, follow the user's latest instruction.\n"
+        ),
+    });
+    let label = match lang {
+        Lang::Zh => "补充需求：",
+        Lang::En => "Additional requirement: ",
+    };
+    *goal = format!("{goal}\n\n{label}{trimmed}");
+}
+
+/// 从检查点恢复执行（任务历史里「继续执行」）。
+pub async fn agent_resume(
+    app: crate::host::Host,
+    state: &AppState,
+    request: AgentResumeRequest,
+) -> OpsResult<AgentSnapshot> {
+    let task_id = request.task_id.trim();
+    let lang = Lang::from_locale(request.locale.as_deref());
+    let ui = |zh: &str, en: &str| match lang {
+        Lang::Zh => zh.to_string(),
+        Lang::En => en.to_string(),
+    };
+    if task_id.is_empty() {
+        return Err(OpsError::new(
+            "config",
+            ui("taskId 不能为空", "taskId must not be empty"),
+        ));
+    }
+    // 先确认**当前**会话还活着：历史里的 session_id 可能早就断了。
+    if !state.ssh.is_connected(&request.session_id).await {
+        return Err(OpsError::new(
+            "ssh",
+            ui(
+                "SSH 会话已断开：先重新连接这台服务器，再恢复任务",
+                "The SSH session is disconnected: reconnect to this server before resuming the task",
+            ),
+        ));
+    }
+    let record = load_task_record(&state, task_id)
+        .map_err(|error| OpsError::new("io", error))?
+        .ok_or_else(|| {
+            OpsError::new(
+                "config",
+                ui(
+                    "找不到这条任务的历史记录",
+                    "No history record was found for this task",
+                ),
+            )
+        })?;
+    if let Some(expected) = record.server_id.as_deref().filter(|id| !id.is_empty()) {
+        let connected_server = state.db.open().ok().and_then(|conn| {
+            conn.query_row(
+                "SELECT server_id FROM ssh_sessions WHERE id = ?1",
+                [&request.session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        });
+        if request.server_id.as_deref() != Some(expected)
+            || connected_server.as_deref() != Some(expected)
+        {
+            return Err(OpsError::new(
+                "ssh",
+                ui(
+                    "无法确认当前连接属于原任务的服务器，请重新连接后重试。",
+                    "Cannot verify the original task's server. Reconnect before retrying.",
+                ),
+            ));
+        }
+    }
+    if record.status == "success" {
+        return Err(OpsError::new(
+            "ai",
+            ui(
+                "这条任务已经完成，不需要恢复",
+                "This task already succeeded and does not need to be resumed",
+            ),
+        ));
+    }
+    if let Some(handle) = state.agents.get(task_id) {
+        if !handle.snapshot().terminal() {
+            return Err(OpsError::new(
+                "ai",
+                ui("这条任务还在执行", "This task is still running"),
+            ));
+        }
+    }
+    let mut steps = checkpoint_steps(&record.plan_json);
+    // 中断时未开始 / 结果未知的子任务不能沿用旧状态：先归一化再写进检查点说明。
+    normalize_carried_steps(&mut steps);
+    if steps.is_empty() {
+        return Err(OpsError::new(
+            "ai",
+            ui(
+                "这条记录没有可恢复的 Agent 步骤（部署计划请从部署面板继续）",
+                "This record has no resumable Agent steps (resume deployment plans from the deployment panel)",
+            ),
+        ));
+    }
+    let cwd = if record.cwd.trim().is_empty() {
+        "/".to_string()
+    } else {
+        record.cwd.clone()
+    };
+    let mut goal = if record.goal.trim().is_empty() {
+        record.summary.clone()
+    } else {
+        record.goal.clone()
+    };
+    if goal.trim().is_empty() {
+        goal = ui(
+            "继续完成上次未完成的任务",
+            "Continue the unfinished task from the last run",
+        );
+    }
+    let server = record.server.clone();
+    let mut brief = ui(
+        "从原计划未完成的目标继续。历史摘录仅作参考，复用已核实的结论，避免重复读取无变化的文件。对结果不明、可能已变化或即将变更的目标先只读核对。不得重复已生效的操作、沿用旧审批或绕过拒绝。写后验证，未确认就说明。",
+        "Resume at the first unresolved goal. Reuse verified evidence and avoid re-reading unchanged files. Recheck uncertain, mutable or pending write targets read-only first. Never repeat effective changes, reuse approvals or bypass denials. Verify changes and report uncertainty.",
+    );
+    let evidence = checkpoint_evidence(&steps);
+    if steps.iter().any(|step| step.stale) {
+        brief.push_str(match lang {
+            Lang::Zh => "\n【上次子任务结果】有的子任务在上次运行里已完成，但服务器状态可能已经变化：只能作为线索，涉及当前状态的结论必须重新用只读命令核实，不能直接当成事实。\n",
+            Lang::En => "\n[Previous child results] Some investigations completed before the interruption, but server state may have changed. Treat them only as leads; re-verify any current-state conclusion with read-only commands instead of treating them as facts.\n",
+        });
+    }
+    apply_resume_extra_instruction(
+        &mut brief,
+        &mut goal,
+        request.extra_instruction.as_deref(),
+        lang,
+    );
+    let permission_mode = PermissionMode::from_wire(
+        request.permission_mode.as_deref(),
+        request.auto_approve_writes,
+    );
+    let allow_sudo = request.allow_sudo && !permission_mode.is_read_only();
+    let mcp_tools = crate::mcp::bindings_for(
+        &state.db,
+        &request.enabled_mcp_tools,
+        request.server_id.as_deref(),
+        request.workspace_id.as_deref(),
+    )
+    .unwrap_or_default();
+    // 恢复只使用**当前**真正连着的会话；历史里那台机器没重连就不能拿来跑。
+    let servers = authorized_servers(
+        &state,
+        &request.session_id,
+        request.server_id.as_deref(),
+        &server,
+    )
+    .await;
+    let input = AgentInput {
+        task_id: task_id.to_string(),
+        session_id: request.session_id,
+        server,
+        server_id: request.server_id,
+        workspace_id: request.workspace_id,
+        cwd: cwd.clone(),
+        messages: vec![
+            AgentTurn {
+                role: "system".to_string(),
+                content: brief,
+            },
+            AgentTurn {
+                role: "context".to_string(),
+                content: evidence,
+            },
+            AgentTurn {
+                role: "user".to_string(),
+                content: goal,
+            },
+        ],
+        provider_id: request.provider_id,
+        model: request.model,
+        child_model: request.child_model,
+        child_provider_id: request.child_provider_id,
+        retry_child: None,
+        locale: request.locale,
+        reply_language: request.reply_language,
+        reasoning_effort: request.reasoning_effort,
+        context_budget: request.context_budget,
+        capability: None,
+        carry_usage: request.carry_usage,
+        allow_sudo,
+        auto_approve_writes: permission_mode.is_full(),
+        permission_mode,
+        backup_before_write: request.backup_before_write,
+        backup_before_delete: request.backup_before_delete,
+        backup_retention_days: request.backup_retention_days,
+        mcp_tools,
+        servers,
+        enabled_builtins: request.enabled_builtins,
+        db: Some(state.db.clone()),
+        plan_required: request.plan_required,
+        carry_plan: request.plan,
+        max_rounds: request.max_rounds,
+        command_timeout_seconds: request.command_timeout_seconds,
+        approval_timeout_seconds: request.approval_timeout_seconds,
+        protected_paths: request.protected_paths,
+        carry_steps: steps,
+        child_run: false,
+        turn_parts: Default::default(),
+    };
+    spawn_agent(app, state.clone(), input)
+        .await
+        .map_err(|error| OpsError::new("ai", error))
+}
+
+mod control;
+pub use control::*;

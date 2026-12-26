@@ -1,82 +1,70 @@
-//! 文件传输任务中心命令：入队、列表、取消、重试、清理。
-
-use tauri::{AppHandle, State};
-
-use crate::ops_error::{OpsError, OpsResult};
-use crate::state::AppState;
-use crate::transfer::{ConflictPolicy, TransferTask};
-
-/// 传输失败按 `sftp` 阶段展示（同一套"路径 / 权限 / 磁盘"恢复建议）。
-fn transfer_error(error: impl ToString) -> OpsError {
-    OpsError::from_stage("sftp", error)
-}
-
-/// 上传本地文件 / 目录（目录递归展开为多个任务）。
 #[tauri::command]
 pub async fn transfer_upload(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ops_core::state::AppState>,
     session_id: String,
     local_paths: Vec<String>,
     remote_dir: String,
-    conflict: Option<ConflictPolicy>,
-) -> OpsResult<Vec<TransferTask>> {
-    crate::transfer::enqueue_upload(
+    conflict: Option<ops_core::transfer::ConflictPolicy>,
+) -> ops_core::ops_error::OpsResult<Vec<ops_core::transfer::TransferTask>> {
+    ops_core::commands::transfer_upload(
+        crate::bridge::host(app),
         state.inner(),
-        &app,
         session_id,
         local_paths,
         remote_dir,
-        conflict.unwrap_or(ConflictPolicy::Rename),
+        conflict,
     )
     .await
-    .map_err(transfer_error)
 }
 
-/// 下载远程文件到本地路径。
 #[tauri::command]
 pub async fn transfer_download(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ops_core::state::AppState>,
     session_id: String,
     path: String,
     local_path: String,
-    conflict: Option<ConflictPolicy>,
-) -> OpsResult<TransferTask> {
-    crate::transfer::enqueue_download(
+    conflict: Option<ops_core::transfer::ConflictPolicy>,
+) -> ops_core::ops_error::OpsResult<ops_core::transfer::TransferTask> {
+    ops_core::commands::transfer_download(
+        crate::bridge::host(app),
         state.inner(),
-        &app,
         session_id,
         path,
         local_path,
-        conflict.unwrap_or(ConflictPolicy::Rename),
+        conflict,
     )
     .await
-    .map_err(transfer_error)
 }
 
 #[tauri::command]
-pub async fn transfer_list(state: State<'_, AppState>) -> OpsResult<Vec<TransferTask>> {
-    Ok(state.transfers.list())
+pub async fn transfer_list(
+    state: tauri::State<'_, ops_core::state::AppState>,
+) -> ops_core::ops_error::OpsResult<Vec<ops_core::transfer::TransferTask>> {
+    ops_core::commands::transfer_list(state.inner()).await
 }
 
 #[tauri::command]
-pub async fn transfer_cancel(state: State<'_, AppState>, id: String) -> OpsResult<TransferTask> {
-    crate::transfer::cancel(state.inner(), &id).map_err(transfer_error)
+pub async fn transfer_cancel(
+    state: tauri::State<'_, ops_core::state::AppState>,
+    id: String,
+) -> ops_core::ops_error::OpsResult<ops_core::transfer::TransferTask> {
+    ops_core::commands::transfer_cancel(state.inner(), id).await
 }
 
-/// 重试一个已结束的任务（沿用原路径与同名策略）。
 #[tauri::command]
 pub async fn transfer_retry(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ops_core::state::AppState>,
     id: String,
-) -> OpsResult<TransferTask> {
-    crate::transfer::retry(state.inner(), &app, &id).map_err(transfer_error)
+) -> ops_core::ops_error::OpsResult<ops_core::transfer::TransferTask> {
+    ops_core::commands::transfer_retry(crate::bridge::host(app), state.inner(), id).await
 }
 
-/// 清掉已结束的任务（排队中 / 运行中的保留）。
 #[tauri::command]
-pub async fn transfer_clear_finished(state: State<'_, AppState>) -> OpsResult<usize> {
-    Ok(crate::transfer::clear_finished(state.inner()))
+pub async fn transfer_clear_finished(
+    state: tauri::State<'_, ops_core::state::AppState>,
+) -> ops_core::ops_error::OpsResult<usize> {
+    ops_core::commands::transfer_clear_finished(state.inner()).await
 }

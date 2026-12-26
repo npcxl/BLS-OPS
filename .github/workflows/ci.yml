@@ -32,7 +32,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
       - name: Formatting
         working-directory: src-tauri
@@ -40,11 +40,11 @@ jobs:
 
       - name: cargo check
         working-directory: src-tauri
-        run: cargo check --all-targets
+        run: cargo check --workspace --all-targets
 
       - name: Unit tests
         working-directory: src-tauri
-        run: cargo test --lib
+        run: cargo test --workspace --lib
 
       # SQLite 用本地临时文件，不需要任何服务；monitor/p3/ssh 用的是进程内假服务。
       # 需要真实数据库的用例在下面的 database job 里按引擎分别跑。
@@ -60,7 +60,7 @@ jobs:
       # crash: the app must actually start and stay alive on a clean runner.
       - name: Smoke test - desktop app launches
         shell: pwsh
-        working-directory: src-tauri/target/debug
+        working-directory: target/debug
         run: |
           $proc = Start-Process -FilePath ".\ops-workbench.exe" -PassThru
           try {
@@ -99,15 +99,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
       - name: cargo check
         working-directory: src-tauri
-        run: cargo check --all-targets
+        run: cargo check --workspace --all-targets
 
       - name: Unit tests
         working-directory: src-tauri
-        run: cargo test --lib
+        run: cargo test --workspace --lib
 
       # 比 check 更有价值：link 一遍 WebView / AppKit 相关符号，能提前暴露
       # 只有 macOS 才需要的那部分（透明窗口、托盘、keyring）链接错误。
@@ -118,7 +118,7 @@ jobs:
       # 冒烟：应用在干净 runner 上起得来、20 秒内不退出。
       # macOS 没有 MainWindowTitle 这种取窗口标题的廉价方式，只校验进程存活。
       - name: Smoke test - app launches
-        working-directory: src-tauri/target/debug
+        working-directory: target/debug
         run: |
           ./ops-workbench > /tmp/app.log 2>&1 &
           APP_PID=$!
@@ -172,7 +172,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
       - name: Setup MySQL 8.0
         if: matrix.db == 'mysql-8.0'

@@ -28,7 +28,7 @@ pub async fn app_info(state: State<'_, AppState>) -> OpsResult<AppInfo> {
         app_name: "Ops Workbench".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         db_path: state.db.path().to_string_lossy().to_string(),
-        schema_version: db::SCHEMA_VERSION,
+        schema_version: ops_core::db::SCHEMA_VERSION,
         keepalive_secs: crate::ssh::DEFAULT_KEEPALIVE_SECS,
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),

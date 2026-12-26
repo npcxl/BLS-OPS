@@ -235,7 +235,9 @@ struct TranscriptControls: View {
   let row: ExtremeWorkspace
   @State private var hovering = false
   @State private var hovered: String?
+  @State private var hoveringBottom = false
   @FocusState private var focused: String?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     ZStack(alignment: .bottom) {
       if navigation.overflowing && row.turns.count > 1 {
@@ -308,22 +310,40 @@ struct TranscriptControls: View {
           navigation.latest()
         } label: {
           Group {
-            if running {
-              Label("回到最新", systemImage: "arrow.down").font(.callout.weight(.medium))
+            if running && !hoveringBottom {
+              ProgressView()
+                .controlSize(.small)
+                .frame(width: 18, height: 18)
+            } else if hoveringBottom {
+              Label("回到最新", systemImage: "arrow.down")
+                .font(.callout.weight(.medium))
+                .frame(height: 18)
             } else {
-              Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold))
-                .frame(width: 24, height: 24)
+              Image(systemName: "arrow.down")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 18, height: 18)
             }
           }
-          .padding(.horizontal, running ? 12 : 4)
-          .padding(.vertical, 6)
-          .background(.regularMaterial, in: Capsule())
-          .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 1))
-          .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
-        }.buttonStyle(.plain).help("回到底部")
-          .accessibilityLabel(running ? "回到最新" : "回到底部").accessibilityIdentifier("work.bottom")
-          .padding(.bottom, 16)
+          .fixedSize()
+          .contentTransition(.opacity)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.regular)
+        .onHover { inside in
+          withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+            hoveringBottom = inside
+          }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: running)
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+        .help(running ? "回到最新" : "回到底部")
+        .accessibilityLabel(running ? "回到最新" : "回到底部")
+        .accessibilityIdentifier("work.bottom")
+        .padding(.bottom, 16)
       }
-    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: navigation.away)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
   }
 }

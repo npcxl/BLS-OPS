@@ -24,6 +24,40 @@ pub async fn ai_free_models(source: String) -> Result<Vec<String>, String> {
     .ok_or_else(|| "unknown_catalog_format".into())
 }
 
+pub async fn ai_free_models_cached(
+    state: &crate::state::AppState,
+) -> crate::ops_error::OpsResult<Vec<crate::db::FreeModelCatalog>> {
+    let conn = state
+        .db
+        .open()
+        .map_err(|e| crate::ops_error::OpsError::from_stage("io", e))?;
+    crate::db::list_free_model_catalogs(&conn)
+        .map_err(|e| crate::ops_error::OpsError::from_stage("io", e))
+}
+
+pub async fn ai_free_models_refresh(
+    state: &crate::state::AppState,
+    source: String,
+) -> crate::ops_error::OpsResult<crate::db::FreeModelCatalog> {
+    let ids = ai_free_models(source.clone())
+        .await
+        .map_err(|e| crate::ops_error::OpsError::new("io", e))?;
+    let fetched_at = crate::db::AppDb::now();
+    let conn = state
+        .db
+        .open()
+        .map_err(|e| crate::ops_error::OpsError::from_stage("io", e))?;
+    if !ids.is_empty() {
+        crate::db::save_free_model_catalog(&conn, &source, &ids, fetched_at)
+            .map_err(|e| crate::ops_error::OpsError::from_stage("io", e))?;
+    }
+    Ok(crate::db::FreeModelCatalog {
+        source,
+        model_ids: ids,
+        fetched_at,
+    })
+}
+
 async fn download(endpoint: &str) -> Result<Vec<u8>, ()> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())

@@ -81,6 +81,8 @@ struct Provider: Codable, Identifiable, Sendable {
   let id, name, model, base_url: String
   let enabled, is_default: Bool
   let model_ids: [String]?
+  var catalog_fetched_at: Int64? = nil
+  var allow_insecure_http: Bool? = nil
   var context_window: Int?
   var context_budgets: [Int]?
 }

@@ -473,6 +473,16 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         }
         conn.pragma_update(None, "user_version", 39u32)?;
     }
+    if version < 40 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ai_free_model_catalogs (
+                source TEXT PRIMARY KEY NOT NULL,
+                model_ids_json TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
+            );",
+        )?;
+        conn.pragma_update(None, "user_version", 40u32)?;
+    }
     Ok(())
 }
 

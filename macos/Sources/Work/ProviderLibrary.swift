@@ -208,6 +208,7 @@ struct ProviderLibrary: View {
       }
     }.padding(.horizontal, 22).padding(.top, 18)
       .task {
+        await loadCachedFree()
         while !Task.isCancelled {
           await reload()
           try? await Task.sleep(for: .seconds(1800))
@@ -261,19 +262,33 @@ struct ProviderLibrary: View {
     existing = id
     form = true
   }
+  func loadCachedFree() async {
+    guard let rows = try? await store.runtime.call("ai_free_models_cached", [:]) else { return }
+    for row in rows.list {
+      let source = row["source"].text
+      let ids = row["model_ids"].list.map(\.text).filter { !$0.isEmpty }
+      if !source.isEmpty && !ids.isEmpty {
+        var seen = Set<String>()
+        free[source] = ids.filter { seen.insert($0).inserted }
+      }
+    }
+  }
   func reload() async {
     guard !busy else { return }
     busy = true
     defer { busy = false }
     issues.removeAll()
-    free.removeAll()
     for id in ["openrouter", "opencode"] {
       guard !Task.isCancelled else { return }
       do {
-        let list = try await store.runtime.call("ai_free_models", ["source": .string(id)]).list
+        let entry = try await store.runtime.call("ai_free_models_refresh", ["source": .string(id)])
+        let list = entry["model_ids"].list
         var seen = Set<String>()
-        free[id] = list.map(\.text).filter { !$0.isEmpty && seen.insert($0).inserted }
-      } catch { issues[id] = error.localizedDescription }
+        let ids = list.map(\.text).filter { !$0.isEmpty && seen.insert($0).inserted }
+        if !ids.isEmpty { free[id] = ids }
+      } catch {
+        if (free[id] ?? []).isEmpty { issues[id] = error.localizedDescription }
+      }
     }
   }
 }

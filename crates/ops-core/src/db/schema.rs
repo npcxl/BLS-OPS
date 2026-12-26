@@ -67,10 +67,10 @@ impl AppDb {
 /// v30 建 `mcp_servers`（MCP 服务配置与能力缓存），v31/v32 建并补充
 /// `extreme_memories`，v33 建 `agent_operations`（写操作的意图、审批、结果与证据）。
 /// v34 建 `work_automations`，保存一次性任务、服务器绑定、执行时间与结果。
-/// v35 安全值守、事件时间线、邮件发件箱和采集器变更记录。
+/// v35 安全值守、事件时间线、邮件发件箱和采集器变更记录；v40 缓存公共免费模型目录。
 /// 这个常量还决定 `init()` 要不要在迁移前自动备份旧库 —— 落后于真实迁移步数
 /// 时，v18 的库会**跳过**那次备份直接升上来。
-pub const SCHEMA_VERSION: u32 = 39;
+pub const SCHEMA_VERSION: u32 = 40;
 
 /// Project and deployment tables (P3-2.2, P3-2.3).
 ///
@@ -612,6 +612,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(model, "old-model");
+    }
+
+    #[test]
+    fn v40_free_model_catalogs_migrates_cleanly() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA user_version=39;").unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_free_model_catalogs')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(exists);
     }
 
     #[test]

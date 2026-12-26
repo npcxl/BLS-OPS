@@ -212,16 +212,65 @@ final class TranscriptView: NSTextView {
     let origin = textContainerOrigin
     let colLeft = origin.x + container.lineFragmentPadding
     let colWidth = max(40, container.containerSize.width - 2 * container.lineFragmentPadding)
+    let docRange = NSRange(location: 0, length: storage.length)
 
-    // 1. Code block rounded cards
-    storage.enumerateAttribute(.workCodeBlock, in: range) { mark, chars, _ in
+    // 1. Transcript rounded cards (tool steps, thinking, plan, notes, verification outcomes)
+    var seenCards = Set<Int>()
+    storage.enumerateAttribute(.workCardGroup, in: range) { mark, chars, _ in
       guard mark != nil else { return }
-      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
+      var full = NSRange(location: 0, length: 0)
+      _ = storage.attribute(
+        .workCardGroup, at: chars.location, longestEffectiveRange: &full, in: docRange)
+      guard full.length > 0, seenCards.insert(full.location).inserted else { return }
+      let glyphs = manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
       guard glyphs.length > 0 else { return }
       let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
       guard !rect.isEmpty else { return }
       let topPad =
-        (storage.attribute(.paragraphStyle, at: chars.location, effectiveRange: nil)
+        (storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil)
+          as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+      let bottomPad =
+        (storage.attribute(.paragraphStyle, at: NSMaxRange(full) - 1, effectiveRange: nil)
+          as? NSParagraphStyle)?.paragraphSpacing ?? 0
+      let trimTop = max(0, topPad - 7)
+      let trimBottom = max(0, bottomPad - 7)
+      let box = NSRect(
+        x: colLeft, y: rect.minY + origin.y + trimTop, width: colWidth,
+        height: max(28, rect.height - trimTop - trimBottom))
+      let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+      let tone = storage.attribute(.workCardTone, at: full.location, effectiveRange: nil) as? String
+      switch tone {
+      case "warn":
+        WorkChatColor.cardWarnFill.setFill()
+        path.fill()
+        WorkChatColor.cardWarnBorder.setStroke()
+      case "good":
+        WorkChatColor.cardVerifiedFill.setFill()
+        path.fill()
+        WorkChatColor.cardVerifiedBorder.setStroke()
+      default:
+        WorkChatColor.cardFill.setFill()
+        path.fill()
+        WorkChatColor.bubbleBorder.setStroke()
+      }
+      path.lineWidth = 1
+      path.stroke()
+    }
+
+    // 2. Code block rounded cards
+    var seenCode = Set<Int>()
+    storage.enumerateAttribute(.workCodeBlock, in: range) { mark, chars, _ in
+      guard mark != nil else { return }
+      var full = NSRange(location: 0, length: 0)
+      _ = storage.attribute(
+        .workCodeBlock, at: chars.location, longestEffectiveRange: &full, in: docRange)
+      guard full.length > 0, seenCode.insert(full.location).inserted else { return }
+      let glyphs = manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+      guard !rect.isEmpty else { return }
+      let topPad =
+        (storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil)
           as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
       let trimTop = max(0, topPad - 5)
       let box = NSRect(
@@ -235,24 +284,101 @@ final class TranscriptView: NSTextView {
       path.stroke()
     }
 
-    // 2. Blockquote vertical bars
+    // 3. Inner terminal/output boxes inside expanded step cards
+    var seenInner = Set<Int>()
+    storage.enumerateAttribute(.workInnerCode, in: range) { mark, chars, _ in
+      guard mark != nil else { return }
+      var full = NSRange(location: 0, length: 0)
+      _ = storage.attribute(
+        .workInnerCode, at: chars.location, longestEffectiveRange: &full, in: docRange)
+      guard full.length > 0, seenInner.insert(full.location).inserted else { return }
+      let glyphs = manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+      guard !rect.isEmpty else { return }
+      let leftIndent =
+        (storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil)
+          as? NSParagraphStyle)?.headIndent ?? 24
+      let topPad =
+        (storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil)
+          as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+      let bottomPad =
+        (storage.attribute(.paragraphStyle, at: NSMaxRange(full) - 1, effectiveRange: nil)
+          as? NSParagraphStyle)?.paragraphSpacing ?? 0
+      let x = colLeft + max(10, leftIndent - 8)
+      let box = NSRect(
+        x: x, y: rect.minY + origin.y + max(0, topPad - 4),
+        width: max(40, colLeft + colWidth - 12 - x),
+        height: max(22, rect.height - max(0, topPad - 4) - max(0, bottomPad - 4)))
+      let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+      WorkChatColor.codeFill.setFill()
+      path.fill()
+      WorkChatColor.bubbleBorder.setStroke()
+      path.lineWidth = 1
+      path.stroke()
+    }
+
+    // 4. Blockquote vertical bars
+    var seenQuote = Set<Int>()
     storage.enumerateAttribute(.workQuoteBar, in: range) { mark, chars, _ in
       guard mark != nil else { return }
-      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
+      var full = NSRange(location: 0, length: 0)
+      _ = storage.attribute(
+        .workQuoteBar, at: chars.location, longestEffectiveRange: &full, in: docRange)
+      guard full.length > 0, seenQuote.insert(full.location).inserted else { return }
+      let glyphs = manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
       guard glyphs.length > 0 else { return }
       let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
       guard !rect.isEmpty else { return }
       let topPad =
-        (storage.attribute(.paragraphStyle, at: chars.location, effectiveRange: nil)
+        (storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil)
           as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+      let leftOffset =
+        (storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil)
+          as? NSParagraphStyle)?.firstLineHeadIndent ?? 14
       let bar = NSRect(
-        x: colLeft + 4, y: rect.minY + origin.y + topPad + 2, width: 2.5,
+        x: colLeft + max(4, leftOffset - 8), y: rect.minY + origin.y + topPad + 2, width: 2.5,
         height: max(8, rect.height - topPad - 4))
       WorkChatColor.quoteBar.setFill()
       NSBezierPath(roundedRect: bar, xRadius: 1.25, yRadius: 1.25).fill()
     }
 
-    // 3. Inline code & Antigravity file pills
+    // 5. Status & elapsed pills inside transcript cards
+    storage.enumerateAttribute(.workStatusPill, in: range) { mark, chars, _ in
+      guard let tone = mark as? String else { return }
+      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let font =
+        (storage.attribute(.font, at: chars.location, effectiveRange: nil) as? NSFont)
+        ?? NSFont.preferredFont(forTextStyle: .callout)
+      let fill: NSColor
+      switch tone {
+      case "good": fill = WorkChatColor.pillGoodFill
+      case "warn": fill = WorkChatColor.pillWarnFill
+      case "bad": fill = WorkChatColor.pillBadFill
+      default: fill = WorkChatColor.pillNeutralFill
+      }
+      manager.enumerateLineFragments(forGlyphRange: glyphs) { lineRect, _, _, lineGlyphRange, _ in
+        let subGlyphs = NSIntersectionRange(lineGlyphRange, glyphs)
+        guard subGlyphs.length > 0 else { return }
+        let baselineY = origin.y + lineRect.minY + manager.location(forGlyphAt: subGlyphs.location).y
+        let topY = baselineY - font.ascender - 1.5
+        let height = font.ascender - font.descender + 3.0
+        manager.enumerateEnclosingRects(
+          forGlyphRange: subGlyphs,
+          withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+          in: container
+        ) { rect, _ in
+          guard !rect.isEmpty else { return }
+          let pill = NSRect(
+            x: origin.x + rect.minX - 5.0, y: topY, width: rect.width + 10.0, height: height)
+          fill.setFill()
+          NSBezierPath(roundedRect: pill, xRadius: height / 2, yRadius: height / 2).fill()
+        }
+      }
+    }
+
+    // 6. Inline code & Antigravity file pills
     storage.enumerateAttribute(.workInlineCode, in: range) { mark, chars, _ in
       guard mark != nil else { return }
       let isFile = storage.attribute(.workFilePill, at: chars.location, effectiveRange: nil) != nil

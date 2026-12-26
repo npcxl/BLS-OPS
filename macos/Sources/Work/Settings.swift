@@ -144,13 +144,17 @@ struct ModelsSettings: View {
   func fetch() {
     work {
       let args = try request()
-      catalog = try await store.runtime.call(
-        "ai_provider_models",
-        [
+      let sameSaved =
+        !id.isEmpty && url == saved["base_url"].text
+        && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let params: Args =
+        sameSaved
+        ? ["id": .string(id)]
+        : [
           "id": args["id"], "baseUrl": args["base_url"], "apiKey": args["api_key"],
           "allowInsecureHttp": args["allow_insecure_http"],
         ]
-      ).list.map(\.text)
+      catalog = try await store.runtime.call("ai_provider_models", params).list.map(\.text)
       feedback = "已获取 \(catalog.count) 个模型"
       if model.isEmpty, let first = catalog.first { model = first }
       if !id.isEmpty { try await store.refresh() }
@@ -170,8 +174,20 @@ struct ModelsSettings: View {
       let provider = try await store.runtime.call("ai_provider_save", ["request": try request()])
       key = ""
       saved = provider
+      let savedId = provider["id"].text
+      if provider["model_ids"].list.isEmpty, provider["enabled"].flag, provider["has_api_key"].flag {
+        if !catalog.isEmpty {
+          if let refreshed = try? await store.runtime.call(
+            "ai_provider_models", ["id": .string(savedId)]
+          ).list.map(\.text), !refreshed.isEmpty {
+            catalog = refreshed
+          }
+        } else {
+          store.syncProviderModels(id: savedId)
+        }
+      }
       try await store.refresh()
-      id = provider["id"].text
+      id = savedId
       store.provider = id
       store.model = provider["model"].text
       if let chat = store.chat, chat.current?.active != true,

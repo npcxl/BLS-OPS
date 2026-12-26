@@ -249,6 +249,51 @@ pub fn delete_provider(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FreeModelCatalog {
+    pub source: String,
+    pub model_ids: Vec<String>,
+    pub fetched_at: i64,
+}
+
+pub fn save_free_model_catalog(
+    conn: &Connection,
+    source: &str,
+    model_ids: &[String],
+    fetched_at: i64,
+) -> Result<()> {
+    anyhow::ensure!(!model_ids.is_empty(), "模型列表为空");
+    conn.execute(
+        "INSERT INTO ai_free_model_catalogs (source, model_ids_json, fetched_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(source) DO UPDATE SET
+             model_ids_json = excluded.model_ids_json,
+             fetched_at = excluded.fetched_at",
+        params![source, serde_json::to_string(model_ids)?, fetched_at],
+    )?;
+    Ok(())
+}
+
+pub fn list_free_model_catalogs(conn: &Connection) -> Result<Vec<FreeModelCatalog>> {
+    let mut statement = conn.prepare(
+        "SELECT source, model_ids_json, fetched_at FROM ai_free_model_catalogs ORDER BY source ASC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let raw: String = row.get(1)?;
+        let model_ids: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        Ok(FreeModelCatalog {
+            source: row.get(0)?,
+            model_ids,
+            fetched_at: row.get(2)?,
+        })
+    })?;
+    Ok(rows
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|entry| !entry.model_ids.is_empty())
+        .collect())
+}
+
 fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiReviewTask> {
     Ok(AiReviewTask {
         id: row.get("id")?,
@@ -560,5 +605,33 @@ mod tests {
         assert_eq!(loaded.attempts, 2);
         assert_eq!(loaded.error_code.as_deref(), Some("auth"));
         assert!(loaded.error.unwrap().contains("<redacted>"));
+    }
+
+    #[test]
+    fn free_model_catalogs_round_trip_and_replace() {
+        let conn = test_db();
+        assert!(list_free_model_catalogs(&conn).unwrap().is_empty());
+        save_free_model_catalog(
+            &conn,
+            "openrouter",
+            &["a:free".into(), "b:free".into()],
+            100,
+        )
+        .unwrap();
+        save_free_model_catalog(&conn, "opencode", &["c-free".into()], 200).unwrap();
+        assert!(save_free_model_catalog(&conn, "openrouter", &[], 300).is_err());
+
+        let rows = list_free_model_catalogs(&conn).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].source, "opencode");
+        assert_eq!(rows[0].model_ids, vec!["c-free"]);
+        assert_eq!(rows[1].source, "openrouter");
+        assert_eq!(rows[1].model_ids, vec!["a:free", "b:free"]);
+        assert_eq!(rows[1].fetched_at, 100);
+
+        save_free_model_catalog(&conn, "openrouter", &["d:free".into()], 400).unwrap();
+        let updated = list_free_model_catalogs(&conn).unwrap();
+        assert_eq!(updated[1].model_ids, vec!["d:free"]);
+        assert_eq!(updated[1].fetched_at, 400);
     }
 }

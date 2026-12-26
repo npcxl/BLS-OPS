@@ -502,6 +502,8 @@ pub fn run() {
             commands::ai_provider_get,
             commands::ai_provider_models,
             commands::ai_free_models,
+            commands::ai_free_models_cached,
+            commands::ai_free_models_refresh,
             commands::ai_provider_save,
             commands::ai_provider_delete,
             commands::ai_provider_set_default,

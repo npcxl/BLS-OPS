@@ -50,12 +50,12 @@ struct Composer: View {
   }
   private func triggerSendLaunch() {
     guard !reduceMotion else { return }
-    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+    withAnimation(.spring(response: 0.14, dampingFraction: 0.52)) {
       sendLaunching = true
     }
     Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(240))
-      withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+      try? await Task.sleep(for: .milliseconds(150))
+      withAnimation(.spring(response: 0.26, dampingFraction: 0.5)) {
         sendLaunching = false
       }
     }
@@ -358,13 +358,10 @@ struct Composer: View {
           Image(systemName: active && queue ? "plus" : "paperplane.fill")
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(ready ? Color.white : Color.secondary)
-            .rotationEffect(.degrees(sendLaunching ? 10 : 0))
             .offset(
-              x: sendLaunching ? 9 : (active && queue ? 0 : -0.5),
-              y: sendLaunching ? -9 : (active && queue ? 0 : 0.5)
+              x: active && queue ? 0 : -0.5,
+              y: sendLaunching ? -3 : (active && queue ? 0 : 0.5)
             )
-            .scaleEffect(sendLaunching ? 0.72 : 1.0)
-            .opacity(sendLaunching ? 0.2 : 1.0)
             .frame(width: 28, height: 28)
             .background(
               Circle().fill(
@@ -372,7 +369,11 @@ struct Composer: View {
                   ? Color.accentColor.opacity(hoveringSend ? 0.86 : 1.0)
                   : Color.primary.opacity(0.10))
             )
-            .scaleEffect(!reduceMotion && ready && hoveringSend ? 1.05 : 1.0)
+            .scaleEffect(
+              x: sendLaunching ? 1.14 : (!reduceMotion && ready && hoveringSend ? 1.05 : 1.0),
+              y: sendLaunching ? 0.82 : (!reduceMotion && ready && hoveringSend ? 1.05 : 1.0),
+              anchor: .bottom
+            )
             .clipShape(Circle())
             .onHover { hoveringSend = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hoveringSend)

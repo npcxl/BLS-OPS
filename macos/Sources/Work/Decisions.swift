@@ -132,23 +132,42 @@ struct AgentApprovalCard: View {
               }
               if details || dangerous || item["tool"] == "database" {
                 ScrollView {
-                  VStack(alignment: .leading, spacing: 5) {
-                    Text(item["command"].text)
+                  VStack(alignment: .leading, spacing: 6) {
+                    if !item["command"].text.isEmpty {
+                      Text(item["command"].text)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if details {
                       ForEach(["target", "cwd", "backupPath", "rollback", "script"], id: \.self) {
                         key in
                         if !item[key].text.isEmpty {
-                          Text(
-                            ([
-                              "target": "目标", "cwd": "目录", "backupPath": "备份", "rollback": "回滚",
-                              "script": "执行脚本",
-                            ][key] ?? key) + "   " + item[key].text)
+                          HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(
+                              [
+                                "target": "目标", "cwd": "目录", "backupPath": "备份", "rollback": "回滚",
+                                "script": "脚本",
+                              ][key] ?? key
+                            )
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .leading)
+                            Text(item[key].text)
+                              .font(.callout.monospaced())
+                              .frame(maxWidth: .infinity, alignment: .leading)
+                          }
                         }
                       }
                     }
-                  }.font(.callout.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                }.frame(height: details ? 110 : 64)
+                  }
+                  .textSelection(.enabled)
+                  .padding(8)
+                }
+                .frame(height: details ? 116 : 66)
+                .background(Color(nsColor: WorkChatColor.codeFill), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                )
               } else {
                 let path = item["path"].text
                 if !path.isEmpty && !item["command"].text.isEmpty {

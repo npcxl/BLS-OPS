@@ -85,15 +85,16 @@ pub async fn ai_provider_models(
         existing.unwrap_or_else(|| AiProviderConfig::new("draft", "draft", AppDb::now()));
     let key = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
     if let Some(base) = base_url.as_deref() {
+        let allow_http = allow_insecure_http.unwrap_or(config.allow_insecure_http);
         let policy = url::BaseUrlPolicy {
-            allow_insecure_http: allow_insecure_http.unwrap_or(false),
+            allow_insecure_http: allow_http,
         };
         let base = url::validate_base_url(base, policy).map_err(|e| invalid(e.user_message()))?;
         if key.is_none() && base != config.base_url.trim_end_matches('/') {
             return Err(invalid("请为当前地址填写 API Key"));
         }
         config.base_url = base;
-        config.allow_insecure_http = allow_insecure_http.unwrap_or(false);
+        config.allow_insecure_http = allow_http;
     }
     let key = match key {
         Some(key) => key.to_string(),

@@ -220,44 +220,60 @@ struct Transcript: NSViewRepresentable {
       func disclosure(
         _ key: String, title: String, meta: String, elapsed: String, icon: String?, hint: String,
         indent: CGFloat = 0, alert: Bool = false, open: Bool = false, first: Bool = false,
-        lastSection: Bool = false
+        lastSection: Bool = false, cardID: String? = nil
       ) {
         let start = doc.length
         let compact = indent > 0
+        let paddedIndent = compact ? indent + 12 : 12
         let style = NSMutableParagraphStyle()
-        style.firstLineHeadIndent = indent
-        style.headIndent = indent
-        style.minimumLineHeight = 21
-        style.paragraphSpacingBefore = first ? 2.4 : 0
-        style.paragraphSpacing = compact ? (lastSection ? 19.7 : 6.45) : (open ? 8.7 : 15)
+        style.firstLineHeadIndent = paddedIndent
+        style.headIndent = paddedIndent
+        style.tailIndent = -12
+        style.minimumLineHeight = 23
+        style.paragraphSpacingBefore = compact ? 2 : (first ? 8 : 10)
+        style.paragraphSpacing = compact ? (lastSection ? 14 : 6) : (open ? 8 : 18)
         style.lineBreakMode = .byTruncatingTail
-        let attr: [NSAttributedString.Key: Any] = [.link: key, .toolTip: hint]
+        var attr: [NSAttributedString.Key: Any] = [.link: key, .toolTip: hint]
+        if let cardID { attr[.workCardGroup] = cardID }
         if let icon {
           glyph(icon, "操作", key, dim: true)
           add("  ", small, .secondaryLabelColor, extra: attr)
         }
-        let font = NSFont.preferredFont(forTextStyle: .body)
-        let metaFont = NSFont.preferredFont(forTextStyle: .callout)
+        let font = compact ? NSFont.preferredFont(forTextStyle: .callout) : NSFont.systemFont(ofSize: size * 0.94, weight: .medium)
+        let metaFont = NSFont.preferredFont(forTextStyle: .caption1)
         let secondary = WorkChatColor.muted
-        let suffix = elapsed.isEmpty ? "" : "    " + elapsed
+        let suffix = elapsed.isEmpty ? "" : elapsed
         let usable = max(
           100,
-          available - indent - (icon == nil ? 0 : 22))
+          available - paddedIndent - 12 - (icon == nil ? 0 : 22))
         let maxLabel =
-          usable - (suffix as NSString).size(withAttributes: [.font: font]).width - 24
+          usable - (suffix as NSString).size(withAttributes: [.font: metaFont]).width - 36
         let label = (title as NSString).size(withAttributes: [.font: font]).width
-        let detail = meta.isEmpty ? "" : " · " + meta
-        let limit = max(65, min(maxLabel, usable * 0.82))
+        let limit = max(65, min(maxLabel, usable * 0.78))
         let text = title.shortened(to: limit, font: font)
-        add(text, font, WorkChatColor.muted, extra: attr)
-        if !detail.isEmpty && label < limit - 28 {
-          add(
-            detail.shortened(to: limit - label, font: metaFont), metaFont,
-            alert ? .systemOrange : secondary, extra: attr)
+        add(text, font, WorkChatColor.body, extra: attr)
+        if !meta.isEmpty && label < limit - 16 {
+          add("   ", small, secondary, extra: attr)
+          var pillAttr = attr
+          let pillTone =
+            meta.contains("失败") || meta.contains("拒绝")
+            ? "bad"
+            : meta.contains("待确认") || meta.contains("待核实") || meta.contains("部分")
+              ? "warn"
+              : ["已完成", "已通过"].contains(where: { meta.contains($0) }) ? "good" : "neutral"
+          pillAttr[.workStatusPill] = pillTone
+          let pillColor: NSColor =
+            pillTone == "bad" ? .systemRed : pillTone == "warn" ? .systemOrange : pillTone == "good" ? .systemGreen : secondary
+          add(meta.shortened(to: limit - label, font: metaFont), metaFont, pillColor, extra: pillAttr)
         }
-        if !suffix.isEmpty { add(suffix, font, WorkChatColor.muted, extra: attr) }
+        if !suffix.isEmpty {
+          add("   ", small, secondary, extra: attr)
+          var timeAttr = attr
+          timeAttr[.workStatusPill] = "neutral"
+          add(suffix, metaFont, secondary, extra: timeAttr)
+        }
         add(expanded.contains(key) ? "   ⌄" : "   ›", small, .tertiaryLabelColor, extra: attr)
-        add("\n", small)
+        add("\n", small, extra: cardID.map { [.workCardGroup: $0] } ?? [:])
         doc.addAttribute(
           .paragraphStyle, value: style, range: NSRange(location: start, length: doc.length - start)
         )
@@ -322,20 +338,42 @@ struct Transcript: NSViewRepresentable {
           range: NSRange(location: actionStart, length: doc.length - actionStart))
         if !turn.planSteps.isEmpty {
           let key = "work:step-plan-" + turn.id
+          let planOpen = expanded.contains(key)
           if available > 528 && knownPlans.insert(key).inserted && turn.active
             && UserDefaults.standard.object(forKey: "collapsePlans") as? Bool == false
           {
             expanded.insert(key)
           }
-          add(
-            (expanded.contains(key) ? "⌄  " : "›  ") + "执行计划   " + turn.planProgress + "    "
-              + (turn.plan?["summary"].text ?? ""), small, extra: [.link: key])
+          let planStart = doc.length
+          let planHead = NSMutableParagraphStyle()
+          planHead.firstLineHeadIndent = 12
+          planHead.headIndent = 12
+          planHead.tailIndent = -12
+          planHead.minimumLineHeight = 23
+          planHead.paragraphSpacingBefore = 8
+          planHead.paragraphSpacing = planOpen ? 6 : 16
+          let headStart = doc.length
+          glyph("list.bullet.clipboard", "执行计划", key, dim: true)
+          add("  执行计划   ", NSFont.systemFont(ofSize: size * 0.94, weight: .medium), WorkChatColor.body, extra: [.link: key])
+          add(turn.planProgress, NSFont.preferredFont(forTextStyle: .caption1), WorkChatColor.muted, extra: [.link: key, .workStatusPill: "neutral"])
+          if let planSummary = turn.plan?["summary"].text, !planSummary.isEmpty {
+            add("   " + planSummary, small, .secondaryLabelColor, extra: [.link: key])
+          }
           add("     ", small)
           link("查看详情") { store?.showHistory(turn, tab: .plan) }
-          add("\n", normal)
+          add(planOpen ? "   ⌄\n" : "   ›\n", small, .tertiaryLabelColor, extra: [.link: key])
+          doc.addAttribute(.paragraphStyle, value: planHead, range: NSRange(location: headStart, length: doc.length - headStart))
           if expanded.contains(key) {
-            for step in turn.planSteps {
-              let label = "    " + Turn.stepLabel(step["state"].text) + "   " + step["title"].text
+            for (stepIdx, step) in turn.planSteps.enumerated() {
+              let rowStart = doc.length
+              let rowStyle = NSMutableParagraphStyle()
+              rowStyle.firstLineHeadIndent = 24
+              rowStyle.headIndent = 24
+              rowStyle.tailIndent = -12
+              rowStyle.minimumLineHeight = 21
+              rowStyle.paragraphSpacing = stepIdx == turn.planSteps.count - 1 ? 16 : 4
+              let state = Turn.stepLabel(step["state"].text)
+              let label = state + "  ·  " + step["title"].text
               if let i = turn.steps.firstIndex(where: {
                 !step["id"].text.isEmpty && $0["planStepId"] == step["id"]
               }) {
@@ -350,8 +388,10 @@ struct Transcript: NSViewRepresentable {
               } else {
                 add(label + "\n", small, .secondaryLabelColor)
               }
+              doc.addAttribute(.paragraphStyle, value: rowStyle, range: NSRange(location: rowStart, length: doc.length - rowStart))
             }
           }
+          doc.addAttribute(.workCardGroup, value: key, range: NSRange(location: planStart, length: doc.length - planStart))
         }
         func markdown(_ prose: String, afterPhase: Bool = false) {
           for (i, part) in prose.components(separatedBy: "```").enumerated() {
@@ -433,37 +473,55 @@ struct Transcript: NSViewRepresentable {
         }
         func notes(at index: Int) {
           for note in turn.notes ?? [] where min(note.position, turn.steps.count) == index {
+            let noteCardID = "work:card-note-\(turn.id)-\(index)-\(note.id)"
             let paragraph = NSMutableParagraphStyle()
-            paragraph.minimumLineHeight = 21
-            paragraph.paragraphSpacing = 10
+            paragraph.minimumLineHeight = 22
+            paragraph.firstLineHeadIndent = 12
+            paragraph.headIndent = 12
+            paragraph.tailIndent = -12
+            paragraph.paragraphSpacingBefore = 8
+            paragraph.paragraphSpacing = 14
             let start = doc.length
             if note.kind == "url", let url = URL(string: note.detail),
               ["https", "http"].contains(url.scheme?.lowercased()), url.host != nil,
               url.user == nil, url.password == nil
             {
-              add(note.title + "   ", small, .secondaryLabelColor)
+              glyph("link", "链接", noteCardID, dim: true)
+              add("  " + note.title + "   ", small, .secondaryLabelColor)
               add(note.detail + "\n", small, .linkColor, extra: [.link: url, .toolTip: "在右栏预览网页"])
             } else if note.kind == "approve" {
               let key = "work:step-note-" + turn.id + "-" + note.id
               let title = note.approvalLabel(in: turn)
               let denied = title.contains("拒绝") || title.contains("失败")
-              let tint = denied ? NSColor.systemRed : NSColor.secondaryLabelColor
-              paragraph.firstLineHeadIndent = 19
-              paragraph.headIndent = 19
+              let tint = denied ? NSColor.systemRed : NSColor.labelColor
+              if expanded.contains(key) && !note.detail.isEmpty {
+                paragraph.paragraphSpacing = 4
+              }
               glyph(denied ? "xmark.circle" : "checkmark.circle", "审批记录", key, dim: true)
+              add("  ", small)
               add(
-                "  " + title + (note.detail.isEmpty ? "" : expanded.contains(key) ? "   ⌄" : "   ›")
-                  + "\n",
+                title, NSFont.preferredFont(forTextStyle: .caption1),
+                denied ? .systemRed : .systemGreen,
+                extra: [.link: key, .toolTip: note.detail, .workStatusPill: denied ? "bad" : "good"])
+              add(
+                (note.detail.isEmpty ? "" : expanded.contains(key) ? "   ⌄" : "   ›") + "\n",
                 small, tint, extra: [.link: key, .toolTip: note.detail])
               if expanded.contains(key), !note.detail.isEmpty {
-                add(note.detail + "\n", small, .secondaryLabelColor)
+                let dStart = doc.length
+                let dStyle = NSMutableParagraphStyle()
+                dStyle.firstLineHeadIndent = 24
+                dStyle.headIndent = 24
+                dStyle.tailIndent = -12
+                dStyle.paragraphSpacing = 14
+                add(note.detail + "\n", small, .secondaryLabelColor, extra: [.paragraphStyle: dStyle])
+                doc.addAttribute(.paragraphStyle, value: dStyle, range: NSRange(location: dStart, length: doc.length - dStart))
               }
             } else {
               add(note.title + "  ·  " + note.detail + "\n", small, .secondaryLabelColor)
             }
-            doc.addAttribute(
-              .paragraphStyle, value: paragraph,
-              range: NSRange(location: start, length: doc.length - start))
+            let noteRange = NSRange(location: start, length: doc.length - start)
+            doc.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: start, length: min(doc.length - start, (doc.string as NSString).paragraphRange(for: NSRange(location: start, length: 0)).length)))
+            doc.addAttribute(.workCardGroup, value: noteCardID, range: noteRange)
           }
         }
         var prose = ""
@@ -478,21 +536,27 @@ struct Transcript: NSViewRepresentable {
             turn.active && turn.answer.isEmpty && turn.steps.isEmpty
             ? "正在思考 · \(sec) 秒"
             : sec >= 60 ? "用时 \(sec / 60) 分钟 \(sec % 60) 秒" : "已思考 \(sec) 秒"
+          let thinkStart = doc.length
           disclosure(
             thinkKey, title: label, meta: "", elapsed: "", icon: "sparkles",
-            hint: "展开或收起思考过程", open: expanded.contains(thinkKey), first: true)
+            hint: "展开或收起思考过程", open: expanded.contains(thinkKey), first: true,
+            cardID: thinkKey)
           if expanded.contains(thinkKey) {
             let thinkStyle = NSMutableParagraphStyle()
-            thinkStyle.firstLineHeadIndent = 22
-            thinkStyle.headIndent = 22
+            thinkStyle.firstLineHeadIndent = 24
+            thinkStyle.headIndent = 24
+            thinkStyle.tailIndent = -12
             thinkStyle.minimumLineHeight = size * 1.55
-            thinkStyle.paragraphSpacing = 10
+            thinkStyle.paragraphSpacing = 16
             let tStart = doc.length
             add(reasoning + "\n", small, .secondaryLabelColor, extra: [.paragraphStyle: thinkStyle])
             doc.addAttribute(
               .workQuoteBar, value: true,
               range: NSRange(location: tStart, length: doc.length - tStart))
           }
+          doc.addAttribute(
+            .workCardGroup, value: thinkKey,
+            range: NSRange(location: thinkStart, length: doc.length - thinkStart))
         }
         let deciding = turn.id == turns.last?.id && decision != nil
         let blocks = turn.blocks(
@@ -521,6 +585,7 @@ struct Transcript: NSViewRepresentable {
                 target == turn.stepKey($0) || expanded.contains("work:step-\(turn.id)-\($0)")
               }
             let header = group.caption(turn, after: prose, open: open)
+            let phaseAlert = ["待确认", "待核实", "失败"].contains(group.status(turn))
             prose = ""
             let indices = group.indices
             for i in indices {
@@ -532,11 +597,12 @@ struct Transcript: NSViewRepresentable {
               if target == turn.stepKey(i) { expanded.insert(group.id) }
               positions[legacy] = NSRange(location: doc.length, length: 1)
             }
+            let phaseStart = doc.length
             disclosure(
               group.id, title: header.title, meta: header.meta, elapsed: group.elapsed(turn),
               icon: header.icon,
-              hint: header.tip, alert: ["待确认", "待核实", "失败"].contains(group.status(turn)),
-              open: open, first: blockIndex == 0)
+              hint: header.tip, alert: phaseAlert,
+              open: open, first: blockIndex == 0, cardID: group.id)
             if !open {
               if let liveIdx = indices.last(where: { turn.steps[$0].liveState == "running" }) {
                 let liveStep = turn.steps[liveIdx]
@@ -545,7 +611,8 @@ struct Transcript: NSViewRepresentable {
                   let liveStyle = NSMutableParagraphStyle()
                   liveStyle.firstLineHeadIndent = 24
                   liveStyle.headIndent = 24
-                  liveStyle.paragraphSpacing = 8
+                  liveStyle.tailIndent = -12
+                  liveStyle.paragraphSpacing = 14
                   let liveStart = doc.length
                   add("▸ " + preview + "  ", mono, .secondaryLabelColor)
                   if store?.chat?.database == nil {
@@ -557,6 +624,9 @@ struct Transcript: NSViewRepresentable {
                     range: NSRange(location: liveStart, length: doc.length - liveStart))
                 }
               }
+              let phaseRange = NSRange(location: phaseStart, length: doc.length - phaseStart)
+              doc.addAttribute(.workCardGroup, value: group.id, range: phaseRange)
+              if phaseAlert { doc.addAttribute(.workCardTone, value: "warn", range: phaseRange) }
               continue
             }
             for (batch, section) in group.sections.enumerated() {
@@ -571,11 +641,11 @@ struct Transcript: NSViewRepresentable {
                 let info = batchGroup.caption(turn, after: "", open: display, nested: true)
                 disclosure(
                   sectionKey, title: info.title, meta: info.meta, elapsed: batchGroup.elapsed(turn),
-                  icon: nil, hint: info.tip, indent: 24,
-                  lastSection: batch == group.sections.count - 1 && !display)
+                  icon: nil, hint: info.tip, indent: 12,
+                  lastSection: batch == group.sections.count - 1 && !display, cardID: group.id)
                 if !display { continue }
               }
-              for i in section {
+              for (itemIdx, i) in section.enumerated() {
                 let step = turn.steps[i]
                 let key = turn.stepKey(i)
                 positions[key] = NSRange(location: doc.length, length: 1)
@@ -588,23 +658,43 @@ struct Transcript: NSViewRepresentable {
                 var single = group
                 single.sections = [[i]]
                 let nested = section.count > 1 && group.sections.count > 1
+                let stepOpen = expanded.contains(key)
+                let isLastRow = batch == group.sections.count - 1 && itemIdx == section.count - 1
                 disclosure(
                   key, title: prefix + step.actionTitle, meta: state, elapsed: single.elapsed(turn),
-                  icon: nil, hint: step.actionTitle, indent: nested ? 42 : 24,
-                  alert: state == "失败" || state == "待核实")
-                if expanded.contains(key) {
+                  icon: nil, hint: step.actionTitle, indent: nested ? 26 : 12,
+                  alert: state == "失败" || state == "待核实",
+                  open: stepOpen, lastSection: isLastRow && !stepOpen, cardID: group.id)
+                if stepOpen {
+                  let fieldIndent = (nested ? 26 : 12) + 22
                   if !step["command"].text.isEmpty && store?.chat?.database == nil {
+                    let actStart = doc.length
+                    let actStyle = NSMutableParagraphStyle()
+                    actStyle.firstLineHeadIndent = fieldIndent
+                    actStyle.headIndent = fieldIndent
+                    actStyle.tailIndent = -14
+                    actStyle.paragraphSpacing = 4
                     link("查看执行输出") { store?.showOutput(turn, key) }
                     add("\n", small)
+                    doc.addAttribute(.paragraphStyle, value: actStyle, range: NSRange(location: actStart, length: doc.length - actStart))
                   }
-                  for (name, caption) in [
+                  let detailFields = [
                     ("command", "命令"), ("script", "脚本"), ("path", "路径"), ("cwd", "工作目录"),
                     ("stdout", "标准输出"), ("stderr", "错误输出"), ("exitCode", "退出码"),
                     ("backupPath", "备份路径"), ("rollback", "回滚"),
-                  ]
-                  where !step[name].text.isEmpty {
+                  ].filter { !step[$0.0].text.isEmpty }
+                  for (fieldIdx, (name, caption)) in detailFields.enumerated() {
                     let value = step[name].text
-                    add("    " + caption + "    ", small, .secondaryLabelColor)
+                    let isLastField = fieldIdx == detailFields.count - 1
+                      && step["childRun"] == .null && !step["truncated"].flag && step["changeId"].text.isEmpty
+                    let labelStart = doc.length
+                    let labelStyle = NSMutableParagraphStyle()
+                    labelStyle.firstLineHeadIndent = fieldIndent
+                    labelStyle.headIndent = fieldIndent
+                    labelStyle.tailIndent = -14
+                    labelStyle.paragraphSpacingBefore = 2
+                    labelStyle.paragraphSpacing = 2
+                    add(caption + "   ", small, .secondaryLabelColor)
                     link("复制") { store?.copyInChat(value) }
                     if ["stdout", "stderr"].contains(name) {
                       let clipped = value.clippedStepPreview()
@@ -613,34 +703,88 @@ struct Transcript: NSViewRepresentable {
                           add("   ", small)
                           link("查看完整输出") { store?.showOutput(turn, key) }
                         }
-                        if clipped.hiddenLines > 0 {
-                          add(
-                            "\n… 前面省略 \(clipped.hiddenLines) 行 …\n" + clipped.preview + "\n",
-                            mono, name == "stderr" ? .systemRed : .labelColor)
-                        } else {
-                          add(
-                            "\n… 已截取尾部预览 …\n" + clipped.preview + "\n",
-                            mono, name == "stderr" ? .systemRed : .labelColor)
-                        }
-                      } else {
+                        add("\n", small)
+                        doc.addAttribute(.paragraphStyle, value: labelStyle, range: NSRange(location: labelStart, length: doc.length - labelStart))
+                        let boxStart = doc.length
+                        let boxStyle = NSMutableParagraphStyle()
+                        boxStyle.firstLineHeadIndent = fieldIndent + 8
+                        boxStyle.headIndent = fieldIndent + 8
+                        boxStyle.tailIndent = -20
+                        boxStyle.minimumLineHeight = size * 1.4
+                        boxStyle.paragraphSpacingBefore = 5
+                        boxStyle.paragraphSpacing = isLastField ? 16 : 8
+                        let notice = clipped.hiddenLines > 0 ? "… 前面省略 \(clipped.hiddenLines) 行 …\n" : "… 已截取尾部预览 …\n"
                         add(
-                          "\n" + value + "\n", mono, name == "stderr" ? .systemRed : .labelColor)
+                          notice + clipped.preview + "\n",
+                          mono, name == "stderr" ? .systemRed : .labelColor)
+                        let boxRange = NSRange(location: boxStart, length: doc.length - boxStart)
+                        doc.addAttribute(.paragraphStyle, value: boxStyle, range: boxRange)
+                        doc.addAttribute(.workInnerCode, value: "\(key)-\(name)", range: boxRange)
+                      } else {
+                        add("\n", small)
+                        doc.addAttribute(.paragraphStyle, value: labelStyle, range: NSRange(location: labelStart, length: doc.length - labelStart))
+                        let boxStart = doc.length
+                        let boxStyle = NSMutableParagraphStyle()
+                        boxStyle.firstLineHeadIndent = fieldIndent + 8
+                        boxStyle.headIndent = fieldIndent + 8
+                        boxStyle.tailIndent = -20
+                        boxStyle.minimumLineHeight = size * 1.4
+                        boxStyle.paragraphSpacingBefore = 5
+                        boxStyle.paragraphSpacing = isLastField ? 16 : 8
+                        add(value + "\n", mono, name == "stderr" ? .systemRed : .labelColor)
+                        let boxRange = NSRange(location: boxStart, length: doc.length - boxStart)
+                        doc.addAttribute(.paragraphStyle, value: boxStyle, range: boxRange)
+                        doc.addAttribute(.workInnerCode, value: "\(key)-\(name)", range: boxRange)
                       }
                     } else {
-                      add("\n" + value + "\n", mono, .labelColor)
+                      add("\n", small)
+                      doc.addAttribute(.paragraphStyle, value: labelStyle, range: NSRange(location: labelStart, length: doc.length - labelStart))
+                      let valStart = doc.length
+                      let valStyle = NSMutableParagraphStyle()
+                      valStyle.firstLineHeadIndent = fieldIndent + 8
+                      valStyle.headIndent = fieldIndent + 8
+                      valStyle.tailIndent = -20
+                      valStyle.minimumLineHeight = size * 1.4
+                      valStyle.paragraphSpacingBefore = 5
+                      valStyle.paragraphSpacing = isLastField ? 16 : 8
+                      add(value + "\n", mono, .labelColor)
+                      let valRange = NSRange(location: valStart, length: doc.length - valStart)
+                      doc.addAttribute(.paragraphStyle, value: valStyle, range: valRange)
+                      doc.addAttribute(.workInnerCode, value: "\(key)-\(name)", range: valRange)
                     }
                   }
                   if step["childRun"] != .null {
+                    let cStart = doc.length
+                    let cStyle = NSMutableParagraphStyle()
+                    cStyle.firstLineHeadIndent = fieldIndent
+                    cStyle.headIndent = fieldIndent
+                    cStyle.tailIndent = -14
+                    cStyle.paragraphSpacing = 6
                     for line in step.childSummaryLines {
-                      add("    " + line + "\n", small, .secondaryLabelColor)
+                      add(line + "\n", small, .secondaryLabelColor)
                     }
                     link("子任务详情与控制") { store?.review = turn }
                     add("\n", small)
+                    doc.addAttribute(.paragraphStyle, value: cStyle, range: NSRange(location: cStart, length: doc.length - cStart))
                   }
-                  if step["truncated"].flag { add("输出已截断\n", small, .secondaryLabelColor) }
+                  if step["truncated"].flag {
+                    let tStart = doc.length
+                    let tStyle = NSMutableParagraphStyle()
+                    tStyle.firstLineHeadIndent = fieldIndent
+                    tStyle.headIndent = fieldIndent
+                    tStyle.paragraphSpacing = 8
+                    add("输出已截断\n", small, .secondaryLabelColor, extra: [.paragraphStyle: tStyle])
+                    doc.addAttribute(.paragraphStyle, value: tStyle, range: NSRange(location: tStart, length: doc.length - tStart))
+                  }
                   if !step["changeId"].text.isEmpty {
+                    let fStart = doc.length
+                    let fStyle = NSMutableParagraphStyle()
+                    fStyle.firstLineHeadIndent = fieldIndent
+                    fStyle.headIndent = fieldIndent
+                    fStyle.paragraphSpacing = 12
                     link("查看文件变更") { store?.showHistory(turn, tab: .changes) }
                     add("\n", small)
+                    doc.addAttribute(.paragraphStyle, value: fStyle, range: NSRange(location: fStart, length: doc.length - fStart))
                   }
                 } else if step.liveState == "failed" {
                   let reason = [step["stderr"].text, step["stdout"].text]
@@ -650,9 +794,10 @@ struct Transcript: NSViewRepresentable {
                     .first { !$0.isEmpty } ?? ""
                   if !reason.isEmpty {
                     let rStyle = NSMutableParagraphStyle()
-                    rStyle.firstLineHeadIndent = (nested ? 42 : 24) + 18
-                    rStyle.headIndent = (nested ? 42 : 24) + 18
-                    rStyle.paragraphSpacing = 6
+                    rStyle.firstLineHeadIndent = (nested ? 26 : 12) + 22
+                    rStyle.headIndent = (nested ? 26 : 12) + 22
+                    rStyle.tailIndent = -14
+                    rStyle.paragraphSpacing = isLastRow ? 14 : 6
                     add(
                       String(reason.prefix(160)) + "\n", small, .systemRed,
                       extra: [.paragraphStyle: rStyle])
@@ -660,6 +805,9 @@ struct Transcript: NSViewRepresentable {
                 }
               }
             }
+            let phaseRange = NSRange(location: phaseStart, length: doc.length - phaseStart)
+            doc.addAttribute(.workCardGroup, value: group.id, range: phaseRange)
+            if phaseAlert { doc.addAttribute(.workCardTone, value: "warn", range: phaseRange) }
           case .result: cards.result(turn, to: doc, co: self)
           case .decision: cards.pending(turn, to: doc, co: self)
           case .feedback: if failed { cards.feedback(turn, to: doc, co: self) }
@@ -676,11 +824,24 @@ struct Transcript: NSViewRepresentable {
         }
         if !failed, let info = turn.outcomeDisplay() {
           let key = "work:step-result-" + turn.id
-          let shield = info.verified ? "checkmark.shield" : "exclamationmark.shield"
-          glyph(shield, "核验结论", key, dim: true)
+          let resultOpen = expanded.contains(key)
+          let shield = info.verified ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
+          let outStart = doc.length
+          let outStyle = NSMutableParagraphStyle()
+          outStyle.firstLineHeadIndent = 12
+          outStyle.headIndent = 12
+          outStyle.tailIndent = -12
+          outStyle.minimumLineHeight = 23
+          outStyle.paragraphSpacingBefore = 8
+          outStyle.paragraphSpacing = resultOpen ? 6 : 14
+          glyph(shield, "核验结论", key, dim: !info.verified)
+          add("  ", small, extra: [.link: key])
           add(
-            " " + (expanded.contains(key) ? "⌄ " : "› ") + info.headline, small,
-            info.verified ? .secondaryLabelColor : .systemOrange, extra: [.link: key])
+            info.headline,
+            NSFont.preferredFont(forTextStyle: .callout),
+            info.verified ? .systemGreen : .systemOrange,
+            extra: [.link: key, .workStatusPill: info.verified ? "good" : "warn"])
+          add(resultOpen ? "   ⌄" : "   ›", small, .tertiaryLabelColor, extra: [.link: key])
           if !info.verified, turn.id == turns.last?.id,
             store?.session != nil || store?.chat?.database != nil
           {
@@ -690,10 +851,17 @@ struct Transcript: NSViewRepresentable {
             }
           }
           add("\n", small)
-          if expanded.contains(key) {
-            for line in info.evidence {
+          doc.addAttribute(.paragraphStyle, value: outStyle, range: NSRange(location: outStart, length: doc.length - outStart))
+          if resultOpen {
+            for (idx, line) in info.evidence.enumerated() {
+              let evStart = doc.length
+              let evStyle = NSMutableParagraphStyle()
+              evStyle.firstLineHeadIndent = 24
+              evStyle.headIndent = 24
+              evStyle.tailIndent = -12
+              evStyle.minimumLineHeight = 20
+              evStyle.paragraphSpacing = idx == info.evidence.count - 1 ? 14 : 4
               if let dest = turn.evidenceStepKey(from: line) {
-                add("   ", mono)
                 link(line) { [weak self] in
                   guard let self else { return }
                   self.expanded.insert(dest)
@@ -702,17 +870,21 @@ struct Transcript: NSViewRepresentable {
                 }
                 add("\n", small)
               } else {
-                add("   " + line + "\n", mono, .secondaryLabelColor)
+                add(line + "\n", mono, .secondaryLabelColor)
               }
+              doc.addAttribute(.paragraphStyle, value: evStyle, range: NSRange(location: evStart, length: doc.length - evStart))
             }
           }
+          let outRange = NSRange(location: outStart, length: doc.length - outStart)
+          doc.addAttribute(.workCardGroup, value: key, range: outRange)
+          doc.addAttribute(.workCardTone, value: info.verified ? "good" : "warn", range: outRange)
         }
         let footerStart = doc.length
         let latest = turn.id == turns.last?.id
         let foot = NSMutableParagraphStyle()
         foot.minimumLineHeight = 24
         foot.paragraphSpacingBefore = 6
-        foot.paragraphSpacing = latest ? 8 : 14
+        foot.paragraphSpacing = latest ? 8 : 22
         foot.tabStops = [NSTextTab(textAlignment: .right, location: max(90, available - 2))]
         let info = NSFont.preferredFont(forTextStyle: .subheadline)
         if !answer.isEmpty {

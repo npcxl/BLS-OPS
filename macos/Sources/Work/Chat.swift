@@ -286,6 +286,53 @@ extension Workspace {
   }
 }
 
+private struct JellyBubbleShape: Shape {
+  /// > 0 stretches upward like a rising jelly drop pulled by gravity;
+  /// < 0 squishes wide as it gathers trampoline height; 0 settles to a crisp bubble.
+  var deform: CGFloat
+
+  var animatableData: CGFloat {
+    get { deform }
+    set { deform = newValue }
+  }
+
+  func path(in rect: CGRect) -> Path {
+    let r = min(16, min(rect.width, rect.height) * 0.48)
+    let clamped = max(-0.45, min(0.85, deform))
+    let topPinch = clamped > 0 ? clamped * 5.5 : -clamped * 3.5
+    let bottomPinch = clamped > 0 ? clamped * 2.0 : clamped * 5.0
+    let crownLift = clamped > 0 ? clamped * 6.5 : clamped * 3.0
+    let baseSag = clamped > 0 ? clamped * 5.0 : -clamped * 2.5
+    let sideBow = clamped > 0 ? -clamped * 4.0 : -clamped * 7.0
+
+    let tl = CGPoint(x: rect.minX + topPinch, y: rect.minY)
+    let tr = CGPoint(x: rect.maxX - topPinch, y: rect.minY)
+    let br = CGPoint(x: rect.maxX - bottomPinch, y: rect.maxY)
+    let bl = CGPoint(x: rect.minX + bottomPinch, y: rect.maxY)
+
+    var p = Path()
+    p.move(to: CGPoint(x: tl.x + r, y: tl.y))
+    p.addQuadCurve(
+      to: CGPoint(x: tr.x - r, y: tr.y),
+      control: CGPoint(x: rect.midX, y: rect.minY - crownLift))
+    p.addQuadCurve(to: CGPoint(x: tr.x, y: tr.y + r), control: tr)
+    p.addQuadCurve(
+      to: CGPoint(x: br.x, y: br.y - r),
+      control: CGPoint(x: rect.maxX + sideBow, y: rect.midY))
+    p.addQuadCurve(to: CGPoint(x: br.x - r, y: br.y), control: br)
+    p.addQuadCurve(
+      to: CGPoint(x: bl.x + r, y: bl.y),
+      control: CGPoint(x: rect.midX, y: rect.maxY + baseSag))
+    p.addQuadCurve(to: CGPoint(x: bl.x, y: bl.y - r), control: bl)
+    p.addQuadCurve(
+      to: CGPoint(x: tl.x, y: tl.y + r),
+      control: CGPoint(x: rect.minX - sideBow, y: rect.midY))
+    p.addQuadCurve(to: CGPoint(x: tl.x + r, y: tl.y), control: tl)
+    p.closeSubpath()
+    return p
+  }
+}
+
 private struct SendBubbleFlightOverlay: View {
   let store: Workspace
   let rowID: String
@@ -294,7 +341,12 @@ private struct SendBubbleFlightOverlay: View {
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var active: SendLaunchEffect?
-  @State private var stage = 0
+  @State private var offsetY: CGFloat = 0
+  @State private var scaleX: CGFloat = 0.85
+  @State private var scaleY: CGFloat = 0.72
+  @State private var deform: CGFloat = -0.25
+  @State private var tilt: Double = 0
+  @State private var bubbleOpacity: Double = 0
 
   private var excerpt: String {
     guard let raw = active?.text else { return "" }
@@ -307,55 +359,33 @@ private struct SendBubbleFlightOverlay: View {
       let width = min(columnWidth, max(240, area.size.width - gutter * 2))
       HStack {
         Spacer(minLength: 0)
-        if let active, !reduceMotion {
-          HStack(spacing: 8) {
-            VStack(alignment: .trailing, spacing: 3) {
-              Capsule()
-                .fill(Color.accentColor.opacity(stage == 1 ? 0.55 : 0.15))
-                .frame(width: stage == 1 ? 22 : 10, height: 2)
-              Capsule()
-                .fill(Color.accentColor.opacity(stage == 1 ? 0.35 : 0.08))
-                .frame(width: stage == 1 ? 14 : 6, height: 2)
-                .offset(x: 4)
-            }
-            .rotationEffect(.degrees(-28))
-            .opacity(stage == 0 ? 0 : 1)
-
-            HStack(spacing: 8) {
-              Image(systemName: active.queued ? "text.line.first.and.arrowtriangle.forward" : "paperplane.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .rotationEffect(.degrees(stage == 1 ? -12 : stage == 2 ? -18 : 6))
-
-              Text(excerpt)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-            }
+        if active != nil, !reduceMotion {
+          let shape = JellyBubbleShape(deform: deform)
+          Text(excerpt)
+            .font(.body)
+            .foregroundStyle(Color(nsColor: WorkChatColor.body))
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .frame(maxWidth: min(360, width * 0.72), alignment: .leading)
+            .frame(maxWidth: min(360, width * 0.74), alignment: .leading)
             .background(
-              RoundedRectangle(cornerRadius: 14)
-                .fill(Color(nsColor: WorkChatColor.bubbleFill))
+              shape
+                .fill(Color(nsColor: WorkChatColor.prompt))
+                .background(shape.fill(Color(nsColor: WorkChatColor.bubbleFill)))
                 .shadow(
-                  color: Color.accentColor.opacity(stage == 1 ? 0.16 : 0.06),
-                  radius: stage == 1 ? 14 : 6,
-                  y: stage == 1 ? 6 : 2)
+                  color: Color.accentColor.opacity(0.14),
+                  radius: 10,
+                  y: 4)
             )
             .overlay(
-              RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.accentColor.opacity(stage == 1 ? 0.42 : 0.18), lineWidth: 1)
+              shape
+                .stroke(Color.accentColor.opacity(0.28), lineWidth: 1)
             )
-          }
-          .offset(
-            x: stage == 0 ? -48 : (stage == 1 ? -10 : 6),
-            y: stage == 0 ? -36 : (stage == 1 ? -126 : -215)
-          )
-          .scaleEffect(stage == 0 ? 0.94 : (stage == 1 ? 1.0 : 0.88))
-          .rotationEffect(.degrees(stage == 0 ? 2 : (stage == 1 ? -3.5 : -6)))
-          .opacity(stage == 0 ? 0 : (stage == 1 ? 0.96 : 0))
+            .scaleEffect(x: scaleX, y: scaleY, anchor: .bottom)
+            .rotationEffect(.degrees(tilt), anchor: .bottom)
+            .offset(x: -10, y: offsetY)
+            .opacity(bubbleOpacity)
         }
       }
       .frame(width: width, height: area.size.height, alignment: .bottomTrailing)
@@ -367,23 +397,58 @@ private struct SendBubbleFlightOverlay: View {
     .onChange(of: store.sendLaunch) { _, next in
       guard let next, next.owner == rowID, !reduceMotion else { return }
       active = next
-      stage = 0
+      offsetY = -12
+      scaleX = 0.86
+      scaleY = 0.72
+      deform = -0.20
+      tilt = 1.5
+      bubbleOpacity = 0
       let launchedID = next.id
       Task { @MainActor in
         await Task.yield()
         guard active?.id == launchedID else { return }
-        withAnimation(.spring(response: 0.25, dampingFraction: 0.72)) {
-          stage = 1
+        // Stage 1: Give initial height above composer while compressing like a loaded jelly.
+        withAnimation(.spring(response: 0.16, dampingFraction: 0.62)) {
+          offsetY = -48
+          scaleX = 1.12
+          scaleY = 0.82
+          deform = -0.35
+          tilt = 0
+          bubbleOpacity = 1.0
         }
-        try? await Task.sleep(for: .milliseconds(220))
+        try? await Task.sleep(for: .milliseconds(140))
         guard active?.id == launchedID else { return }
-        withAnimation(.easeOut(duration: 0.30)) {
-          stage = 2
+        // Stage 2: Elastic gravity push ("duang" launch) with organic jelly elongation.
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.54)) {
+          offsetY = -134
+          scaleX = 0.87
+          scaleY = 1.24
+          deform = 0.68
+          tilt = -1.8
         }
-        try? await Task.sleep(for: .milliseconds(320))
+        try? await Task.sleep(for: .milliseconds(180))
+        guard active?.id == launchedID else { return }
+        // Stage 3: Land on the page and jelly-wobble back to normal message bubble proportions.
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.46)) {
+          offsetY = -150
+          scaleX = 1.04
+          scaleY = 0.94
+          deform = -0.08
+          tilt = 0.6
+        }
+        try? await Task.sleep(for: .milliseconds(130))
+        guard active?.id == launchedID else { return }
+        withAnimation(.easeOut(duration: 0.14)) {
+          offsetY = -156
+          scaleX = 1.0
+          scaleY = 1.0
+          deform = 0
+          tilt = 0
+          bubbleOpacity = 0
+        }
+        try? await Task.sleep(for: .milliseconds(150))
         if active?.id == launchedID {
           active = nil
-          stage = 0
         }
       }
     }

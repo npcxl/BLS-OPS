@@ -5,6 +5,10 @@ extension NSAttributedString.Key {
   static let workCodeBlock = NSAttributedString.Key("BLSWork.codeBlock")
   static let workQuoteBar = NSAttributedString.Key("BLSWork.quoteBar")
   static let workFilePill = NSAttributedString.Key("BLSWork.filePill")
+  static let workCardGroup = NSAttributedString.Key("BLSWork.cardGroup")
+  static let workCardTone = NSAttributedString.Key("BLSWork.cardTone")
+  static let workInnerCode = NSAttributedString.Key("BLSWork.innerCode")
+  static let workStatusPill = NSAttributedString.Key("BLSWork.statusPill")
 }
 
 // Keep the rendered text in a single TextKit document, including list markers.

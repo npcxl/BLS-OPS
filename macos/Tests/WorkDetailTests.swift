@@ -143,10 +143,13 @@ import XCTest
   func testModelCatalogPreservesRawIDsAndSelection() throws {
     let provider = Provider(
       id: "id", name: "示例", model: "gpt-4o-mini", base_url: "https://api.openai.com/v1",
-      enabled: true, is_default: true, model_ids: ["gpt-4o-mini", "custom-7b"])
+      enabled: true, is_default: true, model_ids: ["gpt-4o-mini", "custom-7b"],
+      catalog_fetched_at: 1_798_295_684_000)
     let rows = ModelSource.sources(
       [provider], category: 0, active: "id", model: "custom-7b", free: [:])
     XCTAssertEqual(rows.first?.models, ["custom-7b", "gpt-4o-mini"])
+    XCTAssertEqual(rows.first?.catalogCount, 2)
+    XCTAssertEqual(rows.first?.catalogFetchedAt, 1_798_295_684_000)
     XCTAssertEqual(rows.first?.icon, "openai")
     XCTAssertTrue(rows.first?.matches("4O") == true)
     XCTAssertEqual(ModelDisplay.name("openai/gpt-4o-mini"), "OpenAI/GPT-4o-Mini")

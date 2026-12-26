@@ -59,6 +59,42 @@ enum WorkChatColor {
     let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     return NSColor.controlAccentColor.withAlphaComponent(dark ? 0.50 : 0.42)
   }
+  static let cardFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.labelColor.withAlphaComponent(dark ? 0.045 : 0.025)
+  }
+  static let cardWarnFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.systemOrange.withAlphaComponent(dark ? 0.12 : 0.065)
+  }
+  static let cardWarnBorder = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.systemOrange.withAlphaComponent(dark ? 0.34 : 0.28)
+  }
+  static let cardVerifiedFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.systemGreen.withAlphaComponent(dark ? 0.11 : 0.055)
+  }
+  static let cardVerifiedBorder = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.systemGreen.withAlphaComponent(dark ? 0.30 : 0.22)
+  }
+  static let pillNeutralFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.labelColor.withAlphaComponent(dark ? 0.11 : 0.06)
+  }
+  static let pillGoodFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.systemGreen.withAlphaComponent(dark ? 0.20 : 0.12)
+  }
+  static let pillWarnFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.systemOrange.withAlphaComponent(dark ? 0.20 : 0.12)
+  }
+  static let pillBadFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.systemRed.withAlphaComponent(dark ? 0.20 : 0.12)
+  }
 }
 
 extension PromptPreview {

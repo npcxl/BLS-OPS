@@ -185,6 +185,12 @@ CREATE TABLE IF NOT EXISTS knowledge_usage_records (
 
 CREATE INDEX IF NOT EXISTS idx_knowledge_usage_document
     ON knowledge_usage_records (document_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_free_model_catalogs (
+    source TEXT PRIMARY KEY NOT NULL,
+    model_ids_json TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
 "#
     };
 }

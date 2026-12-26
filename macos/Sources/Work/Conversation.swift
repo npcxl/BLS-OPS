@@ -18,6 +18,16 @@ extension Workspace {
     let choice = ChatModel(provider: provider, model: model, effort: effort, budget: budget)
     edit(selected) { $0.modelChoice = choice }
   }
+  func syncProviderModels(id: String) {
+    guard !id.isEmpty else { return }
+    Task {
+      guard
+        let refreshed = try? await runtime.call("ai_provider_models", ["id": .string(id)]),
+        !refreshed.list.isEmpty
+      else { return }
+      try? await refresh()
+    }
+  }
   func policyKey(_ row: ExtremeWorkspace) -> String {
     let prefs = UserDefaults.standard
     let s = servers.first { $0.id == row.serverId }

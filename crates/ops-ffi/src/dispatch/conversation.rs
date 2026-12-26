@@ -103,6 +103,14 @@ pub(super) async fn run(
             .await,
         ),
         "ai_free_models" => encode(Box::pin(commands::ai_free_models(arg(args, "source")?)).await),
+        "ai_free_models_cached" => encode(Box::pin(commands::ai_free_models_cached(state)).await),
+        "ai_free_models_refresh" => encode(
+            Box::pin(commands::ai_free_models_refresh(
+                state,
+                arg(args, "source")?,
+            ))
+            .await,
+        ),
         "ai_provider_list" => encode(Box::pin(commands::ai_provider_list(state)).await),
         "ai_provider_get" => encode(
             Box::pin(commands::ai_provider_get(

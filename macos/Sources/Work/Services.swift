@@ -22,12 +22,17 @@ struct Services: View {
     VStack(spacing: 0) {
       if let panel = activePanel, !showMonitor {
         HStack {
-          Button("返回", systemImage: "chevron.left") {
+          Button {
             if panel.selectedID != nil { panel.selectedID = nil } else { store.servicePanel = nil }
-          }.buttonStyle(.plain)
+          } label: {
+            Label(panel.selectedID != nil ? "返回全部服务" : "返回", systemImage: "chevron.left")
+          }
+          .buttonStyle(WorkHoverIconButtonStyle(width: 26, height: 24, cornerRadius: 6, horizontalPadding: 6))
           Spacer()
           Button("系统监控", systemImage: "waveform.path.ecg") { showMonitor = true }
-        }.padding(10)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+        }.padding(.horizontal, 10).padding(.vertical, 8)
         Divider()
         ServiceInspector(store: store, panel: panel)
       } else {
@@ -252,157 +257,297 @@ struct ServiceInspector: View {
         let value = panel.value(original)
         let info = ServiceFacts(value)
         let details = panel.details[key] ?? .null
+        let statusRaw = value["status"].text
+        let statusText = details["statusText"].text.isEmpty ? value["statusText"].text : details["statusText"].text
+        let statusTone: Color =
+          ["running", "enabled"].contains(statusRaw)
+          ? .green : statusRaw == "failed" ? .red : ["restarting", "degraded"].contains(statusRaw) ? .orange : .secondary
+        let statusIcon =
+          ["running", "enabled"].contains(statusRaw)
+          ? "checkmark.circle.fill"
+          : statusRaw == "failed" ? "xmark.circle.fill" : ["restarting", "degraded"].contains(statusRaw) ? "exclamationmark.triangle.fill" : "minus.circle"
         VStack(alignment: .leading, spacing: 12) {
-          Button {
-            panel.selectedID = nil
-          } label: {
-            Label("返回全部服务", systemImage: "chevron.left")
-              .font(.callout)
-          }
-          .buttonStyle(.borderless)
-          .foregroundStyle(.secondary)
-          Label(value["name"].text, systemImage: "server.rack").font(.headline)
-          Text(
-            value["serverName"].text + " · "
-              + (details["statusText"].text.isEmpty
-                ? value["statusText"].text : details["statusText"].text)
-          ).foregroundStyle(
-            .secondary)
-          if panel.checked[key] == nil && !value["summary"].text.isEmpty {
-            Text(value["summary"].text)
-          }
-          if let result = panel.results[key] {
-            if result.busy {
-              HStack {
-                ProgressView().controlSize(.small)
-                Text(result.phase).foregroundStyle(.secondary)
-              }
-            }
-            if !result.execution.isEmpty { Text(result.execution) }
-            if !result.error.isEmpty { WorkIssue(result.error) }
-            if !result.verification.isEmpty { Text(result.verification) }
-          }
-          if !panel.live(original, store) {
-            if store.session == nil {
-              WorkIssue("目标服务器连接已断开，无法读取实时详情")
-            } else {
-              Text("历史记录，操作前请重新核验。")
-                .foregroundStyle(.secondary)
-            }
-          }
-          HStack {
-            if store.session == nil, let server = store.server {
-              Button("重新连接") { store.perform { _ = try await store.connect(server) } }
-            } else {
-              Button("重新核验", systemImage: "arrow.clockwise") {
-                panel.run(original, action: "verify", store: store)
-              }.disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
-            }
-            if panel.live(original, store) {
-              Button("刷新详情") { panel.run(original, action: "detail", store: store) }
-                .disabled(
-                  !panel.enabled("detail", original, store) || panel.results[key]?.busy == true)
-            }
-          }.controlSize(.small)
-          if panel.live(original, store) {
-            let specs = value["actions"].list.filter {
-              ["start", "stop", "restart", "reload", "test_config", "view_logs"].contains(
-                $0["action"].text)
-            }
-            LazyVGrid(
-              columns: [GridItem(.adaptive(minimum: 94), alignment: .leading)], alignment: .leading
-            ) {
-              ForEach(specs.indices, id: \.self) { i in
-                ServiceActionButton(store: store, panel: panel, original: original, spec: specs[i])
-              }
-              if value["target"]["kind"] == "unknown" {
-                Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
-              }
-            }.controlSize(.small)
-          }
-          Divider()
-          Text("目标与核验来源").font(.headline)
-          if !info.label.isEmpty { LabeledContent("管理方式", value: info.label) }
-          ForEach(info.targets, id: \.self) { field in
-            LabeledContent(ServiceFacts.targetLabel(field), value: value["target"][field].text)
-          }
-          ForEach(info.paths, id: \.self) { path in
-            HStack {
-              Text(path).font(.callout.monospaced())
-              Spacer()
-              if panel.live(original, store), let session = store.session {
-                Button("打开所在目录", systemImage: "folder") {
-                  guard store.session == session, panel.live(original, store) else { return }
-                  store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
-                  store.inspect(.files)
-                }.labelStyle(.iconOnly).help("打开所在目录")
-              }
-              Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }.labelStyle(.iconOnly)
-                .help("复制路径")
-            }
-          }
-          if !info.ports.isEmpty { LabeledContent("端口", value: info.ports.joined(separator: ", ")) }
-          ForEach(info.sources, id: \.self) { Text($0).foregroundStyle(.secondary) }
-          if details != .null {
-            Section("服务详情 · " + details["name"].text) {
-              ForEach(details["sections"].list.indices, id: \.self) { i in
-                let section = details["sections"].list[i]
-                DisclosureGroup(section["title"].text) {
-                  ForEach(section["fields"].list.indices, id: \.self) { j in
-                    let field = section["fields"].list[j]
-                    LabeledContent(field["label"].text, value: field["value"].text)
-                  }
-                  ForEach(section["items"].list.indices, id: \.self) { k in
-                    let config = section["items"].list[k]
-                    VStack(alignment: .leading, spacing: 5) {
-                      let path = config["path"].text
-                      HStack {
-                        Text(path).font(.caption.monospaced()).textSelection(.enabled)
-                        Spacer()
-                        if path.hasPrefix("/"), config["state"] != "unavailable",
-                          panel.live(original, store), let session = store.session
-                        {
-                          Button("打开所在目录", systemImage: "folder") {
-                            guard store.session == session, panel.live(original, store) else {
-                              return
-                            }
-                            store.remoteFolder = (
-                              session, (path as NSString).deletingLastPathComponent
-                            )
-                            store.inspect(.files)
-                          }.labelStyle(.iconOnly).help("打开所在目录")
-                        }
-                        Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }.labelStyle(
-                          .iconOnly
-                        ).help("复制路径")
-                      }
-                      if !config["source"].text.isEmpty {
-                        Text(config["source"].text).foregroundStyle(.secondary)
-                      }
-                      if config["readable"].flag && !config["content"].text.isEmpty {
-                        HStack {
-                          if config["redacted"].flag { Text("已脱敏").foregroundStyle(.secondary) }
-                          Spacer()
-                          Button("复制内容", systemImage: "doc.on.doc") {
-                            store.copyInChat(config["content"].text)
-                          }.controlSize(.small)
-                        }
-                        ScrollView([.horizontal, .vertical]) {
-                          Text(config["content"].text).font(.caption.monospaced()).textSelection(
-                            .enabled)
-                        }.frame(maxHeight: 240)
-                      }
+          GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+              HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "server.rack")
+                  .foregroundStyle(.secondary)
+                  .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(value["name"].text)
+                    .font(.headline.monospaced())
+                    .textSelection(.enabled)
+                  HStack(spacing: 6) {
+                    if !value["serverName"].text.isEmpty {
+                      Text(value["serverName"].text)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
                     }
+                    HStack(spacing: 4) {
+                      Image(systemName: statusIcon)
+                        .font(.system(size: 10))
+                        .foregroundStyle(statusTone)
+                      Text(statusText.isEmpty ? "未知状态" : statusText)
+                        .font(.caption.weight(.medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(statusTone.opacity(0.11), in: Capsule())
                   }
-                  if !section["reason"].text.isEmpty { Text(section["reason"].text) }
+                }
+                Spacer(minLength: 0)
+              }
+              if panel.checked[key] == nil && !value["summary"].text.isEmpty {
+                Text(value["summary"].text)
+                  .font(.callout)
+                  .foregroundStyle(.primary.opacity(0.9))
+              }
+              if let result = panel.results[key] {
+                if result.busy {
+                  HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(result.phase).font(.caption).foregroundStyle(.secondary)
+                  }
+                }
+                if !result.execution.isEmpty { Text(result.execution).font(.callout) }
+                if !result.error.isEmpty { WorkIssue(result.error) }
+                if !result.verification.isEmpty { Text(result.verification).font(.caption).foregroundStyle(.secondary) }
+              }
+              if !panel.live(original, store) {
+                HStack(spacing: 8) {
+                  Image(systemName: store.session == nil ? "wifi.slash" : "clock.arrow.circlepath")
+                    .foregroundStyle(store.session == nil ? Color.orange : Color.secondary)
+                  Text(store.session == nil ? "服务器未连接，暂无法操作" : "历史记录，重新核验后可执行控制操作")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                  Spacer(minLength: 4)
+                  if store.session == nil, let server = store.server {
+                    Button("重新连接") { store.perform { _ = try await store.connect(server) } }
+                      .controlSize(.small)
+                  } else {
+                    Button("重新核验", systemImage: "arrow.clockwise") {
+                      panel.run(original, action: "verify", store: store)
+                    }
+                    .controlSize(.small)
+                    .disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
+                  }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
+              } else {
+                HStack(spacing: 6) {
+                  Button("重新核验", systemImage: "arrow.clockwise") {
+                    panel.run(original, action: "verify", store: store)
+                  }.disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
+                  Button("刷新详情") { panel.run(original, action: "detail", store: store) }
+                    .disabled(
+                      !panel.enabled("detail", original, store) || panel.results[key]?.busy == true)
+                }.controlSize(.small)
+                let specs = value["actions"].list.filter {
+                  ["start", "stop", "restart", "reload", "test_config", "view_logs"].contains(
+                    $0["action"].text)
+                }
+                LazyVGrid(
+                  columns: [GridItem(.adaptive(minimum: 90), alignment: .leading)], alignment: .leading,
+                  spacing: 6
+                ) {
+                  ForEach(specs.indices, id: \.self) { i in
+                    ServiceActionButton(store: store, panel: panel, original: original, spec: specs[i])
+                  }
+                  if value["target"]["kind"] == "unknown" {
+                    Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
+                  }
+                }.controlSize(.small)
+              }
+            }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
+          }
+
+          GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+              Text("目标与配置").font(.subheadline.weight(.semibold))
+              if !info.label.isEmpty {
+                inspectorRow("管理方式") {
+                  Text(info.label)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
                 }
               }
+              ForEach(info.targets, id: \.self) { field in
+                inspectorRow(ServiceFacts.targetLabel(field)) {
+                  Text(value["target"][field].text)
+                    .font(.callout.monospaced())
+                    .textSelection(.enabled)
+                }
+              }
+              if !info.ports.isEmpty {
+                inspectorRow("监听端口") {
+                  HStack(spacing: 6) {
+                    ForEach(info.ports, id: \.self) { port in
+                      Text(port)
+                        .font(.caption.monospaced().weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                  }
+                }
+              }
+              ForEach(info.paths, id: \.self) { path in
+                inspectorRow("配置文件") {
+                  HStack(spacing: 4) {
+                    Text(path)
+                      .font(.caption.monospaced())
+                      .lineLimit(2)
+                      .truncationMode(.middle)
+                      .textSelection(.enabled)
+                    Spacer(minLength: 4)
+                    if panel.live(original, store), let session = store.session {
+                      Button("打开所在目录", systemImage: "folder") {
+                        guard store.session == session, panel.live(original, store) else { return }
+                        store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
+                        store.inspect(.files)
+                      }
+                      .labelStyle(.iconOnly)
+                      .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
+                      .foregroundStyle(.secondary)
+                      .help("打开所在目录")
+                    }
+                    Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }
+                      .labelStyle(.iconOnly)
+                      .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
+                      .foregroundStyle(.secondary)
+                      .help("复制路径")
+                  }
+                }
+              }
+            }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
+          }
+
+          if !info.sources.isEmpty {
+            GroupBox {
+              VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                  Text("核验依据").font(.subheadline.weight(.semibold))
+                  Text("\(info.sources.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.055), in: Capsule())
+                }
+                ForEach(info.sources, id: \.self) { source in
+                  HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                      .font(.system(size: 11))
+                      .foregroundStyle(Color.green.opacity(0.8))
+                      .padding(.top, 2)
+                    Text(source)
+                      .font(.callout)
+                      .foregroundStyle(.secondary)
+                      .fixedSize(horizontal: false, vertical: true)
+                      .textSelection(.enabled)
+                  }
+                }
+              }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
             }
           }
-        }.textSelection(.enabled).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+
+          if details != .null {
+            GroupBox {
+              VStack(alignment: .leading, spacing: 8) {
+                Text("服务详情 · " + details["name"].text).font(.subheadline.weight(.semibold))
+                ForEach(details["sections"].list.indices, id: \.self) { i in
+                  let section = details["sections"].list[i]
+                  DisclosureGroup(section["title"].text) {
+                    VStack(alignment: .leading, spacing: 6) {
+                      ForEach(section["fields"].list.indices, id: \.self) { j in
+                        let field = section["fields"].list[j]
+                        inspectorRow(field["label"].text) {
+                          Text(field["value"].text).font(.callout).textSelection(.enabled)
+                        }
+                      }
+                      ForEach(section["items"].list.indices, id: \.self) { k in
+                        let config = section["items"].list[k]
+                        VStack(alignment: .leading, spacing: 5) {
+                          let path = config["path"].text
+                          HStack {
+                            Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                            Spacer()
+                            if path.hasPrefix("/"), config["state"] != "unavailable",
+                              panel.live(original, store), let session = store.session
+                            {
+                              Button("打开所在目录", systemImage: "folder") {
+                                guard store.session == session, panel.live(original, store) else {
+                                  return
+                                }
+                                store.remoteFolder = (
+                                  session, (path as NSString).deletingLastPathComponent
+                                )
+                                store.inspect(.files)
+                              }
+                              .labelStyle(.iconOnly)
+                              .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
+                              .help("打开所在目录")
+                            }
+                            Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }
+                              .labelStyle(.iconOnly)
+                              .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
+                              .help("复制路径")
+                          }
+                          if !config["source"].text.isEmpty {
+                            Text(config["source"].text).font(.caption).foregroundStyle(.secondary)
+                          }
+                          if config["readable"].flag && !config["content"].text.isEmpty {
+                            HStack {
+                              if config["redacted"].flag {
+                                Text("已脱敏").font(.caption).foregroundStyle(.secondary)
+                              }
+                              Spacer()
+                              Button("复制内容", systemImage: "doc.on.doc") {
+                                store.copyInChat(config["content"].text)
+                              }.controlSize(.small)
+                            }
+                            ScrollView([.horizontal, .vertical]) {
+                              Text(config["content"].text).font(.caption.monospaced()).textSelection(
+                                .enabled)
+                            }
+                            .padding(8)
+                            .frame(maxHeight: 240)
+                            .background(Color(nsColor: WorkChatColor.codeFill), in: RoundedRectangle(cornerRadius: 8))
+                          }
+                        }
+                      }
+                      if !section["reason"].text.isEmpty {
+                        Text(section["reason"].text).font(.caption).foregroundStyle(.secondary)
+                      }
+                    }.padding(.top, 4)
+                  }
+                }
+              }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
+        }.textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading)
       } else {
         ServiceCard(store: store, panel: panel, compact: true, preview: false)
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+  @ViewBuilder private func inspectorRow<Content: View>(
+    _ label: String, @ViewBuilder value: () -> Content
+  ) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Text(label)
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .frame(width: 62, alignment: .leading)
+      value()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
   }
 }

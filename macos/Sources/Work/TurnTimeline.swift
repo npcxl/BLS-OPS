@@ -238,7 +238,7 @@ struct EndFeedback: View {
   @State private var details = false
   var body: some View {
     let reason = turn.outcome?["reason"].text ?? ""
-    let offline = store.session == nil && !store.isDemo && store.chat?.database == nil
+    let offline = store.session == nil && store.chat?.database == nil
     VStack(alignment: .leading, spacing: 6) {
       HStack {
         Label(turn.statusTitle, systemImage: "exclamationmark.circle")
@@ -257,9 +257,7 @@ struct EndFeedback: View {
           if offline, let server = store.server {
             Button("重新连接") { store.perform { _ = try await store.connect(server) } }
           } else if turn.deployment != true && turn.filenames?.isEmpty != false {
-            if (store.chat?.database == nil && turn.archived != true && !turn.steps.isEmpty)
-              || store.isDemo
-            {
+            if store.chat?.database == nil && turn.archived != true && !turn.steps.isEmpty {
               Button("从上一步继续") { store.submit(resume: true) }
             } else if turn.steps.isEmpty {
               Button("重新发送") { store.submit(override: turn.prompt) }

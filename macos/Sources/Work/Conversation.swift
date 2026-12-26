@@ -19,7 +19,6 @@ extension Workspace {
     edit(selected) { $0.modelChoice = choice }
   }
   func policyKey(_ row: ExtremeWorkspace) -> String {
-    if row.isDemo { return "demo" }
     let prefs = UserDefaults.standard
     let s = servers.first { $0.id == row.serverId }
     let choice = choiceFor(row)
@@ -61,7 +60,7 @@ extension Workspace {
           queuedMedia[entry.id] = attachments
           media[row.id] = nil
         }
-        if !row.isDemo, row.database == nil, sessions[row.serverId] == nil {
+        if row.database == nil, sessions[row.serverId] == nil {
           autoQueue.remove(row.id)
         } else if row.queue.isEmpty {
           autoQueue.insert(row.id)
@@ -71,7 +70,7 @@ extension Workspace {
         trayStates[row.id] = tray
         let choice = choiceFor(row)
         edit(row.id) {
-          if !$0.isDemo { $0.modelChoice = choice }
+          $0.modelChoice = choice
           $0.outbox = $0.queue + [entry]
           if fromDraft {
             $0.draft = ""
@@ -171,11 +170,9 @@ extension Workspace {
         self.advance(row.id)
       }
       do {
-        if !row.isDemo {
-          let ok = try await self.runtime.call(
-            "ai_agent_steer", ["taskId": .string(task), "text": .string(text)])
-          guard ok.flag else { throw WorkError("当前步骤无法补充要求，可改为完成后发送。") }
-        }
+        let ok = try await self.runtime.call(
+          "ai_agent_steer", ["taskId": .string(task), "text": .string(text)])
+        guard ok.flag else { throw WorkError("当前步骤无法补充要求，可改为完成后发送。") }
         self.record(task, "steer", "已补充要求", text)
         if queued == nil { self.consumeDraft(row) }
         self.accepted(row.id, queued)
@@ -222,11 +219,6 @@ extension Workspace {
     }
     if row.database != nil {
       decideDatabase(row, task: task, method: method, args: args)
-      return
-    }
-    if row.isDemo {
-      if method != "cancel" { record(task, method, title, detail, callID: args["callId"]?.text) }
-      demoDecision(method, args)
       return
     }
     deciding.insert(task)

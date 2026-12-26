@@ -172,7 +172,23 @@ extension RuntimeTests {
     XCTAssertEqual(store.chat?.current?.answer, "")
     XCTAssertEqual(store.chats[1].current?.answer, "磁盘正常")
     store.ready = true
-    store.startDemo()
+    let q: JSON = .object([
+      "questionId": "q-bg",
+      "question": "保留多久日志？",
+      "multiple": false,
+      "options": .array([
+        .object(["id": "7", "label": "7 天"]),
+        .object(["id": "14", "label": "14 天"]),
+      ]),
+    ])
+    if let first = store.chat?.current {
+      store.edit(store.selected) { $0.turns[$0.turns.count - 1].status = "waiting" }
+      store.snapshots[first.id] = AgentSnapshot(
+        taskId: first.id, status: "waiting", content: "", cwd: "/", server: "local",
+        sessionId: "", updatedAt: 1, error: nil, steps: [], pendingApproval: nil,
+        pendingQuestion: q, plan: nil, context: nil, serviceLists: nil, outcome: nil, model: nil,
+        runtimePhase: nil)
+    }
     let view = NSHostingView(rootView: WorkWindow(store: store))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1260, height: 790), styleMask: [.titled, .resizable],
@@ -181,13 +197,13 @@ extension RuntimeTests {
     window.contentView = view
     defer { window.close() }
     for mode in [NSAppearance.Name.aqua, .darkAqua] {
-      if mode == .darkAqua {
-        store.decide(
-          "answer",
-          [
-            "questionId": store.snapshot?.pendingQuestion?["questionId"] ?? .null,
-            "selected": .array(["14"]),
-          ])
+      if mode == .darkAqua, let first = store.chat?.current {
+        store.edit(store.selected) {
+          $0.turns[$0.turns.count - 1].questionDraft = QuestionDraft(
+            questionID: "q-bg", selected: ["14"])
+        }
+        XCTAssertEqual(store.chats[0].turns[0].questionDraft?.selected, ["14"])
+        XCTAssertEqual(first.id, store.chat?.current?.id)
       }
       window.appearance = NSAppearance(named: mode)
       view.layoutSubtreeIfNeeded()
@@ -265,52 +281,37 @@ extension RuntimeTests {
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = Workspace()
     await store.open(at: dir)
-    store.startDemo()
-    let question = try XCTUnwrap(store.snapshot?.pendingQuestion)
+    let turn = Turn(prompt: "检查服务", status: "waiting")
+    let row = ExtremeWorkspace(title: "队列流转", serverId: "srv", turns: [turn])
+    store.chats = [row]
+    store.selected = row.id
+    store.running = [turn.id]
+    let question: JSON = .object([
+      "questionId": "q-queue",
+      "question": "保留几天？",
+      "multiple": false,
+      "options": .array([.object(["id": "30", "label": "30 天"])]),
+    ])
+    store.snapshots[turn.id] = AgentSnapshot(
+      taskId: turn.id, status: "waiting", content: "", cwd: "/", server: "srv", sessionId: "",
+      updatedAt: 1, error: nil, steps: [], pendingApproval: nil, pendingQuestion: question,
+      plan: nil, context: nil, serviceLists: nil, outcome: nil, model: nil, runtimePhase: nil)
     store.draft = "稍后发出"
     store.submit()
     XCTAssertEqual(store.chat?.queue.count, 1)
     XCTAssertTrue(store.draft.isEmpty)
     store.decide("answer", ["questionId": "stale", "selected": .array(["30"])])
     XCTAssertNotNil(store.snapshot?.pendingQuestion)
-    store.decide("answer", ["questionId": question["questionId"], "selected": .array(["30"])])
-    let approval = try XCTUnwrap(store.snapshot?.pendingApproval)
-    XCTAssertTrue(approval["command"].text.contains("rotate 30"))
-    XCTAssertEqual(store.chat?.current?.notes?.first?.detail, "30 天")
-    store.decide("approve", ["callId": approval["callId"], "allow": false])
-    XCTAssertEqual(store.chat?.turns[1].notes?.last?.title, "已拒绝本次操作")
-    XCTAssertEqual(store.chat?.current?.prompt, "稍后发出")
-    XCTAssertEqual(store.chat?.queue.count, 0)
-    store.draft = "第二条"
-    store.submit()
     store.decide("cancel")
     XCTAssertFalse(store.autoQueue.contains(store.selected))
-    XCTAssertEqual(store.chat?.current?.status, "cancelled")
-    XCTAssertEqual(store.chat?.queue.first?.text, "第二条")
-    store.submit(resume: true)
-    XCTAssertEqual(store.chat?.current?.status, "running")
-    store.exitDemo()
+    XCTAssertTrue(store.deciding.contains(turn.id))
+    XCTAssertEqual(store.chat?.queue.first?.text, "稍后发出")
+    store.chats = []
+    store.selected = ""
     XCTAssertTrue(store.chats.isEmpty)
     let saved = try await store.runtime.call("extreme_native_workspace_list")
     XCTAssertTrue(saved.list.isEmpty)
     await store.shutdown()
-  }
-
-  @MainActor func testAllowAndRecoverWalkthrough() async throws {
-    let store = Workspace()
-    store.startDemo()
-    let id = try XCTUnwrap(store.snapshot?.pendingQuestion?["questionId"])
-    store.decide("answer", ["questionId": id, "selected": .array(["7"])])
-    let call = try XCTUnwrap(store.snapshot?.pendingApproval?["callId"])
-    store.decide("approve", ["callId": call, "allow": true])
-    XCTAssertEqual(store.chat?.current?.status, "running")
-    store.draft = "追加只读验证"
-    store.submit(alternate: true)
-    try await Task.sleep(for: .milliseconds(3200))
-    XCTAssertEqual(store.chat?.current?.notes?.last?.detail, "追加只读验证")
-    XCTAssertEqual(store.chat?.current?.outcome?["level"], "verified")
-    XCTAssertEqual(store.chat?.current?.planProgress, "3 / 3")
-    store.exitDemo()
   }
 
   @MainActor func testQueuePausesOnPolicyChangeAndPersists() async throws {
@@ -434,16 +435,32 @@ extension RuntimeTests {
 extension RuntimeTests {
   @MainActor func testQueueSteerAndMediaRouting() throws {
     let store = Workspace()
-    store.startDemo()
-    defer { store.exitDemo() }
+    let turn = Turn(prompt: "检查服务", status: "waiting")
+    let row = ExtremeWorkspace(title: "队列", serverId: "srv", turns: [turn])
+    let question: JSON = .object([
+      "questionId": "q-route",
+      "question": "确认操作",
+      "multiple": false,
+      "options": .array([.object(["id": "ok", "label": "继续"])]),
+    ])
+    store.chats = [row]
+    store.selected = row.id
+    store.running = [turn.id]
+    store.snapshots[turn.id] = AgentSnapshot(
+      taskId: turn.id, status: "waiting", content: "", cwd: "/", server: "srv", sessionId: "",
+      updatedAt: 1, error: nil, steps: [], pendingApproval: nil, pendingQuestion: question,
+      plan: nil, context: nil, serviceLists: nil, outcome: nil, model: nil, runtimePhase: nil)
     XCTAssertTrue(store.shouldQueue(try XCTUnwrap(store.chat), option: true))
     store.draft = "允许"
     store.submit(alternate: true)
     XCTAssertNotNil(store.snapshot?.pendingQuestion)
     XCTAssertEqual(store.chat?.queue.count, 1)
-    store.decide("cancel")
     store.updateQueue(store.selected) { $0.removeAll() }
-    store.demoSnapshot(status: "running")
+    store.edit(store.selected) { $0.turns[0].status = "running" }
+    store.snapshots[turn.id] = AgentSnapshot(
+      taskId: turn.id, status: "running", content: "", cwd: "/", server: "srv", sessionId: "",
+      updatedAt: 2, error: nil, steps: [], pendingApproval: nil, pendingQuestion: nil, plan: nil,
+      context: nil, serviceLists: nil, outcome: nil, model: nil, runtimePhase: nil)
     store.edit(store.selected) { $0.queueWhileBusy = true }
     let c = try XCTUnwrap(store.chat)
     XCTAssertTrue(store.shouldQueue(c, option: false))
@@ -520,8 +537,11 @@ extension RuntimeTests {
   @MainActor func testCompositionAndEmptyEscape() throws {
     _ = NSApplication.shared
     let store = Workspace()
-    store.startDemo()
-    defer { store.exitDemo() }
+    let turn = Turn(prompt: "运行中任务", status: "running")
+    let row = ExtremeWorkspace(title: "测试", serverId: "srv", turns: [turn])
+    store.chats = [row]
+    store.selected = row.id
+    store.running = [turn.id]
     var sends = 0
     let input = MessageInput(text: .constant(""), store: store) { sends += 1 }
     let c = input.makeCoordinator()
@@ -537,7 +557,8 @@ extension RuntimeTests {
     XCTAssertEqual(sends, 1)
     editor.string = ""
     XCTAssertTrue(c.textView(editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
-    XCTAssertEqual(store.chat?.current?.status, "cancelled")
+    XCTAssertTrue(store.deciding.contains(turn.id))
+    XCTAssertFalse(store.autoQueue.contains(row.id))
   }
 }
 

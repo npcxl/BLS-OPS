@@ -64,7 +64,8 @@ enum PromptPreview {
   }
 }
 
-// Use TextKit's own cell background so selection still spans prompts, answers and tables.
+// Use TextKit's own cell geometry so selection still spans prompts, answers and tables,
+// while painting an Antigravity-style floating pill card with crisp hairline borders.
 private final class PromptBlock: NSTextTableBlock {
   override func drawBackground(
     withFrame frame: NSRect, in view: NSView?, characterRange range: NSRange,
@@ -72,12 +73,15 @@ private final class PromptBlock: NSTextTableBlock {
   ) {
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
-    // The cell frame includes the leading margin used to position the prompt.
     let indent = width(for: .margin, edge: .minX)
     let box = frame.divided(atDistance: indent, from: .minXEdge).remainder
-    let radius = min(16, box.height / 2)
-    NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).addClip()
-    super.drawBackground(withFrame: frame, in: view, characterRange: range, layoutManager: manager)
+    let radius = min(14, box.height / 2)
+    let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+    WorkChatColor.bubbleFill.setFill()
+    path.fill()
+    WorkChatColor.bubbleBorder.setStroke()
+    path.lineWidth = 1
+    path.stroke()
   }
 }
 

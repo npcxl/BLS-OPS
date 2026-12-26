@@ -46,6 +46,30 @@ extension Workspace {
     inspector = true
     page = .chat
   }
+  func openNewTab() {
+    selectPane(InspectorInstance(.newTab, instance: UUID()))
+  }
+  func replacePane(_ current: InspectorInstance, with tab: InspectorTab) {
+    let multi = [.browser, .terminal, .files, .logs].contains(tab)
+    var list = paneOrder[selected] ?? []
+    let target: InspectorInstance
+    if !multi, let existing = list.first(where: { $0.kind == tab }) {
+      list.removeAll { $0 == current }
+      paneOrder[selected] = list
+      paneRecent[selected]?.removeAll { $0 == current }
+      target = existing
+    } else {
+      target = InspectorInstance(tab, instance: multi ? UUID() : nil)
+      if let idx = list.firstIndex(of: current) {
+        list[idx] = target
+      } else {
+        list.append(target)
+      }
+      paneOrder[selected] = list
+      paneRecent[selected]?.removeAll { $0 == current }
+    }
+    selectPane(target)
+  }
   func closePane(_ pane: InspectorInstance, others: Bool = false) {
     let removing = panes.filter { others ? $0 != pane : $0 == pane }
     let remaining = panes.filter { !removing.contains($0) }

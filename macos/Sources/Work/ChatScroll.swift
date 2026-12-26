@@ -283,8 +283,13 @@ struct TranscriptControls: View {
                     .caption
                   ).foregroundStyle(.secondary)
                 }
-              }.padding(10).frame(width: min(240, proxy.size.width - 40), alignment: .leading)
-                .background(Color(nsColor: .windowBackgroundColor))
+              }.padding(12).frame(width: min(260, proxy.size.width - 40), alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
                 .allowsHitTesting(false)
             }
           }.frame(maxHeight: .infinity).opacity(active ? 1 : 0)
@@ -302,12 +307,20 @@ struct TranscriptControls: View {
         Button {
           navigation.latest()
         } label: {
-          if running {
-            Label("回到最新", systemImage: "arrow.down").font(.callout)
-          } else {
-            Image(systemName: "arrow.down").frame(width: 24, height: 24)
+          Group {
+            if running {
+              Label("回到最新", systemImage: "arrow.down").font(.callout.weight(.medium))
+            } else {
+              Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold))
+                .frame(width: 24, height: 24)
+            }
           }
-        }.buttonBorderShape(running ? .capsule : .circle).controlSize(.large).help("回到底部")
+          .padding(.horizontal, running ? 12 : 4)
+          .padding(.vertical, 6)
+          .background(.regularMaterial, in: Capsule())
+          .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 1))
+          .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+        }.buttonStyle(.plain).help("回到底部")
           .accessibilityLabel(running ? "回到最新" : "回到底部").accessibilityIdentifier("work.bottom")
           .padding(.bottom, 16)
       }

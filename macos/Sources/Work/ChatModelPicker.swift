@@ -179,7 +179,12 @@ struct ChatModelPicker: View {
       }
       Divider()
       HStack {
-        SettingsLink { Label("管理模型", systemImage: "gearshape") }
+        Button {
+          dismiss()
+          store.openSettings(.models)
+        } label: {
+          Label("管理模型", systemImage: "gearshape")
+        }
         Spacer()
         Picker(
           "思考强度",

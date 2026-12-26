@@ -112,7 +112,7 @@ extension ExtremeWorkspace {
 extension Workspace {
   func checkSkills(_ row: ExtremeWorkspace) {
     let host = row.serverId
-    guard !row.isDemo, row.database == nil, let session = sessions[host],
+    guard row.database == nil, let session = sessions[host],
       probing.insert(session).inserted
     else { return }
     perform {
@@ -140,7 +140,7 @@ extension Workspace {
 struct McpSkills: View {
   let store: Workspace
   var row: ExtremeWorkspace? {
-    guard let row = store.chat, !row.isDemo, row.database == nil, store.session != nil else {
+    guard let row = store.chat, row.database == nil, store.session != nil else {
       return nil
     }
     return row

@@ -234,7 +234,7 @@ private struct ServiceItem: View {
       if result.busy { ProgressView().controlSize(.small) }
       Button("详情") { detail() }.help("查看服务详情").accessibilityLabel(
         "查看 " + name + " 详情")
-      if store.session != nil || store.isDemo {
+      if store.session != nil {
         if !live {
           Button("重新核验", systemImage: "arrow.clockwise") {
             panel.run(original, action: "verify", store: store)

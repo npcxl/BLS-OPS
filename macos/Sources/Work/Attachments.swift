@@ -63,32 +63,40 @@ struct AttachmentShelf: View {
   var body: some View {
     if let media = store.media[row.id], !media.isEmpty {
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack {
+        HStack(spacing: 6) {
           ForEach(media) { part in
-            ControlGroup {
-              Button(part.name, systemImage: "eye") { preview = part.local }.help("预览本机原文件")
-              Button("移除", systemImage: "xmark") {
-                store.media[row.id]?.removeAll { $0.id == part.id }
-              }.labelStyle(.iconOnly)
-            }.controlSize(.small)
+            AntigravityMediaChip(
+              part: part,
+              onPreview: { preview = part.local },
+              onRemove: { store.media[row.id]?.removeAll { $0.id == part.id } }
+            )
           }
         }
       }.fixedSize(horizontal: false, vertical: true).quickLookPreview($preview)
     }
     if let receipt = store.uploads[row.id] {
-      HStack {
+      HStack(spacing: 8) {
         if store.uploading.contains(row.id) {
           ProgressView().controlSize(.small)
-          Text("已上传 \(receipt.completed) 个文件 · " + receipt.latest).lineLimit(1).truncationMode(
-            .middle)
+          Text("已上传 \(receipt.completed) 个文件 · " + receipt.latest)
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.middle)
         } else {
           if let error = receipt.failure {
-            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-              .lineLimit(2).help(error)
+            Label(error, systemImage: "exclamationmark.triangle")
+              .font(.caption)
+              .foregroundStyle(.orange)
+              .lineLimit(2)
+              .help(error)
             Button("重试") { store.confirmUpload(receipt.urls, row: row, plan: receipt.plan) }
+              .controlSize(.small)
           } else {
             Menu {
-              Button("复制远程目录") { copyText(receipt.directory) }
+              Button("复制远程目录") {
+                copyText(receipt.directory)
+                store.showFeedback("已复制目录")
+              }
               Button("再次引用路径") { store.appendDraft(receipt.reference) }
               ForEach(receipt.urls, id: \.self) { url in
                 Button("在 Finder 中显示 " + url.lastPathComponent) {
@@ -96,27 +104,45 @@ struct AttachmentShelf: View {
                 }
               }
             } label: {
-              Label("已上传 \(receipt.completed) 个文件", systemImage: "checkmark.circle")
+              HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("已上传 \(receipt.completed) 个文件")
+                Text(receipt.directory)
+                  .font(.caption2.monospaced())
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+              }
+              .font(.caption)
             }.fixedSize().help(receipt.directory)
             if !receipt.compose.isEmpty {
               Menu("部署计划") {
                 ForEach(receipt.compose, id: \.self) { path in
                   Button(path) { store.prepareCompose(path) }
                 }
-              }.fixedSize().disabled(row.current?.active == true)
+              }.fixedSize().controlSize(.small).disabled(row.current?.active == true)
             }
           }
           Spacer()
-          Button("移除引用", systemImage: "xmark.circle") {
+          Button("移除引用", systemImage: "xmark") {
             if !receipt.reference.isEmpty {
               store.edit(row.id) {
                 $0.draft = $0.draft.replacingOccurrences(of: receipt.reference + "\n", with: "")
               }
             }
             store.uploads[row.id] = nil
-          }.help("移除引用，保留已上传的文件").labelStyle(.iconOnly).buttonStyle(.plain)
+          }
+          .help("移除引用，保留已上传的文件")
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.secondary)
         }
-      }.controlSize(.small).font(.callout)
+      }
+      .padding(.horizontal, 9)
+      .padding(.vertical, 6)
+      .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.035)))
+      .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.09), lineWidth: 1))
     }
   }
 }

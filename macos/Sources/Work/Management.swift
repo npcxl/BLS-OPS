@@ -2,6 +2,8 @@ import SwiftUI
 
 struct Connections: View {
   let store: Workspace
+  var sectionOverride: Int? = nil
+  var onOpenConnections: (() -> Void)? = nil
   @State var query = ""
   @State var name = ""
   @State var endpoint = ""
@@ -76,7 +78,7 @@ struct Connections: View {
 
   var body: some View {
     Form {
-      if store.section == 0 {
+      if (sectionOverride ?? store.section) == 0 {
         Section("本地运行环境") {
           HStack {
             ForEach(["uvx", "npx", "docker"], id: \.self) { tool in
@@ -140,7 +142,11 @@ struct Connections: View {
                   kind = config.kind
                   endpoint = config.command
                   arguments = config.arguments.joined(separator: "\n")
-                  store.section = 1
+                  if let onOpenConnections {
+                    onOpenConnections()
+                  } else {
+                    store.section = 1
+                  }
                 }.disabled(checkingDraft)
               } else {
                 Text("目录没有提供客户端可直接配置的连接方式。").foregroundStyle(.secondary)

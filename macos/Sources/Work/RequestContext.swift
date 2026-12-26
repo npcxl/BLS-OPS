@@ -191,32 +191,27 @@ struct ReferenceStrip: View {
   @State private var expanded = Set<String>()
   @State private var height: CGFloat = 0
   var body: some View {
-    let limit = min(180, (NSApp.keyWindow?.contentLayoutRect.height ?? 820) * 0.22)
+    let limit = min(190, (NSApp.keyWindow?.contentLayoutRect.height ?? 820) * 0.24)
     ScrollView(.vertical) {
-      VStack(alignment: .leading, spacing: 4) {
+      FlowChipLayout(spacing: 6, rowSpacing: 6) {
         ForEach(row.context.references) { item in
-          VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-              Button {
-                if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
-              } label: {
-                HStack(spacing: 4) {
-                  Image(systemName: item.kind == "引用文本" ? "text.quote" : "doc.text")
-                  Text(item.label).lineLimit(1).truncationMode(.tail)
-                }.contentShape(Rectangle())
-              }.help(expanded.contains(item.id) ? "收起原文" : "展开原文")
-              Button("移除" + item.kind, systemImage: "xmark") {
-                expanded.remove(item.id)
-                store.removeReference(item.id, owner: row.id)
-              }.labelStyle(.iconOnly).help("移除" + item.kind)
-            }.frame(minHeight: 20)
-            if expanded.contains(item.id) {
-              Text(item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          AntigravityReferenceChip(
+            item: item,
+            expanded: expanded.contains(item.id),
+            onToggle: {
+              if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
+            },
+            onRemove: {
+              expanded.remove(item.id)
+              store.removeReference(item.id, owner: row.id)
             }
-          }.frame(maxWidth: .infinity, alignment: .leading)
+          )
         }
-      }.buttonStyle(.plain).foregroundStyle(.secondary).font(.callout)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
-    }.scrollBounceBehavior(.basedOnSize).frame(height: min(limit, max(height, 20)))
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(height: min(limit, max(height, 28)))
   }
 }

@@ -166,9 +166,17 @@ import XCTest
 
   func testImmediateReturnUsesLatestTextAndRejectsStaleEditor() throws {
     let store = Workspace()
-    store.startDemo()
-    defer { store.exitDemo() }
-    let row = try XCTUnwrap(store.chat)
+    let row = ExtremeWorkspace(
+      title: "测试",
+      serverId: "srv",
+      turns: [Turn(prompt: "检查", status: "running")]
+    )
+    store.chats = [row]
+    store.selected = row.id
+    defer {
+      store.chats = []
+      store.selected = ""
+    }
     let editor = Composer(
       store: store, row: row, metrics: WorkChatMetrics(width: 1440, height: 820, welcome: false))
     store.draft = "补充内容"

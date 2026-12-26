@@ -23,6 +23,14 @@ enum Destination: String, CaseIterable, Identifiable {
     }
   }
 }
+enum SidebarFilter: String, CaseIterable, Identifiable {
+  case all = "全部"
+  case running = "执行中"
+  case attention = "待关注"
+  case unread = "未读"
+  var id: Self { self }
+}
+
 @MainActor @Observable final class Workspace {
   let runtime = OpsRuntime()
   var chats = [ExtremeWorkspace]()
@@ -58,7 +66,19 @@ enum Destination: String, CaseIterable, Identifiable {
   var paneVisibility = [String: Bool]()
   var inspector = false
   var search = false
-  var windowPinned = false
+  var settingsOpen = false
+  var settingsTab = SettingsCategory.appearance
+  var sidebarFilter = SidebarFilter.all
+  var navigationBack = [String]()
+  var navigationForward = [String]()
+  var navigatingHistory = false
+  var windowPinned = false {
+    didSet {
+      if let window = messageWindow, window.attachedSheet == nil, window.sheetParent == nil {
+        window.level = windowPinned ? .floating : .normal
+      }
+    }
+  }
   @ObservationIgnored weak var messageWindow: NSWindow?
   var editingServer: String?
   var creating = false
@@ -104,6 +124,7 @@ enum Destination: String, CaseIterable, Identifiable {
   var answered = Set<String>()
   var deciding = Set<String>()
   var copiedInChat: (owner: String, nonce: UUID)?
+  var feedbackLabel: String?
   var cardFailures = [String: String]()
   var queueEditing = [String: QueuedMessage]()
   var trayStates = [String: TraySelection]()
@@ -133,8 +154,6 @@ enum Destination: String, CaseIterable, Identifiable {
   var filter = ""
   var turnFocus: String?
   var review: Turn?
-  var demoTask: Task<Void, Never>?
-  var previousChat = ""
   var media = [String: [MediaPart]]()
   var uploading = Set<String>()
   var uploads = [String: UploadReceipt]()
@@ -142,8 +161,7 @@ enum Destination: String, CaseIterable, Identifiable {
   var composeReview: ComposeReview?
   var composeProjects = [String: [String: String]]()
   var composeRuns = [String: Task<Void, Never>]()
-  var isDemo: Bool { chat?.isDemo == true }
-  var displayServer: String { isDemo ? "演示服务器" : chat?.database?.name ?? server?.name ?? "服务器已删除" }
+  var displayServer: String { chat?.database?.name ?? server?.name ?? "服务器已删除" }
   var pending: Bool { snapshot?.pendingApproval != nil || snapshot?.pendingQuestion != nil }
 
   var selectedTab = InspectorTab.terminal
@@ -201,13 +219,10 @@ enum Destination: String, CaseIterable, Identifiable {
       guard await authenticate() else { return }
     }
     await open(at: URL.applicationSupportDirectory.appending(path: "ops-workbench"))
-    if ready && CommandLine.arguments.contains("--work-demo") { startDemo() }
-    if ready && CommandLine.arguments.contains("--work-services") { startServiceDemo() }
   }
   func shutdown() async {
     releaseTools()
     autoQueue.removeAll()
-    demoTask?.cancel()
     for task in dbTasks.values { task.cancel() }
     for task in composeRuns.values { task.cancel() }
     poll?.cancel()
@@ -307,7 +322,14 @@ enum Destination: String, CaseIterable, Identifiable {
   }
   func choose(_ id: String) {
     if selected != id { sideThreads[selected]?.stop(self) }
-    if !selected.isEmpty && selected != id { paneVisibility[selected] = inspector }
+    if !selected.isEmpty && selected != id {
+      paneVisibility[selected] = inspector
+      if !navigatingHistory && chats.contains(where: { $0.id == selected }) && !id.isEmpty {
+        if navigationBack.last != selected { navigationBack.append(selected) }
+        if navigationBack.count > 40 { navigationBack.removeFirst(navigationBack.count - 40) }
+        navigationForward.removeAll()
+      }
+    }
     let changed = selected != id
     selected = id
     if changed {
@@ -323,7 +345,7 @@ enum Destination: String, CaseIterable, Identifiable {
       budget = chosen.budget
     }
     inspectorExpanded = false
-    selectedTab = lastTab[id] ?? (chat?.database != nil ? .database : isDemo ? .plan : .files)
+    selectedTab = lastTab[id] ?? (chat?.database != nil ? .database : .files)
     if selectedTab == .services, let panel = servicePanel, selectedChatMatches(panel.key) {
       focusedHistory = panel.key.turn
     }
@@ -333,11 +355,43 @@ enum Destination: String, CaseIterable, Identifiable {
     filter = ""
     page = .chat
     search = false
-    if ready, !isDemo, chat?.database == nil, chat?.current?.archived != true,
+    if ready, chat?.database == nil, chat?.current?.archived != true,
       let task = chat?.current?.id
     {
       Task { await sync(task) }
     }
+  }
+  var canGoBack: Bool {
+    navigationBack.contains { id in id != selected && chats.contains(where: { $0.id == id }) }
+  }
+  var canGoForward: Bool {
+    navigationForward.contains { id in id != selected && chats.contains(where: { $0.id == id }) }
+  }
+  func goBack() {
+    while let target = navigationBack.popLast() {
+      if target != selected, chats.contains(where: { $0.id == target }) {
+        if !selected.isEmpty { navigationForward.append(selected) }
+        navigatingHistory = true
+        defer { navigatingHistory = false }
+        choose(target)
+        return
+      }
+    }
+  }
+  func goForward() {
+    while let target = navigationForward.popLast() {
+      if target != selected, chats.contains(where: { $0.id == target }) {
+        if !selected.isEmpty { navigationBack.append(selected) }
+        navigatingHistory = true
+        defer { navigatingHistory = false }
+        choose(target)
+        return
+      }
+    }
+  }
+  func openSettings(_ tab: SettingsCategory? = nil) {
+    if let tab { settingsTab = tab }
+    settingsOpen = true
   }
   func edit(_ id: String, _ change: (inout ExtremeWorkspace) -> Void) {
     guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
@@ -348,7 +402,6 @@ enum Destination: String, CaseIterable, Identifiable {
     guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
     chats[i].updatedAt = max(chats[i].updatedAt + 1, Int64(Date.now.timeIntervalSince1970 * 1000))
     let chat = chats[i]
-    guard !chat.isDemo else { return }
     let previous = pendingSaves[id]
     previous?.cancel()
     pendingSaves[id] = Task {
@@ -376,7 +429,7 @@ enum Destination: String, CaseIterable, Identifiable {
     alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
     perform {
       guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
-      for row in rows where !row.isDemo {
+      for row in rows {
         guard let current = self.chats.first(where: { $0.id == row.id }),
           current.current?.active != true, !self.loading.contains(row.id),
           !self.uploading.contains(row.id)
@@ -499,10 +552,6 @@ enum Destination: String, CaseIterable, Identifiable {
   ) {
     if let target = row.database {
       startDatabase(row, target: target, input: input, queued: queued, fromDraft: fromDraft)
-      return
-    }
-    if row.isDemo {
-      demoSend(row, input: input, resume: resume, queued: queued, fromDraft: fromDraft)
       return
     }
     let choice = choiceFor(row)
@@ -647,8 +696,26 @@ enum Destination: String, CaseIterable, Identifiable {
       if let plan = a.plan { chats[i].turns[currentIndex].plan = plan }
       if a.kind == "tool_batch_started" { chats[i].turns[currentIndex].batchOpen = true }
       if a.kind == "tool_batch_finished" { chats[i].turns[currentIndex].batchOpen = false }
-      if a.kind == "text_delta" && ["analysis", "reasoning"].contains(a.phase ?? "") { return }
+      if a.kind == "text_delta" && ["analysis", "reasoning"].contains(a.phase ?? "") {
+        if let text = a.content {
+          let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+          if chats[i].turns[currentIndex].thinkingStarted == nil {
+            chats[i].turns[currentIndex].thinkingStarted = now
+          }
+          chats[i].turns[currentIndex].reasoning =
+            (chats[i].turns[currentIndex].reasoning ?? "") + text
+          chats[i].turns[currentIndex].thinkingMs =
+            max(0, now - (chats[i].turns[currentIndex].thinkingStarted ?? now))
+        }
+        return
+      }
       if a.kind == "text_delta" {
+        if let started = chats[i].turns[currentIndex].thinkingStarted,
+          chats[i].turns[currentIndex].thinkingMs == nil
+        {
+          chats[i].turns[currentIndex].thinkingMs = max(
+            0, Int64(Date.now.timeIntervalSince1970 * 1000) - started)
+        }
         chats[i].turns[currentIndex].streamingText = true
       } else if a.runtimePhase != nil
         || ["tool_batch_started", "tool_started", "approval_required", "question_required"]
@@ -787,7 +854,7 @@ enum Destination: String, CaseIterable, Identifiable {
     let row = chats[i]
     save(row.id)
     if wasActive && !turn.active {
-      if ready, ["success", "failed"].contains(turn.status), !row.isDemo,
+      if ready, ["success", "failed"].contains(turn.status),
         NSApp?.isActive != true || selected != row.id || page != .chat,
         notified.insert(turn.id + "/finished").inserted
       {

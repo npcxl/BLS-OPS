@@ -273,15 +273,15 @@ struct ServiceInspector: View {
             if !result.verification.isEmpty { Text(result.verification) }
           }
           if !panel.live(original, store) {
-            if !store.isDemo && store.session == nil {
+            if store.session == nil {
               WorkIssue("目标服务器连接已断开，无法读取实时详情")
             } else {
-              Text(store.isDemo ? "本地演示，仅展示样例数据。" : "历史记录，操作前请重新核验。")
+              Text("历史记录，操作前请重新核验。")
                 .foregroundStyle(.secondary)
             }
           }
           HStack {
-            if store.session == nil && !store.isDemo, let server = store.server {
+            if store.session == nil, let server = store.server {
               Button("重新连接") { store.perform { _ = try await store.connect(server) } }
             } else {
               Button("重新核验", systemImage: "arrow.clockwise") {

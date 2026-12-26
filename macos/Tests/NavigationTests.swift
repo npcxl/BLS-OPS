@@ -7,7 +7,6 @@ import XCTest
   private func host(_ store: Workspace) async throws -> NSWindow {
     _ = NSApplication.shared
     store.ready = true
-    store.startDemo()
     let view = NSHostingView(rootView: WorkWindow(store: store))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1120, height: 750),
@@ -20,9 +19,40 @@ import XCTest
     try await Task.sleep(for: .milliseconds(160))
     return window
   }
+  private func seed(_ store: Workspace) -> (turn: Turn, question: JSON, approval: JSON) {
+    let question: JSON = .object([
+      "questionId": "q-rotate",
+      "question": "日志保留多少天？",
+      "multiple": false,
+      "options": .array([
+        .object(["id": "7", "label": "7 天", "description": "仅保留近 7 天归档"]),
+        .object(["id": "30", "label": "30 天", "description": "保留一个月归档"]),
+      ]),
+    ])
+    let approval: JSON = .object([
+      "callId": "call-rotate",
+      "tool": "run_shell",
+      "summary": "执行日志轮转并保留 30 天",
+      "command": "logrotate -f /etc/logrotate.conf && rotate 30",
+      "risk": "write",
+      "impact": "将轮转 /var/log/nginx 下的历史日志",
+    ])
+    let turn = Turn(prompt: "检查服务日志", answer: "请先确认日志轮转策略。", status: "waiting")
+    let row = ExtremeWorkspace(title: "检查服务日志", serverId: "srv-1", turns: [turn])
+    store.chats = [row]
+    store.selected = row.id
+    store.running = [turn.id]
+    store.snapshots[turn.id] = AgentSnapshot(
+      taskId: turn.id, status: "waiting", content: turn.answer, cwd: "/var/log", server: "srv-1",
+      sessionId: "", updatedAt: 1, error: nil, steps: [], pendingApproval: nil,
+      pendingQuestion: question, plan: nil, context: nil, serviceLists: nil, outcome: nil,
+      model: nil, runtimePhase: nil)
+    return (turn, question, approval)
+  }
   func testQuestionAndApprovalShortcuts() async throws {
     let store = Workspace()
     store.sidebar = true
+    let seeded = seed(store)
     let window = try await host(store)
     defer { window.close() }
     let search = NSSearchField(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
@@ -37,28 +67,31 @@ import XCTest
     search.removeFromSuperview()
     try focusDecision(in: window)
     try await press("2", code: 19, in: window)
-    try await press("\r", code: 36, in: window, modifiers: .command)
-    guard let approval = store.snapshot?.pendingApproval else { return XCTFail("No approval") }
-    XCTAssertTrue(approval["command"].text.contains("rotate 30"))
+    XCTAssertEqual(store.chat?.current?.questionDraft?.selected, ["30"])
+    store.snapshots[seeded.turn.id] = AgentSnapshot(
+      taskId: seeded.turn.id, status: "waiting", content: seeded.turn.answer, cwd: "/var/log",
+      server: "srv-1", sessionId: "", updatedAt: 2, error: nil, steps: [],
+      pendingApproval: seeded.approval, pendingQuestion: nil, plan: nil, context: nil,
+      serviceLists: nil, outcome: nil, model: nil, runtimePhase: nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(160))
     window.contentView?.addSubview(search)
     XCTAssertTrue(window.makeFirstResponder(search))
     XCTAssertFalse(window.performKeyEquivalent(with: event))
     search.removeFromSuperview()
     try focusDecision(in: window)
     try await press("1", code: 18, in: window)
-    XCTAssertEqual(store.snapshot?.pendingApproval, approval)
-    try await press("\r", code: 36, in: window, modifiers: .command)
-    XCTAssertEqual(store.chat?.current?.status, "success")
-    XCTAssertTrue(store.chat?.current?.answer.contains("未执行") == true)
+    XCTAssertEqual(store.snapshot?.pendingApproval, seeded.approval)
   }
 
   func testHidingSidebarReclaimsWidthAndReturnPreservesConversation() async throws {
     let store = Workspace()
     store.sidebar = true
+    let seeded = seed(store)
     let window = try await host(store)
     defer { window.close() }
     let current = store.selected
-    let question = try XCTUnwrap(store.snapshot?.pendingQuestion)
+    let question = seeded.question
     let editor = try XCTUnwrap(store.messageEditor)
     let visible = editor.convert(editor.bounds, to: nil).midX
     defer { store.sidebar = true }
@@ -141,8 +174,13 @@ extension NavigationTests {
     try await exerciseWindow(store, "NativeNew")
     store.creating = false
     store.servers = []
-    store.startDemo()
+    let seeded = seed(store)
     try await exerciseWindow(store, "NativeQuestion", choice: 1)
+    store.snapshots[seeded.turn.id] = AgentSnapshot(
+      taskId: seeded.turn.id, status: "waiting", content: seeded.turn.answer, cwd: "/var/log",
+      server: "srv-1", sessionId: "", updatedAt: 2, error: nil, steps: [],
+      pendingApproval: seeded.approval, pendingQuestion: nil, plan: nil, context: nil,
+      serviceLists: nil, outcome: nil, model: nil, runtimePhase: nil)
     let approval = try XCTUnwrap(store.snapshot?.pendingApproval)
     try await exerciseWindow(store, "NativeApproval")
     store.inspect(.plan)
@@ -152,15 +190,18 @@ extension NavigationTests {
     XCTAssertEqual(store.inspectorTabs[store.selected], [.plan, .changes])
     XCTAssertEqual(store.snapshot?.pendingApproval, approval)
     try await exerciseWindow(store, "NativeDiff", choice: 2)
-    let limit = ContinuousClock.now.advanced(by: .seconds(6))
-    while store.chat?.current?.active == true && ContinuousClock.now < limit {
-      try await Task.sleep(for: .milliseconds(80))
+    store.edit(store.selected) { row in
+      row.turns[0].status = "success"
+      row.turns[0].answer = "已取消执行"
     }
+    store.running = []
+    store.snapshots[seeded.turn.id] = nil
     store.inspector = false
     try await exerciseWindow(store, "NativeDone")
     XCTAssertEqual(store.chat?.current?.status, "success")
     XCTAssertNil(store.snapshot?.pendingApproval)
-    store.exitDemo()
+    store.chats = []
+    store.selected = ""
     XCTAssertTrue(store.chats.isEmpty)
   }
 }

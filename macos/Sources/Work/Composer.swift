@@ -15,7 +15,7 @@ struct Composer: View {
     store.shouldQueue(row, option: false, hasMedia: store.media[row.id]?.isEmpty == false)
   }
   var welcome: Bool { row.id == "welcome" }
-  var disconnected: Bool { !welcome && !row.isDemo && row.database == nil && store.session == nil }
+  var disconnected: Bool { !welcome && row.database == nil && store.session == nil }
   var busy: Bool { store.loading.contains(row.id) || store.uploading.contains(row.id) }
   var empty: Bool {
     row.context.references.isEmpty
@@ -44,50 +44,60 @@ struct Composer: View {
     store.submit(alternate: current?.current?.active == true && alternate && !store.pending)
   }
   var body: some View {
-    GroupBox {
-      VStack(spacing: WorkChatMetrics.toolGap) {
-        if blockedDraft == row.draft && (welcome || disconnected) && !reconnecting {
-          Text(blockedReason).font(.callout).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    VStack(spacing: WorkChatMetrics.toolGap) {
+      if blockedDraft == row.draft && (welcome || disconnected) && !reconnecting {
+        Text(blockedReason).font(.callout).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      AttachmentShelf(store: store, row: row)
+      if !row.context.references.isEmpty { ReferenceStrip(store: store, row: row) }
+      ZStack(alignment: .topLeading) {
+        if row.draft.isEmpty {
+          Text(
+            row.database != nil
+              ? "描述数据库运维需求…"
+              : store.connecting.contains(row.serverId)
+                ? "连接恢复后即可输入，草稿已保留" : "描述要做什么，或把文件拖到这里（输入 @ 引用、/ 命令）"
+          )
+          .font(.body).foregroundStyle(Color(nsColor: .placeholderTextColor)).padding(.top, 2)
+          .accessibilityHidden(true)
+          .allowsHitTesting(false)
         }
-        AttachmentShelf(store: store, row: row)
-        if !row.context.references.isEmpty { ReferenceStrip(store: store, row: row) }
-        ZStack(alignment: .topLeading) {
-          if row.draft.isEmpty {
-            Text(
-              row.database != nil
-                ? "描述数据库运维需求…"
-                : store.connecting.contains(row.serverId)
-                  ? "连接恢复后即可输入，草稿已保留" : row.isDemo ? "输入消息体验本地演示…" : "描述要做什么，或把文件拖到这里"
-            )
-            .font(.body).foregroundStyle(Color(nsColor: .placeholderTextColor)).padding(.top, 2)
-            .accessibilityHidden(true)
-            .allowsHitTesting(false)
-          }
-          MessageInput(
-            text: $store.draft, store: store,
-            welcome: metrics.welcome, maxRows: metrics.maxRows
-          ) {
-            send(alternate: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
-          }.disabled(busy || reconnecting)
-            .help(sendWithCommand ? "⌘↩ 发送，↩ 换行" : "↩ 发送，⇧↩ 换行")
-        }
-        GeometryReader { proxy in
-          toolbar(compact: proxy.size.width < 515)
-        }.frame(height: WorkChatMetrics.toolbar)
-      }.padding(WorkChatMetrics.editorInset)
-        .background {
-          Color.clear.contentShape(Rectangle()).onTapGesture {
-            guard !busy, !reconnecting, let field = store.messageEditor, !field.hasMarkedText()
-            else { return }
-            field.window?.makeFirstResponder(field)
-          }
-        }
+        MessageInput(
+          text: $store.draft, store: store,
+          welcome: metrics.welcome, maxRows: metrics.maxRows
+        ) {
+          send(alternate: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
+        }.disabled(busy || reconnecting)
+          .help(sendWithCommand ? "⌘↩ 发送，↩ 换行" : "↩ 发送，⇧↩ 换行")
+      }
+      GeometryReader { proxy in
+        toolbar(compact: proxy.size.width < 555)
+      }.frame(height: WorkChatMetrics.toolbar)
+    }
+    .padding(.horizontal, WorkChatMetrics.editorInset + 6)
+    .padding(.vertical, WorkChatMetrics.editorInset + 2)
+    .background(
+      RoundedRectangle(cornerRadius: 16)
+        .fill(Color(nsColor: WorkChatColor.bubbleFill))
+        .shadow(color: Color.black.opacity(0.055), radius: 8, y: 2)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 16)
+        .stroke(
+          store.inputFocused ? Color.accentColor.opacity(0.42) : Color.primary.opacity(0.11),
+          lineWidth: 1)
+    )
+    .contentShape(RoundedRectangle(cornerRadius: 16))
+    .onTapGesture {
+      guard !busy, !reconnecting, let field = store.messageEditor, !field.hasMarkedText()
+      else { return }
+      field.window?.makeFirstResponder(field)
     }
     .onChange(of: store.session) { blockedDraft = nil }
     .onChange(of: row.draft) { if row.draft != blockedDraft { blockedDraft = nil } }
     .dropDestination(for: URL.self) { urls, _ in
-      guard !welcome, !row.isDemo, row.database == nil, !busy, !urls.isEmpty,
+      guard !welcome, row.database == nil, !busy, !urls.isEmpty,
         urls.allSatisfy(\.isFileURL)
       else { return false }
       store.confirmUpload(urls, row: row)
@@ -96,12 +106,10 @@ struct Composer: View {
     .padding(.bottom, metrics.bottom)
   }
   func toolbar(compact: Bool) -> some View {
-    HStack(spacing: compact ? 3 : 4) {
+    HStack(spacing: compact ? 4 : 6) {
       Menu {
-        if welcome || row.isDemo {
+        if welcome {
           Button("新建任务", systemImage: "plus") { store.creating = true }
-          Button(row.isDemo ? "重新演示" : "体验对话演示", systemImage: "play.circle") { store.startDemo() }
-          Button("体验服务卡片", systemImage: "server.rack") { store.startServiceDemo() }
         } else if row.database == nil {
           Button("上传文件到服务器…", systemImage: "arrow.up.doc") { store.pickUpload(folder: false) }
           Button("上传本机文件夹…", systemImage: "folder") { store.pickUpload(folder: true) }
@@ -109,23 +117,18 @@ struct Composer: View {
           Divider()
           Button("远程文件") { store.inspect(.files) }
         }
-        if !welcome && !row.isDemo {
+        if !welcome {
           Button("引用数据库查询", systemImage: "cylinder") { store.inspect(.database) }
         }
-        Button("MCP 工具 · \(store.enabledTools.count) 已启用") { store.page = .mcp }
+        Button("MCP 工具 · \(store.enabledTools.count) 已启用") {
+          store.openSettings(.mcpConnections)
+        }
       } label: {
         Label("添加附件与工具", systemImage: "plus").labelStyle(.iconOnly)
-      }.menuStyle(.borderlessButton).fixedSize().frame(minWidth: 28, minHeight: 28).help(
+      }.menuStyle(.borderlessButton).fixedSize().frame(minWidth: 26, minHeight: 26).help(
         "添加附件与工具"
       )
       .disabled(busy)
-      modelPicker(compact: compact)
-      Button("任务工具", systemImage: "point.3.connected.trianglepath.dotted") {
-        store.taskTools = true
-      }
-      .labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 28, minHeight: 28).help(
-        "任务工具")
-      Spacer(minLength: 1)
       if row.database != nil {
         DatabasePermissions(store: store, row: row)
       } else {
@@ -136,20 +139,34 @@ struct Composer: View {
             Text("完全访问").tag("full")
           }.pickerStyle(.inline)
           Divider()
-          Button("管理权限", systemImage: "lock") { store.navigate(.permissions) }
+          Button("管理权限", systemImage: "lock") { store.openSettings(.permissions) }
         } label: {
-          HStack(spacing: 5) {
+          HStack(spacing: 4) {
             Image(systemName: store.permission == "full" ? "lock.open" : "shield")
+              .font(.system(size: 12))
             if !compact {
               Text(store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
-                .font(.body)
+                .font(.callout)
             }
           }
+          .padding(.horizontal, 6)
+          .frame(height: 24)
+          .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.045)))
         }.menuStyle(.borderlessButton).fixedSize()
           .help("权限模式").accessibilityLabel("权限模式")
           .accessibilityValue(
             store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
       }
+      modelPicker(compact: compact)
+      if !welcome && row.database == nil {
+        effortPicker(compact: compact)
+      }
+      Spacer(minLength: 1)
+      Button("任务工具", systemImage: "point.3.connected.trianglepath.dotted") {
+        store.taskTools = true
+      }
+      .labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 26, minHeight: 26).help(
+        "任务工具")
       if active {
         if store.queueConstraint(
           row, hasMedia: store.media[row.id]?.isEmpty == false, hasMaterial: row.context.hasMaterial
@@ -246,7 +263,7 @@ struct Composer: View {
                   usage = false
                   store.creating = true
                 }
-                if !row.isDemo && !welcome
+                if !welcome
                   && (!row.turns.isEmpty || !row.context.references.isEmpty
                     || store.media[row.id]?.isEmpty == false || store.uploads[row.id] != nil)
                 {
@@ -272,19 +289,69 @@ struct Composer: View {
       if busy {
         ProgressView().controlSize(.small)
       } else if !active || (hasContent && !disconnected && !reconnecting) {
-        Button(
-          sendLabel, systemImage: active && queue ? "plus.circle.fill" : "arrow.up.circle.fill"
-        ) {
+        let ready = hasContent && !reconnecting && !disconnected && !welcome
+        Button {
           send()
-        }.buttonStyle(.borderless).labelStyle(.iconOnly).imageScale(.large).controlSize(.large)
-          .disabled(!hasContent || reconnecting || disconnected || welcome)
-          .help(disconnected || welcome ? blockedReason : sendLabel)
+        } label: {
+          Image(systemName: active && queue ? "plus" : "arrow.up")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(ready ? Color.white : Color.secondary)
+            .frame(width: 28, height: 28)
+            .background(
+              Circle().fill(ready ? Color.accentColor : Color.primary.opacity(0.10))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!ready)
+        .accessibilityLabel(sendLabel)
+        .help(disconnected || welcome ? blockedReason : sendLabel)
       }
     }
   }
+  private var effortTitle: String {
+    switch store.effort {
+    case "low": "低"
+    case "medium": "中"
+    case "high": "高"
+    case "max": "MAX"
+    default: "自动"
+    }
+  }
+  func effortPicker(compact: Bool) -> some View {
+    Menu {
+      Picker(
+        "思考强度",
+        selection: Binding(
+          get: { store.effort },
+          set: {
+            store.effort = $0
+            store.saveChoice()
+          })
+      ) {
+        Text("自动").tag("auto")
+        Text("低").tag("low")
+        Text("中").tag("medium")
+        Text("高").tag("high")
+        Text("MAX · 先制定计划").tag("max")
+      }.pickerStyle(.inline)
+    } label: {
+      HStack(spacing: 3) {
+        Image(systemName: "bolt.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+        if !compact {
+          Text(effortTitle).font(.callout).foregroundStyle(.secondary)
+        }
+      }
+      .padding(.horizontal, 6)
+      .frame(height: 24)
+      .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.045)))
+    }
+    .menuStyle(.borderlessButton)
+    .fixedSize()
+    .help("思考强度 · \(effortTitle)")
+  }
   func modelPicker(compact: Bool) -> some View {
     let selected = store.providers.first { $0.id == store.provider }
-    let title = row.isDemo ? "本地演示" : store.model.isEmpty ? "选择模型" : ModelDisplay.name(store.model)
+    let title = store.model.isEmpty ? "选择模型" : ModelDisplay.name(store.model)
     return Button {
       choosingModel = true
     } label: {
@@ -356,7 +423,7 @@ struct MediaPart: Identifiable, Sendable {
 
 extension Workspace {
   func pickMedia() {
-    guard let row = chat, !row.isDemo, let window = NSApp.keyWindow
+    guard let row = chat, let window = NSApp.keyWindow
     else { return }
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.image, .movie]
@@ -375,7 +442,7 @@ extension Workspace {
     }
   }
   func pickUpload(folder: Bool, plan: Bool = false) {
-    guard let row = chat, !row.isDemo, let window = NSApp.keyWindow else { return }
+    guard let row = chat, let window = NSApp.keyWindow else { return }
     let panel = NSOpenPanel()
     if plan { panel.message = "选择包含 Compose 文件的项目。上传后先审阅部署计划。" }
     panel.canChooseDirectories = folder
@@ -390,7 +457,7 @@ extension Workspace {
       error = "只读模式无法上传文件。"
       return
     }
-    guard !row.isDemo, let server = servers.first(where: { $0.id == row.serverId }),
+    guard let server = servers.first(where: { $0.id == row.serverId }),
       let window = NSApp.keyWindow
     else { return }
     let alert = NSAlert()

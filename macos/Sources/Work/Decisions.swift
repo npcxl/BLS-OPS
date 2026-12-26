@@ -281,17 +281,6 @@ struct ApprovalDiff: View {
     }.padding(12).task(id: item["changeId"].text) {
       issue = ""
       lines = []
-      if store.isDemo {
-        lines =
-          [
-            .object(["kind": "del", "oldNo": 1, "text": "weekly"]),
-            .object(["kind": "del", "oldNo": 2, "text": "rotate 4"]),
-          ]
-          + item["command"].text.components(separatedBy: "\n").enumerated().map { i, line in
-            .object(["kind": "add", "newNo": .int(Int64(i + 1)), "text": .string(line)])
-          }
-        return
-      }
       do {
         let detail = try await store.runtime.call(
           "agent_file_change_detail", ["changeId": item["changeId"]])

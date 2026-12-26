@@ -104,7 +104,6 @@ struct ExtremeWorkspace: Codable, Identifiable, Sendable {
   var draftContext: RequestContext?
   var outbox: [QueuedMessage]?
   var queue: [QueuedMessage] { outbox ?? [] }
-  var isDemo: Bool { id == "local-walkthrough" }
   var current: Turn? { turns.last }
 }
 struct Turn: Codable, Sendable, Identifiable {
@@ -120,6 +119,9 @@ struct Turn: Codable, Sendable, Identifiable {
   var usage: JSON?
   var model: String?
   var phase: String?
+  var reasoning: String?
+  var thinkingStarted: Int64?
+  var thinkingMs: Int64?
   var started: Int64?
   var finished: Int64?
   var notes: [TurnNote]?

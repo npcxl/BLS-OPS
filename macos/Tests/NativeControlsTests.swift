@@ -56,8 +56,15 @@ import XCTest
   func testNativeFieldAndSidebarSizesSurviveAppearanceChanges() async throws {
     _ = NSApplication.shared
     let store = Workspace()
-    store.startDemo()
-    defer { store.exitDemo() }
+    let row = ExtremeWorkspace(
+      title: "检查服务与日志", serverId: "srv-1",
+      turns: [Turn(prompt: "检查服务状态", answer: "服务正常。", status: "success")])
+    store.chats = [row]
+    store.selected = row.id
+    defer {
+      store.chats = []
+      store.selected = ""
+    }
     let host = NSHostingView(
       rootView: VStack {
         TaskSidebar(store: store)
@@ -278,8 +285,36 @@ extension NativeControlsTests {
   func testNarrowServiceFilterKeepsStatusCountsInView() async throws {
     _ = NSApplication.shared
     let store = Workspace()
-    store.startServiceDemo()
-    defer { store.exitDemo() }
+    let srv = Server(
+      id: "srv-1", name: "staging-01", host: "127.0.0.1", username: "ops", port: 22,
+      credential_id: nil)
+    let items: [JSON] = [
+      .object([
+        "serviceId": "sample-1", "name": "orbit-worker.service", "serverId": "srv-1",
+        "serverName": "staging-01", "kind": "systemd", "status": "failed",
+        "statusText": "已停止", "managedLabel": "systemd",
+      ]),
+      .object([
+        "serviceId": "sample-2", "name": "nginx.service", "serverId": "srv-1",
+        "serverName": "staging-01", "kind": "systemd", "status": "running",
+        "statusText": "运行中", "managedLabel": "systemd",
+      ]),
+    ]
+    let turn = Turn(
+      prompt: "查看服务", answer: "", status: "success", services: items,
+      serviceGroups: [
+        ServiceGroup(
+          id: "svc-list", title: "服务列表", server: "staging-01", count: items.count, after: 0)
+      ])
+    let row = ExtremeWorkspace(title: "服务列表", serverId: "srv-1", turns: [turn])
+    store.servers = [srv]
+    store.chats = [row]
+    store.selected = row.id
+    defer {
+      store.servers = []
+      store.chats = []
+      store.selected = ""
+    }
     let turn = try XCTUnwrap(store.chat?.current)
     let list = try XCTUnwrap(turn.serviceCards.first)
     let panel = store.panel(for: list, turn: turn)

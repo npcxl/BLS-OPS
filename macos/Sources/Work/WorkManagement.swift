@@ -121,7 +121,7 @@ struct AutomationEditor: View {
   @State private var issue = ""
   var candidates: [ExtremeWorkspace] {
     store.chats.filter { row in
-      !row.isDemo && row.database == nil && store.servers.contains { $0.id == row.serverId }
+      row.database == nil && store.servers.contains { $0.id == row.serverId }
     }
   }
   var body: some View {

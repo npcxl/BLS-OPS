@@ -154,7 +154,7 @@ struct QuestionCard: View {
               rows
             }
           }.disabled(busy || expired)
-          if !store.isDemo && !UserDefaults.standard.bool(forKey: "work.memoryOff") && personal
+          if !UserDefaults.standard.bool(forKey: "work.memoryOff") && personal
             && !draft.customActive
           {
             Toggle("保存为全局偏好", isOn: $draft.remember).toggleStyle(.checkbox).disabled(

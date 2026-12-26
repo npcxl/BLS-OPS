@@ -21,8 +21,21 @@ struct NewChat: View {
   }
   var body: some View {
     HStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 14) {
-        Text(databases ? "选择数据库" : "选择服务器").font(.headline)
+      VStack(alignment: .leading, spacing: 12) {
+        Picker("连接类型", selection: $databases) {
+          Text("服务器").tag(false)
+          Text("数据库").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .onChange(of: databases) { _, _ in
+          query = ""
+          issue = ""
+          databaseID = ""
+          serverID = ""
+          addingServer = false
+          searching = true
+        }
         WorkSearchField(
           databases ? "搜索数据库" : "搜索服务器", text: $query, focus: $searching,
           cancel: { if !saving { store.creating = false } })
@@ -74,20 +87,6 @@ struct NewChat: View {
             databases = false
           }
           Button("添加数据库", systemImage: "plus") { addingDatabase = true }
-          Button(databases ? "选择服务器" : "选择数据库", systemImage: databases ? "server.rack" : "cylinder")
-          {
-            databases.toggle()
-            query = ""
-            issue = ""
-            databaseID = ""
-            serverID = ""
-            addingServer = false
-            searching = true
-          }
-          Button("体验对话演示", systemImage: "play.circle") {
-            store.creating = false
-            store.startDemo()
-          }
         }.buttonStyle(.borderless)
       }.padding(15).frame(width: WorkLayout.sidebar).disabled(saving)
       VStack(alignment: .leading, spacing: 14) {
@@ -164,7 +163,14 @@ struct NewChat: View {
         }.frame(maxWidth: 680).frame(maxWidth: .infinity)
         Spacer(minLength: 0)
       }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color(nsColor: WorkChatColor.canvas))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12)
+            .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .padding(.trailing, 6)
+        .padding(.bottom, 6)
     }
     .onAppear {
       searching = true

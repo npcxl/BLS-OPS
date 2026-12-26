@@ -27,7 +27,7 @@ struct OperationHistory: View {
       }
       if !issue.isEmpty { WorkIssue(issue) }
     }.task(id: turn.id) {
-      guard !store.isDemo, store.chat?.database == nil else { return }
+      guard store.chat?.database == nil else { return }
       do {
         rows = try await store.runtime.call("agent_operation_list", ["taskId": .string(turn.id)])
           .list

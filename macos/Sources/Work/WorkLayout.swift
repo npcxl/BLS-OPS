@@ -61,67 +61,172 @@ struct WorkPanes: View {
   }
 }
 
-// Connection actions share the breadcrumb row. They never cover TextKit content.
+// Connection actions and title dropdown share the header row. They never cover TextKit content.
 struct ConversationHeader: View {
   let store: Workspace
   let row: ExtremeWorkspace
   @State private var failed = false
   @State private var receipt: String?
+  @State private var hoveringTitle = false
   private var offline: Bool {
-    !row.isDemo && row.database == nil && store.session == nil
+    row.database == nil && store.session == nil
   }
   var body: some View {
-    if !row.turns.isEmpty || offline || receipt != nil {
+    if !row.turns.isEmpty || offline || receipt != nil || !store.inspector {
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 12) {
-          breadcrumb.frame(minWidth: 210, maxWidth: .infinity, alignment: .leading)
+          titleGroup.frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
           actions.fixedSize(horizontal: true, vertical: false)
-        }.frame(minHeight: 41)
+        }.frame(minHeight: 42)
         VStack(alignment: .leading, spacing: 6) {
-          breadcrumb
+          titleGroup
           actions.frame(maxWidth: .infinity, alignment: .trailing)
-        }.padding(.vertical, 9)
+        }.padding(.vertical, 8)
       }
-      .padding(.horizontal, 17)
+      .padding(.horizontal, 16)
       .onChange(of: store.session) { _, new in
         if new != nil { failed = false }
         if new != receipt { receipt = nil }
       }
     }
   }
-  private var breadcrumb: some View {
-    HStack(spacing: 7) {
-      Text(store.displayServer).foregroundStyle(.primary).truncationMode(.middle).help(
-        store.displayServer)
-      Text("/").foregroundStyle(.tertiary)
-      Text(row.title).fontWeight(.medium).help(row.title)
-      Spacer(minLength: 0)
-    }.font(.body).lineLimit(1)
-  }
-  @ViewBuilder private var actions: some View {
-    HStack(spacing: 12) {
-      if store.copiedInChat?.owner == row.id {
-        Text("已复制").font(.caption).foregroundStyle(.secondary)
+
+  private var titleGroup: some View {
+    HStack(spacing: 8) {
+      Menu {
+        titleMenuItems
+      } label: {
+        HStack(spacing: 5) {
+          Text(row.title.isEmpty ? "新任务" : row.title)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          Image(systemName: "chevron.down")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+          RoundedRectangle(cornerRadius: 7)
+            .fill(hoveringTitle ? Color.primary.opacity(0.06) : Color.clear)
+        )
+        .contentShape(Rectangle())
       }
-      if row.isDemo {
-        Menu("本地演示", systemImage: "play.circle") {
-          Button("重新演示") { store.startDemo() }
-          Button("体验服务卡片", systemImage: "server.rack") { store.startServiceDemo() }
-          Button("退出演示") { store.exitDemo() }
-        }.fixedSize().menuStyle(.borderlessButton).help("演示不会连接服务器")
-      } else if offline {
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .onHover { hoveringTitle = $0 }
+      .help(row.title + " · 对话操作")
+
+      Text(store.displayServer)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .help(store.displayServer)
+
+      Spacer(minLength: 0)
+    }
+  }
+
+  @ViewBuilder private var titleMenuItems: some View {
+    Button(row.pinned ? "取消置顶" : "置顶", systemImage: row.pinned ? "pin.slash" : "pin") {
+      store.edit(row.id) { $0.pinned.toggle() }
+      store.showFeedback(row.pinned ? "已取消置顶" : "已置顶")
+    }
+    Button("重命名", systemImage: "pencil") { store.promptRename(row) }
+    Button("分享与导出", systemImage: "square.and.arrow.up") { exportMarkdown() }
+    Menu("复制", systemImage: "doc.on.doc") {
+      Button("复制对话标题") {
+        copyText(row.title)
+        store.showFeedback("已复制标题")
+      }
+      if let answer = row.turns.last(where: { !$0.displayAnswer.isEmpty })?.displayAnswer {
+        Button("复制最新回复") {
+          copyText(answer)
+          store.showFeedback("已复制回复")
+        }
+      }
+      if let server = store.server {
+        Button("复制服务器地址") {
+          copyText("\(server.username)@\(server.host):\(server.port)")
+          store.showFeedback("已复制地址")
+        }
+      }
+      if !row.turns.isEmpty {
+        Button("复制完整对话 (Markdown)") {
+          copyText(store.exportMarkdown(row))
+          store.showFeedback("已复制对话")
+        }
+      }
+    }
+    Divider()
+    Button(
+      store.unread.contains(row.id) ? "标记为已读" : "标记为未读",
+      systemImage: store.unread.contains(row.id) ? "eye" : "eye.slash"
+    ) {
+      if store.unread.contains(row.id) {
+        store.unread.remove(row.id)
+      } else {
+        store.unread.insert(row.id)
+      }
+    }
+    if row.database == nil {
+      Menu("输出偏好", systemImage: "doc.text") {
+        Picker(
+          "输出偏好",
+          selection: Binding(
+            get: {
+              let value = row.preference ?? "自动"
+              return ["自动", "简洁结论", "详细说明", "结构化结果"].first { $0.hasPrefix(value) } ?? value
+            }, set: { value in store.edit(row.id) { $0.preference = value } })
+        ) {
+          ForEach(["自动", "简洁结论", "详细说明", "结构化结果"], id: \.self) { Text($0).tag($0) }
+        }.pickerStyle(.inline)
+      }
+    }
+    Divider()
+    Button("分叉", systemImage: "arrow.triangle.branch") { store.forkLatest(row) }
+      .disabled(!row.turns.contains(where: { !$0.active }))
+    if store.server != nil || row.database != nil {
+      Button(
+        row.database == nil ? "在此服务器新建任务" : "在此数据库新建任务", systemImage: "plus.square.on.square"
+      ) { store.newHere(row) }
+    }
+    Divider()
+    if !row.turns.isEmpty || !row.draft.isEmpty || store.uploads[row.id] != nil
+      || store.media[row.id]?.isEmpty == false
+    {
+      Button("清空对话与附件", systemImage: "archivebox") { store.remove([row], clearOnly: true) }
+    }
+    Button("删除", systemImage: "trash", role: .destructive) { store.remove([row]) }
+  }
+
+  @ViewBuilder private var actions: some View {
+    HStack(spacing: 10) {
+      if store.copiedInChat?.owner == row.id {
+        Text(store.feedbackLabel ?? "已复制")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 3)
+          .background(Capsule().fill(Color.primary.opacity(0.06)))
+      }
+      if offline {
         if let server = store.server {
           if store.connecting.contains(server.id) {
             ProgressView().controlSize(.mini)
             Text("连接中…").foregroundStyle(.secondary)
           } else {
             Text(failed ? "连接失败" : "未连接")
-              .foregroundStyle(failed ? Color.red : Color.primary)
+              .foregroundStyle(failed ? Color.red : Color.secondary)
               .help("可查看历史，重连后继续执行")
-            Button("编辑服务器") {
+            Button("编辑") {
               store.editingServer = server.id
               store.creating = true
             }
+            .buttonStyle(.borderless)
             Button(failed ? "重试连接" : "重新连接") { reconnect(server) }
               .accessibilityIdentifier("work.reconnect")
           }
@@ -136,8 +241,46 @@ struct ConversationHeader: View {
             if self.receipt == receipt { self.receipt = nil }
           }
       }
+      HStack(spacing: 6) {
+        if !row.turns.isEmpty {
+          Button("导出对话", systemImage: "square.and.arrow.up") { exportMarkdown() }
+            .labelStyle(.iconOnly)
+            .help("导出对话 Markdown")
+        }
+        Button("任务与历史", systemImage: "list.bullet.clipboard") {
+          if row.turns.isEmpty { store.taskTools = true } else { store.history = true }
+        }
+        .labelStyle(.iconOnly)
+        .help("历史与产物  ⌘F")
+        .contextMenu {
+          Button("历史与产物  ⌘F") { store.history = true }.disabled(row.turns.isEmpty)
+          Button("任务工具中心") { store.taskTools = true }
+        }
+        if !store.inspector {
+          Button("打开右栏", systemImage: "sidebar.right") { store.toggleInspector() }
+            .labelStyle(.iconOnly)
+            .help("打开右栏  ⌥⌘I")
+        }
+      }
+      .buttonStyle(.borderless)
+      .foregroundStyle(.secondary)
     }.font(.body)
   }
+
+  private func exportMarkdown() {
+    let markdown = store.exportMarkdown(row)
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = (row.title.isEmpty ? "bls-work-chat" : row.title) + ".md"
+    if panel.runModal() == .OK, let url = panel.url {
+      do {
+        try markdown.write(to: url, atomically: true, encoding: .utf8)
+        store.showFeedback("已导出")
+      } catch {
+        store.error = error.localizedDescription
+      }
+    }
+  }
+
   private func reconnect(_ server: Server) {
     guard store.selected == row.id, !store.connecting.contains(server.id) else { return }
     failed = false

@@ -17,12 +17,23 @@ extension Workspace {
   var usesTaskSidebar: Bool { [.chat, .security, .automation].contains(page) }
   func navigate(_ destination: Destination) {
     creating = false
-    if page != destination { section = 0 }
-    page = destination
+    switch destination {
+    case .settings:
+      openSettings(.appearance)
+    case .memory:
+      openSettings(.memories)
+    case .permissions:
+      openSettings(.permissions)
+    case .mcp:
+      openSettings(.mcpConnections)
+    case .chat, .automation, .security:
+      if page != destination { section = 0 }
+      page = destination
+    }
   }
   func toggleSidebar() {
     if creating || !usesTaskSidebar {
-      navigate(.chat)
+      page = .chat
       sidebar = true
     } else {
       sidebar.toggle()
@@ -33,7 +44,7 @@ extension Workspace {
   }
   func renameTask(_ id: String, initial: String, text: String) {
     let value = String(text.prefix(80)).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard value != initial, let row = chats.first(where: { $0.id == id }), !row.isDemo else {
+    guard value != initial, let row = chats.first(where: { $0.id == id }) else {
       return
     }
     edit(id) { target in
@@ -41,30 +52,90 @@ extension Workspace {
       target.title = value.isEmpty ? row.defaultTitle : value
     }
   }
+  func promptRename(_ row: ExtremeWorkspace) {
+    guard let window = messageWindow ?? NSApp.keyWindow else { return }
+    let alert = NSAlert()
+    alert.messageText = "重命名对话"
+    alert.informativeText = "留空则恢复为首条消息标题。"
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 290, height: 24))
+    field.stringValue = row.renameText
+    field.placeholderString = row.defaultTitle
+    alert.accessoryView = field
+    alert.addButton(withTitle: "保存")
+    alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+    alert.window.initialFirstResponder = field
+    perform {
+      guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+      self.renameTask(row.id, initial: row.renameText, text: field.stringValue)
+    }
+  }
+  func forkLatest(_ row: ExtremeWorkspace) {
+    guard let target = row.turns.last(where: { !$0.active }) else {
+      error = "当前对话还没有已完成的轮次可供分叉。"
+      return
+    }
+    let previous = chats.first(where: { $0.id == row.id })?.turns.prefix(while: { $0.id != target.id }) ?? []
+    let all = Array(previous) + [target]
+    let copies = all.map { entry -> Turn in
+      var copy = entry
+      copy.id = UUID().uuidString
+      copy.archived = true
+      if copy.active { copy.status = "interrupted" }
+      return copy
+    }
+    let branch = ExtremeWorkspace(
+      title: row.title + " · 分叉", serverId: row.serverId, turns: copies,
+      database: row.database, preference: row.preference, modelChoice: row.modelChoice)
+    chats.insert(branch, at: 0)
+    choose(branch.id)
+    save(branch.id)
+    showFeedback("已创建分叉对话")
+  }
+  func exportMarkdown(_ row: ExtremeWorkspace) -> String {
+    let header = [
+      "# \(row.title.isEmpty ? "BLS Work 对话" : row.title)",
+      "目标：\(servers.first(where: { $0.id == row.serverId })?.name ?? row.database?.name ?? row.serverId)",
+    ]
+    let body = row.turns.flatMap { turn -> [String] in
+      var lines = ["## 提问\n\n" + turn.prompt]
+      let answer = turn.displayAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !answer.isEmpty { lines.append("### 回复\n\n" + answer) }
+      return lines
+    }
+    return (header + body).joined(separator: "\n\n---\n\n")
+  }
+  func showFeedback(_ text: String) {
+    let nonce = UUID()
+    copiedInChat = (selected, nonce)
+    feedbackLabel = text
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(1400))
+      if self?.copiedInChat?.nonce == nonce {
+        self?.copiedInChat = nil
+        self?.feedbackLabel = nil
+      }
+    }
+  }
 }
 
 struct WorkSettingsMenu: View {
   let store: Workspace
   var body: some View {
-    Menu {
-      Button("设置", systemImage: "gearshape") { store.navigate(.settings) }
-      ForEach([Destination.memory, .permissions, .mcp, .automation, .security]) { p in
-        Button(p.rawValue, systemImage: p.symbol) { store.navigate(p) }
-      }
-      Divider()
-      Button("导入旧版 Work 对话…", systemImage: "square.and.arrow.down") {
-        store.importingHistory = true
-      }
-      Button("体验对话演示", systemImage: "play.circle") { store.startDemo() }
-      Button("体验服务卡片", systemImage: "server.rack") { store.startServiceDemo() }
-      if store.page != .chat {
-        Button("返回对话", systemImage: "chevron.left") { store.navigate(.chat) }
-      }
+    Button {
+      store.openSettings()
     } label: {
-      Label("设置", systemImage: "gearshape")
-    }.menuStyle(.borderlessButton).frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 10).frame(minHeight: 28).help("设置与管理")
-      .accessibilityIdentifier("work.settings")
+      HStack(spacing: 8) {
+        Label("设置", systemImage: "gearshape")
+        Spacer()
+        Text("⌘,").font(.caption.monospaced()).foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 10)
+      .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help("设置与管理  ⌘,")
+    .accessibilityIdentifier("work.settings")
   }
 }
 
@@ -80,19 +151,15 @@ struct TaskSidebar: View {
   @State private var hovered: String?
   var saved: Set<String> { (try? JSONDecoder().decode(Set<String>.self, from: folded)) ?? [] }
   var groups: [String] {
-    var keys = store.servers.map(\.id) + store.databaseList.map { "database-" + $0["id"].text }
-    keys.insert("local-walkthrough", at: 0)
+    let keys = store.servers.map(\.id) + store.databaseList.map { "database-" + $0["id"].text }
     let extra = Set(store.chats.map { groupKey($0) }).subtracting(keys)
     return keys + extra.sorted()
   }
   func groupKey(_ row: ExtremeWorkspace) -> String {
-    row.isDemo
-      ? "local-walkthrough"
-      : row.database.map { "database-" + $0.id }
-        ?? (store.servers.contains { $0.id == row.serverId } ? row.serverId : "unlinked")
+    row.database.map { "database-" + $0.id }
+      ?? (store.servers.contains { $0.id == row.serverId } ? row.serverId : "unlinked")
   }
   func name(_ row: ExtremeWorkspace) -> String {
-    if row.isDemo { return "本地演示" }
     if let db = row.database { return db.name }
     guard let s = store.servers.first(where: { $0.id == row.serverId }) else { return "未关联服务器" }
     return store.servers.filter { $0.name == s.name }.count > 1 ? s.name + " · " + s.host : s.name
@@ -110,42 +177,139 @@ struct TaskSidebar: View {
     guard let row = store.chats.first(where: { $0.id == store.blockedDelete }) else { return false }
     return store.deletionBlocked(row)
   }
+  private func matchesSidebarFilter(_ row: ExtremeWorkspace) -> Bool {
+    switch store.sidebarFilter {
+    case .all: return true
+    case .running: return store.matches(row, filter: "执行中")
+    case .attention: return store.matches(row, filter: "待关注")
+    case .unread: return store.matches(row, filter: "未读")
+    }
+  }
+
   var body: some View {
-    let ordered = store.chats.sorted { $0.updatedAt > $1.updatedAt }
+    let ordered = store.chats.sorted { $0.updatedAt > $1.updatedAt }.filter(matchesSidebarFilter)
     let grouped = Dictionary(grouping: ordered.filter { !$0.pinned }, by: groupKey)
-    VStack(alignment: .leading) {
-      VStack(alignment: .leading) {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Text("BLS Work").font(.headline.weight(.semibold))
+        Spacer()
+        Menu {
+          Picker("筛选对话", selection: $store.sidebarFilter) {
+            ForEach(SidebarFilter.allCases) { mode in
+              Text(mode.rawValue).tag(mode)
+            }
+          }.pickerStyle(.inline)
+        } label: {
+          Image(
+            systemName: store.sidebarFilter == .all
+              ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
+          )
+          .foregroundStyle(store.sidebarFilter == .all ? .secondary : Color.accentColor)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("筛选对话列表")
+        .accessibilityLabel("筛选对话列表")
+      }
+      .padding(.horizontal, 12)
+      .padding(.top, 2)
+
+      // Prominent Spotlight search bar at top of sidebar
+      Button {
+        store.search = true
+      } label: {
+        HStack(spacing: 7) {
+          Image(systemName: "magnifyingglass")
+            .foregroundStyle(Color.accentColor)
+            .font(.system(size: 12, weight: .semibold))
+          Text("搜索对话、服务器…")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+          Spacer(minLength: 4)
+          Text("⌘K")
+            .font(.caption2.monospaced())
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(
+          RoundedRectangle(cornerRadius: 8)
+            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 8)
+            .stroke(Color.primary.opacity(0.11), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .padding(.horizontal, 10)
+      .help("全局搜索对话、服务器与设置  ⌘K")
+      .accessibilityIdentifier("work.sidebarSearch")
+
+      VStack(alignment: .leading, spacing: 2) {
         Button {
           store.creating = true
         } label: {
-          Label("新聊天", systemImage: "square.and.pencil").frame(
-            maxWidth: .infinity, alignment: .leading
-          )
-          .contentShape(Rectangle())
-        }.controlSize(.large).help("新聊天  ⌘N").accessibilityIdentifier("work.newChat")
+          Label("新聊天", systemImage: "square.and.pencil")
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .padding(.horizontal, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("新聊天  ⌘N")
+        .accessibilityIdentifier("work.newChat")
         ForEach([Destination.automation, .security]) { page in
+          let count = page == .automation ? store.jobs.count : store.security["watches"].list.count
           Button {
             store.navigate(page)
           } label: {
             HStack {
               Label(page.rawValue, systemImage: page.symbol)
               Spacer()
-              if store.page == page { Image(systemName: "checkmark").accessibilityHidden(true) }
-              Text(
-                String(
-                  page == .automation ? store.jobs.count : store.security["watches"].list.count)
-              )
-              .monospacedDigit()
-            }.frame(minHeight: 28).contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityAddTraits(store.page == page ? .isSelected : [])
+              if count > 0 {
+                Text(String(count))
+                  .font(.caption)
+                  .monospacedDigit()
+                  .foregroundStyle(.secondary)
+              }
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 28)
+            .background(
+              RoundedRectangle(cornerRadius: 6)
+                .fill(store.page == page ? Color.primary.opacity(0.08) : Color.clear)
+            )
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(store.page == page ? .isSelected : [])
         }
-      }.padding(.horizontal, 10)
+      }.padding(.horizontal, 6)
+
+      if store.sidebarFilter != .all {
+        HStack {
+          Text("已筛选 · \(store.sidebarFilter.rawValue)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("查看全部") { store.sidebarFilter = .all }
+            .buttonStyle(.link)
+            .font(.caption)
+        }
+        .padding(.horizontal, 14)
+      }
+
       if blocked {
         HStack(alignment: .top) {
           Text("这条对话里还有任务在运行或等确认：先处理它（或点停止），再删除对话。").font(.callout)
           Button("关闭提示", systemImage: "xmark") { store.blockedDelete = nil }.labelStyle(.iconOnly)
             .buttonStyle(.borderless).help("关闭提示")
-        }.padding(6)
+        }.padding(8)
       }
       List(selection: taskSelection) {
         let pins = ordered.filter(\.pinned)
@@ -153,7 +317,7 @@ struct TaskSidebar: View {
           Section(isExpanded: expanded($hidePins)) {
             ForEach(pins) { item($0) }
           } header: {
-            Text("置顶").font(.body).foregroundStyle(.primary)
+            Text("置顶").font(.caption.weight(.medium)).foregroundStyle(.secondary)
           }
         }
         Section(isExpanded: expanded($hideTasks)) {
@@ -168,24 +332,33 @@ struct TaskSidebar: View {
             }
           }
         } header: {
-          Text("任务").font(.body).foregroundStyle(.primary)
+          Text("最近").font(.caption.weight(.medium)).foregroundStyle(.secondary)
         }
       }.listStyle(.sidebar).scrollContentBackground(.hidden)
         .accessibilityLabel("会话列表")
+        .overlay {
+          if ordered.isEmpty && store.sidebarFilter != .all {
+            VStack(spacing: 8) {
+              Text("当前筛选下没有对话").font(.callout).foregroundStyle(.secondary)
+              Button("查看全部") { store.sidebarFilter = .all }
+            }
+          }
+        }
         .onKeyPress(.return, phases: .down) { event in
-          guard event.modifiers.isEmpty, let row = focusedTask, !row.isDemo else { return .ignored }
+          guard event.modifiers.isEmpty, let row = focusedTask else { return .ignored }
           rename(row)
           return .handled
         }
         .onKeyPress(.delete, phases: .down) { event in
-          guard event.modifiers == .command, let row = focusedTask, !row.isDemo else {
+          guard event.modifiers == .command, let row = focusedTask else {
             return .ignored
           }
           store.remove([row])
           return .handled
         }
+      Divider().padding(.horizontal, 10)
       WorkSettingsMenu(store: store)
-    }.padding(.vertical, 10)
+    }.padding(.vertical, 8)
       .onChange(of: blocked) { _, b in if !b { store.blockedDelete = nil } }
       .onChange(of: store.selected) { _, _ in
         if let row = store.chat {
@@ -226,7 +399,7 @@ struct TaskSidebar: View {
         .onTapGesture { expanded.wrappedValue.toggle() }
       if store.connecting.contains(row.serverId) {
         ProgressView().controlSize(.small).accessibilityLabel("连接中")
-      } else if !row.isDemo && key != "unlinked" {
+      } else if key != "unlinked" {
         let action = row.database != nil ? "在此数据库新建任务" : "在此服务器新建任务"
         Button(action, systemImage: "plus") { store.newHere(row) }
           .buttonStyle(.borderless).labelStyle(.iconOnly).help(action).frame(
@@ -235,7 +408,6 @@ struct TaskSidebar: View {
     }
   }
   func rename(_ row: ExtremeWorkspace) {
-    guard !row.isDemo else { return }
     initial = row.renameText
     title = initial
     editing = row.id
@@ -290,51 +462,50 @@ struct TaskSidebar: View {
     }
   }
   @ViewBuilder func actions(_ row: ExtremeWorkspace) -> some View {
-    if row.isDemo {
-      Button("退出演示") { store.exitDemo() }
-    } else {
-      Button(row.pinned ? "取消置顶" : "置顶对话", systemImage: row.pinned ? "pin.slash" : "pin") {
-        store.edit(row.id) { $0.pinned.toggle() }
-      }
-      Button("重命名", systemImage: "pencil") { rename(row) }
-      Button("复制任务名称", systemImage: "doc.on.doc") { copyText(row.title) }
-      Divider()
-      if groupKey(row) != "unlinked" {
-        Button(
-          row.database == nil ? "在此服务器新建任务" : "在此数据库新建任务", systemImage: "plus.square.on.square"
-        ) { store.newHere(row) }
-      }
-      if row.database == nil {
-        Button("查看历史与产物", systemImage: "clock.arrow.circlepath") {
-          store.choose(row.id)
-          store.history = true
-        }
-      }
-      if row.id == store.selected {
-        Divider()
-        if row.database == nil {
-          Menu("输出偏好", systemImage: "doc.text") {
-            Picker(
-              "输出偏好",
-              selection: Binding(
-                get: {
-                  let value = row.preference ?? "自动"
-                  return ["自动", "简洁结论", "详细说明", "结构化结果"].first { $0.hasPrefix(value) } ?? value
-                }, set: { value in store.edit(row.id) { $0.preference = value } })
-            ) {
-              ForEach(["自动", "简洁结论", "详细说明", "结构化结果"], id: \.self) { Text($0).tag($0) }
-            }.pickerStyle(.inline)
-          }
-        }
-        if !row.turns.isEmpty || !row.draft.isEmpty || store.uploads[row.id] != nil
-          || store.media[row.id]?.isEmpty == false
-        {
-          Button("清空对话与附件", systemImage: "xmark") { store.remove([row], clearOnly: true) }
-        }
-      }
-      Divider()
-      Button("删除对话", systemImage: "trash", role: .destructive) { store.remove([row]) }
+    Button(row.pinned ? "取消置顶" : "置顶对话", systemImage: row.pinned ? "pin.slash" : "pin") {
+      store.edit(row.id) { $0.pinned.toggle() }
     }
+    Button("重命名", systemImage: "pencil") { rename(row) }
+    Button("复制任务名称", systemImage: "doc.on.doc") {
+      copyText(row.title)
+      store.showFeedback("已复制")
+    }
+    Divider()
+    if groupKey(row) != "unlinked" {
+      Button(
+        row.database == nil ? "在此服务器新建任务" : "在此数据库新建任务", systemImage: "plus.square.on.square"
+      ) { store.newHere(row) }
+    }
+    if row.database == nil {
+      Button("查看历史与产物", systemImage: "clock.arrow.circlepath") {
+        store.choose(row.id)
+        store.history = true
+      }
+    }
+    if row.id == store.selected {
+      Divider()
+      if row.database == nil {
+        Menu("输出偏好", systemImage: "doc.text") {
+          Picker(
+            "输出偏好",
+            selection: Binding(
+              get: {
+                let value = row.preference ?? "自动"
+                return ["自动", "简洁结论", "详细说明", "结构化结果"].first { $0.hasPrefix(value) } ?? value
+              }, set: { value in store.edit(row.id) { $0.preference = value } })
+          ) {
+            ForEach(["自动", "简洁结论", "详细说明", "结构化结果"], id: \.self) { Text($0).tag($0) }
+          }.pickerStyle(.inline)
+        }
+      }
+      if !row.turns.isEmpty || !row.draft.isEmpty || store.uploads[row.id] != nil
+        || store.media[row.id]?.isEmpty == false
+      {
+        Button("清空对话与附件", systemImage: "xmark") { store.remove([row], clearOnly: true) }
+      }
+    }
+    Divider()
+    Button("删除对话", systemImage: "trash", role: .destructive) { store.remove([row]) }
   }
 }
 
@@ -359,9 +530,7 @@ extension Workspace {
     }
     if row.queue.contains(where: { $0.error != nil }) { return "发送失败" }
     if row.current?.status == "failed" { return "失败" }
-    if row.current?.status == "interrupted", sessions[row.serverId] == nil, row.database == nil,
-      !row.isDemo
-    {
+    if row.current?.status == "interrupted", sessions[row.serverId] == nil, row.database == nil {
       return "连接中断"
     }
     return nil

@@ -29,9 +29,7 @@ final class TranscriptView: NSTextView {
       let tail = NSMaxRange(line) - 2
       if tail >= line.location,
         let key = storage.attribute(.link, at: tail, effectiveRange: nil) as? String,
-        key.hasPrefix("work:step"),
-        storage.attribute(.foregroundColor, at: tail, effectiveRange: nil) as? NSColor
-          == NSColor.clear
+        key.hasPrefix("work:step")
       {
         next = NSRange(location: tail, length: 1)
       }
@@ -42,7 +40,7 @@ final class TranscriptView: NSTextView {
     }
     if let next {
       manager.addTemporaryAttribute(
-        .foregroundColor, value: WorkChatColor.muted, forCharacterRange: next)
+        .foregroundColor, value: NSColor.labelColor, forCharacterRange: next)
     }
     highlightedArrow = next
   }
@@ -59,14 +57,16 @@ final class TranscriptView: NSTextView {
       stamp.textColor = .secondaryLabelColor
       bar.addArrangedSubview(stamp)
     }
-    for (i, action) in [("doc.on.doc", "复制"), forPrompt ? ("pencil", "编辑") : ("text.quote", "引用")]
-      .enumerated()
-    {
-      guard let icon = NSImage(systemSymbolName: action.0, accessibilityDescription: action.1)
+    let items: [(String, String, Int)] =
+      forPrompt
+      ? [("doc.on.doc", "复制", 0), ("pencil", "编辑", 1), ("arrow.clockwise", "重发", 2)]
+      : [("doc.on.doc", "复制", 3), ("text.quote", "引用", 4)]
+    for (iconName, title, tag) in items {
+      guard let icon = NSImage(systemSymbolName: iconName, accessibilityDescription: title)
       else { continue }
       let button = NSButton(image: icon, target: self, action: #selector(performPrompt(_:)))
-      button.tag = (forPrompt ? 0 : 2) + i
-      button.toolTip = action.1
+      button.tag = tag
+      button.toolTip = title
       button.isBordered = false
       button.contentTintColor = .secondaryLabelColor
       button.widthAnchor.constraint(equalToConstant: 22).isActive = true
@@ -155,11 +155,15 @@ final class TranscriptView: NSTextView {
     super.mouseExited(with: event)
   }
   @objc private func performPrompt(_ sender: NSButton) {
-    guard let turn = sender.tag < 2 ? hovered : hoveredReply else { return }
+    guard let turn = sender.tag < 3 ? hovered : hoveredReply else { return }
     switch sender.tag {
     case 0: store?.copyInChat(turn.prompt)
     case 1: store?.editPrompt(turn.prompt)
-    case 2: store?.copyInChat(turn.displayAnswer)
+    case 2:
+      if !turn.active && turn.deployment != true && store?.chat?.database == nil {
+        store?.submit(override: turn.prompt)
+      }
+    case 3: store?.copyInChat(turn.displayAnswer)
     default:
       store?.reference(
         TextReference(id: "quote:" + turn.id, kind: "引用文本", text: turn.displayAnswer))
@@ -187,12 +191,79 @@ final class TranscriptView: NSTextView {
     if let manager = layoutManager, let container = textContainer, let storage = textStorage {
       let origin = textContainerOrigin
       let visible = manager.glyphRange(
-        forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -12, dy: -8),
+        forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -16, dy: -16),
         in: container)
       let chars = manager.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
+      drawRichDecorations(in: chars, storage: storage, manager: manager, container: container)
       drawEmptyCells(in: chars, storage: storage, manager: manager)
     }
     super.draw(dirtyRect)
+  }
+
+  private func drawRichDecorations(
+    in range: NSRange, storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer
+  ) {
+    manager.ensureLayout(for: container)
+    let origin = textContainerOrigin
+    let colLeft = origin.x + container.lineFragmentPadding
+    let colWidth = max(40, container.containerSize.width - 2 * container.lineFragmentPadding)
+
+    // 1. Code block rounded cards
+    storage.enumerateAttribute(.workCodeBlock, in: range) { mark, chars, _ in
+      guard mark != nil else { return }
+      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+      guard !rect.isEmpty else { return }
+      let topPad =
+        (storage.attribute(.paragraphStyle, at: chars.location, effectiveRange: nil)
+          as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+      let trimTop = max(0, topPad - 5)
+      let box = NSRect(
+        x: colLeft, y: rect.minY + origin.y + trimTop, width: colWidth,
+        height: max(24, rect.height - trimTop + 2))
+      let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+      WorkChatColor.codeFill.setFill()
+      path.fill()
+      WorkChatColor.bubbleBorder.setStroke()
+      path.lineWidth = 1
+      path.stroke()
+    }
+
+    // 2. Blockquote vertical bars
+    storage.enumerateAttribute(.workQuoteBar, in: range) { mark, chars, _ in
+      guard mark != nil else { return }
+      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+      guard !rect.isEmpty else { return }
+      let topPad =
+        (storage.attribute(.paragraphStyle, at: chars.location, effectiveRange: nil)
+          as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+      let bar = NSRect(
+        x: colLeft + 4, y: rect.minY + origin.y + topPad + 2, width: 2.5,
+        height: max(8, rect.height - topPad - 4))
+      WorkChatColor.quoteBar.setFill()
+      NSBezierPath(roundedRect: bar, xRadius: 1.25, yRadius: 1.25).fill()
+    }
+
+    // 3. Inline code & Antigravity file pills
+    storage.enumerateAttribute(.workInlineCode, in: range) { mark, chars, _ in
+      guard mark != nil else { return }
+      let isFile = storage.attribute(.workFilePill, at: chars.location, effectiveRange: nil) != nil
+      let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      manager.enumerateEnclosingRects(
+        forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+        in: container
+      ) { rect, _ in
+        guard !rect.isEmpty else { return }
+        let pill = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -3.5, dy: -1)
+        let path = NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5)
+        (isFile ? WorkChatColor.pillAccent : WorkChatColor.inlineCodeFill).setFill()
+        path.fill()
+      }
+    }
   }
 }
 
@@ -285,6 +356,16 @@ struct Transcript: NSViewRepresentable {
       } else if key.hasPrefix("work:step") {
         if !expanded.insert(key).inserted { expanded.remove(key) }
         render(force: true)
+      } else if key.hasPrefix("work:file-") {
+        let raw = String(key.dropFirst("work:file-".count))
+        let path = raw.components(separatedBy: "#L").first?.components(separatedBy: ":").first ?? raw
+        if let store, let session = store.session, path.hasPrefix("/") {
+          store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
+          store.inspect(.files)
+        } else {
+          copyText(path)
+          store?.showFeedback("已复制路径")
+        }
       } else if let url = URL(string: key), ["http", "https"].contains(url.scheme?.lowercased()) {
         guard let store, url.host != nil, url.user == nil, url.password == nil else { return true }
         store.browserURLs[store.selected] = url
@@ -337,7 +418,7 @@ struct Transcript: NSViewRepresentable {
       let token =
         "\(visibleTurns.count)/\(available)/\(margin)/\(size)/\(showInternal)/\(dark)"
         + visibleTurns.map {
-          "\($0.id)\($0.model ?? "")\($0.started ?? 0)/\($0.finished ?? 0)\($0.answer.hashValue)\($0.status)\($0.steps.compactMap{$0["state"]=="running" ? $0["stdout"].text.utf16.count+$0["stderr"].text.utf16.count:nil})\($0.steps.last?["state"].text ?? "")\($0.steps.count)\($0.notes?.count ?? 0)\($0.phase ?? "")\($0.plan?.serialized.hashValue ?? 0)\($0.services.count)/\($0.serviceGroups?.count ?? 0)"
+          "\($0.id)\($0.model ?? "")\($0.started ?? 0)/\($0.finished ?? 0)\($0.answer.hashValue)\($0.reasoning?.hashValue ?? 0)\($0.thinkingMs ?? 0)\($0.status)\($0.steps.compactMap{$0["state"]=="running" ? $0["stdout"].text.utf16.count+$0["stderr"].text.utf16.count:nil})\($0.steps.last?["state"].text ?? "")\($0.steps.count)\($0.notes?.count ?? 0)\($0.phase ?? "")\($0.plan?.serialized.hashValue ?? 0)\($0.services.count)/\($0.serviceGroups?.count ?? 0)"
         }.joined()
       let revisions = visibleTurns.map {
         TranscriptRevision(turn: $0, dbID: self.store?.dbReplies[$0.id]?.id)
@@ -442,7 +523,7 @@ struct Transcript: NSViewRepresentable {
             alert ? .systemOrange : secondary, extra: attr)
         }
         if !suffix.isEmpty { add(suffix, font, WorkChatColor.muted, extra: attr) }
-        add(expanded.contains(key) ? "   ⌄" : "   ›", small, .clear, extra: attr)
+        add(expanded.contains(key) ? "   ⌄" : "   ›", small, .tertiaryLabelColor, extra: attr)
         add("\n", small)
         doc.addAttribute(
           .paragraphStyle, value: style, range: NSRange(location: start, length: doc.length - start)
@@ -562,11 +643,9 @@ struct Transcript: NSViewRepresentable {
                 (language.isEmpty
                   ? "text" : language.shortened(to: max(38, available - 230), font: mono)) + "\t",
                 mono, .secondaryLabelColor)
-              if ["sql", "mysql", "postgres", "postgresql", "pgsql", "sqlite"].contains(language),
-                store?.isDemo != true
-              {
+              if ["sql", "mysql", "postgres", "postgresql", "pgsql", "sqlite"].contains(language) {
                 link("放入查询编辑器") {
-                  guard let store, !store.isDemo else { return }
+                  guard let store else { return }
                   store.dbSQL[store.selected] = code
                   store.inspect(.database)
                 }
@@ -592,9 +671,11 @@ struct Transcript: NSViewRepresentable {
               add(
                 code + "\n", mono,
                 extra: [
-                  .backgroundColor: NSColor.windowBackgroundColor,
                   .paragraphStyle: style,
                 ])
+              doc.addAttribute(
+                .workCodeBlock, value: true,
+                range: NSRange(location: start, length: doc.length - start))
               for (offset, extra) in [(blockStart, true), (doc.length - 1, false)] {
                 let lineRange = (doc.string as NSString).paragraphRange(
                   for: NSRange(location: offset, length: 1))
@@ -655,6 +736,31 @@ struct Transcript: NSViewRepresentable {
         var prose = ""
         let answer = turn.displayAnswer
         let failed = ["failed", "interrupted", "cancelled"].contains(turn.status)
+        if let reasoning = turn.reasoning?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !reasoning.isEmpty
+        {
+          let thinkKey = "work:step-think-" + turn.id
+          let sec = max(1, Int(((turn.thinkingMs ?? 1000) / 1000)))
+          let label =
+            turn.active && turn.answer.isEmpty && turn.steps.isEmpty
+            ? "正在思考 · \(sec) 秒"
+            : sec >= 60 ? "用时 \(sec / 60) 分钟 \(sec % 60) 秒" : "已思考 \(sec) 秒"
+          disclosure(
+            thinkKey, title: label, meta: "", elapsed: "", icon: "sparkles",
+            hint: "展开或收起思考过程", open: expanded.contains(thinkKey), first: true)
+          if expanded.contains(thinkKey) {
+            let thinkStyle = NSMutableParagraphStyle()
+            thinkStyle.firstLineHeadIndent = 22
+            thinkStyle.headIndent = 22
+            thinkStyle.minimumLineHeight = size * 1.55
+            thinkStyle.paragraphSpacing = 10
+            let tStart = doc.length
+            add(reasoning + "\n", small, .secondaryLabelColor, extra: [.paragraphStyle: thinkStyle])
+            doc.addAttribute(
+              .workQuoteBar, value: true,
+              range: NSRange(location: tStart, length: doc.length - tStart))
+          }
+        }
         let deciding = turn.id == turns.last?.id && decision != nil
         let blocks = turn.blocks(
           showInternal: showInternal, decision: deciding, result: store?.dbReplies[turn.id] != nil)
@@ -757,7 +863,21 @@ struct Transcript: NSViewRepresentable {
                     link("查看文件变更") { store?.showHistory(turn, tab: .changes) }
                     add("\n", small)
                   }
-
+                } else if state == "failed" {
+                  let reason = [step["stderr"].text, step["stdout"].text]
+                    .joined(separator: "\n")
+                    .split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .first { !$0.isEmpty } ?? ""
+                  if !reason.isEmpty {
+                    let rStyle = NSMutableParagraphStyle()
+                    rStyle.firstLineHeadIndent = (nested ? 42 : 24) + 18
+                    rStyle.headIndent = (nested ? 42 : 24) + 18
+                    rStyle.paragraphSpacing = 6
+                    add(
+                      String(reason.prefix(160)) + "\n", small, .systemRed,
+                      extra: [.paragraphStyle: rStyle])
+                  }
                 }
               }
             }

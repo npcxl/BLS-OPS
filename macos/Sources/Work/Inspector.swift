@@ -3,6 +3,7 @@ import SwiftUI
 import WebKit
 
 enum InspectorTab: String, CaseIterable, Identifiable {
+  case newTab = "新标签页"
   case sidechat = "侧边聊天"
   case terminal = "终端"
   case files = "文件"
@@ -38,16 +39,16 @@ struct Inspector: View {
                     .plain)
               }
               Spacer()
-              if let server = store.server, !store.isDemo, panel.selectedID == nil {
+              if let server = store.server, panel.selectedID == nil {
                 Button("连接服务器") { store.perform { _ = try await store.connect(server) } }
               }
             }.padding(9)
             ServiceInspector(store: store, panel: panel)
           }
-        } else if store.isDemo && store.selectedTab != .browser && store.selectedTab != .plan {
-          DemoInspector(store: store)
         } else {
           switch store.selectedTab {
+          case .newTab:
+            InspectorNewTab(store: store, instance: store.activePane).id(store.activePane.id)
           case .sidechat:
             if let thread = store.sideThreads[store.selected] {
               SideChat(store: store, owner: store.selected, thread: thread)
@@ -381,6 +382,7 @@ private struct IsolatedBrowser: NSViewRepresentable {
 extension InspectorTab {
   var symbol: String {
     switch self {
+    case .newTab: "plus"
     case .terminal: "terminal"
     case .files: "folder"
     case .changes: "doc.text"
@@ -388,7 +390,7 @@ extension InspectorTab {
     case .logs: "text.alignleft"
     case .plan: "list.bullet.clipboard"
     case .database: "cylinder"
-    case .sidechat: "bubble.left.and.bubble.right"
+    case .sidechat: "plus.bubble"
     case .services: "waveform.path.ecg"
     }
   }
@@ -396,59 +398,91 @@ extension InspectorTab {
 
 struct InspectorBar: View {
   @Bindable var store: Workspace
+  @State private var hoveredTab: InspectorInstance?
   var allowed: [InspectorTab] {
-    store.isDemo
-      ? [.plan, .changes, .services, .browser]
-      : store.chat?.database == nil ? InspectorTab.allCases : [.database, .sidechat, .browser]
-  }
-  var quick: [InspectorTab] {
-    let favorites: [InspectorTab] =
-      store.chat?.database == nil
-      ? [.services, .files, .terminal, .logs, .changes, .browser]
-      : [.database, .browser, .sidechat]
-    return favorites.filter { allowed.contains($0) && !tabs.map(\.kind).contains($0) }
+    store.chat?.database == nil
+      ? InspectorTab.allCases.filter { $0 != .newTab } : [.database, .sidechat, .browser]
   }
   var tabs: [InspectorInstance] { store.panes }
   func close(_ tab: InspectorInstance) { store.closePane(tab) }
-  func quickBar(_ count: Int) -> some View {
-    HStack(spacing: 10) {
-      ForEach(quick.prefix(count)) { tab in
-        Button(tab.rawValue, systemImage: tab.symbol) { store.inspect(tab) }.labelStyle(.iconOnly)
-          .help(tab.rawValue)
-      }
-    }.fixedSize().foregroundStyle(.secondary)
-  }
+
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 6) {
       ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 5) {
+          HStack(spacing: 4) {
             ForEach(tabs) { tab in
               let active = tab == store.activePane
-              HStack(spacing: 2) {
-                Toggle(isOn: Binding(get: { active }, set: { _ in store.selectPane(tab) })) {
-                  if active {
-                    Label(tab.kind.rawValue, systemImage: tab.kind.symbol).fixedSize()
-                  } else {
-                    Label(tab.kind.rawValue, systemImage: tab.kind.symbol).labelStyle(.iconOnly)
+              let showClose = active || hoveredTab == tab
+              HStack(spacing: 5) {
+                Button {
+                  store.selectPane(tab)
+                } label: {
+                  HStack(spacing: 5) {
+                    Image(systemName: tab.kind.symbol)
+                      .font(.system(size: 11, weight: .medium))
+                    Text(tab.kind.rawValue)
+                      .font(.callout.weight(active ? .medium : .regular))
+                      .lineLimit(1)
+                      .fixedSize()
                   }
-                }.toggleStyle(.button).buttonStyle(.automatic).help(tab.kind.rawValue)
-                if active {
-                  Button("关闭标签", systemImage: "xmark") { close(tab) }.labelStyle(.iconOnly)
-                    .help("关闭标签").frame(minWidth: 20, minHeight: 20)
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(active ? .primary : .secondary)
+                if showClose {
+                  Button("关闭标签", systemImage: "xmark") { close(tab) }
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+                    .help("关闭标签")
                 }
               }
+              .padding(.horizontal, 9)
+              .frame(height: 28)
+              .background(
+                RoundedRectangle(cornerRadius: 8)
+                  .fill(
+                    active
+                      ? Color(nsColor: .controlBackgroundColor)
+                      : (hoveredTab == tab ? Color.primary.opacity(0.05) : Color.clear))
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                  .stroke(active ? Color.primary.opacity(0.10) : Color.clear, lineWidth: 1)
+              )
+              .onHover { inside in hoveredTab = inside ? tab : (hoveredTab == tab ? nil : hoveredTab) }
               .contextMenu {
                 Button("关闭标签") { close(tab) }
-                Button("关闭其他标签") {
-                  store.closePane(tab, others: true)
+                Button("关闭其他标签") { store.closePane(tab, others: true) }
+                Divider()
+                ForEach(allowed) { tool in
+                  Button("打开 " + tool.rawValue, systemImage: tool.symbol) { store.inspect(tool) }
                 }
-              }.id(tab)
+              }
+              .id(tab)
             }
           }
-        }.frame(minWidth: 84).onChange(of: store.activePane) { _, tab in proxy.scrollTo(tab) }
+          .padding(.vertical, 4)
+        }
+        .frame(minWidth: 64)
+        .onChange(of: store.activePane) { _, tab in proxy.scrollTo(tab) }
       }
-      Menu {
+
+      Button {
+        store.openNewTab()
+      } label: {
+        Image(systemName: "plus")
+          .font(.system(size: 13, weight: .medium))
+          .frame(width: 26, height: 26)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.borderless)
+      .foregroundStyle(.secondary)
+      .help("新建标签页")
+      .contextMenu {
         ForEach(allowed) { tab in
           Button(tab.rawValue, systemImage: tab.symbol) {
             if [.browser, .terminal, .files, .logs].contains(tab) {
@@ -458,26 +492,29 @@ struct InspectorBar: View {
             }
           }
         }
-      } label: {
-        Label("添加工具", systemImage: "plus").labelStyle(.iconOnly)
-      }.menuStyle(.borderlessButton).fixedSize().frame(minWidth: 28).help("添加工具")
-      if !quick.isEmpty {
-        ViewThatFits(in: .horizontal) {
-          quickBar(6)
-          quickBar(3)
-          quickBar(1)
-          Color.clear.frame(width: 0, height: 0)
-        }
       }
-      Button(
-        store.inspectorExpanded ? "还原" : "展开",
-        systemImage: store.inspectorExpanded
-          ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-      ) { store.inspectorExpanded.toggle() }.labelStyle(.iconOnly).help("切换展开")
-      Button("收起", systemImage: "sidebar.right") {
-        store.inspector = false
-        store.inspectorExpanded = false
-      }.labelStyle(.iconOnly).help("收起检查器")
-    }.buttonStyle(.borderless).padding(.horizontal, 8).frame(minHeight: 41)
+
+      Spacer(minLength: 4)
+
+      HStack(spacing: 6) {
+        Button(
+          store.inspectorExpanded ? "还原" : "展开",
+          systemImage: store.inspectorExpanded
+            ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        ) { store.inspectorExpanded.toggle() }
+          .labelStyle(.iconOnly)
+          .help(store.inspectorExpanded ? "还原分屏" : "展开右栏")
+        Button("收起", systemImage: "sidebar.right") {
+          store.inspector = false
+          store.inspectorExpanded = false
+        }
+          .labelStyle(.iconOnly)
+          .help("收起右栏  ⌥⌘I")
+      }
+      .foregroundStyle(.secondary)
+    }
+    .buttonStyle(.borderless)
+    .padding(.horizontal, 10)
+    .frame(minHeight: 42)
   }
 }

@@ -31,6 +31,34 @@ enum WorkChatColor {
     let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     return NSColor.controlAccentColor.withAlphaComponent(dark ? 0.24 : 0.11)
   }
+  static let bubbleFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return dark
+      ? NSColor(red: 0.13, green: 0.145, blue: 0.185, alpha: 1.0)
+      : NSColor(white: 0.975, alpha: 1.0)
+  }
+  static let bubbleBorder = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.labelColor.withAlphaComponent(dark ? 0.11 : 0.08)
+  }
+  static let codeFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return dark
+      ? NSColor(red: 0.11, green: 0.125, blue: 0.16, alpha: 1.0)
+      : NSColor(white: 0.965, alpha: 1.0)
+  }
+  static let inlineCodeFill = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.labelColor.withAlphaComponent(dark ? 0.13 : 0.06)
+  }
+  static let pillAccent = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.controlAccentColor.withAlphaComponent(dark ? 0.18 : 0.09)
+  }
+  static let quoteBar = NSColor(name: nil) { appearance in
+    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    return NSColor.controlAccentColor.withAlphaComponent(dark ? 0.50 : 0.42)
+  }
 }
 
 extension PromptPreview {

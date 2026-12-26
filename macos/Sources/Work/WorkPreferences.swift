@@ -145,7 +145,9 @@ struct WorkPreferences: View {
           }
           Stepper("正文字号 · \(size)", value: $size, in: 12...22)
           Toggle("新任务默认打开右栏", isOn: $newPane)
-          SettingsLink { Label("系统设置与 Touch ID", systemImage: "touchid") }
+          Button("打开设置与 Touch ID", systemImage: "touchid") {
+            store.openSettings(.appearance)
+          }
         }
       }.formStyle(.grouped)
     }
@@ -158,6 +160,7 @@ extension Binding where Value == Bool {
 struct Memories: View {
   let store: Workspace
   @Binding var adding: Bool
+  var sectionOverride: Int? = nil
   @State private var memories = [ExtremeMemory]()
   @State private var draft = ExtremeMemory()
   @State private var deleting: ExtremeMemory?
@@ -169,7 +172,7 @@ struct Memories: View {
   var editing: Bool { memories.contains { $0.id == draft.id } }
   var body: some View {
     Group {
-      if store.section == 1 {
+      if (sectionOverride ?? store.section) == 1 {
         Form {
           Toggle("在对话中使用长期记忆", isOn: $disabled.inverse)
           Toggle(

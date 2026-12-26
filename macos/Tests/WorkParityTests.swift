@@ -126,7 +126,7 @@ import XCTest
     XCTAssertEqual(selection.selected, .changes)
     let store = Workspace()
     let turn = Turn(prompt: "检查服务", status: "waiting")
-    let row = ExtremeWorkspace(id: "local-walkthrough", title: "对话", serverId: "srv", turns: [turn])
+    let row = ExtremeWorkspace(title: "对话", serverId: "srv", turns: [turn])
     store.chats = [row, ExtremeWorkspace(title: "其他", serverId: "other")]
     store.selected = row.id
     store.reference(TextReference(kind: "引用文本", text: "引用"))
@@ -389,18 +389,26 @@ extension WorkParityTests {
     turn.steps[1] = .object(["tool": "parallel_readonly_agents", "elapsedMs": 7000])
     XCTAssertEqual(phase.elapsed(turn), "8 秒")
     let store = Workspace()
-    store.startDemo()
-    let old = try XCTUnwrap(store.snapshot)
-    let original = try XCTUnwrap(old.pendingQuestion)
-    var question = original.object
-    question["deadline"] = 1
-    var snapshot = try JSON.encode(old).object
-    snapshot["pendingQuestion"] = .object(question)
-    store.snapshots[old.taskId] = try JSON.object(snapshot).decode(AgentSnapshot.self)
+    let turn = Turn(prompt: "清理日志", status: "waiting")
+    let row = ExtremeWorkspace(title: "清理日志", serverId: "srv", turns: [turn])
+    store.chats = [row]
+    store.selected = row.id
+    let original: JSON = .object([
+      "questionId": "q-expired",
+      "question": "选择保留天数",
+      "deadline": 1,
+      "options": .array([.object(["id": "30", "label": "30 天"])]),
+    ])
+    store.snapshots[turn.id] = AgentSnapshot(
+      taskId: turn.id, status: "waiting", content: "", cwd: "", server: "srv", sessionId: "",
+      updatedAt: 1, error: nil, steps: [], pendingApproval: nil, pendingQuestion: original,
+      plan: nil, context: nil, serviceLists: nil, outcome: nil, model: nil, runtimePhase: nil)
     store.decide("answer", ["questionId": original["questionId"], "custom": "过期回答"])
     XCTAssertEqual(store.snapshot?.pendingQuestion?["questionId"], original["questionId"])
     XCTAssertTrue(store.chat?.current?.notes?.isEmpty ?? true)
-    store.discardDemo()
+    store.chats = []
+    store.selected = ""
+    store.snapshots = [:]
   }
 }
 

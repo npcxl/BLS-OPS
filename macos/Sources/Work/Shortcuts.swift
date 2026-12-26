@@ -19,7 +19,6 @@ enum WorkCommand: String, CaseIterable {
   @MainActor static func suggestions(_ row: ExtremeWorkspace?) -> [String] {
     allCases.filter {
       if row?.database != nil && [.logs, .diff].contains($0) { return false }
-      if row?.isDemo == true && [.clear, .diff].contains($0) { return false }
       if row?.current?.active == true && [.clear, .new].contains($0) { return false }
       if $0 == .clear && row?.turns.isEmpty != false { return false }
       return true
@@ -30,10 +29,10 @@ enum WorkCommand: String, CaseIterable {
     case .inspect, .logs:
       return String(label(store.chat?.database).dropFirst(rawValue.count + 3)) + " "
     case .diff: store.inspect(.changes)
-    case .permissions: store.page = .permissions
-    case .mcp: store.page = .mcp
+    case .permissions: store.openSettings(.permissions)
+    case .mcp: store.openSettings(.mcpConnections)
     case .clear:
-      if let row = store.chat, !row.isDemo, row.current?.active != true {
+      if let row = store.chat, row.current?.active != true {
         store.remove([row], clearOnly: true)
       }
     case .new: store.creating = true
@@ -57,7 +56,7 @@ extension Workspace {
       return "等待确认或回答，暂不能补充"
     }
     if row.database != nil || row.current?.deployment == true { return "当前任务仅支持排队" }
-    if !row.isDemo, sessions[row.serverId] == nil,
+    if sessions[row.serverId] == nil,
       servers.contains(where: { $0.id == row.serverId })
     {
       return "服务器连接已断开，请重连后再补充"

@@ -98,9 +98,19 @@ struct ComposerTray: View {
             Button("计划说明", systemImage: "info.circle") { store.showHistory(current, tab: .plan) }
               .labelStyle(.iconOnly).help("计划说明")
           }
-        }.frame(height: 40)
-      }.padding(.horizontal, 4)
-        .onChange(of: row.current?.id) { _, _ in store.trayStates[row.id]?.open[.plan] = nil }
+        }.frame(height: 38)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .background(
+        RoundedRectangle(cornerRadius: 12)
+          .fill(Color.primary.opacity(0.03))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 12)
+          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+      )
+      .onChange(of: row.current?.id) { _, _ in store.trayStates[row.id]?.open[.plan] = nil }
     }
   }
 }
@@ -109,7 +119,7 @@ extension Workspace {
     guard selected == row.id, let entry = row.queue.first, !loading.contains(row.id),
       queueEditing[row.id] == nil
     else { return }
-    if !row.isDemo, row.database == nil, sessions[row.serverId] == nil {
+    if row.database == nil, sessions[row.serverId] == nil {
       error = "服务器连接已断开，请重新连接后核对待发消息。"
       return
     }

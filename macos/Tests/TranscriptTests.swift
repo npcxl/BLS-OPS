@@ -36,10 +36,84 @@ import XCTest
     try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(
       to: URL(fileURLWithPath: dir).appending(path: name + ".png"))
   }
+  func seedQuestionDemo(_ store: Workspace) {
+    let srv = Server(
+      id: "srv-1", name: "prod-web-01", host: "127.0.0.1", username: "ops", port: 22,
+      credential_id: nil)
+    let turn = Turn(
+      prompt: "检查服务器磁盘与归档日志", answer: "已扫描日志目录，准备整理过期日志。", status: "waiting")
+    let row = ExtremeWorkspace(title: "日志清理", serverId: srv.id, turns: [turn])
+    let question: JSON = .object([
+      "questionId": "q-logs",
+      "question": "日志保留多少天？",
+      "multiple": false,
+      "options": .array([
+        .object(["id": "7", "label": "7 天", "description": "仅保留近一周日志"]),
+        .object(["id": "14", "label": "14 天", "description": "保留两周排查记录"]),
+        .object(["id": "30", "label": "30 天", "description": "保留整月归档日志"]),
+      ]),
+    ])
+    store.servers = [srv]
+    store.chats = [row]
+    store.selected = row.id
+    store.running = [turn.id]
+    store.snapshots[turn.id] = AgentSnapshot(
+      taskId: turn.id, status: "waiting", content: turn.answer, cwd: "/var/log", server: srv.id,
+      sessionId: "", updatedAt: 1, error: nil, steps: [], pendingApproval: nil,
+      pendingQuestion: question, plan: nil, context: nil, serviceLists: nil, outcome: nil,
+      model: nil, runtimePhase: nil)
+  }
+  func seedServiceDemo(_ store: Workspace) {
+    let srv = Server(
+      id: "srv-1", name: "prod-web-01", host: "127.0.0.1", username: "ops", port: 22,
+      credential_id: nil)
+    let names = [
+      ("sample-1", "orbit-worker.service", "failed", "已停止"),
+      ("sample-2", "nginx.service", "running", "运行中"),
+      ("sample-3", "caddy.service", "running", "运行中"),
+      ("sample-4", "redis.service", "running", "运行中"),
+      ("sample-5", "postgres.service", "running", "运行中"),
+      ("sample-6", "node-exporter.service", "running", "运行中"),
+      ("sample-7", "promtail.service", "running", "运行中"),
+      ("sample-8", "worker-api.service", "running", "运行中"),
+      ("sample-9", "cron.service", "running", "运行中"),
+    ]
+    let items: [JSON] = names.map { id, name, status, statusText in
+      .object([
+        "serviceId": .string(id), "name": .string(name), "serverId": .string(srv.id),
+        "serverName": .string(srv.name), "kind": "systemd", "status": .string(status),
+        "statusText": .string(statusText), "managedLabel": "systemd · /etc/systemd/system",
+        "actions": .array([
+          .object([
+            "action": "restart", "enabled": .bool(id == "sample-1"),
+            "disabledReason": .string(id == "sample-1" ? "" : "只读保护"),
+          ])
+        ]),
+      ])
+    }
+    let summary = "巡检摘要：\n\n" + (1...12).map { "- 第 \($0) 项服务单元配置与端口监听已核对完成。" }.joined(separator: "\n")
+    let turn = Turn(
+      prompt: "检查服务器当前运行的所有托管服务\n统计 systemd 单元、异常服务和监听端口\n并给出下一步处理建议",
+      steps: [
+        .object([
+          "tool": "run_shell", "summary": "列出系统服务与监听端口",
+          "command": "systemctl list-units --type=service", "state": "success", "elapsedMs": 420,
+        ])
+      ],
+      answer: summary, status: "success", services: items,
+      serviceGroups: [
+        ServiceGroup(
+          id: "svc-demo", title: "托管服务", server: srv.name, count: items.count, after: 1)
+      ])
+    let row = ExtremeWorkspace(title: "服务巡检", serverId: srv.id, turns: [turn])
+    store.servers = [srv]
+    store.chats = [row]
+    store.selected = row.id
+  }
   func testInlineQuestionLeavesNoExtraCardHeight() async throws {
     let store = Workspace()
     store.ready = true
-    store.startDemo()
+    seedQuestionDemo(store)
     let w = window(store)
     defer { w.close() }
     try await settle(w)
@@ -54,7 +128,7 @@ import XCTest
     let store = Workspace()
     store.sidebar = true
     store.ready = true
-    store.startServiceDemo()
+    seedServiceDemo(store)
     let turn = try XCTUnwrap(store.chat?.current)
     let panel = store.panel(for: try XCTUnwrap(turn.serviceCards.first), turn: turn)
     let name = "TranscriptTests." + UUID().uuidString
@@ -133,7 +207,7 @@ import XCTest
   func testServiceSearchExpansionDetailsAndScroll() async throws {
     let store = Workspace()
     store.ready = true
-    store.startServiceDemo()
+    seedServiceDemo(store)
     let turn = try XCTUnwrap(store.chat?.current)
     let list = try XCTUnwrap(turn.serviceCards.first)
     let panel = store.panel(for: list, turn: turn)
@@ -182,7 +256,7 @@ import XCTest
   func testPreservePositionWhenStreamingResizingAndSwitching() async throws {
     let store = Workspace()
     store.ready = true
-    store.startDemo()
+    seedQuestionDemo(store)
     store.chats[0].turns = (0..<45).map { n in
       Turn(
         prompt: "第 \(n) 轮", answer: "这是第 \(n) 轮的结果。\n\n- 第一个步骤\n- 第二个步骤",
@@ -246,7 +320,7 @@ import XCTest
   }
   func testServiceEventSnapshotAndHistory() {
     let store = Workspace()
-    store.startServiceDemo()
+    seedServiceDemo(store)
     let id = store.chat!.current!.id
     store.running = [id]
     let list: JSON = .object([
@@ -311,7 +385,7 @@ extension TranscriptTests {
     let store = Workspace()
     store.sidebar = false
     store.ready = true
-    store.startServiceDemo()
+    seedServiceDemo(store)
     let name = "TranscriptTests." + UUID().uuidString
     let settings = try XCTUnwrap(UserDefaults(suiteName: name))
     settings.set(370, forKey: "work.paneWidth")

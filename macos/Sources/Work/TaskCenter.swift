@@ -109,7 +109,7 @@ struct WorkTaskCenter: View {
               Button("从此处分支") {
                 store.branch(at: turn)
                 dismiss()
-              }.disabled(turn.active || store.isDemo)
+              }.disabled(turn.active)
             }
           }
           if section == 3 {
@@ -191,7 +191,7 @@ struct WorkTaskCenter: View {
 }
 extension Workspace {
   func branch(at turn: Turn) {
-    guard let chat, !chat.isDemo, !turn.active,
+    guard let chat, !turn.active,
       let index = chat.turns.firstIndex(where: { $0.id == turn.id })
     else { return }
     let previous = chat.turns[...index].map { entry in
@@ -353,7 +353,7 @@ extension Workspace {
         guard snapshot != nil || turn.active else { return nil }
         let name =
           servers.first { $0.id == row.serverId }?.name ?? row.database?.name ?? snapshot?.server
-          ?? (row.isDemo ? "演示服务器" : row.serverId)
+          ?? row.serverId
         let group =
           row.serverId.isEmpty
           ? (snapshot.flatMap { $0.sessionId.isEmpty ? nil : $0.sessionId } ?? turn.id)

@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
   @AppStorage("appearance") var appearance = "system"
   var body: some Scene {
     Window("BLS Work", id: "work") {
-      WorkWindow(store: store)
+      WorkWindow(store: store, updates: updates)
         .preferredColorScheme(
           appearance == "system" ? nil : (appearance == "dark" ? .dark : .light)
         )
@@ -71,6 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       CommandGroup(after: .appInfo) {
         Button("检查更新…") { updates.check() }.disabled(!updates.configured)
       }
+      CommandGroup(replacing: .appSettings) {
+        Button("设置…") { store.openSettings() }.keyboardShortcut(",", modifiers: .command)
+          .disabled(!store.ready)
+      }
       CommandGroup(replacing: .newItem) {
         Button("新聊天") { store.creating = true }.keyboardShortcut("n").disabled(!store.ready)
         Button(store.sidebar ? "收起侧栏" : "展开会话列表") { store.toggleSidebar() }
@@ -78,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       }
     }
     Settings {
-      SettingsView(store: store).frame(width: 590, height: 470)
+      SettingsModalView(store: store, updates: updates, inScene: true)
         .preferredColorScheme(
           appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
     }
@@ -92,8 +96,8 @@ struct WorkCommandState: Equatable {
     store = workspace
     available =
       workspace.ready && !workspace.creating && !workspace.search && !workspace.history
-      && !workspace.taskTools && !workspace.importingHistory && workspace.review == nil
-      && workspace.composeReview == nil
+      && !workspace.taskTools && !workspace.importingHistory && !workspace.settingsOpen
+      && workspace.review == nil && workspace.composeReview == nil
     hasChat = workspace.chat != nil
     pinned = workspace.windowPinned
   }
@@ -114,21 +118,6 @@ extension Workspace {
     if inspector { inspector = false } else { selectPane(activePane) }
   }
 }
-private struct WorkAppearanceOptions: View {
-  var body: some View {
-    Text("跟随系统").tag("system")
-    Text("浅色").tag("light")
-    Text("深色").tag("dark")
-  }
-}
-private struct WorkLanguageOptions: View {
-  var body: some View {
-    Text("跟随界面").tag("auto")
-    Text("中文").tag("zh")
-    Text("English").tag("en")
-  }
-}
-
 struct Glass: NSViewRepresentable {
   let store: Workspace
   func makeNSView(context: Context) -> NSVisualEffectView {
@@ -146,20 +135,40 @@ struct Glass: NSViewRepresentable {
         w.titleVisibility = .hidden
         w.titlebarSeparatorStyle = .none
         w.isMovableByWindowBackground = true
+        if w.attachedSheet == nil, w.sheetParent == nil {
+          let targetLevel: NSWindow.Level = store.windowPinned ? .floating : .normal
+          if w.level != targetLevel { w.level = targetLevel }
+        }
       }
     }
   }
 }
+
 struct WorkWindow: View {
   @Bindable var store: Workspace
-  @AppStorage("appearance") private var appearance = "system"
-  @AppStorage("replyLanguage") private var language = "auto"
+  var updates: Updates? = nil
   private var sidebarControl: some ToolbarContent {
-    ToolbarItem(placement: .navigation) {
+    ToolbarItemGroup(placement: .navigation) {
       let name = store.usesTaskSidebar ? (store.sidebar ? "收起会话列表" : "展开会话列表") : "返回对话"
       Button(name, systemImage: store.usesTaskSidebar ? "sidebar.left" : "chevron.left") {
         store.toggleSidebar()
       }.labelStyle(.iconOnly).help(name)
+      if store.usesTaskSidebar {
+        Button("上一个对话", systemImage: "chevron.left") { store.goBack() }
+          .labelStyle(.iconOnly).disabled(!store.canGoBack).help("上一个对话")
+        Button("下一个对话", systemImage: "chevron.right") { store.goForward() }
+          .labelStyle(.iconOnly).disabled(!store.canGoForward).help("下一个对话")
+        if !store.sidebar {
+          Button {
+            store.search = true
+          } label: {
+            Label("全局搜索", systemImage: "magnifyingglass")
+          }
+          .help("全局搜索  ⌘K")
+          Button("新聊天", systemImage: "square.and.pencil") { store.creating = true }
+            .labelStyle(.iconOnly).help("新聊天  ⌘N")
+        }
+      }
     }
   }
   var body: some View {
@@ -182,6 +191,14 @@ struct WorkWindow: View {
           }
           .background(
             Color(nsColor: store.page == .chat ? .textBackgroundColor : .windowBackgroundColor))
+          .clipShape(RoundedRectangle(cornerRadius: 12))
+          .overlay(
+            RoundedRectangle(cornerRadius: 12)
+              .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+          )
+          .padding(.leading, store.sidebar ? 0 : 2)
+          .padding(.trailing, 6)
+          .padding(.bottom, 6)
         }
       } else if store.locked {
         Button("使用 Touch ID 解锁", systemImage: "touchid") { Task { await store.boot() } }
@@ -200,34 +217,9 @@ struct WorkWindow: View {
         sidebarControl
       }
       ToolbarItem(placement: .principal) { Spacer() }
-      ToolbarItemGroup(placement: .primaryAction) {
-        Button("全局搜索", systemImage: "magnifyingglass") { store.search = true }
-          .help("全局搜索  ⌘K").disabled(!store.ready || store.creating)
-        Menu("外观", systemImage: appearance == "dark" ? "moon" : "sun.max") {
-          Picker("外观", selection: $appearance) {
-            WorkAppearanceOptions()
-          }.pickerStyle(.inline)
-        }
-        .help("外观")
-        Menu("回复语言", systemImage: "character.bubble") {
-          Picker("回复语言", selection: $language) {
-            WorkLanguageOptions()
-          }.pickerStyle(.inline)
-        }
-        .help("回复语言")
-        Button(
-          store.windowPinned ? "取消置顶" : "窗口置顶", systemImage: store.windowPinned ? "pin.fill" : "pin"
-        ) {
-          store.togglePinnedWindow()
-        }.help(store.windowPinned ? "取消置顶" : "窗口置顶")
-        if store.chat != nil && !store.creating {
-          Button("切换右栏", systemImage: "sidebar.right") { store.toggleInspector() }
-            .help("切换右栏  ⌥⌘I")
-        }
-        Button("历史与产物", systemImage: "clock.arrow.circlepath") { store.history = true }
-          .help("历史与产物  ⌘F").disabled(
-            !store.ready || store.creating || store.chat == nil)
-      }
+    }
+    .sheet(isPresented: $store.settingsOpen) {
+      SettingsModalView(store: store, updates: updates)
     }
     .sheet(isPresented: $store.history) { HistoryPanel(store: store) }
     .sheet(isPresented: $store.search) { SearchView(store: store) }
@@ -247,43 +239,142 @@ struct SearchView: View {
   @Bindable var store: Workspace
   @State var query = ""
   @State var focus = false
-  var body: some View {
-    let chats = store.chats.filter { row in
-      matches(row.title) || row.turns.contains { matches($0.prompt) || matches($0.answer) }
-    }
-    let servers = store.servers.filter { matches($0.name) || matches($0.host) }
-    let destinations = Destination.allCases.filter { matches($0.rawValue) }
-    VStack {
-      WorkSearchField("搜索对话、服务器和工具", text: $query, focus: $focus, cancel: { store.search = false })
-        .onAppear { focus = true }
+  @State private var selection = 0
 
-      List {
-        ForEach(chats) { row in
-          Button(row.title, systemImage: "bubble.left") { store.choose(row.id) }
-        }
-        ForEach(servers) { s in
-          Button(s.name, systemImage: "server.rack") {
-            store.search = false
-            store.openHere(s)
+  private enum SearchResultKind {
+    case chat(ExtremeWorkspace)
+    case server(Server)
+    case database(JSON)
+    case page(Destination)
+    case setting(SettingsCategory)
+  }
+
+  private struct SearchItem: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let symbol: String
+    let kind: SearchResultKind
+  }
+
+  private var results: [SearchItem] {
+    var list = [SearchItem]()
+    for row in store.chats where matches(row.title)
+      || row.turns.contains(where: { matches($0.prompt) || matches($0.answer) })
+    {
+      let host = store.servers.first(where: { $0.id == row.serverId })?.name ?? row.database?.name ?? ""
+      list.append(
+        SearchItem(
+          id: "chat:" + row.id, title: row.title.isEmpty ? "新任务" : row.title,
+          subtitle: host.isEmpty ? "对话" : host, symbol: "bubble.left", kind: .chat(row)))
+    }
+    for s in store.servers where matches(s.name) || matches(s.host) || matches(s.username) {
+      list.append(
+        SearchItem(
+          id: "srv:" + s.id, title: s.name, subtitle: "\(s.username)@\(s.host):\(s.port)",
+          symbol: "server.rack", kind: .server(s)))
+    }
+    for db in store.databaseList
+    where matches(db["name"].text) || matches(db["engine"].text) {
+      list.append(
+        SearchItem(
+          id: "db:" + db["id"].text, title: db["name"].text,
+          subtitle: db["engine"].text.uppercased(), symbol: "cylinder", kind: .database(db)))
+    }
+    for p in [Destination.automation, .security] where matches(p.rawValue) {
+      list.append(
+        SearchItem(
+          id: "page:" + p.rawValue, title: p.rawValue, subtitle: "运维管理", symbol: p.symbol,
+          kind: .page(p)))
+    }
+    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      for cat in SettingsCategory.allCases where cat.matches(query) {
+        list.append(
+          SearchItem(
+            id: "set:" + cat.rawValue, title: cat.rawValue, subtitle: "设置", symbol: cat.symbol,
+            kind: .setting(cat)))
+      }
+    }
+    return list
+  }
+
+  private func activate(_ item: SearchItem) {
+    store.search = false
+    switch item.kind {
+    case .chat(let row): store.choose(row.id)
+    case .server(let s): store.openHere(s)
+    case .database(let db): store.newDatabaseChat(db)
+    case .page(let p): store.navigate(p)
+    case .setting(let cat): store.openSettings(cat)
+    }
+  }
+
+  var body: some View {
+    let items = results
+    VStack(spacing: 10) {
+      WorkSearchField(
+        "搜索对话、服务器、数据库和设置…", text: $query, focus: $focus,
+        submit: {
+          if items.indices.contains(selection) { activate(items[selection]) }
+        },
+        move: { delta in
+          if !items.isEmpty { selection = (selection + delta + items.count) % items.count }
+        },
+        cancel: { store.search = false }
+      )
+      .controlSize(.large)
+      .onAppear { focus = true }
+      .onChange(of: query) { _, _ in selection = 0 }
+
+      ScrollViewReader { proxy in
+        List(selection: Binding<String?>(
+          get: { items.indices.contains(selection) ? items[selection].id : nil },
+          set: { id in
+            if let id, let i = items.firstIndex(where: { $0.id == id }) {
+              selection = i
+              activate(items[i])
+            }
+          }
+        )) {
+          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            Button {
+              activate(item)
+            } label: {
+              HStack(spacing: 10) {
+                Image(systemName: item.symbol)
+                  .foregroundStyle(.secondary)
+                  .frame(width: 18)
+                Text(item.title).lineLimit(1)
+                Spacer()
+                Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+              }
+              .padding(.vertical, 3)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .tag(item.id)
+            .id(item.id)
+            .onHover { if $0 { selection = index } }
           }
         }
-        ForEach(destinations) { p in
-          Button(p.rawValue, systemImage: p.symbol) {
-            store.page = p
-            store.search = false
-          }
+        .listStyle(.inset)
+        .onChange(of: selection) { _, i in
+          if items.indices.contains(i) { proxy.scrollTo(items[i].id) }
         }
-      }.buttonStyle(.borderless)
         .overlay {
-          if !query.isEmpty && chats.isEmpty && servers.isEmpty && destinations.isEmpty {
+          if !query.isEmpty && items.isEmpty {
             ContentUnavailableView.search(text: query)
           }
         }
+      }
       HStack {
+        Text("↑↓ 选择 · ↩ 打开 · Esc 关闭").font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button("完成") { store.search = false }.keyboardShortcut(.cancelAction)
       }
-    }.padding().frame(width: 500, height: 360)
+    }
+    .padding(16)
+    .frame(width: 540, height: 400)
   }
   func matches(_ s: String) -> Bool { query.isEmpty || s.localizedCaseInsensitiveContains(query) }
 }

@@ -161,7 +161,7 @@ final class ServicePanel {
   }
   func value(_ item: JSON) -> JSON { checked[item["serviceId"].text] ?? item }
   func live(_ item: JSON, _ store: Workspace) -> Bool {
-    guard store.selectedChatMatches(key), !store.isDemo, let session = store.session else {
+    guard store.selectedChatMatches(key), let session = store.session else {
       return false
     }
     let originalID = item["serviceId"].text
@@ -174,7 +174,7 @@ final class ServicePanel {
       to: session, server: store.server?.id, workspace: key.owner)
   }
   func canVerify(_ item: JSON, _ store: Workspace) -> Bool {
-    store.selectedChatMatches(key) && !store.isDemo && store.session != nil
+    store.selectedChatMatches(key) && store.session != nil
       && item["serverId"].text == store.server?.id && !item["serverId"].text.isEmpty
       && (item["workspaceId"].text.isEmpty || item["workspaceId"].text == key.owner)
   }

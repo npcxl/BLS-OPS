@@ -1,5 +1,12 @@
 import AppKit
 
+extension NSAttributedString.Key {
+  static let workInlineCode = NSAttributedString.Key("BLSWork.inlineCode")
+  static let workCodeBlock = NSAttributedString.Key("BLSWork.codeBlock")
+  static let workQuoteBar = NSAttributedString.Key("BLSWork.quoteBar")
+  static let workFilePill = NSAttributedString.Key("BLSWork.filePill")
+}
+
 // Keep the rendered text in a single TextKit document, including list markers.
 @MainActor struct ReplyText {
   let size: CGFloat
@@ -79,8 +86,9 @@ import AppKit
         paragraph.headIndent = padding + size
       }
       native.append(NSAttributedString(string: "\n", attributes: [.font: normal]))
-      native.addAttribute(
-        .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: native.length))
+      let fullRange = NSRange(location: 0, length: native.length)
+      native.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
+      if quote { native.addAttribute(.workQuoteBar, value: true, range: fullRange) }
       result.append(native)
       blank = false
     }
@@ -125,8 +133,20 @@ import AppKit
         .font: font, .foregroundColor: quote ? WorkChatColor.muted : WorkChatColor.body,
       ]
       if intent?.contains(.code) == true {
+        let token = String(md[run.range].characters)
+        let isFileCitation =
+          token.range(
+            of: #"^(?:/[^\s]+|[^\s]+\.(?:swift|ts|tsx|js|rs|py|sh|conf|yaml|yml|json|toml|log|md|sql|env)(?::\d+|#L\d+)?)$"#,
+            options: .regularExpression) != nil
         attrs[.font] = code
-        attrs[.backgroundColor] = NSColor.windowBackgroundColor
+        attrs[.workInlineCode] = true
+        if isFileCitation {
+          attrs[.workFilePill] = true
+          if token.hasPrefix("/"), !token.contains("\0") {
+            attrs[.link] = "work:file-" + token
+            attrs[.foregroundColor] = NSColor.linkColor
+          }
+        }
       }
       if intent?.contains(.strikethrough) == true {
         attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue

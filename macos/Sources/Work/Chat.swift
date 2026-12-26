@@ -97,31 +97,97 @@ struct ChatView: View {
 
 struct Welcome: View {
   let store: Workspace
+
+  private var starters: [(title: String, prompt: String, symbol: String)] {
+    if let db = store.chat?.database {
+      if db.engine == "redis" {
+        return [
+          ("扫描 Redis 键", "扫描 Redis 键，匹配模式 *", "key"),
+          ("查看键分布", "检查键数量和过期时间分布", "chart.bar"),
+        ]
+      }
+      return [
+        ("查看数据库列表", "查看数据库列表", "cylinder"),
+        ("查看表与库结构", "列出当前数据库和表结构", "tablecells"),
+      ]
+    }
+    return [
+      ("巡检服务器", "巡检这台服务器当前负载、磁盘、内存和关键进程状态", "stethoscope"),
+      ("查看所有服务", "查看所有服务并展示经过核验的服务清单。", "server.rack"),
+      ("排查错误日志", "检查系统与常用服务最近的错误日志", "text.alignleft"),
+    ]
+  }
+
   var body: some View {
     GeometryReader { area in
       ScrollView {
-        VStack(spacing: 12) {
-          Text("下一步，交给超能。").font(.largeTitle.bold())
-          Text(
-            store.chat?.database != nil
-              ? "描述查询目标，核对语句后执行。"
-              : store.chat == nil ? "选择或添加一台服务器，开始你的第一个超能运维任务。" : "上传项目文件，或描述你想在这台服务器上完成的任务。"
-          ).foregroundStyle(.secondary)
+        VStack(spacing: 16) {
+          VStack(spacing: 8) {
+            Text("下一步，交给超能。").font(.largeTitle.weight(.semibold))
+            Text(
+              store.chat?.database != nil
+                ? "描述查询目标，核对语句后执行。"
+                : store.chat == nil
+                  ? "选择或添加一台服务器，开始你的第一个超能运维任务。"
+                  : "描述你想在 \(store.displayServer) 上完成的任务，或把文件拖到下方。"
+            )
+            .font(.body)
+            .foregroundStyle(.secondary)
+          }
+
           if store.chat == nil {
-            Button("新建任务", systemImage: "plus") { store.creating = true }.padding(.top, 4)
-          } else if let db = store.chat?.database {
-            Button(db.engine == "redis" ? "列出 Redis 键" : "查看数据库列表", systemImage: "cylinder") {
-              store.draft = db.engine == "redis" ? "扫描 Redis 键，匹配模式 *" : "查看数据库列表"
-            }
-            Button("打开查询编辑器") { store.inspect(.database) }
+            Button("新建任务", systemImage: "plus") { store.creating = true }
+              .buttonStyle(.borderedProminent)
+              .controlSize(.large)
+              .padding(.top, 4)
           } else {
-            Button("选择本机文件夹（可选）", systemImage: "folder.badge.plus") {
-              store.pickUpload(folder: true)
+            FlowChipLayout(spacing: 8, rowSpacing: 8) {
+              ForEach(starters, id: \.title) { item in
+                Button {
+                  store.draft = item.prompt
+                  store.focusInput()
+                } label: {
+                  Label(item.title, systemImage: item.symbol)
+                    .font(.callout)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.primary.opacity(0.045)))
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+              }
+              if store.chat?.database != nil {
+                Button {
+                  store.inspect(.database)
+                } label: {
+                  Label("打开查询编辑器", systemImage: "terminal")
+                    .font(.callout)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.primary.opacity(0.045)))
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+              } else {
+                Button {
+                  store.pickUpload(folder: true)
+                } label: {
+                  Label("上传本机文件夹", systemImage: "folder.badge.plus")
+                    .font(.callout)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.primary.opacity(0.045)))
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+              }
             }
+            .frame(maxWidth: 540)
+            .padding(.top, 4)
           }
         }
         .multilineTextAlignment(.center)
-        .padding(20)
+        .padding(24)
         .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .center)
       }.scrollBounceBehavior(.basedOnSize)
     }
@@ -136,11 +202,6 @@ extension Workspace {
       error = "无法写入剪贴板。"
       return
     }
-    let nonce = UUID()
-    copiedInChat = (selected, nonce)
-    Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(1400))
-      if self?.copiedInChat?.nonce == nonce { self?.copiedInChat = nil }
-    }
+    showFeedback("已复制")
   }
 }

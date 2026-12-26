@@ -18,7 +18,7 @@ import SwiftUI
   }
   func send(_ store: Workspace) {
     let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard pending == nil, !prompt.isEmpty, !store.isDemo else { return }
+    guard pending == nil, !prompt.isEmpty else { return }
     guard !store.provider.isEmpty else {
       notice = "请先选择模型。"
       return

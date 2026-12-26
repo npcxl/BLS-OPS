@@ -70,7 +70,7 @@ extension Workspace {
   /// Clear the current workspace only. Deleting archived tasks belongs to
   /// explicit task deletion, never to clearing the model's context.
   func clearConversation(_ id: String) {
-    guard let row = chats.first(where: { $0.id == id }), !row.isDemo, !deletionBlocked(row) else {
+    guard let row = chats.first(where: { $0.id == id }), !deletionBlocked(row) else {
       return
     }
     if selected == id {

@@ -55,7 +55,7 @@ final class DraftEditor: NSTextView {
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty,
       let owner, let row = owner.chat
     {
-      guard !row.isDemo, row.database == nil, !owner.uploading.contains(row.id) else {
+      guard row.database == nil, !owner.uploading.contains(row.id) else {
         return false
       }
       owner.confirmUpload(urls, row: row)
@@ -242,6 +242,16 @@ struct MessageInput: NSViewRepresentable {
     func render() {
       let current = index
       let choose: (Int) -> Void = { [weak self] position in self?.pick(position) }
+      let iconFor: (String) -> String = { value in
+        if value.hasPrefix("@") {
+          if value.contains("远程路径") { return "folder" }
+          if value.contains("命令输出") { return "terminal" }
+          if value.contains("附件") { return "paperclip" }
+          if value.contains("计划") { return "list.bullet" }
+          return "text.quote"
+        }
+        return "command"
+      }
       let v = NSHostingView(
         rootView: List(
           selection: Binding<Int?>(
@@ -254,11 +264,19 @@ struct MessageInput: NSViewRepresentable {
             Button {
               choose(i)
             } label: {
-              Text(s).frame(maxWidth: .infinity, alignment: .leading).lineLimit(1)
-                .truncationMode(.middle).contentShape(Rectangle())
+              HStack(spacing: 8) {
+                Image(systemName: iconFor(s))
+                  .font(.system(size: 11, weight: .semibold))
+                  .foregroundStyle(.secondary)
+                  .frame(width: 16)
+                Text(s).frame(maxWidth: .infinity, alignment: .leading).lineLimit(1)
+                  .truncationMode(.middle)
+              }
+              .padding(.vertical, 2)
+              .contentShape(Rectangle())
             }.buttonStyle(.plain).tag(i).help(s)
           }
-        }.listStyle(.inset).frame(width: 284, height: CGFloat(suggestions.count) * 32 + 12))
+        }.listStyle(.inset).frame(width: 336, height: CGFloat(suggestions.count) * 32 + 12))
       panel?.contentView = v
       panel?.setContentSize(v.fittingSize)
     }

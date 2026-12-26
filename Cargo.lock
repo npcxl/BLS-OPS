@@ -3871,6 +3871,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ops-ffi"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "libc",
+ "ops-core",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ops-workbench"
 version = "0.1.51"
 dependencies = [

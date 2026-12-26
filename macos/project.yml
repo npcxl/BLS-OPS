@@ -1,0 +1,52 @@
+name: BLSWork
+options:
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm.git
+    exactVersion: 1.11.0
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle.git
+    exactVersion: 2.9.6
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_INCLUDE_PATHS: "$(SRCROOT)/../crates/ops-ffi/include"
+    LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Frameworks"
+    OTHER_LDFLAGS: "$(inherited) -lops_ffi -lc++ -lresolv -framework Security -framework SystemConfiguration"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    MARKETING_VERSION: 0.1.51
+    CURRENT_PROJECT_VERSION: 1
+targets:
+  BLSWork:
+    type: application
+    platform: macOS
+    sources: [Sources/Work, ../src-tauri/icons/icon.icns]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.npcxl.blswork
+        INFOPLIST_FILE: Config/Info.plist
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+    dependencies:
+      - package: SwiftTerm
+      - package: Sparkle
+  WorkTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.npcxl.blswork.tests
+    dependencies:
+      - target: BLSWork
+schemes:
+  BLSWork:
+    build:
+      targets:
+        BLSWork: all
+        WorkTests: [test]
+    test:
+      targets: [WorkTests]

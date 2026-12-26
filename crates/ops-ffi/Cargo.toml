@@ -1,0 +1,17 @@
+[package]
+name = "ops-ffi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+ops-core = { path = "../ops-core" }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+serde = "1"
+futures-util = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+libc = "0.2"

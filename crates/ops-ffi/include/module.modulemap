@@ -1,0 +1,5 @@
+module OpsFFI {
+  header "ops.h"
+  link "ops_ffi"
+  export *
+}

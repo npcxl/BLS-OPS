@@ -392,6 +392,8 @@ fn carries_secret_text(key: &str) -> bool {
             | "stdout"
             | "stderr"
             | "content"
+            | "prompt"
+            | "answer"
             | "toolReport"
             | "retryNote"
     )
@@ -945,4 +947,31 @@ mod workspace_tests {
             .unwrap()
             .contains("t0ken"));
     }
+}
+
+/// Save one native conversation without replacing another client's full snapshot.
+/// Only native IDs can be edited here. Keep the shared redaction policy.
+pub fn extreme_native_workspace(
+    state: &AppState,
+    id: String,
+    payload: Option<serde_json::Value>,
+) -> OpsResult<()> {
+    if !id.starts_with("native-") || id.len() > 128 {
+        return Err(OpsError::new("config", "无效的原生对话 ID"));
+    }
+    let conn = state.db.open().map_err(db_error)?;
+    if let Some(mut value) = payload {
+        if value["id"].as_str() != Some(&id) {
+            return Err(OpsError::new("config", "对话 ID 不匹配"));
+        }
+        sanitize_workspace_payload(&mut value);
+        let updated = value["updatedAt"].as_i64().unwrap_or(0);
+        conn.execute("INSERT INTO extreme_workspaces(id,payload_json,updated_at) VALUES(?1,?2,?3)
+        ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at
+        WHERE excluded.updated_at>=extreme_workspaces.updated_at",params![id,value.to_string(),updated]).map_err(db_error)?;
+    } else {
+        conn.execute("DELETE FROM extreme_workspaces WHERE id=?1", [id])
+            .map_err(db_error)?;
+    }
+    Ok(())
 }

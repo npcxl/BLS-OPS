@@ -8,10 +8,12 @@ import XCTest
     for _ in 0..<250 {
       if ready() { return }
       if let error = store.error ?? store.cardFailures.values.first {
+        print("Loopback failed while waiting for \(name)")
         throw WorkError(name + " · " + error)
       }
       try await Task.sleep(for: .milliseconds(60))
     }
+    print("Loopback timeout \(name), connected=\(store.session != nil), pending=\(store.serviceBrowseID != nil), pane=\(store.selectedTab), state=\(store.chat?.current?.status ?? "")")
     throw WorkError(
       name + " · " + (store.chat?.current?.status ?? "no task") + " · "
         + (store.chat?.current?.answer ?? ""))
@@ -25,7 +27,7 @@ import XCTest
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = view
-    defer { window.close() }
+    defer { window.contentView = nil; window.close() }
     view.layoutSubtreeIfNeeded()
     try await waitFor(store, "composer") { store.messageEditor?.window === window }
     let field = try XCTUnwrap(store.messageEditor)
@@ -109,7 +111,7 @@ import XCTest
     defer { reader.cancel() }
     try await store.runtime.call(
       "ssh_shell_open", ["sessionId": .string(session), "shellId": "tty", "cols": 80, "rows": 24])
-    await store.runtime.resize("tty", cols: 100, rows: 40)
+    await store.runtime.resize("tty", to: try XCTUnwrap(PTYSize(cols: 100, rows: 40)))
     try await store.runtime.write(Data([0, 1, 2, 65]), to: "tty")
     try await waitFor(store, "pty echo") { echo.suffix(4) == Data([0, 1, 2, 65]) }
     try await store.runtime.call("ssh_shell_close", ["shellId": "tty"])
@@ -125,6 +127,43 @@ import XCTest
     try await store.refresh()
     store.newChat(endpoint)
     let id = store.selected
+    store.inspect(.terminal)
+    let terminal = store.shell(id, session: session)
+    // A collapsed inspector can report a negative width before the open task starts.
+    terminal.coordinator.sizeChanged(source: terminal.view, newCols: -2, newRows: 0)
+    try await waitFor(store, "terminal ready") {
+      terminal.coordinator.open || terminal.coordinator.failure != nil
+    }
+    guard terminal.coordinator.open else {
+      return XCTFail(terminal.coordinator.failure ?? "Terminal failed to open")
+    }
+    try await exerciseTerminal(store, terminal: terminal, session: session)
+    let context = try XCTUnwrap(store.terminalContext(for: try XCTUnwrap(store.chat)))
+    terminal.view.send(txt: "native-tail-check\r\n")
+    try await waitFor(store, "SwiftTerm echo") {
+      terminal.view.getTerminal().getBufferAsData().range(of: Data("native-tail-check".utf8)) != nil
+    }
+    try await exerciseWindow(store, "LiveTerminal")
+    XCTAssertTrue(
+      terminal.view.getTerminal().getBufferAsData().range(of: Data("native-tail-check".utf8)) != nil,
+      "Remounting the inspector must preserve terminal text")
+    var tail = ""
+    for _ in 0..<100 {
+      tail = try await store.recentTerminal(context, lines: 32)
+      if tail.contains("native-tail-check") { break }
+      try await Task.sleep(for: .milliseconds(30))
+    }
+    XCTAssertTrue(tail.contains("native-tail-check"))
+    store.quoteTerminal(context)
+    try await waitFor(store, "引用终端最近输出") { store.chat?.context.references.last?.kind == "终端输出" }
+    let reference = try XCTUnwrap(store.chat?.context.references.last)
+    XCTAssertTrue(reference.text.contains("native-tail-check"))
+    store.removeReference(reference.id, owner: id)
+    store.closePane(store.activePane)
+    do {
+      _ = try await store.recentTerminal(context, lines: 32)
+      XCTFail("关闭终端后不应引用旧输出")
+    } catch { XCTAssertTrue(error.localizedDescription.contains("关闭")) }
     try await submitWithReturn(store, text: "Which environment?")
     try await waitFor(store, "start") {
       store.snapshot?.status == "running" && !store.loading.contains(id)
@@ -153,7 +192,8 @@ import XCTest
     try await waitFor(store, "second approval") { store.snapshot?.pendingApproval != nil }
     store.decide("cancel")
     try await waitFor(store, "cancel") { store.chat?.current?.status == "cancelled" }
-    store.submit(resume: true)
+    store.draft = "继续上次未完成的任务"
+    store.submit()
     try await waitFor(store, "resume") { store.chat?.current?.status == "success" }
     XCTAssertEqual(store.chat?.turns.count, 3)
     let rootPath = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
@@ -210,7 +250,10 @@ import XCTest
     try await exerciseService(store, server: endpoint, session: session)
     try await store.runtime.call("ssh_disconnect", ["sessionId": .string(session)])
     store.sessions[endpoint.id] = nil
-    try await exerciseDisconnectedService(store, server: endpoint, previous: session)
+    for _ in 0..<3 {
+      try await exerciseDisconnectedService(store, server: endpoint, previous: session)
+      store.sessions[endpoint.id] = nil
+    }
     await store.shutdown()
     let reopened = Workspace()
     await reopened.open(at: dir)
@@ -236,7 +279,7 @@ import XCTest
     backing: .buffered, defer: false)
   window.isReleasedWhenClosed = false
   window.contentView = host
-  defer { window.close() }
+  defer { window.contentView = nil; window.close() }
   window.appearance = NSAppearance(named: .aqua)
   host.layoutSubtreeIfNeeded()
   try await Task.sleep(for: .milliseconds(270))
@@ -246,17 +289,69 @@ import XCTest
     guard (1...9).contains(choice) else { throw WorkError("Invalid option") }
     try await press(String(choice), code: codes[choice - 1], in: window)
   }
+  try captureWorkWindow(host, label: label)
+  if choice != nil { try await press("\r", code: 36, in: window, modifiers: .command) }
+}
+
+@MainActor private func captureWorkWindow(_ host: NSView, label: String) throws {
   host.layoutSubtreeIfNeeded()
-  if let output {
+  if let output = ProcessInfo.processInfo.environment["WORK_RENDER_DIR"] {
     let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: rep)
     let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     try data.write(to: URL(fileURLWithPath: output).appending(path: label + ".png"))
   }
-  if choice != nil { try await press("\r", code: 36, in: window, modifiers: .command) }
 }
 
 extension LiveWorkTests {
+  private func fileTable(_ view: NSView?) -> NSTableView? {
+    guard let view else { return nil }
+    if let table = view as? NSTableView, table.tableColumns.first?.identifier.rawValue == "name" {
+      return table
+    }
+    for subview in view.subviews {
+      if let table = fileTable(subview) { return table }
+    }
+    return nil
+  }
+  private func selectedName(in window: NSWindow) -> String? {
+    guard let table = fileTable(window.contentView), table.selectedRow >= 0 else { return nil }
+    let cell = table.view(atColumn: 0, row: table.selectedRow, makeIfNecessary: true)
+    return (cell as? NSTableCellView)?.textField?.stringValue
+  }
+  private func exerciseTerminal(_ store: Workspace, terminal: ShellSession, session: String) async throws {
+    let original = store.activePane
+    let host = NSHostingView(rootView: Inspector(store: store))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 590, height: 520), styleMask: [.titled, .resizable],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    host.layoutSubtreeIfNeeded()
+    try await waitFor(store, "terminal mounted") { terminal.view.window === window }
+    let initial = terminal.coordinator.size
+    window.setContentSize(NSSize(width: 740, height: 610))
+    host.layoutSubtreeIfNeeded()
+    try await waitFor(store, "resize") { terminal.coordinator.size != initial }
+    let resized = terminal.coordinator.size
+    terminal.coordinator.sizeChanged(source: terminal.view, newCols: -2, newRows: 0)
+    XCTAssertEqual(terminal.coordinator.size, resized)
+
+    let second = InspectorInstance(.terminal, instance: UUID())
+    store.selectPane(second)
+    try await waitFor(store, "second terminal") { store.shells[store.toolScope]?.coordinator.open == true }
+    let sibling = try XCTUnwrap(store.shells[store.toolScope])
+    XCTAssertFalse(sibling === terminal)
+    store.closePane(second)
+    try await waitFor(store, "return to terminal") { terminal.view.window === window }
+    XCTAssertEqual(store.activePane, original)
+    XCTAssertTrue(store.shells[store.toolScope] === terminal)
+    XCTAssertEqual(store.session, session)
+    XCTAssertTrue(terminal.coordinator.open)
+    XCTAssertNil(terminal.coordinator.failure)
+  }
+
   func exerciseService(_ store: Workspace, server: Server, session: String) async throws {
     let item: JSON = .object([
       "serviceId": "old-systemd", "serverId": .string(server.id),
@@ -285,7 +380,7 @@ extension LiveWorkTests {
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: WorkWindow(store: store))
-    defer { window.close() }
+    defer { window.contentView = nil; window.close() }
     for allow in [false, true] {
       panel.run(item, action: "restart", store: store, presenting: window)
       try await waitFor(store, "审批提示") {
@@ -344,25 +439,10 @@ extension LiveWorkTests {
     // fixture links current.service to worker.service on the SFTP server.
     let path = "/tmp/current.service"
     XCTAssertTrue(panel.facts(item).links.isSuperset(of: [path, "/tmp"]))
-    func fileTable(_ view: NSView?) -> NSTableView? {
-      guard let view else { return nil }
-      if let table = view as? NSTableView, table.tableColumns.first?.identifier.rawValue == "name" {
-        return table
-      }
-      for subview in view.subviews {
-        if let table = fileTable(subview) { return table }
-      }
-      return nil
-    }
-    func selectedName() -> String? {
-      guard let table = fileTable(window.contentView), table.selectedRow >= 0 else { return nil }
-      let cell = table.view(atColumn: 0, row: table.selectedRow, makeIfNecessary: true)
-      return (cell as? NSTableCellView)?.textField?.stringValue
-    }
     store.inspect(.services)
     try await waitFor(store, "切回服务详情") { fileTable(window.contentView) == nil }
     panel.openFile(path, original: item, store: store, action: .reveal)
-    try await waitFor(store, "在远程文件中定位链接") { selectedName() == "current.service" }
+    try await waitFor(store, "在远程文件中定位链接") { selectedName(in: window) == "current.service" }
     XCTAssertNil(window.attachedSheet)
     XCTAssertEqual(store.fileFolders[store.selected], "/tmp")
     XCTAssertEqual(panel.selectedID, item.serviceKey)
@@ -372,11 +452,11 @@ extension LiveWorkTests {
     try await waitFor(store, "浏览服务目录") {
       (fileTable(window.contentView)?.numberOfRows ?? 0) >= 2
     }
-    XCTAssertNil(selectedName())
+    XCTAssertNil(selectedName(in: window))
     XCTAssertNil(window.attachedSheet)
     panel.openFile(path, original: item, store: store)
     try await waitFor(store, "跟随符号链接并打开文件预览") {
-      selectedName() == "worker.service" && window.attachedSheet != nil
+      selectedName(in: window) == "worker.service" && window.attachedSheet != nil
     }
     let sheet = try XCTUnwrap(window.attachedSheet)
     try await exerciseRemoteEditor(store, session: session, sheet: sheet)
@@ -422,15 +502,22 @@ extension LiveWorkTests {
     XCTAssertTrue(panel.canBrowse("/tmp", original: item, store: store))
     XCTAssertFalse(panel.canBrowse("/tmp/other", original: item, store: store))
     XCTAssertNil(store.session)
-    try await exerciseWindow(store, "DisconnectedDetail")
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720),
-                          styleMask: [.titled], backing: .buffered, defer: false)
+    // Capture and operate the same window. A second hosting view could consume
+    // the reveal request and race this inspector's initial SFTP home listing.
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1310, height: 820),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.contentView = NSHostingView(rootView: WorkWindow(store: store))
-    defer { window.close() }
+    let host = NSHostingView(rootView: WorkWindow(store: store))
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    window.appearance = NSAppearance(named: .aqua)
+    host.layoutSubtreeIfNeeded()
+    try await waitFor(store,"服务详情窗口") { store.messageEditor?.window === window }
+    try captureWorkWindow(host, label: "DisconnectedDetail")
     panel.openFile("/tmp/current.service", original: item, store: store, action: .reveal)
     try await waitFor(store, "从断线的服务详情重新连接并定位") {
       store.selectedTab == .files && store.fileFolders[store.selected] == "/tmp"
+        && selectedName(in: window) == "current.service"
     }
     let connected = try XCTUnwrap(store.session)
     XCTAssertNotEqual(connected, previous)

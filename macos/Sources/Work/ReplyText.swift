@@ -19,7 +19,7 @@ extension NSAttributedString.Key {
   let code: NSFont
   let padding: CGFloat
   init(size: CGFloat, width: CGFloat = 800) {
-    padding = min(14, max(4, width * 0.016))
+    padding = TranscriptMetrics.inset(width)
     self.size = size
     normal = .systemFont(ofSize: size)
     code = .monospacedSystemFont(ofSize: size * 0.85, weight: .regular)
@@ -168,6 +168,10 @@ extension NSAttributedString.Key {
 // comparison columns and every row that differs from the verified snapshot.
 extension Turn {
   var displayAnswer: String {
+    if status == "cancelled" && ReplyRecovery.isStopMessage(answer) { return "" }
+    if status == "failed", failureReason == nil,
+      answer.workMatches(#"^(?:模型服务返回|HTTP \d{3}|error (?:sending request|decoding response)|认证失败（API Key)|sk-[\w-]{9,}|Bearer\s+\S+"#)
+    { return "" }
     guard !services.isEmpty, answer.contains("|") else { return answer }
     let names: Set<String> = [
       "服务", "服务名", "名称", "服务名称", "service", "name", "unit", "容器", "容器名", "container",

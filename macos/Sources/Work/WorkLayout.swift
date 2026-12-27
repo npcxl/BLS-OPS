@@ -100,7 +100,8 @@ struct ConversationHeader: View {
   var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 12) {
-        titleGroup.frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
+        // Only controls determine whether the header needs a second row.
+        titleGroup.frame(minWidth: 190, idealWidth: 190, maxWidth: .infinity, alignment: .leading)
         actions.fixedSize(horizontal: true, vertical: false)
       }.frame(minHeight: 40)
       VStack(alignment: .leading, spacing: 6) {
@@ -117,6 +118,13 @@ struct ConversationHeader: View {
   }
 
   private var titleGroup: some View {
+    ViewThatFits(in: .horizontal) {
+      titleAndServer.fixedSize()
+      titleAndServer
+    }
+  }
+
+  private var titleAndServer: some View {
     HStack(spacing: 8) {
       Menu {
         titleMenuItems
@@ -127,6 +135,7 @@ struct ConversationHeader: View {
             .foregroundStyle(.primary)
             .lineLimit(1)
             .truncationMode(.tail)
+            .frame(maxWidth: 280, alignment: .leading)
           Image(systemName: "chevron.down")
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.secondary)
@@ -140,12 +149,9 @@ struct ConversationHeader: View {
           cornerRadius: 7, fillOpacity: 0, hoverFillOpacity: 0.06, borderOpacity: 0,
           hoverBorderOpacity: 0))
       .menuIndicator(.hidden)
-      .fixedSize()
       .help((row.title.isEmpty ? "新任务" : row.title) + " · 对话操作")
 
       serverStatusPill
-
-      Spacer(minLength: 0)
     }
   }
 
@@ -298,14 +304,10 @@ struct ConversationHeader: View {
             .labelStyle(.iconOnly)
             .help("导出对话 Markdown")
         }
-        Button("任务与历史", systemImage: "list.bullet.clipboard") {
-          if row.turns.isEmpty { store.taskTools = true } else { store.history = true }
-        }
-        .labelStyle(.iconOnly)
-        .help("历史与产物  ⌘F")
-        .contextMenu {
-          Button("历史与产物  ⌘F") { store.history = true }.disabled(row.turns.isEmpty)
-          Button("任务工具中心") { store.taskTools = true }
+        if !row.turns.isEmpty {
+          Button("历史与产物", systemImage: "list.bullet.clipboard") { store.history = true }
+            .labelStyle(.iconOnly)
+            .help("历史与产物  ⌘F")
         }
         if !store.inspector {
           Button("打开右栏", systemImage: "sidebar.right") { store.toggleInspector() }

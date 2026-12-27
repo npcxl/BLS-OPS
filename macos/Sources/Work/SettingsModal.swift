@@ -223,12 +223,10 @@ struct SettingsModalView: View {
       Memories(store: store, adding: $addMemory, sectionOverride: 0)
     case .memoryOptions:
       Memories(store: store, adding: $addMemory, sectionOverride: 1)
-    case .mcpMarket:
-      Connections(store: store, sectionOverride: 0) {
-        store.settingsTab = .mcpConnections
+    case .mcpMarket, .mcpConnections:
+      Connections(store: store, sectionOverride: store.settingsTab == .mcpMarket ? 0 : 1) {
+        store.settingsTab = store.settingsTab == .mcpMarket ? .mcpConnections : .mcpMarket
       }
-    case .mcpConnections:
-      Connections(store: store, sectionOverride: 1)
     case .about:
       AboutSettingsPane(store: store, updates: updates)
     }
@@ -430,16 +428,23 @@ private struct ConversationSettingsPane: View {
 }
 
 private struct ExecutionSettingsPane: View {
+  @AppStorage("work.maxRounds") private var rounds = 0
   @AppStorage("approvalTimeout") private var approvalTimeout = 300
   @AppStorage("commandTimeout") private var commandTimeout = 600
 
   var body: some View {
     Form {
       Section("超时与保障") {
+        Picker("最大执行轮数", selection: $rounds) {
+          ForEach(WorkPreferenceEdit.limits, id: \.self) { n in
+            Text(n == 0 ? "不限轮数" : "\(n) 轮").tag(n)
+          }
+        }
         Picker("操作审批等待上限", selection: $approvalTimeout) {
           Text("1 分钟").tag(60)
           Text("5 分钟").tag(300)
           Text("15 分钟").tag(900)
+          Text("30 分钟").tag(1800)
           Text("不超时").tag(0)
         }
         Stepper(

@@ -228,6 +228,13 @@ struct Memories: View {
         }.disabled(busy)
       }
     }
+    .onAppear {
+      if case .memory(let text) = store.pendingSurface {
+        store.pendingSurface = nil
+        draft = ExtremeMemory(content: text)
+        adding = true
+      }
+    }
     .task { do { try await load() } catch { issue = error.localizedDescription } }
     .sheet(
       isPresented: $adding,

@@ -254,14 +254,30 @@ struct WorkWindow: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Glass(store: store).ignoresSafeArea())
     .onChange(of: store.page) { _, _ in store.section = 0 }
-    .onChange(of: store.selected) { _, _ in store.blockedDelete = nil }
+    .onChange(of: store.selected) { _, _ in
+      store.blockedDelete = nil
+      store.gitSuggestion = nil
+      store.schedulePreview = nil
+      store.preferenceReview = nil
+    }
     .toolbar {
       if !store.creating && store.ready {
         sidebarControl
       }
     }
-    .sheet(isPresented: $store.settingsOpen) {
+    .sheet(isPresented: $store.settingsOpen, onDismiss: {
+      if case .memory = store.pendingSurface { store.pendingSurface = nil }
+    }) {
       SettingsModalView(store: store, updates: updates)
+    }
+    .sheet(item: $store.preferenceReview) { review in
+      WorkPreferenceReview(store: store, review: review)
+    }
+    .sheet(item: $store.gitSuggestion) { hint in
+      GitSettings(store: store, suggestion: hint).frame(width: 510, height: 390)
+    }
+    .sheet(item: $store.schedulePreview) { preview in
+      AutomationEditor(store: store, job: preview.job, template: preview.text, request: preview)
     }
     .sheet(isPresented: $store.history) { HistoryPanel(store: store) }
     .sheet(isPresented: $store.search) { SearchView(store: store) }

@@ -260,6 +260,13 @@ struct NewChat: View {
     }
     .onAppear {
       searching = true
+      if case .new(let form) = store.pendingSurface {
+        store.pendingSurface = nil
+        databases = form == .database || form == .databases
+        addingDatabase = form == .database
+        addingServer = form == .server
+        searching = !addingDatabase && !addingServer
+      }
       if let id = store.editingServer, let target = store.servers.first(where: { $0.id == id }) {
         store.editingServer = nil
         edit(target)
@@ -311,6 +318,10 @@ struct NewChat: View {
   func restoreDraft() {
     if !store.initialDraft.isEmpty {
       store.draft = store.initialDraft
+      if store.pastedWelcome {
+        store.edit(store.selected) { $0.pasted = true }
+        store.pastedWelcome = false
+      }
       store.initialDraft = ""
     }
     Task {

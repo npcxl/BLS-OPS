@@ -4,6 +4,59 @@ import XCTest
 @testable import BLSWork
 
 @MainActor final class TranscriptTests: XCTestCase {
+  func testReadOnlyConclusionOpensOriginalOutputAndCollapses() async throws {
+    let store = Workspace()
+    store.ready = true
+    seedServiceDemo(store)
+    let reason = "结论来自只读命令的真实输出。"
+    let turn = Turn(
+      prompt: "查看容器", answer: "容器状态和端口映射已在服务卡片中展示。", status: "success",
+      steps: [
+        .object(["index": 3, "risk": "read", "tool": "run_shell", "state": "success",
+          "command": "docker ps -a", "stdout": "\napi running\nworker running\n"]),
+        .object(["index": 4, "risk": "read", "tool": "run_shell", "state": "success",
+          "stale": true, "stdout": "stale data"]),
+      ],
+      outcome: .object(["level": "verified", "reason": .string(reason), "evidence": .array([])]))
+    store.chats[0].turns = [turn]
+    let w = window(store)
+    defer { w.close() }
+    w.orderFront(nil)
+    try await settle(w)
+    let scroll = try XCTUnwrap(findScroll(try XCTUnwrap(w.contentView)))
+    let view = try XCTUnwrap(scroll.documentView as? TranscriptView)
+    func click(_ title: String) async throws {
+      let range = (view.string as NSString).range(of: title)
+      guard range.location != NSNotFound else { return XCTFail("找不到 " + title) }
+      let link = try XCTUnwrap(view.textStorage?.attribute(.link, at: range.location, effectiveRange: nil))
+      view.clicked(onLink: link, at: range.location)
+      try await settle(w)
+    }
+    let title = "结论已通过实测核验"
+    XCTAssertFalse(view.string.contains(reason))
+    try await click(title)
+    XCTAssertTrue(view.string.contains(reason))
+    XCTAssertTrue(view.string.contains("最近检查 · api running"))
+    XCTAssertFalse(view.string.contains("worker running"))
+    XCTAssertFalse(view.string.contains("stale data"))
+    try save(w, "ReadOnlyEvidence")
+    try await click("查看依据")
+    XCTAssertTrue(store.inspector)
+    XCTAssertEqual(store.selectedTab, .terminal)
+    XCTAssertTrue(store.outputMode.contains(store.selected))
+    XCTAssertEqual(store.outputTargets[store.selected], OutputTarget(turn: turn.id, step: turn.stepKey(0)))
+    try save(w, "ReadOnlyOutput")
+    let heading = (view.string as NSString).range(of: title)
+    let arrow = NSMaxRange(heading)
+    let storage = try XCTUnwrap(view.textStorage)
+    XCTAssertEqual(storage.attribute(.workDisclosure, at: arrow, effectiveRange: nil) as? String, "chevron.down")
+    let link = try XCTUnwrap(storage.attribute(.link, at: arrow, effectiveRange: nil))
+    view.clicked(onLink: link, at: arrow)
+    try await settle(w)
+    XCTAssertFalse(view.string.contains(reason))
+    XCTAssertFalse(view.string.contains("查看依据"))
+  }
+
   func findScroll(_ view: NSView) -> TranscriptScrollView? {
     if let scroll = view as? TranscriptScrollView { return scroll }
     for child in view.subviews {
@@ -63,7 +116,7 @@ import XCTest
       pendingQuestion: question, plan: nil, context: nil, serviceLists: nil, outcome: nil,
       model: nil, runtimePhase: nil)
   }
-  func seedServiceDemo(_ store: Workspace) {
+  func seedServiceDemo(_ store: Workspace, connected: Bool = false) {
     let srv = Server(
       id: "srv-1", name: "prod-web-01", host: "127.0.0.1", username: "ops", port: 22,
       credential_id: nil)
@@ -81,6 +134,8 @@ import XCTest
     let items: [JSON] = names.map { id, name, status, statusText in
       .object([
         "serviceId": .string(id), "name": .string(name), "serverId": .string(srv.id),
+        "sessionId": connected ? "s0" : "", "summary": "",
+        "target": .object(["kind":"systemd", "unit": .string(name)]),
         "serverName": .string(srv.name), "kind": "systemd", "status": .string(status),
         "statusText": .string(statusText), "managedLabel": "systemd · /etc/systemd/system",
         "actions": .array([
@@ -107,6 +162,7 @@ import XCTest
           id: "svc-demo", title: "托管服务", server: srv.name, count: items.count, after: 1)
       ])
     let row = ExtremeWorkspace(title: "服务巡检", serverId: srv.id, turns: [turn])
+    if connected { store.sessions[srv.id] = "s0" }
     store.servers = [srv]
     store.chats = [row]
     store.selected = row.id
@@ -219,7 +275,7 @@ import XCTest
   func testServiceSearchExpansionDetailsAndScroll() async throws {
     let store = Workspace()
     store.ready = true
-    seedServiceDemo(store)
+    seedServiceDemo(store, connected: true)
     let turn = try XCTUnwrap(store.chat?.current)
     let list = try XCTUnwrap(turn.serviceCards.first)
     let panel = store.panel(for: list, turn: turn)
@@ -245,6 +301,7 @@ import XCTest
     try await settle(w)
     XCTAssertEqual(panel.visible.map { $0["name"].text }, ["orbit-worker.service"])
     XCTAssertLessThan(scroll.maxOffset, before)
+    try save(w, "NativeFiltered")
     panel.filter = .running
     XCTAssertTrue(panel.visible.isEmpty)
     panel.query = ""

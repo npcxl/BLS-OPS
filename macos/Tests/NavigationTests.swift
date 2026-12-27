@@ -276,3 +276,52 @@ extension NavigationTests {
   let host = try XCTUnwrap(card(window.contentView))
   XCTAssertTrue(window.makeFirstResponder(host))
 }
+
+extension TranscriptTests {
+  func testHeaderTruncatesLongTitles() async throws {
+    _ = NSApplication.shared
+    let store = Workspace()
+    store.sidebar = true
+    store.servers = [
+      Server(id: "srv", name: "ali", host: "127.0.0.1", username: "ops", port: 22, credential_id: nil)
+    ]
+    let prompt = "调用名称中包含 work_qa_ping 的 MCP 工具一次，参数为空对象。"
+      + "只报告这一次实际返回的文本；工具不可用就说不可用，不使用终端替代。"
+    let row = ExtremeWorkspace(title: prompt, serverId: "srv", turns: [Turn(prompt: prompt)])
+    store.chats = [row]
+    store.selected = row.id
+    store.sessions[row.serverId] = "session"
+    func check(_ title: String, width: CGFloat, name: String) async throws -> CGFloat {
+      var item = row
+      item.title = title
+      let header = ConversationHeader(store: store, row: item)
+      let host = NSHostingView(
+        rootView: header.frame(width: width).background(Color(nsColor: .textBackgroundColor)))
+      let window = NSWindow(
+        contentRect: NSRect(origin: .zero, size: host.fittingSize),
+        styleMask: [.titled], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.contentView = host
+      defer { window.close() }
+      try await settle(window)
+      try save(window, name)
+      return host.fittingSize.height
+    }
+    let short = try await check("检查服务", width: 980, name: "HeaderShort")
+    let wide = try await check(prompt, width: 980, name: "HeaderWide")
+    let narrow = try await check(prompt, width: 390, name: "HeaderNarrow")
+    store.inspector = true
+    store.servers = [
+      Server(id: "srv", name: "production-service-cluster-01", host: "127.0.0.1",
+        username: "ops", port: 22, credential_id: nil)
+    ]
+    let compact = try await check(prompt, width: 320, name: "HeaderCompact")
+    store.sessions.removeAll()
+    let offline = try await check(prompt, width: 620, name: "HeaderOffline")
+    XCTAssertEqual(wide, short)
+    XCTAssertEqual(narrow, short)
+    XCTAssertEqual(compact, short)
+    XCTAssertEqual(offline, short)
+    XCTAssertEqual(store.chat?.title, prompt)
+  }
+}

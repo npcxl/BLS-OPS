@@ -64,12 +64,11 @@ struct Automations: View {
               }
               HStack {
                 if job["status"] == "scheduled" { Button("暂停") { change(job, "pause") } }
-                if spec["kind"] == "check",
-                  ["draft", "scheduled", "paused"].contains(job["status"].text)
+                if ["draft", "scheduled", "paused"].contains(job["status"].text)
                 {
                   Button(job["status"] == "paused" ? "编辑并恢复" : "编辑") { editing = job }
                 }
-                if job["status"] == "failed", spec["kind"] == "check" {
+                if job["status"] == "failed" {
                   Button("重新安排") { editing = .object(["spec": spec]) }
                 }
                 Spacer()
@@ -117,11 +116,42 @@ struct AutomationEditor: View {
   let store: Workspace
   let job: JSON
   let template: String
+  var request: AutomationRequest? = nil
   @Environment(\.dismiss) private var dismiss
   @State private var name = ""
   @State private var prompt = ""
   @State private var owner = ""
-  @State private var frequency = "once"
+  @State private var options = ScheduleOptions()
+  @State private var source = "git"
+  @State private var zip: URL?
+  @State private var html = ""
+  @State private var progress: Int?
+  @State private var prepared: ReleasePackage?
+  @State private var deploy = false
+  @State private var repo = ""
+  @State private var branch = "main"
+  @State private var target = ""
+  @State private var output = "."
+  @State private var health = ""
+  @State private var confirmRelease = false
+  @State private var dateChosen = true
+  private var previousName: String {
+    job["spec"]["workspaceId"].text == owner && job["spec"]["source"] == "file"
+      ? job["spec"]["fileName"].text : ""
+  }
+  private var ready: Bool {
+    if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || date <= Date.now || !dateChosen { return false }
+    if options.notify != "off" && options.channels.isEmpty { return false }
+    if !deploy {
+      return !prompt.isEmpty && options.validInterval && (options.end(.current) ?? .distantFuture) >= date
+    }
+    guard !target.isEmpty else { return false }
+    switch source {
+    case "html": return !html.isEmpty
+    case "file": return zip != nil || !previousName.isEmpty
+    default: return !repo.isEmpty && !branch.isEmpty
+    }
+  }
   @State private var date = Date.now.addingTimeInterval(3600)
   @State private var busy = false
   @State private var issue = ""
@@ -145,21 +175,49 @@ struct AutomationEditor: View {
               Text((store.servers.first { $0.id == row.serverId }?.name ?? "") + " / " + row.title)
                 .tag(row.id)
             }
-          }.disabled(job["id"] != .null)
+          }.disabled(job["id"] != .null || request != nil)
+            .onChange(of: owner) { old, _ in
+              guard !old.isEmpty else { return }
+              options.additional = []
+              zip = nil
+              prepared = nil
+              target = ""
+              health = ""
+            }
           WorkFormField("任务名称", text: $name)
-          WorkFormTextArea("只读巡检内容", text: $prompt, lines: 2...6)
-          DatePicker("首次运行", selection: $date, in: Date.now...)
-          Picker("重复", selection: $frequency) {
-            Text("仅一次").tag("once")
-            Text("每天").tag("daily")
-            Text("工作日").tag("weekdays")
-            Text("每周").tag("weekly")
-            Text("每月").tag("monthly")
-            if frequency == "interval" { Text("保留原间隔").tag("interval") }
+          Picker("任务类型", selection: $deploy) {
+            Text("只读巡检").tag(false)
+            Text("发布").tag(true)
+          }.pickerStyle(.segmented).disabled(job["id"] != .null)
+            .onChange(of: deploy) { _, _ in options.additional = [] }
+          if deploy {
+            ReleaseFields(source: $source, repo: $repo, branch: $branch, file: $zip, html: $html, previousName: previousName)
+              .onChange(of: zip) { _, _ in prepared = nil }
+              .onChange(of: html) { _, _ in prepared = nil }
+              .onChange(of: source) { _, _ in prepared = nil }
+            if source != "html" { WorkFormField("产物目录", text: $output) }
+            WorkFormField("发布目录", text: $target)
+            WorkFormField("健康检查 URL（可选）", text: $health)
+          } else {
+            WorkFormTextArea("只读巡检内容", text: $prompt, lines: 2...6)
           }
+          DatePicker("首次运行", selection: $date, in: Date.now...)
+            .onChange(of: date) { _, _ in dateChosen = true }
+          if !dateChosen { Text("请核对并选择首次运行时间。").foregroundStyle(.secondary) }
+          if let row = candidates.first(where: { $0.id == owner }) {
+            ScheduleFields(store: store, row: row, candidates: candidates, deploy: deploy,
+              creating: job["id"] == .null, date: dateChosen ? date : nil, options: $options)
+          }
+          if deploy {
+            Text("验证通过后再替换。只发布已构建的静态文件，切换后复检失败会尝试恢复原目录。")
+            if source != "git" {
+              Text("确认时暂存文件，到点重新校验 SHA-256。请保留暂存副本。")
+            }
+          } else { Text("使用默认 AI 模型，只读执行。") }
           Text("调度以本地电脑时间为准。到期时需要保持应用运行和服务器在线。").foregroundStyle(.secondary)
         }
-      }.formStyle(.grouped)
+      }.formStyle(.grouped).disabled(busy)
+      if let progress { ProgressView("正在暂存部署包 · \(progress)%", value: Double(progress), total: 100) }
       if !issue.isEmpty { WorkIssue(issue).textSelection(.enabled) }
       HStack {
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -167,45 +225,133 @@ struct AutomationEditor: View {
         if busy { ProgressView().controlSize(.small) }
         if let row = candidates.first(where: { $0.id == owner }) {
           Button("保存草稿") { save(row, false) }
-          Button("确认安排") { save(row, true) }.disabled(
-            name.isEmpty || prompt.isEmpty || date <= Date.now)
+          Button("确认安排") {
+            if deploy || !options.additional.isEmpty || options.notify != "off" || options.ending {
+              confirmRelease = true
+            } else { save(row, true) }
+          }.disabled(!ready)
+          .alert(deploy ? "确认安排发布？" : "确认安排巡检？", isPresented: $confirmRelease) {
+            Button("取消", role: .cancel) {}
+            Button(deploy ? "确认发布" : "确认安排") { save(row, true) }
+          } message: {
+            Text(confirmation(row))
+          }
         }
       }.disabled(busy)
-    }.padding(20).frame(width: 530, height: 460).interactiveDismissDisabled(busy)
+    }.padding(20).frame(width: 560, height: 620).interactiveDismissDisabled(busy)
       .onAppear {
         let spec = job["spec"]
+        deploy = spec["kind"] == "deploy"
+        repo = spec["repo"].text
+        branch = spec["gitRef"].text.isEmpty ? "main" : spec["gitRef"].text
+        target = spec["target"].text
+        output = spec["output"].text.isEmpty ? "." : spec["output"].text
+        health = spec["health"].text
+        options = ScheduleOptions(spec)
+        source = spec["source"] == "file" ? "file" : "git"
+        dateChosen = request == nil
         owner =
           spec["workspaceId"].text.isEmpty
           ? (candidates.first { $0.id == store.selected } ?? candidates.first)?.id ?? ""
           : spec["workspaceId"].text
         name = spec["title"].text.isEmpty ? String(template.prefix(24)) : spec["title"].text
         prompt = spec["prompt"].text.isEmpty ? template : spec["prompt"].text
-        if !spec["schedule"]["frequency"].text.isEmpty {
-          frequency = spec["schedule"]["frequency"].text
-        }
         if let due = Double(job["dueAt"].text), due / 1000 > Date.now.timeIntervalSince1970 {
           date = Date(timeIntervalSince1970: due / 1000)
+          dateChosen = true
         }
       }
   }
+  private func confirmation(_ row: ExtremeWorkspace) -> String {
+    let all = [row] + options.choices(candidates, row: row).filter { options.additional.contains($0.id) }
+    let hosts = all.map { chat in store.servers.first { $0.id == chat.serverId }?.name ?? chat.title }
+    var lines = [hosts.joined(separator: "、"), date.formatted()]
+    if deploy {
+      lines.append(source == "git" ? repo + " · " + branch : source == "html" ? "index.html" : zip?.lastPathComponent ?? previousName)
+      lines.append("到期后将替换整个目录 " + target)
+    }
+    if options.notify != "off" { lines.append("结果通知 · \(options.channels.count) 个渠道") }
+    return lines.joined(separator: "\n")
+  }
+  private func bindPackage(_ input: Args, row: ExtremeWorkspace, schedule: Bool) async throws -> Args {
+    guard let directory = store.dataDirectory else { throw WorkError("尚未打开应用数据目录。") }
+    if schedule && store.effectiveMode(row) == "readonly" { throw WorkError("只读模式下不能发布") }
+    var result = input
+    let package: ReleasePackage
+    if let prepared {
+      package = prepared
+    } else if zip != nil || source == "html" {
+      let local = source == "file" ? zip : nil
+      let page = source == "html" ? html : nil
+      package = try await Task.detached {
+        try ReleasePackage.prepare(at: directory, owner: row.id, file: local, html: page)
+      }.value
+      prepared = package
+    } else {
+      guard !previousName.isEmpty else { return result }
+      let original = job["spec"]
+      for key in ["attachmentId","fileName","path","sha256"] { result[key] = original[key] }
+      if !schedule || !original["path"].text.isEmpty { return result }
+      let id = original["attachmentId"].text
+      let file = try ReleasePackage.location(directory, owner: row.id, id: id)
+      package = ReleasePackage(id: id, name: previousName, file: file)
+    }
+    result["attachmentId"] = .string(package.id)
+    result["fileName"] = .string(package.name)
+    if schedule {
+      guard let session = store.sessions[row.serverId],
+        let current = store.chats.first(where: { $0.id == row.id }),
+        current.serverId == row.serverId, store.effectiveMode(current) != "readonly"
+      else { throw WorkError("请连接目标服务器并核对发布权限。") }
+      progress = 0
+      let staged = try await package.stage(runtime: store.runtime, session: session, owner: row.id) {
+        progress = $0
+      }
+      guard store.sessions[row.serverId] == session else { throw WorkError("目标连接已变化，请重新确认。") }
+      result["path"] = .string(staged.0)
+      result["sha256"] = .string(staged.1)
+    }
+    return result
+  }
   func save(_ row: ExtremeWorkspace, _ schedule: Bool) {
+    guard !busy, row.id == owner, request == nil || (request?.owner == row.id && row.serverId == job["spec"]["serverId"].text)
+    else { return }
     var spec = job["spec"].object
-    for key in [
-      "source", "repo", "gitRef", "attachmentId", "fileName", "path", "sha256", "target", "output",
-      "health",
-    ] where spec[key] == nil { spec[key] = "" }
-    var timing = spec["schedule"]?.object ?? [:]
-    timing["frequency"] = .string(frequency)
+    if deploy && source == "file" && previousName.isEmpty && zip == nil && schedule { return }
+    for key in ["source", "repo", "gitRef", "attachmentId", "fileName", "path", "sha256", "target", "output", "health"] {
+      spec[key] = ""
+    }
+    if deploy {
+      spec["source"] = source == "git" ? "git" : "file"
+      if source == "git" {
+        spec["repo"] = .string(repo)
+        spec["gitRef"] = .string(branch)
+      }
+      spec["target"] = .string(target)
+      spec["output"] = source == "html" ? "." : .string(output)
+      spec["health"] = .string(health)
+    }
     spec.merge([
-      "serverId": .string(row.serverId), "workspaceId": .string(row.id), "kind": "check",
+      "serverId": .string(row.serverId), "workspaceId": .string(row.id), "kind": deploy ? "deploy" : "check",
       "title": .string(name), "prompt": .string(prompt),
-      "locale": .string(Workspace.interfaceLocale), "schedule": .object(timing),
+      "locale": .string(Workspace.interfaceLocale),
     ]) { _, new in new }
     busy = true
+    issue = ""
     Task {
-      defer { busy = false }
+      defer {
+        busy = false
+        progress = nil
+      }
       do {
-        try await store.runtime.call(
+        spec = try options.applying(to: spec, row: row, candidates: candidates, creating: job["id"] == .null)
+        if deploy && source != "git" {
+          spec = try await bindPackage(spec, row: row, schedule: schedule)
+        }
+        guard let live = store.chats.first(where: { $0.id == row.id }), live.serverId == row.serverId,
+          store.automationPolicy(live) == store.automationPolicy(row)
+        else { throw WorkError("对话或权限已变化，请重新确认。") }
+        let saved = try await store.runtime.call(
           "work_automation_save",
           [
             "spec": .object(spec), "id": job["id"],
@@ -213,6 +359,10 @@ struct AutomationEditor: View {
             "policy": store.automationPolicy(row),
             "dueAt": .int(Int64(date.timeIntervalSince1970 * 1000)),
           ])
+        if let request {
+          let state = saved["status"] == "scheduled" ? "已安排" : "已保存草稿"
+          store.finishLocalRequest(request.owner, text: request.text, reply: state + " · " + name)
+        }
         dismiss()
         try await store.counts()
       } catch { issue = error.localizedDescription }
@@ -247,7 +397,7 @@ struct SecurityView: View {
           .labelStyle(.iconOnly)
           .buttonStyle(WorkHoverIconButtonStyle())
           .help("刷新")
-        Button("新建值守", systemImage: "plus") { editing = .object([:]) }
+        if tab != 2 { Button("新建值守", systemImage: "plus") { editing = .object([:]) } }
       }
       HStack {
         Picker("分类", selection: $tab) {
@@ -263,9 +413,14 @@ struct SecurityView: View {
             ForEach(["全部类型", "服务器", "数据库"], id: \.self) { Text($0) }
           }.labelsHidden().fixedSize()
         }
-        WorkSearchField(["搜索值守任务", "搜索安全事件", "搜索通知渠道", "搜索操作记录"][tab], text: $query)
+        if tab != 2 {
+          WorkSearchField(["搜索值守任务", "搜索安全事件", "", "搜索操作记录"][tab], text: $query)
+        }
       }
-      if rows.isEmpty && (!query.isEmpty || (tab < 2 && scope != "全部类型")) {
+      if tab == 2 {
+        NotificationChannels(store: store)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      } else if rows.isEmpty && (!query.isEmpty || (tab < 2 && scope != "全部类型")) {
         ContentUnavailableView {
           Label("没有符合条件的记录", systemImage: "magnifyingglass")
         } actions: {
@@ -288,8 +443,6 @@ struct SecurityView: View {
                 watch(row)
               } else if tab == 1 {
                 incident(row)
-              } else if tab == 2 {
-                LabeledContent(row["name"].text, value: row["kind"].text)
               } else {
                 LabeledContent(row["action"].text, value: row["detail"].text)
               }
@@ -301,6 +454,18 @@ struct SecurityView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
         if let editing { WatchEditor(store: store, item: editing) }
+      }
+      .onAppear {
+        switch store.pendingSurface {
+        case .security(let index): tab = index
+        case .watch:
+          if let row = store.chat {
+            editing = .object(["serverId": .string(row.serverId), "requestOwner": .string(row.id),
+              "request": .string(row.draft)])
+          }
+        default: return
+        }
+        store.pendingSurface = nil
       }
       .alert(
         "移除此值守任务？",
@@ -314,14 +479,17 @@ struct SecurityView: View {
       }
   }
   @ViewBuilder func watch(_ row: JSON) -> some View {
+    let coverage = WatchCoverage(row)
     VStack(alignment: .leading) {
       Text(row["path"].text).textSelection(.enabled)
       Text(
         (store.servers.first { $0.id == row["serverId"].text }?.name ?? row["serverId"].text)
-          + " · " + row["source"].text
+          + " · " + SecurityLabel.text(row["source"].text)
       ).foregroundStyle(.secondary)
       if !row["issue"].text.isEmpty {
         WorkIssue(row["issue"].text).textSelection(.enabled)
+      } else if !coverage.gap.isEmpty {
+        Text(coverage.gap).foregroundStyle(.orange)
       }
     }
     Spacer()
@@ -329,7 +497,10 @@ struct SecurityView: View {
       Button("对话") { store.choose(task.id) }
     }
     if row["source"] != "database" { Button("编辑") { editing = row } }
-    if row["enabled"].text == "1" {
+    if coverage.enabled {
+      if coverage.eligible {
+        Button("重试采集") { act(row, "retry") }.disabled(row["revision"].text.isEmpty)
+      }
       Button("暂停") { act(row, "pause") }
     } else {
       Button("重试") { act(row, "retry") }
@@ -338,7 +509,7 @@ struct SecurityView: View {
   }
   @ViewBuilder func incident(_ row: JSON) -> some View {
     VStack(alignment: .leading) {
-      Text(row["signal"].text + " · " + row["severity"].text)
+      Text(SecurityLabel.text(row["signal"].text) + " · " + row["severity"].text)
       Text(row["basis"].text)
       Text(row["assessment"].text).foregroundStyle(.secondary)
     }
@@ -395,6 +566,11 @@ struct WatchEditor: View {
   @State private var path = ""
   @State private var source = "access"
   @State private var threshold = 10
+  @State private var level = 0
+  @State private var routes = Set<String>()
+  @State private var managing = false
+  @State private var inspectOnce = false
+  @State private var sample: JSON?
   @State private var ai = false
   @State private var issue = ""
   @State private var busy = false
@@ -621,17 +797,37 @@ struct WatchEditor: View {
           .padding(.vertical, 2)
         }
 
-        Stepper("告警阈值 \(threshold)", value: $threshold, in: 1...10000)
+        let service = ["nginx", "docker", "kubernetes", "nodes", "systemd"].contains(source)
+        if !service {
+          Stepper("同一事件升级为 P2 的次数 \(threshold)", value: $threshold, in: 1...10000)
+        }
+        Picker("通知条件", selection: $level) {
+          Text("不通知").tag(0)
+          if !service || level == 1 { Text("仅 P1 紧急").tag(1) }
+          Text("P1 和 P2").tag(2)
+          Text("所有级别").tag(3)
+        }
+        if service {
+          Text(level == 1 ? "仅通知 P1 时，服务异常只在应用内记录。" : "连续两次确认同一异常才产生 P2 事件。")
+            .foregroundStyle(.secondary)
+        }
+        if level > 0 {
+          Button("管理渠道") { managing = true }
+          DeliveryPicker(channels: store.security["channels"].list, selected: $routes)
+        }
         Toggle("允许模型分析值守事件", isOn: $ai).disabled(store.security["model"] == .null)
         if store.sessions[server] == nil { Text("请先在服务器对话中建立连接。").foregroundStyle(.secondary) }
+        if let sample { InspectionResult(sample: sample) }
       }.formStyle(.grouped)
       if !issue.isEmpty { WorkIssue(issue).textSelection(.enabled) }
       HStack {
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
         Spacer()
         if busy { ProgressView().controlSize(.small) }
-        Button("保存并开启值守") { confirm = true }.disabled(
+        Button("仅检查一次") { inspectOnce = true }.disabled(
           server.isEmpty || path.isEmpty || store.sessions[server] == nil)
+        Button("保存并开启值守") { confirm = true }.disabled(
+          server.isEmpty || path.isEmpty || store.sessions[server] == nil || (level > 0 && routes.isEmpty))
       }.disabled(busy)
     }.padding(20).frame(width: 540, height: 500).interactiveDismissDisabled(busy)
       .onAppear {
@@ -641,6 +837,8 @@ struct WatchEditor: View {
         path = item["path"].text
         if !item["source"].text.isEmpty { source = item["source"].text }
         threshold = Int(item["threshold"].text) ?? 10
+        level = Int(item["mail"].text) ?? 0
+        routes = Set(item["channels"].list.map(\.text))
         ai = item["ai"].flag || item["ai"].text == "1"
         if isCreate { applyBestMatch(force: path.isEmpty) }
       }
@@ -650,13 +848,27 @@ struct WatchEditor: View {
       .task(id: server + "|" + (store.sessions[server] ?? "")) {
         await probeTargets()
       }
+      .onChange(of: server + "|" + source + "|" + path) { _, _ in sample = nil }
+      .sheet(isPresented: $managing) {
+        VStack {
+          NotificationChannels(store: store)
+          Button("完成") { managing = false }.keyboardShortcut(.cancelAction)
+        }.padding().frame(width: 640, height: 500)
+      }
+      .alert("确认仅检查一次？", isPresented: $inspectOnce) {
+        Button("取消", role: .cancel) {}
+        Button("检查") { save(once: true) }
+      } message: {
+        Text("仅检查当前目标，不启用值守、模型分析或通知。\n" + path)
+      }
       .alert("确认读取远程日志并开启值守？", isPresented: $confirm) {
         Button("取消", role: .cancel) {}
         Button("确认") { save() }
       } message: {
         Text(
           (store.servers.first { $0.id == server }?.name ?? "") + " · " + path
-            + (ai ? "\n允许模型分析值守事件" : ""))
+            + (ai ? "\n允许模型分析值守事件" : "")
+            + (level > 0 ? "\n通知渠道 · \(routes.count)" : ""))
       }
   }
 
@@ -712,18 +924,33 @@ struct WatchEditor: View {
     }
   }
 
-  func save() {
+  func save(once: Bool = false) {
+    guard !busy else { return }
     let request: Args = [
       "serverId": .string(server), "path": .string(path), "source": .string(source),
-      "threshold": .int(Int64(threshold)), "ai": .bool(ai),
-      "mail": item["mail"] == .null ? 0 : item["mail"], "channels": item["channels"],
+      "threshold": .int(Int64(threshold)), "ai": .bool(!once && ai),
+      "mail": once ? 0 : .int(Int64(level)),
+      "channels": .array(once || level == 0 ? [] : routes.sorted().map(JSON.string)),
       "createOnly": .bool(isCreate),
     ]
+    issue = ""
+    sample = nil
     busy = true
     Task {
       defer { busy = false }
       do {
-        try await store.runtime.call("security_watch", ["input": .object(request), "once": false])
+        let result = try await store.runtime.call("security_watch", ["input": .object(request), "once": .bool(once)])
+        if once {
+          if request["serverId"]?.text == server && request["source"]?.text == source && request["path"]?.text == path {
+            sample = result
+          }
+          return
+        }
+        if item["serverId"].text == server,
+          let row = store.chats.first(where: { $0.id == item["requestOwner"].text && $0.serverId == server })
+        {
+          store.finishLocalRequest(row.id, text: item["request"].text, reply: "值守已启动，结果会显示在安全事件中。")
+        }
         dismiss()
         try await store.counts()
       } catch { issue = error.localizedDescription }

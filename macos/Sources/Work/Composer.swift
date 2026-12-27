@@ -40,6 +40,7 @@ struct Composer: View {
         || current?.context.references.isEmpty == false || store.media[row.id]?.isEmpty == false
     else { return }
     if welcome || disconnected || !hasEnabledModel {
+      if store.dispatchDraft() { return }
       blockedDraft = store.draft
       return
     }
@@ -137,8 +138,10 @@ struct Composer: View {
         if !welcome {
           Button("引用数据库查询", systemImage: "cylinder") { store.inspect(.database) }
         }
-        Button("MCP 工具 · \(store.enabledTools.count) 已启用") {
-          store.openSettings(.mcpConnections)
+        if row.database == nil {
+          Button(store.mcpError == nil ? "MCP 工具 · \(row.selectedTools(store.mcp).count) 已启用" : "MCP 连接读取失败") {
+            store.openSettings(.mcpConnections)
+          }
         }
       } label: {
         Image(systemName: "plus")
@@ -152,6 +155,15 @@ struct Composer: View {
       .help("添加附件与工具")
       .accessibilityLabel("添加附件与工具")
       .disabled(busy)
+      modelPicker(compact: compact)
+      Button("任务工具", systemImage: "point.3.connected.trianglepath.dotted") {
+        store.taskTools = true
+      }
+      .labelStyle(.iconOnly)
+      .buttonStyle(WorkHoverIconButtonStyle())
+      .accessibilityIdentifier("work.taskTools")
+      .help("任务工具")
+      Spacer(minLength: 1)
       if row.database != nil {
         DatabasePermissions(store: store, row: row)
       } else {
@@ -186,18 +198,11 @@ struct Composer: View {
             hoverBorderOpacity: 0.12))
         .menuIndicator(.hidden)
         .fixedSize()
+        .accessibilityIdentifier("work.permissions")
         .help("权限模式").accessibilityLabel("权限模式")
         .accessibilityValue(
           store.permission == "ask" ? "按需确认" : store.permission == "full" ? "完全访问" : "只读")
       }
-      modelPicker(compact: compact)
-      Spacer(minLength: 1)
-      Button("任务工具", systemImage: "point.3.connected.trianglepath.dotted") {
-        store.taskTools = true
-      }
-      .labelStyle(.iconOnly)
-      .buttonStyle(WorkHoverIconButtonStyle())
-      .help("任务工具")
       if active {
         if store.queueConstraint(
           row, hasMedia: store.media[row.id]?.isEmpty == false, hasMaterial: row.context.hasMaterial
@@ -275,6 +280,9 @@ struct Composer: View {
                   ForEach(HistoryScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 if row.context.scope == .picked {
+                  if let terminal = store.terminalContext(for: row) {
+                    Button("引用终端最近输出") { store.quoteTerminal(terminal) }
+                  }
                   if store.availableMaterials.isEmpty {
                     Text("当前没有可选材料").foregroundStyle(.secondary)
                   } else {
@@ -336,10 +344,11 @@ struct Composer: View {
       if busy {
         ProgressView().controlSize(.small)
       } else if !active || (hasContent && !disconnected && !reconnecting) {
-        let ready = hasContent && !reconnecting && !disconnected && !welcome && hasEnabledModel
+        let local = !active && (disconnected || welcome || !hasEnabledModel) && store.draftIntent != nil
+        let ready = hasContent && !reconnecting && (local || (!disconnected && !welcome && hasEnabledModel))
         WorkSendButton(title: sendLabel, enabled: ready, queued: active && queue) { send() }
           .accessibilityIdentifier("work.send")
-          .help(disconnected || welcome ? blockedReason : sendLabel)
+          .help(!ready && (disconnected || welcome) ? blockedReason : sendLabel)
       }
     }
   }

@@ -5,12 +5,14 @@ struct TranscriptRevision: Equatable {
   let dbID: UUID?
   let streaming, batch: Bool?
   let outcome: JSON?
+  let failureReason: String?
   init(turn: Turn, dbID: UUID?) {
     steps = turn.steps
     self.dbID = dbID
     streaming = turn.streamingText
     batch = turn.batchOpen
     outcome = turn.outcome
+    failureReason = turn.failureReason
   }
   /// A stream normally changes the tail. Keep previously laid out paragraphs in TextKit.
   @MainActor static func replaceChangedText(in storage: NSTextStorage, with doc: NSAttributedString)

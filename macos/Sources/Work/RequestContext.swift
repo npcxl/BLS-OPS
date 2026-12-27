@@ -47,7 +47,7 @@ struct RequestContext: Codable, Sendable, Equatable {
     guard scope == .session else { return [] }
     let evidence = SessionFacts.collect(row, query: query)
     var messages = [JSON]()
-    for turn in row.turns {
+    for turn in row.turns where turn.local != true {
       let additions = (turn.notes ?? []).filter { ["steer", "answer"].contains($0.kind) }.map {
         $0.title + " · " + $0.detail
       }

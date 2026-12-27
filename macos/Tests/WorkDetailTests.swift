@@ -4,6 +4,48 @@ import XCTest
 @testable import BLSWork
 
 @MainActor final class WorkDetailTests: XCTestCase {
+  func testEvidenceTargetsUseRecordedIndicesAndNeverGuessMissingSteps() throws {
+    let outcome: JSON = .object([
+      "level": "verified", "reason": "改动后做了只读验证。",
+      "evidence": .array(["#1 缺失", "#5 检查", "#2 内部", "#5x 无效", "未编号"]),
+    ])
+    let step: JSON = .object(["index": 4, "callId": "check"])
+    var turn = Turn(prompt: "检查", steps: [step, .object(["index": 1, "category": "internal"])],
+                    outcome: outcome)
+    let info = try XCTUnwrap(turn.outcomeDisplay())
+    let rows = turn.conclusionRows(info, serverID: nil)
+    XCTAssertEqual(rows.first?.text, "改动后做了只读验证。")
+    XCTAssertEqual(rows.compactMap(\.target), [.output(turn.stepKey(0))])
+    turn.steps.append(step)
+    XCTAssertTrue(turn.conclusionRows(info, serverID: nil).compactMap(\.target).isEmpty)
+    turn.steps = [.object(["tool": "run_shell"])]
+    XCTAssertEqual(turn.conclusionRows(info, serverID: nil).compactMap(\.target), [.output(turn.stepKey(0))])
+  }
+
+  func testReadOnlyConclusionUsesLocalChecksOrRecordedServiceList() throws {
+    let outcome: JSON = .object(["level": "verified", "reason": "结论来自只读命令的真实输出。"])
+    let read: Args = ["tool": "run_shell", "state": "success", "risk": "read", "serverId": "a"]
+    func step(_ index: Int64, _ extra: Args = [:]) -> JSON {
+      .object(read.merging(["index": .int(index), "stdout": .string("output \(index)")]) { $1 }
+        .merging(extra) { $1 })
+    }
+    var turn = Turn(prompt: "查看容器", steps: [
+      step(2), step(0), step(3, ["state": "failed"]), step(4, ["stale": true]),
+      step(5, ["category": "internal"]), step(6, ["serverId": "b"]), step(7, ["childId": "c"]),
+    ], outcome: outcome)
+    let info = try XCTUnwrap(turn.outcomeDisplay())
+    let rows = turn.conclusionRows(info, serverID: "a")
+    XCTAssertEqual(rows.compactMap(\.target), [.output(turn.stepKey(0))])
+    XCTAssertTrue(rows.map(\.text).contains("最近检查 · output 2"))
+    turn.steps.append(step(8, ["risk": "write"]))
+    XCTAssertEqual(turn.conclusionRows(info, serverID: "a").map(\.text), [info.reason])
+    turn.steps = []
+    turn.services = [.object(["serviceId": "api", "name": "api"])]
+    XCTAssertEqual(turn.conclusionRows(info, serverID: "a").compactMap(\.target), [.services(turn.id)])
+    turn.outcome = .object(["level": "partial", "reason": "缺少核验记录", "evidence": .array([" "])])
+    XCTAssertFalse(try XCTUnwrap(turn.outcomeDisplay()).canExpand)
+  }
+
   func testMonitorKeepsMountsSeparateAndHandlesMissingValues() {
     let root: JSON = .object(["mount_point": "/", "usage_percent": 36])
     let other: JSON = .object(["mount_point": "/data", "usage_percent": .number(74.7)])

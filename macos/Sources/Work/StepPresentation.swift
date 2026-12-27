@@ -261,26 +261,97 @@ extension JSON {
 }
 
 extension Turn {
-  func evidenceStepKey(from line: String) -> String? {
-    guard line.hasPrefix("#") else { return nil }
-    let digits = line.dropFirst().prefix(while: \.isNumber)
-    guard let oneBased = Int(digits), oneBased > 0 else { return nil }
-    let target = oneBased - 1
-    if let matched = steps.firstIndex(where: { Int($0["index"].text) == target }) {
-      return stepKey(matched)
+  struct Conclusion {
+    let verified: Bool
+    let headline: String
+    let reason: String
+    let evidence: [String]
+    var canExpand: Bool { reason != headline || !evidence.isEmpty }
+    enum Target: Equatable {
+      case output(String)
+      case services(String)
     }
-    return steps.indices.contains(target) ? stepKey(target) : nil
+    struct Row {
+      let text: String
+      var target: Target?
+    }
   }
 
-  func outcomeDisplay() -> (verified: Bool, headline: String, evidence: [String])? {
-    guard let outcome, !outcome["reason"].text.isEmpty else { return nil }
+  private func evidenceStepKey(from line: String) -> String? {
+    guard let match = line.firstMatch(of: /^#([1-9][0-9]*)\s/),
+      let oneBased = Int(match.1)
+    else { return nil }
+    let target = oneBased - 1
+    // Restored steps may be sparse or out of order. Only positional histories
+    // without any backend indices can use the array offset as a reference.
+    let matches = steps.indices.filter { Int(steps[$0]["index"].text) == target }
+    let i: Int
+    if matches.count == 1, let match = matches.first {
+      i = match
+    } else {
+      guard steps.indices.contains(target), steps.allSatisfy({ $0["index"] == .null }) else {
+        return nil
+      }
+      i = target
+    }
+    guard steps[i]["category"] != "internal", !steps[i]["stale"].flag else { return nil }
+    return stepKey(i)
+  }
+
+  func outcomeDisplay() -> Conclusion? {
+    guard let outcome else { return nil }
+    let reason = outcome["reason"].text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !reason.isEmpty else { return nil }
     let verified = outcome["level"] == "verified"
-    let evidence = outcome["evidence"].list.map(\.text).filter { !$0.isEmpty }
+    let evidence = outcome["evidence"].list.compactMap { item -> String? in
+      guard case .string(let text) = item else { return nil }
+      let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      return label.isEmpty ? nil : label
+    }
     let headline =
       verified
       ? (evidence.isEmpty ? "结论已通过实测核验" : "已通过实测核验 · \(evidence.count) 项证据")
-      : outcome["reason"].text
-    return (verified, headline, evidence)
+      : reason
+    return Conclusion(verified: verified, headline: headline, reason: reason, evidence: evidence)
+  }
+
+  func conclusionRows(_ info: Conclusion, serverID: String?) -> [Conclusion.Row] {
+    var rows = [Conclusion.Row]()
+    if info.reason != info.headline { rows.append(.init(text: info.reason)) }
+    for line in info.evidence {
+      let target = evidenceStepKey(from: line).map(Conclusion.Target.output)
+      rows.append(.init(text: line, target: target))
+    }
+    // Rust supplies numbered evidence for writes. A read-only conclusion can
+    // have just a reason. Show its latest output without inventing a check.
+    guard info.verified, info.evidence.isEmpty,
+      !steps.contains(where: { ["write", "danger", "delete"].contains($0["risk"].text) })
+    else { return rows }
+    let checks = steps.indices.filter { i in
+      let step = steps[i]
+      let server = step["serverId"].text
+      return step["risk"] == "read"
+        && step.liveState == "success" && !step.notRun && !step["stale"].flag
+        && !["child_agent", "parallel_readonly_agents"].contains(step["tool"].text)
+        && step["childId"].text.isEmpty && (server.isEmpty || server == serverID)
+        && !step["stdout"].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    if let i = checks.max(by: {
+      (Int(steps[$0]["index"].text) ?? $0) < (Int(steps[$1]["index"].text) ?? $1)
+    }) {
+      if steps[i]["tool"] == "run_shell" {
+        let output = steps[i]["stdout"].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = output.prefix(161).prefix { !$0.isNewline }
+        let preview = line.count > 160 ? String(line.prefix(159)) + "…" : String(line)
+        rows.append(.init(text: "最近检查 · " + preview))
+      }
+      rows.append(.init(text: "查看依据 · " + steps[i].actionTitle, target: .output(stepKey(i))))
+    } else {
+      for list in serviceCards where !list.items.isEmpty {
+        rows.append(.init(text: "查看服务列表 · " + list.title, target: .services(list.id)))
+      }
+    }
+    return rows
   }
 }
 

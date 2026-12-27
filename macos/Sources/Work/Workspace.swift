@@ -86,6 +86,10 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var inspector = false
   var search = false
   var settingsOpen = false
+  var pendingSurface: WorkIntent?
+  var gitSuggestion: GitSuggestion?
+  var preferenceReview: PreferenceReview?
+  var schedulePreview: AutomationRequest?
   var settingsTab = SettingsCategory.appearance
   var sidebarFilter = SidebarFilter.all
   var navigationBack = [String]()
@@ -128,12 +132,11 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var ready = false
   var failedToStart = false
   var mcp = [McpServer]()
+  let mcpDirectory = McpDirectory()
   var probing = Set<String>()
   var failedChecks = Set<String>()
   var skillChecks = [String: Set<String>]()
-  var enabledTools = Set(UserDefaults.standard.stringArray(forKey: "enabledTools") ?? []) {
-    didSet { UserDefaults.standard.set(Array(enabledTools), forKey: "enabledTools") }
-  }
+  var mcpError: String?
   var running = Set<String>()
   var loading = Set<String>()
   static var interfaceLocale: String {
@@ -207,10 +210,14 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var databaseList = [JSON]()
   var dbLastQuery = [String: (String, QueryResult)]()
   var dbSQL = [String: String]()
+  var pastedWelcome = false
   var draft: String {
     get { chat?.draft ?? initialDraft }
     set {
-      if chat == nil { initialDraft = newValue } else { edit(selected) { $0.draft = newValue } }
+      if chat == nil {
+        initialDraft = newValue
+        if newValue.isEmpty { pastedWelcome = false }
+      } else { edit(selected) { $0.draft = newValue } }
     }
   }
   var policy: JSON { .object(["mode": .string(permission), "protectedPaths": protectedPaths]) }
@@ -251,9 +258,11 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     await runtime.shutdown()
     ready = false
   }
+  var dataDirectory: URL?
   func open(at dir: URL) async {
     do {
       try await runtime.start(at: dir)
+      dataDirectory = dir
       let stream = runtime.bus.stream()
       eventTask = Task { [weak self] in for await event in stream { self?.receive(event) } }
       try await refresh()
@@ -317,7 +326,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     }
     databaseList = try await runtime.call("db_profile_list").list
     try await counts()
-    mcp = try await runtime.invoke("mcp_server_list", as: [McpServer].self)
+    await reloadMcp()
   }
   func counts() async throws {
     security = try await runtime.call("security_snapshot")
@@ -596,11 +605,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     let style = row.preference ?? "自动"
     let turn: Turn
     if resume {
-      guard let current = row.current, current.deployment != true, current.archived != true,
-        !current.steps.isEmpty
-      else {
-        return
-      }
+      guard let current = row.current, current.canResume else { return }
       turn = current
     } else {
       turn = Turn(
@@ -621,17 +626,22 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
       "backupBeforeWrite": .bool(!prefs.bool(forKey: "skipWriteBackup")),
       "backupBeforeDelete": .bool(!prefs.bool(forKey: "skipDeleteBackup")),
       "backupRetentionDays": .int(Int64(prefs.integer(forKey: "retention").nonzero ?? 30)),
-      "enabledMcpTools": .array(enabledTools.map(JSON.string)), "cwd": ".",
+      "cwd": .string(row.turns.reversed().first { $0.workingDirectory != nil && $0.archived != true }?.workingDirectory ?? "."),
       "locale": .string(Self.interfaceLocale),
     ]
     request["approvalTimeoutSeconds"] = .int(
       Int64(prefs.object(forKey: "approvalTimeout") as? Int ?? 300))
     request["commandTimeoutSeconds"] = .int(
       Int64(prefs.object(forKey: "commandTimeout") as? Int ?? 600))
+    request["maxRounds"] = .int(Int64(WorkPreferenceEdit.roundLimit(prefs)))
     if let locale = prefs.string(forKey: "replyLanguage"), locale != "auto" {
       request["replyLanguage"] = .string(locale)
     }
     if let budget = choice.budget { request["contextBudget"] = .int(Int64(budget)) }
+    let scope = row.requestContext(queued, fromDraft: fromDraft)
+    let visible = selected == row.id && inspector && selectedTab == .terminal && !outputMode.contains(toolScope)
+    let terminal = !resume && scope.shouldIncludeTerminal(input, visible: visible)
+      ? terminalContext(for: row) : nil
     perform {
       defer {
         self.loading.remove(row.id)
@@ -639,18 +649,16 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
         self.advance(row.id)
       }
       do {
+        let selection = try await self.selectedMcp(for: row)
+        request["enabledMcpTools"] = .array(selection.map(JSON.string))
         let session = try await self.connect(server)
         request["sessionId"] = .string(session)
         request["enabledBuiltins"] = .array(
           row.builtins(self.skillChecks[session], input: input).map(JSON.string))
         if !resume {
-          let scope = row.requestContext(queued, fromDraft: fromDraft)
-          let memory =
-            scope.scope == .session
-            ? try await MemoryContext.load(
-              self.runtime, server: server.id, workspace: row.id, prompt: input) : ""
-          let context = [memory, scope.materialText].filter { !$0.isEmpty }.joined(
-            separator: "\n\n")
+          let context = await self.contextForAgent(
+            row: row, input: input, context: scope, terminal: terminal,
+            explicit: fromDraft && parts.isEmpty)
           var messages = scope.messages(row, query: input)
           let instruction = style == "自动" ? "" : "\n用户希望本次回复采用" + style + "风格。"
           var user: Args = [
@@ -710,7 +718,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
         }
       } catch {
         self.deliveryFailure(
-          row.id, queued, error is CancellationError ? "已取消连接" : error.localizedDescription)
+          row.id, queued, error is CancellationError ? "已取消连接" : ReplyRecovery.label(error.localizedDescription))
       }
     }
   }
@@ -837,7 +845,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     for value in [s.pendingApproval?["callId"], s.pendingQuestion?["questionId"]].compactMap({ $0 })
     where answered.contains(s.taskId + "/" + value.text) { return }
     if let old = snapshots[s.taskId], old.updatedAt == s.updatedAt, old.status == s.status,
-      old.error == s.error, old.outcome == s.outcome,
+      old.error == s.error, old.outcome == s.outcome, old.content == s.content, old.cwd == s.cwd,
       old.pendingApproval == s.pendingApproval, old.pendingQuestion == s.pendingQuestion,
       old.steps == s.steps, old.context == s.context, old.serviceLists == s.serviceLists,
       old.runtimePhase == s.runtimePhase, old.plan == s.plan
@@ -872,18 +880,13 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     if let lists = s.serviceLists, !lists.isEmpty {
       for list in lists { turn.upsertServiceList(list) }
     }
+    turn.reconcileReply(s)
     if !turn.active {
       turn.finished = s.updatedAt
       running.remove(turn.id)
-      turn.answer = s.error ?? (s.content.isEmpty ? turn.answer : s.content)
-      if s.status == "success" { turn.answer = PanelRequest.strip(turn.answer) }
       if let session = livePanelSessions.removeValue(forKey: turn.id), session == s.sessionId,
         s.status == "success", s.error == nil, let action = PanelRequest.parse(s.content) {
         resolvePanel(action, for: chats[i], task: turn.id, session: session)
-      }
-      let prefix = (turn.preceding ?? []).map(\.text).joined()
-      if !prefix.isEmpty && turn.answer.hasPrefix(prefix) {
-        turn.answer = String(turn.answer.dropFirst(prefix.count))
       }
     } else {
       running.insert(turn.id)

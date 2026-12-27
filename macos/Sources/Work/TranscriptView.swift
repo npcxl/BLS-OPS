@@ -80,15 +80,17 @@ final class TranscriptView: NSTextView {
   func highlightDisclosure(at index: Int?) {
     guard let storage = textStorage, let manager = layoutManager else { return }
     var next: NSRange?
-    if let index, index >= 0, index < storage.length {
-      let line = (storage.string as NSString).paragraphRange(
-        for: NSRange(location: index, length: 0))
-      let tail = NSMaxRange(line) - 2
-      if tail >= line.location,
-        let key = storage.attribute(.link, at: tail, effectiveRange: nil) as? String,
-        key.hasPrefix("work:step")
-      {
-        next = NSRange(location: tail, length: 1)
+    if let index, index >= 0, index < storage.length,
+      let key = storage.attribute(.link, at: index, effectiveRange: nil) as? String,
+      key.hasPrefix("work:step")
+    {
+      var link = NSRange()
+      let line = (storage.string as NSString).paragraphRange(for: NSRange(location: index, length: 0))
+      _ = storage.attribute(.link, at: index, longestEffectiveRange: &link, in: line)
+      storage.enumerateAttribute(.workDisclosure, in: link) { marker, range, stop in
+        guard marker != nil else { return }
+        next = range
+        stop.pointee = true
       }
     }
     if next == highlightedArrow { return }
@@ -108,7 +110,7 @@ final class TranscriptView: NSTextView {
   private var hoveredReply: Turn?
   private func actionBar(forPrompt: Bool) -> NSStackView {
     let bar = NSStackView()
-    bar.spacing = 4
+    bar.spacing = forPrompt ? 4 : 0
     if forPrompt {
       stamp.font = .preferredFont(forTextStyle: .subheadline)
       stamp.textColor = .secondaryLabelColor
@@ -128,8 +130,9 @@ final class TranscriptView: NSTextView {
       button.bezelStyle = .accessoryBarAction
       button.showsBorderOnlyWhileMouseInside = true
       button.contentTintColor = .secondaryLabelColor
-      button.widthAnchor.constraint(equalToConstant: 23).isActive = true
-      button.heightAnchor.constraint(equalToConstant: 20).isActive = true
+      let width = forPrompt ? 23 : TranscriptMetrics.actionWidth
+      button.widthAnchor.constraint(equalToConstant: width).isActive = true
+      button.heightAnchor.constraint(equalToConstant: TranscriptMetrics.actionHeight).isActive = true
       bar.addArrangedSubview(button)
     }
     // Avoid constraining 20 pt buttons inside a zero-size stack when AppKit
@@ -214,7 +217,7 @@ final class TranscriptView: NSTextView {
     let candidate = replyIndex ?? 0
     for i in candidate..<min(candidate + 2, prompts.count, promptTurns.count) {
       let prompt = prompts[i]
-      guard NSMaxRange(prompt) <= length else { continue }
+      guard prompt.length > 0, NSMaxRange(prompt) <= length else { continue }
       let turn = promptTurns[i]
       let glyphs = manager.glyphRange(forCharacterRange: prompt, actualCharacterRange: nil)
       var rect = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(
@@ -251,8 +254,11 @@ final class TranscriptView: NSTextView {
         if hoveredReply?.id == promptTurns[i].id && !responseControls.isHidden { return }
         hoveredReply = promptTurns[i]
         let size = responseControls.fittingSize
+        let line = manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        let baseline = origin.y + line.minY + manager.location(forGlyphAt: glyphs.location).y
+        let center = baseline - TranscriptMetrics.actionFont.capHeight / 2
         responseControls.frame = NSRect(
-          x: origin.x + container.lineFragmentPadding, y: rect.midY - size.height / 2,
+          x: rect.minX, y: center - size.height / 2,
           width: size.width, height: size.height)
         responseControls.isHidden = false
         return
@@ -284,10 +290,10 @@ final class TranscriptView: NSTextView {
       if !turn.active && turn.deployment != true && store?.chat?.database == nil {
         store?.submit(override: turn.prompt)
       }
-    case 3: store?.copyInChat(turn.displayAnswer)
+    case 3: store?.copyInChat(turn.visibleReply)
     default:
       store?.reference(
-        TextReference(id: "quote:" + turn.id, kind: "引用文本", text: turn.displayAnswer))
+        TextReference(id: "quote:" + turn.id, kind: "引用文本", text: turn.visibleReply))
     }
   }
   override func menu(for event: NSEvent) -> NSMenu? {
@@ -382,8 +388,16 @@ final class TranscriptView: NSTextView {
         (storage.attribute(.font, at: lastChar, effectiveRange: nil) as? NSFont)
         ?? detectedLastFont ?? firstFont
 
-      let topY = origin.y + firstLine.minY + firstLoc.y - firstFont.ascender - 9
-      let bottomY = origin.y + lastLine.minY + lastLoc.y - lastFont.descender + 9
+      // TextKit reports the bottom edge for attachments, the baseline for
+      // text. Respect the attachment offset when the card starts with an icon.
+      func baselineAdjustment(at index: Int) -> CGFloat {
+        let icon = storage.attribute(.attachment, at: index, effectiveRange: nil) as? NSTextAttachment
+        return icon?.bounds.minY ?? 0
+      }
+      let topY = origin.y + firstLine.minY + firstLoc.y + baselineAdjustment(at: full.location)
+        - firstFont.ascender - 9
+      let bottomY = origin.y + lastLine.minY + lastLoc.y + baselineAdjustment(at: lastChar)
+        - lastFont.descender + 9
       let box = NSRect(x: colLeft, y: topY, width: colWidth, height: max(30, bottomY - topY))
       let radius: CGFloat = 10
       let path = NSBezierPath(

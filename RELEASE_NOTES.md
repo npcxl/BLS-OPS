@@ -16,6 +16,8 @@
 - 快速模型选择支持搜索、前 10 条快捷列表和固定的“全部模型与配置”入口；上下文用量明细区分当前占用、本轮未发送、材料和本任务累计。
 
 ### macOS 原生体验
+- BLS Work 会在对话顶栏省略过长的标题，悬停可查看全文。打开右栏时，标题会随可用宽度缩短，给服务器状态和操作按钮留出空间。
+- MCP 市场支持搜索和查看工具详情。可从市场配置连接，也可在「MCP 连接」中导入 JSON 或手动添加。修复了切换终端标签时可能出现的尺寸错误。
 - 工作台接入 AppKit 原生外壳、工具栏、菜单和侧栏，技能与 MCP 菜单、确认弹窗、更新弹窗、通知和复制反馈改用系统原生控件。
 - 设置、菜单栏审批、全局搜索和系统面板接入原生入口，日期、开关、分段与下拉菜单采用原生交互，并优化毛玻璃圆角与配色。
 - 内容区分段与标签页保持跨平台一致；启动首帧前初始化工具栏，修复窗口尺寸跳变、终端字体与自动化表单布局问题。
@@ -38,6 +40,8 @@
 - Quick model selection adds search, a top-10 list, and a pinned all-models and settings entry. Context usage details separate current usage, unsent context this round, materials, and task totals.
 
 ### Native macOS experience
+- BLS Work now shortens long conversation titles in the header. Hover to read the full title. Opening the inspector leaves room for server status and actions by shortening the title as needed.
+- Search the MCP marketplace and view tool details, then configure a connection there or import JSON or add one manually in MCP Connections. Fixed a sizing error when switching terminal tabs.
 - The workbench uses AppKit native shell, toolbar, menus, and sidebar, with native skill and MCP menus, confirmation dialogs, update dialogs, notifications, and copy HUD feedback.
 - Added native entry points for settings, menu bar approvals, global search, and system panels, with native date, switch, segmented, and pop-up menu controls plus refined glass corners and colors.
 - Content segmented controls and tabs stay consistent across platforms; toolbars initialize before the first frame to prevent size jumps, alongside terminal font and automation form layout fixes.

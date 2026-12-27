@@ -65,7 +65,7 @@ import SwiftUI
   }
   func feedback(_ turn: Turn, to doc: NSMutableAttributedString, co: Transcript.Coordinator) {
     guard let store = co.store else { return }
-    insert(.end(turn.id), to: doc, co: co, revision: .string(turn.status + turn.answer)) { _ in
+    insert(.end(turn.id), to: doc, co: co, revision: .string(turn.status + (turn.failureReason ?? "") + turn.answer)) { _ in
       EndFeedback(store: store, turn: turn)
     }
   }

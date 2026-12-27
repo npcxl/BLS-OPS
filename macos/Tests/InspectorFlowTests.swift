@@ -20,6 +20,42 @@ import XCTest
     return store
   }
 
+  func testTerminalIgnoresTransientLayoutAndBoundsPTYSize() {
+    let store = workspace()
+    defer { store.releaseTools() }
+    let terminal = store.shell(store.selected, session: "session")
+    let coordinator = terminal.coordinator
+    func resize(_ cols: Int, _ rows: Int, expecting width: UInt32, _ height: UInt32) {
+      coordinator.sizeChanged(source: terminal.view, newCols: cols, newRows: rows)
+      XCTAssertEqual(coordinator.size.cols, width)
+      XCTAssertEqual(coordinator.size.rows, height)
+    }
+    resize(-2, 0, expecting: 80, 24)
+    resize(132, 48, expecting: 132, 48)
+    resize(-2, 32, expecting: 132, 48)
+    resize(0, 0, expecting: 132, 48)
+    resize(96, -1, expecting: 132, 48)
+    resize(1, 1, expecting: 20, 5)
+    resize(Int.max, Int.max, expecting: 300, 200)
+    resize(96, 32, expecting: 96, 32)
+  }
+
+  func testTerminalFailureCanRetryWithoutDisconnectingServer() async throws {
+    let store = workspace()
+    defer { store.releaseTools() }
+    // The runtime has not started. Only this terminal should see its open error.
+    let first = store.shell(store.selected, session: "session")
+    await first.coordinator.task?.value
+    XCTAssertFalse(first.coordinator.open)
+    XCTAssertNotNil(first.coordinator.failure)
+    XCTAssertNil(store.error)
+    XCTAssertEqual(store.session, "session")
+    let retry = store.shell(store.selected, session: "session")
+    XCTAssertNotEqual(first.coordinator.id, retry.coordinator.id)
+    XCTAssertTrue(retry === store.shell(store.selected, session: "session"))
+    XCTAssertNil(retry.coordinator.failure)
+  }
+
   func testLogBufferBoundariesAndPausedSelection() {
     let input = Data("日志一\r\nx\nERROR 日志二\nlast".utf8)
     var buffer = WorkLogBuffer()

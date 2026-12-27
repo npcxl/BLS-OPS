@@ -15,7 +15,12 @@ final class DraftEditor: NSTextView {
     guard !hasMarkedText(), let owner, let row = owner.chat,
       let text = NSPasteboard.general.string(forType: .string), let card = TextReference.paste(text)
     else {
+      let previous = string
       super.paste(sender)
+      if let owner, string != previous, !string.isEmpty {
+        if let row = owner.chat { owner.edit(row.id) { $0.pasted = true } }
+        else { owner.pastedWelcome = true }
+      }
       return
     }
     addReference(card, ownerID: row.id)
@@ -222,6 +227,8 @@ struct MessageInput: NSViewRepresentable {
     var panel: NSPanel?
     var suggestions = [String]()
     var materials = [String: TextReference]()
+    var terminal: TerminalContext?
+    private let terminalTitle = "@ 终端输出 · 最近 120 行"
     var range = NSRange()
     var index = 0
     weak var field: NSTextView?
@@ -230,6 +237,7 @@ struct MessageInput: NSViewRepresentable {
       panel?.orderOut(nil)
       panel = nil
       suggestions = []
+      terminal = nil
       index = 0
     }
     func textViewDidChangeSelection(_ note: Notification) {
@@ -260,6 +268,10 @@ struct MessageInput: NSViewRepresentable {
           let title = "@" + String(i + 1) + " " + card.label
           materials[title] = card
           return title
+        }
+        if let row = owner.store.chat, let target = owner.store.terminalContext(for: row) {
+          terminal = target
+          values.insert(terminalTitle, at: 0)
         }
         if values.isEmpty { values = ["@ 暂无可选材料"] }
       }
@@ -308,7 +320,13 @@ struct MessageInput: NSViewRepresentable {
       let value = suggestions[n]
       let r = range
       let material = materials[value]
+      let capture = terminal
       close()
+      if value == terminalTitle, let capture, capture.owner == owner.store.selected {
+        field.insertText("", replacementRange: r)
+        owner.store.quoteTerminal(capture)
+        return
+      }
       if value.hasPrefix("@") {
         guard let material else { return }
         field.insertText("", replacementRange: r)
@@ -390,7 +408,7 @@ private struct CompletionMenuView: View {
   private func iconFor(_ value: String) -> String {
     if value.hasPrefix("@") {
       if value.contains("远程路径") { return "folder" }
-      if value.contains("命令输出") { return "terminal" }
+      if value.contains("命令输出") || value.contains("终端输出") { return "terminal" }
       if value.contains("附件") { return "paperclip" }
       if value.contains("计划") { return "list.bullet" }
       return "text.quote"

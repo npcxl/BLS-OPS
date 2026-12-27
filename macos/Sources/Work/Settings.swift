@@ -214,41 +214,72 @@ struct ModelsSettings: View {
 }
 struct GitSettings: View {
   let store: Workspace
+  var suggestion: GitSuggestion? = nil
+  @Environment(\.dismiss) private var dismiss
   @State var sid = ""
   @State var repo = ""
   @State var username = ""
   @State var ssh = ""
   @State var token = ""
+  @State private var useSSH = false
+  @State private var saving = false
   @State var feedback = ""
   @State var grants = [JSON]()
   var body: some View {
     Form {
+      if suggestion != nil { Text("添加 Git 授权").font(.title3.weight(.semibold)) }
       Picker("服务器", selection: $sid) { ForEach(store.servers) { s in Text(s.name).tag(s.id) } }
+        .disabled(suggestion != nil || saving)
       WorkFormField("仓库", text: $repo)
-      WorkFormField("用户名", text: $username)
-      WorkFormField("远端 SSH 私钥路径", text: $ssh)
-      WorkFormSecureField("HTTPS 令牌", text: $token)
-      Button("添加只读授权") {
-        Task {
-          do {
-            let fields: Args = [
-              "repository": .string(repo), "serverId": .string(sid), "username": .string(username),
-              "sshKeyPath": ssh.isEmpty ? .null : .string(ssh), "token": .string(token),
-              "allowPush": false,
-            ]
-            try await store.runtime.call("git_grant_save", ["draft": .object(fields)])
-            token = ""
-            await reload()
-          } catch { feedback = error.localizedDescription }
+      Picker("授权方式", selection: $useSSH) {
+        Text("HTTPS 令牌").tag(false)
+        Text("SSH 私钥").tag(true)
+      }.pickerStyle(.segmented)
+        .onChange(of: useSSH) { _, value in
+          token = ""
+          repo = GitSuggestion.normalize(repo, ssh: value) ?? repo
         }
-      }.disabled(sid.isEmpty || repo.isEmpty)
+      if useSSH {
+        WorkFormField("远端 SSH 私钥路径", text: $ssh)
+      } else {
+        WorkFormField("用户名", text: $username)
+        WorkFormSecureField("HTTPS 令牌", text: $token)
+      }
+      HStack {
+        if suggestion != nil {
+          Button("取消") { dismiss() }.disabled(saving).keyboardShortcut(.cancelAction)
+          Spacer()
+        }
+        if saving { ProgressView().controlSize(.small) }
+        Button("添加只读授权") {
+          guard !saving else { return }
+          saving = true
+          Task {
+            defer { saving = false }
+            do {
+              if let suggestion, store.selected != suggestion.owner || store.server?.id != suggestion.serverID {
+                throw WorkError("原对话或服务器已变化，请重新打开授权。")
+              }
+              let fields = GitSuggestion.draft(server: sid, repository: repo, ssh: useSSH, path: ssh, name: username, token: token)
+              try await store.runtime.call("git_grant_save", ["draft": fields])
+              token = ""
+              if let suggestion {
+                store.finishLocalRequest(suggestion.owner, text: "", reply: "Git 授权已保存。可在「设置 → Git 密钥」中测试连接，当前尚未验证仓库访问。")
+                dismiss()
+                return
+              }
+              await reload()
+            } catch { feedback = error.localizedDescription }
+          }
+        }.disabled(saving || sid.isEmpty || repo.isEmpty || (useSSH ? ssh.isEmpty : token.isEmpty))
+      }
       if !feedback.isEmpty {
         Text(feedback)
           .font(.callout)
           .foregroundStyle(feedback == "已完成" ? Color.secondary : Color.orange)
           .textSelection(.enabled)
       }
-      if grants.isEmpty {
+      if suggestion == nil && grants.isEmpty {
         Text("暂无 Git 只读授权").font(.callout).foregroundStyle(.secondary)
       }
       ForEach(grants.indices, id: \.self) { i in
@@ -260,8 +291,15 @@ struct GitSettings: View {
           Button("撤销", role: .destructive) { act("delete", g) }
         }
       }
-    }.formStyle(.grouped).task {
-      sid = store.server?.id ?? store.servers.first?.id ?? ""
+    }.formStyle(.grouped).interactiveDismissDisabled(saving).task {
+      let hint = suggestion
+      sid = hint?.serverID ?? store.server?.id ?? store.servers.first?.id ?? ""
+      if let hint {
+        repo = hint.repository
+        ssh = hint.keyPath
+        useSSH = hint.useSSH
+        return
+      }
       await reload()
     }
   }
@@ -341,14 +379,7 @@ struct Permissions: View {
       }
       if section == 1 {
         Section("外部工具") {
-          Text("当前已启用 \(store.enabledTools.count) 个工具")
-          ForEach(store.enabledTools.sorted(), id: \.self) { tool in
-            HStack {
-              Text(tool)
-              Spacer()
-              Button("停用") { store.enabledTools.remove(tool) }
-            }
-          }
+          ExternalMcpSummary(store: store)
           Button("管理 MCP") {
             if let onManageMcp {
               onManageMcp()

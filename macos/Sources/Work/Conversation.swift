@@ -32,14 +32,15 @@ extension Workspace {
     let prefs = UserDefaults.standard
     let s = servers.first { $0.id == row.serverId }
     let choice = choiceFor(row)
-    let fields = [
+    let tools = row.selectedTools(mcp).map(\.identity).joined(separator: "\n")
+    let fields: [String] = [
       (dbGrants[row.id] ?? []).sorted().joined(separator: ","), row.database?.id ?? "",
       row.serverId, s?.host ?? "", String(s?.port ?? 0), s?.username ?? "",
       s?.credential_id ?? "", row.database == nil ? sessions[row.serverId] ?? "" : "",
       choice.provider, providers.first(where: { $0.id == choice.provider })?.base_url ?? "",
       choice.model, effectiveMode(row), String(allowSudo),
       choice.effort, String(choice.budget ?? 0),
-      enabledTools.sorted().joined(separator: "\n"), protectedPaths.serialized,
+      tools, protectedPaths.serialized,
       (row.disabledSkills ?? []).sorted().joined(separator: ","),
       (skillChecks[sessions[row.serverId] ?? ""] ?? []).sorted().joined(separator: ","),
       row.preference ?? "自动",
@@ -50,6 +51,7 @@ extension Workspace {
   }
 
   func submit(resume: Bool = false, override: String? = nil, alternate: Bool = false) {
+    if !resume && override == nil && dispatchDraft() { return }
     guard let row = chat, !loading.contains(row.id), !uploading.contains(row.id) else { return }
     let attachments = override == nil && !resume ? media[row.id] ?? [] : []
     let typed = (override ?? row.draft).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,7 +94,10 @@ extension Workspace {
       }
       return
     }
-    startTurn(row, input: input, resume: resume, queued: nil, fromDraft: fromDraft)
+    let continueTask = fromDraft && row.pasted != true && row.database == nil && attachments.isEmpty
+      && context.references.isEmpty && row.current?.canResume == true
+      && ReplyRecovery.requestsCheckpoint(typed)
+    startTurn(row, input: input, resume: resume || continueTask, queued: nil, fromDraft: fromDraft)
   }
 
   func updateQueue(_ id: String, _ change: (inout [QueuedMessage]) -> Void) {

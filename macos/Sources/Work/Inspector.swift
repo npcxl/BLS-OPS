@@ -86,48 +86,106 @@ struct Inspector: View {
     }
   }
 }
-struct ShellView: NSViewRepresentable {
+struct ShellView: View {
   let store: Workspace
   let session: String
   let scope: String
-  func makeNSView(context: Context) -> TerminalView { store.shell(scope, session: session).view }
-  func updateNSView(_ v: TerminalView, context: Context) {}
+  @State private var shell: ShellSession?
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if let shell {
+        if let failure = shell.coordinator.failure {
+          HStack {
+            Text(failure).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Button("重试") {
+              guard store.session == session, store.shells[scope] === shell else { return }
+              self.shell = store.shell(scope, session: session)
+            }
+          }.padding(10)
+        }
+        TerminalSurface(view: shell.view).id(shell.coordinator.id)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .onAppear { shell = store.shell(scope, session: session) }
+  }
 }
-@MainActor final class TerminalCoordinator: NSObject, @preconcurrency TerminalViewDelegate {
+private struct TerminalSurface: NSViewRepresentable {
+  let view: TerminalView
+  func makeNSView(context: Context) -> TerminalHost { TerminalHost(view) }
+  func updateNSView(_ v: TerminalHost, context: Context) {}
+}
+
+// SwiftTerm reflows its buffer before notifying the delegate. Let this host
+// absorb collapsed frames so remounting a tab cannot truncate its scrollback.
+private final class TerminalHost: NSView {
+  private let terminal: TerminalView
+  init(_ terminal: TerminalView) {
+    self.terminal = terminal
+    super.init(frame: .zero)
+    clipsToBounds = true
+    autoresizesSubviews = false
+    addSubview(terminal)
+  }
+  required init?(coder: NSCoder) { nil }
+  override func layout() {
+    super.layout()
+    guard terminal.superview === self, terminal.frame != bounds else { return }
+    let grid = terminal.getTerminal()
+    let fit = terminal.getOptimalFrameSize()
+    let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+    let cellWidth = (fit.width - scroller) / CGFloat(grid.cols)
+    let cellHeight = fit.height / CGFloat(grid.rows)
+    guard bounds.width >= scroller + cellWidth * CGFloat(PTYSize.minimumCols),
+      bounds.height >= cellHeight * CGFloat(PTYSize.minimumRows)
+    else { return }
+    terminal.frame = bounds
+  }
+}
+@MainActor @Observable final class TerminalCoordinator: NSObject, @preconcurrency TerminalViewDelegate {
   let store: Workspace
   let id = UUID().uuidString
   var task: Task<Void, Never>?
-  var cols = 80, rows = 24, open = false
+  private(set) var size = PTYSize()
+  private(set) var open = false
+  private(set) var failure: String?
   init(_ store: Workspace) { self.store = store }
   func attach(_ view: TerminalView, _ session: String) {
     let stream = store.runtime.bus.stream()
     task = Task {
+      guard !Task.isCancelled else { return }
+      let initial = size
       do {
         try await store.runtime.call(
           "ssh_shell_open",
           [
-            "shellId": .string(id), "sessionId": .string(session), "cols": .int(Int64(cols)),
-            "rows": .int(Int64(rows)),
+            "shellId": .string(id), "sessionId": .string(session), "cols": .int(Int64(initial.cols)),
+            "rows": .int(Int64(initial.rows)),
           ])
         if Task.isCancelled {
           try await store.runtime.call("ssh_shell_close", ["shellId": .string(id)])
           return
         }
         open = true
-        await store.runtime.resize(id, cols: cols, rows: rows)
+        if size != initial { await store.runtime.resize(id, to: size) }
         for await e in stream {
+          guard !Task.isCancelled else { return }
           switch e {
           case .bytes(let key, let bytes) where key == id: view.feed(byteArray: ArraySlice(bytes))
           case .named("pty-error", let data) where data["id"].text == id:
-            if !Task.isCancelled && open { store.error = data["message"].text }
+            failure = data["message"].text
+            stop()
+            return
           case .named(let name, _) where name == "ssh-shell-closed-" + id:
-            guard !Task.isCancelled else { return }
-            store.sessions = store.sessions.filter { $0.value != session }
+            // A single PTY may exit while SFTP and sibling terminals still use the SSH session.
+            open = false
+            failure = "终端已关闭"
             return
           default: break
           }
         }
-      } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
+      } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
   }
   func stop() {
@@ -141,9 +199,13 @@ struct ShellView: NSViewRepresentable {
     }
   }
   func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-    cols = newCols
-    rows = newRows
-    if open { Task { await store.runtime.resize(id, cols: cols, rows: rows) } }
+    guard let next = PTYSize(cols: newCols, rows: newRows), size != next else { return }
+    size = next
+    guard open else { return }
+    Task {
+      guard open, size == next else { return }
+      await store.runtime.resize(id, to: next)
+    }
   }
   func send(source: TerminalView, data: ArraySlice<UInt8>) {
     guard open else { return }

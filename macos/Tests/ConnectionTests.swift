@@ -145,7 +145,7 @@ import XCTest
     try await store.runtime.call(
       "ssh_shell_open",
       ["sessionId": .string(sid), "shellId": .string(shell), "cols": 90, "rows": 30])
-    await store.runtime.resize(shell, cols: 110, rows: 38)
+    await store.runtime.resize(shell, to: try XCTUnwrap(PTYSize(cols: 110, rows: 38)))
     for _ in 0..<80 {
       if received { break }
       try await Task.sleep(for: .milliseconds(100))

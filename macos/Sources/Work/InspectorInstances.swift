@@ -108,7 +108,7 @@ extension Workspace {
   }
   func shell(_ scope: String, session: String) -> ShellSession {
     if let previous = shells[scope] {
-      if previous.session == session { return previous }
+      if previous.session == session, previous.coordinator.failure == nil { return previous }
       previous.coordinator.stop()
     }
     let next = ShellSession(store: self, session: session)
@@ -157,17 +157,28 @@ struct TerminalPane: View {
   let scope: String
   var body: some View {
     VStack(spacing: 0) {
-      Picker(
-        "视图",
-        selection: Binding(
-          get: { store.outputMode.contains(scope) },
-          set: { value in
-            if value { store.outputMode.insert(scope) } else { store.outputMode.remove(scope) }
-          })
-      ) {
-        Text("输出").tag(true)
-        Text("终端").tag(false)
-      }.pickerStyle(.menu).fixedSize().padding(10).frame(maxWidth: .infinity, alignment: .leading)
+      HStack {
+        Picker(
+          "视图",
+          selection: Binding(
+            get: { store.outputMode.contains(scope) },
+            set: { value in
+              if value { store.outputMode.insert(scope) } else { store.outputMode.remove(scope) }
+            })
+        ) {
+          Text("输出").tag(true)
+          Text("终端").tag(false)
+        }.pickerStyle(.menu).fixedSize()
+        Spacer()
+        if !store.outputMode.contains(scope), store.session != nil {
+          Button("加入本次对话", systemImage: "text.quote") {
+            guard let row = store.chat, let target = store.terminalContext(for: row, scope: scope) else {
+              store.showFeedback("终端尚未连接。"); return
+            }
+            store.quoteTerminal(target)
+          }.help("引用当前终端最近 120 行输出")
+        }
+      }.padding(10)
       if store.outputMode.contains(scope) {
         CommandOutputs(store: store, scope: scope)
       } else if let session = store.session {

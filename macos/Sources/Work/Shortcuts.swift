@@ -18,7 +18,7 @@ enum WorkCommand: String, CaseIterable {
   }
   @MainActor static func suggestions(_ row: ExtremeWorkspace?) -> [String] {
     allCases.filter {
-      if row?.database != nil && [.logs, .diff].contains($0) { return false }
+      if row?.database != nil && [.logs, .diff, .mcp].contains($0) { return false }
       if row?.current?.active == true && [.clear, .new].contains($0) { return false }
       if $0 == .clear && row?.turns.isEmpty != false { return false }
       return true

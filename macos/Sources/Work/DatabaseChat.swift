@@ -363,7 +363,11 @@ extension Workspace {
       let i = c.turns.count - 1
       c.turns[i].status = status
       c.turns[i].finished = Int64(Date().timeIntervalSince1970 * 1000)
-      c.turns[i].answer = answer
+      if status == "failed" || status == "cancelled" {
+        c.turns[i].failureReason = ReplyRecovery.isStopMessage(answer) ? nil : ReplyRecovery.label(answer)
+      } else {
+        c.turns[i].answer = answer
+      }
       if let step = c.turns[i].steps.last, step["state"] == "running" {
         var data = step.object
         data["state"] = .string(status)

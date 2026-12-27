@@ -94,13 +94,15 @@ struct ExtremeWorkspace: Codable, Identifiable, Sendable {
   var pinned = false
   var turns: [Turn] = []
   var updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
-  var draft = ""
+  var draft = "" { didSet { if draft.isEmpty { pasted = nil } } }
+  var pasted: Bool?
   var database: DatabaseTarget?
   var preference: String?
   var customTitle: Bool?
   var permissionMode: String?
   var queueWhileBusy: Bool?
   var disabledSkills: Set<String>?
+  var mcpChoices: [String: McpChoices]?
   var modelChoice: ChatModel?
 
   var draftContext: RequestContext?
@@ -133,6 +135,9 @@ struct Turn: Codable, Sendable, Identifiable {
   var archived: Bool?
   var filenames: [String]?
   var questionDraft: QuestionDraft?
+  var failureReason: String?
+  var workingDirectory: String?
+  var local: Bool?
   var active: Bool { ["running", "waiting"].contains(status) }
 }
 struct AgentSnapshot: Codable, Sendable {
@@ -170,6 +175,13 @@ struct ExtremeService: Codable, Sendable, Identifiable {
 struct McpServer: Codable, Identifiable, Sendable {
   let id, name: String
   let tools: [JSON]?
+  let enabled, defaultEnabled: Bool
+  let status: String
+  let binding: JSON?
+  let error: String?
+  var catalogId, transport, command, url, protocolVersion: String?
+  var args, warnings: [String]?
+  var env, headers, resources, prompts: [JSON]?
 }
 struct RemoteFile: Codable, Identifiable, Sendable, Equatable {
   var id: String { path }

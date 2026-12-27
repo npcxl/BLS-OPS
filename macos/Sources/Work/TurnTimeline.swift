@@ -270,7 +270,7 @@ struct EndFeedback: View {
   @State private var details = false
 
   private var needsModelCheck: Bool {
-    let lower = turn.answer.lowercased()
+    let lower = (turn.failureReason ?? "").lowercased()
     return ["api key", "apikey", "unauthorized", "401", "403", "429", "rate", "quota", "密钥", "余额", "模型", "超时"]
       .contains { lower.contains($0) }
   }
@@ -293,35 +293,35 @@ struct EndFeedback: View {
 
   var body: some View {
     let reason = turn.outcome?["reason"].text ?? ""
+    let failure = turn.failureReason ?? (turn.status == "failed" && turn.displayAnswer.isEmpty
+      ? ReplyRecovery.label(turn.answer) : "")
     let offline = store.session == nil && store.chat?.database == nil
-    let resumable =
-      turn.deployment != true && turn.archived != true && !turn.steps.isEmpty
-      && store.chat?.database == nil && turn.filenames?.isEmpty != false
+    let resumable = turn.canResume && store.chat?.database == nil
     GroupBox {
       VStack(alignment: .leading, spacing: 8) {
         HStack(spacing: 8) {
           Image(systemName: statusIcon).foregroundStyle(statusTint)
-          Text(turn.statusTitle).font(.callout.weight(.semibold))
+          Text(turn.status == "failed" ? "回复中断" : turn.statusTitle).font(.callout.weight(.semibold))
           if !turn.elapsed.isEmpty {
             Text("· " + turn.elapsed).font(.caption).foregroundStyle(.secondary)
           }
           Spacer(minLength: 0)
-          if turn.answer.count > 120 || turn.answer.contains("\n") {
+          if failure.count > 120 || failure.contains("\n") {
             Button(details ? "收起详情" : "完整详情") { details.toggle() }
               .buttonStyle(.borderless).workActionCursor()
               .font(.caption)
           }
         }
-        if !turn.answer.isEmpty {
-          Text(turn.answer)
+        if !failure.isEmpty && failure != "回复中断" && failure != turn.displayAnswer {
+          Text(failure)
             .font(.callout)
             .foregroundStyle(.primary)
             .lineLimit(details ? nil : 3)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
         }
-        if !reason.isEmpty && reason != turn.answer {
-          Text(reason)
+        if !reason.isEmpty && reason != turn.answer && reason != failure {
+          Text(ReplyRecovery.label(reason))
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -336,8 +336,10 @@ struct EndFeedback: View {
                 .workActionCursor()
               if resumable {
                 Button("重连并继续") {
+                  let owner = store.selected
                   store.perform {
                     _ = try await store.connect(server)
+                    guard store.selected == owner, store.chat?.current?.id == turn.id else { return }
                     store.submit(resume: true)
                   }
                 }
@@ -350,10 +352,7 @@ struct EndFeedback: View {
               Button("重试") { store.submit(override: turn.prompt) }
                 .buttonStyle(.borderedProminent).workActionCursor()
             }
-            Button("编辑重发") {
-              store.draft = turn.prompt
-              store.focusInput()
-            }
+            Button("编辑重发") { store.editPrompt(turn.prompt) }
             .workActionCursor()
             if needsModelCheck {
               Button("模型设置") { store.openSettings(.models) }.workActionCursor()

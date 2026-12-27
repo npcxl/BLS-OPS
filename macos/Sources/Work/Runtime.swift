@@ -128,6 +128,25 @@ private final class Instance: @unchecked Sendable {
   }
 }
 
+/// Match the PTY limits in ops-core's ssh_shell_open and ssh_shell_resize.
+struct PTYSize: Equatable, Sendable {
+  static let minimumCols = 20
+  static let minimumRows = 5
+  let cols: UInt32
+  let rows: UInt32
+
+  init() {
+    cols = 80
+    rows = 24
+  }
+  init?(cols: Int, rows: Int) {
+    // SwiftTerm subtracts the scroller even when AppKit proposes a zero-width view.
+    guard cols > 0, rows > 0 else { return nil }
+    self.cols = UInt32(min(300, max(Self.minimumCols, cols)))
+    self.rows = UInt32(min(200, max(Self.minimumRows, rows)))
+  }
+}
+
 actor OpsRuntime {
   nonisolated let bus = OpsEventBus()
   private var instance: Instance?
@@ -182,9 +201,9 @@ actor OpsRuntime {
       })
     else { throw WorkError("终端输入队列已满或已关闭") }
   }
-  func resize(_ shell: String, cols: Int, rows: Int) {
+  func resize(_ shell: String, to size: PTYSize) {
     if let instance {
-      _ = ops_pty_resize(instance.handle, shell, UInt32(clamping: cols), UInt32(clamping: rows))
+      _ = ops_pty_resize(instance.handle, shell, size.cols, size.rows)
     }
   }
 }

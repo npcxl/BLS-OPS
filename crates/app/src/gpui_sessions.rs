@@ -128,11 +128,14 @@ impl DesktopApp {
             run_background(
                 cx,
                 async move { chat_state::load_session_messages(&store, id) },
-                move |app, result, _cx| {
+                move |app, result, cx| {
                     if app.chat.current_session == Some(id) && app.workspace.loading == loading {
                         app.workspace.loading = None;
                         app.chat.apply_loaded_messages(id, result);
                         app.reset_chat_snapshot();
+                        if app.finish_message_jump(cx) {
+                            return;
+                        }
                         if let Some((index, offset)) =
                             app.workspace.anchors.get(&id).and_then(|(id, offset)| {
                                 app.chat
@@ -261,6 +264,13 @@ impl DesktopApp {
         }
         if content.contains("-----BEGIN ") && content.contains("PRIVATE KEY-----") {
             self.notify_error("请在密钥设置里填写文件路径，不要将私钥内容发到对话。");
+            return;
+        }
+        if self.waiting_for_files() {
+            return;
+        }
+        if let Some((tab, _)) = self.attachment_step() {
+            self.show_inspector(tab, cx);
             return;
         }
         if self.chat.active_in_current() {
@@ -408,7 +418,11 @@ impl DesktopApp {
                     recovery_enabled: !self.config.ui.disable_recovery_memory,
                     mailbox: mailbox.clone(),
                     access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
-                    gate: self.workspace.native.approvals.gate(session_id, server_id),
+                    gate: self
+                        .workspace
+                        .native
+                        .approvals
+                        .gate(session_id, server_id, message_id),
                     service: self.server_service.clone(),
                     server_id,
                 }),
@@ -417,6 +431,8 @@ impl DesktopApp {
             self.runtime.scheduler(),
             self.store.clone(),
             request,
+            self.database_access(),
+            !self.config.ui.disable_chat_recall,
             wait,
         ) {
             Ok(task_id) => {

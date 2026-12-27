@@ -6,6 +6,8 @@ mod drafts;
 mod editor;
 #[path = "job_history.rs"]
 mod job_history;
+#[path = "job_report.rs"]
+mod report;
 #[path = "schedule/mod.rs"]
 pub(crate) mod schedule;
 use crate::{
@@ -175,6 +177,7 @@ pub struct Jobs {
     baseline: Option<Job>,
     review: Option<(ServerId, crate::publication::Publication)>,
     details: Option<String>,
+    report_view: report::View,
     history: job_history::History,
     deleting: Option<String>,
     error: Option<String>,
@@ -206,13 +209,14 @@ impl Jobs {
             baseline: None,
             review: None,
             details: None,
+            report_view: Default::default(),
             history: Default::default(),
             deleting: None,
             error: None,
         }
     }
     pub fn count(&self, page: Page) -> usize {
-        self.items.iter().filter(|j| j.page == page).count() + self.archive.count(page)
+        self.items.iter().filter(|j| j.page == page).count()
     }
 }
 fn clock(t: i64) -> String {
@@ -258,6 +262,8 @@ impl DesktopApp {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if this
                 .update(cx, |a, cx| {
+                    #[cfg(windows)]
+                    a.poll_tray();
                     a.watch_transports(cx);
                     a.sample_tick(cx);
                     let jobs = &a.workspace.native.jobs;
@@ -409,6 +415,39 @@ impl DesktopApp {
             },
         );
         cx.notify()
+    }
+    pub(crate) fn draft_check(
+        &mut self,
+        page: Page,
+        id: ServerId,
+        name: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.native.page != Some(page) || self.workspace.native.jobs.saving {
+            return;
+        }
+        if !self.servers.iter().any(|s| s.id == id) {
+            self.notify_error("原服务器已移除，请重新选择目标。");
+            return;
+        }
+        if self
+            .workspace
+            .native
+            .jobs
+            .items
+            .iter()
+            .any(|j| j.server == id && j.name == name && j.page == page)
+        {
+            self.notify_error("本机已有同名任务，请在任务列表核对，避免重复执行。");
+            return;
+        }
+        self.job_form(page, None, w, cx);
+        let jobs = &mut self.workspace.native.jobs;
+        jobs.target = Some(id);
+        jobs.name
+            .update(cx, |input, cx| input.set_text(name, w, cx));
+        cx.notify();
     }
     fn job_form(&mut self, page: Page, old: Option<Job>, w: &mut Window, cx: &mut Context<Self>) {
         let jobs = &mut self.workspace.native.jobs;
@@ -570,7 +609,7 @@ impl DesktopApp {
             .when_some(jobs.error.clone(), |el, s| {
                 el.child(div().text_color(p.danger).child(s))
             });
-        if jobs.count(page) == 0 && jobs.loaded {
+        if jobs.count(page) == 0 && jobs.archive.count(page) == 0 && jobs.loaded {
             panel = panel.child(
                 div()
                     .h(px(240.))
@@ -655,7 +694,13 @@ impl DesktopApp {
                         )
                         .child(
                             div()
-                                .text_color(if j.failed { p.warning } else { p.fg_muted })
+                                .text_color(if j.failed {
+                                    p.danger
+                                } else if j.warning {
+                                    p.warning
+                                } else {
+                                    p.fg_muted
+                                })
                                 .child(status),
                         ),
                 )
@@ -692,22 +737,46 @@ impl DesktopApp {
                 ))
             }
             if jobs.details.as_ref() == Some(&j.id) && !j.report.is_empty() {
-                card = card.child(
-                    div()
-                        .bg(p.hover)
-                        .rounded_md()
-                        .p(px(12.))
-                        .child(j.report.clone()),
-                )
+                if j.updated > 0 {
+                    card = card.child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(
+                        format!("{}  {}", l.pick("最近执行", "Last run"), clock(j.updated)),
+                    ));
+                }
+                card = card.child(self.inspection_report(
+                    &j.report,
+                    width - 100.,
+                    !j.failed && !j.ai && j.publication.is_none(),
+                    cx,
+                ));
             }
             if jobs.history.open_for(&j.id) {
-                card = card.child(self.history_body(cx));
+                card = card.child(self.history_body(width - 124., cx));
             }
             if !busy {
-                let mut row = div().flex().flex_wrap().gap(px(4.));
+                let mut row = div()
+                    .border_t_1()
+                    .border_color(p.hairline)
+                    .pt(px(8.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.));
                 for (action, label) in [
-                    ("details", "最新报告"),
-                    ("history", "执行记录"),
+                    (
+                        "details",
+                        if jobs.details.as_ref() == Some(&j.id) {
+                            "收起报告"
+                        } else {
+                            "最新报告"
+                        },
+                    ),
+                    (
+                        "history",
+                        if jobs.history.open_for(&j.id) {
+                            "收起记录"
+                        } else {
+                            "执行记录"
+                        },
+                    ),
                     ("run", "执行一次"),
                     ("edit", "编辑"),
                     ("toggle", if j.enabled { "暂停" } else { "启用" }),
@@ -749,6 +818,7 @@ impl DesktopApp {
                                         }
                                     }
                                     "details" => {
+                                        st.report_view = Default::default();
                                         st.history = Default::default();
                                         st.details = if st.details.as_ref() == Some(&job.id) {
                                             None
@@ -779,7 +849,7 @@ impl DesktopApp {
             panel = panel.child(card)
         }
         panel
-            .when_some(jobs.archive.panel(page, &p), |el, archive| {
+            .when_some(jobs.archive.panel(page, &p, cx), |el, archive| {
                 el.child(archive)
             })
             .into_any_element()

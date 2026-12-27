@@ -204,6 +204,25 @@ impl SshSessionManager {
         ))
     }
 
+    /// Resolve a candidate without reading file contents or listing its parent.
+    pub async fn describe_path(&self, session_id: &str, path: &str) -> Result<RemoteFileEntry> {
+        let session = self.get(session_id).await?;
+        let sftp = session.sftp_client().await?;
+        let canonical = sftp
+            .canonicalize(path)
+            .await
+            .map_err(|e| sftp_error(path, e))?;
+        let meta = sftp
+            .symlink_metadata(&canonical)
+            .await
+            .map_err(|e| sftp_error(path, e))?;
+        Ok(build_entry(
+            &canonical,
+            canonical.rsplit('/').next().unwrap_or(""),
+            &meta,
+        ))
+    }
+
     /// Reads a remote text file up to `max_len` bytes. Binary or oversized
     /// content is reported explicitly instead of being truncated silently.
     pub async fn sftp_read_file(

@@ -31,13 +31,17 @@ pub(crate) struct NoticeUi {
     hovering: bool,
     serial: usize,
     last_desktop: Option<(Instant, NoticeLevel)>,
-    hidden: bool,
+    pub(crate) hidden: bool,
+    last_seen: Option<Instant>,
     delivery_error: bool,
     test_sent: bool,
 }
 impl NoticeUi {
     pub fn mark_read(&mut self) {
         self.unread = 0;
+        self.clear_banner();
+    }
+    fn clear_banner(&mut self) {
         self.hovering = false;
         self.expanded = false;
         self.banner = None;
@@ -94,14 +98,29 @@ fn native_alert(_body: &str, _sound: bool) -> bool {
 }
 
 impl DesktopApp {
+    pub(crate) fn set_work_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.workspace.notices.hidden == hidden {
+            return;
+        }
+        self.workspace.notices.hidden = hidden;
+        if hidden {
+            self.workspace.notices.clear_banner()
+        } else {
+            if self.settings_open && self.settings_tab == SettingsTab::Notifications {
+                self.workspace.notices.mark_read()
+            }
+            self.sample_tick(cx);
+            cx.notify();
+        }
+    }
     pub(crate) fn watch_notification_visibility(
         &mut self,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         self.workspace.notices.hidden = !window.visibility().is_visible();
-        cx.observe_window_visibility(window, |app, _, visibility, _| {
-            app.workspace.notices.hidden = !visibility.is_visible();
+        cx.observe_window_visibility(window, |app, _, visibility, cx| {
+            app.set_work_hidden(!visibility.is_visible(), cx);
         })
         .detach();
     }
@@ -144,7 +163,38 @@ impl DesktopApp {
 
     pub(crate) fn accept_notice(&mut self, envelope: &EventEnvelope, cx: &mut Context<Self>) {
         let l = self.lang();
+        use rust_ops_common::events::ServerConnectionState as State;
         let (level, message) = match &envelope.event {
+            AppEvent::ServerState { server_id, state }
+                if self.workspace.native.health.is_reconnecting(*server_id) =>
+            {
+                match state {
+                    State::Failed { message } => (
+                        NoticeLevel::Error,
+                        format!(
+                            "{} · {}",
+                            l.pick(
+                                "自动重连失败，请检查连接设置",
+                                "Reconnect failed. Check connection settings"
+                            ),
+                            redact_str(message)
+                        ),
+                    ),
+                    State::HostKeyUnknown { .. } | State::HostKeyChanged { .. } => (
+                        NoticeLevel::Warning,
+                        l.pick(
+                            "重连已暂停，请先核对服务器指纹",
+                            "Reconnect paused. Verify the host key.",
+                        )
+                        .into(),
+                    ),
+                    State::Connected { .. } => (
+                        NoticeLevel::Success,
+                        l.pick("已重新连接服务器", "Server reconnected").into(),
+                    ),
+                    _ => return,
+                }
+            }
             AppEvent::Notice { level, message } => (*level, redact_str(message)),
             AppEvent::ServerState {
                 server_id,
@@ -154,10 +204,10 @@ impl DesktopApp {
                 l.pick("服务器连接成功", "Connected").to_owned(),
             ),
             AppEvent::TaskFinished { task_id, outcome } => {
+                let foreground = self.workspace.notices.current_chat.remove(task_id);
                 if self.workspace.notices.reported.remove(task_id) {
                     return;
                 }
-                let foreground = self.workspace.notices.current_chat.remove(task_id);
                 if foreground
                     && !self.workspace.notices.hidden
                     && !self.settings_open
@@ -197,6 +247,17 @@ impl DesktopApp {
             .with_timezone(&chrono::Local)
             .format("%H:%M:%S")
             .to_string();
+        if state
+            .last_seen
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+            && state
+                .recent
+                .front()
+                .is_some_and(|(l, m, _)| *l == level && m == &message)
+        {
+            return;
+        }
+        state.last_seen = Some(Instant::now());
         state.recent.push_front((level, message.clone(), stamp));
         state.recent.truncate(50);
         if !enabled(ui, level) || reading && !state.hidden {
@@ -205,7 +266,12 @@ impl DesktopApp {
         state.unread = (state.unread + 1).min(50);
         let show_banner = !ui.hide_banners
             && !state.hidden
-            && !(state.banner.is_some() && (state.expanded || state.hovering));
+            && !state.banner.as_ref().is_some_and(|(old, _)| {
+                state.expanded
+                    || state.hovering
+                    || matches!(old, NoticeLevel::Warning | NoticeLevel::Error)
+                        && !matches!(level, NoticeLevel::Error | NoticeLevel::Warning)
+            });
         if show_banner {
             state.banner = Some((level, message));
             state.serial = state.serial.wrapping_add(1);
@@ -379,14 +445,13 @@ impl DesktopApp {
                         .child(body)
                         .when(!state.expanded && (long || !self.settings_open), |view| {
                             view.cursor_pointer().on_click(cx.listener(
-                                move |a, _: &ClickEvent, w, cx| {
+                                move |a, event: &ClickEvent, _, cx| {
                                     if long {
                                         a.workspace.notices.expanded = true;
                                         a.dismiss_after(5, cx);
                                         cx.notify();
                                     } else {
-                                        a.leave_page(w, cx);
-                                        a.open_settings(SettingsTab::Notifications, cx);
+                                        a.open_notice_menu(event.position(), cx);
                                     }
                                 },
                             ))
@@ -529,6 +594,9 @@ impl DesktopApp {
                 switch(&p, stringify!($field), $title, $detail, $value).on_click(cx.listener(
                     |a, _: &ClickEvent, _, cx| {
                         a.config.ui.$field = !a.config.ui.$field;
+                        if a.config.ui.hide_banners {
+                            a.workspace.notices.clear_banner();
+                        }
                         a.persist_config();
                         cx.notify();
                     },

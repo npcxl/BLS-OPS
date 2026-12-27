@@ -205,21 +205,34 @@ fn table_view(
                     }),
             )
     };
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(p.line)
-        .overflow_hidden()
-        .bg(p.fg.opacity(0.022))
-        .child(line(header, true, 0).bg(p.content))
-        .children(
-            rows.iter()
-                .enumerate()
-                .map(|(i, row)| line(row, false, i + 1)),
-        )
+    let minimum = weights
+        .iter()
+        .map(|v| (*v as f32 * 5.5 + 22.).clamp(82., 220.))
+        .sum::<f32>();
+    div().w_full().min_w(px(0.)).child(
+        div()
+            .id(("markdown-table", index))
+            .w_full()
+            .overflow_x_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .min_w(p.text(minimum))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.line)
+                    .overflow_hidden()
+                    .bg(p.fg.opacity(0.022))
+                    .child(line(header, true, 0).bg(p.content))
+                    .children(
+                        rows.iter()
+                            .enumerate()
+                            .map(|(i, row)| line(row, false, i + 1)),
+                    ),
+            ),
+    )
 }
 
 fn inline_text(

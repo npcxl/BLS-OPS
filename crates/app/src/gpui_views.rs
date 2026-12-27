@@ -577,6 +577,7 @@ fn render_session_row(
         app.workspace.native.page.is_none() && app.chat.current_session == Some(session.id);
     let title = crate::display::session_title(*lang, &session.title);
     let session_id = session.id;
+    let menu_open = app.workspace.menu.as_ref().and_then(|m| m.session) == Some(session_id);
     div()
         .id(SharedString::from(format!("session-{}", session.id)))
         .w_full()
@@ -595,7 +596,10 @@ fn render_session_row(
         .flex_row()
         .items_center()
         .group("chat-row")
-        .tooltip(crate::gpui_chrome::hint(p, &session.title))
+        .when(menu_open && !selected, |row| row.bg(p.hover))
+        .when(app.workspace.menu.is_none(), |row| {
+            row.tooltip(crate::gpui_chrome::hint(p, &session.title))
+        })
         .on_mouse_down(
             gpui::MouseButton::Right,
             cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -694,8 +698,15 @@ fn render_session_row(
                 .text_color(p.fg_subtle)
                 .cursor_pointer()
                 .hover(move |s| s.bg(p.hover).text_color(p.fg))
-                .invisible()
-                .group_hover("chat-row", |el| el.visible())
+                .size(px(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .aria_label(lang.pick("对话操作", "Chat actions"))
+                .when(!menu_open, |el| {
+                    el.invisible().group_hover("chat-row", |el| el.visible())
+                })
                 .motion_icon(Icon::More, 14., p.icon())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                     cx.stop_propagation();
@@ -731,12 +742,15 @@ pub(crate) fn render_server_row(
     p: &rust_ops_ui::theme::OpsPalette,
     app: &DesktopApp,
     server: &ServerRecord,
+    focused: bool,
     cx: &mut Context<DesktopApp>,
 ) -> AnyElement {
     let selected = app.selected_server == Some(server.id);
     let server_id = server.id;
     div()
         .id(SharedString::from(format!("server-{}", server.id)))
+        .border_1()
+        .border_color(if focused { p.accent } else { p.fg.opacity(0.) })
         .w_full()
         .flex_none()
         .px(px(10.))
@@ -820,10 +834,7 @@ pub(crate) fn render_server_row(
             row.child(Icon::Next.tinted(14., p.fg_subtle))
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-            this.close_picker(_window, cx);
-            this.server_form_visible = false;
-            this.bind_target(Some(server_id));
-            this.show_inspector(AuxTab::Server, cx);
+            this.choose_result(crate::gpui_picker::Choice::Server(server_id), _window, cx);
         }))
         .into_any_element()
 }

@@ -1,9 +1,45 @@
-//! Keep file browsing in the files tab across a connection transition.
+//! In-place connection actions for SSH tools and progress for directory reads.
 use super::*;
 impl DesktopApp {
-    pub(super) fn files_offline(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn inspector_offline(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.palette();
         let l = self.lang();
+        let (icon, title) = self.aux_tab.presentation(l);
+        let (pick, after) = match self.aux_tab {
+            AuxTab::Monitor => (
+                l.pick("选择服务器以查看监控", "Choose a server to monitor"),
+                l.pick("连接后将开始采集", "Monitoring will start when connected"),
+            ),
+            AuxTab::Docker => (
+                l.pick("选择服务器以查看容器", "Choose a server to view containers"),
+                l.pick("连接后可查看容器状态", "Connect to view container status"),
+            ),
+            AuxTab::Services => (
+                l.pick(
+                    "选择服务器以查看服务",
+                    "Choose a server to inspect services",
+                ),
+                l.pick(
+                    "连接后可查看服务状态、配置路径与端口",
+                    "Connect to inspect services, paths and ports",
+                ),
+            ),
+            AuxTab::Terminal => (
+                l.pick("选择服务器以打开终端", "Choose a server to open a terminal"),
+                l.pick(
+                    "连接服务器后可打开 SSH 终端",
+                    "Connect to open an SSH terminal",
+                ),
+            ),
+            AuxTab::Logs => (
+                l.pick("选择服务器以查看日志", "Choose a server to view logs"),
+                l.pick("连接后可选择日志来源", "Connect to select a log source"),
+            ),
+            _ => (
+                l.pick("选择服务器以浏览文件", "Choose a server to browse files"),
+                l.pick("连接后可浏览远程文件", "Connect to browse remote files"),
+            ),
+        };
         let mut view = div()
             .flex()
             .flex_col()
@@ -17,19 +53,56 @@ impl DesktopApp {
             .justify_center()
             .text_color(p.fg_muted)
             .text_size(p.text(13.))
-            .child(Icon::Folder.tinted(26., p.fg_subtle));
+            .text_center()
+            .child(icon.tinted(26., p.fg_subtle))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg)
+                    .child(title),
+            );
+        if self.bound_database().is_some() {
+            return view
+                .child(l.pick(
+                    "当前是数据库会话，请切换到服务器对话。",
+                    "Switch to a server chat to use this tool.",
+                ))
+                .child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("offline-history")
+                        .child(l.pick("选择对话", "Choose chat"))
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.open_picker(Picker::History, w, cx)
+                        })),
+                );
+        }
         let Some(server) = self
             .selected_server
             .and_then(|id| self.servers.iter().find(|s| s.id == id))
         else {
+            let empty = self.servers.is_empty();
+            let tab = self.aux_tab;
             return view
-                .child(l.pick("选择服务器以浏览文件", "Choose a server to browse files"))
+                .child(if empty {
+                    l.pick(
+                        "添加 SSH 连接后即可使用此工具",
+                        "Add an SSH connection to use this tool",
+                    )
+                } else {
+                    pick
+                })
                 .child(
-                    button(&p, ButtonKind::Secondary)
+                    button(&p, ButtonKind::Primary)
                         .id("files-pick-server")
-                        .child(l.pick("选择服务器", "Select server"))
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            a.open_picker(Picker::Servers, w, cx)
+                        .child(if empty {
+                            l.pick("添加服务器", "Add server")
+                        } else {
+                            l.pick("选择服务器", "Select server")
+                        })
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            if a.aux_tab == tab {
+                                a.pick_remote_target(tab, w, cx)
+                            }
                         })),
                 );
         };
@@ -49,10 +122,15 @@ impl DesktopApp {
                     .items_center()
                     .gap(px(6.))
                     .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
-                    .child(l.pick(
-                        "连接成功后将打开主目录",
-                        "Opening the home folder once connected",
-                    )),
+                    .child(l.pick("正在连接服务器…", "Connecting to server…"))
+                    .child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("cancel-remote-connect")
+                            .child(l.pick("取消", "Cancel"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.cancel_connection(id, cx)
+                            })),
+                    ),
             );
         }
         if matches!(
@@ -77,16 +155,14 @@ impl DesktopApp {
         let reason = match self.server_states.get(&id) {
             _ if missing => l
                 .pick(
-                    "需先配置 SSH 凭据才能浏览文件",
-                    "Set up SSH credentials to browse files",
+                    "请先配置服务器的 SSH 凭据",
+                    "Set up SSH credentials for this server",
                 )
                 .to_owned(),
             Some(ServerConnectionState::Failed { message }) => {
                 rust_ops_common::redact::redact_str(message)
             }
-            _ => l
-                .pick("连接后可浏览远程文件", "Connect to browse remote files")
-                .to_owned(),
+            _ => after.to_owned(),
         };
         view.child(
             div()

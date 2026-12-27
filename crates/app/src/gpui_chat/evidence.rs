@@ -203,7 +203,9 @@ impl DesktopApp {
                 }
             }
             detail = detail.child(div().flex_none().child(s.summary.clone()));
-            if text.is_empty() {
+            if let Some(grid) = results::database_detail(s, &p, l) {
+                detail = detail.child(grid);
+            } else if text.is_empty() {
                 detail = detail.child(
                     div()
                         .text_color(p.fg_subtle)

@@ -62,7 +62,7 @@ pub fn spawn_chat(
     request: ChatRequest,
 ) -> Result<TaskId, ScheduleError> {
     scheduler.spawn(CHAT_TASK_TITLE, move |ctx| async move {
-        run_chat(ctx, store, request, false).await
+        run_chat(ctx, store, request, false, None).await
     })
 }
 
@@ -72,6 +72,8 @@ pub(crate) fn spawn_saved_chat(
     scheduler: &TaskScheduler,
     store: Store,
     request: ChatRequest,
+    database: Option<crate::data_tools::db_chat::Access>,
+    recall: bool,
     ready: tokio::sync::oneshot::Receiver<bool>,
 ) -> Result<TaskId, ScheduleError> {
     scheduler.spawn(CHAT_TASK_TITLE, move |ctx| async move {
@@ -101,7 +103,17 @@ pub(crate) fn spawn_saved_chat(
             });
             return Ok(());
         }
-        run_chat(ctx, store, request, true).await
+        let mut request = request;
+        if recall && database.is_none() {
+            let server = request.server.as_ref().map(|b| b.server_id.to_string());
+            let local = store.clone();
+            if let Ok(Ok(notes)) =
+                tokio::task::spawn_blocking(move || local.chat_notes(server.as_deref())).await
+            {
+                crate::chat_notes::add_context(&mut request.turns, notes);
+            }
+        }
+        run_chat(ctx, store, request, true, database).await
     })
 }
 fn fail_reply(
@@ -125,6 +137,7 @@ async fn run_chat(
     store: Store,
     request: ChatRequest,
     saved_request: bool,
+    database: Option<crate::data_tools::db_chat::Access>,
 ) -> anyhow::Result<()> {
     let session_id = request.session_id;
     let message_id = request.assistant_message_id;
@@ -197,6 +210,7 @@ async fn run_chat(
         return run_agent_reply(ctx, store, request, client, binding, cancel).await;
     }
     let mut accumulated = String::new();
+    let mut steps = Vec::new();
     let result = {
         let ctx_ref = &ctx;
         let sink = |delta: &str| {
@@ -207,19 +221,36 @@ async fn run_chat(
                 delta: delta.to_owned(),
             });
         };
-        let mut turns = request.turns;
-        let (tokens, compacted) = rust_ops_agent::prepare_input(&mut turns, None);
-        ctx.publish(AppEvent::ChatContext {
-            session_id,
-            message_id,
-            tokens,
-            compacted,
-        });
-        client.chat_stream(turns, &cancel, sink).await
+        if let Some(access) = database {
+            let mut report = crate::data_tools::db_chat::Trace {
+                ctx: &ctx,
+                session_id,
+                message_id,
+                steps: &mut steps,
+            };
+            access
+                .reply(&client, request.turns, &mut report, sink)
+                .await
+        } else {
+            let mut turns = request.turns;
+            let (tokens, compacted) = rust_ops_agent::prepare_input(&mut turns, None);
+            ctx.publish(AppEvent::ChatContext {
+                measured: false,
+                cached: None,
+                session_id,
+                message_id,
+                tokens,
+                compacted,
+            });
+            client.chat_stream(turns, &cancel, sink).await
+        }
     };
 
     match result {
         Ok(reply) => {
+            if let Some(usage) = &reply.usage {
+                publish_usage(&ctx, session_id, message_id, usage)
+            }
             finish_success(
                 &ctx,
                 &store,
@@ -227,12 +258,19 @@ async fn run_chat(
                 message_id,
                 &reply.content,
                 &reply.model,
-                &[],
+                &steps,
             );
             Ok(())
         }
         Err(AiError::Cancelled) => {
-            crate::checkpoint::save(&store, session_id, message_id, &provider.model, &[], None);
+            crate::checkpoint::save(
+                &store,
+                session_id,
+                message_id,
+                &provider.model,
+                &steps,
+                None,
+            );
             ctx.publish(AppEvent::ChatCompleted {
                 session_id,
                 message_id,
@@ -249,7 +287,7 @@ async fn run_chat(
                 session_id,
                 message_id,
                 &provider.model,
-                &[],
+                &steps,
                 Some(&message),
             );
             ctx.publish(AppEvent::ChatCompleted {
@@ -310,13 +348,35 @@ struct ChatAgentObserver<'a> {
     steps: Vec<AgentToolStep>,
 }
 
+pub(crate) fn publish_usage(
+    ctx: &TaskContext,
+    session_id: SessionId,
+    message_id: MessageId,
+    usage: &rust_ops_ai::TokenUsage,
+) {
+    if usage.prompt_tokens > 0 {
+        ctx.publish(AppEvent::ChatContext {
+            session_id,
+            message_id,
+            tokens: usage.prompt_tokens as usize,
+            compacted: false,
+            measured: true,
+            cached: usage.cached_tokens,
+        });
+    }
+}
 impl AgentObserver for ChatAgentObserver<'_> {
+    fn on_usage(&mut self, usage: &rust_ops_ai::TokenUsage) {
+        publish_usage(self.ctx, self.session_id, self.message_id, usage);
+    }
     fn take_supplements(&mut self) -> Vec<String> {
         self.mailbox.receive()
     }
     fn on_context(&mut self, tokens: usize, compacted: bool) {
         self.phase.batch += 1;
         self.ctx.publish(AppEvent::ChatContext {
+            measured: false,
+            cached: None,
             session_id: self.session_id,
             message_id: self.message_id,
             tokens,
@@ -425,14 +485,14 @@ async fn run_agent_reply(
         started: Default::default(),
         steps: Vec::new(),
     };
-    let result = run_work_agent(
+    let result = crate::mcp::during_run(run_work_agent(
         &client,
         &executor,
         binding.access,
         request.turns,
         &cancel,
         &mut observer,
-    )
+    ))
     .await;
     match result {
         Ok(reply) => {

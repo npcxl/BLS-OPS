@@ -60,6 +60,7 @@ notify-rust = { version = "4.19", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "=0.6.2"
+tray-icon = { version = "=0.24.2", default-features = false }
 winsafe = { version = "=0.0.29", features = ["user"] }
 
 [target.'cfg(windows)'.dependencies.wry]
@@ -69,6 +70,9 @@ features = ["os-webview"]
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

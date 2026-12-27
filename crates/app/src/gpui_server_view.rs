@@ -79,6 +79,35 @@ impl DesktopApp {
             "留空密码与私钥表示保留已保存的凭据",
             "Leave password and key empty to keep the saved credential",
         ));
+        let mut jumps = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(lang.pick("跳板机", "Jump host"));
+        for (id, label) in std::iter::once((None, lang.pick("直连", "Direct").to_string())).chain(
+            self.servers
+                .iter()
+                .filter(|s| Some(s.id) != self.editing_server)
+                .map(|s| (Some(s.id), s.name.clone())),
+        ) {
+            jumps = jumps.child(
+                button(
+                    p,
+                    if self.workspace.jump == id {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    },
+                )
+                .id(format!("jump-{id:?}"))
+                .child(label)
+                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                    a.workspace.jump = id;
+                    cx.notify()
+                })),
+            );
+        }
         let mut column = div()
             .w_full()
             .p(px(12.))
@@ -141,6 +170,7 @@ impl DesktopApp {
                         self.form_server_tags.clone(),
                     ))),
             )
+            .child(jumps)
             .child(labeled_input(
                 p,
                 lang.pick("密码", "Password"),
@@ -155,7 +185,37 @@ impl DesktopApp {
                         div()
                             .text_size(p.text(11.))
                             .text_color(p.fg_muted)
-                            .child(lang.pick("私钥", "Private key")),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(lang.pick("私钥", "Private key"))
+                            .child(
+                                button(p, ButtonKind::Secondary)
+                                    .id("import-ssh-key")
+                                    .child(lang.pick("选择文件", "Choose file"))
+                                    .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                        a.choose_private_key(cx)
+                                    })),
+                            )
+                            .when_some(self.workspace.key_path.as_ref(), |v, path| {
+                                v.child(
+                                    div().flex_1().truncate().child(
+                                        path.file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned(),
+                                    ),
+                                )
+                                .child(
+                                    button(p, ButtonKind::Ghost)
+                                        .id("clear-key-file")
+                                        .child("×")
+                                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                            a.workspace.key_path = None;
+                                            cx.notify()
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()

@@ -84,6 +84,18 @@ impl TextArea {
         }
     }
     pub fn load_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        self.edits = Default::default();
+        self.apply_draft(draft, cx)
+    }
+    pub(super) fn edit_bytes(&self) -> usize {
+        self.content.len()
+            + self
+                .materials
+                .iter()
+                .map(|item| item.source.len())
+                .sum::<usize>()
+    }
+    pub(super) fn apply_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
         self.content = draft.visible;
         self.materials = draft.materials;
         self.selected_range = draft.caret;
@@ -141,11 +153,17 @@ impl TextArea {
         if !self.fold_paste || self.marked_range.is_some() || !fold(text) {
             return false;
         }
+        if self.selected_range.is_empty() {
+            self.checkpoint();
+        }
         self.replace_text_in_range(None, "", w, cx);
         self.insert_block(self.selected_range.start, text.to_owned(), false, cx);
         true
     }
     pub fn change_material(&mut self, i: usize, remove: bool, cx: &mut Context<Self>) {
+        if remove && i < self.materials.len() {
+            self.checkpoint()
+        }
         if let Some(item) = self.materials.get_mut(i) {
             if remove {
                 self.materials.remove(i);

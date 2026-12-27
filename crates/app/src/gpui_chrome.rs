@@ -29,7 +29,7 @@ fn drag_region() -> gpui::Div {
 }
 
 // GPUI maps these hit areas to the platform's non-client controls. In particular,
-// close takes the same WM_CLOSE path as Alt+F4, including unsaved draft checks.
+// close takes the same WM_CLOSE path as Alt+F4 and hides to the Windows tray.
 fn caption_controls(p: &OpsPalette, l: Language, maximized: bool) -> gpui::Div {
     use gpui::WindowControlArea as Area;
     const MIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M1 6.5h10" stroke="black"/></svg>"#;
@@ -48,7 +48,16 @@ fn caption_controls(p: &OpsPalette, l: Language, maximized: bool) -> gpui::Div {
                 l.pick("最大化", "Maximize")
             },
         ),
-        ("window-close", Area::Close, CLOSE, l.pick("关闭", "Close")),
+        (
+            "window-close",
+            Area::Close,
+            CLOSE,
+            if cfg!(windows) {
+                l.pick("隐藏到系统托盘", "Hide to tray")
+            } else {
+                l.pick("关闭", "Close")
+            },
+        ),
     ];
     div()
         .flex()
@@ -170,7 +179,15 @@ fn gpui_hint_avoids_native_browser() {
 struct Hint(OpsPalette, String);
 
 impl Render for Hint {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Delayed hints are painted above the root, even after a popup opens.
+        if window
+            .root::<DesktopApp>()
+            .flatten()
+            .is_some_and(|root| root.read(cx).workspace.menu.is_some())
+        {
+            return HintBody(div().into_any_element());
+        }
         HintBody(
             div()
                 .max_w(px(

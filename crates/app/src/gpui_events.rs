@@ -73,6 +73,8 @@ impl DesktopApp {
             }
             match &envelope.event {
                 AppEvent::ChatContext {
+                    measured,
+                    cached,
                     session_id,
                     message_id,
                     tokens,
@@ -83,7 +85,9 @@ impl DesktopApp {
                         .active_for(*session_id)
                         .is_some_and(|m| m.message_id == *message_id)
                     {
-                        self.workspace.input_usage.insert(*session_id, *tokens);
+                        self.workspace
+                            .input_usage
+                            .insert(*session_id, (*tokens, *measured, *cached));
                         if *compacted {
                             self.workspace.compacting.insert(*message_id);
                             let id = *message_id;
@@ -127,20 +131,28 @@ impl DesktopApp {
                                 self.workspace.notices.current_chat.insert(active.task_id);
                             }
                         }
+                        self.workspace.native.approvals.finish(*message_id);
                         self.release_queue(*session_id, *message_id, Some(outcome));
                         if let Some(m) = self
                             .chat
                             .messages
                             .iter()
+                            .rev()
                             .find(|m| m.id == *message_id && m.streaming)
                         {
                             let ms = envelope.timestamp.timestamp_millis() - m.created_at;
                             if ms >= 0 {
                                 let durations = &mut self.workspace.reply_durations;
                                 if durations.len() >= 512 {
-                                    durations.retain(|id, _| {
-                                        self.chat.messages.iter().any(|m| m.id == *id)
-                                    });
+                                    let recent = self
+                                        .chat
+                                        .messages
+                                        .iter()
+                                        .rev()
+                                        .take(384)
+                                        .map(|m| m.id)
+                                        .collect::<std::collections::HashSet<_>>();
+                                    durations.retain(|id, _| recent.contains(id));
                                 }
                                 durations.insert(*message_id, ms as u64 / 1000);
                             }
@@ -192,7 +204,11 @@ impl DesktopApp {
                 }
                 _ => {}
             }
+            let finished = matches!(envelope.event, AppEvent::TaskFinished { .. });
             self.model.apply_event(envelope);
+            if finished && !self.workspace.attachments.is_empty() {
+                self.settle_uploads();
+            }
         }
         if refresh_inspector {
             self.refresh_inspector(cx);
@@ -200,13 +216,14 @@ impl DesktopApp {
         if lagged || self.model.needs_resync() {
             let snapshot = self.runtime.scheduler().snapshot();
             for reply in self.chat.reconcile_with_snapshot(&snapshot, &self.store) {
+                self.workspace.native.approvals.finish(reply.message_id);
                 self.workspace.compacting.remove(&reply.message_id);
                 self.release_queue(reply.session_id, reply.message_id, None);
             }
             self.model.apply_snapshot(snapshot);
             refresh = ChatRefresh::All;
+            self.settle_uploads();
         }
-        self.settle_uploads();
         match refresh {
             ChatRefresh::All => self.sync_chat_after_completion(),
             ChatRefresh::One(id) => self.sync_message_snapshot(id),

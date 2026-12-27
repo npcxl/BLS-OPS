@@ -40,6 +40,7 @@ impl Render for DesktopApp {
                 &self.workspace.mcp.setup.name,
                 &self.workspace.mcp.setup.address,
                 &self.workspace.mcp.setup.args,
+                &self.workspace.mcp.setup.secrets,
                 &self.workspace.service_query,
                 &self.workspace.card_query,
                 &self.workspace.memory.title,
@@ -63,6 +64,12 @@ impl Render for DesktopApp {
                 input.update(cx, |input, cx| {
                     input.set_color(color, cx);
                     input.set_font_size(palette.text(13.), cx);
+                });
+            }
+            if let Some(input) = &self.workspace.native.data.containers.search {
+                input.update(cx, |i, cx| {
+                    i.set_color(color, cx);
+                    i.set_font_size(palette.text(13.), cx);
                 });
             }
             if let Some(db) = &self.workspace.native.data.sql.form {
@@ -110,7 +117,7 @@ impl Render for DesktopApp {
             });
             self.workspace.service_query.update(cx, |input, cx| {
                 input.set_placeholder(
-                    language.pick("搜索服务、状态或标识…", "Search name, status or ID…"),
+                    language.pick("搜索服务、状态、路径或端口…", "Name, status, path or port…"),
                     cx,
                 )
             });
@@ -132,8 +139,8 @@ impl Render for DesktopApp {
             self.palette_input.update(cx, |input, cx| {
                 input.set_placeholder(
                     language.pick(
-                        "搜索命令、会话或服务器…",
-                        "Search commands, chats or servers…",
+                        "搜索命令、消息或服务器…",
+                        "Search commands, messages or servers…",
                     ),
                     cx,
                 )
@@ -301,7 +308,7 @@ impl Render for DesktopApp {
             body = body.child(self.render_picker(mode, cx));
         }
         if self.palette_open {
-            body = body.child(self.render_palette(viewport_width, cx));
+            body = body.child(self.render_palette(viewport_width, height, cx));
         }
         let mut root = root
             .child(body)
@@ -335,6 +342,6 @@ impl Render for DesktopApp {
             self.notice_banner(viewport_width, height, cx),
             |el, notice| el.child(notice),
         )
-        .when_some(self.render_menu(cx), |el, menu| el.child(menu))
+        .when_some(self.render_menu(window, cx), |el, menu| el.child(menu))
     }
 }

@@ -6,10 +6,8 @@
 //! * `tools/call` 执行，供超能 Agent 把启用的 MCP 工具当成普通工具调用。
 //!
 //! 设计取舍：
-//! * **每次调用一个会话**（stdio 起一个子进程，HTTP 走 initialize + 请求），
-//!   不维护常驻连接 —— 配置简单、进程不会泄漏；代价是首次调用有握手延迟。
-//! * 能力缓存写进 SQLite（`mcp_servers` 一行一个服务的 JSON），刷新由用户触发，
-//!   发任务时把启用工具的定义带进 `AgentInput`，执行时不再查库。
+//! * 仅在同一前台任务、相同连接及配置版本内复用握手。取消或结束任务就释放资源。
+//! * 每次调用前重新核验本地工具和作用范围，不将整个工具目录发送给模型。
 //! * env / headers 里的值写进系统钥匙串（`mcp:<id>:header|env:<name>`），
 //!   SQLite 只存名字与是否已设置；连接/调用前再从钥匙串取出。
 
@@ -53,3 +51,5 @@ const HTTP_MIN_PROTOCOL: &str = "2025-03-26";
 include!("types.rs");
 include!("catalog.rs");
 include!("transport.rs");
+mod reuse;
+pub(crate) use reuse::during_run;

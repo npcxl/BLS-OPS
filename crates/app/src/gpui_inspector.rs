@@ -1,4 +1,5 @@
 //! Native workspace views backed by the existing SSH service and task snapshots.
+mod directory;
 mod files_status;
 mod rename;
 use crate::{
@@ -57,7 +58,7 @@ pub(crate) struct FilesState {
 }
 
 impl FilesState {
-    fn select_location(&mut self, index: Option<usize>) {
+    pub(crate) fn select_location(&mut self, index: Option<usize>) {
         self.scroll = gpui::ScrollHandle::new();
         self.page = 0;
         self.selected = None;
@@ -181,8 +182,15 @@ impl DesktopApp {
         if let Some(id) = self.chat.current_session {
             self.workspace.panels.show(id, self.aux_tab);
         }
-        if self.aux_tab == AuxTab::Monitor {
+        if matches!(self.aux_tab, AuxTab::Monitor | AuxTab::Docker) {
             self.sample_tick(cx);
+        }
+        if self.aux_tab == AuxTab::Services
+            && self.workspace.native.data.config_files.is_none()
+            && self.selected_service().is_some()
+            && self.file_target().is_some()
+        {
+            self.load_selected_config(cx);
         }
         if self.aux_tab == AuxTab::Logs {
             self.open_logs(cx);
@@ -420,7 +428,7 @@ impl DesktopApp {
             return panel
                 .flex_1()
                 .min_h(px(0.))
-                .child(self.files_offline(cx))
+                .child(self.inspector_offline(cx))
                 .into_any_element();
         };
         if files.target != Some(target) {
@@ -518,6 +526,7 @@ impl DesktopApp {
                 .aria_label(label)
                 .tooltip(crate::gpui_chrome::hint(&p, label))
         };
+        let filtering = files.show_filter || !filter.read(cx).is_empty();
         let toolbar = div()
             .h(px(34.))
             .flex_none()
@@ -615,61 +624,68 @@ impl DesktopApp {
                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                     let f = &mut a.workspace.files;
                     f.reverse = !f.reverse;
-                    f.page = 0;
-                    f.scroll = gpui::ScrollHandle::new();
+                    f.select_location(None);
                     cx.notify()
+                })),
+            )
+            .child(
+                tool(
+                    "files-filter",
+                    Icon::Search,
+                    if filtering {
+                        l.pick("关闭筛选", "Close filter")
+                    } else {
+                        l.pick("筛选文件", "Filter files")
+                    },
+                )
+                .when(filtering, |b| b.bg(p.accent_soft))
+                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                    if a.file_target() == Some(target) && a.workspace.files.generation == generation
+                    {
+                        a.toggle_directory_filter(w, cx);
+                    }
                 })),
             )
             .child(
                 tool("files-more", Icon::More, l.pick("文件操作", "File actions")).on_click(
                     cx.listener(move |a, _: &ClickEvent, w, cx| {
-                        a.directory_menu(
-                            w,
-                            w.mouse_position(),
-                            target,
-                            generation,
-                            path.clone(),
-                            cx,
-                        )
+                        a.directory_menu(w.mouse_position(), target, generation, path.clone(), cx)
                     }),
                 ),
             );
-        panel =
-            panel
-                .gap(px(0.))
-                .child(toolbar)
-                .when(files.show_filter || !query.is_empty(), |el| {
-                    el.child(
+        panel = panel.gap(px(0.)).child(toolbar).when(filtering, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded_md()
+                    .bg(p.surface2)
+                    .p(px(7.))
+                    .child(Icon::Search.tinted(14., p.fg_subtle))
+                    .child(div().flex_1().min_w(px(0.)).child(filter.clone()))
+                    .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .rounded_md()
-                            .bg(p.surface2)
-                            .p(px(7.))
-                            .child(Icon::Search.tinted(14., p.fg_subtle))
-                            .child(div().flex_1().min_w(px(0.)).child(filter.clone()))
-                            .child(
-                                div()
-                                    .text_size(p.text(11.))
-                                    .text_color(p.fg_subtle)
-                                    .child(entries.len().to_string()),
-                            )
-                            .when(!filter.read(cx).is_empty(), |row| {
-                                row.child(
-                                    icon_button(&p)
-                                        .id("files-clear-search")
-                                        .motion_icon(Icon::Close, 13., p.icon())
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.workspace
-                                                .transfers
-                                                .query
-                                                .update(cx, |input, cx| input.reset_text(cx))
-                                        })),
-                                )
-                            }),
+                            .text_size(p.text(11.))
+                            .text_color(p.fg_subtle)
+                            .child(format!("{} / {}", entries.len(), files.entries.len())),
                     )
-                });
+                    .when(!filter.read(cx).is_empty(), |row| {
+                        row.child(
+                            icon_button(&p)
+                                .id("files-clear-search")
+                                .aria_label(l.pick("清除筛选", "Clear filter"))
+                                .motion_icon(Icon::Close, 13., p.icon())
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.workspace
+                                        .transfers
+                                        .query
+                                        .update(cx, |input, cx| input.reset_text(cx))
+                                })),
+                        )
+                    }),
+            )
+        });
         if entries.is_empty() && files.error.is_none() {
             panel = panel.child(if query.is_empty() {
                 l.pick("空目录", "Empty directory")
@@ -726,163 +742,13 @@ impl DesktopApp {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&files.scroll)
-                    .children(entries.into_iter().skip(files.page * PAGE).take(PAGE).map(
-                        |entry| {
-                            let path = entry.path.clone();
-                            let dir = entry.kind == KIND_DIRECTORY;
-                            let file = entry.kind == KIND_FILE;
-                            div()
-                                .id(format!("entry-{path}"))
-                                .when(file || dir, |row| {
-                                    let context_path = path.clone();
-                                    let name = entry.name.clone();
-                                    row.on_mouse_up(
-                                        gpui::MouseButton::Right,
-                                        cx.listener(move |a, e: &gpui::MouseUpEvent, w, cx| {
-                                            cx.stop_propagation();
-                                            if a.file_target() != Some(target)
-                                                || a.workspace.files.generation != generation
-                                                || a.workspace.files.pending
-                                            {
-                                                return;
-                                            }
-                                            a.workspace.files.selected = Some(context_path.clone());
-                                            cx.notify();
-                                            a.file_menu(
-                                                w,
-                                                e.position,
-                                                target,
-                                                generation,
-                                                context_path.clone(),
-                                                name.clone(),
-                                                file,
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                })
-                                .flex()
-                                .items_center()
-                                .group("remote-row")
-                                .when(files.selected.as_ref() == Some(&path), |el| {
-                                    el.bg(p.surface2)
-                                })
-                                .gap(px(8.))
-                                .px(px(12.))
-                                .h(px(46.))
-                                .flex_none()
-                                .child(if dir {
-                                    Icon::Folder.tinted(15., gpui::rgb(0xdba225))
-                                } else {
-                                    Icon::File.tinted(14., p.fg_muted)
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().truncate().child(entry.name.clone()))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(p.text(11.))
-                                                .text_color(p.fg_muted)
-                                                .child(entry_details(entry)),
-                                        ),
-                                )
-                                .when(file, |row| {
-                                    let preview = path.clone();
-                                    row.child(
-                                        icon_button(&p)
-                                            .id(format!("preview-{preview}"))
-                                            .invisible()
-                                            .group_hover("remote-row", |b| b.visible())
-                                            .child(l.pick("预览", "Preview"))
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    if this.file_target() == Some(target)
-                                                        && this.workspace.files.generation
-                                                            == generation
-                                                    {
-                                                        this.load_remote(
-                                                            Some(preview.clone()),
-                                                            true,
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                            )),
-                                    )
-                                })
-                                .when(file, |row| {
-                                    let name = entry.name.clone();
-                                    row.child(
-                                        icon_button(&p)
-                                            .id(format!("download-{path}"))
-                                            .invisible()
-                                            .group_hover("remote-row", |b| b.visible())
-                                            .motion_icon(Icon::Download, 15., p.icon())
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.pick_download(
-                                                        target,
-                                                        generation,
-                                                        name.clone(),
-                                                        cx,
-                                                    );
-                                                },
-                                            )),
-                                    )
-                                })
-                                .when(file, |row| {
-                                    let log_path = path.clone();
-                                    row.child(
-                                        icon_button(&p)
-                                            .id(format!("follow-{log_path}"))
-                                            .invisible()
-                                            .group_hover("remote-row", |b| b.visible())
-                                            .motion_icon(Icon::Pulse, 15., p.icon())
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    if this.file_target() == Some(target) {
-                                                        this.follow_file(log_path.clone(), cx);
-                                                    }
-                                                },
-                                            )),
-                                    )
-                                })
-                                .when(file || dir, |row| {
-                                    row.cursor_pointer().hover(move |s| s.bg(p.hover)).on_click(
-                                        cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                            if this.file_target() == Some(target)
-                                                && this.workspace.files.generation == generation
-                                            {
-                                                if file && event.click_count() == 1 {
-                                                    this.workspace.files.cancel_file_open();
-                                                    this.workspace.files.selected =
-                                                        Some(path.clone());
-                                                    cx.notify();
-                                                } else {
-                                                    if file {
-                                                        this.edit_remote(path.clone(), cx);
-                                                    } else {
-                                                        this.load_remote(
-                                                            Some(path.clone()),
-                                                            false,
-                                                            cx,
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }),
-                                    )
-                                })
-                        },
-                    )),
+                    .children(
+                        entries
+                            .into_iter()
+                            .skip(files.page * PAGE)
+                            .take(PAGE)
+                            .map(|entry| self.remote_row(entry, target, generation, &p, cx)),
+                    ),
             )
             .child(
                 div()

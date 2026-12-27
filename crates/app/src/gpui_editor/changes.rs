@@ -115,7 +115,8 @@ impl DesktopApp {
                                         this.review_editor(id, cx);
                                     })),
                             )
-                            .when_some(tab.backup.clone(), |b, path| {
+                            .when(tab.can_restore(), |v| v.child(self.restore_button(id, cx)))
+                            .when_some(tab.backup.as_ref().map(|b| b.path.clone()), |b, path| {
                                 b.child(
                                     button(&p, ButtonKind::Ghost)
                                         .id(format!("copy-edit-backup-{id}"))

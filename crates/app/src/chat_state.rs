@@ -492,10 +492,19 @@ impl ChatState {
                 }
                 draft.content.push_str(delta);
                 if self.current_session == Some(*session_id) {
-                    if let Some(message) =
-                        self.messages.iter_mut().find(|item| item.id == *message_id)
+                    if let Some(message) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|item| item.id == *message_id)
                     {
-                        message.content = draft.content.clone();
+                        if message.streaming
+                            && message.content.len() + delta.len() == draft.content.len()
+                        {
+                            message.content.push_str(delta);
+                        } else {
+                            message.content.clone_from(&draft.content);
+                        }
                         message.streaming = true;
                     }
                 }
@@ -594,8 +603,11 @@ impl ChatState {
 
                 self.ephemeral.insert(key, final_view.clone());
                 if self.current_session == Some(*session_id) {
-                    if let Some(entry) =
-                        self.messages.iter_mut().find(|item| item.id == *message_id)
+                    if let Some(entry) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|item| item.id == *message_id)
                     {
                         *entry = final_view;
                     } else {
@@ -613,15 +625,21 @@ impl ChatState {
                 if let Some(draft) = self.drafts.get_mut(&key) {
                     merge_step(&mut draft.steps, step);
                     if self.current_session == Some(*session_id) {
-                        if let Some(message) =
-                            self.messages.iter_mut().find(|item| item.id == *message_id)
+                        if let Some(message) = self
+                            .messages
+                            .iter_mut()
+                            .rev()
+                            .find(|item| item.id == *message_id)
                         {
                             message.steps = draft.steps.clone();
                         }
                     }
                 } else if self.current_session == Some(*session_id) {
-                    if let Some(message) =
-                        self.messages.iter_mut().find(|item| item.id == *message_id)
+                    if let Some(message) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|item| item.id == *message_id)
                     {
                         merge_step(&mut message.steps, step);
                     }

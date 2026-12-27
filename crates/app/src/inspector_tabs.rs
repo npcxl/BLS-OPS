@@ -63,21 +63,75 @@ impl OpenPanels {
         chosen.sort_by_key(|t| tabs.order.iter().position(|v| v == t).unwrap_or(usize::MAX));
         chosen
     }
+
+    fn layout(
+        &self,
+        session: Option<SessionId>,
+        active: AuxTab,
+        width: f32,
+        scale: f32,
+    ) -> TabLayout {
+        let order = session
+            .and_then(|id| self.0.get(&id))
+            .map(|t| t.order.as_slice())
+            .unwrap_or_default();
+        let count = order.len() + usize::from(!order.contains(&active));
+        // Reserve room for new tab, expand and close. Never hide the active panel.
+        let available = (width - 98.).max(0.);
+        let cell = 115. * scale;
+        let overflow = if count > (available / cell).max(1.) as usize {
+            48.
+        } else {
+            0.
+        };
+        let space = (available - overflow).max(0.);
+        let visible = self.visible(session, active, (space / cell).max(1.) as usize);
+        let hidden = order
+            .iter()
+            .copied()
+            .filter(|t| !visible.contains(t))
+            .collect();
+        let tab_width = (space / visible.len() as f32).min(130. * scale);
+        let shortcuts = ((space - tab_width * visible.len() as f32) / 28.).max(0.) as usize;
+        TabLayout {
+            visible,
+            hidden,
+            tab_width,
+            shortcuts,
+        }
+    }
+}
+
+struct TabLayout {
+    visible: Vec<AuxTab>,
+    hidden: Vec<AuxTab>,
+    tab_width: f32,
+    shortcuts: usize,
 }
 
 impl DesktopApp {
+    pub(crate) fn inspector_label(&self, tab: AuxTab) -> (Icon, &'static str) {
+        let l = self.lang();
+        if tab == AuxTab::Services && self.selected_service().is_some() {
+            (Icon::Server, l.pick("服务详情", "Service details"))
+        } else {
+            tab.presentation(l)
+        }
+    }
+
     pub(crate) fn workspace_tabs(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let session = self.chat.current_session;
-        let space = (width - 98.).max(0.);
-        let capacity = (space / (115. * p.scale)).clamp(1., 3.) as usize;
-        let visible = self
+        let TabLayout {
+            visible,
+            hidden,
+            tab_width,
+            shortcuts,
+        } = self
             .workspace
             .panels
-            .visible(session, self.aux_tab, capacity);
-        let tab_width = (space / visible.len() as f32).min(130. * p.scale);
-        let shortcuts = ((space - tab_width * visible.len() as f32) / 28.).max(0.) as usize;
+            .layout(session, self.aux_tab, width, p.scale);
         let mut bar = div()
             .flex()
             .flex_1()
@@ -86,12 +140,7 @@ impl DesktopApp {
             .gap(px(2.));
         for &tab in &visible {
             let selected = tab == self.aux_tab;
-            let (icon, label) = tab.presentation(l);
-            let (icon, label) = if tab == AuxTab::Services && self.selected_service().is_some() {
-                (Icon::Server, l.pick("服务详情", "Service details"))
-            } else {
-                (icon, label)
-            };
+            let (icon, label) = self.inspector_label(tab);
             bar = bar.child(
                 div()
                     .id(format!("panel-tab-{tab:?}"))
@@ -177,6 +226,29 @@ impl DesktopApp {
                     ),
             );
         }
+        if !hidden.is_empty() {
+            let label = l.pick("切换其他已打开的标签", "Switch to another open tab");
+            let more = hidden.clone();
+            bar = bar.child(
+                icon_button(&p)
+                    .id("hidden-panel-tabs")
+                    .flex_none()
+                    .px(px(6.))
+                    .gap(px(4.))
+                    .rounded(px(5.))
+                    .text_size(p.text(12.))
+                    .bg(p.surface2)
+                    .aria_label(label)
+                    .tooltip(crate::gpui_chrome::hint(&p, label))
+                    .child(more.len().to_string())
+                    .child(Icon::Down.symbol(11., p.fg_muted))
+                    .on_click(cx.listener(move |app, _: &ClickEvent, w, cx| {
+                        if app.chat.current_session == session {
+                            app.hidden_tabs_menu(&more, w.mouse_position(), cx);
+                        }
+                    })),
+            );
+        }
         bar = bar
             .child(
                 icon_button(&p)
@@ -201,15 +273,10 @@ impl DesktopApp {
             AuxTab::Services,
         ]
         .into_iter()
-        .filter(|t| !visible.contains(t))
+        .filter(|t| !visible.contains(t) && !hidden.contains(t))
         .take(shortcuts.min(3))
         {
-            let (icon, label) = tab.presentation(l);
-            let (icon, label) = if tab == AuxTab::Services && self.selected_service().is_some() {
-                (Icon::Server, l.pick("服务详情", "Service details"))
-            } else {
-                (icon, label)
-            };
+            let (icon, label) = self.inspector_label(tab);
             bar = bar.child(
                 icon_button(&p)
                     .id(format!("shortcut-{tab:?}"))
@@ -232,6 +299,28 @@ mod tests {
     use super::*;
     use AuxTab::*;
     #[test]
+    fn overflow_preserves_tab_order_and_does_not_mix_sessions() {
+        let mut panels = OpenPanels::default();
+        let a = SessionId::new();
+        let b = SessionId::new();
+        for tab in [Files, Terminal, Browser, Monitor, Logs] {
+            panels.show(a, tab);
+        }
+        panels.show(b, Sql);
+        for scale in [0.85, 1., 1.35] {
+            let small = panels.layout(Some(a), Logs, 300., scale);
+            assert_eq!(small.visible, [Logs]);
+            assert_eq!(small.hidden, [Files, Terminal, Browser, Monitor]);
+            assert!(panels.layout(Some(a), Logs, 1200., scale).hidden.is_empty());
+            assert!(panels.layout(Some(b), Sql, 300., scale).hidden.is_empty());
+        }
+        panels.show(a, Browser);
+        let tabs = panels.layout(Some(a), Browser, 420., 1.);
+        assert_eq!(tabs.visible, [Browser, Logs]);
+        assert_eq!(tabs.hidden, [Files, Terminal, Monitor]);
+    }
+
+    #[test]
     fn opened_panels_follow_the_chat_and_keep_the_active_view_at_narrow_widths() {
         let mut panels = OpenPanels::default();
         let (a, b) = (SessionId::new(), SessionId::new());
@@ -253,11 +342,13 @@ mod tests {
     }
 }
 
-const COMMON: [AuxTab; 6] = [
+const COMMON: [AuxTab; 8] = [
     AuxTab::Terminal,
     AuxTab::Files,
     AuxTab::Browser,
     AuxTab::Logs,
+    AuxTab::Docker,
+    AuxTab::Sql,
     AuxTab::Attachments,
     AuxTab::Access,
 ];

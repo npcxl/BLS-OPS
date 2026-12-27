@@ -6,11 +6,13 @@ mod choices;
 mod composer;
 mod dock;
 pub(crate) mod evidence;
+mod suggestions;
 pub(crate) use dock::Dock;
 pub(crate) mod pending;
 mod plan;
 mod reply;
 mod report;
+mod results;
 mod ruler;
 mod service_delta;
 mod service_preview;
@@ -224,7 +226,7 @@ impl DesktopApp {
             .chat
             .messages
             .iter()
-            .position(|message| message.id == message_id)
+            .rposition(|message| message.id == message_id)
         else {
             return;
         };
@@ -477,32 +479,106 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = width < 600. * p.scale;
-        let suggestions = [
-            (
-                Icon::Disk,
-                "磁盘空间",
-                "Disk usage",
-                "检查服务器磁盘空间，列出使用率较高的分区。",
-                "Check server disk usage and list the busiest partitions.",
-            ),
-            (
-                Icon::Pulse,
-                "服务状态",
-                "Services",
-                "查看服务运行状态，标出异常并说明依据。",
-                "Check service health and explain any issues you find.",
-            ),
-            (
-                Icon::Network,
-                "端口占用",
-                "Ports",
-                "检查服务器监听端口及对应进程。",
-                "Show listening ports and their corresponding processes.",
-            ),
-        ];
-        let selected = self.selected_server.is_some();
-        let title = lang.pick("今天要处理什么？", "What would you like to work on?");
-        let subtitle = if selected {
+        let database = self.bound_database();
+        let suggestions = match &database {
+            Some(db) if db.is_redis() => [
+                (
+                    Icon::Disk,
+                    "键数量",
+                    "Key count",
+                    "查看当前 Redis 数据库的键数量。",
+                    "Count keys in this Redis database.",
+                ),
+                (
+                    Icon::History,
+                    "有效期",
+                    "Time to live",
+                    "查看这个 Redis 键的剩余有效期，键名为 ",
+                    "Check the remaining TTL for Redis key ",
+                ),
+                (
+                    Icon::Network,
+                    "键类型",
+                    "Key type",
+                    "查看这个 Redis 键的类型，键名为 ",
+                    "Show the type of Redis key ",
+                ),
+            ],
+            Some(_) => [
+                (
+                    Icon::Disk,
+                    "查看表",
+                    "Tables",
+                    "列出当前数据库的表和视图，说明清单是否完整。",
+                    "List the tables and views. Flag any incomplete results.",
+                ),
+                (
+                    Icon::File,
+                    "查看字段",
+                    "Columns",
+                    "查看这张表的字段、类型和可空性，表名为 ",
+                    "Describe the columns, types and nullability for table ",
+                ),
+                (
+                    Icon::Network,
+                    "梳理结构",
+                    "Schema",
+                    "根据当前库的表和字段梳理业务结构，区分实测与推测。",
+                    "Summarize the schema and distinguish observations from guesses.",
+                ),
+            ],
+            None => [
+                (
+                    Icon::Disk,
+                    "磁盘空间",
+                    "Disk usage",
+                    "检查服务器磁盘空间，列出使用率较高的分区。",
+                    "Check server disk usage and list the busiest partitions.",
+                ),
+                (
+                    Icon::Pulse,
+                    "服务状态",
+                    "Services",
+                    "查看服务运行状态，标出异常并说明依据。",
+                    "Check service health and explain any issues you find.",
+                ),
+                (
+                    Icon::Network,
+                    "端口占用",
+                    "Ports",
+                    "检查服务器监听端口及对应进程。",
+                    "Show listening ports and their corresponding processes.",
+                ),
+            ],
+        };
+        let selected = self.selected_server.is_some() || database.is_some();
+        let title = if let Some(db) = &database {
+            db.group_label().1
+        } else {
+            lang.pick("今天要处理什么？", "What would you like to work on?")
+                .to_string()
+        };
+        let subtitle = if let Some(db) = &database {
+            if matches!(
+                self.database_access(),
+                Some(crate::data_tools::db_chat::Access::Off)
+            ) {
+                lang.pick(
+                    "在右侧 SQL 面板启用只读查询，或直接讨论数据库问题。",
+                    "Enable read-only access in SQL or discuss your database.",
+                )
+            } else if db.is_redis() {
+                lang.pick(
+                    "可以查询键数量、类型和剩余有效期。",
+                    "Check key counts, types and expiry times.",
+                )
+            } else {
+                lang.pick(
+                    "可以查看表和字段结构，分析数据库设计。",
+                    "Inspect tables and columns, or discuss schema design.",
+                )
+            }
+        } else if selected {
             lang.pick(
                 "描述你想在这台服务器上完成的任务。",
                 "Describe what you want to do on this server.",
@@ -569,10 +645,14 @@ impl DesktopApp {
                                 .h(px(32.))
                                 .rounded(px(8.))
                                 .motion_icon(Icon::Plus, 14., p.icon())
-                                .child(lang.pick("新建对话", "New chat"))
-                                .on_click(
-                                    cx.listener(|this, _: &ClickEvent, w, cx| this.new_chat(w, cx)),
-                                ),
+                                .child(if self.servers.is_empty() {
+                                    lang.pick("添加服务器", "Add server")
+                                } else {
+                                    lang.pick("选择服务器", "Choose server")
+                                })
+                                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                                    this.pick_remote_target(crate::gpui_app::AuxTab::Server, w, cx);
+                                })),
                         )
                     })
                     .child(div().h(px((height * 0.05).clamp(20., 62.))))
@@ -756,19 +836,6 @@ fn render_message_item(
             && app.chat.messages.last().is_some_and(|m| m.id == message.id)
         {
             user = user.child(view.orphaned());
-        } else if message.role == "user"
-            && app
-                .chat
-                .messages
-                .get(index + 1)
-                .is_some_and(|next| next.role == "user")
-        {
-            user = user.child(
-                div()
-                    .text_size(p.text(11.5))
-                    .text_color(p.fg_subtle)
-                    .child(lang.pick("没有保存的回复", "No reply recorded")),
-            );
         }
         user
     } else {
@@ -805,6 +872,9 @@ fn render_message_item(
     div()
         .w_full()
         .id(format!("conversation-message-{}", message.id))
+        .when(app.message_search.highlighted(message.id), |d| {
+            d.bg(p.accent_soft)
+        })
         .on_mouse_up(gpui::MouseButton::Left, move |e, w, cx| {
             if !gpui_kit::base::TextSelection::has_selection(w, cx) {
                 return;

@@ -386,21 +386,51 @@ fn format_entries(canonical: &str, entries: &[rust_ops_ssh::RemoteFileEntry]) ->
     text
 }
 
+mod file_tools;
 impl ToolExecutor for ServerToolExecutor {
+    fn review_mcp(
+        &self,
+        connection: &str,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Option<(u64, bool)> {
+        self.gate.as_ref()?;
+        crate::mcp_ui::review(&self.service.store, self.server_id, connection, tool, args)
+    }
+    fn supports_files(&self) -> bool {
+        self.gate.is_some()
+    }
+    fn edit<'a>(
+        &'a self,
+        id: rust_ops_common::ids::ToolCallId,
+        op: ToolInvocation,
+        approval: Option<String>,
+        cancel: &'a tokio_util::sync::CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Option<ToolOutcome>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.edit_file(id, op, approval, cancel).await {
+                Ok(value) => value.map(ToolOutcome::success),
+                Err(e) => Some(ToolOutcome::failure(rust_ops_common::redact::redact_str(
+                    &format!("{e:#}"),
+                ))),
+            }
+        })
+    }
     fn extend_schema(&self, schema: &mut serde_json::Value) {
         if self.gate.is_some() {
             crate::mcp_ui::extend_schema(&self.service.store, self.server_id, schema)
         }
     }
-    fn confirm<'a>(
+    fn confirm_group<'a>(
         &'a self,
         step: rust_ops_common::ids::ToolCallId,
         request: &'a ToolInvocation,
         reason: String,
+        remaining: Vec<(rust_ops_common::ids::ToolCallId, ToolInvocation)>,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
             let Some(gate) = &self.gate else { return false };
-            gate.ask(step, request, reason).await
+            gate.ask(step, request, reason, remaining).await
         })
     }
 
@@ -424,6 +454,69 @@ impl ToolExecutor for ServerToolExecutor {
         }
     }
 
+    fn execute_live<'a>(
+        &'a self,
+        call: ToolInvocation,
+        updates: tokio::sync::mpsc::Sender<String>,
+    ) -> Pin<Box<dyn Future<Output = ToolOutcome> + Send + 'a>> {
+        let ToolInvocation::RunCommand {
+            command,
+            timeout_seconds,
+        } = call
+        else {
+            return self.execute(call);
+        };
+        if self.gate.is_none() {
+            return self.execute(ToolInvocation::RunCommand {
+                command,
+                timeout_seconds,
+            });
+        }
+        Box::pin(async move {
+            let key = server_session_key(self.server_id);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let job = self.service.sessions.exec_stream(
+                &key,
+                &command,
+                Duration::from_secs(timeout_seconds),
+                tx,
+            );
+            tokio::pin!(job);
+            let mut lines = Vec::new();
+            let mut tick = tokio::time::interval(Duration::from_millis(180));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut dirty = false;
+            loop {
+                tokio::select! {
+                    result=&mut job=>return match result{
+                        Ok(output)=>{let (success,text)=format_exec_output(&output);
+                            if success{ToolOutcome::success(text)}else{ToolOutcome::failure(text)}
+                        }
+                        Err(e)=>ToolOutcome::failure(format!("{e:#}"))
+                    },
+                    Some(chunk)=rx.recv()=>{
+                        match chunk {
+                            rust_ops_ssh::ExecChunk::Stdout(data)=>lines.extend(data),
+                            rust_ops_ssh::ExecChunk::Stderr(data)=>{lines.extend_from_slice(b"\n[stderr] ");lines.extend(data)}
+                        }
+                        if lines.len()>8192 {
+                            let start=lines.len()-6144;
+                            let end=lines[start..].iter().position(|&b|b==b'\n').map_or(lines.len(),|n|n+start+1);
+                            lines.drain(..end);
+                        }
+                        dirty=true;
+                    }
+                    _=tick.tick(),if dirty=>{
+                        // Never publish a half-written line or an incomplete UTF-8 sequence.
+                        if let Some(end)=lines.iter().rposition(|b|matches!(b,b'\n'|b'\r')){
+                            let preview=rust_ops_common::redact::redact_str(&String::from_utf8_lossy(&lines[..end]));
+                            dirty=updates.try_send(preview).is_err();
+                        } else {dirty=false;}
+                    }
+                }
+            }
+        })
+    }
     fn execute<'a>(
         &'a self,
         invocation: ToolInvocation,
@@ -441,8 +534,14 @@ impl ToolExecutor for ServerToolExecutor {
                         Err(e) => ToolOutcome::failure(e.to_string()),
                     }
                 }
-                ToolInvocation::ServiceSnapshot => {
-                    match crate::resources::snapshot(&self.service, self.server_id).await {
+                ToolInvocation::ServiceSnapshot | ToolInvocation::DockerSnapshot => {
+                    match crate::resources::snapshot(
+                        &self.service,
+                        self.server_id,
+                        matches!(invocation, ToolInvocation::DockerSnapshot),
+                    )
+                    .await
+                    {
                         Ok(outcome) => outcome,
                         Err(e) => ToolOutcome::failure(e.to_string()),
                     }
@@ -501,6 +600,19 @@ impl ToolExecutor for ServerToolExecutor {
                         }
                     }
                     Err(error) => ToolOutcome::failure(format!("{error:#}")),
+                },
+                ToolInvocation::FileChange { .. } => ToolOutcome::failure("写入需要先审核文件版本"),
+                ToolInvocation::Grep { path, query } => match self
+                    .service
+                    .read_file(self.server_id, &path, MAX_AGENT_READ_BYTES)
+                    .await
+                {
+                    Ok(file) if !file.binary => ToolOutcome::success(file_tools::search(
+                        file.content.as_deref().unwrap_or(""),
+                        &query,
+                    )),
+                    Ok(_) => ToolOutcome::failure("无法检索二进制文件"),
+                    Err(e) => ToolOutcome::failure(format!("{e:#}")),
                 },
                 ToolInvocation::ReadFile { path } => match self
                     .service

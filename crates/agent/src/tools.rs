@@ -19,6 +19,17 @@ pub enum ToolInvocation {
         /// Hard execution timeout.
         timeout_seconds: u64,
     },
+    /// Validated, literal SFTP edit. None creates a new path exclusively.
+    FileChange {
+        path: String,
+        old: Option<String>,
+        text: String,
+    },
+    /// Literal search of a text file without shell expansion.
+    Grep {
+        path: String,
+        query: String,
+    },
     /// Read one remote text file over SFTP.
     ReadFile {
         /// Remote POSIX path.
@@ -33,6 +44,8 @@ pub enum ToolInvocation {
         query: String,
     },
     UseTool {
+        /// Populated only by the executor from the bound local catalogue.
+        reviewed: Option<(u64, bool)>,
         connection: String,
         tool: String,
         arguments: Value,
@@ -41,6 +54,7 @@ pub enum ToolInvocation {
     ServerInfo,
     /// Read-only observed service list on the currently bound server.
     ServiceSnapshot,
+    DockerSnapshot,
 }
 
 impl ToolInvocation {
@@ -48,12 +62,15 @@ impl ToolInvocation {
     pub fn tool_name(&self) -> &'static str {
         match self {
             Self::RunCommand { .. } => "run_command",
+            Self::FileChange { old: Some(_), .. } => "edit_file",
+            Self::FileChange { .. } => "write_file",
+            Self::Grep { .. } => "grep_search",
             Self::ReadFile { .. } => "read_file",
             Self::ListDir { .. } => "list_dir",
             Self::SearchTools { .. } => "search_local_tools",
             Self::UseTool { .. } => "use_local_tool",
             Self::ServerInfo => "server_info",
-            Self::ServiceSnapshot => "service_snapshot",
+            Self::ServiceSnapshot | Self::DockerSnapshot => "service_snapshot",
         }
     }
 
@@ -61,6 +78,10 @@ impl ToolInvocation {
     pub fn summary(&self) -> String {
         match self {
             Self::RunCommand { command, .. } => truncate(command, 160),
+            Self::FileChange { path, old, .. } => {
+                format!("{} {path}", if old.is_some() { "编辑" } else { "新建" })
+            }
+            Self::Grep { path, .. } => format!("在 {path} 中查找"),
             Self::ReadFile { path } => format!("读取 {path}"),
             Self::ListDir { path } => {
                 format!("列出目录 {}", if path.is_empty() { "." } else { path })
@@ -69,6 +90,7 @@ impl ToolInvocation {
             Self::UseTool { tool, .. } => format!("MCP · {tool}"),
             Self::ServerInfo => "服务器身份与连接状态".to_owned(),
             Self::ServiceSnapshot => "查看服务运行状态".to_owned(),
+            Self::DockerSnapshot => "查看 Docker 容器".to_owned(),
         }
     }
 }
@@ -89,8 +111,8 @@ pub fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "server_info",
-                "description": "Bound SSH identity/status. Use view=services for service listings. Work displays the observed list and grouped counts. Report only findings, gaps and next steps, without a second list/table. Investigate gaps with generic tools.",
-                "parameters": { "type": "object", "properties": {"view":{"type":"string","enum":["identity","services"]}} }
+                "description": "Bound SSH identity/status. Use view=docker for Docker/container listings (including stopped), view=services for host or mixed services. Work displays the observed list and grouped counts. Report only findings, gaps and next steps, without a second list/table. Investigate gaps with generic tools.",
+                "parameters": { "type": "object", "properties": {"view":{"type":"string","enum":["identity","services","docker"]}} }
             }
         },
         {
@@ -150,10 +172,12 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolInvocation, String> {
         .as_object()
         .ok_or_else(|| format!("工具 {} 的参数必须是 JSON 对象", call.name))?;
     match call.name.as_str() {
+        "write_file" | "edit_file" | "grep_search" => file_operation(&call.name, &args),
         "search_local_tools" => Ok(ToolInvocation::SearchTools {
             query: required_string(object, "query")?,
         }),
         "use_local_tool" => Ok(ToolInvocation::UseTool {
+            reviewed: None,
             connection: required_string(object, "connection")?,
             tool: required_string(object, "tool")?,
             arguments: object
@@ -162,6 +186,7 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolInvocation, String> {
                 .cloned()
                 .ok_or("arguments 必须为对象")?,
         }),
+        "server_info" if args["view"] == "docker" => Ok(ToolInvocation::DockerSnapshot),
         "server_info" if args["view"] == "services" => Ok(ToolInvocation::ServiceSnapshot),
         "server_info" => Ok(ToolInvocation::ServerInfo),
         "run_command" => {
@@ -200,4 +225,197 @@ fn required_string(object: &serde_json::Map<String, Value>, key: &str) -> Result
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| format!("缺少必填字符串参数 {key}"))
+}
+
+// Older models can still emit view=services for a plain Docker listing.
+// Only narrow an unambiguous list request, leaving mixed investigations to the agent.
+pub(crate) fn docker_listing(input: &str) -> bool {
+    let mut s = input
+        .trim()
+        .trim_end_matches(['。', '！', '？', '.', '?', '!'])
+        .to_ascii_lowercase();
+    s.retain(|c| !c.is_whitespace());
+    let mut rest = s.as_str();
+    for group in [
+        &["请帮我", "帮我", "请", "please"][..],
+        &[
+            "查看一下",
+            "查看",
+            "列出",
+            "看看",
+            "看下",
+            "查询",
+            "显示",
+            "list",
+            "show",
+            "check",
+        ],
+        &[
+            "所有的",
+            "所有",
+            "全部的",
+            "全部",
+            "运行中的",
+            "运行中",
+            "all",
+        ],
+    ] {
+        if let Some(prefix) = group.iter().find(|p| rest.starts_with(**p)) {
+            rest = &rest[prefix.len()..]
+        }
+    }
+    let Some(target) = rest.strip_prefix("docker") else {
+        return false;
+    };
+    let target = target.strip_prefix('的').unwrap_or(target);
+    matches!(
+        target,
+        "服务"
+            | "容器"
+            | "服务列表"
+            | "容器列表"
+            | "服务清单"
+            | "所有服务"
+            | "所有容器"
+            | "containers"
+            | "services"
+    )
+}
+#[cfg(test)]
+mod inventory_scope {
+    #[test]
+    fn docker_only() {
+        let call = rust_ops_ai::ToolCall {
+            id: "scope".into(),
+            name: "server_info".into(),
+            arguments: r#"{"view":"docker"}"#.into(),
+        };
+        assert_eq!(
+            super::parse_tool_call(&call),
+            Ok(super::ToolInvocation::DockerSnapshot)
+        );
+        for text in [
+            "查看所有docker服务",
+            "帮我查看所有的 Docker 容器。",
+            "list all docker containers",
+        ] {
+            assert!(super::docker_listing(text))
+        }
+        for text in [
+            "查看所有服务",
+            "查看所有Docker服务和systemd",
+            "检查Docker与宿主机端口",
+            "不含 Docker 服务",
+        ] {
+            assert!(!super::docker_listing(text))
+        }
+    }
+}
+
+pub(crate) fn extend_files(schema: &mut Value, can_write: bool) {
+    let Some(items) = schema.as_array_mut() else {
+        return;
+    };
+    for (name, description, keys) in [
+        (
+            "grep_search",
+            "SFTP 单个文本文件按字面量查找，返回行号。",
+            &["path", "query"][..],
+        ),
+        (
+            "write_file",
+            "SFTP 新建 UTF-8 文件，仅限不存在的绝对路径。",
+            &["path", "content"][..],
+        ),
+        (
+            "edit_file",
+            "SFTP 精确替换唯一匹配，校验版本、备份并回读。先读取原文。",
+            &["path", "old_text", "new_text"][..],
+        ),
+    ] {
+        if !can_write && name != "grep_search" {
+            continue;
+        }
+        let props = keys
+            .iter()
+            .map(|k| (k.to_string(), json!({"type":"string"})))
+            .collect::<serde_json::Map<_, _>>();
+        items.push(json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":props,"required":keys,"additionalProperties":false}}}))
+    }
+}
+
+fn file_operation(name: &str, args: &Value) -> Result<ToolInvocation, String> {
+    let field = |key: &str| {
+        args[key]
+            .as_str()
+            .filter(|s| !s.contains('\0') && s.len() <= 128 * 1024)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{key} 必须是小于等于 128 KiB 的文本"))
+    };
+    let path = field("path")?;
+    if !path.starts_with('/')
+        || path.len() > 4096
+        || path
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        || path[1..].split('/').any(|p| matches!(p, "" | "." | ".."))
+    {
+        return Err("请提供无跳转的绝对文件路径".into());
+    }
+    if name == "grep_search" {
+        let query = field("query")?;
+        if query.is_empty() || query.len() > 1024 || query.contains('\n') {
+            return Err("请提供单行查找文本".into());
+        }
+        return Ok(ToolInvocation::Grep { path, query });
+    }
+    let (old, text) = if name == "edit_file" {
+        let old = field("old_text")?;
+        if old.is_empty() {
+            return Err("原文不能为空".into());
+        }
+        (Some(old), field("new_text")?)
+    } else {
+        (None, field("content")?)
+    };
+    Ok(ToolInvocation::FileChange { path, old, text })
+}
+#[test]
+fn file_inputs_preserve_whitespace_and_reject_parent_traversal() {
+    let valid = json!({"path":"/opt/demo.html","old_text":"old","new_text":" \n next\n"});
+    let invocation = file_operation("edit_file", &valid).unwrap();
+    assert!(matches!(invocation,ToolInvocation::FileChange{ref text,..} if text==" \n next\n"));
+    for path in ["/opt/../etc/passwd", "foo", "/tmp//file", "/tmp/t\n"] {
+        assert!(file_operation("write_file", &json!({"path":path,"content":"ok"})).is_err());
+    }
+    let mut tools = json!([]);
+    extend_files(&mut tools, false);
+    assert_eq!(tools.as_array().unwrap().len(), 1);
+    use crate::{evaluate_invocation as check, Decision::*, PermissionMode::*};
+    assert!(matches!(check(ReadOnly, &invocation), Deny(_)));
+    assert!(matches!(check(Ask, &invocation), Confirm(_)));
+    assert_eq!(check(Full, &invocation), Allow);
+    let critical = file_operation(
+        "write_file",
+        &json!({"path":"/etc/ssh/sshd_config","content":"test"}),
+    )
+    .unwrap();
+    assert!(matches!(check(Full, &critical), Confirm(_)));
+}
+
+#[test]
+fn the_model_cannot_self_declare_an_mcp_read() {
+    let call = ToolCall {
+        id: "test".into(),
+        name: "use_local_tool".into(),
+        arguments: json!({"connection":"test","tool":"list","arguments":{},"reviewed":[1,true]})
+            .to_string(),
+    };
+    let mut op = parse_tool_call(&call).unwrap();
+    use crate::{evaluate_invocation as check, Decision::*, PermissionMode::*};
+    assert!(matches!(check(Full, &op), Confirm(_)));
+    if let ToolInvocation::UseTool { reviewed, .. } = &mut op {
+        *reviewed = Some((123, true))
+    }
+    assert_eq!(check(Full, &op), Allow);
 }

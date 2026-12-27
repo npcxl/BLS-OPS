@@ -2,7 +2,7 @@
 use crate::gpui_app::DesktopApp;
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context};
 use rust_ops_agent::{PermissionMode, ToolInvocation};
-use rust_ops_common::ids::ToolCallId;
+use rust_ops_common::ids::{MessageId, ToolCallId};
 use rust_ops_common::{
     events::NoticeLevel,
     ids::{ServerId, SessionId},
@@ -19,6 +19,8 @@ struct Request {
     expires: std::time::Instant,
     session: SessionId,
     server: ServerId,
+    run: MessageId,
+    group: Vec<(ToolCallId, String)>,
     command: String,
     reason: String,
     reply: oneshot::Sender<bool>,
@@ -32,6 +34,8 @@ impl Request {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Decision {
     Approved,
+    Batch,
+    Git,
     Declined,
     Stale,
 }
@@ -50,9 +54,16 @@ pub struct Gate {
     tx: async_channel::Sender<Request>,
     session: SessionId,
     server: ServerId,
+    run: MessageId,
 }
 impl Gate {
-    pub async fn ask(&self, id: ToolCallId, invocation: &ToolInvocation, reason: String) -> bool {
+    pub async fn ask(
+        &self,
+        id: ToolCallId,
+        invocation: &ToolInvocation,
+        reason: String,
+        remaining: Vec<(ToolCallId, ToolInvocation)>,
+    ) -> bool {
         let (reply, receive) = oneshot::channel();
         let command = match invocation {
             ToolInvocation::RunCommand { command, .. } => command.clone(),
@@ -60,6 +71,7 @@ impl Gate {
                 connection,
                 tool,
                 arguments,
+                ..
             } => format!("MCP · {connection} · {tool}\n{arguments}"),
             _ => return false,
         };
@@ -70,7 +82,16 @@ impl Gate {
         }) {
             return false;
         }
+        let group = remaining
+            .into_iter()
+            .filter_map(|(id, op)| match op {
+                ToolInvocation::RunCommand { command, .. } => Some((id, command)),
+                _ => None,
+            })
+            .collect();
         let request = Request {
+            group,
+            run: self.run,
             id,
             expires: std::time::Instant::now() + Duration::from_secs(300),
             session: self.session,
@@ -88,7 +109,70 @@ impl Gate {
         )
     }
 }
+// Only simple, read-oriented Git queries against the same explicitly named checkout.
+// Keep arbitrary programs, config overrides, alternate remotes and shell syntax out.
+fn git_checkout(command: &str) -> Option<&str> {
+    if !command
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" ./_-=:".contains(&b))
+    {
+        return None;
+    }
+    let mut words = command.split_ascii_whitespace().peekable();
+    if words.peek() == Some(&"GIT_TERMINAL_PROMPT=0") {
+        words.next();
+    }
+    if words.next() != Some("git") || words.next() != Some("-C") {
+        return None;
+    }
+    let path = words.next()?;
+    if !path.starts_with('/') || path.split('/').any(|s| s == "..") {
+        return None;
+    }
+    let verb = words.next()?;
+    let args = words.collect::<Vec<_>>();
+    let ok = match verb {
+        "status" => args
+            .iter()
+            .all(|a| matches!(*a, "--porcelain" | "--short" | "-sb" | "--branch" | "-s")),
+        "rev-parse" => matches!(
+            &args[..],
+            ["HEAD"] | ["--abbrev-ref", "HEAD"] | ["--show-toplevel"]
+        ),
+        "branch" => args == ["--show-current"],
+        "remote" => matches!(&args[..], ["-v"] | ["get-url", "origin"]),
+        "ls-remote" => {
+            let mut args = args
+                .iter()
+                .copied()
+                .skip_while(|a| matches!(*a, "--heads" | "--exit-code" | "--tags" | "--refs"));
+            args.next() == Some("origin")
+                && args.all(|s| {
+                    s == "HEAD" || s.starts_with("refs/heads/") || s.starts_with("refs/tags/")
+                })
+        }
+        _ => false,
+    };
+    ok.then_some(path)
+}
+
+#[derive(Default)]
+struct Consent {
+    calls: HashMap<ToolCallId, String>,
+    checkout: Option<String>,
+}
+impl Consent {
+    fn take(&mut self, id: ToolCallId, cmd: &str) -> bool {
+        self.calls.remove(&id).as_deref() == Some(cmd)
+            || self
+                .checkout
+                .as_deref()
+                .is_some_and(|p| git_checkout(cmd) == Some(p))
+    }
+}
+
 pub struct Inbox {
+    grants: HashMap<(SessionId, ServerId, MessageId), Consent>,
     tx: async_channel::Sender<Request>,
     pending: Vec<Request>,
     receipt: Option<(SessionId, ServerId, ToolCallId, Decision)>,
@@ -104,7 +188,22 @@ impl Inbox {
                         if !request.live() {
                             return;
                         }
+                        if !app
+                            .chat
+                            .active_for(request.session)
+                            .is_some_and(|m| m.message_id == request.run)
+                        {
+                            return;
+                        }
                         let inbox = &mut app.workspace.native.approvals;
+                        if inbox
+                            .grants
+                            .get_mut(&(request.session, request.server, request.run))
+                            .is_some_and(|grant| grant.take(request.id, &request.command))
+                        {
+                            let _ = request.reply.send(true);
+                            return;
+                        }
                         inbox.pending.retain(Request::live);
                         let id = request.id;
                         inbox.pending.push(request);
@@ -136,13 +235,19 @@ impl Inbox {
         .detach();
         Self {
             tx,
+            grants: HashMap::new(),
             pending: vec![],
             receipt: None,
             modes: HashMap::new(),
         }
     }
-    pub fn gate(&self, session: SessionId, server: ServerId) -> Gate {
+    pub fn finish(&mut self, run: MessageId) {
+        self.grants.retain(|(_, _, m), _| *m != run);
+        self.pending.retain(|r| r.run != run);
+    }
+    pub fn gate(&self, session: SessionId, server: ServerId, run: MessageId) -> Gate {
         Gate {
+            run,
             tx: self.tx.clone(),
             session,
             server,
@@ -152,6 +257,7 @@ impl Inbox {
         self.pending.iter().any(|r| r.session == id && r.live())
     }
     pub fn invalidate(&mut self, id: ServerId) {
+        self.grants.retain(|(_, s, _), _| *s != id);
         self.pending.retain(|r| r.server != id);
         self.modes.retain(|(_, s), _| *s != id);
     }
@@ -263,7 +369,7 @@ impl DesktopApp {
             (
                 PermissionMode::Ask,
                 "按需确认",
-                "直接执行只读操作，修改前逐次确认。",
+                "只读检查直接执行，常规修改可按批确认。",
             ),
             (
                 PermissionMode::Full,
@@ -338,7 +444,7 @@ impl DesktopApp {
         &mut self,
         key: (SessionId, ServerId),
         id: ToolCallId,
-        ok: bool,
+        choice: Decision,
         w: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
@@ -363,8 +469,35 @@ impl DesktopApp {
             .position(|r| r.id == id && (r.session, r.server) == key)
         {
             let item = pending.remove(i);
-            let receipt = decision(ok, still_active, stopping, item.live());
-            if item.reply.send(receipt == Decision::Approved).is_ok() {
+            let result = decision(
+                choice != Decision::Declined,
+                still_active
+                    && a.chat
+                        .current_active()
+                        .is_some_and(|m| m.message_id == item.run),
+                stopping,
+                item.live(),
+            );
+            let receipt = if result == Decision::Approved {
+                choice
+            } else {
+                result
+            };
+            if item.reply.send(result == Decision::Approved).is_ok() {
+                if matches!(receipt, Decision::Batch | Decision::Git) {
+                    let grant = a
+                        .workspace
+                        .native
+                        .approvals
+                        .grants
+                        .entry((key.0, key.1, item.run))
+                        .or_default();
+                    if receipt == Decision::Batch {
+                        grant.calls.extend(item.group)
+                    } else {
+                        grant.checkout = git_checkout(&item.command).map(str::to_owned)
+                    }
+                }
                 a.focus_composer(w, cx);
                 a.workspace.native.approvals.receipt = Some((key.0, key.1, id, receipt));
                 cx.spawn(async move |weak, cx| {
@@ -400,7 +533,10 @@ impl DesktopApp {
             .filter(|(s, v, _, _)| (*s, *v) == key && !self.pending_approval())
         {
             let _ = (session, server);
-            let ok = receipt == Decision::Approved;
+            let ok = matches!(
+                receipt,
+                Decision::Approved | Decision::Batch | Decision::Git
+            );
             let color = if ok { p.success } else { p.fg_muted };
             let note = div()
                 .flex()
@@ -412,6 +548,11 @@ impl DesktopApp {
                 .text_color(color)
                 .child(if ok { Icon::Shield } else { Icon::Close }.tinted(14., color))
                 .child(match receipt {
+                    Decision::Batch => l.pick("已允许本组操作", "Batch approved"),
+                    Decision::Git => l.pick(
+                        "本次任务已允许该仓库的 Git 查询",
+                        "Git checks allowed for this run",
+                    ),
                     Decision::Approved => l.pick("已允许本次操作", "Approved once"),
                     Decision::Declined => l.pick("已拒绝执行", "Declined"),
                     Decision::Stale => l.pick("确认请求已失效", "Request no longer active"),
@@ -456,11 +597,48 @@ impl DesktopApp {
             .iter()
             .find(|s| s.id == r.server)
             .map(|s| format!("{} · {}@{}:{}", s.name, s.username, s.host, s.port))?;
-        let mut row = div().tab_group().flex().justify_end().gap(px(8.));
-        for (ok, label) in [
-            (false, l.pick("拒绝执行", "Decline")),
-            (true, l.pick("允许本次", "Allow once")),
-        ] {
+        let mut row = div()
+            .tab_group()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(px(6.));
+        let mut actions = vec![
+            (
+                Decision::Declined,
+                l.pick("拒绝执行", "Decline").to_string(),
+            ),
+            (
+                Decision::Approved,
+                l.pick("允许本次", "Allow once").to_string(),
+            ),
+        ];
+        let mut preview = r.command.clone();
+        if !r.group.is_empty() {
+            let n = r.group.len() + 1;
+            preview = format!("1. {preview}");
+            for (i, (_, cmd)) in r.group.iter().enumerate() {
+                preview.push_str(&format!("\n{}. {}", i + 2, cmd));
+            }
+            actions.push((
+                Decision::Batch,
+                format!(
+                    "{} {n} {}",
+                    l.pick("全部允许", "Allow all"),
+                    l.pick("项", "actions")
+                ),
+            ));
+        }
+        if git_checkout(&r.command).is_some() {
+            actions.push((
+                Decision::Git,
+                l.pick("本任务允许该仓库 Git 查询", "Allow repo checks this run")
+                    .to_string(),
+            ));
+        }
+        let count = actions.len();
+        for (pos, (choice, label)) in actions.into_iter().enumerate() {
+            let ok = choice == Decision::Approved;
             row = row.child(
                 button(
                     &p,
@@ -470,8 +648,8 @@ impl DesktopApp {
                         ButtonKind::Ghost
                     },
                 )
-                .id(format!("{id}-{ok}"))
-                .tab_index(isize::from(ok))
+                .id(format!("{id}-{pos}"))
+                .tab_index(pos as isize)
                 .border_1()
                 .border_color(p.content.opacity(0.))
                 .focus(|s| s.border_color(p.warning))
@@ -480,17 +658,17 @@ impl DesktopApp {
                         return;
                     }
                     match e.keystroke.key.as_str() {
-                        "left" if ok => w.focus_prev(cx),
-                        "right" if !ok => w.focus_next(cx),
+                        "left" if pos > 0 => w.focus_prev(cx),
+                        "right" if pos + 1 < count => w.focus_next(cx),
                         "escape" => a.focus_composer(w, cx),
-                        "enter" if !e.is_held => a.decide_once(key, id, ok, w, cx),
+                        "enter" if !e.is_held => a.decide_once(key, id, choice, w, cx),
                         _ => return,
                     }
                     cx.stop_propagation();
                 }))
                 .child(label)
                 .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                    a.decide_once(key, id, ok, w, cx);
+                    a.decide_once(key, id, choice, w, cx);
                 })),
             );
         }
@@ -543,7 +721,7 @@ impl DesktopApp {
                     .rounded_md()
                     .bg(p.hover)
                     .font(mono_font())
-                    .child(r.command.clone()),
+                    .child(rust_ops_common::redact::redact_str(&preview)),
             )
             .child(row);
         Some(
@@ -581,6 +759,7 @@ mod tests {
         let (tx, rx) = async_channel::bounded(1);
         let gate = Gate {
             tx,
+            run: MessageId::new(),
             server: ServerId::new(),
             session: SessionId::new(),
         };
@@ -594,9 +773,41 @@ mod tests {
             assert_eq!(r.server, gate.server);
             r.reply.send(true).unwrap()
         };
-        let (accepted, _) = tokio::join!(gate.ask(ToolCallId::new(), &call, String::new()), answer);
+        let (accepted, _) = tokio::join!(
+            gate.ask(ToolCallId::new(), &call, String::new(), vec![]),
+            answer
+        );
         assert!(accepted);
         drop(rx);
-        assert!(!gate.ask(ToolCallId::new(), &call, String::new()).await)
+        assert!(
+            !gate
+                .ask(ToolCallId::new(), &call, String::new(), vec![])
+                .await
+        )
+    }
+}
+
+#[test]
+fn grouped_grants_are_exact_and_limited_to_git_checks() {
+    let id = ToolCallId::new();
+    let mut grant = Consent::default();
+    grant.calls.insert(id, "git fetch".into());
+    assert!(!grant.take(ToolCallId::new(), "git fetch"));
+    assert!(grant.take(id, "git fetch"));
+    assert!(!grant.take(id, "git fetch"));
+    grant.checkout = Some("/opt/ops".into());
+    assert!(grant.take(
+        id,
+        "GIT_TERMINAL_PROMPT=0 git -C /opt/ops ls-remote --exit-code origin refs/heads/main"
+    ));
+    for cmd in [
+        "git -C /tmp status",
+        "git -C /opt/ops pull",
+        "git -C /opt/ops status; reboot",
+        "git -C /opt/ops ls-remote --upload-pack=foo origin",
+        "git -C /opt/ops ls-remote other",
+        "git -C /opt/ops remote remove origin",
+    ] {
+        assert!(!grant.take(id, cmd));
     }
 }

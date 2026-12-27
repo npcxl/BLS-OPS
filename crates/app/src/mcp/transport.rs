@@ -68,14 +68,24 @@ async fn stdio_session<F>(
 where
     F: Fn(&Value) -> Vec<(String, Value)> + ?Sized,
 {
-    /*
-     * 启动必须用与「运行环境检测」同一套解析：市场显示 uvx 就绪时，这里也用
-     * 同一个绝对路径启动，而不是再交给应用启动时继承的旧 PATH。
-     *
-     * Windows 上 `npx` / `uvx` 往往是 `.cmd` shim，CreateProcess 不会按 PATHEXT
-     * 展开；`launch_command` 只对 `.cmd` / `.bat` 走 `cmd.exe`，`.exe` 直接启动，
-     * 参数始终分开传递，路径里的空格和特殊字符不会拼进 shell 字符串。
-     */
+    // Caller validates and pins a local .exe when saving the connection.
+    if let Some(mut warm)=reuse::take_local(config) {
+        if warm.child.try_wait()?.is_none(){
+            let mut results=Vec::new();
+            let mut log=String::new();
+            for (method,params) in plan(&warm.init) {
+                warm.last_id+=1;
+                let id=warm.last_id;
+                // Never retry an operation after dispatch, even if the transport broke.
+                write_rpc(&mut warm.input,id,&method,params).await?;
+                let result=read_response(&mut warm.lines,id,request_timeout,&mut log,&method).await?;
+                results.push((method,result));
+            }
+            let initialize=warm.init.clone();
+            reuse::keep_local(config,warm);
+            return Ok(SessionOutput{initialize,results});
+        }
+    }
     let program=Path::new(&config.command);
     let args=&config.args;
     if !program.is_absolute() || !program.is_file() || !program.extension().is_some_and(|x|x.eq_ignore_ascii_case("exe")) {
@@ -196,6 +206,14 @@ where
     }
     .await;
 
+    if reuse::enabled(){
+        if let Ok(output)=&result {
+            reuse::keep_local(config,reuse::Local{
+                child,input,lines,errors:stderr_task,init:output.initialize.clone(),last_id:output.results.len() as u64+1,
+            });
+            return result;
+        }
+    }
     // 进程若已自己退出，先把退出码取出来；提前退出正是最常见的失败。
     let exit_status = child.try_wait().ok().flatten();
     // `cmd /C npx` 会再起 node：只杀 cmd 会留下孤儿子进程，Windows 上按树杀。
@@ -413,11 +431,12 @@ async fn http_session<F>(
 where
     F: Fn(&Value) -> Vec<(String, Value)> + ?Sized,
 {
-    let client = reqwest::Client::builder()
+    let mut warm=reuse::take_http(config);
+    let client = if let Some(w)=&warm {w.client.clone()} else {reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(request_timeout)
         .build()
-        .context("创建 MCP HTTP 客户端失败")?;
+        .context("创建 MCP HTTP 客户端失败")?};
     let mut headers = reqwest::header::HeaderMap::new();
     for item in &config.headers {
         // 只有名字、没有值的项是"已删除的令牌"或未填写的模板字段，不发送。
@@ -461,6 +480,9 @@ where
         request.send()
     };
 
+    let (init,session_id,protocol,mut next_id)=if let Some(w)=warm.as_ref(){
+        (w.init.clone(),w.session.clone(),w.protocol.clone(),w.last_id)
+    }else{
     let response = post(Some(1), "initialize", initialize_params(), None, None)
         .await
         .context("连接 MCP HTTP 服务失败")?;
@@ -483,8 +505,9 @@ where
     )
     .await;
 
+    (init,session_id,protocol,1u64)
+    };
     let mut out = Vec::new();
-    let mut next_id = 1u64;
     for (method, params) in plan(&init) {
         next_id += 1;
         let result = match post(
@@ -501,10 +524,25 @@ where
         };
         out.push((method, result));
     }
+    if reuse::enabled(){
+        if out.iter().all(|(_,result)|result.is_ok()) {
+            let mut handle=warm.take().unwrap_or_else(||{
+                let close=session_id.as_deref().map(|session|client.delete(&config.url)
+                    .headers(headers.clone()).header("mcp-session-id",session)
+                    .header("mcp-protocol-version",&protocol));
+                reuse::Http{client:client.clone(),init:init.clone(),session:session_id.clone(),protocol:protocol.clone(),last_id:next_id,close}
+            });
+            handle.last_id=next_id;
+            reuse::keep_http(config,handle);
+            return Ok(SessionOutput{initialize:init,results:out});
+        }
+        if warm.is_some(){return Ok(SessionOutput{initialize:init,results:out});}
+    }
     // Streamable HTTP：会话用完主动结束，别把服务端会话一直挂着。
     if let Some(session) = session_id.as_deref() {
         let _ = client
             .delete(&config.url)
+            .headers(headers.clone())
             .header("mcp-session-id", session)
             .header("mcp-protocol-version", &protocol)
             .send()

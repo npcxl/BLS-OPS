@@ -75,8 +75,10 @@ mod tests {
             identity: "node-15".into(),
             state: "failed".into(),
             evidence: String::new(),
+            ..Default::default()
         };
         let old = Snapshot {
+            docker_only: false,
             server: ServerId::new(),
             label: "test".into(),
             count: 1,

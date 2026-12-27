@@ -236,13 +236,17 @@ pub enum AppEvent {
         /// Notice text.
         message: String,
     },
-    /// Local input estimate after compaction, before sending to the model.
+    /// Input estimate before the request or confirmed usage after the response.
     ChatContext {
         /// Session owning the request.
         session_id: SessionId,
         /// Assistant message about to stream.
         message_id: MessageId,
-        /// Approximate context plus tool schema tokens, excluding response allowance.
+        /// Whether the model provider measured this request.
+        measured: bool,
+        /// Cache hits are included in tokens.
+        cached: Option<u64>,
+        /// Context plus tool schema tokens, excluding response allowance.
         tokens: usize,
         /// True only when history was reduced this round.
         compacted: bool,

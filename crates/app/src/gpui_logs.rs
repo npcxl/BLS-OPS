@@ -166,7 +166,7 @@ impl DesktopApp {
         self.show_inspector(AuxTab::Logs, cx);
     }
 
-    fn request_logs(&mut self, source: Option<LogSource>, cx: &mut Context<Self>) {
+    pub(crate) fn request_logs(&mut self, source: Option<LogSource>, cx: &mut Context<Self>) {
         let Some((session, server)) = self.file_target() else {
             return;
         };
@@ -327,6 +327,14 @@ impl DesktopApp {
             )));
         }
         let online = self.file_target().is_some();
+        if !online
+            && !logs
+                .panes
+                .get(&session)
+                .is_some_and(|v| Some(v.server) == self.selected_server)
+        {
+            return self.inspector_offline(cx).min_h_full().into_any_element();
+        }
         if !online {
             panel = panel
                 .child(

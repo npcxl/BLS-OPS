@@ -1,12 +1,9 @@
 //! A bounded, event-driven PTY view. Keeping it alive is independent of the selected chat.
-use crate::{
-    gpui_app::{AuxTab, DesktopApp},
-    server_service::server_session_key,
-};
+use crate::{gpui_app::DesktopApp, server_service::server_session_key};
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
-    term::{cell::Flags, Config, Term},
+    term::{cell::Flags, Config, Term, TermMode},
     vte::ansi::{Color, Processor},
 };
 use gpui::{
@@ -47,12 +44,16 @@ impl EventListener for Reply {
 }
 
 struct Screen {
+    origin: gpui::Point<gpui::Pixels>,
+    selection: Option<(usize, usize)>,
+    dragging: bool,
     term: Term<Reply>,
     parser: Processor,
     size: Size,
     focus: FocusHandle,
     input: Sender<ShellInput>,
     ended: Option<String>,
+    received: bool,
     generation: u64,
     error: Option<String>,
 }
@@ -78,14 +79,31 @@ impl Screen {
             self.term.resize(next)
         }
     }
+    fn cell(&self, p: gpui::Point<gpui::Pixels>, width: f32, height: f32) -> usize {
+        let col = (f32::from(p.x - self.origin.x) / width).max(0.) as usize;
+        let row = (f32::from(p.y - self.origin.y) / height).max(0.) as usize;
+        row.min(self.size.1.saturating_sub(1)) * self.size.0
+            + col.min(self.size.0.saturating_sub(1))
+    }
+    fn selected(&self, index: usize) -> bool {
+        self.selection
+            .is_none_or(|(a, b)| index >= a.min(b) && index <= a.max(b))
+    }
     fn text(&self) -> String {
         let mut result = String::new();
-        for it in self.term.renderable_content().display_iter {
+        for (index, it) in self.term.renderable_content().display_iter.enumerate() {
+            if !self.selected(index) {
+                continue;
+            }
             if it.point.column.0 == 0 && !result.is_empty() {
                 result.push('\n');
             }
             if !it.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                result.push(it.cell.c)
+                result.push(if it.cell.flags.contains(Flags::HIDDEN) {
+                    ' '
+                } else {
+                    it.cell.c
+                })
             }
         }
         result
@@ -116,6 +134,19 @@ fn encode(key: &str, literal: Option<&str>, ctrl: bool) -> Option<Vec<u8>> {
         }
     }
     let value = match key {
+        "f1" => "\x1bOP",
+        "f2" => "\x1bOQ",
+        "f3" => "\x1bOR",
+        "f4" => "\x1bOS",
+        "f5" => "\x1b[15~",
+        "f6" => "\x1b[17~",
+        "f7" => "\x1b[18~",
+        "f8" => "\x1b[19~",
+        "f9" => "\x1b[20~",
+        "f10" => "\x1b[21~",
+        "f11" => "\x1b[23~",
+        "f12" => "\x1b[24~",
+        "insert" => "\x1b[2~",
         "enter" => "\r",
         "escape" => "\x1b",
         "backspace" => "\x7f",
@@ -158,7 +189,99 @@ fn ink(color: Color, default: Rgba) -> Rgba {
 }
 
 impl DesktopApp {
+    fn paste_shell(
+        &mut self,
+        id: ServerId,
+        generation: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        if text.len() > 65536
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+        {
+            self.notify_error("终端拒绝粘贴控制字符或超过 64 KiB 的文本");
+            return;
+        }
+        let Some(s) = self
+            .workspace
+            .native
+            .terminals
+            .live
+            .get_mut(&id)
+            .filter(|s| s.generation == generation && s.ended.is_none())
+        else {
+            return;
+        };
+        if !text.contains(['\r', '\n']) {
+            s.send(text.into_bytes());
+            w.focus(&s.focus, cx);
+            return;
+        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let l = self.lang();
+        let buttons = [
+            gpui::PromptButton::Cancel(l.pick("取消", "Cancel").into()),
+            gpui::PromptButton::Other(l.pick("粘贴", "Paste").into()),
+        ];
+        let choice = w.prompt(
+            gpui::PromptLevel::Warning,
+            l.pick(
+                "多行文本可能立即执行命令，确认粘贴？",
+                "Pasting multiple lines may execute commands. Continue?",
+            ),
+            Some(&format!(
+                "{} {}",
+                text.lines().count(),
+                l.pick(
+                    "行，末尾换行将移除。",
+                    "lines. Trailing line breaks will be removed."
+                )
+            )),
+            &buttons,
+            cx,
+        );
+        let weak = cx.weak_entity();
+        w.spawn(cx, async move |cx| {
+            if !matches!(choice.await, Ok(1)) {
+                return;
+            }
+            let _ = cx.update(|w, cx| {
+                let _ = weak.update(cx, |a, cx| {
+                    if !a.file_target().is_some_and(|(_, current)| current == id) {
+                        return;
+                    }
+                    if let Some(s) = a
+                        .workspace
+                        .native
+                        .terminals
+                        .live
+                        .get_mut(&id)
+                        .filter(|s| s.generation == generation && s.ended.is_none())
+                    {
+                        let text = text.trim_end_matches('\n');
+                        let paste = if s.term.mode().contains(TermMode::BRACKETED_PASTE) {
+                            format!("\x1b[200~{text}\x1b[201~")
+                        } else {
+                            text.replace('\n', "\r")
+                        };
+                        s.send(paste.into_bytes());
+                        w.focus(&s.focus, cx);
+                        cx.notify()
+                    }
+                });
+            });
+        })
+        .detach();
+    }
     fn open_shell(&mut self, id: ServerId, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.file_target().is_some_and(|(_, current)| current == id) {
+            return;
+        }
         let Some(rt) = self.runtime.handle() else {
             return;
         };
@@ -174,12 +297,16 @@ impl DesktopApp {
         screens.live.insert(
             id,
             Screen {
+                origin: gpui::point(px(0.), px(0.)),
+                selection: None,
+                dragging: false,
                 term: Term::new(Config::default(), &size, Reply(tx.downgrade())),
                 parser: Processor::new(),
                 size,
                 focus,
                 input: tx,
                 ended: None,
+                received: false,
                 error: None,
                 generation,
             },
@@ -210,6 +337,7 @@ impl DesktopApp {
                         else {
                             return false;
                         };
+                        s.received |= !batch.is_empty();
                         s.parser.advance(&mut s.term, &batch);
                         if a.selected_server == Some(id) {
                             cx.notify()
@@ -249,28 +377,42 @@ impl DesktopApp {
     }
     pub(crate) fn terminal_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        let Some(id) = self
-            .selected_server
-            .filter(|_| self.file_target().is_some())
-        else {
-            return button(&p, ButtonKind::Secondary)
-                .id("pty-server")
-                .child("选择并连接服务器")
-                .on_click(
-                    cx.listener(|a, _: &ClickEvent, _, cx| a.show_inspector(AuxTab::Server, cx)),
+        let l = self.lang();
+        let Some((_, id)) = self.file_target() else {
+            return self.inspector_offline(cx).min_h_full().into_any_element();
+        };
+        let Some(s) = self.workspace.native.terminals.live.get(&id) else {
+            let name = self
+                .servers
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| v.name.clone())
+                .unwrap_or_default();
+            return div()
+                .w_full()
+                .min_h_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .gap(px(10.))
+                .child(rust_ops_ui::icons::Icon::Terminal.symbol(28., p.fg_muted))
+                .child(div().max_w_full().truncate().child(name))
+                .child(
+                    button(&p, ButtonKind::Primary)
+                        .id("pty-start")
+                        .child(l.pick("打开 SSH 终端", "Open SSH terminal"))
+                        .on_click(
+                            cx.listener(move |a, _: &ClickEvent, w, cx| a.open_shell(id, w, cx)),
+                        ),
                 )
                 .into_any_element();
         };
-        let Some(s) = self.workspace.native.terminals.live.get(&id) else {
-            return button(&p, ButtonKind::Primary)
-                .id("pty-start")
-                .child("打开 SSH 终端")
-                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| a.open_shell(id, w, cx)))
-                .into_any_element();
-        };
+        let cell_width = f32::from(p.text(8.));
+        let row_height = f32::from(p.text(18.));
         let content = s.term.renderable_content();
         let mut rows = Vec::new();
-        let mut row = div().flex().h(px(18.)).flex_none();
+        let mut row = div().flex().h(px(row_height)).flex_none();
         let mut run = String::new();
         let mut colors = (p.fg, p.content);
         let mut width = 0;
@@ -279,13 +421,13 @@ impl DesktopApp {
             row.child(
                 div()
                     .flex_none()
-                    .w(px(w as f32 * 8.))
+                    .w(px(w as f32 * cell_width))
                     .text_color(c.0)
                     .bg(c.1)
                     .child(std::mem::take(run)),
             )
         };
-        for cell in content.display_iter {
+        for (index, cell) in content.display_iter.enumerate() {
             let start = cell.point.column.0 == 0;
             let mut fg = ink(cell.cell.fg, p.fg);
             let mut bg = ink(cell.cell.bg, p.content);
@@ -296,12 +438,16 @@ impl DesktopApp {
             {
                 std::mem::swap(&mut fg, &mut bg)
             }
+            if s.selection.is_some() && s.selected(index) {
+                bg = p.accent;
+                fg = p.on_accent;
+            }
             if width > 0 && (start || colors != (fg, bg)) {
                 row = flush(row, &mut run, colors, &mut width)
             }
             if start && cell.point.line.0 + content.display_offset as i32 > 0 {
                 rows.push(row);
-                row = div().flex().h(px(18.)).flex_none()
+                row = div().flex().h(px(row_height)).flex_none()
             }
             colors = (fg, bg);
             width += 1;
@@ -314,12 +460,25 @@ impl DesktopApp {
             }
         }
         rows.push(flush(row, &mut run, colors, &mut width));
-        let mut actions = div().flex().items_center().gap(px(4.)).flex_none();
+        let generation = s.generation;
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .flex_none();
         for (key, title) in [
-            ("copy", "复制屏幕"),
-            ("paste", "粘贴"),
-            ("close", "关闭"),
-            ("restart", "重连"),
+            (
+                "copy",
+                if s.selection.is_some() {
+                    l.pick("复制选区", "Copy selection")
+                } else {
+                    l.pick("复制屏幕", "Copy screen")
+                },
+            ),
+            ("paste", l.pick("粘贴", "Paste")),
+            ("close", l.pick("关闭", "Close")),
+            ("restart", l.pick("重连", "Reconnect")),
         ] {
             if (key == "restart") != s.ended.is_some() && key != "copy" && key != "close" {
                 continue;
@@ -329,25 +488,24 @@ impl DesktopApp {
                     .id(format!("pty-{key}"))
                     .child(title)
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                        if !a.file_target().is_some_and(|(_, current)| current == id) {
+                            return;
+                        }
                         let terminals = &mut a.workspace.native.terminals;
-                        if let Some(s) = terminals.live.get_mut(&id) {
+                        if let Some(s) = terminals
+                            .live
+                            .get_mut(&id)
+                            .filter(|s| s.generation == generation)
+                        {
                             match key {
                                 "copy" => {
                                     cx.write_to_clipboard(ClipboardItem::new_string(s.text()))
                                 }
-                                "paste" => {
-                                    if let Some(txt) =
-                                        cx.read_from_clipboard().and_then(|c| c.text())
-                                    {
-                                        if txt.contains(['\r', '\n', '\x1b']) {
-                                            s.error = Some("请分行粘贴并确认命令".into())
-                                        } else {
-                                            s.send(txt.into_bytes());
-                                            w.focus(&s.focus, cx)
-                                        }
-                                    }
+                                "paste" => a.paste_shell(id, generation, w, cx),
+                                "close" => {
+                                    terminals.close(id);
+                                    a.focus_composer(w, cx);
                                 }
-                                "close" => terminals.close(id),
                                 _ => a.open_shell(id, w, cx),
                             }
                         }
@@ -364,6 +522,18 @@ impl DesktopApp {
             .min_h(px(0.))
             .size_full()
             .child(actions)
+            .when(!s.received && s.ended.is_none() && s.error.is_none(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_color(p.fg_muted)
+                        .text_size(p.text(12.))
+                        .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
+                        .child(l.pick("等待终端输出…", "Waiting for terminal output…")),
+                )
+            })
             .when_some(s.ended.clone().or_else(|| s.error.clone()), |el, t| {
                 el.child(div().text_color(p.warning).child(t))
             })
@@ -378,28 +548,134 @@ impl DesktopApp {
                     .min_h(px(0.))
                     .bg(p.content)
                     .overflow_hidden()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
+                    .text_size(p.text(13.))
+                    .line_height(px(row_height))
                     .font(mono_font())
                     .whitespace_nowrap()
-                    .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&fh, cx))
-                    .on_key_down(cx.listener(move |a, e: &KeyDownEvent, _, cx| {
-                        let k = &e.keystroke;
-                        if let Some(bytes) =
-                            encode(&k.key, k.key_char.as_deref(), k.modifiers.control)
-                        {
-                            if let Some(s) = a.workspace.native.terminals.live.get_mut(&id) {
-                                s.send(bytes)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |a, e: &gpui::MouseDownEvent, w, cx| {
+                            w.focus(&fh, cx);
+                            if let Some(s) = a
+                                .workspace
+                                .native
+                                .terminals
+                                .live
+                                .get_mut(&id)
+                                .filter(|s| s.generation == generation)
+                            {
+                                let anchor = s.cell(e.position, cell_width, row_height);
+                                s.selection = Some((anchor, anchor));
+                                s.dragging = true;
+                                cx.notify()
                             }
-                            cx.stop_propagation();
-                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |a, e: &gpui::MouseMoveEvent, _, cx| {
+                        let Some(s) = a
+                            .workspace
+                            .native
+                            .terminals
+                            .live
+                            .get_mut(&id)
+                            .filter(|s| s.generation == generation && s.dragging)
+                        else {
+                            return;
+                        };
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            s.dragging = false;
+                            return;
+                        }
+                        let to = s.cell(e.position, cell_width, row_height);
+                        if let Some((from, last)) = s.selection {
+                            if last != to {
+                                s.selection = Some((from, to));
+                                cx.notify()
+                            }
                         }
                     }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |a, _: &gpui::MouseUpEvent, _, cx| {
+                            if let Some(s) = a
+                                .workspace
+                                .native
+                                .terminals
+                                .live
+                                .get_mut(&id)
+                                .filter(|s| s.generation == generation)
+                            {
+                                s.dragging = false;
+                                if s.selection.is_some_and(|(x, y)| x == y) {
+                                    s.selection = None
+                                }
+                                cx.notify()
+                            }
+                        }),
+                    )
+                    .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, cx| {
+                        let k = &e.keystroke;
+                        let Some(s) = a
+                            .workspace
+                            .native
+                            .terminals
+                            .live
+                            .get_mut(&id)
+                            .filter(|s| s.generation == generation)
+                        else {
+                            return;
+                        };
+                        if k.modifiers.control
+                            && k.modifiers.shift
+                            && k.key.eq_ignore_ascii_case("c")
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(s.text()));
+                        } else if k.modifiers.control
+                            && k.modifiers.shift
+                            && k.key.eq_ignore_ascii_case("v")
+                        {
+                            if !e.is_held {
+                                a.paste_shell(id, generation, w, cx)
+                            }
+                        } else if let Some(mut bytes) =
+                            encode(&k.key, k.key_char.as_deref(), k.modifiers.control)
+                        {
+                            if k.key == "tab" && k.modifiers.shift {
+                                bytes = b"\x1b[Z".to_vec()
+                            }
+                            if s.term.mode().contains(TermMode::APP_CURSOR)
+                                && matches!(
+                                    k.key.as_str(),
+                                    "up" | "left" | "right" | "down" | "home" | "end"
+                                )
+                            {
+                                bytes[1] = b'O';
+                            }
+                            if k.modifiers.alt && !k.modifiers.control && k.key.chars().count() == 1
+                            {
+                                bytes.insert(0, 27)
+                            }
+                            s.selection = None;
+                            s.send(bytes)
+                        } else {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
                     .on_scroll(cx.listener(move |a, e: &ScrollEvent, _, cx| {
-                        if let Some(s) = a.workspace.native.terminals.live.get_mut(&id) {
-                            let dy: f32 = e.delta.pixel_delta(px(18.)).y.into();
+                        if let Some(s) = a
+                            .workspace
+                            .native
+                            .terminals
+                            .live
+                            .get_mut(&id)
+                            .filter(|s| s.generation == generation)
+                        {
+                            let dy: f32 = e.delta.pixel_delta(px(row_height)).y.into();
+                            s.selection = None;
                             s.term
-                                .scroll_display(Scroll::Delta((dy / 18.).round() as i32));
+                                .scroll_display(Scroll::Delta((dy / row_height).round() as i32));
                             cx.stop_propagation();
                             cx.notify()
                         }
@@ -409,15 +685,22 @@ impl DesktopApp {
                         canvas(
                             move |bounds, _, cx| {
                                 let size = Size(
-                                    (f32::from(bounds.size.width) / 8.).clamp(10., 500.) as usize,
-                                    (f32::from(bounds.size.height) / 18.).clamp(2., 240.) as usize,
+                                    (f32::from(bounds.size.width) / cell_width).clamp(10., 500.)
+                                        as usize,
+                                    (f32::from(bounds.size.height) / row_height).clamp(2., 240.)
+                                        as usize,
                                 );
                                 cx.defer(move |cx| {
                                     let _ = entity.update(cx, |a, cx| {
                                         if let Some(s) =
                                             a.workspace.native.terminals.live.get_mut(&id)
                                         {
+                                            if s.generation != generation {
+                                                return;
+                                            }
+                                            s.origin = bounds.origin;
                                             if s.size != size && s.ended.is_none() {
+                                                s.selection = None;
                                                 s.resize(size);
                                                 cx.notify()
                                             }

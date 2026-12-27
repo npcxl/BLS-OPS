@@ -308,6 +308,52 @@ async fn editor_retains_original_and_verifies_new_bytes() -> Result<()> {
 }
 
 #[tokio::test]
+async fn editor_restore_checks_owner_and_bytes_and_keeps_previous_version() -> Result<()> {
+    let (_session, folder, files) = setup().await?;
+    let path = "/projects/restore";
+    let old = "\u{feff}旧版\r\n";
+    files
+        .lock()
+        .unwrap()
+        .insert(path.into(), old.as_bytes().to_vec());
+    let hash = folder.read_edit("restore").await?.version;
+    let crate::EditResult::Saved { file, backup } =
+        folder.save_edit("restore", &hash, "new", || Ok(())).await?
+    else {
+        panic!()
+    };
+    let wrong = backup.replace("/projects/", "/other/");
+    assert!(folder.read_edit_backup(&wrong, &hash.sha256).await.is_err());
+    assert!(folder
+        .read_edit_backup(path, &file.version.sha256)
+        .await
+        .is_err());
+    let bytes = folder.read_edit_backup(&backup, &hash.sha256).await?;
+    assert_eq!(bytes, old);
+    assert_eq!(files.lock().unwrap()[path], b"new");
+    let crate::EditResult::Saved {
+        file: restored,
+        backup: second,
+    } = folder
+        .save_edit("restore", &file.version, &bytes, || Ok(()))
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(restored.version.sha256, hash.sha256);
+    assert_eq!(files.lock().unwrap()[&second], b"new");
+    files
+        .lock()
+        .unwrap()
+        .insert(backup.clone(), b"changed".to_vec());
+    assert!(folder
+        .read_edit_backup(&backup, &hash.sha256)
+        .await
+        .is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn editor_detects_same_length_changes_and_preserves_concurrent_writes() -> Result<()> {
     let (_session, folder, files) = setup().await?;
     let path = "/projects/test";
@@ -454,5 +500,27 @@ async fn rename_is_scoped_to_original_listing_and_never_replaces_an_entry() -> R
         .rename_entry(&entry("测试 2.txt", crate::KIND_FILE), "again")
         .await
         .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn text_creation_is_exclusive_and_cancel_safe() -> Result<()> {
+    let (_session, folder, files) = setup().await?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    folder.create_text("page.html", "界面\n", &cancel).await?;
+    assert!(folder
+        .create_text("page.html", "overwrite", &cancel)
+        .await
+        .is_err());
+    cancel.cancel();
+    assert!(folder
+        .create_text("other.html", "new", &cancel)
+        .await
+        .is_err());
+    assert_eq!(
+        files.lock().unwrap().get("/projects/page.html").unwrap(),
+        "界面\n".as_bytes()
+    );
+    assert!(!files.lock().unwrap().contains_key("/projects/other.html"));
     Ok(())
 }

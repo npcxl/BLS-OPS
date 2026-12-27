@@ -23,6 +23,14 @@ use crate::wrapped_text::{clamp_utf8_range, WrappedSnapshot};
 actions!(
     rust_ops_text_area,
     [
+        WordLeft,
+        WordRight,
+        MarkWordLeft,
+        MarkWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        UndoTyping,
+        RedoTyping,
         Backspace,
         Delete,
         Left,
@@ -52,6 +60,15 @@ pub fn bind_keys(cx: &mut App) {
     editor::bind_keys(cx);
     let context = Some("MultilineInput");
     cx.bind_keys([
+        gpui::KeyBinding::new("ctrl-left", WordLeft, context),
+        gpui::KeyBinding::new("ctrl-right", WordRight, context),
+        gpui::KeyBinding::new("ctrl-shift-left", MarkWordLeft, context),
+        gpui::KeyBinding::new("ctrl-shift-right", MarkWordRight, context),
+        gpui::KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+        gpui::KeyBinding::new("ctrl-delete", DeleteWordRight, context),
+        gpui::KeyBinding::new("ctrl-z", UndoTyping, context),
+        gpui::KeyBinding::new("ctrl-y", RedoTyping, context),
+        gpui::KeyBinding::new("ctrl-shift-z", RedoTyping, context),
         gpui::KeyBinding::new("backspace", Backspace, context),
         gpui::KeyBinding::new("delete", Delete, context),
         gpui::KeyBinding::new("left", Left, context),
@@ -83,6 +100,7 @@ pub struct TextArea {
     fold_paste: bool,
     editor: Option<editor::History>,
     focus_handle: FocusHandle,
+    edits: crate::editing::Edits<Draft>,
     content: SharedString,
     placeholder: SharedString,
     selected_range: Range<usize>,
@@ -111,6 +129,7 @@ impl TextArea {
             materials: Vec::new(),
             fold_paste: false,
             focus_handle: cx.focus_handle(),
+            edits: Default::default(),
             content: "".into(),
             placeholder: placeholder.into(),
             selected_range: 0..0,
@@ -149,10 +168,11 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edits = Default::default();
         let next: SharedString = text.into();
         let changed = next != self.content || !self.materials.is_empty();
         self.materials.clear();
-        if changed {
+        if changed && self.editor.is_some() {
             self.checkpoint();
         }
         self.content = next;
@@ -186,6 +206,7 @@ impl TextArea {
 
     /// Clears the content without a window handle (for background callbacks).
     pub fn reset_text(&mut self, cx: &mut Context<Self>) {
+        self.edits = Default::default();
         let changed = !self.is_empty();
         self.materials.clear();
         self.content = SharedString::default();
@@ -244,6 +265,48 @@ impl TextArea {
         }
     }
 
+    fn history_step(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            if undo {
+                self.undo_edit(&UndoEdit, window, cx);
+            } else {
+                self.redo_edit(&RedoEdit, window, cx);
+            }
+            return;
+        }
+        if !self.fold_paste || self.marked_range.is_some() {
+            return;
+        }
+        let frame = self.draft();
+        let size = self.edit_bytes();
+        if let Some(old) = self.edits.step(undo, frame, size) {
+            self.apply_draft(old, cx);
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+    }
+    fn word_action(
+        &mut self,
+        right: bool,
+        mark: bool,
+        remove: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        let at = crate::editing::word(&self.content, self.cursor_offset(), right);
+        if remove {
+            if self.selected_range.is_empty() {
+                self.select_to(at, w, cx)
+            }
+            self.replace_text_in_range(None, "", w, cx);
+        } else if mark {
+            self.select_to(at, w, cx)
+        } else {
+            self.move_to(at, w, cx)
+        }
+    }
     fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
@@ -444,6 +507,18 @@ impl TextArea {
     ) {
         self.is_selecting = true;
         window.request_virtual_keyboard();
+        if event.click_count >= 2 {
+            let pos = self.index_for_mouse_position(event.position);
+            if self.content.is_char_boundary(pos) {
+                self.selected_range =
+                    crate::editing::selection(&self.content, pos, event.click_count);
+                self.selection_reversed = false;
+                self.is_selecting = false;
+                window.notify_text_input_changed(&self.focus_handle);
+                cx.notify();
+                return;
+            }
+        }
         let index = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
             self.select_to(index, window, cx);
@@ -573,7 +648,6 @@ impl EntityInputHandler for TextArea {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let range = clamp_utf8_range(&self.content, range);
-        materials::shift(&mut self.materials, &range, new_text.len());
         let next: SharedString =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -581,6 +655,7 @@ impl EntityInputHandler for TextArea {
         if changed {
             self.checkpoint();
         }
+        materials::shift(&mut self.materials, &range, new_text.len());
         self.content = next;
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
@@ -606,7 +681,6 @@ impl EntityInputHandler for TextArea {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let range = clamp_utf8_range(&self.content, range);
-        materials::shift(&mut self.materials, &range, new_text.len());
         let next: SharedString =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -614,6 +688,7 @@ impl EntityInputHandler for TextArea {
         if changed {
             self.checkpoint();
         }
+        materials::shift(&mut self.materials, &range, new_text.len());
         self.content = next;
         self.marked_range = if new_text.is_empty() {
             None
@@ -707,240 +782,8 @@ impl EntityInputHandler for TextArea {
     }
 }
 
-struct TextAreaElement {
-    input: Entity<TextArea>,
-}
-
-struct PrepaintState {
-    snapshot: Rc<WrappedSnapshot>,
-    selection: Vec<PaintQuad>,
-    cursor: Option<PaintQuad>,
-    scroll_line: usize,
-}
-
-impl Element for TextAreaElement {
-    type RequestLayoutState = Rc<WrappedSnapshot>;
-    type PrepaintState = PrepaintState;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let input = self.input.read(cx);
-        let display = input.display_text();
-        let content_empty = input.content.is_empty();
-        let color = if content_empty {
-            input.text_color.opacity(0.55)
-        } else {
-            input.text_color
-        };
-        let snapshot = Rc::new(WrappedSnapshot::shape(
-            window,
-            display,
-            input.font_size,
-            input.line_height,
-            input.wrap_width,
-            color,
-            input.marked_range.clone(),
-            content_empty,
-            input
-                .editor
-                .as_ref()
-                .and_then(|editor| editor.syntax.as_ref()),
-        ));
-        let height = px(f32::from(snapshot.line_height) * snapshot.visible_lines() as f32);
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = height.into();
-        (window.request_layout(style, [], cx), snapshot)
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let snapshot = request_layout.clone();
-        let input = self.input.read(cx);
-        let content_len = input.content.len();
-        let line_height = snapshot.line_height;
-        let cursor_offset = input.cursor_offset().min(content_len);
-        let cursor_pos = snapshot.position_for_index(cursor_offset);
-        let scroll_line = if input
-            .editor
-            .as_ref()
-            .is_some_and(|history| history.scrolled)
-        {
-            input.scroll_line.min(
-                snapshot
-                    .total_visual_lines
-                    .saturating_sub(snapshot.visible_lines()),
-            )
-        } else {
-            snapshot.scroll_for_cursor(&cursor_pos, input.scroll_line)
-        };
-
-        let mut selection = Vec::new();
-        if !input.selected_range.is_empty() && !snapshot.content_empty {
-            let start = input.selected_range.start.min(content_len);
-            let end = input.selected_range.end.min(content_len);
-            let start_pos = snapshot.position_for_index(start);
-            let end_pos = snapshot.position_for_index(end);
-            let start_line = (f32::from(start_pos.y) / f32::from(line_height)).floor() as usize;
-            let end_line = (f32::from(end_pos.y) / f32::from(line_height)).floor() as usize;
-            for line in start_line..=end_line {
-                let x1 = if line == start_line {
-                    start_pos.x
-                } else {
-                    px(0.)
-                };
-                let x2 = if line == end_line {
-                    end_pos.x
-                } else {
-                    snapshot.wrap_width
-                };
-                if x2 > x1 {
-                    let y = bounds.top() + px(line as f32 * f32::from(line_height))
-                        - px(scroll_line as f32 * f32::from(line_height));
-                    selection.push(fill(
-                        Bounds::new(point(bounds.left() + x1, y), size(x2 - x1, line_height)),
-                        input.text_color.opacity(0.26),
-                    ));
-                }
-            }
-        }
-
-        let cursor = input.focus_handle.is_focused(window).then(|| {
-            let y = bounds.top() + cursor_pos.y - px(scroll_line as f32 * f32::from(line_height));
-            fill(
-                Bounds::new(
-                    point(bounds.left() + cursor_pos.x, y),
-                    size(px(1.5), line_height),
-                ),
-                input.text_color,
-            )
-        });
-        PrepaintState {
-            snapshot,
-            selection,
-            cursor,
-            scroll_line,
-        }
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
-        let snapshot = prepaint.snapshot.clone();
-        let scroll_line = prepaint.scroll_line;
-        let line_height = snapshot.line_height;
-        // Logical line numbers stay outside the text/IME coordinate space.
-        let gutter = self
-            .input
-            .read(cx)
-            .editor
-            .as_ref()
-            .and_then(|e| e.syntax.as_ref())
-            .map(|(_, p)| *p);
-        if let Some(p) = gutter {
-            let first = snapshot
-                .visual_starts
-                .partition_point(|start| *start < scroll_line);
-            for (index, start) in snapshot.visual_starts.iter().enumerate().skip(first) {
-                if *start >= scroll_line + snapshot.visible_lines() {
-                    break;
-                }
-                let number = (index + 1).to_string();
-                let run = gpui::TextRun {
-                    len: number.len(),
-                    font: theme::mono_font(),
-                    color: p.fg_subtle.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let line =
-                    window
-                        .text_system()
-                        .shape_line(number.into(), p.text(11.), &[run], None);
-                let y = bounds.top() + px((*start - scroll_line) as f32 * f32::from(line_height));
-                let _ = line.paint(
-                    point(bounds.left() - line.width - p.text(10.), y),
-                    line_height,
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-        }
-        let mask = ContentMask { bounds };
-        window.with_content_mask(Some(mask), |window| {
-            for quad in prepaint.selection.drain(..) {
-                window.paint_quad(quad);
-            }
-            let scroll_y = px(scroll_line as f32 * f32::from(line_height));
-            for (index, line) in snapshot.lines.iter().enumerate() {
-                let line_count = line.wrap_boundaries.len() + 1;
-                let visual_start = snapshot.visual_starts.get(index).copied().unwrap_or(0);
-                let visual_end = visual_start + line_count;
-                if visual_end <= scroll_line {
-                    continue;
-                }
-                let visible = snapshot.visible_lines();
-                if visual_start >= scroll_line + visible {
-                    break;
-                }
-                let y = bounds.top() + px(visual_start as f32 * f32::from(line_height)) - scroll_y;
-                let _ = line.paint(
-                    point(bounds.left(), y),
-                    line_height,
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-            if let Some(cursor) = prepaint.cursor.take() {
-                window.paint_quad(cursor);
-            }
-        });
-        self.input.update(cx, |input, _cx| {
-            input.last_bounds = Some(bounds);
-            input.last_wrapped = Some(snapshot);
-            input.scroll_line = scroll_line;
-        });
-    }
-}
-
+mod paint;
+use paint::TextAreaElement;
 impl Render for TextArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         use gpui::prelude::*;
@@ -966,6 +809,30 @@ impl Render for TextArea {
             )
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
+            .on_action(
+                cx.listener(|a, _: &WordLeft, w, cx| a.word_action(false, false, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &WordRight, w, cx| a.word_action(true, false, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &MarkWordLeft, w, cx| a.word_action(false, true, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &MarkWordRight, w, cx| a.word_action(true, true, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &DeleteWordLeft, w, cx| {
+                    a.word_action(false, false, true, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|a, _: &DeleteWordRight, w, cx| {
+                    a.word_action(false, false, true, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|a, _: &UndoTyping, w, cx| a.history_step(true, w, cx)))
+            .on_action(cx.listener(|a, _: &RedoTyping, w, cx| a.history_step(false, w, cx)))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1002,7 +869,7 @@ impl Render for TextArea {
                         position: event.position,
                         focus: this.focus_handle.clone(),
                         multiline: true,
-                        editor: this.editor.is_some(),
+                        history: this.editor.as_ref().map(editor::History::menu_state),
                         can_copy: !this.selected_range.is_empty(),
                         has_content: !this.content.is_empty(),
                     });
@@ -1035,3 +902,52 @@ impl gpui::EventEmitter<TextInputEvent> for TextArea {}
 /// Explicitly request delivery to the active task.
 pub struct Supplement;
 impl gpui::EventEmitter<Supplement> for TextArea {}
+
+impl TextArea {
+    /// Only offer completions at the end of a draft, never while an IME owns the selection.
+    pub fn completion(&self) -> Option<&str> {
+        if self.marked_range.is_some()
+            || !self.selected_range.is_empty()
+            || self.selected_range.end != self.content.len()
+        {
+            return None;
+        }
+        let content = self.content.as_ref();
+        let mut start = content.len().saturating_sub(100);
+        while !content.is_char_boundary(start) {
+            start += 1
+        }
+        let tail = &content[start..];
+        if content.len() <= 100
+            && content.starts_with('/')
+            && !content.contains(char::is_whitespace)
+        {
+            return Some(content);
+        }
+        let start = tail.rfind('@')?;
+        let suffix = &tail[start..];
+        let prefix = &content[..content.len() - suffix.len()];
+        if prefix
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            || suffix.contains(char::is_whitespace)
+        {
+            return None;
+        }
+        Some(suffix)
+    }
+    pub fn complete(
+        &mut self,
+        query: &str,
+        insert: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.completion() != Some(query) {
+            return;
+        }
+        let range = self.content.len() - query.len()..self.content.len();
+        self.replace_text_in_range(Some(self.range_to_utf16(&range)), insert, window, cx);
+    }
+}

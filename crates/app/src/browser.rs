@@ -187,7 +187,7 @@ impl DesktopApp {
             .workspace
             .menu
             .as_ref()
-            .map(|menu| menu.width(self.lang()));
+            .map(|menu| menu.width(w, self.palette()));
         let b = &mut self.workspace.native.browser;
         b.menu_width = menu_width;
         if visible != b.visible {

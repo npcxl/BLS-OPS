@@ -68,7 +68,7 @@ fn boundary(previous: &AgentToolStep, next: &AgentToolStep) -> bool {
     let separates = |s: &AgentToolStep| {
         matches!(
             s.tool.as_str(),
-            "service_snapshot" | "query_database" | "ask_user" | "parallel_inspections"
+            "service_snapshot" | "inspect_database" | "ask_user" | "parallel_inspections"
         )
     };
     separates(previous) || separates(next)
@@ -105,6 +105,7 @@ pub(super) fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
         "run_command" => (Icon::Terminal, l.pick("执行命令", "Command")),
         "read_file" => (Icon::File, l.pick("读取文件", "Read file")),
         "list_dir" => (Icon::Folder, l.pick("列出目录", "List directory")),
+        "inspect_database" => (Icon::Disk, l.pick("数据库只读查询", "Database inspection")),
         "service_snapshot" => (Icon::Server, l.pick("服务发现", "Services")),
         "server_info" => (Icon::Server, l.pick("核对服务器", "Server context")),
         "parallel_inspections" => (Icon::Tasks, l.pick("子任务", "Subtask")),
@@ -289,6 +290,7 @@ impl Timeline<'_> {
         let l = self.lang;
         let p = self.p;
         let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(14.));
+        let latest = results::ResultIndex::for_message(m);
         for (i, part) in m.parts.iter().enumerate() {
             match part {
                 Part::Archive(index) => {
@@ -309,7 +311,14 @@ impl Timeline<'_> {
                 }
                 Part::Activity(range) => {
                     let group = &m.steps[range.clone()];
+                    if group.iter().all(|s| s.tool == "parallel_inspections") {
+                        body = body.child(self.inspections(group));
+                        continue;
+                    }
                     body = body.child(self.group(group));
+                    if let Some(card) = self.result_card(range.clone(), &latest) {
+                        body = body.child(card);
+                    }
                     for step in group {
                         if let Some(snapshot) = m.service_cards.get(&step.step_id) {
                             body = body.child(self.services(
@@ -415,7 +424,19 @@ impl Timeline<'_> {
             }
         } else if let Some(snapshot) = inventory {
             let actions = steps.len();
-            if l == Language::En {
+            if snapshot.docker_only {
+                if l == Language::En {
+                    format!(
+                        "Docker · {} containers · {actions} operations",
+                        snapshot.count
+                    )
+                } else {
+                    format!(
+                        "已检查 {} 个 Docker 容器 · {actions} 项操作",
+                        snapshot.count
+                    )
+                }
+            } else if l == Language::En {
                 format!(
                     "Inspected {} service{} · {actions} action{}",
                     snapshot.count,

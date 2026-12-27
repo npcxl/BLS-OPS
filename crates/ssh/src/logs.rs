@@ -45,6 +45,11 @@ impl LogConnection {
             .ok_or_else(|| anyhow!("SSH 会话已结束，请重新选择日志来源"))
     }
 
+    /// Execute on this exact live transport, never on its replacement after reconnect.
+    pub async fn exec_pinned(&self, command: &str, limit: Duration) -> Result<ExecOutput> {
+        self.session()?.exec(command, limit).await
+    }
+
     pub async fn inventory(&self) -> Result<LogInventory> {
         let session = self.session()?;
         let limit = Duration::from_secs(12);

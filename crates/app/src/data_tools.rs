@@ -1,10 +1,25 @@
 //! Native SQL work area, live sampling and service discovery.
+#[path = "db_chat.rs"]
+pub(crate) mod db_chat;
 #[path = "db_clients.rs"]
 mod db_clients;
 #[path = "db_form.rs"]
 mod db_form;
 #[path = "db_library.rs"]
 mod db_library;
+#[path = "db_objects.rs"]
+mod objects;
+use tokio_util::sync::CancellationToken;
+struct Pending {
+    id: Uuid,
+    cancel: CancellationToken,
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.cancel.cancel()
+    }
+}
+
 use crate::gpui_app::{run_background, AuxTab, DesktopApp};
 use anyhow::{bail, Result};
 use db_clients::Engine;
@@ -30,6 +45,7 @@ use uuid::Uuid;
 
 #[derive(Default)]
 struct Sample {
+    docker_only: bool,
     request: Uuid,
     busy: bool,
     refresh_again: bool,
@@ -39,6 +55,7 @@ struct Sample {
 }
 #[derive(Default)]
 struct Table {
+    cursor: Option<u64>,
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
     partial: bool,
@@ -46,18 +63,25 @@ struct Table {
 #[derive(Default)]
 pub(crate) struct SqlState {
     key: Uuid,
+    chat_grant: Option<Profile>,
     library: db_library::Library,
     kind: Engine,
     pub(crate) form: Option<db_form::Form>,
     editors: HashMap<Engine, Entity<EditorState>>,
+    previous: HashMap<Engine, Entity<EditorState>>,
     editor: Option<Entity<EditorState>>,
     path: Option<PathBuf>,
     table: Table,
     error: Option<String>,
-    querying: bool,
+    pending: Option<Pending>,
+    browser: Option<objects::Browser>,
 }
 #[derive(Default)]
 pub struct DataTools {
+    pub(crate) docker_only: bool,
+    pub(crate) containers: crate::resources::Containers,
+    pub(crate) active_service_actions: std::collections::HashSet<(ServerId, String, String)>,
+    pub(crate) config_files: Option<crate::resources::ConfigPanel>,
     pub(crate) sql: SqlState,
     session: Option<SessionId>,
     saved_sql: std::collections::VecDeque<(SessionId, SqlState)>,
@@ -71,6 +95,7 @@ pub struct DataTools {
 }
 impl DataTools {
     pub(crate) fn reset_service_selection(&mut self) {
+        self.config_files = None;
         self.detail = None;
         self.previous_state = None;
         self.raw = false;
@@ -78,6 +103,14 @@ impl DataTools {
     }
     pub(crate) fn invalidate_samples(&mut self, id: ServerId) {
         self.values.remove(&id);
+        self.containers.invalidate(id);
+        if self
+            .config_files
+            .as_ref()
+            .is_some_and(|panel| panel.server() == id)
+        {
+            self.config_files = None;
+        }
         self.monitors.remove(&id);
         if self.detail.as_ref().is_some_and(|v| v.0 == id) {
             self.reset_service_selection();
@@ -107,7 +140,19 @@ impl DataTools {
         Self::default()
     }
 }
+#[cfg(test)]
 fn query(path: Option<PathBuf>, sql: String) -> Result<Table> {
+    query_local(path, sql, CancellationToken::new(), false)
+}
+fn query_local(
+    path: Option<PathBuf>,
+    sql: String,
+    cancel: CancellationToken,
+    metadata: bool,
+) -> Result<Table> {
+    if cancel.is_cancelled() {
+        bail!("查询已取消")
+    }
     let conn = match path {
         Some(path) => Connection::open_with_flags(
             path,
@@ -122,10 +167,14 @@ fn query(path: Option<PathBuf>, sql: String) -> Result<Table> {
     let start = Instant::now();
     conn.progress_handler(
         10000,
-        Some(move || start.elapsed() > Duration::from_secs(10)),
+        Some(move || cancel.is_cancelled() || start.elapsed() > Duration::from_secs(10)),
     );
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+    conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Pragma {
+            pragma_name: "table_info",
+            ..
+        } if metadata => Authorization::Allow,
         AuthAction::Select
         | AuthAction::Read { .. }
         | AuthAction::Function { .. }
@@ -200,7 +249,7 @@ impl DesktopApp {
         }
     }
     fn pick_db(&mut self, cx: &mut Context<Self>) {
-        if self.workspace.native.data.sql.querying {
+        if self.workspace.native.data.sql.pending.is_some() {
             return;
         }
         let key = self.workspace.native.data.sql.key;
@@ -214,7 +263,7 @@ impl DesktopApp {
             if let Ok(Ok(Some(files))) = path.await {
                 let _ = weak.update(cx, |a, cx| {
                     let data = &mut a.workspace.native.data.sql;
-                    if data.querying || data.key != key {
+                    if data.pending.is_some() || data.browser.is_some() || data.key != key {
                         return;
                     }
                     data.library.selected = None;
@@ -229,7 +278,7 @@ impl DesktopApp {
     }
     fn run_query(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let data = &mut self.workspace.native.data.sql;
-        if data.querying {
+        if data.pending.is_some() {
             return;
         }
         let Some(editor) = &data.editor else { return };
@@ -238,42 +287,48 @@ impl DesktopApp {
     }
     fn query_sql(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) {
         let data = &mut self.workspace.native.data.sql;
-        if data.querying {
+        if data.pending.is_some() {
             return;
         }
         let key = data.key;
         let path = data.path.clone();
-        data.library.record(data.kind, &text);
-        data.querying = true;
+        let metadata = data.browser.is_some();
+        if !metadata {
+            data.library.record(data.kind, &text);
+            data.table = Table::default();
+        }
+        let request = Uuid::new_v4();
+        let cancel = CancellationToken::new();
+        data.pending = Some(Pending {
+            id: request,
+            cancel: cancel.clone(),
+        });
         data.error = None;
-        data.table = Table::default();
         cx.notify();
         if let Some(form) = &data.form {
             match form.request(data.kind, text, w, cx) {
-                Ok(req) => self.remote_query(req, cx),
-                Err(e) => {
-                    data.querying = false;
-                    data.error = Some(e.to_string());
-                    cx.notify();
-                }
+                Ok(req) => self.remote_query(req, request, cancel, cx),
+                Err(e) => data.finish(request, Err(e)),
             }
             return;
         }
-        run_background(cx, async move { query(path, text) }, move |a, r, cx| {
-            let Some(d) = a.workspace.native.data.sql_by_key(key) else {
-                return;
-            };
-            d.querying = false;
-            match r {
-                Ok(table) => d.table = table,
-                Err(e) => d.error = Some(e.to_string()),
-            };
-            cx.notify()
-        })
+        run_background(
+            cx,
+            async move { query_local(path, text, cancel, metadata) },
+            move |a, r, cx| {
+                if let Some(d) = a.workspace.native.data.sql_by_key(key) {
+                    d.finish(request, r);
+                    cx.notify()
+                }
+            },
+        )
     }
     pub fn sql_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let d = &self.workspace.native.data.sql;
+        if let Some(browser) = &d.browser {
+            return self.object_pane(browser, cx);
+        }
         if d.library.open {
             return self.db_library(cx);
         }
@@ -321,6 +376,9 @@ impl DesktopApp {
             .size_full()
             .min_h(px(0.))
             .gap(px(7.))
+            .when_some(self.bound_database(), |v, profile| {
+                v.child(self.db_access_bar(profile, cx))
+            })
             .child(self.database_form(cx))
             .when(d.kind == Engine::SQLite, |el| {
                 el.child(
@@ -346,62 +404,69 @@ impl DesktopApp {
                                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.pick_db(cx))),
                         )
                     })
-                    .child(
-                        button(&p, ButtonKind::Primary)
-                            .id("sql-query")
-                            .child(if d.querying {
-                                "执行中…"
-                            } else {
-                                "只读查询"
-                            })
-                            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.run_query(w, cx))),
-                    )
-                    .child(
-                        button(&p, ButtonKind::Ghost)
-                            .id("db-library")
-                            .child("连接与历史")
-                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                a.workspace.native.data.sql.library.open = true;
-                                cx.notify()
-                            })),
-                    )
-                    .child(
-                        button(&p, ButtonKind::Ghost)
-                            .id("db-schema")
-                            .child(if d.kind == Engine::Redis {
-                                "概况"
-                            } else {
-                                "查看表"
-                            })
-                            .on_click(
-                                cx.listener(|a, _: &ClickEvent, w, cx| a.query_schema(w, cx)),
-                            ),
-                    )
-                    .when(!d.table.headers.is_empty(), |el| {
+                    .when(d.pending.is_some(), |el| el.child(self.stop_sql_button(cx)))
+                    .when(d.pending.is_none(), |el| {
                         el.child(
-                            button(&p, ButtonKind::Ghost)
-                                .id("db-export")
-                                .child("导出 CSV")
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.export_sql(cx))),
+                            button(&p, ButtonKind::Primary)
+                                .id("sql-query")
+                                .child("只读查询")
+                                .on_click(
+                                    cx.listener(|a, _: &ClickEvent, w, cx| a.run_query(w, cx)),
+                                ),
                         )
-                    })
-                    .when(!d.table.headers.is_empty(), |el| {
-                        el.child(
+                        .child(
                             button(&p, ButtonKind::Ghost)
-                                .id("sql-copy")
-                                .child("复制结果")
+                                .id("db-library")
+                                .child("连接与历史")
                                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    let t = &a.workspace.native.data.sql.table;
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        std::iter::once(&t.headers)
-                                            .chain(&t.rows)
-                                            .map(|r| r.join("\t"))
-                                            .collect::<Vec<_>>()
-                                            .join("\n"),
-                                    ));
+                                    a.workspace.native.data.sql.library.open = true;
+                                    cx.notify()
                                 })),
                         )
-                    }),
+                        .child(
+                            button(&p, ButtonKind::Secondary)
+                                .id("db-schema")
+                                .child(if d.kind == Engine::Redis {
+                                    "浏览键"
+                                } else {
+                                    "表与字段"
+                                })
+                                .on_click(
+                                    cx.listener(|a, _: &ClickEvent, w, cx| a.query_schema(w, cx)),
+                                ),
+                        )
+                        .when(d.kind == Engine::Redis, |v| {
+                            v.child(
+                                button(&p, ButtonKind::Ghost)
+                                    .id("db-keyspace")
+                                    .child("概况")
+                                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                        a.query_sql("INFO keyspace".into(), w, cx)
+                                    })),
+                            )
+                        })
+                    })
+                    .when(
+                        d.previous.contains_key(&d.kind) && d.pending.is_none(),
+                        |el| {
+                            el.child(
+                                button(&p, ButtonKind::Ghost)
+                                    .id("db-previous")
+                                    .child("切换草稿")
+                                    .on_click(cx.listener(|app, _: &ClickEvent, _, cx| {
+                                        let d = &mut app.workspace.native.data.sql;
+                                        if let Some(previous) = d.previous.remove(&d.kind) {
+                                            if let Some(current) = d.editor.replace(previous) {
+                                                d.previous.insert(d.kind, current);
+                                            }
+                                            d.error = None;
+                                            d.table = Table::default();
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        },
+                    ),
             )
             .when_some(d.editor.clone(), |el, e| {
                 el.child(
@@ -416,26 +481,66 @@ impl DesktopApp {
                 el.child(div().text_color(p.danger).child(t))
             })
             .when(!d.table.headers.is_empty(), |el| {
-                el.child(format!(
-                    "{} 行{}",
-                    d.table.rows.len(),
-                    if d.table.partial {
-                        " · 部分结果已截断"
-                    } else {
-                        ""
-                    }
-                ))
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(p.fg_muted)
+                                .text_size(p.text(12.))
+                                .child(format!(
+                                    "{} 行{}",
+                                    d.table.rows.len(),
+                                    if d.table.partial {
+                                        " · 部分结果已截断"
+                                    } else {
+                                        ""
+                                    }
+                                )),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("db-export")
+                                .child("导出 CSV")
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.export_sql(cx))),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("sql-copy")
+                                .child("复制结果")
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    let t = &a.workspace.native.data.sql.table;
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        std::iter::once(&t.headers)
+                                            .chain(&t.rows)
+                                            .map(|r| r.join("\t"))
+                                            .collect::<Vec<_>>()
+                                            .join("\n"),
+                                    ));
+                                })),
+                        ),
+                )
             })
             .child(table)
             .into_any_element()
     }
 
     pub fn sample_tick(&mut self, cx: &mut Context<Self>) {
-        if self.settings_open
+        if self.workspace.notices.hidden
+            || self.settings_open
             || self.workspace.native.page.is_some()
             || !self.config.ui.right_panel_visible
             || self.workspace.picker.is_some()
         {
+            return;
+        }
+        if self.aux_tab == AuxTab::Docker {
+            self.poll_docker(false, cx);
             return;
         }
         if self.aux_tab == AuxTab::Monitor {
@@ -448,22 +553,25 @@ impl DesktopApp {
         let Some((_, id)) = self.file_target() else {
             return;
         };
-        if self
-            .workspace
-            .native
-            .data
-            .values
-            .get(&id)
-            .is_none_or(|s| !s.busy && s.last.is_none_or(|t| t.elapsed().as_secs() >= 60))
-        {
+        if self.workspace.native.data.values.get(&id).is_none_or(|s| {
+            !s.busy
+                && (s.docker_only != self.workspace.native.data.docker_only
+                    || s.last.is_none_or(|t| t.elapsed().as_secs() >= 60))
+        }) {
             self.sample_services(cx);
         }
     }
-    pub(crate) fn open_live_services(&mut self, server: ServerId, cx: &mut Context<Self>) {
+    pub(crate) fn open_live_services(
+        &mut self,
+        server: ServerId,
+        docker_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.selected_server != Some(server) {
             return;
         }
         self.reset_service_filters(cx);
+        self.workspace.native.data.docker_only = docker_only;
         self.show_inspector(AuxTab::Services, cx);
         self.sample_services(cx);
     }
@@ -485,19 +593,28 @@ impl DesktopApp {
             return;
         }
         self.reset_service_filters(cx);
+        self.workspace.native.data.docker_only = target.1 == "Docker";
         self.workspace.native.data.detail = Some(target.clone());
+        self.discover_service_config(target.clone(), cx);
         self.workspace.native.data.previous_state = Some(previous.to_owned());
         self.show_inspector(AuxTab::Services, cx);
         self.sample_services(cx);
     }
-    fn sample_services(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sample_services(&mut self, cx: &mut Context<Self>) {
         let Some((_, id)) = self.file_target() else {
             return;
         };
         let Some(rt) = self.runtime.handle() else {
             return;
         };
+        let docker_only = self.workspace.native.data.docker_only;
         let state = self.workspace.native.data.values.entry(id).or_default();
+        if state.docker_only != docker_only {
+            *state = Sample {
+                docker_only,
+                ..Default::default()
+            };
+        }
         if state.busy {
             state.refresh_again = true;
             return;
@@ -506,11 +623,19 @@ impl DesktopApp {
         state.request = request;
         state.busy = true;
         let ssh = self.server_service.clone();
-        let cmd = SERVICES;
-        let task = rt.spawn(async move { ssh.exec(id, cmd, Duration::from_secs(15)).await });
-        cx.spawn(async move |weak, cx| {
+        let cmd = if docker_only {
+            crate::resources::DOCKER
+        } else {
+            SERVICES
+        };
+        let task = rt.spawn(async move {
             let mut issue = None;
-            let result = match task.await {
+            let result = match tokio::time::timeout(
+                Duration::from_secs(20),
+                ssh.exec(id, cmd, Duration::from_secs(15)),
+            )
+            .await
+            {
                 Ok(Ok(r)) => {
                     let raw = if r.truncated {
                         r.stdout.rsplit_once('\n').map_or("", |v| v.0)
@@ -534,6 +659,9 @@ impl DesktopApp {
                                 .collect::<String>()
                         ));
                     }
+                    if docker_only && issue.is_some() && output.trim() == "::containers" {
+                        output.clear();
+                    }
                     output
                 }
                 Ok(Err(e)) => {
@@ -545,13 +673,25 @@ impl DesktopApp {
                     String::new()
                 }
             };
+            (issue, result)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (issue, result) = task
+                .await
+                .unwrap_or_else(|e| (Some(e.to_string()), String::new()));
             let _ = weak.update(cx, |a, cx| {
                 let refresh = a
                     .workspace
                     .native
                     .data
                     .finish_sample(id, request, issue, result);
-                if refresh && a.file_target().is_some_and(|(_, current)| current == id) {
+                if refresh
+                    && !a.workspace.notices.hidden
+                    && a.aux_tab == AuxTab::Services
+                    && a.config.ui.right_panel_visible
+                    && a.workspace.service_preview.is_none()
+                    && a.file_target().is_some_and(|(_, current)| current == id)
+                {
                     a.sample_services(cx);
                 }
                 cx.notify()
@@ -568,15 +708,9 @@ impl DesktopApp {
         let p = self.palette();
         let d = &self.workspace.native.data;
         let Some((_, id)) = self.file_target() else {
-            return button(&p, ButtonKind::Secondary)
-                .id("report-server")
-                .child("选择并连接服务器")
-                .on_click(
-                    cx.listener(|a, _: &ClickEvent, _, cx| a.show_inspector(AuxTab::Server, cx)),
-                )
-                .into_any_element();
+            return self.inspector_offline(cx).min_h_full().into_any_element();
         };
-        let sample = d.values.get(&id);
+        let sample = d.values.get(&id).filter(|s| s.docker_only == d.docker_only);
         div()
             .flex()
             .flex_col()
@@ -596,6 +730,23 @@ impl DesktopApp {
                         ),
                 ),
             )
+            .when(d.docker_only, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("Docker")
+                        .child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("show-host-services")
+                                .child(self.lang().pick("查看全部服务", "All services"))
+                                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                    a.open_live_services(id, false, cx)
+                                })),
+                        ),
+                )
+            })
             .child(self.service_search(cx))
             .when_some(sample.and_then(|s| s.last), |el, last| {
                 el.child(

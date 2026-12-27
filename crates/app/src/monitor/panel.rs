@@ -1,5 +1,5 @@
-use super::{DesktopApp, Error, Monitor, Reading, ServerConnectionState as State};
-use crate::{gpui_app::AuxTab, gpui_chrome::hint, gpui_picker::Picker};
+use super::{DesktopApp, Error, Monitor, Reading};
+use crate::gpui_chrome::hint;
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, FontWeight, Rgba};
 use rust_ops_common::ids::ServerId;
 use rust_ops_ui::{
@@ -175,84 +175,6 @@ fn metrics(p: &OpsPalette, l: Language, r: &Reading, width: f32) -> Div {
 }
 
 impl DesktopApp {
-    fn monitor_offline(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let l = self.lang();
-        let body = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .px(px(16.))
-            .child(Icon::Pulse.symbol(28., p.fg_muted));
-        let Some(server) = self
-            .servers
-            .iter()
-            .find(|s| Some(s.id) == self.selected_server)
-        else {
-            return body
-                .child(l.pick("选择服务器以查看监控", "Select a server to monitor"))
-                .child(
-                    button(&p, ButtonKind::Primary)
-                        .id("monitor-target")
-                        .child(l.pick("选择服务器", "Select server"))
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            a.open_picker(Picker::Servers, w, cx)
-                        })),
-                )
-                .into_any_element();
-        };
-        let id = server.id;
-        let body = body.child(
-            div()
-                .max_w_full()
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(server.name.clone()),
-        );
-        if self.connecting() {
-            return body
-                .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
-                .child(l.pick("连接后将开始采集", "Monitoring will start when connected"))
-                .into_any_element();
-        }
-        let check = matches!(
-            self.server_states.get(&id),
-            Some(State::HostKeyChanged { .. } | State::HostKeyUnknown { .. })
-        );
-        let missing = self.needs_ssh_setup(id);
-        let action = if check {
-            l.pick("核对主机指纹", "Review host key")
-        } else if missing {
-            l.pick("配置连接", "Set up connection")
-        } else {
-            l.pick("连接服务器", "Connect")
-        };
-        body.child(caption(&p).child(l.pick(
-            "SSH 未连接，监控已停止",
-            "SSH disconnected · monitoring stopped",
-        )))
-        .child(
-            button(&p, ButtonKind::Primary)
-                .id("monitor-connect")
-                .child(action)
-                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                    if a.selected_server != Some(id) || a.connecting() {
-                        return;
-                    }
-                    if check {
-                        a.show_inspector(AuxTab::Server, cx)
-                    } else if missing {
-                        a.edit_server(id, w, cx)
-                    } else {
-                        a.spawn_connect_server(id, cx)
-                    }
-                })),
-        )
-        .into_any_element()
-    }
     fn monitor_controls(&self, id: ServerId, m: &Monitor, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let l = self.lang();
@@ -350,7 +272,7 @@ impl DesktopApp {
         let p = self.palette();
         let l = self.lang();
         let Some(id) = self.monitor_target() else {
-            return self.monitor_offline(cx);
+            return self.inspector_offline(cx).min_h_full().into_any_element();
         };
         let empty = Monitor::default();
         let m = self

@@ -3,7 +3,7 @@ use crate::gpui_app::{run_background, DesktopApp};
 use gpui::{
     div, prelude::*, px, AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, Window,
 };
-use rust_ops_common::ids::SessionId;
+use rust_ops_common::ids::{ServerId, SessionId};
 use rust_ops_ui::{
     icons::{Icon, IconInk, MotionIcon},
     widgets::{button, icon_button, ButtonKind},
@@ -13,6 +13,7 @@ use rust_ops_ui::{
 pub(crate) enum Picker {
     NewTask,
     Servers,
+    Remote(crate::gpui_app::AuxTab),
     Models,
     History,
     Actions(SessionId),
@@ -20,7 +21,25 @@ pub(crate) enum Picker {
     Delete(SessionId),
 }
 
+fn can_rename(current: Option<&str>, input: &str) -> bool {
+    let next = input.trim();
+    current.is_some_and(|title| !next.is_empty() && next != title)
+}
+
 impl DesktopApp {
+    // A server-dependent tool can never be satisfied by a chat-only choice.
+    pub(crate) fn pick_remote_target(
+        &mut self,
+        tab: crate::gpui_app::AuxTab,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.servers.is_empty() {
+            self.open_new_server(w, cx);
+        } else {
+            self.open_picker(Picker::Remote(tab), w, cx);
+        }
+    }
     pub(crate) fn open_picker(&mut self, mode: Picker, w: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.picker == Some(Picker::NewTask) {
             if mode == Picker::NewTask {
@@ -34,6 +53,7 @@ impl DesktopApp {
         let l = self.lang();
         self.settings_open = false;
         self.set_search_open(false, cx);
+        self.workspace.picker_nav = Default::default();
         self.workspace.picker = Some(mode);
         if mode == Picker::Models {
             self.open_catalog(cx);
@@ -52,14 +72,21 @@ impl DesktopApp {
             input.set_placeholder(
                 match mode {
                     Picker::Rename(_) => l.pick("输入对话名称", "Chat name"),
-                    Picker::History => l.pick("搜索任务或服务器…", "Find a task or server…"),
+                    Picker::History => l.pick(
+                        "搜索任务、服务器或数据库…",
+                        "Find a chat, server or database…",
+                    ),
                     Picker::Models => l.pick("搜索或输入模型 ID…", "Search or enter a model ID…"),
                     _ => l.pick("搜索名称、地址或分组…", "Search servers or groups…"),
                 },
                 cx,
             );
+            let length = initial.len();
             input.set_text(initial, w, cx);
             w.focus(&input.focus_handle_clone(), cx);
+            if matches!(mode, Picker::Rename(_)) {
+                input.select_prefix(length, w, cx);
+            }
         });
         cx.notify();
     }
@@ -78,7 +105,14 @@ impl DesktopApp {
 
     pub(crate) fn finish_rename(&mut self, id: SessionId, w: &mut Window, cx: &mut Context<Self>) {
         let name = self.workspace.input.read(cx).text().trim().to_owned();
-        if name.is_empty() {
+        if !can_rename(
+            self.chat
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.title.as_str()),
+            &name,
+        ) {
             return;
         }
         self.close_picker(w, cx);
@@ -111,19 +145,31 @@ impl DesktopApp {
             return self.model_popup(cx);
         }
         let title = match mode {
-            Picker::NewTask | Picker::Servers => l.pick("选择服务器", "Choose a server"),
+            Picker::NewTask | Picker::Servers | Picker::Remote(_) => {
+                l.pick("选择服务器", "Choose a server")
+            }
             Picker::History => l.pick("任务历史", "Task history"),
             Picker::Models => l.pick("切换默认模型", "Default model"),
             Picker::Actions(_) => l.pick("对话操作", "Chat actions"),
             Picker::Rename(_) => l.pick("重命名", "Rename"),
             Picker::Delete(_) => l.pick("删除这条对话？", "Delete this chat?"),
         };
-        let query = self.workspace.input.read(cx).text().trim().to_lowercase();
+        let input_text = self.workspace.input.read(cx).text();
+        let query = input_text.trim().to_lowercase();
         let mut body = div().flex().flex_col().gap(px(8.));
         let mut rows = Vec::<AnyElement>::new();
-        let row = |id: String, icon: Icon, name: String, detail: String, selected: bool| {
+        let row = |id: String,
+                   icon: Icon,
+                   name: String,
+                   detail: String,
+                   selected: bool,
+                   focused: bool| {
             div()
                 .id(id)
+                .aria_selected(selected)
+                .border_1()
+                .border_color(if focused { p.accent } else { p.fg.opacity(0.) })
+                .tooltip(crate::gpui_chrome::hint(&p, &name))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -155,104 +201,131 @@ impl DesktopApp {
                 )
         };
         if !matches!(mode, Picker::Actions(_) | Picker::Delete(_)) {
+            let rename = matches!(mode, Picker::Rename(_));
+            let hint = l.pick("清空搜索", "Clear search");
             body = body.child(
                 div()
+                    .id("picker-field")
                     .bg(p.surface2)
-                    .p(px(11.))
-                    .rounded_lg()
-                    .child(self.workspace.input.clone()),
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.line)
+                    .px(px(10.))
+                    .h(p.text(22.) + px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_text()
+                    .child(
+                        if rename { Icon::Pencil } else { Icon::Search }.symbol(15., p.fg_subtle),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .flex_1()
+                            .child(self.workspace.input.clone()),
+                    )
+                    .when(!rename && !input_text.is_empty(), |el| {
+                        el.child(
+                            icon_button(&p)
+                                .id("picker-clear")
+                                .aria_label(hint)
+                                .tooltip(crate::gpui_chrome::hint(&p, hint))
+                                .child(Icon::Close.symbol(12., p.fg_muted))
+                                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.workspace.input.update(cx, |input, cx| {
+                                        input.clear(w, cx);
+                                        w.focus(&input.focus_handle_clone(), cx);
+                                    });
+                                })),
+                        )
+                    })
+                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                        w.focus(&a.workspace.input.read(cx).focus_handle_clone(), cx);
+                    })),
             );
         }
         match mode {
-            Picker::Servers => {
-                if query.is_empty() {
-                    rows.push(
-                        row(
-                            "plain-chat".into(),
+            Picker::Servers | Picker::Remote(_) | Picker::History => {
+                let results = self.picker_results(mode, &query);
+                let cursor = self.workspace.picker_nav.candidate(&results, &query);
+                let by_server = self
+                    .servers
+                    .iter()
+                    .map(|s| (s.id, s))
+                    .collect::<std::collections::HashMap<_, _>>();
+                let by_chat = self
+                    .chat
+                    .sessions
+                    .iter()
+                    .map(|s| (s.id, s))
+                    .collect::<std::collections::HashMap<_, _>>();
+                for choice in results {
+                    let focused = cursor == Some(choice);
+                    let (icon, title, detail, selected) = match choice {
+                        Choice::Server(id) => {
+                            if let Some(server) = by_server.get(&id) {
+                                rows.push(crate::gpui_views::render_server_row(
+                                    &p, self, server, focused, cx,
+                                ));
+                            }
+                            continue;
+                        }
+                        Choice::ChatOnly => (
                             Icon::Chat,
                             l.pick("仅对话", "Chat only").into(),
                             l.pick("不绑定服务器", "No remote target").into(),
-                            self.selected_server.is_none()
-                                && !self.chat.current_session.is_some_and(|id| {
-                                    self.config.ui.database_targets.contains_key(&id)
-                                }),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                            this.close_picker(w, cx);
-                            if let Some(id) = this.chat.current_session {
-                                this.config.ui.database_targets.remove(&id);
-                            }
-                            this.bind_target(None);
-                            this.server_form_visible = false;
-                            this.config.ui.right_panel_visible = false;
-                            this.persist_config();
-                        }))
-                        .into_any_element(),
-                    );
-                }
-                for s in &self.servers {
-                    let detail = format!("{}@{}:{}   {}", s.username, s.host, s.port, s.group_name);
-                    if !format!("{} {detail}", s.name)
-                        .to_lowercase()
-                        .contains(&query)
-                    {
-                        continue;
-                    }
-                    rows.push(crate::gpui_views::render_server_row(&p, self, s, cx));
-                }
-                body = body.child(
-                    icon_button(&p)
-                        .id("picker-add")
-                        .motion_icon(Icon::Plus, 16., p.icon())
-                        .child(l.pick("添加服务器", "Add server"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                            this.close_picker(w, cx);
-                            this.open_new_server(w, cx);
-                        })),
-                );
-            }
-            Picker::NewTask => return self.render_task_page(cx),
-            Picker::History => {
-                for s in &self.chat.sessions {
-                    let id = s.id;
-                    let server = self
-                        .config
-                        .ui
-                        .targets
-                        .get(&id)
-                        .and_then(|id| self.servers.iter().find(|s| s.id == *id));
-                    let detail = server
-                        .map(|s| format!("{} · {}@{}:{}", s.name, s.username, s.host, s.port))
-                        .unwrap_or_else(|| l.pick("未关联服务器", "No server").to_owned());
-                    if !format!("{} {detail}", s.title)
-                        .to_lowercase()
-                        .contains(&query)
-                    {
-                        continue;
-                    }
-                    let date = chrono::DateTime::from_timestamp_millis(s.updated_at)
-                        .map(|t| {
-                            t.with_timezone(&chrono::Local)
-                                .format("%Y-%m-%d %H:%M")
-                                .to_string()
-                        })
-                        .unwrap_or_default();
+                            self.selected_server.is_none() && self.bound_database().is_none(),
+                        ),
+                        Choice::History(id) => {
+                            let Some(s) = by_chat.get(&id) else {
+                                continue;
+                            };
+                            let date = chrono::DateTime::from_timestamp_millis(s.updated_at)
+                                .map(|t| {
+                                    t.with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d %H:%M")
+                                        .to_string()
+                                })
+                                .unwrap_or_default();
+                            (
+                                Icon::Chat,
+                                crate::display::session_title(l, &s.title).to_string(),
+                                format!("{date}   {}", self.history_detail(id)),
+                                self.chat.current_session == Some(id),
+                            )
+                        }
+                    };
                     rows.push(
                         row(
-                            format!("history-{id}"),
-                            Icon::Chat,
-                            crate::display::session_title(l, &s.title).to_string(),
-                            format!("{date}   {detail}"),
-                            self.chat.current_session == Some(id),
+                            format!("picker-{choice:?}"),
+                            icon,
+                            title,
+                            detail,
+                            selected,
+                            focused,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                            this.close_picker(w, cx);
-                            this.select_session(id, w, cx);
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            a.choose_result(choice, w, cx)
                         }))
                         .into_any_element(),
                     );
                 }
+                if matches!(mode, Picker::Servers | Picker::Remote(_)) {
+                    body = body.child(
+                        icon_button(&p)
+                            .id("picker-add")
+                            .motion_icon(Icon::Plus, 16., p.icon())
+                            .child(l.pick("添加服务器", "Add server"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                this.close_picker(w, cx);
+                                this.open_new_server(w, cx);
+                            })),
+                    );
+                }
             }
+            Picker::NewTask => return self.render_task_page(cx),
             Picker::Models => unreachable!(),
             Picker::Actions(id) | Picker::Delete(id) | Picker::Rename(id) => {
                 let session = self.chat.sessions.iter().find(|s| s.id == id);
@@ -386,13 +459,37 @@ impl DesktopApp {
                         );
                 }
                 if mode == Picker::Rename(id) {
+                    let enabled = can_rename(session.map(|s| s.title.as_str()), &input_text);
                     body = body.child(
-                        button(&p, ButtonKind::Primary)
-                            .id("save-name")
-                            .child(l.pick("保存名称", "Save name"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                                this.finish_rename(id, w, cx)
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.))
+                            .mt(px(8.))
+                            .child(
+                                button(&p, ButtonKind::Secondary)
+                                    .id("cancel-name")
+                                    .px(px(16.))
+                                    .child(l.pick("取消", "Cancel"))
+                                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                        a.close_picker(w, cx)
+                                    })),
+                            )
+                            .child(
+                                button(&p, ButtonKind::Primary)
+                                    .id("save-name")
+                                    .px(px(16.))
+                                    .child(l.pick("保存", "Save"))
+                                    .when(!enabled, |button| button.opacity(0.4).cursor_default())
+                                    .when(enabled, |button| {
+                                        button.on_click(cx.listener(
+                                            move |this, _: &ClickEvent, w, cx| {
+                                                this.finish_rename(id, w, cx)
+                                            },
+                                        ))
+                                    }),
+                            ),
                     );
                 } else if session.is_none() {
                     body = body.child(l.pick("这条对话已不存在。", "This chat no longer exists."));
@@ -436,6 +533,7 @@ impl DesktopApp {
             body = body.child(
                 div()
                     .id(format!("picker-results-{mode:?}"))
+                    .track_scroll(&self.workspace.picker_nav.scroll)
                     .max_h(px(300.))
                     .overflow_y_scroll()
                     .flex()
@@ -443,8 +541,26 @@ impl DesktopApp {
                     .gap(px(3.))
                     .children(rows),
             );
-        } else if !query.is_empty() && !matches!(mode, Picker::Rename(_)) {
-            body = body.child(l.pick("没有匹配结果", "No matches"));
+        } else if matches!(mode, Picker::Servers | Picker::Remote(_) | Picker::History) {
+            let text = if !query.is_empty() {
+                l.pick(
+                    "没有匹配结果，请换个关键词",
+                    "No matches. Try a different search.",
+                )
+            } else {
+                l.pick("暂无任务历史", "No task history yet")
+            };
+            body = body.child(
+                div()
+                    .py(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .text_color(p.fg_muted)
+                    .child(Icon::Search.symbol(15., p.fg_subtle))
+                    .child(text),
+            );
         }
         div()
             .absolute()
@@ -464,10 +580,10 @@ impl DesktopApp {
             .child(
                 div()
                     .occlude()
-                    .w(px(if matches!(mode, Picker::Delete(_)) {
-                        380.
-                    } else {
-                        490.
+                    .w(px(match mode {
+                        Picker::Delete(_) => 380.,
+                        Picker::Rename(_) => 404.,
+                        _ => 490.,
                     }))
                     .rounded(px(8.))
                     .bg(p.surface1)
@@ -497,8 +613,241 @@ impl DesktopApp {
                                     })),
                             ),
                     )
-                    .child(body),
+                    .child(body)
+                    .when(
+                        matches!(mode, Picker::History | Picker::Servers | Picker::Remote(_)),
+                        |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .text_color(p.fg_muted)
+                                    .text_size(p.text(12.))
+                                    .child(l.pick(
+                                        "↑ ↓ 选择    Enter 打开    Esc 取消",
+                                        "↑ ↓ Select    Enter Open    Esc Cancel",
+                                    )),
+                            )
+                        },
+                    ),
             )
             .into_any_element()
     }
+}
+
+#[test]
+fn rename_requires_a_changed_nonempty_title_and_an_existing_chat() {
+    assert!(!can_rename(None, "对话"));
+    assert!(!can_rename(Some("对话"), "  "));
+    assert!(!can_rename(Some("对话"), " 对话 "));
+    assert!(can_rename(Some("对话"), " 新对话 "));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Choice {
+    ChatOnly,
+    Server(ServerId),
+    History(SessionId),
+}
+
+#[derive(Default)]
+pub(crate) struct PickerNav {
+    scroll: gpui::ScrollHandle,
+    choice: Option<Choice>,
+}
+
+impl PickerNav {
+    // Keep a stable ID rather than an index while incoming events reorder the list.
+    fn candidate(&self, choices: &[Choice], query: &str) -> Option<Choice> {
+        match self.choice {
+            Some(c) => choices.contains(&c).then_some(c),
+            None if !query.is_empty() && choices.len() == 1 => choices.first().copied(),
+            None => None,
+        }
+    }
+
+    fn step(&mut self, choices: &[Choice], down: bool) -> Option<usize> {
+        let n = choices.len();
+        if n == 0 {
+            self.choice = None;
+            return None;
+        }
+        let old = choices.iter().position(|c| Some(*c) == self.choice);
+        let i = match (old, down) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        self.choice = Some(choices[i]);
+        Some(i)
+    }
+}
+
+impl DesktopApp {
+    fn history_detail(&self, id: SessionId) -> String {
+        let ui = &self.config.ui;
+        if let Some(s) = ui
+            .targets
+            .get(&id)
+            .and_then(|target| self.servers.iter().find(|s| s.id == *target))
+        {
+            return format!("{} · {}@{}:{}", s.name, s.username, s.host, s.port);
+        }
+        if let Some(target) = ui.database_targets.get(&id) {
+            if let Some((_, label)) = ui
+                .database_profiles
+                .iter()
+                .map(|p| p.group_label())
+                .find(|(k, _)| k == target)
+            {
+                return format!("{} · {label}", self.lang().pick("数据库", "Database"));
+            }
+        }
+        self.lang().pick("未关联服务器", "No server").to_owned()
+    }
+
+    fn picker_results(&self, mode: Picker, query: &str) -> Vec<Choice> {
+        match mode {
+            Picker::Servers | Picker::Remote(_) => (mode == Picker::Servers && query.is_empty())
+                .then_some(Choice::ChatOnly)
+                .into_iter()
+                .chain(
+                    self.servers
+                        .iter()
+                        .filter(|s| {
+                            query.is_empty()
+                                || format!(
+                                    "{} {}@{}:{} {}",
+                                    s.name, s.username, s.host, s.port, s.group_name
+                                )
+                                .to_lowercase()
+                                .contains(query)
+                        })
+                        .map(|s| Choice::Server(s.id)),
+                )
+                .collect(),
+            Picker::History => self
+                .chat
+                .sessions
+                .iter()
+                .filter(|s| {
+                    query.is_empty()
+                        || format!(
+                            "{} {}",
+                            crate::display::session_title(self.lang(), &s.title),
+                            self.history_detail(s.id)
+                        )
+                        .to_lowercase()
+                        .contains(query)
+                })
+                .map(|s| Choice::History(s.id))
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    pub(crate) fn navigate_picker(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(mode @ (Picker::History | Picker::Servers | Picker::Remote(_))) =
+            self.workspace.picker
+        else {
+            return false;
+        };
+        let input = self.workspace.input.read(cx);
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.modified()
+            || !matches!(key, "up" | "down")
+            || !input.focus_handle_clone().is_focused(w)
+        {
+            return false;
+        }
+        let items = self.picker_results(mode, &input.text().trim().to_lowercase());
+        let nav = &mut self.workspace.picker_nav;
+        if let Some(i) = nav.step(&items, key == "down") {
+            nav.scroll.scroll_to_item(i);
+        }
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn handle_picker_enter(
+        &mut self,
+        mode: Picker,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mode {
+            Picker::Rename(id) => self.finish_rename(id, w, cx),
+            Picker::Models => self.submit_model(w, cx),
+            Picker::History | Picker::Servers | Picker::Remote(_) => {
+                let input = self.workspace.input.read(cx);
+                if !input.focus_handle_clone().is_focused(w) {
+                    return;
+                }
+                let query = input.text().trim().to_lowercase();
+                let choices = self.picker_results(mode, &query);
+                if let Some(choice) = self.workspace.picker_nav.candidate(&choices, &query) {
+                    self.choose_result(choice, w, cx);
+                } else if let Some(first) = choices.first() {
+                    self.workspace.picker_nav.choice = Some(*first);
+                    self.workspace.picker_nav.scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn choose_result(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(mode) = self.workspace.picker else {
+            return;
+        };
+        let q = self.workspace.input.read(cx).text().trim().to_lowercase();
+        if !self.picker_results(mode, &q).contains(&choice) {
+            return;
+        }
+        self.close_picker(w, cx);
+        match choice {
+            Choice::History(id) => self.select_session(id, w, cx),
+            Choice::Server(server) => {
+                self.server_form_visible = false;
+                self.bind_target(Some(server), cx);
+                let tab = match mode {
+                    Picker::Remote(tab) => tab,
+                    _ => crate::gpui_app::AuxTab::Server,
+                };
+                self.show_inspector(tab, cx);
+            }
+            Choice::ChatOnly => {
+                if let Some(id) = self.chat.current_session {
+                    self.config.ui.database_targets.remove(&id);
+                }
+                self.bind_target(None, cx);
+                self.server_form_visible = false;
+                self.config.ui.right_panel_visible = false;
+                self.persist_config();
+            }
+        }
+    }
+}
+
+#[test]
+fn picker_selects_a_stable_visible_target_and_never_detaches_by_default() {
+    let mut nav = PickerNav::default();
+    let a = Choice::Server(ServerId::new());
+    let b = Choice::Server(ServerId::new());
+    assert_eq!(nav.candidate(&[Choice::ChatOnly], ""), None);
+    assert_eq!(nav.candidate(&[a, b], "srv"), None);
+    assert_eq!(nav.candidate(&[a], "srv"), Some(a));
+    assert_eq!(nav.step(&[a, b], false), Some(1));
+    assert_eq!(nav.candidate(&[b, a], "srv"), Some(b));
+    assert_eq!(nav.candidate(&[a], "srv"), None);
+    assert_eq!(nav.step(&[a, b], true), Some(0));
+    assert_eq!(nav.step(&[], true), None);
 }

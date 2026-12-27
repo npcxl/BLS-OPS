@@ -1,6 +1,6 @@
 //! Command palette catalog and pure search/filter logic.
 
-use rust_ops_common::ids::{ServerId, SessionId};
+use rust_ops_common::ids::{MessageId, ServerId, SessionId};
 use rust_ops_storage::{ChatSessionRecord, ServerRecord};
 use rust_ops_ui::theme::{Language, ThemeMode};
 
@@ -15,6 +15,8 @@ pub enum CommandAction {
     PickServer,
     /// Switch to a session.
     SelectSession(SessionId),
+    SelectMessage(SessionId, MessageId),
+    OpenJobs(crate::operations::Page),
     /// Toggle the left sidebar.
     ToggleSidebar,
     /// Toggle the right auxiliary panel.
@@ -370,6 +372,64 @@ pub fn build_commands(
         ),
     ];
 
+    for (tab, aliases) in [
+        (AuxTab::Attachments, "attachments upload file 附件 上传文件"),
+        (AuxTab::Changes, "diff changes 文件变更 修改记录"),
+        (
+            AuxTab::Monitor,
+            "monitor status cpu memory 服务监控 资源 内存",
+        ),
+        (AuxTab::Docker, "docker containers 容器"),
+        (
+            AuxTab::Services,
+            "services inventory 服务列表 服务清单 配置",
+        ),
+        (AuxTab::Terminal, "terminal ssh shell 终端"),
+        (AuxTab::Sql, "database sql mysql redis 数据库 查询"),
+        (AuxTab::Browser, "browser web url 浏览器 网页"),
+        (AuxTab::Launcher, "new tab 新标签页"),
+    ] {
+        commands.push(entry(
+            lang,
+            CommandAction::ShowAux(tab),
+            tab.presentation(Language::Zh).1,
+            tab.presentation(Language::En).1,
+            "在当前对话右侧打开",
+            "Open alongside this chat",
+            "工具",
+            "Tools",
+            aliases,
+            None,
+        ));
+    }
+    for (page, zh, en, aliases) in [
+        (
+            crate::operations::Page::Automation,
+            "自动化任务",
+            "Automations",
+            "automation schedule 定时 发布 计划",
+        ),
+        (
+            crate::operations::Page::Security,
+            "安全中心",
+            "Security",
+            "security alerts watch 巡检 告警 值守",
+        ),
+    ] {
+        commands.push(entry(
+            lang,
+            CommandAction::OpenJobs(page),
+            zh,
+            en,
+            "查看任务与执行记录",
+            "View jobs and run history",
+            "工作区",
+            "Workspace",
+            aliases,
+            None,
+        ));
+    }
+
     for &(zh, en, tabs) in crate::preferences::SECTIONS {
         for &tab in tabs {
             let action = CommandAction::OpenSettings(tab);
@@ -515,6 +575,32 @@ mod tests {
 
     fn sample() -> Vec<CommandEntry> {
         build_commands(Language::Zh, ThemeMode::System, &[], &[], true)
+    }
+
+    #[test]
+    fn native_work_actions_are_reachable_by_name() {
+        let entries = sample();
+        for (term, action) in [
+            ("上传文件", CommandAction::ShowAux(AuxTab::Attachments)),
+            ("monitor", CommandAction::ShowAux(AuxTab::Monitor)),
+            ("browser", CommandAction::ShowAux(AuxTab::Browser)),
+            (
+                "自动化",
+                CommandAction::OpenJobs(crate::operations::Page::Automation),
+            ),
+            (
+                "安全中心",
+                CommandAction::OpenJobs(crate::operations::Page::Security),
+            ),
+        ] {
+            assert_eq!(
+                filter_commands(&entries, term)
+                    .iter()
+                    .filter(|&&i| entries[i].action == action)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

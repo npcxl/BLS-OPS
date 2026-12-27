@@ -54,6 +54,7 @@ pub(crate) struct Monitor {
     pending: Option<Uuid>,
     last_attempt: Option<Instant>,
     error: Option<Error>,
+    failures: u8,
     latest: Option<Reading>,
     history: VecDeque<Point>,
     traffic: bool,
@@ -70,6 +71,7 @@ impl Default for Monitor {
             pending: None,
             last_attempt: None,
             error: None,
+            failures: 0,
             latest: None,
             history: VecDeque::new(),
             traffic: false,
@@ -86,9 +88,12 @@ impl Monitor {
             && (force
                 || (!self.paused
                     && !matches!(self.error, Some(Error::Unsupported(_)))
-                    && self
-                        .last_attempt
-                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(self.interval))))
+                    && self.last_attempt.is_none_or(|t| {
+                        t.elapsed()
+                            >= Duration::from_secs(
+                                (self.interval * (1 << self.failures.min(4))).min(60),
+                            )
+                    })))
     }
 
     fn reset_baseline(&self) -> bool {
@@ -106,6 +111,7 @@ impl Monitor {
         self.last_attempt = Some(Instant::now());
         match result {
             Ok(reading) => {
+                self.failures = 0;
                 // A fresh SSH baseline, gap or reboot must not be drawn as a
                 // continuation of the old curve.
                 if fresh
@@ -137,7 +143,10 @@ impl Monitor {
                 });
                 self.latest = Some(reading);
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.failures = self.failures.saturating_add(1);
+                self.error = Some(e)
+            }
         }
     }
 }
@@ -174,7 +183,15 @@ impl DesktopApp {
             .filter(|_| !fresh)
             .map(|s| s.counters.clone());
         m.pending = Some(request);
-        let job = rt.spawn(readout::collect(self.server_service.clone(), id, baseline));
+        let service = self.server_service.clone();
+        let job = rt.spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                readout::collect(service, id, baseline),
+            )
+            .await
+            .unwrap_or_else(|_| Err(Error::Ssh("SSH 采集超时".into())))
+        });
         cx.spawn(async move |weak, cx| {
             let result = job.await.unwrap_or(Err(Error::Invalid));
             let _ = weak.update(cx, |a, cx| {

@@ -58,7 +58,11 @@ impl Health {
             {
                 self.send = None;
             }
-            self.focus = matches!(state, State::Connected { .. }).then_some(id);
+            if matches!(state, State::Connected { .. }) {
+                self.focus = Some(id)
+            } else if self.focus == Some(id) {
+                self.focus = None
+            }
         }
     }
     fn version(&self, id: ServerId) -> u64 {
@@ -146,6 +150,9 @@ impl DesktopApp {
             && self.workspace.native.page.is_none()
             && !self.palette_open
             && self.workspace.picker.is_none()
+            && !self.workspace.notices.hidden
+            && self.workspace.menu.is_none()
+            && !self.file_dialog_open()
             && w.is_window_active()
         {
             self.focus_composer(w, cx);
@@ -214,6 +221,10 @@ impl DesktopApp {
         );
         cx.notify();
         if self.config.ui.disable_reconnect {
+            self.notify_error(self.lang().pick(
+                "SSH 连接已断开，可在服务器面板重新连接",
+                "SSH disconnected. Reconnect from the server panel.",
+            ));
             return;
         }
         let Some(rt) = self.runtime.handle() else {
@@ -243,6 +254,14 @@ impl DesktopApp {
             }
         })
         .detach();
+    }
+    pub(crate) fn cancel_connection(&mut self, id: ServerId, cx: &mut Context<Self>) {
+        self.workspace.native.health.cancel_send();
+        if self.workspace.native.health.is_reconnecting(id) {
+            self.stop_reconnect(id, cx);
+        } else if let Some(task) = self.workspace.native.health.manual.remove(&id) {
+            self.cancel_task(task, cx);
+        }
     }
     pub(crate) fn stop_reconnect(&mut self, id: ServerId, cx: &mut Context<Self>) {
         if self.workspace.native.health.pending.contains_key(&id) {
@@ -373,10 +392,7 @@ impl DesktopApp {
                             .id("stop-connection")
                             .child(l.pick("取消连接", "Cancel connection"))
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                a.workspace.native.health.cancel_send();
-                                if let Some(task) = a.workspace.native.health.manual.remove(&id) {
-                                    a.cancel_task(task, cx)
-                                }
+                                a.cancel_connection(id, cx);
                             })),
                     )
                 }),

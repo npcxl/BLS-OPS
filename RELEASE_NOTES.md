@@ -1,5 +1,16 @@
 ## 中文
 
+### Windows 原生 Work 0.1.51-dev.1 预览
+
+- 完全访问下，常规 Git 拉取、构建、网页校验和 Docker 重启可直接执行。按需确认时，可一起批准当前批次列出的常规操作，或仅允许本任务对同一仓库的查询。关机、磁盘和可能中断 SSH 的操作仍需单独确认。
+- 在对话中说“加入记忆”可以保存当前服务器或全局笔记。仅在相关问题中引用，设置中可关闭。输入 / 查看常用操作，输入 @ 引用当前远程目录中的路径。
+- MCP 市场可配置兼容的远程服务和 npm、PyPI、容器包。保存时核对启动参数、凭据与可用范围。同一任务可以复用连接。
+- 增加 SSH 跳板机与密钥文件选择、命令实时输出、SFTP 文本检索和带版本核对的编辑。改进服务卡片、巡检图表、终端选择粘贴、输入撤销和通知。
+
+仅适用于独立的 Windows x64 便携预览包，未做代码签名，不改变 Tauri 稳定版或 macOS 的更新。
+
+---
+
 ### 任务执行与协作
 - 默认取消 Agent 轮数上限，并拦截连续重复的只读调用；会话与子任务可单独指定模型，子任务支持单独停止、只读重试和部分完成结果汇总。
 - 新增授权 Git 仓库操作（克隆、拉取、推送与分支核对）与计划步骤替代恢复；审批卡片首屏显示命令预览，执行中重复发送会被拦截并提示。
@@ -21,6 +32,17 @@
 - 内容区分段与标签页保持跨平台一致；启动首帧前初始化工具栏，修复窗口尺寸跳变、终端字体与自动化表单布局问题。
 
 ## English
+
+### Native Windows Work 0.1.51-dev.1 preview
+
+- Full access now runs routine Git pulls, builds, HTTP verification and Docker restarts directly. In Ask mode, approve the listed routine operations together or allow checks on the same repository for this run. Power, disk and SSH access risks still require individual approval.
+- Ask Work to remember a note for the current server or globally. Relevant notes can be recalled in later chats or disabled in settings. Type / for common actions or @ for paths in the current remote directory.
+- Configure compatible remote services and npm, PyPI or container packages from the MCP market. Review arguments, credentials and scope before saving. Connections can be reused within a run.
+- Added SSH jump hosts, key file selection, live command output, SFTP text search and version-checked edits. Improved service cards, inspection charts, terminal selection and paste, input undo and notifications.
+
+Applies only to the standalone, unsigned Windows x64 portable preview. Tauri stable and macOS updates are unchanged.
+
+---
 
 ### Agent execution and collaboration
 - The default agent round limit is removed, with protection against identical repeated read-only calls. Sessions and subtasks can use their own models, and subtasks support individual stop, read-only retry, and partial-evidence summaries.

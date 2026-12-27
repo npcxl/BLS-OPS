@@ -8,9 +8,12 @@ use rust_ops_ui::theme::shortcut_label;
 use rust_ops_ui::widgets::kbd;
 
 use crate::gpui_app::DesktopApp;
-use crate::gpui_commands::{filter_commands, CommandAction};
+use crate::gpui_commands::CommandAction;
 use rust_ops_ui::icons::Icon;
 use rust_ops_ui::widgets::icon_button;
+
+mod messages;
+pub(crate) use messages::MessageSearch;
 
 const SEARCH_WIDTH: f32 = 448.;
 
@@ -38,7 +41,9 @@ fn command_icon(action: &CommandAction, lang: rust_ops_ui::theme::Language) -> I
         NewChat => Icon::Plus,
         TaskHistory => Icon::History,
         PickServer | OpenServer(_) => Icon::Server,
-        SelectSession(_) | FocusComposer => Icon::Chat,
+        SelectMessage(..) | SelectSession(_) | FocusComposer => Icon::Chat,
+        OpenJobs(crate::operations::Page::Automation) => Icon::Workflow,
+        OpenJobs(crate::operations::Page::Security) => Icon::Shield,
         ToggleSidebar => Icon::LeftPanel,
         ToggleRightPanel => Icon::RightPanel,
         ShowAux(tab) => tab.presentation(lang).0,
@@ -53,13 +58,93 @@ fn command_icon(action: &CommandAction, lang: rust_ops_ui::theme::Language) -> I
 
 const VISIBLE_ROWS: usize = 7;
 
+fn row_height(scale: f32) -> f32 {
+    (38. * scale).ceil() + 16.
+}
+
+fn page_size(height: f32, scale: f32) -> usize {
+    (((height - 134.) / row_height(scale)) as usize).clamp(1, VISIBLE_ROWS)
+}
+
+// Arrow keys wrap. Page keys stop at the first and last results.
+fn next_result(key: &str, current: usize, len: usize, page: usize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    let current = current.min(last);
+    Some(match key {
+        "up" => current.checked_sub(1).unwrap_or(last),
+        "down" => (current + 1) % len,
+        "pageup" => current.saturating_sub(page),
+        "pagedown" => (current + page).min(last),
+        "home" => 0,
+        "end" => last,
+        _ => return None,
+    })
+}
+
+// A wheel scroll may leave the keyboard selection outside the results viewport.
+// Enter first reveals that row rather than invoking an unseen command.
+fn result_visible(index: usize, row: f32, offset: f32, height: f32) -> bool {
+    let top = index as f32 * row + offset;
+    top >= -0.5 && top + row <= height + 0.5
+}
+
 impl DesktopApp {
+    pub(crate) fn navigate_palette(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        let boundary = matches!(key, "home" | "end");
+        let jump = boundary && (mods.control || mods.platform) && !mods.alt && !mods.shift;
+        if !jump && (mods.modified() || !matches!(key, "up" | "down" | "pageup" | "pagedown")) {
+            return;
+        }
+        let count = self.palette_matches().1.len();
+        let page = page_size(window.viewport_size().height.into(), self.palette().scale);
+        if let Some(index) = next_result(key, self.palette_selected, count, page) {
+            self.palette_selected = index;
+            self.palette_scroll
+                .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm_palette(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let (commands, matches) = self.palette_matches();
+        let selected = self.palette_selected;
+        let Some(&index) = matches.get(selected) else {
+            return;
+        };
+        let scroll = self.palette_scroll.0.borrow().base_handle.clone();
+        if !result_visible(
+            selected,
+            row_height(self.palette().scale),
+            scroll.offset().y.into(),
+            scroll.bounds().size.height.into(),
+        ) {
+            self.palette_scroll
+                .scroll_to_item(selected, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+            return;
+        }
+        let action = commands[index].action.clone();
+        self.close_palette(window, cx);
+        self.execute_command(action, window, cx);
+    }
+
     pub(crate) fn set_search_open(&mut self, open: bool, cx: &Context<Self>) {
         if self.palette_open != open {
             let now = Instant::now();
             let from = expansion(self.palette_open, self.palette_transition, now);
             self.palette_transition = (!cx.reduce_motion()).then_some((now, from));
             self.palette_open = open;
+            if !open {
+                self.message_search.clear_query();
+            }
         }
     }
 
@@ -79,8 +164,8 @@ impl DesktopApp {
         }
         let width = resting + (search_width(viewport, true) - resting) * t;
         let label = l.pick(
-            "搜索命令、会话或服务器",
-            "Search commands, chats or servers",
+            "搜索命令、消息或服务器",
+            "Search commands, messages or servers",
         );
         let field = div()
             .id("open-palette")
@@ -174,114 +259,127 @@ impl DesktopApp {
         }
     }
 
-    pub(crate) fn render_palette(&self, viewport: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_palette(
+        &self,
+        viewport: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
         let lang = self.lang();
-        let commands = self.palette_commands();
-        let matches = filter_commands(&commands, &self.palette_query);
-        let selected = if matches.is_empty() {
-            0
-        } else {
-            self.palette_selected.min(matches.len() - 1)
-        };
+        let (commands, matches) = self.palette_matches();
+        let selected = self.palette_selected;
 
-        let rows: Vec<AnyElement> = if matches.is_empty() {
-            vec![div()
+        let count = matches.len();
+        let row_height = row_height(p.scale);
+        let visible = count.min(page_size(height, p.scale));
+        let rows = if matches.is_empty() {
+            div()
                 .px(px(12.))
                 .py(px(18.))
                 .text_size(p.text(12.5))
                 .text_color(p.fg_subtle)
-                .child(lang.pick(
-                    "没有匹配的命令，试试“主题”“新建”或服务器名称。",
-                    "No matching commands. Try “theme”, “new” or a server name.",
-                ))
-                .into_any_element()]
+                .child(self.message_search.status(lang).unwrap_or_else(|| {
+                    lang.pick(
+                        "没有匹配结果，试试更短的关键词。",
+                        "No matches. Try a shorter keyword.",
+                    )
+                }))
+                .into_any_element()
         } else {
-            let start = selected
-                .saturating_sub(VISIBLE_ROWS / 2)
-                .min(matches.len().saturating_sub(VISIBLE_ROWS));
-            let end = (start + VISIBLE_ROWS).min(matches.len());
-            matches[start..end]
-                .iter()
-                .enumerate()
-                .map(|(offset, command_index)| {
-                    let row_index = start + offset;
-                    let command = &commands[*command_index];
-                    let is_selected = row_index == selected;
-                    let action = command.action.clone();
-                    let mut right = div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .flex_none()
-                        .child(
-                            div()
-                                .text_size(p.text(12.))
-                                .text_color(p.fg_subtle)
-                                .child(command.category.clone()),
-                        );
-                    if let Some(shortcut) = command.shortcut {
-                        right = right.child(kbd(&p, shortcut_label(shortcut)));
-                    }
-                    let row = div()
-                        .id(gpui::SharedString::from(format!("palette-row-{row_index}")))
-                        .w_full()
-                        .h(px(52.))
-                        .relative()
-                        .px(px(10.))
-                        .rounded_md()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .cursor_pointer()
-                        .bg(if is_selected { p.active } else { p.surface1 })
-                        .when(is_selected, |r| {
-                            r.child(rust_ops_ui::widgets::selection_bar(&p))
-                        })
-                        .child(
-                            command_icon(&action, lang)
-                                .symbol(16., if is_selected { p.ai } else { p.fg_muted }),
-                        )
-                        .hover(move |s| s.bg(p.fg.opacity(if is_selected { 0.105 } else { 0.055 })))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .gap(px(1.))
-                                .min_w(px(0.))
-                                .child(
-                                    div()
-                                        .text_size(p.text(14.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.fg)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(command.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(p.text(11.))
-                                        .text_color(p.fg_subtle)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(command.subtitle.clone()),
-                                ),
-                        )
-                        .child(right)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let action = action.clone();
-                            this.close_palette(window, cx);
-                            this.execute_command(action, window, cx);
-                        }));
-                    row.into_any_element()
-                })
-                .collect()
+            let owner = cx.weak_entity();
+            // Render the visible range, but expose every match to the scroll view.
+            gpui::uniform_list("palette-results", count, move |range, _, _| {
+                range
+                    .map(|row_index| {
+                        let owner = owner.clone();
+                        let command = &commands[matches[row_index]];
+
+                        let is_selected = row_index == selected;
+                        let action = command.action.clone();
+                        let mut right = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .flex_none()
+                            .child(
+                                div()
+                                    .text_size(p.text(12.))
+                                    .text_color(p.fg_subtle)
+                                    .child(command.category.clone()),
+                            );
+                        if let Some(shortcut) = command.shortcut {
+                            right = right.child(kbd(&p, shortcut_label(shortcut)));
+                        }
+                        let row = div()
+                            .id(gpui::SharedString::from(format!("palette-row-{row_index}")))
+                            .aria_selected(is_selected)
+                            .aria_label(command.title.clone())
+                            .w_full()
+                            .h(px(row_height - 2.))
+                            .relative()
+                            .px(px(10.))
+                            .rounded_md()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .cursor_pointer()
+                            .bg(if is_selected { p.active } else { p.surface1 })
+                            .when(is_selected, |r| {
+                                r.child(rust_ops_ui::widgets::selection_bar(&p))
+                            })
+                            .child(
+                                command_icon(&action, lang)
+                                    .symbol(16., if is_selected { p.ai } else { p.fg_muted }),
+                            )
+                            .hover(move |s| {
+                                s.bg(p.fg.opacity(if is_selected { 0.105 } else { 0.055 }))
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .gap(px(1.))
+                                    .min_w(px(0.))
+                                    .child(
+                                        div()
+                                            .text_size(p.text(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.fg)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(command.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(p.text(11.))
+                                            .text_color(p.fg_subtle)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(command.subtitle.clone()),
+                                    ),
+                            )
+                            .child(right)
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.close_palette(window, cx);
+                                    this.execute_command(action.clone(), window, cx);
+                                });
+                            });
+                        div().w_full().h(px(row_height)).child(row)
+                    })
+                    .collect()
+            })
+            .w_full()
+            .h(px(visible as f32 * row_height))
+            .track_scroll(&self.palette_scroll)
+            .into_any_element()
         };
 
         let width = SEARCH_WIDTH.min(viewport - 24.);
@@ -290,63 +388,59 @@ impl DesktopApp {
         } else {
             expansion(true, self.palette_transition, Instant::now())
         };
-        let panel =
-            div()
-                .relative()
-                .top(px(-5. * (1. - t)))
-                .opacity(0.55 + 0.45 * t)
-                .occlude()
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .rounded(px(8.))
-                .bg(p.surface1)
-                .border_1()
-                .border_color(p.line)
-                .shadow_lg()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id("palette-results")
-                        .max_h(px(390.))
-                        .overflow_y_scroll()
-                        .px(px(6.))
-                        .py(px(6.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .children(rows),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .border_t_1()
-                        .border_color(p.hairline)
-                        .bg(p.app.opacity(0.55))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_size(p.text(11.))
-                                .text_color(p.fg_subtle)
-                                .child(kbd(&p, "↑"))
-                                .child(kbd(&p, "↓"))
-                                .child(lang.pick("选择", "Select"))
-                                .child(kbd(&p, "Enter"))
-                                .child(lang.pick("执行", "Run")),
-                        )
-                        .child(div().text_size(p.text(11.)).text_color(p.fg_subtle).child(
-                            format!("{} {}", matches.len(), lang.pick("项结果", "results")),
-                        )),
-                );
+        let panel = div()
+            .relative()
+            .top(px(-5. * (1. - t)))
+            .opacity(0.55 + 0.45 * t)
+            .occlude()
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(p.surface1)
+            .border_1()
+            .border_color(p.line)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(div().w_full().p(px(6.)).child(rows))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(p.hairline)
+                    .bg(p.app.opacity(0.55))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(p.text(11.))
+                            .text_color(p.fg_subtle)
+                            .child(kbd(&p, "↑"))
+                            .child(kbd(&p, "↓"))
+                            .child(lang.pick("选择", "Select"))
+                            .child(kbd(&p, "Enter"))
+                            .child(lang.pick("执行", "Run")),
+                    )
+                    .child(
+                        div().text_size(p.text(11.)).text_color(p.fg_subtle).child(
+                            self.message_search
+                                .status(lang)
+                                .filter(|_| count > 0)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    format!("{} {}", count, lang.pick("项结果", "results"))
+                                }),
+                        ),
+                    ),
+            );
 
         div()
             .absolute()
@@ -372,6 +466,28 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enter_requires_a_visible_result_after_wheel_scrolling() {
+        assert!(!result_visible(0, 54., -216., 378.));
+        assert!(result_visible(4, 54., -216., 378.));
+        assert!(result_visible(10, 54., -216., 378.));
+        assert!(!result_visible(11, 54., -216., 378.));
+        assert!(!result_visible(4, 54., -245., 378.));
+        assert!(!result_visible(0, 54., 0., 0.));
+    }
+
+    #[test]
+    fn navigation_reaches_every_match_and_clamps_pages() {
+        assert_eq!(next_result("down", 6, 23, 7), Some(7));
+        assert_eq!(next_result("up", 0, 23, 7), Some(22));
+        assert_eq!(next_result("home", 8, 23, 7), Some(0));
+        assert_eq!(next_result("end", 8, 23, 7), Some(22));
+        assert_eq!(next_result("pagedown", 21, 23, 7), Some(22));
+        assert_eq!(next_result("pageup", 4, 23, 7), Some(0));
+        assert_eq!(next_result("down", 1, 0, 7), None);
+        assert_eq!(page_size(820., 1.), 7);
+        assert!(page_size(480., 1.35) < 7);
+    }
     #[test]
     fn search_reverses_smoothly_and_settles() {
         let start = Instant::now();

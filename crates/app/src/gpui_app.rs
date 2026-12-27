@@ -24,7 +24,7 @@ use crate::chat_state::ChatState;
 
 use crate::config::{AppConfig, ConfigStore};
 use crate::gpui_chat::RenderMessage;
-use crate::gpui_commands::{build_commands, filter_commands, CommandAction, CommandEntry};
+use crate::gpui_commands::{build_commands, CommandAction, CommandEntry};
 use crate::gpui_picker::Picker;
 use crate::model::UiModel;
 use crate::platform;
@@ -89,6 +89,7 @@ pub enum AuxTab {
     Sql,
     Browser,
     Services,
+    Docker,
 }
 
 /// Settings page tabs.
@@ -169,7 +170,10 @@ pub struct DesktopApp {
     pub(crate) palette_open: bool,
     pub(crate) palette_transition: Option<(std::time::Instant, f32)>,
     pub(crate) palette_query: String,
+    pub(crate) message_search: crate::gpui_palette::MessageSearch,
     pub(crate) palette_selected: usize,
+    pub(crate) palette_scroll: gpui::UniformListScrollHandle,
+    palette_restore: Option<gpui::FocusHandle>,
     pub(crate) aux_tab: AuxTab,
     pub(crate) selected_server: Option<ServerId>,
     pub(crate) system_dark: bool,
@@ -182,6 +186,8 @@ pub struct DesktopApp {
     pub(crate) following: bool,
     #[cfg(windows)]
     pub(crate) window_pinned: bool,
+    #[cfg(windows)]
+    pub(crate) tray: Option<crate::windows_tray::Tray>,
     pub(crate) exit_prepared: bool,
 }
 
@@ -249,8 +255,8 @@ impl DesktopApp {
         let palette_input = cx.new(|cx| {
             TextInput::new(
                 lang.pick(
-                    "搜索命令、会话或服务器…",
-                    "Search commands, chats or servers…",
+                    "搜索命令、消息或服务器…",
+                    "Search commands, messages or servers…",
                 ),
                 false,
                 fg,
@@ -291,6 +297,15 @@ impl DesktopApp {
             .current_session
             .and_then(|id| config.ui.targets.get(&id).copied())
             .filter(|id| servers.iter().any(|s| s.id == *id));
+        let aux_tab = if selected_server.is_none()
+            && chat
+                .current_session
+                .is_some_and(|id| config.ui.database_targets.contains_key(&id))
+        {
+            AuxTab::Sql
+        } else {
+            AuxTab::Files
+        };
         let workspace = crate::gpui_workspace::WorkspaceUi::new(&palette, cx);
 
         let chat_list = ListState::new(0, ListAlignment::Top, px(480.));
@@ -348,8 +363,11 @@ impl DesktopApp {
             palette_open: false,
             palette_transition: None,
             palette_query: String::new(),
+            message_search: Default::default(),
             palette_selected: 0,
-            aux_tab: AuxTab::Files,
+            palette_scroll: gpui::UniformListScrollHandle::new(),
+            palette_restore: None,
+            aux_tab,
             selected_server,
             system_dark: false,
             applied_dark: None,
@@ -361,6 +379,8 @@ impl DesktopApp {
             following: true,
             #[cfg(windows)]
             window_pinned: false,
+            #[cfg(windows)]
+            tray: None,
             exit_prepared: false,
         };
         let weak = cx.weak_entity();
@@ -446,8 +466,18 @@ impl DesktopApp {
     }
 
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.focus_palette_input(window, cx);
+            return;
+        }
+        self.palette_restore = if self.workspace.picker.is_none() && !self.settings_open {
+            window.focused(cx)
+        } else {
+            None
+        };
         self.leave_page(window, cx);
         self.workspace.picker = None;
+        self.palette_scroll = gpui::UniformListScrollHandle::new();
         self.set_search_open(true, cx);
         self.palette_query.clear();
         self.palette_selected = 0;
@@ -465,7 +495,11 @@ impl DesktopApp {
         self.palette_input.update(cx, |input, cx| {
             input.clear(window, cx);
         });
-        self.focus_composer(window, cx);
+        if let Some(focus) = self.palette_restore.take() {
+            window.focus(&focus, cx);
+        } else {
+            self.focus_composer(window, cx);
+        }
         cx.notify();
     }
 
@@ -479,35 +513,6 @@ impl DesktopApp {
         )
     }
 
-    fn palette_matches(&self, commands: &[CommandEntry]) -> Vec<usize> {
-        filter_commands(commands, &self.palette_query)
-    }
-
-    fn move_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let commands = self.palette_commands();
-        let matches = self.palette_matches(&commands);
-        if matches.is_empty() {
-            self.palette_selected = 0;
-        } else {
-            let len = matches.len();
-            let current = self.palette_selected.min(len - 1) as isize;
-            self.palette_selected = (current + delta).rem_euclid(len as isize) as usize;
-        }
-        cx.notify();
-    }
-
-    fn confirm_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let commands = self.palette_commands();
-        let matches = self.palette_matches(&commands);
-        if matches.is_empty() {
-            return;
-        }
-        let selected = self.palette_selected.min(matches.len() - 1);
-        let action = commands[matches[selected]].action.clone();
-        self.close_palette(window, cx);
-        self.execute_command(action, window, cx);
-    }
-
     pub(crate) fn execute_command(
         &mut self,
         action: CommandAction,
@@ -516,15 +521,29 @@ impl DesktopApp {
     ) {
         if matches!(
             action,
-            CommandAction::ShowAux(_) | CommandAction::ToggleRightPanel
+            CommandAction::ShowAux(_)
+                | CommandAction::ToggleRightPanel
+                | CommandAction::FocusComposer
+                | CommandAction::RunEnvironmentCheck
+                | CommandAction::OpenServer(_)
         ) {
-            self.leave_page(window, cx);
+            self.return_to_chat(window, cx);
         }
         match action {
             CommandAction::NewChat => self.new_chat(window, cx),
             CommandAction::TaskHistory => self.open_picker(Picker::History, window, cx),
             CommandAction::PickServer => self.open_picker(Picker::Servers, window, cx),
             CommandAction::SelectSession(id) => self.select_session(id, window, cx),
+            CommandAction::SelectMessage(id, message) => {
+                self.open_message_hit(id, message, window, cx)
+            }
+            CommandAction::OpenJobs(page) => {
+                if self.workspace.native.page != Some(page) {
+                    self.workspace.native.jobs.editing = None;
+                    self.workspace.native.page = Some(page);
+                }
+                cx.notify();
+            }
             CommandAction::ToggleSidebar => {
                 self.config.ui.sidebar_visible = !self.config.ui.sidebar_visible;
                 self.persist_config();
@@ -556,12 +575,13 @@ impl DesktopApp {
             }
             CommandAction::OpenServer(id) => {
                 self.server_form_visible = false;
-                self.bind_target(Some(id));
-                self.aux_tab = AuxTab::Server;
-                self.config.ui.right_panel_visible = true;
-                self.persist_config();
+                self.bind_target(Some(id), cx);
+                self.show_inspector(AuxTab::Server, cx);
             }
-            CommandAction::FocusComposer => self.focus_composer(window, cx),
+            CommandAction::FocusComposer => {
+                self.workspace.expanded = false;
+                self.focus_composer(window, cx)
+            }
         }
         cx.notify();
     }
@@ -635,7 +655,7 @@ impl DesktopApp {
         if self.settings_open {
             return;
         }
-        self.leave_page(_window, cx);
+        self.return_to_chat(_window, cx);
         self.workspace.expanded = false;
         self.config.ui.right_panel_visible = !self.config.ui.right_panel_visible;
         self.refresh_inspector(cx);
@@ -665,6 +685,7 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) {
         if !self.settings_open && !self.palette_open && self.workspace.picker.is_none() {
+            self.return_to_chat(window, cx);
             self.workspace.expanded = false;
             cx.notify();
             self.focus_composer(window, cx);
@@ -680,7 +701,7 @@ impl DesktopApp {
         if self.settings_open {
             return;
         }
-        self.leave_page(_window, cx);
+        self.return_to_chat(_window, cx);
         self.show_inspector(AuxTab::Tasks, cx);
     }
 
@@ -693,7 +714,7 @@ impl DesktopApp {
         if self.settings_open {
             return;
         }
-        self.leave_page(_window, cx);
+        self.return_to_chat(_window, cx);
         self.show_inspector(AuxTab::Server, cx);
     }
 
@@ -706,7 +727,7 @@ impl DesktopApp {
         if self.settings_open {
             return;
         }
-        self.leave_page(_window, cx);
+        self.return_to_chat(_window, cx);
         self.show_inspector(AuxTab::System, cx);
     }
 
@@ -754,6 +775,9 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) {
         if !self.palette_open {
+            if self.navigate_picker(event, window, cx) {
+                return;
+            }
             if event.keystroke.key == "tab"
                 && !event.keystroke.modifiers.modified()
                 && self.decision_keys_enabled()
@@ -769,15 +793,7 @@ impl DesktopApp {
             }
             return;
         }
-        match event.keystroke.key.as_str() {
-            "down" => self.move_palette_selection(1, cx),
-            "up" => self.move_palette_selection(-1, cx),
-            "pagedown" => self.move_palette_selection(8, cx),
-            "pageup" => self.move_palette_selection(-8, cx),
-            "home" => self.move_palette_selection(-10_000, cx),
-            "end" => self.move_palette_selection(10_000, cx),
-            _ => {}
-        }
+        self.navigate_palette(event, window, cx);
     }
 
     fn on_resize_drag(
@@ -798,6 +814,9 @@ impl DesktopApp {
             |this, _, event: &TextInputEvent, cx| {
                 if this.workspace.picker.is_none() {
                     return;
+                }
+                if matches!(event, TextInputEvent::Changed) {
+                    this.workspace.picker_nav = Default::default();
                 }
                 if matches!(event, TextInputEvent::Submit) {
                     cx.dispatch_action(&SubmitInput);
@@ -861,7 +880,9 @@ impl DesktopApp {
             |this, input, event: &TextInputEvent, cx| match event {
                 TextInputEvent::Changed => {
                     this.palette_query = input.read(cx).text();
+                    this.search_messages(cx);
                     this.palette_selected = 0;
+                    this.palette_scroll = gpui::UniformListScrollHandle::new();
                     cx.notify();
                 }
                 TextInputEvent::Submit => {
@@ -903,11 +924,7 @@ impl DesktopApp {
             return;
         }
         if let Some(mode) = self.workspace.picker {
-            if let crate::gpui_picker::Picker::Rename(id) = mode {
-                self.finish_rename(id, window, cx);
-            } else if mode == crate::gpui_picker::Picker::Models {
-                self.submit_model(window, cx);
-            }
+            self.handle_picker_enter(mode, window, cx);
         } else if self.palette_open {
             self.confirm_palette(window, cx);
         } else if self.workspace.native.page.is_some() {
@@ -964,6 +981,8 @@ impl DesktopApp {
         self.config_writer.finish(&self.config);
         self.workspace.logs.clear();
         self.runtime.shutdown(DEFAULT_SHUTDOWN_TIMEOUT);
+        #[cfg(windows)]
+        drop(self.tray.take());
         log::info!("BLS-OPS 已退出");
     }
 }

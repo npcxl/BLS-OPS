@@ -238,7 +238,7 @@ pub fn parse_blocks(text: &str) -> Vec<MarkdownBlock> {
 }
 
 fn heading(line: &str) -> Option<(u8, &str)> {
-    for level in (1..=3).rev() {
+    for level in (1..=6).rev() {
         let marker = format!("{} ", "#".repeat(level));
         if let Some(rest) = line.strip_prefix(&marker) {
             return Some((level as u8, rest.trim_start()));

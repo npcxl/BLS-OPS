@@ -59,6 +59,70 @@ pub struct ChatMessageRecord {
     pub created_at: i64,
 }
 
+/// One recent visible message per conversation. No draft, command output or
+/// attached file content is included in search results.
+#[derive(Debug)]
+pub struct MessageHit {
+    pub session: SessionId,
+    pub message: MessageId,
+    pub excerpt: String,
+}
+
+impl Store {
+    /// Search the active workspace using the session and chronological message
+    /// indexes. Return a bounded snippet instead of loading every conversation.
+    pub fn search_chat_messages(
+        &self,
+        workspace: WorkspaceId,
+        query: &str,
+    ) -> Result<Vec<MessageHit>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.open()?;
+        let mut stmt = db.prepare(
+            "SELECT s.id, m.id,
+                substr(m.content, max(1, instr(lower(m.content), lower(?2)) - 16), 144),
+                instr(lower(m.content), lower(?2)) > 17
+             FROM chat_sessions s
+             JOIN chat_messages m ON m.rowid = (
+                SELECT h.rowid FROM chat_messages h
+                WHERE h.session_id = s.id AND h.role IN ('user','assistant')
+                  AND instr(lower(h.content), lower(?2)) > 0
+                  AND (instr(h.content, ?3) = 0 OR
+                       instr(lower(h.content), lower(?2)) + length(?2) <= instr(h.content, ?3))
+                ORDER BY h.created_at DESC, h.rowid DESC LIMIT 1
+             )
+             WHERE s.workspace_id = ?1
+             ORDER BY s.updated_at DESC, s.rowid DESC LIMIT 80",
+        )?;
+        let boundary = "\n\n--- 附件 · ";
+        let mut rows = stmt.query(params![workspace.to_string(), query, boundary])?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let raw: String = row.get(2)?;
+            let text = raw
+                .split(boundary)
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            hits.push(MessageHit {
+                session: row.get::<_, String>(0)?.parse()?,
+                message: row.get::<_, String>(1)?.parse()?,
+                excerpt: if row.get::<_, bool>(3)? {
+                    format!("…{text}")
+                } else {
+                    text
+                },
+            });
+        }
+        Ok(hits)
+    }
+}
+
 impl Store {
     /// Returns the first workspace, creating the default workspace if none
     /// exists yet.
@@ -432,6 +496,44 @@ mod tests {
         let store = Store::new(dir.path().join("rust-ops.db"));
         store.init().expect("init");
         (dir, store)
+    }
+
+    #[test]
+    fn message_search_is_scoped_literal_and_returns_latest_visible_hit() -> Result<()> {
+        let (_dir, store) = test_store();
+        let w = store.default_workspace()?.id;
+        let first = store.create_session(w, None)?.id;
+        let second = store.create_session(w, None)?.id;
+        store.append_message(first, "user", "check abc100%_发布", "")?;
+        let latest = store.append_message(first, "assistant", "中文".repeat(70).as_str(), "")?;
+        let hit = store.append_message(
+            first,
+            "assistant",
+            &format!(
+                "{} ABC100%_发布\n\n--- 附件 · a ---\nsecret",
+                "字".repeat(30)
+            ),
+            "",
+        )?;
+        store.append_message(second, "tool", "abc100%_发布", "")?;
+        store.append_message(
+            second,
+            "user",
+            "abc100X_发布\n\n--- 附件 · b ---\nabc100%_发布",
+            "",
+        )?;
+        let hits = store.search_chat_messages(w, " abc100%_发布 ")?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message, hit.id);
+        assert!(hits[0].excerpt.starts_with('…'));
+        assert!(!hits[0].excerpt.contains("secret"));
+        assert_eq!(store.search_chat_messages(w, "中文")?[0].message, latest.id);
+        assert!(store.search_chat_messages(w, "secret")?.is_empty());
+        assert!(store
+            .search_chat_messages(WorkspaceId::new(), "发布")?
+            .is_empty());
+        assert!(store.search_chat_messages(w, "   ")?.is_empty());
+        Ok(())
     }
 
     #[test]

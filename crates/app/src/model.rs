@@ -376,12 +376,24 @@ impl UiModel {
 }
 
 fn append_capped(buffer: &mut String, chunk: &str, max_chars: usize) {
+    if max_chars == 0 {
+        buffer.clear();
+        return;
+    }
+    if chunk.len() >= max_chars {
+        if let Some((start, _)) = chunk.char_indices().rev().nth(max_chars - 1) {
+            buffer.clear();
+            buffer.push_str(&chunk[start..]);
+            return;
+        }
+    }
     buffer.push_str(chunk);
-    let char_count = buffer.chars().count();
-    if char_count > max_chars {
-        let excess = char_count - max_chars;
-        if let Some((byte_index, _)) = buffer.char_indices().nth(excess) {
-            buffer.drain(..byte_index);
+    if buffer.len() > max_chars {
+        let excess = buffer.chars().count().saturating_sub(max_chars);
+        if excess > 0 {
+            if let Some((cut, _)) = buffer.char_indices().nth(excess) {
+                buffer.drain(..cut);
+            }
         }
     }
 }

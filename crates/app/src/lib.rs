@@ -6,6 +6,7 @@ mod attachments;
 mod brands;
 mod browser;
 mod catalog;
+mod chat_notes;
 pub mod chat_state;
 pub mod chat_task;
 mod checkpoint;
@@ -14,6 +15,7 @@ mod config_writer;
 mod conversation_model;
 mod data_tools;
 pub mod display;
+mod file_icons;
 pub mod gpui_app;
 pub mod gpui_chat;
 mod gpui_chrome;
@@ -45,6 +47,7 @@ mod legacy;
 mod live_logs;
 mod local_commands;
 pub mod mcp;
+mod mcp_market;
 mod mcp_ui;
 pub mod model;
 mod monitor;
@@ -62,6 +65,8 @@ pub mod scheduler;
 pub mod selftest;
 pub mod server_service;
 mod terminal;
+#[cfg(windows)]
+mod windows_tray;
 mod work_git;
 mod work_update;
 
@@ -91,6 +96,11 @@ pub fn run() -> anyhow::Result<()> {
     paths
         .ensure_dirs()
         .with_context(|| format!("无法创建应用数据目录: {}", paths.data_dir().display()))?;
+    #[cfg(windows)]
+    let Some(instance) = windows_tray::Instance::acquire(paths.data_dir())?
+    else {
+        return Ok(());
+    };
     logging::init_logging(&paths.log_dir(), LoggingConfig::from_env())
         .map_err(|error| anyhow::anyhow!("初始化日志失败: {error}"))?;
 
@@ -228,10 +238,21 @@ pub fn run() -> anyhow::Result<()> {
             });
             let weak = app.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
-                weak.update(cx, |app, cx| app.can_close_window(window, cx))
-                    .unwrap_or(true)
+                weak.update(cx, |app, cx| {
+                    #[cfg(windows)]
+                    {
+                        app.close_to_tray(window, cx)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        app.can_close_window(window, cx)
+                    }
+                })
+                .unwrap_or(true)
             });
             app.update(cx, |app, cx| {
+                #[cfg(windows)]
+                app.attach_tray(instance, window, cx);
                 app.subscribe_edit_menu(window, cx);
                 app.watch_notification_visibility(window, cx);
                 let handle = app.composer.read(cx).focus_handle_clone();

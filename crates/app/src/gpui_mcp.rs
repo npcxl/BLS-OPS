@@ -14,6 +14,7 @@ use rust_ops_ui::{
 use serde_json::Value;
 
 struct Listing {
+    choices: Vec<crate::mcp_market::Install>,
     name: String,
     description: String,
     version: String,
@@ -70,6 +71,7 @@ fn listings(body: &Value) -> anyhow::Result<Vec<Listing>> {
                 return None;
             }
             Some(Listing {
+                choices: crate::mcp_market::choices(entry),
                 name: name.chars().take(220).collect(),
                 description: entry["description"]
                     .as_str()
@@ -150,6 +152,8 @@ impl DesktopApp {
         m.loading = true;
         m.error = false;
         m.expanded = None;
+        m.entries.clear();
+        m.results_for = None;
         let input = query.clone();
         let task = handle.spawn(async move { browse(&input).await });
         run_background(cx, task, move |app, result, cx| {
@@ -251,6 +255,76 @@ impl DesktopApp {
         body.children(m.entries.iter().enumerate().map(|(index, item)| {
             let open = m.expanded == Some(index);
             let name = item.name.clone();
+            let saved = m
+                .local
+                .iter()
+                .find(|s| s.catalog_id.as_deref() == Some(&name))
+                .map(|s| s.id.clone());
+            let mut options = div().flex().flex_col().gap(px(8.));
+            for (i, choice) in item.choices.iter().enumerate() {
+                let entry = choice.clone();
+                let title = name.clone();
+                let saved = saved.clone();
+                let remote = entry.address.starts_with("https:");
+                let label = if saved.is_some() {
+                    l.pick("管理连接", "Manage")
+                } else if remote {
+                    l.pick("配置连接", "Connect")
+                } else {
+                    l.pick("配置安装", "Set up install")
+                };
+                options = options.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(note(
+                                    &p,
+                                    format!("{} {}", entry.address, entry.args.join(" ")),
+                                ))
+                                .when(!entry.required.is_empty(), |v| {
+                                    v.child(note(
+                                        &p,
+                                        format!(
+                                            "{} {}",
+                                            l.pick("需要填写", "Required"),
+                                            entry.required.join(", ")
+                                        ),
+                                    ))
+                                }),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Secondary)
+                                .id(format!("configure-{index}-{i}"))
+                                .child(label)
+                                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                    if let Some(id) = &saved {
+                                        a.edit_mcp(id, w, cx)
+                                    } else {
+                                        a.market_form(&title, &entry, w, cx)
+                                    }
+                                })),
+                        ),
+                );
+            }
+            if item.choices.is_empty() {
+                options = options.child(note(
+                    &p,
+                    l.pick(
+                        "目录未提供可直接安装的包或兼容地址，可手动配置。",
+                        "No compatible endpoint or standalone package. Configure manually.",
+                    ),
+                ));
+            }
+            let no_target = item.choices.is_empty();
+            let single =
+                (item.choices.len() == 1).then(|| (item.name.clone(), item.choices[0].clone()));
+            let configured = saved.is_some();
+            let target = saved;
             div()
                 .border_b_1()
                 .border_color(p.hairline)
@@ -291,6 +365,35 @@ impl DesktopApp {
                         )
                         .child(note(&p, item.version.clone()))
                         .child(
+                            button(&p, ButtonKind::Secondary)
+                                .id(("mcp-setup", index))
+                                .child(if configured {
+                                    l.pick("管理", "Manage")
+                                } else if no_target {
+                                    l.pick("手动添加", "Manual")
+                                } else if item.choices[0].address.starts_with("https:") {
+                                    l.pick("接入", "Connect")
+                                } else {
+                                    l.pick("下载", "Download")
+                                })
+                                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                    if let Some(id) = &target {
+                                        a.edit_mcp(id, w, cx);
+                                        return;
+                                    }
+                                    if no_target {
+                                        a.select_management_tab(SettingsTab::Connections, cx);
+                                        return;
+                                    }
+                                    if let Some((name, entry)) = &single {
+                                        a.market_form(name, entry, w, cx);
+                                        return;
+                                    }
+                                    a.workspace.mcp.expanded = (!open).then_some(index);
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
                             icon_button(&p)
                                 .id(("mcp-copy", index))
                                 .motion_icon(Icon::Copy, 14., p.icon())
@@ -304,6 +407,7 @@ impl DesktopApp {
                         ),
                 )
                 .child(note(&p, item.description.clone()).when(!open, |b| b.truncate()))
+                .when(open, |v| v.child(options))
         }))
     }
 }

@@ -13,6 +13,37 @@ use rust_ops_ui::theme::{Language, ThemeMode};
 fn strip<'a>(s: &'a str, prefix: &[&str]) -> Option<&'a str> {
     prefix.iter().find_map(|p| s.strip_prefix(p)).map(str::trim)
 }
+fn remember_request(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    let t = strip(t, &["请帮我", "帮我", "请"]).unwrap_or(t);
+    let body = strip(
+        t,
+        &[
+            "加入到长期记忆",
+            "加入长期记忆",
+            "加入到记忆",
+            "加入记忆",
+            "保存到记忆",
+            "保存记忆",
+            "添加记忆",
+            "记住以下内容",
+            "记住",
+            "Remember ",
+            "remember ",
+        ],
+    )?;
+    if ["吗", "了", "什么", "的", "没有", "过"]
+        .iter()
+        .any(|s| body.starts_with(*s))
+        || body.ends_with(['?', '？'])
+    {
+        return None;
+    }
+    Some(
+        body.trim_start_matches(['：', ':', '，', ',', ' ', '\n', '\t'])
+            .trim(),
+    )
+}
 fn normalized(text: &str) -> String {
     let t = text.trim_end_matches(['。', '！', '!']).trim();
     strip(t, &["请帮我", "帮我", "请", "Work，", "work，"])
@@ -131,6 +162,7 @@ fn toggle_preference(ui: &mut UiConfig, id: SessionId, t: &str) -> Option<String
         "应用内提示" | "横幅通知" => ui.hide_banners = !yes,
         "任务角标" | "任务徽标" => ui.hide_task_badge = !yes,
         "回复时间" | "时间戳" => ui.hide_timestamps = !yes,
+        "对话记忆" | "自动引用记忆" => ui.disable_chat_recall = !yes,
         "记忆预览" | "记忆内容预览" => ui.hide_memory_preview = !yes,
         "执行输出" | "展开执行输出" => ui.compact_steps = !yes,
         "首页快捷提问" | "快捷提问" => ui.hide_suggestions = !yes,
@@ -197,13 +229,41 @@ impl DesktopApp {
         let Some(id) = self.chat.current_session else {
             return false;
         };
-        if self.workspace.attachments.contains_key(&id) || raw.len() > 8192 {
+        let remember = remember_request(raw);
+        if let Some(body) = remember {
+            if body.is_empty() {
+                self.open_settings(SettingsTab::Memory, cx);
+                return true;
+            }
+            if body.chars().count() > 800 || self.has_files() {
+                self.notify_error("请单独发送要记住的文字，最多 800 字。");
+                return true;
+            }
+            if redact_str(raw) != raw {
+                self.notify_error("检测到凭据信息，未保存到对话或记忆。请使用对应的凭据设置。");
+                return true;
+            }
+        } else if self.workspace.attachments.contains_key(&id) || raw.len() > 8192 {
             return false;
         }
         let t = normalized(raw);
         let clear = |a: &mut DesktopApp, w: &mut Window, cx: &mut Context<Self>| {
             a.composer.update(cx, |input, cx| input.clear(w, cx))
         };
+        if matches!(
+            t.as_str(),
+            "开启数据库只读查询"
+                | "启用数据库只读查询"
+                | "关闭数据库只读查询"
+                | "关闭数据库对话查询"
+        ) {
+            if let Some(profile) = self.bound_database() {
+                clear(self, w, cx);
+                self.open_database_from_chat(Some(profile.group_label().0), w, cx);
+                self.toggle_db_access(!t.starts_with("关闭"), cx);
+                return true;
+            }
+        }
         if self.git_from_chat(raw, &t, w, cx) || self.notification_from_chat(&t, w, cx) {
             clear(self, w, cx);
             return true;
@@ -217,6 +277,9 @@ impl DesktopApp {
             "打开终端" => Some(AuxTab::Terminal),
             "打开远程文件" => Some(AuxTab::Files),
             "打开服务监控" => Some(AuxTab::Monitor),
+            "打开Docker" | "打开docker" | "打开容器面板" | "打开Docker容器" | "打开docker容器" => {
+                Some(AuxTab::Docker)
+            }
             "打开服务列表" => Some(AuxTab::Services),
             "打开浏览器" => Some(AuxTab::Browser),
             "打开实时日志" => Some(AuxTab::Logs),
@@ -297,22 +360,6 @@ impl DesktopApp {
             }
             return true;
         }
-        let remember = strip(
-            raw,
-            &[
-                "记住：",
-                "请记住：",
-                "记住 ",
-                "保存记忆：",
-                "添加记忆：",
-                "帮我记住",
-            ],
-        )
-        .filter(|s| !s.is_empty());
-        if remember.is_some() && redact_str(raw) != raw {
-            self.notify_error("检测到凭据信息，未保存到对话或记忆。请使用对应的凭据设置。");
-            return true;
-        }
         let databases = matches!(
             t.as_str(),
             "查看数据库列表"
@@ -329,12 +376,27 @@ impl DesktopApp {
         let answer = if databases {
             Some((None, "本机保存的数据库连接".to_owned()))
         } else if let Some(body) = remember {
-            let memory = MemoryAction::Save {
-                existing: None,
-                title: body.chars().take(32).collect(),
-                content: body.to_owned(),
+            let server = self.selected_server.map(|s| s.to_string());
+            let scope = if server.is_some() {
+                "当前服务器"
+            } else {
+                "全局"
             };
-            Some((Some(memory), "已保存到本机记忆。".to_owned()))
+            let hint = if self.config.ui.disable_chat_recall {
+                "自动引用已关闭。"
+            } else {
+                "相关对话会自动引用。"
+            };
+            let memory = MemoryAction::Remember {
+                server,
+                content: body.to_string(),
+            };
+            Some((
+                Some(memory),
+                format!(
+                    "已保存到本机记忆 · {scope}。{hint}可在「设置 → 已保存的记忆」查看或删除。"
+                ),
+            ))
         } else if matches!(t.as_str(), "查看当前设置" | "我的设置" | "当前Work设置") {
             let ui = &self.config.ui;
             let flag = |v| if v { "开" } else { "关" };
@@ -391,6 +453,24 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepts_explicit_natural_memory_requests() {
+        for s in [
+            "加入记忆 我的ops服务是拉取git更新的。",
+            "请帮我记住：我的ops服务是拉取git更新的。",
+            "保存记忆: 我的ops服务是拉取git更新的。",
+        ] {
+            assert_eq!(remember_request(s), Some("我的ops服务是拉取git更新的。"));
+        }
+        for s in [
+            "你记住了什么",
+            "记住了吗？",
+            "解释一下加入记忆",
+            "记住的内容",
+        ] {
+            assert!(remember_request(s).is_none())
+        }
+    }
     #[test]
     fn ordinary_text_never_changes_settings() {
         let mut ui = UiConfig::default();

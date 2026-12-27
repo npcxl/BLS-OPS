@@ -132,7 +132,7 @@ impl DesktopApp {
         if tab == Memory {
             self.load_memories(cx);
         }
-        if tab == Connections || tab == External {
+        if tab == Connections || tab == Market || tab == External {
             self.load_connections(cx);
         }
         cx.notify();
@@ -219,6 +219,9 @@ impl DesktopApp {
                     .child(open(l.pick("后台任务","Background tasks"),"see-tasks",AuxTab::Tasks))),
             Notifications => self.notification_settings(cx),
             MemoryOptions => base
+                .child(preference!(disable_chat_recall,
+                    l.pick("自动引用对话记忆","Recall chat notes"),
+                    l.pick("说「加入记忆」保存。仅把少量相关内容发给当前模型，服务器记忆仅在该服务器上引用。","Say “Remember …” to save. Only relevant excerpts go to the model. Server notes stay scoped to their server.")))
                 .child(preference!(disable_recovery_memory,
                     l.pick("操作自动纠错","Learn from successful retries"),
                     l.pick("同一服务器 30 天内优先参考已核实的只读排查方法。关闭后，新对话请求停止读取和保存，已有记录可手动删除。",
@@ -228,7 +231,7 @@ impl DesktopApp {
                     l.pick("关闭后列表只显示标题。",
                        "Turn off to show only titles in the list.")))
                 .child(note(&p,
-                    l.pick("自动纠错只保存方法类型，不保存命令和输出。手动记忆仍需选择「插入对话」。",
+                    l.pick("自动纠错只保存方法类型，不保存命令和输出。从设置添加的记忆仍需选择「插入对话」。",
                        "Automatic corrections store method types only. Manual notes still require Insert into chat."))),
             Recovery => base
                 .child(section_label(&p,

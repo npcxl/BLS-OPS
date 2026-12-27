@@ -19,6 +19,14 @@ use crate::theme;
 actions!(
     rust_ops_input,
     [
+        WordLeft,
+        WordRight,
+        MarkWordLeft,
+        MarkWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        UndoTyping,
+        RedoTyping,
         Backspace,
         Delete,
         Left,
@@ -41,6 +49,15 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("TextInput");
     cx.bind_keys([
+        gpui::KeyBinding::new("ctrl-left", WordLeft, context),
+        gpui::KeyBinding::new("ctrl-right", WordRight, context),
+        gpui::KeyBinding::new("ctrl-shift-left", MarkWordLeft, context),
+        gpui::KeyBinding::new("ctrl-shift-right", MarkWordRight, context),
+        gpui::KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+        gpui::KeyBinding::new("ctrl-delete", DeleteWordRight, context),
+        gpui::KeyBinding::new("ctrl-z", UndoTyping, context),
+        gpui::KeyBinding::new("ctrl-y", RedoTyping, context),
+        gpui::KeyBinding::new("ctrl-shift-z", RedoTyping, context),
         gpui::KeyBinding::new("backspace", Backspace, context),
         gpui::KeyBinding::new("delete", Delete, context),
         gpui::KeyBinding::new("left", Left, context),
@@ -78,15 +95,23 @@ pub struct EditMenuRequest {
     pub position: gpui::Point<Pixels>,
     pub focus: FocusHandle,
     pub multiline: bool,
-    pub editor: bool,
+    /// Only the file editor keeps an undo and redo history.
+    pub history: Option<EditHistoryState>,
     pub can_copy: bool,
     pub has_content: bool,
 }
 impl gpui::Global for EditMenuRequest {}
 
+#[derive(Clone, Copy)]
+pub struct EditHistoryState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
 /// Single-line editable text field view.
 pub struct TextInput {
     focus_handle: FocusHandle,
+    edits: crate::editing::Edits<(SharedString, Range<usize>)>,
     content: SharedString,
     placeholder: SharedString,
     selected_range: Range<usize>,
@@ -112,6 +137,7 @@ impl TextInput {
     ) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            edits: Default::default(),
             content: "".into(),
             placeholder: placeholder.into(),
             selected_range: 0..0,
@@ -149,6 +175,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edits = Default::default();
         let next: SharedString = text.into();
         let changed = next != self.content;
         self.content = next;
@@ -177,6 +204,7 @@ impl TextInput {
 
     /// Clears the content without a window handle (for background callbacks).
     pub fn reset_text(&mut self, cx: &mut Context<Self>) {
+        self.edits = Default::default();
         let changed = !self.content.is_empty();
         self.content = SharedString::default();
         self.selected_range = 0..0;
@@ -285,6 +313,18 @@ impl TextInput {
     ) {
         self.is_selecting = true;
         window.request_virtual_keyboard();
+        if event.click_count >= 2 {
+            let pos = self.index_for_mouse_position(event.position);
+            if self.content.is_char_boundary(pos) {
+                self.selected_range =
+                    crate::editing::selection(&self.content, pos, event.click_count);
+                self.selection_reversed = false;
+                self.is_selecting = false;
+                window.notify_text_input_changed(&self.focus_handle);
+                cx.notify();
+                return;
+            }
+        }
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
         } else {
@@ -346,6 +386,54 @@ impl TextInput {
         cx.notify();
     }
 
+    fn history_step(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked || self.marked_range.is_some() {
+            return;
+        }
+        if let Some((value, range)) = self.edits.step(
+            undo,
+            (self.content.clone(), self.selected_range.clone()),
+            self.content.len(),
+        ) {
+            self.content = value;
+            self.selected_range = range;
+            self.selection_reversed = false;
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.emit(TextInputEvent::Changed);
+            cx.notify()
+        }
+    }
+    fn save_typing(&mut self, changed: bool) {
+        if !self.masked && changed && self.marked_range.is_none() {
+            self.edits.checkpoint(
+                (self.content.clone(), self.selected_range.clone()),
+                self.content.len(),
+            )
+        }
+    }
+    fn word_action(
+        &mut self,
+        right: bool,
+        mark: bool,
+        remove: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        let at = crate::editing::word(&self.content, self.cursor_offset(), right);
+        if remove {
+            if self.selected_range.is_empty() {
+                self.select_to(at, w, cx)
+            }
+            self.replace_text_in_range(None, "", w, cx);
+        } else if mark {
+            self.select_to(at, w, cx)
+        } else {
+            self.move_to(at, w, cx)
+        }
+    }
     fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
@@ -368,7 +456,15 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        let index = line.closest_index_for_x(position.x - bounds.left());
+        if self.masked {
+            self.content
+                .char_indices()
+                .nth(index)
+                .map_or(self.content.len(), |(i, _)| i)
+        } else {
+            index
+        }
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -439,6 +535,16 @@ impl TextInput {
         cx.emit(TextInputEvent::Submit);
     }
 
+    fn display_index(&self, i: usize) -> usize {
+        let i = i.min(self.content.len());
+        if self.masked {
+            self.content[..clamp_utf8_range(&self.content, i..i).start]
+                .chars()
+                .count()
+        } else {
+            i
+        }
+    }
     fn display_text(&self) -> SharedString {
         if self.masked {
             "*".repeat(self.content.chars().count()).into()
@@ -506,6 +612,7 @@ impl EntityInputHandler for TextInput {
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
         let changed = next != self.content;
+        self.save_typing(changed);
         self.content = next;
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
@@ -535,6 +642,7 @@ impl EntityInputHandler for TextInput {
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
         let changed = next != self.content;
+        self.save_typing(changed);
         self.content = next;
         self.marked_range = if new_text.is_empty() {
             None
@@ -592,8 +700,8 @@ impl EntityInputHandler for TextInput {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
-        let start = range.start.min(display.len());
-        let end = range.end.min(display.len());
+        let start = self.display_index(range.start);
+        let end = self.display_index(range.end);
         Some(Bounds::from_corners(
             point(bounds.left() + last_layout.x_for_index(start), bounds.top()),
             point(
@@ -627,7 +735,15 @@ impl EntityInputHandler for TextInput {
         if last_layout.text != display {
             return None;
         }
-        let utf8_index = last_layout.closest_index_for_x(line_point.x);
+        let i = last_layout.closest_index_for_x(line_point.x);
+        let utf8_index = if self.masked {
+            self.content
+                .char_indices()
+                .nth(i)
+                .map_or(self.content.len(), |(byte, _)| byte)
+        } else {
+            i
+        };
         Some(self.offset_to_utf16(utf8_index.min(self.content.len())))
     }
 }
@@ -647,176 +763,8 @@ fn clamp_utf8_range(text: &str, range: Range<usize>) -> Range<usize> {
     start..end
 }
 
-struct TextElement {
-    input: Entity<TextInput>,
-}
-
-struct PrepaintState {
-    line: Option<ShapedLine>,
-    cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
-}
-
-impl Element for TextElement {
-    type RequestLayoutState = ();
-    type PrepaintState = PrepaintState;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let input = self.input.read(cx);
-        let content = input.display_text();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
-        let style = window.text_style();
-
-        let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), style.color.opacity(0.55))
-        } else {
-            (content, style.color)
-        };
-
-        let run = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
-            let start = marked_range.start.min(display_text.len());
-            let end = marked_range.end.min(display_text.len());
-            vec![
-                TextRun {
-                    len: start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: end.saturating_sub(start),
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len().saturating_sub(end),
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![run]
-        };
-
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window
-            .text_system()
-            .shape_line(display_text, font_size, &runs, None);
-
-        let cursor = cursor.min(line.text.len());
-        let cursor_pos = line.x_for_index(cursor);
-        let (selection, cursor) = if selected_range.is_empty() {
-            let cursor = input.focus_handle.is_focused(window).then(|| {
-                fill(
-                    Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
-                        size(px(1.5), bounds.bottom() - bounds.top()),
-                    ),
-                    input.text_color,
-                )
-            });
-            (None, cursor)
-        } else {
-            let start = selected_range.start.min(line.text.len());
-            let end = selected_range.end.min(line.text.len());
-            (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(end), bounds.bottom()),
-                    ),
-                    input.text_color.opacity(0.26),
-                )),
-                None,
-            )
-        };
-
-        PrepaintState {
-            line: Some(line),
-            cursor,
-            selection,
-        }
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection);
-        }
-        let line = prepaint.line.take().expect("text line was prepared");
-        let _ = line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
-        if let Some(cursor) = prepaint.cursor.take() {
-            window.paint_quad(cursor);
-        }
-        self.input.update(cx, |input, _cx| {
-            input.last_layout = Some(line);
-            input.last_bounds = Some(bounds);
-        });
-    }
-}
+mod paint;
+use paint::TextElement;
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -825,6 +773,7 @@ impl Render for TextInput {
             .flex()
             .w_full()
             .id("single-line-input")
+            .overflow_hidden()
             .role(if self.masked {
                 gpui::Role::PasswordInput
             } else {
@@ -834,6 +783,30 @@ impl Render for TextInput {
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
+            .on_action(
+                cx.listener(|a, _: &WordLeft, w, cx| a.word_action(false, false, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &WordRight, w, cx| a.word_action(true, false, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &MarkWordLeft, w, cx| a.word_action(false, true, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &MarkWordRight, w, cx| a.word_action(true, true, false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|a, _: &DeleteWordLeft, w, cx| {
+                    a.word_action(false, false, true, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|a, _: &DeleteWordRight, w, cx| {
+                    a.word_action(false, false, true, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|a, _: &UndoTyping, w, cx| a.history_step(true, w, cx)))
+            .on_action(cx.listener(|a, _: &RedoTyping, w, cx| a.history_step(false, w, cx)))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -857,7 +830,7 @@ impl Render for TextInput {
                         position: event.position,
                         focus: this.focus_handle.clone(),
                         multiline: false,
-                        editor: false,
+                        history: None,
                         can_copy: !this.selected_range.is_empty() && !this.masked,
                         has_content: !this.content.is_empty(),
                     });

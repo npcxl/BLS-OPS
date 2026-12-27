@@ -135,6 +135,11 @@ impl Icon {
                 rotation: 0.22 * sway,
                 ..grow(0.11 * lift)
             },
+            (Cut | Paste | SelectAll, 1) => grow(0.12 * lift),
+            (Unpin, _) => slide(0., -1.5 * lift),
+            (Check, _) => grow(0.15 * lift),
+            (Undo, _) => slide(-2. * lift, 0.),
+            (Redo, _) => slide(2. * lift, 0.),
             (Back, _) => slide(-2. * lift, 0.),
             (Forward, _) => slide(2. * lift, 0.),
             (Lock | FolderOpen | Git | Info, 1) => slide(0., -1.5 * lift),

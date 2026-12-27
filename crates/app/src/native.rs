@@ -64,7 +64,9 @@ impl Native {
 }
 impl DesktopApp {
     pub(crate) fn sync_native(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let target = self.file_target();
+        // An SSH transition invalidates live controls in invalidate_samples, not
+        // the row selected in the conversation. Preserve it for the reconnect.
+        let target = self.chat.current_session.zip(self.selected_server);
         if self.workspace.service_owner != target {
             self.workspace.service_owner = target;
             self.reset_service_filters(cx);

@@ -81,6 +81,11 @@ fn redis_command(text: &str) -> Result<redis::Cmd> {
             "TYPE" | "TTL" | "PTTL" | "STRLEN" | "LLEN" | "HLEN" | "SCARD" | "ZCARD" | "EXISTS" =>
                 args.len() == 1,
             "INFO" => args.len() <= 1,
+            "SCAN" =>
+                args.len() == 3
+                    && args[0].parse::<u64>().is_ok()
+                    && args[1].eq_ignore_ascii_case("COUNT")
+                    && args[2] == "50",
             "GETRANGE" =>
                 args.len() == 3 && args[1] == "0" && args[2].parse::<u16>().is_ok_and(|n| n <= 4095),
             _ => false,
@@ -262,6 +267,37 @@ impl Request {
             .get_multiplexed_async_connection()
             .await
             .context("Redis 连接失败")?;
+        if self
+            .query
+            .split_whitespace()
+            .next()
+            .is_some_and(|op| op.eq_ignore_ascii_case("SCAN"))
+        {
+            let (cursor, keys): (u64, Vec<Vec<u8>>) = cmd.query_async(&mut conn).await?;
+            let mut table = Table {
+                headers: vec!["Key".into()],
+                cursor: (cursor != 0).then_some(cursor),
+                ..Default::default()
+            };
+            let mut bytes = 0;
+            for key in keys {
+                let Ok(key) = String::from_utf8(key) else {
+                    table.partial = true;
+                    continue;
+                };
+                if key.is_empty()
+                    || key.len() > 4096
+                    || key.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    table.partial = true;
+                    continue;
+                }
+                if !bounded(&mut table, &mut bytes, std::iter::once(key)) {
+                    break;
+                }
+            }
+            return Ok(table);
+        }
         let value: redis::Value = cmd.query_async(&mut conn).await?;
         let text = match value {
             redis::Value::BulkString(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -302,6 +338,9 @@ mod tests {
         assert!(redis_command("DEL demo").is_err());
         assert!(redis_command("GETRANGE data 0 -1").is_err());
         assert!(redis_command("TTL demo").is_ok());
+        assert!(redis_command("SCAN 82 COUNT 50").is_ok());
+        assert!(redis_command("SCAN 0 COUNT 500000").is_err());
+        assert!(redis_command("SCAN 0 MATCH *").is_err());
     }
     #[test]
     fn result_bounds() {

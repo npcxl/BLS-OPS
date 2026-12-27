@@ -1,0 +1,319 @@
+//! Windows keeps one live GPUI window per Work data directory, including
+//! while hidden. Native menu callbacks only enqueue commands for that window.
+use crate::gpui_app::DesktopApp;
+use anyhow::{Context as _, Result};
+use gpui::{Context, Window};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rust_ops_ui::theme::Language;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
+use winsafe::{self as win, co, guard::CloseHandleGuard, HEVENT, HWND};
+
+pub(crate) struct Instance(CloseHandleGuard<HEVENT>);
+impl Instance {
+    // This must run before importing sessions or starting the scheduler.
+    pub fn acquire(data: &Path) -> Result<Option<Self>> {
+        use std::os::windows::ffi::OsStrExt;
+        let canonical = data.canonicalize()?;
+        let mut hash = Sha256::new();
+        for word in canonical.as_os_str().encode_wide() {
+            hash.update(word.to_le_bytes());
+        }
+        let name = format!(r"Local\BLS-OPS.Work.{:x}", hash.finalize());
+        win::SetLastError(co::ERROR::SUCCESS);
+        let event = HEVENT::CreateEvent(None, false, false, Some(&name))
+            .context("创建 Work 窗口事件失败")?;
+        if win::GetLastError() == co::ERROR::ALREADY_EXISTS {
+            event.SetEvent().context("唤回 Work 窗口失败")?;
+            return Ok(None);
+        }
+        Ok(Some(Self(event)))
+    }
+    fn requested(&self) -> bool {
+        matches!(self.0.WaitForSingleObject(Some(0)), Ok(co::WAIT::OBJECT_0))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Show,
+    Exit,
+}
+
+fn click(event: &TrayIconEvent) -> Option<Command> {
+    match event {
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } => Some(Command::Show),
+        _ => None,
+    }
+}
+
+const OPEN: &str = "work.tray.open";
+const QUIT: &str = "work.tray.quit";
+fn menu_command(event: &MenuEvent) -> Option<Command> {
+    match event.id.0.as_str() {
+        OPEN => Some(Command::Show),
+        QUIT => Some(Command::Exit),
+        _ => None,
+    }
+}
+
+struct IconMenu {
+    icon: TrayIcon,
+    open: MenuItem,
+    quit: MenuItem,
+    language: Language,
+}
+const TIP: &str = "BLS-OPS · Work";
+impl IconMenu {
+    fn create(language: Language, tx: async_channel::Sender<Command>) -> Result<Self> {
+        let open = MenuItem::with_id(
+            OPEN,
+            language.pick("打开 BLS-OPS", "Open BLS-OPS"),
+            true,
+            None,
+        );
+        let quit = MenuItem::with_id(
+            QUIT,
+            language.pick("退出 BLS-OPS", "Quit BLS-OPS"),
+            true,
+            None,
+        );
+        let menu = Menu::with_items(&[&open, &PredefinedMenuItem::separator(), &quit])?;
+        // Resource 1 is shared with the main window (assets/windows.rc).
+        let icon = TrayIconBuilder::new()
+            .with_icon(Icon::from_resource(1, None)?)
+            .with_tooltip(TIP)
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .with_menu_on_right_click(true)
+            .build()?;
+        let id = icon.id().clone();
+        let icons = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if event.id() == &id {
+                if let Some(command) = click(&event) {
+                    let _ = icons.try_send(command);
+                }
+            }
+        }));
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            if let Some(command) = menu_command(&event) {
+                let _ = tx.try_send(command);
+            }
+        }));
+        Ok(Self {
+            icon,
+            open,
+            quit,
+            language,
+        })
+    }
+    fn localize(&mut self, l: Language) {
+        if l != self.language {
+            self.open.set_text(l.pick("打开 BLS-OPS", "Open BLS-OPS"));
+            self.quit.set_text(l.pick("退出 BLS-OPS", "Quit BLS-OPS"));
+            self.language = l;
+        }
+    }
+}
+
+// Match the GPUI HWND exactly, even when another process has focus or
+// a WebView is active. The title is not a unique window identifier.
+fn native_window(window: &Window) -> Option<HWND> {
+    let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        return None;
+    };
+    let mut found = None;
+    win::EnumThreadWindows(win::GetCurrentThreadId(), |hwnd| {
+        if hwnd.ptr() as isize == raw.hwnd.get() {
+            found = Some(hwnd);
+        }
+        true
+    })
+    .ok()?;
+    found
+}
+
+fn restore(window: &mut Window) {
+    if let Some(hwnd) = native_window(window) {
+        let cmd = if hwnd.IsIconic() {
+            co::SW::RESTORE
+        } else {
+            co::SW::SHOW
+        };
+        if let Err(err) = hwnd.ShowWindowAsync(cmd) {
+            log::warn!("恢复 Work 窗口失败 {err}");
+        }
+    }
+    window.activate_window();
+    window.refresh();
+}
+
+pub(crate) struct Tray {
+    instance: Instance,
+    menu: Option<IconMenu>,
+    tx: async_channel::Sender<Command>,
+}
+
+impl DesktopApp {
+    pub(crate) fn attach_tray(
+        &mut self,
+        instance: Instance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (tx, rx) = async_channel::unbounded();
+        let menu = IconMenu::create(self.lang(), tx.clone())
+            .map_err(|err| log::warn!("托盘初始化失败 {err}"))
+            .ok();
+        self.tray = Some(Tray { instance, menu, tx });
+        let weak = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                while let Ok(command) = rx.recv().await {
+                    if cx
+                        .update(|window, cx| {
+                            let _ = weak.update(cx, |app, cx| {
+                                if app.exit_prepared {
+                                    return;
+                                }
+                                match command {
+                                    Command::Show => {
+                                        restore(window);
+                                        app.set_work_hidden(false, cx);
+                                    }
+                                    Command::Exit => {
+                                        if app.workspace.editors.has_drafts(None, None) {
+                                            restore(window);
+                                            app.set_work_hidden(false, cx);
+                                        }
+                                        if app.can_close_window(window, cx) {
+                                            window.remove_window();
+                                        }
+                                    }
+                                }
+                            });
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+    }
+    // Reuse the existing Work heartbeat. No new polling thread or scheduler.
+    pub(crate) fn poll_tray(&mut self) {
+        let lang = self.lang();
+        if let Some(tray) = &mut self.tray {
+            if tray.instance.requested() {
+                let _ = tray.tx.try_send(Command::Show);
+            }
+            if let Some(menu) = &mut tray.menu {
+                menu.localize(lang);
+            }
+        }
+    }
+
+    pub(crate) fn close_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Shell registration can fail while Explorer is restarting. Verify the
+        // icon before hiding, otherwise the user could lose the only exit path.
+        let ready = self
+            .tray
+            .as_ref()
+            .and_then(|tray| tray.menu.as_ref())
+            .is_some_and(|menu| menu.icon.set_tooltip(Some(TIP)).is_ok());
+        if ready && native_window(window).is_some_and(|h| h.ShowWindowAsync(co::SW::HIDE).is_ok()) {
+            self.set_work_hidden(true, cx);
+            self.config.window =
+                crate::platform::restore_state(window.window_bounds(), &self.config.window);
+            self.persist_config();
+            log::info!("Work 主窗口已隐藏到系统托盘");
+            return false;
+        }
+        let l = self.lang();
+        let choice = window.prompt(
+            gpui::PromptLevel::Warning,
+            l.pick("系统托盘暂不可用", "The system tray is unavailable"),
+            Some(l.pick(
+                "可以最小化窗口保持后台运行，或退出应用。",
+                "Minimize to keep working in the background or quit.",
+            )),
+            &[
+                gpui::PromptButton::Cancel(l.pick("最小化", "Minimize").into()),
+                gpui::PromptButton::Other(l.pick("退出 BLS-OPS", "Quit BLS-OPS").into()),
+            ],
+            cx,
+        );
+        let weak = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let quit = matches!(choice.await, Ok(1));
+                let _ = cx.update(|window, cx| {
+                    if quit {
+                        let _ = weak.update(cx, |app, cx| {
+                            if app.can_close_window(window, cx) {
+                                window.remove_window();
+                            }
+                        });
+                    } else {
+                        window.minimize_window();
+                    }
+                });
+            })
+            .detach();
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_explicit_quit_menu_event_exits() {
+        let action = |name: &str| menu_command(&MenuEvent { id: name.into() });
+        assert_eq!(action(OPEN), Some(Command::Show));
+        assert_eq!(action(QUIT), Some(Command::Exit));
+        assert_eq!(action("unrelated"), None);
+        let press = |button, button_state| {
+            click(&TrayIconEvent::Click {
+                button,
+                button_state,
+                id: Default::default(),
+                position: Default::default(),
+                rect: tray_icon::Rect {
+                    size: Default::default(),
+                    position: Default::default(),
+                },
+            })
+        };
+        assert_eq!(
+            press(MouseButton::Left, MouseButtonState::Up),
+            Some(Command::Show)
+        );
+        assert_eq!(press(MouseButton::Left, MouseButtonState::Down), None);
+        assert_eq!(press(MouseButton::Right, MouseButtonState::Up), None);
+    }
+    #[test]
+    fn launch_signals_only_an_existing_instance_of_the_same_profile() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let first = Instance::acquire(a.path()).unwrap().unwrap();
+        let other = Instance::acquire(b.path()).unwrap().unwrap();
+        assert!(!first.requested());
+        assert!(Instance::acquire(&a.path().join(".")).unwrap().is_none());
+        assert!(first.requested());
+        assert!(!first.requested());
+        assert!(!other.requested());
+        drop(first);
+        assert!(Instance::acquire(a.path()).unwrap().is_some());
+    }
+}

@@ -1,5 +1,6 @@
 //! Rust-OPS native GPUI design system: theme, widgets, inputs and Markdown.
 
+mod editing;
 pub mod icons;
 pub mod markdown;
 pub mod markdown_gpui;

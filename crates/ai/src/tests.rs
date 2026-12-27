@@ -88,6 +88,7 @@ fn sse_lines_decode_utf8_chunks_errors_and_usage() {
         usage_state.usage,
         Some(TokenUsage {
             prompt_tokens: 10,
+            cached_tokens: None,
             completion_tokens: 5,
             total_tokens: 15,
         })
@@ -274,4 +275,19 @@ async fn cancelled_chat_returns_cancelled_error() {
         .chat_stream(vec![ChatTurn::new("user", "hi")], &cancel, |_| {})
         .await;
     assert_eq!(result, Err(AiError::Cancelled));
+}
+
+#[test]
+fn cache_hits_are_a_subset_of_input() {
+    let usage = parse_usage(
+        &serde_json::json!({"prompt_tokens":48,"prompt_tokens_details":{"cached_tokens":32}}),
+    )
+    .unwrap();
+    assert_eq!((usage.prompt_tokens, usage.cached_tokens), (48, Some(32)));
+    assert_eq!(
+        parse_usage(&serde_json::json!({"prompt_tokens":12,"prompt_cache_hit_tokens":40}))
+            .unwrap()
+            .cached_tokens,
+        None
+    );
 }

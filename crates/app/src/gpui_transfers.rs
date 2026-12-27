@@ -40,7 +40,7 @@ impl Transfers {
         let rename = cx.new(field);
         cx.subscribe(&query, |app, _, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Changed) {
-                app.workspace.files.page = 0;
+                app.workspace.files.select_location(None);
                 cx.notify();
             }
         })

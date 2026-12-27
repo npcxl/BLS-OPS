@@ -239,6 +239,9 @@ impl Stream {
             let (prompt_tokens, completion_tokens) =
                 (count("input_tokens"), count("output_tokens"));
             TokenUsage {
+                cached_tokens: response["usage"]["input_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .filter(|n| *n <= prompt_tokens),
                 prompt_tokens,
                 completion_tokens,
                 total_tokens: count("total_tokens")

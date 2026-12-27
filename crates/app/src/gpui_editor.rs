@@ -38,10 +38,15 @@ struct Tab {
     review: Option<Review>,
     conflict: Option<RemoteFileContent>,
     error: Option<String>,
-    backup: Option<String>,
+    backup: Option<Backup>,
 }
 
+struct Backup {
+    path: String,
+    hash: String,
+}
 struct Review {
+    restore: bool,
     bytes: String,
     rows: Vec<DiffLine>,
     additions: u32,
@@ -90,6 +95,7 @@ fn compare(before: &str, bytes: String) -> Result<Review, String> {
         return Err(diff.note.unwrap_or_else(|| "Diff too large".into()));
     }
     Ok(Review {
+        restore: false,
         newline_changed: before.ends_with('\n') != bytes.ends_with('\n'),
         bytes,
         rows: diff.hunks.into_iter().flat_map(|h| h.lines).collect(),
@@ -150,6 +156,14 @@ impl EditorBook {
 }
 
 impl Tab {
+    fn can_restore(&self) -> bool {
+        self.backup.is_some()
+            && !self.busy
+            && !self.dirty
+            && !self.discard
+            && self.review.is_none()
+            && self.conflict.is_none()
+    }
     fn original(&self) -> &str {
         self.base.content.as_deref().unwrap_or_default()
     }
@@ -257,25 +271,7 @@ impl DesktopApp {
         } else {
             book.serial += 1;
             let id = book.serial;
-            let input =
-                cx.new(|cx| TextArea::file_editor(editable(text), p.fg.into(), p.text(13.), cx));
-            cx.subscribe(&input, move |app, _, event: &TextInputEvent, cx| {
-                let Some(tab) = app.workspace.editors.tab(id) else {
-                    return;
-                };
-                match event {
-                    TextInputEvent::Changed => {
-                        tab.dirty = tab.original() != tab.text(cx);
-                        tab.revision = tab.revision.wrapping_add(1);
-                        tab.review = None;
-                        tab.discard = false;
-                        tab.error = None;
-                        cx.notify();
-                    }
-                    TextInputEvent::Submit => app.review_editor(id, cx),
-                }
-            })
-            .detach();
+            let input = Self::new_editor_input(id, text, &p, cx);
             book.tabs.push(Tab {
                 id,
                 target,
@@ -296,6 +292,92 @@ impl DesktopApp {
         };
         book.active.insert(target, id);
         self.workspace.files.preview = None;
+        cx.notify();
+    }
+
+    fn new_editor_input(
+        id: u64,
+        text: &str,
+        p: &rust_ops_ui::theme::OpsPalette,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextArea> {
+        let input =
+            cx.new(|cx| TextArea::file_editor(editable(text), p.fg.into(), p.text(13.), cx));
+        cx.subscribe(&input, move |app, _, event: &TextInputEvent, cx| {
+            let Some(tab) = app.workspace.editors.tab(id) else {
+                return;
+            };
+            match event {
+                TextInputEvent::Changed => {
+                    tab.dirty = tab.original() != tab.text(cx);
+                    tab.revision = tab.revision.wrapping_add(1);
+                    tab.review = None;
+                    tab.discard = false;
+                    tab.error = None;
+                    cx.notify();
+                }
+                TextInputEvent::Submit => app.review_editor(id, cx),
+            }
+        })
+        .detach();
+        input
+    }
+    fn preview_restore(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(target) = self.file_target() else {
+            return;
+        };
+        let Some(rt) = self.runtime.handle() else {
+            self.notify_error("后台服务不可用");
+            return;
+        };
+        let Some(tab) = self.workspace.editors.tab(id) else {
+            return;
+        };
+        if tab.target != target || !tab.can_restore() || tab.text(cx) != tab.original() {
+            return;
+        }
+        let Some(backup) = &tab.backup else { return };
+        let path = backup.path.clone();
+        let hash = backup.hash.clone();
+        let before = tab.original().to_owned();
+        let version = tab.revision;
+        let folder = tab.folder.clone();
+        tab.busy = true;
+        tab.error = None;
+        self.workspace.files.cancel_file_open();
+        self.workspace.editors.active.insert(target, id);
+        self.show_inspector(crate::gpui_app::AuxTab::Files, cx);
+        let task = rt.spawn(async move {
+            let bytes = folder
+                .read_edit_backup(&path, &hash)
+                .await
+                .map_err(|e| redact_str(&format!("{e:#}")))?;
+            if before == bytes {
+                return Err("备份与当前内容一致，无需恢复。".into());
+            }
+            let mut review = compare(&before, bytes)?;
+            review.restore = true;
+            Ok::<_, String>(review)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err("备份读取中断，未写入。".into()));
+            let _ = this.update(cx, |app, cx| {
+                let Some(tab) = app.workspace.editors.tab(id) else {
+                    return;
+                };
+                tab.busy = false;
+                if tab.revision == version && tab.target == target && tab.can_restore() {
+                    match result {
+                        Ok(review) => tab.review = Some(review),
+                        Err(e) => tab.error = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -342,6 +424,13 @@ impl DesktopApp {
             ));
             return;
         };
+        if self.access() == rust_ops_agent::PermissionMode::ReadOnly {
+            self.notify_error(self.lang().pick(
+                "当前为只读，未修改远程文件。",
+                "Read-only mode. The remote file was not changed.",
+            ));
+            return;
+        }
         let book = &mut self.workspace.editors;
         if book.active.get(&target) != Some(&id) {
             return;
@@ -350,9 +439,16 @@ impl DesktopApp {
         let Some(review) = tab.review.as_ref() else {
             return;
         };
-        if tab.busy || tab.conflict.is_some() || tab.text(cx) != review.bytes {
+        let restore = review.restore;
+        let valid = if restore {
+            !tab.dirty && tab.backup.is_some() && tab.text(cx) == tab.original()
+        } else {
+            tab.text(cx) == review.bytes
+        };
+        if tab.target != target || tab.busy || tab.conflict.is_some() || !valid {
             return;
         }
+        let revision = tab.revision;
         let text = review.bytes.clone();
         let folder = tab.folder.clone();
         let name = tab.name.clone();
@@ -388,12 +484,17 @@ impl DesktopApp {
             let result=rx.await.unwrap_or_else(|_|Err("保存结果未确认 / Save unverified".into()));
             let _=this.update(cx,|app,cx|{
                 let current=app.file_target();
+                let p=app.palette();
                 let Some(tab)=app.workspace.editors.tab(id) else{return};
                 tab.busy=false;
                 tab.review=None;
                 match result {
                     Ok(EditResult::Saved{file,backup})=>{
-                        tab.backup=Some(backup);
+                        tab.backup=Some(Backup{path:backup,hash:tab.base.version.sha256.clone()});
+                        if restore && tab.revision==revision {
+                            tab.input=Self::new_editor_input(id,file.content.as_deref().unwrap_or_default(),&p,cx);
+                            tab.revision=tab.revision.wrapping_add(1);
+                        }
                         tab.base=file;
                         tab.dirty=tab.text(cx)!=tab.original();
                         let files=&mut app.workspace.files;

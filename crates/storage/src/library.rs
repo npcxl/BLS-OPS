@@ -5,6 +5,8 @@ use rusqlite::params;
 
 #[derive(Clone, Debug)]
 pub struct Memory {
+    pub server_id: Option<String>,
+    pub from_chat: bool,
     pub id: String,
     pub title: String,
     pub content: String,
@@ -12,6 +14,10 @@ pub struct Memory {
 }
 
 pub enum MemoryAction {
+    Remember {
+        server: Option<String>,
+        content: String,
+    },
     List,
     Save {
         existing: Option<(String, i64)>,
@@ -46,7 +52,20 @@ impl Store {
                 content TEXT NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL, title TEXT NOT NULL DEFAULT ''
             )")?;
         }
+        let mut from_chat = None;
+        let action = match action {
+            MemoryAction::Remember { server, content } => {
+                from_chat = Some(server);
+                MemoryAction::Save {
+                    existing: None,
+                    title: content.chars().take(32).collect(),
+                    content,
+                }
+            }
+            other => other,
+        };
         match action {
+            MemoryAction::Remember { .. } => unreachable!(),
             MemoryAction::List => {}
             MemoryAction::Save {
                 existing,
@@ -85,7 +104,18 @@ impl Store {
                 );
                 if let Some((id, updated)) = existing {
                     ensure!(tx.execute("UPDATE extreme_memories SET title=?1,content=?2,updated_at=max(updated_at+1,?3)
-                        WHERE id=?4 AND scope='global' AND source='user' AND updated_at=?5",params![title,content,Self::now(),id,updated])?==1,"changed");
+                        WHERE id=?4 AND ((scope='global' AND source='user') OR source='work_chat') AND updated_at=?5",params![title,content,Self::now(),id,updated])?==1,"changed");
+                } else if let Some(server) = from_chat {
+                    let scope = if server.is_some() { "server" } else { "global" };
+                    let changed = tx.execute(
+                        "UPDATE extreme_memories SET updated_at=max(updated_at+1,?1)
+                       WHERE source='work_chat' AND scope=?2 AND server_id IS ?3 AND content=?4",
+                        params![Self::now(), scope, server, content],
+                    )?;
+                    if changed == 0 {
+                        tx.execute("INSERT INTO extreme_memories(id,scope,server_id,title,content,source,updated_at)
+                            VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4,'work_chat',?5)",params![scope,server,title,content,Self::now()])?;
+                    }
                 } else {
                     tx.execute(
                         "INSERT INTO extreme_memories(id,scope,title,content,source,updated_at)
@@ -95,14 +125,16 @@ impl Store {
                 }
             }
             MemoryAction::Delete(id, updated) => {
-                ensure!(tx.execute("DELETE FROM extreme_memories WHERE scope='global' AND source='user' AND id=?1 AND updated_at=?2",params![id,updated])?==1,"changed");
+                ensure!(tx.execute("DELETE FROM extreme_memories WHERE ((scope='global' AND source='user') OR source='work_chat') AND id=?1 AND updated_at=?2",params![id,updated])?==1,"changed");
             }
         }
         let rows = {
-            let mut stmt=tx.prepare("SELECT id,title,content,updated_at FROM extreme_memories WHERE scope='global' AND source='user' ORDER BY updated_at DESC,id LIMIT 2000")?;
+            let mut stmt=tx.prepare("SELECT id,title,content,updated_at,server_id,source FROM extreme_memories WHERE (scope='global' AND source='user') OR source='work_chat' ORDER BY updated_at DESC,id LIMIT 2000")?;
             let result = stmt
                 .query_map([], |r| {
                     Ok(Memory {
+                        server_id: r.get(4)?,
+                        from_chat: r.get::<_, String>(5)? == "work_chat",
                         id: r.get(0)?,
                         title: r.get(1)?,
                         content: r.get(2)?,
@@ -114,6 +146,17 @@ impl Store {
         };
         tx.commit()?;
         Ok(rows)
+    }
+
+    /// Only notes explicitly requested in chat are eligible for automatic recall.
+    pub fn chat_notes(&self, server: Option<&str>) -> Result<Vec<String>> {
+        let db = self.open()?;
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='extreme_memories')",[],|r|r.get::<_,bool>(0))? {return Ok(vec![])}
+        let mut stmt=db.prepare("SELECT content FROM extreme_memories WHERE source='work_chat'
+            AND workspace_id IS NULL AND ((scope='server' AND server_id=?1) OR (scope='global' AND server_id IS NULL))
+            AND length(content) BETWEEN 1 AND 800 ORDER BY (scope='server') DESC, updated_at DESC LIMIT 100")?;
+        let rows = stmt.query_map([server], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn mcp_summaries(&self) -> Result<Vec<ConnectionSummary>> {
@@ -181,4 +224,37 @@ mod tests {
             })
             .is_err());
     }
+}
+
+#[test]
+fn chat_notes_are_scoped_persistent_and_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().join("memory.db"));
+    db.init().unwrap();
+    for _ in 0..2 {
+        db.user_memories(MemoryAction::Remember {
+            server: Some("one".into()),
+            content: "Ops 更新方式为 Git".into(),
+        })
+        .unwrap();
+    }
+    db.user_memories(MemoryAction::Save {
+        existing: None,
+        title: "Ops".into(),
+        content: "manual".into(),
+    })
+    .unwrap();
+    let db = Store::new(dir.path().join("memory.db"));
+    assert_eq!(db.chat_notes(Some("one")).unwrap(), ["Ops 更新方式为 Git"]);
+    assert!(db.chat_notes(Some("two")).unwrap().is_empty());
+    assert!(db.chat_notes(None).unwrap().is_empty());
+    let note = db
+        .user_memories(MemoryAction::List)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.from_chat)
+        .unwrap();
+    db.user_memories(MemoryAction::Delete(note.id, note.updated))
+        .unwrap();
+    assert!(db.chat_notes(Some("one")).unwrap().is_empty());
 }

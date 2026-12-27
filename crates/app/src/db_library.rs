@@ -14,8 +14,8 @@ pub(crate) struct Profile {
     port: u16,
     database: String,
     user: String,
-    path: Option<PathBuf>,
-    protected: bool,
+    pub(super) path: Option<PathBuf>,
+    pub(super) protected: bool,
     #[serde(default)]
     work_name: Option<String>,
 }
@@ -87,6 +87,22 @@ impl Profile {
             protected: !r.password.is_empty(),
             work_name: None,
         })
+    }
+    pub(super) fn engine(&self) -> Engine {
+        self.engine
+    }
+    pub(super) fn readonly_request(&self, query: String) -> Result<Request> {
+        let mut request = Request {
+            kind: self.engine,
+            host: self.host.clone(),
+            port: self.port,
+            db: self.database.clone(),
+            user: self.user.clone(),
+            password: String::new(),
+            query,
+        };
+        self.resolve(&mut request)?;
+        Ok(request)
     }
     fn matches(&self, r: &Request) -> bool {
         self.engine == r.kind
@@ -279,15 +295,6 @@ impl DesktopApp {
             });
         d.saved_sql.truncate(8);
     }
-    pub(super) fn query_schema(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let sql=match self.workspace.native.data.sql.kind{
-            Engine::SQLite=>Engine::SQLite.sample(),
-            Engine::MySQL=>"SHOW FULL TABLES",
-            Engine::Postgres=>"SELECT table_schema, table_name, table_type FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2",
-            Engine::Redis=>"INFO keyspace",
-        };
-        self.query_sql(sql.into(), w, cx)
-    }
     pub(super) fn export_sql(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
             self.notify_error("找不到下载目录");
@@ -354,7 +361,7 @@ impl DesktopApp {
     }
     fn save_profile(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let d = &self.workspace.native.data.sql;
-        if d.library.busy || d.querying {
+        if d.library.busy || d.pending.is_some() {
             return;
         }
         let key = d.key;
@@ -404,7 +411,7 @@ impl DesktopApp {
     }
     pub(super) fn use_profile(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         let d = &self.workspace.native.data.sql;
-        if d.querying || d.library.busy {
+        if d.pending.is_some() || d.library.busy {
             return;
         }
         let Some(p) = self
@@ -432,6 +439,7 @@ impl DesktopApp {
         }
         d.library.open = false;
         d.library.selected = Some(id);
+        d.browser = None;
         d.library.restore = None;
         d.library.removing = None;
         d.table = Table::default();

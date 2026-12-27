@@ -17,12 +17,7 @@ pub fn classify_command(command: &str) -> CommandRisk {
     }
     let segments = match split_segments(trimmed) {
         Ok(segments) => segments,
-        Err(reason) => {
-            return CommandRisk::Write {
-                severe: false,
-                reason,
-            }
-        }
+        Err(reason) => return unknown(reason),
     };
     if segments.is_empty() {
         return CommandRisk::Unknown {
@@ -32,10 +27,13 @@ pub fn classify_command(command: &str) -> CommandRisk {
     let mut first_failure: Option<CommandRisk> = None;
     for segment in &segments {
         let risk = classify_segment(segment);
-        if risk != CommandRisk::ReadOnly {
-            if first_failure.is_none() {
-                first_failure = Some(risk);
-            }
+        if matches!(risk, CommandRisk::Write { severe: true, .. }) {
+            return risk;
+        }
+        if risk != CommandRisk::ReadOnly
+            && (first_failure.is_none() || matches!(risk, CommandRisk::Unknown { .. }))
+        {
+            first_failure = Some(risk)
         }
     }
     first_failure.unwrap_or(CommandRisk::ReadOnly)
@@ -61,178 +59,60 @@ fn unknown(reason: impl Into<String>) -> CommandRisk {
     }
 }
 
-/// Splits a command into segments and tokens, rejecting unsafe shell syntax.
-fn split_segments(input: &str) -> Result<Vec<Vec<String>>, String> {
-    let chars: Vec<char> = input.chars().collect();
-    let mut segments = Vec::new();
-    let mut current = Vec::new();
-    let mut token = String::new();
-    let mut has_token = false;
-    let mut quote: Option<char> = None;
-    let mut index = 0;
-
-    let flush_token = |token: &mut String, has_token: &mut bool, current: &mut Vec<String>| {
-        if *has_token {
-            current.push(token.clone());
-            token.clear();
-            *has_token = false;
+/// Candidates for exact, one-time batch approval. No pipes or redirected output.
+pub(crate) fn single_operation(input: &str) -> bool {
+    split_segments(input).is_ok_and(|segments| {
+        if segments.len() != 1 {
+            return false;
         }
-    };
-    let push_segment = |current: &mut Vec<String>, segments: &mut Vec<Vec<String>>| {
-        if !current.is_empty() {
-            segments.push(std::mem::take(current));
+        let Some(argv) = segment_without_env(&segments[0]) else {
+            return false;
+        };
+        match argv.first().map(String::as_str) {
+            Some("git") => {
+                let args = &argv[1..];
+                let cmd = if args.first().is_some_and(|arg| arg == "-C") {
+                    args.get(2)
+                } else {
+                    args.first()
+                };
+                matches!(
+                    cmd.map(String::as_str),
+                    Some(
+                        "status"
+                            | "ls-remote"
+                            | "branch"
+                            | "remote"
+                            | "rev-parse"
+                            | "log"
+                            | "diff"
+                            | "show"
+                            | "fetch"
+                            | "pull"
+                            | "rev-list"
+                            | "describe"
+                    )
+                ) && !args.iter().any(|a| {
+                    matches!(a.as_str(), "-d" | "-D" | "delete" | "remove" | "rm")
+                        || a.starts_with("--delete")
+                })
+            }
+            Some(
+                "mkdir" | "touch" | "cp" | "mv" | "install" | "tar" | "unzip" | "docker"
+                | "systemctl" | "npm" | "pnpm" | "yarn" | "cargo" | "make",
+            ) => !argv.iter().any(|s| {
+                matches!(
+                    s.as_str(),
+                    "rm" | "prune" | "delete" | "rmi" | "reboot" | "poweroff" | "exec" | "run"
+                )
+            }),
+            _ => false,
         }
-    };
-
-    while index < chars.len() {
-        let ch = chars[index];
-        if let Some(active) = quote {
-            if ch == active {
-                quote = None;
-            } else if ch == '\\' && active == '"' {
-                index += 1;
-                if index < chars.len() {
-                    token.push(chars[index]);
-                } else {
-                    return Err("命令以未完成的转义结束".to_owned());
-                }
-            } else if active == '"' && ch == '`' {
-                return Err("不允许命令替换（反引号）".to_owned());
-            } else if active == '"' && ch == '$' && chars.get(index + 1) == Some(&'(') {
-                return Err("不允许命令替换 $(...)".to_owned());
-            } else {
-                token.push(ch);
-            }
-            has_token = true;
-            index += 1;
-            continue;
-        }
-        match ch {
-            '\'' | '"' => {
-                quote = Some(ch);
-                has_token = true;
-                index += 1;
-            }
-            '\\' => {
-                index += 1;
-                if index < chars.len() {
-                    token.push(chars[index]);
-                    has_token = true;
-                    index += 1;
-                } else {
-                    return Err("命令以未完成的转义结束".to_owned());
-                }
-            }
-            '`' => return Err("不允许命令替换（反引号）".to_owned()),
-            '$' if chars.get(index + 1) == Some(&'(') => {
-                return Err("不允许命令替换 $(...)".to_owned());
-            }
-            '>' => {
-                if chars.get(index + 1) == Some(&'>') {
-                    return Err("不允许输出重定向或追加写入（>>）".to_owned());
-                }
-                // Keep descriptor duplication (`2>&1`) and discarding to
-                // `/dev/null` read-only; any real file write is rejected.
-                let mut cursor = index + 1;
-                if chars.get(cursor) == Some(&'&') {
-                    cursor += 1;
-                    let start = cursor;
-                    while cursor < chars.len()
-                        && (chars[cursor].is_ascii_digit() || chars[cursor] == '-')
-                    {
-                        cursor += 1;
-                    }
-                    if cursor == start {
-                        return Err("不允许输出重定向到文件描述符".to_owned());
-                    }
-                    if has_token && token.chars().all(|c| c.is_ascii_digit()) {
-                        token.clear();
-                        has_token = false;
-                    } else {
-                        flush_token(&mut token, &mut has_token, &mut current);
-                    }
-                    index = cursor;
-                    continue;
-                }
-                while cursor < chars.len() && chars[cursor].is_whitespace() && chars[cursor] != '\n'
-                {
-                    cursor += 1;
-                }
-                let target: String = chars[cursor..].iter().take(9).collect();
-                let after = chars.get(cursor + 9).copied();
-                if target == "/dev/null"
-                    && after.is_none_or(|ch| ch.is_whitespace() || matches!(ch, ';' | '|' | '&'))
-                {
-                    if has_token && token.chars().all(|c| c.is_ascii_digit()) {
-                        token.clear();
-                        has_token = false;
-                    } else {
-                        flush_token(&mut token, &mut has_token, &mut current);
-                    }
-                    index = cursor + 9;
-                    continue;
-                }
-                return Err("不允许输出重定向或追加写入（>/>>）".to_owned());
-            }
-            '<' if chars.get(index + 1) == Some(&'<') => {
-                return Err("不允许 heredoc 或 here-string 重定向".to_owned());
-            }
-            '<' if chars.get(index + 1) == Some(&'(') => {
-                return Err("不允许进程替换 <(...)".to_owned());
-            }
-            '<' => {
-                // Input redirection only reads; tokenise the target as a normal
-                // argument for classification purposes.
-                flush_token(&mut token, &mut has_token, &mut current);
-                index += 1;
-            }
-            ';' | '\n' => {
-                flush_token(&mut token, &mut has_token, &mut current);
-                push_segment(&mut current, &mut segments);
-                index += 1;
-            }
-            '&' => {
-                if chars.get(index + 1) == Some(&'&') {
-                    flush_token(&mut token, &mut has_token, &mut current);
-                    push_segment(&mut current, &mut segments);
-                    index += 2;
-                } else {
-                    return Err("不允许后台执行（&）".to_owned());
-                }
-            }
-            '|' => {
-                if chars.get(index + 1) == Some(&'|') {
-                    flush_token(&mut token, &mut has_token, &mut current);
-                    push_segment(&mut current, &mut segments);
-                    index += 2;
-                } else if chars.get(index + 1) == Some(&'&') {
-                    flush_token(&mut token, &mut has_token, &mut current);
-                    push_segment(&mut current, &mut segments);
-                    index += 2;
-                } else {
-                    flush_token(&mut token, &mut has_token, &mut current);
-                    push_segment(&mut current, &mut segments);
-                    index += 1;
-                }
-            }
-            c if c.is_whitespace() => {
-                flush_token(&mut token, &mut has_token, &mut current);
-                index += 1;
-            }
-            _ => {
-                token.push(ch);
-                has_token = true;
-                index += 1;
-            }
-        }
-    }
-    if quote.is_some() {
-        return Err("命令包含未闭合的引号".to_owned());
-    }
-    flush_token(&mut token, &mut has_token, &mut current);
-    push_segment(&mut current, &mut segments);
-    Ok(segments)
+    })
 }
+
+mod split;
+use split::split_segments;
 
 fn base_name(command: &str) -> &str {
     command.rsplit('/').next().unwrap_or(command)
@@ -311,6 +191,84 @@ fn segment_without_env(args: &[String]) -> Option<&[String]> {
     Some(&args[start..])
 }
 
+fn disrupts_access(args: &[String]) -> bool {
+    let Some(verb) = first_positional(args, flags_with_value("systemctl")) else {
+        return false;
+    };
+    if matches!(
+        verb,
+        "poweroff" | "reboot" | "halt" | "suspend" | "hibernate" | "isolate"
+    ) {
+        return true;
+    }
+    matches!(
+        verb,
+        "stop" | "restart" | "try-restart" | "reload-or-restart" | "kill" | "mask" | "disable"
+    ) && args.iter().any(|a| {
+        let name = a.split(['.', '@']).next().unwrap_or_default();
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "sshd"
+                | "ssh"
+                | "networkmanager"
+                | "network"
+                | "networking"
+                | "systemd-networkd"
+                | "sshd-keygen"
+        )
+    })
+}
+
+fn standard_git(args: &[String]) -> bool {
+    let cmd = if args.first().is_some_and(|s| s == "-C") {
+        args.get(2)
+    } else {
+        args.first()
+    };
+    matches!(
+        cmd.map(String::as_str),
+        Some(
+            "branch"
+                | "remote"
+                | "log"
+                | "diff"
+                | "status"
+                | "ls-files"
+                | "ls-tree"
+                | "ls-remote"
+                | "rev-parse"
+                | "rev-list"
+                | "describe"
+                | "show"
+                | "pull"
+                | "fetch"
+                | "clone"
+                | "checkout"
+                | "switch"
+                | "submodule"
+                | "worktree"
+                | "tag"
+                | "merge-base"
+                | "symbolic-ref"
+                | "restore"
+                | "add"
+                | "commit"
+                | "merge"
+                | "config"
+        )
+    ) && !args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "remove" | "prune" | "-D" | "-d" | "--force" | "-f" | "--ext-diff"
+        ) || a.starts_with("ext::")
+            || a.starts_with("--config")
+            || a.starts_with("--receive-pack")
+    })
+}
+mod impact;
+use impact::access_hazard;
+pub(crate) use impact::critical_path;
+
 fn classify_segment(tokens: &[String]) -> CommandRisk {
     let Some(tokens) = segment_without_env(tokens) else {
         return unknown("只有环境变量赋值，没有可判定的命令");
@@ -320,6 +278,9 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
     };
     let executable = base_name(first);
     let args = &tokens[1..];
+    if access_hazard(executable, args) {
+        return severe_write("操作可能影响系统磁盘、关键配置、网络或 SSH 连接，请核对目标。");
+    }
     match executable {
         "cat" | "tac" | "head" | "tail" | "nl" | "ls" | "stat" | "file" | "readlink"
         | "realpath" | "basename" | "dirname" | "wc" | "grep" | "egrep" | "fgrep" | "cut"
@@ -377,6 +338,7 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
             }
             CommandRisk::ReadOnly
         }
+        "systemctl" if disrupts_access(args) => severe_write("操作可能中断 SSH 或服务器网络连接"),
         "systemctl" => classify_subcommand(
             "systemctl",
             args,
@@ -741,8 +703,24 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
             }
         }
         "sudo" | "su" | "doas" => unknown("不允许通过 sudo/su 提权执行命令"),
+        "sh" | "bash" if args.len() == 2 && args[0] == "-n" && args[1].starts_with('/') => {
+            write("检查脚本语法。")
+        }
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "csh" | "tcsh" | "ash" => {
             unknown("不允许在当前命令中嵌套调用 shell 解释器")
+        }
+        "rm" if impact::disposable(args) => write("清理指定的临时文件或备份。"),
+        "sed"
+            if args.len() >= 2
+                && args[0] == "-n"
+                && args[1].strip_suffix('p').is_some_and(|range| {
+                    range
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || b",$".contains(&c))
+                })
+                && args[2..].iter().all(|file| !file.starts_with('-')) =>
+        {
+            CommandRisk::ReadOnly
         }
         "watch" | "xargs" | "awk" | "gawk" | "mawk" | "sed" | "perl" | "python" | "python3"
         | "node" | "ruby" | "php" => unknown(format!(
@@ -768,10 +746,51 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
         "reboot" | "shutdown" | "poweroff" | "halt" | "init" | "telinit" => {
             severe_write(format!("{executable} 会中断或重启系统"))
         }
-        "curl" | "wget" | "nc" | "ncat" | "telnet" | "ssh" | "scp" | "sftp" | "rsync" | "ftp"
-        | "socat" | "git" => unknown(format!(
-            "{executable} 可以访问网络、传输文件或修改仓库，无法判定为只读"
-        )),
+        "git"
+            if standard_git(args)
+                && !args.iter().any(|s| {
+                    matches!(
+                        s.as_str(),
+                        "clean"
+                            | "reset"
+                            | "push"
+                            | "gc"
+                            | "filter-branch"
+                            | "--hard"
+                            | "-c"
+                            | "--delete"
+                    ) || s.starts_with("--upload-pack")
+                        || s.starts_with("--exec")
+                }) =>
+        {
+            write("Git 操作可能访问远端或更改工作区，请核对仓库和分支。")
+        }
+        "curl" | "wget"
+            if !args.iter().any(|s| {
+                s.starts_with('@')
+                    || s.starts_with("--config")
+                    || s.starts_with("-K")
+                    || s.starts_with("--upload-file")
+                    || s.starts_with("-T")
+                    || s.starts_with("--data")
+                    || s.starts_with("-d")
+                    || s.starts_with("-F")
+                    || s.starts_with("-X")
+                    || s.starts_with("--request")
+                    || s.starts_with("--post")
+                    || s.contains("file://")
+            }) =>
+        {
+            write("请求将访问网络，请核对目标地址。")
+        }
+        "cd" | "export" | "set" | "zip" | "rsync" | "scp" | "npx" | "bun" | "corepack" => {
+            write("部署步骤可能更改文件或运行环境。")
+        }
+        "curl" | "wget" | "nc" | "ncat" | "telnet" | "ssh" | "sftp" | "ftp" | "socat" | "git" => {
+            unknown(format!(
+                "{executable} 可以访问网络、传输文件或修改仓库，无法判定为只读"
+            ))
+        }
         other => unknown(format!(
             "命令 `{other}` 不在只读安全清单内，无法确认不会修改系统或数据"
         )),
@@ -779,7 +798,7 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
 }
 
 fn classify_container_cli(executable: &str, args: &[String]) -> CommandRisk {
-    let action = match first_positional(args, &flags_with_value(executable)) {
+    let action = match first_positional(args, flags_with_value(executable)) {
         Some(action) => action,
         None => return unknown(format!("{executable} 缺少子命令")),
     };

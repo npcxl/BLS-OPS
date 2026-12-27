@@ -142,6 +142,11 @@ impl Store {
                 "数据库版本 {version} 高于当前支持的版本 {SCHEMA_VERSION}，请使用更新的应用打开"
             );
         }
+        // WAL is persistent. Set it once, before migrations, never on every read.
+        if !self.path.to_string_lossy().starts_with(r"\\") {
+            // Some file systems only support the original rollback journal.
+            let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0));
+        }
         conn.execute_batch(SCHEMA_SQL)?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS mcp_servers(id TEXT PRIMARY KEY NOT NULL,payload_json TEXT NOT NULL,updated_at INTEGER NOT NULL)")?;
         if version < 2 {
@@ -193,6 +198,14 @@ mod tests {
         let store = Store::new(dir.path().join("nested").join("rust-ops.db"));
         store.init().expect("first init");
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
+        assert_eq!(
+            store
+                .open()
+                .unwrap()
+                .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "wal"
+        );
         store.init().expect("second init");
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
     }

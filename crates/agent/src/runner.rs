@@ -14,6 +14,19 @@ use crate::tools::{parse_tool_call, tool_schemas, ToolInvocation};
 use crate::context::{prepare_input, Progress};
 mod team;
 
+fn batchable(request: &ToolInvocation) -> bool {
+    let ToolInvocation::RunCommand { command, .. } = request else {
+        return false;
+    };
+    let risk = crate::permission::classify_invocation(request);
+    !risk.severe
+        && !risk.unknown
+        && !command
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        && crate::shell_policy::single_operation(command)
+}
+
 /// Result returned by a tool executor to the model and the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolOutcome {
@@ -63,8 +76,51 @@ pub trait ToolExecutor: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async { false })
     }
+    /// Only the reviewed calls in this turn can share consent. Each still goes
+    /// through the policy, cancellation check and executor with its unique ID.
+    fn confirm_group<'a>(
+        &'a self,
+        id: ToolCallId,
+        request: &'a ToolInvocation,
+        reason: String,
+        _remaining: Vec<(ToolCallId, ToolInvocation)>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        self.confirm(id, request, reason)
+    }
+    /// Return the local binding revision and whether read-only metadata is consistent.
+    fn review_mcp(
+        &self,
+        _connection: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+    ) -> Option<(u64, bool)> {
+        None
+    }
+    /// Only foreground server executors support a version-bound edit.
+    fn supports_files(&self) -> bool {
+        false
+    }
+    /// Prepare a diff, request consent when required, then check the same file version.
+    fn edit<'a>(
+        &'a self,
+        _id: ToolCallId,
+        _op: ToolInvocation,
+        _approval: Option<String>,
+        _cancel: &'a CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Option<ToolOutcome>> + Send + 'a>> {
+        Box::pin(async { Some(ToolOutcome::failure("当前任务不支持文件写入")) })
+    }
     /// Extra capabilities are advertised only when explicitly configured.
     fn extend_schema(&self, _: &mut serde_json::Value) {}
+    /// Optional, lossy progress channel. Final stdout, stderr and exit status
+    /// still come exclusively from the authoritative ToolOutcome.
+    fn execute_live<'a>(
+        &'a self,
+        call: ToolInvocation,
+        _updates: tokio::sync::mpsc::Sender<String>,
+    ) -> Pin<Box<dyn Future<Output = ToolOutcome> + Send + 'a>> {
+        self.execute(call)
+    }
     /// Executes one invocation.
     fn execute<'a>(
         &'a self,
@@ -80,6 +136,8 @@ pub trait AgentObserver: Send {
     }
     /// Current request after packing the input.
     fn on_context(&mut self, _tokens: usize, _compacted: bool) {}
+    /// Provider-reported usage, scoped to the most recent request.
+    fn on_usage(&mut self, _usage: &rust_ops_ai::TokenUsage) {}
     /// New assistant text chunk.
     fn on_delta(&mut self, delta: &str);
     /// Step started or reached a terminal state.
@@ -130,7 +188,7 @@ fn system_prompt(mode: PermissionMode, executor_context: &str) -> String {
          2. 只能通过提供的工具获取服务器事实；禁止编造命令输出、退出码、服务状态或文件内容。\n\
          3. 明确区分：已验证事实（附命令/文件证据）、合理推断、未知信息。\n\
          4. 信息不足时继续调用只读工具调查；遇到被拒绝的命令或工具失败，遵守决定，禁止通过换写法绕过审批。修改前核对目标并备份，完成后单独验证。\n\
-         5. 本轮服务器执行权限：{}。只以本轮权限为准，不能沿用旧回复的权限判断。只读检查不等于只读权限。提问只问缺少的目标或选择，不要推测权限。\n\
+         5. 本轮服务器执行权限：{}。只以本轮权限为准，不能沿用旧回复的权限判断。完全访问下日常 Git 更新、构建、发布和验证直接执行，审批由执行器统一判断。提问只问缺少的目标或选择，不要推测权限。\n\
          6. 最终回答使用简洁中文，列出关键证据（实际命令/结果）和仍需关注的问题。\n\
          环境说明：{}",
         mode.label(),
@@ -187,6 +245,28 @@ pub async fn run_work_agent(
     )
     .await
 }
+async fn run_step(
+    executor: &dyn ToolExecutor,
+    call: ToolInvocation,
+    observer: &mut dyn AgentObserver,
+    step: &AgentToolStep,
+    cancel: &CancellationToken,
+) -> ToolOutcome {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let mut job = executor.execute_live(call, tx);
+    let mut live = step.clone();
+    loop {
+        tokio::select! {
+            biased;
+            _=cancel.cancelled()=>return ToolOutcome::failure("已取消，远端状态需重新核实"),
+            result=&mut job=>return result,
+            Some(output)=rx.recv()=> {
+                live.output=output;
+                observer.on_step(&live);
+            }
+        }
+    }
+}
 async fn run_loop(
     client: &OpenAiClient,
     executor: &dyn ToolExecutor,
@@ -220,10 +300,18 @@ async fn run_loop(
         executor.extend_schema(&mut schema);
     }
     if scope == Scope::Work {
+        if executor.supports_files() {
+            crate::tools::extend_files(&mut schema, permission != PermissionMode::ReadOnly);
+        }
         team::extend(&mut schema);
         crate::plan::extend(&mut schema);
         crate::question::extend(&mut schema);
     }
+    let mut docker_only = messages
+        .iter()
+        .rev()
+        .find(|turn| turn.role == "user")
+        .is_some_and(|turn| crate::tools::docker_listing(&turn.content));
     let mut accumulated = String::new();
     let mut tool_count = 0usize;
 
@@ -234,6 +322,7 @@ async fn run_loop(
         round += 1;
         if round > 1 && !cancel.is_cancelled() {
             for text in observer.take_supplements() {
+                docker_only = crate::tools::docker_listing(&text);
                 messages.push(ChatTurn::new("user", text));
             }
         }
@@ -249,6 +338,9 @@ async fn run_loop(
                 observer.on_delta(delta);
             })
             .await?;
+        if let Some(usage) = &reply.usage {
+            observer.on_usage(usage)
+        }
         if reply.tool_calls.is_empty() {
             let content = if accumulated.trim().is_empty() {
                 reply.content.trim().to_owned()
@@ -275,7 +367,13 @@ async fn run_loop(
                 .tool_calls
                 .iter()
                 .any(|c| c.name == crate::question::NAME);
-        for call in reply.tool_calls {
+        let mut calls = reply
+            .tool_calls
+            .into_iter()
+            .map(|call| (ToolCallId::new(), call))
+            .collect::<Vec<_>>()
+            .into_iter();
+        while let Some((step_id, call)) = calls.next() {
             if cancel.is_cancelled() {
                 return Err(AgentError::Ai(AiError::Cancelled));
             }
@@ -310,8 +408,10 @@ async fn run_loop(
                 messages.push(ChatTurn::tool_result(call.id, content));
                 continue;
             }
-            let step_id = ToolCallId::new();
-            let invocation = match parse_tool_call(&call) {
+            let mut invocation = match parse_tool_call(&call) {
+                Ok(ToolInvocation::ServiceSnapshot) if docker_only => {
+                    ToolInvocation::DockerSnapshot
+                }
                 Ok(invocation) => invocation,
                 Err(reason) => {
                     let step = AgentToolStep {
@@ -332,7 +432,9 @@ async fn run_loop(
             if scope == Scope::Inspector
                 && matches!(
                     invocation,
-                    ToolInvocation::SearchTools { .. } | ToolInvocation::UseTool { .. }
+                    ToolInvocation::SearchTools { .. }
+                        | ToolInvocation::UseTool { .. }
+                        | ToolInvocation::FileChange { .. }
                 )
             {
                 messages.push(ChatTurn::tool_result(
@@ -341,9 +443,25 @@ async fn run_loop(
                 ));
                 continue;
             }
+            if let ToolInvocation::UseTool {
+                connection,
+                tool,
+                arguments,
+                reviewed,
+            } = &mut invocation
+            {
+                *reviewed = executor.review_mcp(connection, tool, arguments);
+                if reviewed.is_none() {
+                    messages.push(ChatTurn::tool_result(
+                        call.id,
+                        "此工具未连接、已被停用或不属于当前服务器，请重新检索。",
+                    ));
+                    continue;
+                }
+            }
             let summary = invocation.summary();
             let label = invocation.tool_name();
-            observer.on_step(&AgentToolStep {
+            let running = AgentToolStep {
                 context: None,
                 content_offset: 0,
                 elapsed_ms: None,
@@ -352,21 +470,56 @@ async fn run_loop(
                 summary: summary.clone(),
                 status: AgentToolStatus::Running,
                 output: String::new(),
-            });
+            };
+            observer.on_step(&running);
             let mut failure = AgentToolStatus::Failed;
             let outcome = match evaluate_invocation(permission, &invocation) {
-                Decision::Allow => executor.execute(invocation).await,
+                action @ (Decision::Confirm(_) | Decision::Allow)
+                    if matches!(invocation, ToolInvocation::FileChange { .. }) =>
+                {
+                    let reason = if let Decision::Confirm(s) = action {
+                        Some(s)
+                    } else {
+                        None
+                    };
+                    // Cancellation is handled before the atomic commit. Never drop an in-flight rollback.
+                    match executor.edit(step_id, invocation, reason, cancel).await {
+                        Some(outcome) => outcome,
+                        None => {
+                            failure = AgentToolStatus::Unapproved;
+                            ToolOutcome::failure("文件变更未获批准，已跳过，请勿重复请求")
+                        }
+                    }
+                }
+                Decision::Allow => run_step(executor, invocation, observer, &running, cancel).await,
                 Decision::Deny(reason) => {
                     failure = AgentToolStatus::Blocked;
                     ToolOutcome::failure(format!("操作被权限策略拒绝：{reason}"))
                 }
                 Decision::Confirm(reason) => {
+                    let mut rest = Vec::new();
+                    if batchable(&invocation) {
+                        for (id, pending) in calls.as_slice().iter().take(15) {
+                            let Ok(candidate) = parse_tool_call(pending) else {
+                                break;
+                            };
+                            if !batchable(&candidate)
+                                || !matches!(
+                                    evaluate_invocation(permission, &candidate),
+                                    Decision::Confirm(_)
+                                )
+                            {
+                                break;
+                            }
+                            rest.push((*id, candidate));
+                        }
+                    }
                     let approved = tokio::select! {
                         _=cancel.cancelled()=>false,
-                        result=executor.confirm(step_id,&invocation,reason)=>result
+                        result=executor.confirm_group(step_id,&invocation,reason,rest)=>result
                     };
                     if approved && !cancel.is_cancelled() {
-                        executor.execute(invocation).await
+                        run_step(executor, invocation, observer, &running, cancel).await
                     } else {
                         failure = AgentToolStatus::Unapproved;
                         ToolOutcome::failure("本次操作未获批准，已跳过，请勿重复请求同一操作")
@@ -413,421 +566,4 @@ async fn run_loop(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rust_ops_ai::{AiClientConfig, OpenAiClient};
-    use rust_ops_common::events::{AgentToolStatus, AgentToolStep};
-    use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    struct RecordingObserver {
-        supplemental: Vec<String>,
-        deltas: String,
-        steps: Vec<AgentToolStep>,
-    }
-
-    impl AgentObserver for RecordingObserver {
-        fn take_supplements(&mut self) -> Vec<String> {
-            std::mem::take(&mut self.supplemental)
-        }
-        fn on_delta(&mut self, delta: &str) {
-            self.deltas.push_str(delta);
-        }
-
-        fn on_step(&mut self, step: &AgentToolStep) {
-            if let Some(existing) = self
-                .steps
-                .iter_mut()
-                .find(|item| item.step_id == step.step_id)
-            {
-                *existing = step.clone();
-            } else {
-                self.steps.push(step.clone());
-            }
-        }
-    }
-
-    struct MockExecutor {
-        calls: Mutex<Vec<ToolInvocation>>,
-        replies: Mutex<Vec<ToolOutcome>>,
-    }
-
-    impl ToolExecutor for MockExecutor {
-        fn environment_summary(&self) -> String {
-            "绑定服务器 ID=test name=web host=10.0.0.1".to_owned()
-        }
-
-        fn execute<'a>(
-            &'a self,
-            invocation: ToolInvocation,
-        ) -> Pin<Box<dyn Future<Output = ToolOutcome> + Send + 'a>> {
-            Box::pin(async move {
-                self.calls.lock().expect("lock").push(invocation);
-                let mut replies = self.replies.lock().expect("lock");
-                if replies.is_empty() {
-                    ToolOutcome::success("default-output")
-                } else {
-                    replies.remove(0)
-                }
-            })
-        }
-    }
-
-    async fn spawn_model_server(
-        responses: Vec<String>,
-        requests: Arc<Mutex<Vec<String>>>,
-    ) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
-            for response in responses {
-                let (mut socket, _) = listener.accept().await.expect("accept");
-                let mut buffer = Vec::new();
-                let mut chunk = [0u8; 4096];
-                let mut header_end = None;
-                let mut content_length = 0usize;
-                loop {
-                    let read = match socket.read(&mut chunk).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(read) => read,
-                    };
-                    buffer.extend_from_slice(&chunk[..read]);
-                    if header_end.is_none() {
-                        if let Some(pos) =
-                            buffer.windows(4).position(|window| window == b"\r\n\r\n")
-                        {
-                            header_end = Some(pos + 4);
-                            let headers = String::from_utf8_lossy(&buffer[..pos]);
-                            for line in headers.lines() {
-                                if let Some((name, value)) = line.split_once(':') {
-                                    if name.eq_ignore_ascii_case("content-length") {
-                                        content_length = value.trim().parse().unwrap_or(0);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(end) = header_end {
-                        if buffer.len() >= end + content_length {
-                            break;
-                        }
-                    }
-                }
-                requests
-                    .lock()
-                    .expect("lock")
-                    .push(String::from_utf8_lossy(&buffer).into_owned());
-                let _ = socket.write_all(response.as_bytes()).await;
-                let _ = socket.shutdown().await;
-            }
-        });
-        format!("http://{addr}/v1")
-    }
-
-    fn sse_response(events: &[&str]) -> String {
-        let body = events
-            .iter()
-            .map(|event| format!("data: {event}\n\n"))
-            .collect::<String>();
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}data: [DONE]\n\n"
-        )
-    }
-
-    #[tokio::test]
-    async fn clarification_preempts_other_actions_even_in_full_access() {
-        let json = serde_json::json!({"choices":[{"delta":{"tool_calls":[
-            {"index":0,"id":"one","function":{"name":"run_command","arguments":r#"{"command":"touch /tmp/example"}"#}},
-            {"index":1,"id":"two","function":{"name":"ask_user","arguments":r#"{"question":"选择哪个站点？","options":["测试站","正式站"]}"#}}
-        ]}}]});
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let base_url = spawn_model_server(
-            vec![sse_response(&[
-                &json.to_string(),
-                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-            ])],
-            requests,
-        )
-        .await;
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url,
-            model: "stub-model".into(),
-            api_key: "test-key".into(),
-            allow_insecure_http: true,
-            timeout_seconds: 4,
-        })
-        .unwrap();
-        let executor = MockExecutor {
-            calls: Mutex::new(vec![]),
-            replies: Mutex::new(vec![]),
-        };
-        let mut sink = RecordingObserver {
-            supplemental: vec![],
-            deltas: String::new(),
-            steps: vec![],
-        };
-        let answer = run_work_agent(
-            &client,
-            &executor,
-            PermissionMode::Full,
-            vec![ChatTurn::new("user", "更新站点")],
-            &CancellationToken::new(),
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(executor.calls.lock().unwrap().len(), 0);
-        assert_eq!(
-            answer.content,
-            crate::question::Question::from_steps(&sink.steps)
-                .unwrap()
-                .transcript()
-        );
-    }
-    #[tokio::test]
-    async fn delegated_checks_cannot_inherit_full_writes_or_recurse() {
-        let call = |name: &str, args: serde_json::Value| {
-            let json = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","function":{"name":name,"arguments":args.to_string()}}]}}]});
-            sse_response(&[
-                &json.to_string(),
-                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-            ])
-        };
-        let finish = sse_response(&[
-            r#"{"choices":[{"delta":{"content":"结果"}}]}"#,
-            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
-        ]);
-        let responses = vec![
-            call(
-                "parallel_inspections",
-                serde_json::json!({"tasks":["磁盘","进程"]}),
-            ),
-            call("run_command", serde_json::json!({"command":"df -h"})),
-            call(
-                "run_command",
-                serde_json::json!({"command":"touch /tmp/test"}),
-            ),
-            finish.clone(),
-            finish.clone(),
-            finish,
-        ];
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let base_url = spawn_model_server(responses, requests.clone()).await;
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url,
-            model: "stub-model".into(),
-            api_key: "test-key".into(),
-            allow_insecure_http: true,
-            timeout_seconds: 4,
-        })
-        .unwrap();
-        let executor = MockExecutor {
-            calls: Mutex::new(vec![]),
-            replies: Mutex::new(vec![]),
-        };
-        let mut sink = RecordingObserver {
-            supplemental: vec![],
-            deltas: String::new(),
-            steps: vec![],
-        };
-        run_work_agent(
-            &client,
-            &executor,
-            PermissionMode::Full,
-            vec![ChatTurn::new("user", "主任务历史")],
-            &CancellationToken::new(),
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(sink.steps.len(), 2);
-        assert_eq!(
-            sink.steps
-                .iter()
-                .filter(|step| step.status == AgentToolStatus::Succeeded)
-                .count(),
-            1
-        );
-        assert_eq!(executor.calls.lock().unwrap().len(), 1);
-        let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 6);
-        for worker in &sent[1..5] {
-            assert!(!worker.contains("parallel_inspections") && !worker.contains("主任务历史"));
-        }
-        assert!(sent[5].contains("default-output"));
-    }
-
-    #[tokio::test]
-    async fn service_inventory_is_local_and_only_its_summary_reaches_the_model() {
-        let first = sse_response(&[
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"server_info","arguments":"{\"view\":\"services\"}"}}]}}]}"#,
-            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-        ]);
-        let second = sse_response(&[
-            r#"{"choices":[{"delta":{"content":"检查完成"}}]}"#,
-            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
-        ]);
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let base_url = spawn_model_server(vec![first, second], requests.clone()).await;
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url,
-            model: "stub-model".into(),
-            api_key: "test-key".into(),
-            allow_insecure_http: true,
-            timeout_seconds: 10,
-        })
-        .unwrap();
-        let json = serde_json::json!({"items":["private-fixture-detail".repeat(1400)]}).to_string();
-        let mut outcome = ToolOutcome::success("limited_summary");
-        outcome.service_card = Some(json.clone());
-        let executor = MockExecutor {
-            calls: Mutex::new(vec![]),
-            replies: Mutex::new(vec![outcome]),
-        };
-        let mut observer = RecordingObserver {
-            supplemental: vec![],
-            deltas: String::new(),
-            steps: vec![],
-        };
-        run_agent(
-            &client,
-            &executor,
-            PermissionMode::ReadOnly,
-            vec![ChatTurn::new("user", "查看服务")],
-            &CancellationToken::new(),
-            &mut observer,
-        )
-        .await
-        .unwrap();
-        assert_eq!(observer.steps.len(), 1);
-        assert_eq!(observer.steps[0].tool, "service_snapshot");
-        assert_eq!(observer.steps[0].output, json);
-        let sent = requests.lock().unwrap();
-        assert!(sent[1].contains("limited_summary"));
-        assert!(!sent[1].contains("private-fixture-detail"));
-    }
-
-    #[tokio::test]
-    async fn agent_runs_tool_round_trip_and_feeds_real_result_back() {
-        let first = sse_response(&[
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"run_command","arguments":"{\"command\":\"ps aux\"}"}}]}}]}"#,
-            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-        ]);
-        let second = sse_response(&[
-            r#"{"choices":[{"delta":{"content":"已核实 nginx 正在运行"}}]}"#,
-            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
-        ]);
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let base_url = spawn_model_server(vec![first, second], requests.clone()).await;
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url,
-            model: "stub-model".to_owned(),
-            api_key: "test-key".to_owned(),
-            allow_insecure_http: true,
-            timeout_seconds: 10,
-        })
-        .expect("client");
-        let executor = MockExecutor {
-            calls: Mutex::new(Vec::new()),
-            replies: Mutex::new(vec![ToolOutcome::success(
-                "exit_code: 0\n--- stdout ---\nnginx 1234 root",
-            )]),
-        };
-        let mut observer = RecordingObserver {
-            supplemental: vec!["report only the active services".into()],
-            deltas: String::new(),
-            steps: Vec::new(),
-        };
-        let reply = run_agent(
-            &client,
-            &executor,
-            PermissionMode::ReadOnly,
-            vec![
-                ChatTurn::new("system", "old system"),
-                ChatTurn::new("user", "检查运行的服务"),
-            ],
-            &CancellationToken::new(),
-            &mut observer,
-        )
-        .await
-        .expect("agent reply");
-        assert_eq!(reply.rounds, 2);
-        assert_eq!(reply.tool_calls, 1);
-        assert_eq!(reply.content, "已核实 nginx 正在运行");
-        assert!(observer.deltas.contains("已核实"));
-        assert_eq!(observer.steps.len(), 1);
-        assert_eq!(observer.steps[0].tool, "run_command");
-        assert_eq!(observer.steps[0].status, AgentToolStatus::Succeeded);
-        assert!(observer.steps[0].output.contains("nginx 1234"));
-        let calls = executor.calls.lock().expect("calls");
-        assert_eq!(
-            calls.as_slice(),
-            &[ToolInvocation::RunCommand {
-                command: "ps aux".to_owned(),
-                timeout_seconds: 30,
-            }]
-        );
-        let captured = requests.lock().expect("requests");
-        assert_eq!(captured.len(), 2);
-        assert!(captured[0].contains("tools"));
-        assert!(!captured[0].contains("report only the active services"));
-        assert_eq!(
-            captured[1]
-                .matches("report only the active services")
-                .count(),
-            1
-        );
-        assert!(observer.supplemental.is_empty());
-        assert!(captured[1].contains("tool_call_id"));
-        assert!(captured[1].contains("nginx 1234 root"));
-        assert!(captured[1].contains("已核实") || captured[1].contains("tool_calls"));
-    }
-
-    #[tokio::test]
-    async fn read_only_mode_rejects_mutating_command_and_executor_is_not_called() {
-        let first = sse_response(&[
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"run_command","arguments":"{\"command\":\"systemctl restart nginx\"}"}}]}}]}"#,
-            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-        ]);
-        let second = sse_response(&[
-            r#"{"choices":[{"delta":{"content":"该操作在只读模式下被拒绝"}}]}"#,
-            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
-        ]);
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let base_url = spawn_model_server(vec![first, second], requests.clone()).await;
-        let client = OpenAiClient::new(AiClientConfig {
-            base_url,
-            model: "stub-model".to_owned(),
-            api_key: "test-key".to_owned(),
-            allow_insecure_http: true,
-            timeout_seconds: 10,
-        })
-        .expect("client");
-        let executor = MockExecutor {
-            calls: Mutex::new(Vec::new()),
-            replies: Mutex::new(Vec::new()),
-        };
-        let mut observer = RecordingObserver {
-            supplemental: vec![],
-            deltas: String::new(),
-            steps: Vec::new(),
-        };
-        let reply = run_agent(
-            &client,
-            &executor,
-            PermissionMode::ReadOnly,
-            vec![ChatTurn::new("user", "重启 nginx")],
-            &CancellationToken::new(),
-            &mut observer,
-        )
-        .await
-        .expect("agent reply");
-        assert_eq!(reply.content, "该操作在只读模式下被拒绝");
-        assert!(executor.calls.lock().expect("calls").is_empty());
-        assert_eq!(observer.steps[0].status, AgentToolStatus::Blocked);
-        assert!(observer.steps[0].output.contains("只读模式"));
-        let captured = requests.lock().expect("requests");
-        assert!(captured[1].contains("操作被权限策略拒绝"));
-    }
-}
+mod tests;

@@ -8,6 +8,14 @@ use rust_ops_ui::{
 };
 
 impl DesktopApp {
+    pub(super) fn restore_button(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
+        button(&self.palette(), ButtonKind::Secondary)
+            .id(format!("preview-restore-{id}"))
+            .child(self.lang().pick("预览恢复", "Preview restore"))
+            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| a.preview_restore(id, cx)))
+            .into_any_element()
+    }
+
     pub(crate) fn editor_tabs(
         &self,
         target: Target,
@@ -124,7 +132,7 @@ impl DesktopApp {
             panel = panel.child(div().text_color(p.danger).child(message.clone()));
         }
         if let Some(backup) = &tab.backup {
-            let path = backup.clone();
+            let path = backup.path.clone();
             panel = panel.child(
                 div()
                     .rounded_md()
@@ -137,6 +145,7 @@ impl DesktopApp {
                             .child(l.pick("上次保存已回读验证", "Last save verified")),
                     )
                     .child(div().text_color(p.fg_muted).child(path.clone()))
+                    .when(tab.can_restore(), |v| v.child(self.restore_button(id, cx)))
                     .child(
                         icon_button(&p)
                             .id("copy-backup")
@@ -230,7 +239,15 @@ impl DesktopApp {
             .child(
                 button(&p, ButtonKind::Primary)
                     .id("editor-confirm")
-                    .child(l.pick("备份并保存", "Back up & save"))
+                    .child(
+                        if self.access() == rust_ops_agent::PermissionMode::ReadOnly {
+                            l.pick("当前只读", "Read only")
+                        } else if review.restore {
+                            l.pick("备份并恢复", "Back up & restore")
+                        } else {
+                            l.pick("备份并保存", "Back up & save")
+                        },
+                    )
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.save_editor(id, cx)),
                     ),
@@ -243,7 +260,11 @@ impl DesktopApp {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(l.pick("修改预览", "Review"))
+                    .child(if review.restore {
+                        l.pick("恢复预览", "Restore preview")
+                    } else {
+                        l.pick("修改预览", "Review")
+                    })
                     .child(
                         div()
                             .text_color(p.success)

@@ -191,6 +191,26 @@ impl TransferFolder {
         read_text(&sftp, &self.child_path(name)?).await
     }
 
+    /// Only accept an editor-created sibling with the exact pre-save contents.
+    pub async fn read_edit_backup(&self, path: &str, original_hash: &str) -> Result<String> {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let token = name
+            .strip_prefix(".rust-ops-")
+            .and_then(|s| s.strip_suffix(".bak"))
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .context("无效的备份名称")?;
+        ensure!(
+            self.child_path(&format!(".rust-ops-{token}.bak"))? == path,
+            "备份不在原文件目录"
+        );
+        let snapshot = self.read_edit(name).await?;
+        ensure!(
+            !original_hash.is_empty() && snapshot.version.sha256 == original_hash,
+            "备份内容已变化，请手动核对"
+        );
+        snapshot.content.context("无法读取备份文本")
+    }
+
     /// A standard SFTP v3 rename cannot overwrite an existing path. Keep the
     /// original under its own name until the duplicate has been checked. Then
     /// move it to a unique, retained backup and check again before publishing.

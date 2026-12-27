@@ -330,7 +330,7 @@ impl DesktopApp {
                     .justify_between()
                     .child(note(
                         &p,
-                        l.pick("本机保存的全局记忆", "Global memories saved on this device"),
+                        l.pick("本机保存的记忆", "Memories saved on this device"),
                     ))
                     .child(
                         button(&p, ButtonKind::Primary)
@@ -445,6 +445,23 @@ impl DesktopApp {
                             item.title.clone()
                         },
                     ))
+                    .when(item.from_chat, |b| {
+                        let label = item
+                            .server_id
+                            .as_ref()
+                            .map(|id| {
+                                self.servers
+                                    .iter()
+                                    .find(|s| s.id.to_string() == *id)
+                                    .map(|s| s.name.as_str())
+                                    .unwrap_or(l.pick("服务器不可用", "Server unavailable"))
+                            })
+                            .unwrap_or(l.pick("全局", "Global"));
+                        b.child(note(
+                            &p,
+                            format!("{} · {label}", l.pick("对话记忆", "Chat note")),
+                        ))
+                    })
                     .when(!self.config.ui.hide_memory_preview, |b| {
                         b.child(note(&p, item.content.clone()))
                     })

@@ -45,24 +45,45 @@ fn snapshot(list: &Value, chat: &str, server: ServerId) -> Option<Snapshot> {
         let state = field(item, "status", 48);
         let mut evidence = field(item, "summary", 440);
         // Only the displayed descriptions are kept. Never import the action target.
-        for k in ["ports", "configPaths", "evidence"] {
-            for value in item[k]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(6)
-                .filter_map(Value::as_str)
-            {
-                let line = plain(value, 260);
-                if !line.is_empty() && !evidence.contains(&line) {
-                    if !evidence.is_empty() {
-                        evidence.push('\n');
-                    }
-                    evidence.push_str(&line);
+        let config_paths = item["configPaths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| crate::resources::safe_service_path(s))
+            .take(24)
+            .map(String::from)
+            .collect();
+        let ports = item["ports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                v.as_str()
+                    .map(|s| plain(s, 96))
+                    .or_else(|| v.as_u64().filter(|n| *n <= 65535).map(|n| n.to_string()))
+            })
+            .filter(|s| !s.is_empty())
+            .take(32)
+            .collect();
+        for value in item["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(6)
+            .filter_map(Value::as_str)
+        {
+            let line = plain(value, 260);
+            if !line.is_empty() && !evidence.contains(&line) {
+                if !evidence.is_empty() {
+                    evidence.push('\n');
                 }
+                evidence.push_str(&line);
             }
         }
         items.push(Observed {
+            ports,
+            config_paths,
             name,
             kind,
             state,
@@ -74,6 +95,7 @@ fn snapshot(list: &Value, chat: &str, server: ServerId) -> Option<Snapshot> {
         return None;
     }
     Some(Snapshot {
+        docker_only: false,
         server,
         label: field(list, "serverName", 120),
         count: rows.len(),
@@ -246,11 +268,15 @@ fn historical_actions_never_become_native_targets() {
     let chat = SessionId::new().to_string();
     let list = serde_json::json!({"type":"service-list.v1","serverId":server,"workspaceId":chat,
         "items":[{"name":"custom","kind":"unknown","serverId":server,"workspaceId":chat,"status":"running",
-        "actions":["restart"],"target":"other","summary":"port 80"},
+        "actions":["restart"],"target":"other","summary":"port 80","ports":[80,"8080/tcp"],
+        "configPaths":["/srv/stack/proxy.conf","/srv/stack/.env","/srv/../escape.yml"]},
         {"name":"wrong host","workspaceId":chat,"serverId":ServerId::new()}]});
     let s = snapshot(&list, &chat, server).unwrap();
     assert_eq!(s.items.len(), 1);
     assert!(s.items[0].identity.is_empty() && s.partial);
+    assert_eq!(s.items[0].config_paths, ["/srv/stack/proxy.conf"]);
+    assert_eq!(s.items[0].ports, ["80", "8080/tcp"]);
+    assert_eq!(s.items[0].evidence, "port 80");
     assert!(!serde_json::to_string(&s).unwrap().contains("restart"));
     assert!(snapshot(&list, "other", server).is_none());
 }

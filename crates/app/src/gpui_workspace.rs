@@ -19,6 +19,14 @@ pub(crate) enum TaskGroup {
     Local,
 }
 
+/// Per-card view state, shared with the right panel when opening a snapshot.
+#[derive(Default, Clone)]
+pub(crate) struct ServicePage {
+    pub kind: String,
+    pub status: String,
+    pub expanded: bool,
+}
+
 /// Logical pixels. The window already handles DPI scaling.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Reading {
@@ -47,6 +55,9 @@ impl Reading {
 }
 
 pub(crate) struct WorkspaceUi {
+    pub key_path: Option<std::path::PathBuf>,
+    pub jump: Option<ServerId>,
+    pub form_epoch: u64,
     pub reading: Reading,
     pub center_width: f32,
     pub anchors: HashMap<SessionId, (rust_ops_common::ids::MessageId, gpui::Pixels)>,
@@ -55,6 +66,7 @@ pub(crate) struct WorkspaceUi {
     pub notices: crate::gpui_notifications::NoticeUi,
     pub menu: Option<crate::gpui_menu::Menu>,
     pub picker: Option<Picker>,
+    pub picker_nav: crate::gpui_picker::PickerNav,
     pub input: Entity<TextInput>,
     pub expanded: bool,
     pub pending: HashMap<SessionId, std::collections::VecDeque<crate::gpui_chat::pending::Pending>>,
@@ -68,7 +80,7 @@ pub(crate) struct WorkspaceUi {
     >,
     pub prefer_steer: std::collections::HashSet<SessionId>,
     pub dock: HashMap<SessionId, (crate::gpui_chat::Dock, bool)>,
-    pub input_usage: HashMap<SessionId, usize>,
+    pub input_usage: HashMap<SessionId, (usize, bool, Option<u64>)>,
     pub compacting: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub has_draft: bool,
     pub replying_to: Option<rust_ops_common::ids::MessageId>,
@@ -76,7 +88,7 @@ pub(crate) struct WorkspaceUi {
     pub evidence: crate::gpui_chat::evidence::View,
     pub show_output: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub expanded_services: std::collections::HashSet<String>,
-    pub service_pages: std::collections::HashMap<String, (String, bool)>,
+    pub service_pages: HashMap<String, ServicePage>,
     pub service_preview: Option<crate::gpui_chat::ServicePreview>,
     pub expanded_plans: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub outgoing_bubble: Option<crate::gpui_chat::Entrance>,
@@ -89,6 +101,7 @@ pub(crate) struct WorkspaceUi {
     pub mcp: crate::gpui_mcp::McpUi,
     pub panels: crate::inspector_tabs::OpenPanels,
     pub trail: crate::navigation::Trail,
+    pub service_scroll: gpui::UniformListScrollHandle,
     pub service_query: Entity<TextInput>,
     pub card_query: Entity<TextInput>,
     pub card_search: Option<(rust_ops_common::ids::MessageId, String, String)>,
@@ -115,8 +128,10 @@ impl WorkspaceUi {
                         return;
                     }
                     *terms = value;
-                    // A new search is global to this snapshot. Filters can then narrow its hits.
-                    app.workspace.service_pages.remove(key);
+                    // Match the panel: text narrows the currently selected type and status.
+                    if let Some(page) = app.workspace.service_pages.get_mut(key) {
+                        page.expanded = false;
+                    }
                     if let Some(i) = app.chat.messages.iter().position(|m| m.id == *id) {
                         app.chat_list.pause_following_tail();
                         app.chat_list.remeasure_items(i..i + 1);
@@ -129,7 +144,12 @@ impl WorkspaceUi {
         let service_query = cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx));
         cx.subscribe(&service_query, |app, _, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Changed) {
-                if !app.workspace.service_query.read(cx).is_empty() {
+                app.workspace
+                    .service_scroll
+                    .scroll_to_item(0, gpui::ScrollStrategy::Nearest);
+                if app.workspace.service_preview.is_none()
+                    && !app.workspace.service_query.read(cx).is_empty()
+                {
                     app.workspace.native.data.reset_service_selection();
                 } else {
                     app.workspace.native.data.limit = 0;
@@ -140,9 +160,13 @@ impl WorkspaceUi {
         .detach();
         Self {
             native: crate::native::Native::new(p, cx),
+            service_scroll: gpui::UniformListScrollHandle::new(),
             service_query,
             card_query,
             card_search: None,
+            key_path: None,
+            jump: None,
+            form_epoch: 0,
             reading: Reading::new(1440.),
             center_width: 0.,
             anchors: Default::default(),
@@ -156,6 +180,7 @@ impl WorkspaceUi {
             notices: Default::default(),
             menu: None,
             picker: None,
+            picker_nav: Default::default(),
             input: cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(14.), cx)),
             expanded: false,
             stopping: Default::default(),
@@ -193,10 +218,12 @@ impl WorkspaceUi {
 }
 
 impl DesktopApp {
-    pub(crate) fn bind_target(&mut self, target: Option<ServerId>) {
+    pub(crate) fn bind_target(&mut self, target: Option<ServerId>, cx: &mut Context<Self>) {
         if self.selected_server != target {
+            self.reset_service_filters(cx);
             self.workspace.native.health.cancel_send();
             if let Some(session) = self.chat.current_session {
+                self.cancel_send_intent(session);
                 self.workspace.logs.forget(session);
             }
             self.server_error = None;
@@ -253,15 +280,15 @@ impl DesktopApp {
         self.workspace.show_output.clear();
         self.workspace.outgoing_bubble = None;
         self.workspace.expanded_text.clear();
+        self.message_search.clear_jump();
         self.workspace.replying_to = None;
         self.workspace.expanded_services.clear();
         self.workspace.service_pages.clear();
-        self.workspace.service_preview = None;
+        self.reset_service_filters(cx);
         self.workspace.card_search = None;
         self.workspace
             .card_query
             .update(cx, |i, cx| i.reset_text(cx));
-        self.workspace.native.data.reset_service_selection();
         self.workspace.expanded_plans.clear();
         self.workspace.error = None;
         self.workspace.logs.clear_filter(cx);
@@ -314,52 +341,90 @@ impl DesktopApp {
         };
         let estimate = self.workspace.input_usage.get(&id).copied();
         let details = estimate
-            .map(|n| {
-                format!(
-                    "{scope} · {} {n} tokens",
+            .map(|(n, measured, cached)| {
+                let source = if measured {
+                    l.pick(
+                        "最近一次实际输入（含工具）",
+                        "Last request input incl. tools",
+                    )
+                } else {
                     l.pick(
                         "最近一轮上下文与工具定义估算",
-                        "Estimated context and tools"
+                        "Estimated context and tools",
                     )
-                )
+                };
+                let hit = cached
+                    .map(|c| format!(" · {} {c}", l.pick("其中缓存命中", "of which cached")))
+                    .unwrap_or_default();
+                format!("{scope} · {source} {n} tokens{hit}")
             })
             .unwrap_or_else(|| scope.clone());
         let usage = match estimate {
-            Some(n) if n >= 1000 => format!("≈{:.1}K", n as f64 / 1000.),
-            Some(n) => format!("≈{n}"),
+            Some((n, measured, _)) => {
+                let prefix = if measured { "" } else { "≈" };
+                if n >= 1000 {
+                    format!("{prefix}{:.1}K", n as f64 / 1000.)
+                } else {
+                    format!("{prefix}{n}")
+                }
+            }
             None if single || budget.is_some() => scope,
             None => String::new(),
         };
         let locked = matches!(self.access(), rust_ops_agent::PermissionMode::ReadOnly);
+        let db_access = self.database_access();
         div()
             .flex()
             .items_center()
             .flex_none()
             .gap(px(3.))
-            .child(
-                icon_button(p)
-                    .id("permission-mode")
-                    .rounded(px(4.))
-                    .px(px(if compact { 5. } else { 8. }))
-                    .when(
-                        matches!(self.access(), rust_ops_agent::PermissionMode::Full),
-                        |d| d.bg(p.warning.opacity(0.095)),
-                    )
-                    .motion_icon(
-                        if locked { Icon::Lock } else { Icon::Shield },
-                        14.,
-                        p.icon(),
-                    )
-                    .when(!compact, |el| {
-                        el.child(self.access_label())
-                            .child(Icon::Down.tinted(10., p.fg_muted))
-                    })
-                    .aria_label(self.access_label())
-                    .tooltip(crate::gpui_chrome::hint(p, self.access_label()))
-                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                        a.access_menu_at(w.mouse_position(), cx)
-                    })),
-            )
+            .when_some(db_access.as_ref(), |v, access| {
+                let label = if matches!(access, crate::data_tools::db_chat::Access::On(_)) {
+                    l.pick("数据库只读", "DB read-only")
+                } else {
+                    l.pick("数据库未授权", "DB access off")
+                };
+                v.child(
+                    icon_button(p)
+                        .id("database-permissions")
+                        .px(px(6.))
+                        .motion_icon(Icon::Disk, 14., p.icon())
+                        .when(!compact, |v| v.child(label))
+                        .aria_label(label)
+                        .tooltip(crate::gpui_chrome::hint(p, label))
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            if let Some(profile) = a.bound_database() {
+                                a.open_database_from_chat(Some(profile.group_label().0), w, cx);
+                            }
+                        })),
+                )
+            })
+            .when(db_access.is_none(), |v| {
+                v.child(
+                    icon_button(p)
+                        .id("permission-mode")
+                        .rounded(px(4.))
+                        .px(px(if compact { 5. } else { 8. }))
+                        .when(
+                            matches!(self.access(), rust_ops_agent::PermissionMode::Full),
+                            |d| d.bg(p.warning.opacity(0.095)),
+                        )
+                        .motion_icon(
+                            if locked { Icon::Lock } else { Icon::Shield },
+                            14.,
+                            p.icon(),
+                        )
+                        .when(!compact, |el| {
+                            el.child(self.access_label())
+                                .child(Icon::Down.tinted(10., p.fg_muted))
+                        })
+                        .aria_label(self.access_label())
+                        .tooltip(crate::gpui_chrome::hint(p, self.access_label()))
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.access_menu_at(w.mouse_position(), cx)
+                        })),
+                )
+            })
             .child(
                 icon_button(p)
                     .id("context-mode")

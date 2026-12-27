@@ -1,5 +1,5 @@
 //! Shared cursor menus. Mouse and keyboard commands run through the same handlers.
-mod file_popup;
+mod popup;
 use crate::{
     gpui_app::{AuxTab, DesktopApp},
     gpui_commands::CommandAction,
@@ -11,27 +11,38 @@ use gpui::{
 };
 use rust_ops_common::ids::{ServerId, SessionId};
 use rust_ops_ui::{
-    icons::{Icon, IconInk, MotionIcon},
+    icons::Icon,
     text_area,
     text_input::{self, EditMenuRequest},
-    theme::shortcut_label,
 };
 use std::rc::Rc;
 
 type Handler = Rc<dyn Fn(&mut DesktopApp, &mut Window, &mut Context<DesktopApp>)>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hint {
+    None,
+    Shortcut(&'static str),
+    Choice(bool),
+    Next,
+}
+
 struct Item {
     icon: Icon,
     label: &'static str,
-    key: &'static str,
+    hint: Hint,
     enabled: bool,
+    divider_after: bool,
     handler: Handler,
 }
 pub(crate) struct Menu {
     point: Point<Pixels>,
     items: Vec<Item>,
     selected: Option<usize>,
+    scroll: gpui::ScrollHandle,
+    keyboard_at: Option<Point<Pixels>>,
     notifications: bool,
     message: bool,
+    pub(crate) session: Option<SessionId>,
 }
 impl Menu {
     fn at(point: Point<Pixels>) -> Self {
@@ -39,42 +50,39 @@ impl Menu {
             point,
             items: vec![],
             selected: None,
+            scroll: gpui::ScrollHandle::new(),
+            keyboard_at: None,
             notifications: false,
             message: false,
+            session: None,
         }
     }
     fn add(
         &mut self,
         icon: Icon,
         label: &'static str,
-        key: &'static str,
+        hint: Hint,
         enabled: bool,
         handler: impl Fn(&mut DesktopApp, &mut Window, &mut Context<DesktopApp>) + 'static,
     ) {
         self.items.push(Item {
             icon,
             label,
-            key,
+            hint,
+            divider_after: false,
             enabled,
             handler: Rc::new(handler),
         });
     }
-    pub(crate) fn shows_notices(&self) -> bool {
-        self.notifications
+    // Group boundaries are decorations, never focusable commands.
+    fn separate(&mut self) {
+        if let Some(last) = self.items.last_mut() {
+            last.divider_after = true;
+        }
     }
 
-    pub(crate) fn width(&self, lang: rust_ops_ui::theme::Language) -> Pixels {
-        px(if self.notifications {
-            386.
-        } else if self.message {
-            if lang == rust_ops_ui::theme::Language::Zh {
-                156.
-            } else {
-                198.
-            }
-        } else {
-            224.
-        })
+    pub(crate) fn shows_notices(&self) -> bool {
+        self.notifications
     }
 
     // WebView2 paints above GPUI. Keep the popup inside the chat column.
@@ -106,6 +114,9 @@ impl Menu {
                 }
             })
             .find(|i| self.items[*i].enabled);
+        if let Some(index) = self.selected {
+            self.scroll.scroll_to_item(index);
+        }
     }
 }
 impl DesktopApp {
@@ -134,28 +145,42 @@ impl DesktopApp {
             let req = cx.global::<EditMenuRequest>().clone();
             let mut menu = Menu::at(req.position);
             let l = this.lang();
-            let mut edit = |icon, label, key, enabled, action: Box<dyn gpui::Action>| {
-                let focus = req.focus.clone();
-                menu.add(icon, label, key, enabled, move |_, w, cx| {
-                    w.focus(&focus, cx);
-                    w.dispatch_action(action.boxed_clone(), cx);
-                });
-            };
-            if req.editor {
+            let edit =
+                |menu: &mut Menu, icon, label, key, enabled, action: Box<dyn gpui::Action>| {
+                    let focus = req.focus.clone();
+                    menu.add(
+                        icon,
+                        label,
+                        Hint::Shortcut(key),
+                        enabled,
+                        move |_, w, cx| {
+                            w.focus(&focus, cx);
+                            w.dispatch_action(action.boxed_clone(), cx);
+                        },
+                    );
+                };
+            if let Some(history) = req.history {
                 edit(
-                    Icon::History,
+                    &mut menu,
+                    Icon::Undo,
                     l.pick("撤销", "Undo"),
                     "cmd-z",
-                    true,
+                    history.can_undo,
                     Box::new(text_area::UndoEdit),
                 );
                 edit(
-                    Icon::Refresh,
+                    &mut menu,
+                    Icon::Redo,
                     l.pick("重做", "Redo"),
-                    "cmd-shift-z",
-                    true,
+                    if cfg!(windows) {
+                        "ctrl-y"
+                    } else {
+                        "cmd-shift-z"
+                    },
+                    history.can_redo,
                     Box::new(text_area::RedoEdit),
                 );
+                menu.separate();
             }
             macro_rules! action {
                 ($name:ident) => {
@@ -167,13 +192,15 @@ impl DesktopApp {
                 };
             }
             edit(
-                Icon::Compose,
+                &mut menu,
+                Icon::Cut,
                 l.pick("剪切", "Cut"),
                 "cmd-x",
                 req.can_copy,
                 action!(Cut),
             );
             edit(
+                &mut menu,
                 Icon::Copy,
                 l.pick("复制", "Copy"),
                 "cmd-c",
@@ -181,14 +208,17 @@ impl DesktopApp {
                 action!(Copy),
             );
             edit(
-                Icon::File,
+                &mut menu,
+                Icon::Paste,
                 l.pick("粘贴", "Paste"),
                 "cmd-v",
                 true,
                 action!(Paste),
             );
+            menu.separate();
             edit(
-                Icon::Tasks,
+                &mut menu,
+                Icon::SelectAll,
                 l.pick("全选", "Select all"),
                 "cmd-a",
                 req.has_content,
@@ -209,7 +239,7 @@ impl DesktopApp {
         menu.add(
             Icon::Settings,
             l.pick("通知设置与历史", "Settings & history"),
-            "",
+            Hint::None,
             true,
             |app, w, cx| {
                 app.execute_command(
@@ -228,17 +258,18 @@ impl DesktopApp {
         menu.add(
             Icon::Paperclip,
             l.pick("上传附件…", "Upload files…"),
-            "",
+            Hint::None,
             true,
             |a, _, cx| a.choose_attachment(true, cx),
         );
         menu.add(
             Icon::File,
             l.pick("附加文本…", "Attach text…"),
-            "",
+            Hint::None,
             true,
             |a, _, cx| a.choose_attachment(false, cx),
         );
+        menu.separate();
         for (icon, label, prefix) in [
             (
                 Icon::Tasks,
@@ -256,7 +287,7 @@ impl DesktopApp {
                 "/发布",
             ),
         ] {
-            menu.add(icon, label, "", true, move |a, w, cx| {
+            menu.add(icon, label, Hint::None, true, move |a, w, cx| {
                 let value = if prefix == "/发布" {
                     prefix.to_owned()
                 } else {
@@ -265,10 +296,11 @@ impl DesktopApp {
                 a.schedule_draft(&value, w, cx);
             });
         }
+        menu.separate();
         menu.add(
             Icon::Plug,
             l.pick("管理 MCP 工具", "Manage MCP tools"),
-            "",
+            Hint::None,
             true,
             |a, _, cx| a.open_settings(crate::gpui_app::SettingsTab::Connections, cx),
         );
@@ -292,7 +324,7 @@ impl DesktopApp {
             menu.add(
                 Icon::Clock,
                 label,
-                if selected == seconds { "✓" } else { "" },
+                Hint::Choice(selected == seconds),
                 true,
                 move |a, _, cx| a.set_monitor_interval(id, seconds, cx),
             );
@@ -317,7 +349,7 @@ impl DesktopApp {
                 menu.add(
                     Icon::Languages,
                     label,
-                    if l == value { "✓" } else { "" },
+                    Hint::Choice(l == value),
                     true,
                     move |a, w, cx| a.execute_command(CommandAction::SetLanguage(value), w, cx),
                 );
@@ -335,11 +367,7 @@ impl DesktopApp {
                 menu.add(
                     icon,
                     label,
-                    if self.config.ui.theme == value {
-                        "✓"
-                    } else {
-                        ""
-                    },
+                    Hint::Choice(self.config.ui.theme == value),
                     true,
                     move |a, w, cx| a.execute_command(CommandAction::SetTheme(value), w, cx),
                 );
@@ -373,15 +401,16 @@ impl DesktopApp {
             menu.add(
                 icon,
                 label,
-                if self.access() == mode { "✓" } else { "" },
+                Hint::Choice(self.access() == mode),
                 !self.chat.active_in_current(),
                 move |a, _, cx| a.choose_access(bound, mode, cx),
             );
         }
+        menu.separate();
         menu.add(
             Icon::Tune,
             l.pick("权限设置", "Access settings"),
-            "",
+            Hint::None,
             true,
             |a, _, cx| a.open_settings(SettingsTab::Access, cx),
         );
@@ -400,7 +429,7 @@ impl DesktopApp {
             menu.add(
                 Icon::History,
                 l.pick("消息数量", "Message limit"),
-                "",
+                Hint::Next,
                 true,
                 move |a, w, cx| a.context_menu_at(id, w.mouse_position(), true, cx),
             );
@@ -414,13 +443,9 @@ impl DesktopApp {
                 (Some(24), l.pick("最近 24 条", "Last 24 messages")),
             ] {
                 menu.add(
-                    if current == value {
-                        Icon::Star
-                    } else {
-                        Icon::History
-                    },
+                    Icon::History,
                     label,
-                    "",
+                    Hint::Choice(current == value),
                     true,
                     move |a, _, _| {
                         a.config.ui.single_turn.remove(&id);
@@ -439,13 +464,9 @@ impl DesktopApp {
                 (true, l.pick("仅本条", "This turn")),
             ] {
                 menu.add(
-                    if self.config.ui.single_turn.contains(&id) == single {
-                        Icon::Star
-                    } else {
-                        Icon::Chat
-                    },
+                    Icon::Chat,
                     label,
-                    "",
+                    Hint::Choice(self.config.ui.single_turn.contains(&id) == single),
                     true,
                     move |a, _, _| {
                         if single {
@@ -472,15 +493,17 @@ impl DesktopApp {
         };
         let l = self.lang();
         let title = crate::display::session_title(l, &session.title);
+        let pinned = self.config.ui.pinned.contains(&id);
         let mut menu = Menu::at(point);
+        menu.session = Some(id);
         menu.add(
-            Icon::Pin,
-            if self.config.ui.pinned.contains(&id) {
+            if pinned { Icon::Unpin } else { Icon::Pin },
+            if pinned {
                 l.pick("取消置顶", "Unpin")
             } else {
                 l.pick("置顶对话", "Pin chat")
             },
-            "",
+            Hint::None,
             true,
             move |a, _, _| {
                 if !a.config.ui.pinned.remove(&id) {
@@ -490,16 +513,16 @@ impl DesktopApp {
             },
         );
         menu.add(
-            Icon::Compose,
+            Icon::Pencil,
             l.pick("重命名", "Rename"),
-            "",
+            Hint::None,
             true,
             move |a, w, cx| a.open_picker(Picker::Rename(id), w, cx),
         );
         menu.add(
             Icon::Copy,
             l.pick("复制标题", "Copy title"),
-            "",
+            Hint::None,
             true,
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(title.clone())),
         );
@@ -514,7 +537,7 @@ impl DesktopApp {
             menu.add(
                 Icon::Plus,
                 l.pick("在此服务器新建对话", "New chat here"),
-                "",
+                Hint::None,
                 true,
                 move |a, w, cx| {
                     if a.servers.iter().any(|s| s.id == target) {
@@ -523,11 +546,12 @@ impl DesktopApp {
                 },
             );
         }
+        menu.separate();
         menu.add(
             Icon::Trash,
             l.pick("删除对话…", "Delete chat…"),
-            "",
-            self.chat.active_for(id).is_none(),
+            Hint::None,
+            self.chat.active_for(id).is_none() && !self.scheduling(id),
             move |a, w, cx| a.open_picker(Picker::Delete(id), w, cx),
         );
         self.show_menu(menu, cx);
@@ -559,7 +583,7 @@ impl DesktopApp {
         menu.add(
             Icon::Copy,
             l.pick("复制", "Copy"),
-            "",
+            Hint::Shortcut("cmd-c"),
             !copy.is_empty(),
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
         );
@@ -575,17 +599,20 @@ impl DesktopApp {
         menu.add(
             Icon::Chat,
             l.pick("添加到对话", "Add to chat"),
-            "",
+            Hint::None,
             !text.is_empty(),
             move |a, w, cx| {
                 a.quote_draft(&text, w, cx);
             },
         );
+        if partial || link.is_some() {
+            menu.separate();
+        }
         if partial {
             menu.add(
                 Icon::Copy,
                 l.pick("复制整条消息", "Copy full message"),
-                "",
+                Hint::None,
                 true,
                 move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(whole.to_string())),
             );
@@ -594,7 +621,7 @@ impl DesktopApp {
             menu.add(
                 Icon::Globe,
                 l.pick("在右侧打开", "Open in browser pane"),
-                "",
+                Hint::None,
                 true,
                 move |a, w, cx| a.open_web_page(&url, w, cx),
             );
@@ -604,7 +631,6 @@ impl DesktopApp {
 
     pub(crate) fn directory_menu(
         &mut self,
-        window: &mut Window,
         point: Point<Pixels>,
         target: (SessionId, ServerId),
         generation: u64,
@@ -619,7 +645,7 @@ impl DesktopApp {
         menu.add(
             Icon::Upload,
             l.pick("上传文件…", "Upload file…"),
-            "",
+            Hint::None,
             true,
             move |a, _, cx| {
                 if valid(a) {
@@ -631,7 +657,7 @@ impl DesktopApp {
         menu.add(
             Icon::Refresh,
             l.pick("刷新", "Refresh"),
-            "",
+            Hint::None,
             true,
             move |a, _, cx| {
                 if valid(a) {
@@ -639,10 +665,11 @@ impl DesktopApp {
                 }
             },
         );
+        menu.separate();
         menu.add(
             Icon::Copy,
             l.pick("复制路径", "Copy path"),
-            "",
+            Hint::None,
             true,
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone())),
         );
@@ -655,32 +682,20 @@ impl DesktopApp {
             } else {
                 l.pick("筛选文件", "Filter files")
             },
-            "",
+            Hint::None,
             true,
             move |a, w, cx| {
                 if !valid(a) {
                     return;
                 }
-                a.workspace.files.show_filter = !filtering;
-                if filtering {
-                    a.workspace
-                        .transfers
-                        .query
-                        .update(cx, |i, cx| i.reset_text(cx));
-                } else {
-                    w.focus(
-                        &a.workspace.transfers.query.read(cx).focus_handle_clone(),
-                        cx,
-                    );
-                }
+                a.toggle_directory_filter(w, cx);
             },
         );
-        self.show_file_popup(menu, window, cx)
+        self.show_menu(menu, cx)
     }
 
     pub(crate) fn file_menu(
         &mut self,
-        window: &mut Window,
         point: Point<Pixels>,
         target: (SessionId, ServerId),
         generation: u64,
@@ -702,7 +717,7 @@ impl DesktopApp {
             } else {
                 l.pick("打开目录", "Open folder")
             },
-            "",
+            Hint::None,
             true,
             move |a, _, cx| {
                 if valid(a) {
@@ -711,18 +726,19 @@ impl DesktopApp {
             },
         );
         let copy = path.clone();
+        menu.separate();
         menu.add(
             Icon::Copy,
             l.pick("复制路径", "Copy path"),
-            "",
+            Hint::None,
             true,
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
         );
         let source = path.clone();
         menu.add(
-            Icon::Compose,
+            Icon::Pencil,
             l.pick("重命名…", "Rename…"),
-            "",
+            Hint::None,
             true,
             move |a, w, cx| {
                 if valid(a) {
@@ -731,11 +747,12 @@ impl DesktopApp {
             },
         );
         if file {
+            menu.separate();
             let attached = path.clone();
             menu.add(
                 Icon::Paperclip,
                 l.pick("添加到对话", "Add to chat"),
-                "",
+                Hint::None,
                 true,
                 move |a, w, cx| {
                     if valid(a) {
@@ -747,7 +764,7 @@ impl DesktopApp {
             menu.add(
                 Icon::Compose,
                 l.pick("编辑文件", "Edit file"),
-                "",
+                Hint::None,
                 true,
                 move |a, _, cx| {
                     if valid(a) {
@@ -758,7 +775,7 @@ impl DesktopApp {
             menu.add(
                 Icon::Download,
                 l.pick("下载…", "Download…"),
-                "",
+                Hint::None,
                 true,
                 move |a, _, cx| {
                     if valid(a) {
@@ -769,7 +786,7 @@ impl DesktopApp {
             menu.add(
                 Icon::Pulse,
                 l.pick("跟踪日志", "Follow log"),
-                "",
+                Hint::None,
                 true,
                 move |a, _, cx| {
                     if valid(a) {
@@ -778,22 +795,49 @@ impl DesktopApp {
                 },
             );
         }
-        self.show_file_popup(menu, window, cx);
+        self.show_menu(menu, cx);
+    }
+
+    pub(crate) fn hidden_tabs_menu(
+        &mut self,
+        tabs: &[AuxTab],
+        point: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.chat.current_session;
+        let mut menu = Menu::at(point);
+        for &tab in tabs {
+            let (icon, label) = self.inspector_label(tab);
+            menu.add(icon, label, Hint::None, true, move |a, _, cx| {
+                if a.chat.current_session == session {
+                    a.show_inspector(tab, cx);
+                }
+            });
+        }
+        self.show_menu(menu, cx);
     }
 
     pub(crate) fn workspace_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         let l = self.lang();
         let mut menu = Menu::at(point);
         for tab in AuxTab::ALL {
+            if matches!(tab, AuxTab::Files | AuxTab::Server) {
+                menu.separate();
+            }
             let (icon, label) = tab.presentation(l);
-            menu.add(icon, label, "", true, move |a, w, cx| {
-                a.execute_command(CommandAction::ShowAux(tab), w, cx)
-            });
+            menu.add(
+                icon,
+                label,
+                Hint::Choice(self.config.ui.right_panel_visible && self.aux_tab == tab),
+                true,
+                move |a, w, cx| a.execute_command(CommandAction::ShowAux(tab), w, cx),
+            );
         }
+        menu.separate();
         menu.add(
             Icon::Restore,
             l.pick("恢复三栏布局", "Restore three columns"),
-            "",
+            Hint::None,
             true,
             |a, w, cx| a.restore_workspace_layout(w, cx),
         );
@@ -833,8 +877,13 @@ impl DesktopApp {
             return;
         }
         match event.keystroke.key.as_str() {
-            "up" => menu.navigate(false),
-            "down" => menu.navigate(true),
+            key @ ("up" | "down" | "home" | "end") => {
+                menu.keyboard_at = Some(w.mouse_position());
+                if matches!(key, "home" | "end") {
+                    menu.selected = None;
+                }
+                menu.navigate(matches!(key, "down" | "home"));
+            }
             "escape" => self.workspace.menu = None,
             "enter" => {
                 if let Some(index) = menu.selected {
@@ -850,122 +899,6 @@ impl DesktopApp {
         cx.stop_propagation();
         cx.notify();
     }
-
-    pub(crate) fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = self.palette();
-        let menu = self.workspace.menu.as_ref()?;
-        let width = menu.width(self.lang());
-        let browser_left = self
-            .workspace
-            .native
-            .browser
-            .visible_bounds()
-            .map(|b| b.origin.x);
-        let popup = div()
-            .occlude()
-            .w(width)
-            .p(px(5.))
-            .rounded(px(11.))
-            .border_1()
-            .border_color(p.line)
-            .shadow_lg()
-            .bg(p.surface1)
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .when(menu.notifications, |popup| {
-                popup.child(self.recent_notices(cx))
-            })
-            .children(menu.items.iter().enumerate().map(|(index, item)| {
-                let color = if matches!(item.icon, Icon::Trash) {
-                    p.danger
-                } else {
-                    p.fg
-                };
-                div()
-                    .id(("context-item", index))
-                    .role(gpui::Role::MenuItem)
-                    .aria_label(item.label)
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .rounded(px(6.))
-                    .h(px(32.))
-                    .px(px(9.))
-                    .text_color(color)
-                    .when(menu.selected == Some(index), |row| row.bg(p.accent_soft))
-                    .when(!item.enabled, |row| row.opacity(0.42))
-                    .when(item.enabled, |row| {
-                        row.cursor_pointer()
-                            .hover(move |s| s.bg(p.accent_soft))
-                            .active(move |s| s.bg(p.fg.opacity(0.13)))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                                this.menu_select(index, w, cx)
-                            }))
-                    })
-                    .map(|row| {
-                        if item.enabled {
-                            let ink = if matches!(item.icon, Icon::Trash) {
-                                IconInk::solid(p.danger)
-                            } else {
-                                p.nav_icon(menu.selected == Some(index))
-                            };
-                            row.motion_icon(item.icon, 15., ink)
-                        } else {
-                            row.child(item.icon.tinted(15., p.fg_muted))
-                        }
-                    })
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(item.label))
-                    .when(!item.key.is_empty(), |b| {
-                        b.child(
-                            div()
-                                .text_size(p.text(11.))
-                                .text_color(p.fg_subtle)
-                                .child(shortcut_label(item.key)),
-                        )
-                    })
-            }));
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(
-                    div()
-                        .id("dismiss-context")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|a, _, _, cx| {
-                                a.workspace.menu = None;
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|a, _, _, cx| {
-                                a.workspace.menu = None;
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        ),
-                )
-                .child(
-                    gpui::anchored()
-                        .anchor(if menu.notifications {
-                            gpui::Anchor::TopRight
-                        } else {
-                            gpui::Anchor::TopLeft
-                        })
-                        .position(menu.position(width, browser_left))
-                        .snap_to_window_with_margin(px(6.))
-                        .child(popup),
-                )
-                .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]
@@ -975,14 +908,13 @@ mod tests {
     #[test]
     fn popup_avoids_browser_for_left_and_right_anchors() {
         let mut menu = Menu::at(gpui::point(px(890.), px(780.)));
-        let lang = rust_ops_ui::theme::Language::Zh;
-        let width = menu.width(lang);
+        let width = px(224.);
         assert_eq!(menu.position(width, None), menu.point);
         assert_eq!(menu.position(width, Some(px(998.))).x + width, px(990.));
         assert_eq!(menu.position(width, Some(px(1200.))), menu.point);
         assert_eq!(menu.position(width, Some(px(14.))).x, px(6.));
         menu.notifications = true;
-        assert_eq!(menu.position(menu.width(lang), Some(px(850.))).x, px(842.));
+        assert_eq!(menu.position(px(386.), Some(px(850.))).x, px(842.));
     }
 
     #[test]
@@ -991,7 +923,7 @@ mod tests {
         menu.navigate(true);
         assert_eq!(menu.selected, None);
         for enabled in [false, true, false, true, false] {
-            menu.add(Icon::Copy, "Copy", "", enabled, |_, _, _| {});
+            menu.add(Icon::Copy, "Copy", Hint::None, enabled, |_, _, _| {});
         }
         for (down, expected) in [(true, 1), (true, 3), (true, 1), (false, 3), (false, 1)] {
             menu.navigate(down);

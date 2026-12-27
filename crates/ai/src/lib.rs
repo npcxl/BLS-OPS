@@ -155,6 +155,9 @@ impl ChatTurn {
 pub struct TokenUsage {
     /// Prompt tokens.
     pub prompt_tokens: u64,
+    /// Cached tokens already included in the prompt, if reported.
+    #[serde(default)]
+    pub cached_tokens: Option<u64>,
     /// Completion tokens.
     pub completion_tokens: u64,
     /// Total tokens.
@@ -325,29 +328,51 @@ impl OpenAiClient {
         body: &serde_json::Value,
         cancel: &CancellationToken,
     ) -> Result<reqwest::Response, AiError> {
-        let request = self
-            .http
-            .post(target)
-            .bearer_auth(&self.config.api_key)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .json(body)
-            .send();
-        let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(AiError::Cancelled),
-            result = request => result.map_err(map_transport_error)?,
-        };
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let bytes = tokio::select! {
-                _ = cancel.cancelled()=>return Err(AiError::Cancelled),
-                bytes = response.bytes()=>bytes.map_err(map_transport_error)?,
+        let mut attempt = 0u32;
+        loop {
+            let request = self
+                .http
+                .post(&target)
+                .bearer_auth(&self.config.api_key)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .json(body)
+                .send();
+            let response = tokio::select! {
+                _ = cancel.cancelled() => return Err(AiError::Cancelled),
+                result = request => result.map_err(map_transport_error)?,
             };
-            return Err(status_error(status, &bytes));
-        }
 
-        Ok(response)
+            let status = response.status().as_u16();
+            // Retry only explicit transient rejections, never a partially consumed stream.
+            if matches!(status, 429 | 502 | 503 | 504) && attempt < 2 {
+                let delay = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .map(|v| {
+                        v.to_str()
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .unwrap_or(u64::MAX)
+                    })
+                    .unwrap_or(1 << attempt);
+                if delay <= 15 {
+                    drop(response);
+                    tokio::select! {_=cancel.cancelled()=>return Err(AiError::Cancelled),_=tokio::time::sleep(std::time::Duration::from_secs(delay.max(1)))=>{}}
+                    attempt += 1;
+                    continue;
+                }
+            }
+            if !(200..300).contains(&status) {
+                let bytes = tokio::select! {
+                    _ = cancel.cancelled()=>return Err(AiError::Cancelled),
+                    bytes = response.bytes()=>bytes.map_err(map_transport_error)?,
+                };
+                return Err(status_error(status, &bytes));
+            }
+
+            return Ok(response);
+        }
     }
 
     /// Streams a plain chat completion, invoking `on_delta` for each text chunk.
@@ -596,6 +621,10 @@ fn parse_usage(value: &serde_json::Value) -> Option<TokenUsage> {
     let prompt_tokens = prompt.unwrap_or(0);
     let completion_tokens = completion.unwrap_or(0);
     Some(TokenUsage {
+        cached_tokens: value["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .or_else(|| read("prompt_cache_hit_tokens"))
+            .filter(|n| *n <= prompt_tokens),
         prompt_tokens,
         completion_tokens,
         total_tokens: total.unwrap_or(prompt_tokens + completion_tokens),

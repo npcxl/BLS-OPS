@@ -25,6 +25,15 @@ pub(super) struct History {
     pub(super) syntax: Option<(String, theme::OpsPalette)>,
 }
 
+impl History {
+    pub(super) fn menu_state(&self) -> crate::text_input::EditHistoryState {
+        crate::text_input::EditHistoryState {
+            can_undo: !self.undo.is_empty(),
+            can_redo: !self.redo.is_empty(),
+        }
+    }
+}
+
 impl TextArea {
     pub fn file_editor(text: String, color: Hsla, size: Pixels, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new("", color, size, cx);
@@ -60,6 +69,11 @@ impl TextArea {
     }
 
     pub(super) fn checkpoint(&mut self) {
+        if self.fold_paste && self.marked_range.is_none() {
+            let frame = self.draft();
+            let size = self.edit_bytes();
+            self.edits.checkpoint(frame, size);
+        }
         self.follow_editor_cursor();
         let Some(history) = &mut self.editor else {
             return;

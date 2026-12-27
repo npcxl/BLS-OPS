@@ -7,29 +7,68 @@ use rust_ops_ui::{
     widgets::{button, dot, icon_button, ButtonKind},
 };
 
-pub const DISCOVER: &str = r#"export LC_ALL=C
+macro_rules! docker_list { () => { r#"printf '\n::containers\n'; docker ps -a --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{json (.Label "com.docker.compose.project.config_files")}}\t{{json (.Label "com.docker.compose.project.working_dir")}}'"# }; }
+pub const DOCKER: &str = docker_list!();
+pub const DISCOVER: &str = concat!(
+    r#"export LC_ALL=C
 if command -v systemctl >/dev/null && systemctl list-units --type=service --all --no-pager --no-legend --plain --full; then :
 else printf '\n::processes\n'; ps -eo pid=,comm=; fi
 if command -v docker >/dev/null; then
-printf '\n::containers\n'; docker ps -a --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Status}}'; fi"#;
+"#,
+    docker_list!(),
+    "; fi"
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
+    #[serde(default)]
+    pub docker_only: bool,
     pub server: ServerId,
     pub label: String,
     pub partial: bool,
     pub count: usize,
     pub items: Vec<Observed>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Observed {
     pub name: String,
     pub kind: String,
     pub identity: String,
     pub state: String,
     pub evidence: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<String>,
 }
+impl Observed {
+    // Earlier imports placed individual paths in the evidence. Never use those as action targets.
+    pub(crate) fn recorded_paths(&self) -> Vec<&str> {
+        if self.config_paths.is_empty() && self.identity.is_empty() {
+            self.evidence
+                .lines()
+                .filter(|s| safe_service_path(s))
+                .take(24)
+                .collect()
+        } else {
+            self.config_paths
+                .iter()
+                .map(String::as_str)
+                .filter(|s| safe_service_path(s))
+                .take(24)
+                .collect()
+        }
+    }
+}
+#[path = "service_config.rs"]
+mod config;
+mod containers;
 mod digest;
+pub(crate) use containers::Containers;
+#[path = "service_files.rs"]
+mod files;
+pub(crate) use config::ConfigPanel;
+pub(crate) use files::allowed as safe_service_path;
 
 fn build_snapshot(
     server: ServerId,
@@ -43,6 +82,7 @@ fn build_snapshot(
         "没有取得服务列表，请检查服务管理器、端口或进程"
     );
     let mut result = Snapshot {
+        docker_only: false,
         server,
         label,
         partial,
@@ -54,13 +94,38 @@ fn build_snapshot(
             result.partial = true;
             continue;
         }
+        let mut evidence = row.evidence.to_string();
+        let mut config_paths = vec![];
+        let mut ports = vec![];
+        if row.kind == "Docker" {
+            let parts = row.evidence.split('\t').collect::<Vec<_>>();
+            if parts.len() >= 6 {
+                evidence = parts[..5].join("\t");
+                ports = parts[5]
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 96)
+                    .take(32)
+                    .map(String::from)
+                    .collect();
+                let label = |i: usize| {
+                    parts
+                        .get(i)
+                        .and_then(|v| serde_json::from_str::<String>(v).ok())
+                        .unwrap_or_default()
+                };
+                config_paths = files::inventory_paths(&label(6), &label(7));
+            }
+        }
         result.items.push(Observed {
+            config_paths,
+            ports,
             name: row.name.into(),
             kind: row.kind.into(),
             identity: row.id.into(),
             state: row.state.into(),
             evidence: rust_ops_common::redact::redact_str(
-                &row.evidence.chars().take(260).collect::<String>(),
+                &evidence.chars().take(260).collect::<String>(),
             ),
         });
     }
@@ -72,13 +137,18 @@ fn build_snapshot(
 pub(crate) async fn snapshot(
     ssh: &crate::server_service::ServerService,
     server: ServerId,
+    docker_only: bool,
 ) -> anyhow::Result<rust_ops_agent::ToolOutcome> {
     let store = ssh.store.clone();
     let record = tokio::task::spawn_blocking(move || store.get_server(server))
         .await??
         .ok_or_else(|| anyhow::anyhow!("当前服务器已移除"))?;
     let r = ssh
-        .exec(server, DISCOVER, std::time::Duration::from_secs(30))
+        .exec(
+            server,
+            if docker_only { DOCKER } else { DISCOVER },
+            std::time::Duration::from_secs(30),
+        )
         .await?;
     let partial = r.exit_code != Some(0) || r.truncated || !r.stderr.trim().is_empty();
     let out = if r.truncated {
@@ -86,13 +156,51 @@ pub(crate) async fn snapshot(
     } else {
         &r.stdout
     };
-    let result = build_snapshot(
+    if docker_only && r.exit_code != Some(0) {
+        anyhow::bail!(
+            "Docker 清单采集失败 · {}",
+            rust_ops_common::redact::redact_str(&r.stderr)
+                .chars()
+                .take(240)
+                .collect::<String>()
+        )
+    }
+    let result = scoped_snapshot(
+        docker_only,
         server,
         format!("{} · {}", record.name, record.host),
         out,
         partial,
     )?;
     result.outcome()
+}
+
+fn scoped_snapshot(
+    docker_only: bool,
+    server: ServerId,
+    label: String,
+    text: &str,
+    partial: bool,
+) -> anyhow::Result<Snapshot> {
+    if !docker_only {
+        return build_snapshot(server, label, text, partial);
+    }
+    if !partial && text.trim() == "::containers" {
+        return Ok(Snapshot {
+            server,
+            label,
+            count: 0,
+            items: vec![],
+            partial,
+            docker_only,
+        });
+    }
+    let mut result = build_snapshot(server, label, text, partial)?;
+    result.items.retain(|r| r.kind == "Docker");
+    anyhow::ensure!(!result.items.is_empty(), "未取得有效的 Docker 容器数据");
+    result.count = result.items.len();
+    result.docker_only = true;
+    Ok(result)
 }
 
 #[derive(Debug)]
@@ -213,6 +321,7 @@ impl DesktopApp {
         self.workspace
             .service_query
             .update(cx, |s, cx| s.reset_text(cx));
+        self.workspace.native.data.docker_only = false;
         self.workspace.native.data.filter = ServiceFilter::All;
         self.workspace.native.data.reset_service_selection();
     }
@@ -256,6 +365,17 @@ impl DesktopApp {
         let p = self.palette();
         let state = &self.workspace.native.data;
         let mut view = div().flex().flex_col().gap(px(5.)).w_full();
+        if state.docker_only {
+            rows.retain(|r| r.kind == "Docker");
+            if rows.is_empty() && text.trim() == "::containers" {
+                return view
+                    .child(self.lang().pick(
+                        "没有可展示的 Docker 容器",
+                        "No Docker containers to display",
+                    ))
+                    .into_any_element();
+            }
+        }
         let total = rows.len();
         let l = self.lang();
         let query = self
@@ -280,7 +400,9 @@ impl DesktopApp {
             ];
             let mut strip = div().flex().flex_wrap().gap(px(3.)).mb(px(4.));
             for (filter, label, count) in filters {
-                if filter == ServiceFilter::Docker && count == 0 && state.filter != filter {
+                if filter == ServiceFilter::Docker
+                    && (state.docker_only || (count == 0 && state.filter != filter))
+                {
                     continue;
                 }
                 strip = strip.child(
@@ -316,9 +438,12 @@ impl DesktopApp {
                         button(&p, ButtonKind::Secondary)
                             .id("show-all-services")
                             .child(l.pick("清除筛选", "Reset filters"))
-                            .on_click(
-                                cx.listener(|a, _: &ClickEvent, _, cx| a.reset_service_filters(cx)),
-                            ),
+                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                let docker = a.workspace.native.data.docker_only;
+                                a.reset_service_filters(cx);
+                                a.workspace.native.data.docker_only = docker;
+                                cx.notify()
+                            })),
                     )
                     .into_any_element();
             }
@@ -366,6 +491,7 @@ impl DesktopApp {
             for (index, r) in rows.into_iter().take(limit).enumerate() {
                 let key = (id, r.kind.to_string(), r.id.to_owned(), r.name.to_string());
                 let open = state.detail.as_ref() == Some(&key);
+                let selected = key.clone();
                 let color = match r.state {
                     _ if needs_attention(&r) => p.danger,
                     "running" | "active" => p.success,
@@ -416,12 +542,17 @@ impl DesktopApp {
                                 a.workspace.native.data.previous_state = None;
                                 a.workspace.native.data.detail =
                                     if open { None } else { Some(key.clone()) };
+                                if open {
+                                    a.workspace.native.data.config_files = None
+                                } else {
+                                    a.discover_service_config(key.clone(), cx)
+                                }
                                 cx.notify();
                             })),
                     );
                 if open {
                     let prompt=format!("请在当前服务器只读核实 {} 资源 {}（标识 {}）的实际状态、启动方式和最近异常。",r.kind,r.name,r.id);
-                    row = row.child(
+                    row = row.child(self.service_config(&selected, cx)).child(
                         div()
                             .px(px(10.))
                             .pb(px(9.))
@@ -534,6 +665,54 @@ mod tests {
         assert_eq!(rows[0].name, "worker");
         assert_eq!(rows[1].name, "init");
     }
+    #[test]
+    fn docker_cards_and_model_counts_exclude_host_services() {
+        assert!(!DOCKER.contains("systemctl") && !DOCKER.contains("ps -eo"));
+        let server = ServerId::new();
+        let mixed=format!("a.service loaded failed failed a\n::containers\n{:064x}\tcustom\texited\tcustom-image\tExited (0)",1);
+        let card = scoped_snapshot(true, server, "dev".into(), &mixed, false).unwrap();
+        assert_eq!(card.count, 1);
+        assert_eq!(card.items[0].name, "custom");
+        let outcome = card.outcome().unwrap();
+        assert!(!outcome.service_card.unwrap().contains("a.service"));
+        assert!(scoped_snapshot(true, server, "dev".into(), "::containers\n", true).is_err());
+        assert_eq!(
+            scoped_snapshot(true, server, "dev".into(), "::containers\n", false)
+                .unwrap()
+                .count,
+            0
+        );
+        assert_eq!(
+            scoped_snapshot(false, server, "dev".into(), &mixed, false)
+                .unwrap()
+                .count,
+            2
+        );
+    }
+
+    #[test]
+    fn compose_labels_and_ports_are_visible_without_polluting_the_model_summary() {
+        let raw=format!("::containers\n{:064x}\tdemo\trunning\texample\tUp 1 day\t0.0.0.0:7000->80/tcp, 443/tcp\t\"./compose.yml,../ignore.yaml,.env\"\t\"/srv/demo site\"",2);
+        let snapshot = scoped_snapshot(true, ServerId::new(), "dev".into(), &raw, false).unwrap();
+        let row = &snapshot.items[0];
+        assert_eq!(
+            row.recorded_paths(),
+            ["/srv/demo site/compose.yml", "/srv/demo site"]
+        );
+        assert_eq!(row.ports, ["0.0.0.0:7000->80/tcp", "443/tcp"]);
+        assert_eq!(row.description(), "example Up 1 day");
+        let saved = serde_json::to_string(&snapshot).unwrap();
+        assert_eq!(serde_json::from_str::<Snapshot>(&saved).unwrap(), snapshot);
+        assert!(!saved.contains("ignore.yaml") && !saved.contains(".env"));
+    }
+
+    #[test]
+    fn older_snapshots_only_use_absolute_evidence_lines_for_display() {
+        let old:Observed=serde_json::from_str(r#"{"kind":"systemd","name":"sample","identity":"","state":"running","evidence":"demo\n/etc/example.conf\n/etc/passwd\nrelative.yml"}"#).unwrap();
+        assert_eq!(old.recorded_paths(), ["/etc/example.conf"]);
+        assert!(old.ports.is_empty());
+    }
+
     #[test]
     fn observed_unknown_services_keep_identity_and_server() {
         let server = ServerId::new();

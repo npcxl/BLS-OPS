@@ -29,6 +29,11 @@ pub enum TransferProgress {
     Publishing { bytes: u64 },
 }
 
+enum UploadSource<'a> {
+    Local(File, std::fs::Metadata),
+    Text(&'a [u8]),
+}
+
 type Report<'a> = &'a mut (dyn FnMut(TransferProgress) -> Result<()> + Send);
 
 fn child(dir: &str, name: &str) -> Result<String> {
@@ -134,9 +139,57 @@ impl TransferFolder {
             .await
             .context("无法读取本地文件信息")?;
         ensure!(meta.is_file(), "请选择本地普通文件");
-        let mut local = File::open(source).await.context("无法打开本地文件")?;
+        let local = File::open(source).await.context("无法打开本地文件")?;
         let before = local.metadata().await?;
-        let size = before.len();
+        self.put_new(
+            UploadSource::Local(local, before),
+            destination,
+            cancel,
+            report,
+        )
+        .await
+    }
+
+    /// New UTF-8 files share the manual upload's no-clobber staging and are read back.
+    pub async fn create_text(
+        &self,
+        name: &str,
+        text: &str,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        ensure!(
+            text.len() as u64 <= crate::MAX_EDIT_BYTES && !text.contains('\0'),
+            "仅支持最长 128 KiB 的 UTF-8 文本"
+        );
+        self.put_new(
+            UploadSource::Text(text.as_bytes()),
+            self.child_path(name)?,
+            cancel,
+            &mut |_| Ok(()),
+        )
+        .await?;
+        let actual = self
+            .read_edit(name)
+            .await
+            .context("已新建，回读未完成，请先核对目标")?;
+        ensure!(
+            actual.content.as_deref() == Some(text),
+            "已新建，但回读内容不同，请核对目标"
+        );
+        Ok(())
+    }
+
+    async fn put_new(
+        &self,
+        mut source: UploadSource<'_>,
+        destination: String,
+        cancel: &CancellationToken,
+        report: Report<'_>,
+    ) -> Result<u64> {
+        let size = match &source {
+            UploadSource::Local(_, meta) => meta.len(),
+            UploadSource::Text(bytes) => bytes.len() as u64,
+        };
         let sftp = self.client().await?;
         require_absent(&sftp, &destination).await?;
         let part = self.child_path(&format!(".rust-ops-{}.part", uuid::Uuid::new_v4()))?;
@@ -152,13 +205,20 @@ impl TransferFolder {
             .await
             .map_err(|e| sftp_error(&part, e))?;
         let result: Result<()> = async {
-            copy_exact(&mut local, &mut remote, size, cancel, report).await?;
+            match &mut source {
+                UploadSource::Local(local, before) => {
+                    copy_exact(local, &mut remote, size, cancel, report).await?;
+                    let after = local.metadata().await?;
+                    ensure!(
+                        after.len() == size && after.modified().ok() == before.modified().ok(),
+                        "上传期间源文件已变化"
+                    );
+                }
+                UploadSource::Text(bytes) => {
+                    copy_exact(bytes, &mut remote, size, cancel, report).await?
+                }
+            }
             remote.shutdown().await.context("远程文件写入未完成")?;
-            let after = local.metadata().await?;
-            ensure!(
-                after.len() == size && after.modified().ok() == before.modified().ok(),
-                "上传期间源文件已变化"
-            );
             ensure!(
                 sftp.symlink_metadata(&part).await?.size == Some(size),
                 "远程文件大小校验失败"

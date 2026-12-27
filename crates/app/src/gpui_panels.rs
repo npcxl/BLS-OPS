@@ -19,11 +19,15 @@ impl DesktopApp {
         }
         let p = self.palette();
         let lang = self.lang();
+        let service_list = self.aux_tab == AuxTab::Services
+            && self.workspace.service_preview.is_some()
+            && self.selected_service().is_none();
         let content: AnyElement = match self.aux_tab {
             AuxTab::Launcher => self.launcher(cx),
             AuxTab::Terminal => self.terminal_pane(cx),
             AuxTab::Monitor => self.monitor_pane(width, cx),
             AuxTab::Services => self.services_pane(cx),
+            AuxTab::Docker => self.docker_pane(cx),
             AuxTab::Sql => self.sql_pane(cx),
             AuxTab::Browser => self.browser_pane(cx),
             AuxTab::Logs => self.render_logs(cx),
@@ -45,7 +49,10 @@ impl DesktopApp {
             .flex()
             .flex_col()
             .bg(
-                if matches!(self.aux_tab, AuxTab::Monitor | AuxTab::Services) {
+                if matches!(
+                    self.aux_tab,
+                    AuxTab::Monitor | AuxTab::Services | AuxTab::Docker
+                ) {
                     p.surface2
                 } else {
                     p.content
@@ -138,22 +145,25 @@ impl DesktopApp {
                     .flex_1()
                     .min_h(px(0.))
                     .when(
-                        !matches!(
-                            self.aux_tab,
-                            AuxTab::Logs
-                                | AuxTab::Terminal
-                                | AuxTab::Output
-                                | AuxTab::Browser
-                                | AuxTab::Sql
-                                | AuxTab::Monitor
-                        ),
+                        !service_list
+                            && !matches!(
+                                self.aux_tab,
+                                AuxTab::Logs
+                                    | AuxTab::Terminal
+                                    | AuxTab::Output
+                                    | AuxTab::Browser
+                                    | AuxTab::Sql
+                                    | AuxTab::Monitor
+                            ),
                         |el| el.overflow_y_scroll(),
                     )
                     .when(
                         self.aux_tab != AuxTab::Monitor
                             && (self.aux_tab != AuxTab::Files || self.file_target().is_none()),
                         |b| {
-                            b.p(px(if self.aux_tab == AuxTab::Services {
+                            b.p(px(if service_list {
+                                8.
+                            } else if self.aux_tab == AuxTab::Services {
                                 16.
                             } else {
                                 12.
@@ -615,10 +625,11 @@ pub(crate) fn shortcut_groups(p: &OpsPalette, lang: Language) -> gpui::Div {
 }
 
 impl AuxTab {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Terminal,
         Self::Monitor,
         Self::Services,
+        Self::Docker,
         Self::Sql,
         Self::Browser,
         Self::Files,
@@ -637,6 +648,7 @@ impl AuxTab {
             Self::Terminal => (Icon::Terminal, l.pick("终端", "Terminal")),
             Self::Monitor => (Icon::Pulse, l.pick("服务监控", "Monitor")),
             Self::Services => (Icon::Network, l.pick("服务列表", "Services")),
+            Self::Docker => (Icon::Server, l.pick("Docker 容器", "Docker containers")),
             Self::Sql => (Icon::Disk, "SQL"),
             Self::Browser => (Icon::Globe, l.pick("浏览器", "Browser")),
             Self::Tasks => (Icon::Tasks, l.pick("后台任务", "Tasks")),

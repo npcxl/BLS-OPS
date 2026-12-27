@@ -77,7 +77,7 @@ impl DesktopApp {
 
     pub(super) fn switch_database(&mut self, kind: Engine, w: &mut Window, cx: &mut Context<Self>) {
         let data = &mut self.workspace.native.data.sql;
-        if data.kind == kind || data.querying {
+        if data.kind == kind || data.pending.is_some() {
             return;
         }
         if let Some(editor) = data.editor.take() {
@@ -85,6 +85,7 @@ impl DesktopApp {
         }
         data.library.selected = None;
         data.kind = kind;
+        data.browser = None;
         data.editor = data.editors.remove(&kind);
         data.table = Table::default();
         data.error = None;
@@ -169,9 +170,15 @@ impl DesktopApp {
         }
         el.into_any_element()
     }
-    pub(super) fn remote_query(&mut self, req: Request, cx: &mut Context<Self>) {
+    pub(super) fn remote_query(
+        &mut self,
+        req: Request,
+        request: Uuid,
+        cancel: CancellationToken,
+        cx: &mut Context<Self>,
+    ) {
         let Some(rt) = self.runtime.handle() else {
-            self.workspace.native.data.sql.querying = false;
+            self.workspace.native.data.sql.pending = None;
             self.notify_error("后台服务不可用");
             return;
         };
@@ -183,17 +190,23 @@ impl DesktopApp {
             .and_then(|id| self.config.ui.database_profiles.iter().find(|p| p.id == id))
             .cloned();
         let task = rt.spawn(async move {
-            let mut req = req;
-            if let Some(profile) = selected {
-                tokio::task::spawn_blocking(move || {
-                    profile.resolve(&mut req)?;
-                    Ok::<_, anyhow::Error>(req)
-                })
-                .await??
-                .run()
-                .await
-            } else {
+            let query = async move {
+                let req = if let Some(profile) = selected {
+                    let mut req = req;
+                    tokio::task::spawn_blocking(move || {
+                        profile.resolve(&mut req)?;
+                        Ok::<_, anyhow::Error>(req)
+                    })
+                    .await??
+                } else {
+                    req
+                };
                 req.run().await
+            };
+            tokio::select! {
+                biased;
+                _=cancel.cancelled()=>Err(anyhow::anyhow!("已停止等待")),
+                result=query=>result,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -202,11 +215,7 @@ impl DesktopApp {
                 let Some(d) = a.workspace.native.data.sql_by_key(key) else {
                     return;
                 };
-                d.querying = false;
-                match result {
-                    Ok(table) => d.table = table,
-                    Err(e) => d.error = Some(e.to_string()),
-                }
+                d.finish(request, result);
                 cx.notify()
             });
         })

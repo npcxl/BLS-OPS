@@ -23,6 +23,7 @@ impl SettingsTab {
             Access => l.pick("执行权限", "Execution permissions"),
             External => l.pick("外部工具", "External tools"),
             Scope => l.pick("应用范围", "Scope"),
+            DataDeletion => l.pick("数据删除", "Delete data"),
             Recovery => l.pick("恢复与备份", "Recovery & backups"),
             Model => l.pick("模型与供应商", "Models & providers"),
             Conversation => l.pick("对话与上下文", "Chat & context"),
@@ -43,6 +44,7 @@ impl SettingsTab {
             Connections | External => Icon::Plug,
             Access => Icon::Shield,
             Scope => Icon::Server,
+            DataDeletion => Icon::Trash,
             Recovery => Icon::History,
             Model => Icon::Model,
             Conversation => Icon::Chat,
@@ -124,6 +126,12 @@ pub(crate) fn switch(
 
 impl DesktopApp {
     pub(crate) fn select_management_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if self.deletion.busy {
+            return;
+        }
+        if tab != self.settings_tab {
+            self.deletion = Default::default();
+        }
         self.settings_tab = tab;
         if tab == Notifications {
             self.workspace.notices.mark_read();
@@ -296,8 +304,8 @@ fn release_notes(p: &OpsPalette, l: Language) -> Div {
     note(
         p,
         l.pick(
-            "仅接收 Windows 原生 Work 的签名更新。",
-            "Only signed updates for native Windows Work are accepted.",
+            "仅安装通过签名验证的 Windows 版本。",
+            "Only signed Windows updates can be installed.",
         ),
     )
 }

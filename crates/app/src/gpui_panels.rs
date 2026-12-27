@@ -418,13 +418,6 @@ impl DesktopApp {
     }
 
     fn render_system_tab(&self, p: &OpsPalette, lang: &Language) -> gpui::Div {
-        let renderer = if cfg!(target_os = "windows") {
-            "GPUI · DirectX 11"
-        } else if cfg!(target_os = "macos") {
-            "GPUI · Metal"
-        } else {
-            "GPUI · GPU"
-        };
         let mut column = div()
             .flex()
             .flex_col()
@@ -438,11 +431,6 @@ impl DesktopApp {
             (
                 lang.pick("平台", "Platform"),
                 crate::platform::platform_summary(),
-            ),
-            (lang.pick("渲染", "Renderer"), renderer.to_owned()),
-            (
-                lang.pick("后台线程", "Worker threads"),
-                self.runtime.worker_threads().to_string(),
             ),
             (
                 lang.pick("数据目录", "Data directory"),
@@ -463,17 +451,7 @@ impl DesktopApp {
             .child(h_line(p.hairline))
             .child(caption(p, lang.pick("快捷键", "Shortcuts")));
         column = column.child(shortcut_groups(p, *lang));
-        column.child(
-            div()
-                .pt(px(4.))
-                .text_size(p.text(11.))
-                .line_height(gpui::relative(1.5))
-                .text_color(p.fg_subtle)
-                .child(lang.pick(
-                    "主窗口、对话、设置与面板全部由 GPUI 绘制，无 WebView。",
-                    "The window, chat, settings and panels are rendered by GPUI with no WebView.",
-                )),
-        )
+        column
     }
 }
 

@@ -156,20 +156,8 @@ impl DesktopApp {
         cx.notify();
     }
 
-    pub(crate) fn delete_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        if self.chat.active_for(id).is_some() || self.scheduling(id) {
-            return;
-        }
-        let workspace_id = self.chat.workspace_id;
-        if self.workspace.editors.has_drafts(Some(id), None) {
-            self.notify_error(self.lang().pick(
-                "这个任务仍有文件草稿，请先保存或关闭对应编辑页。",
-                "Save or discard this task's file drafts first.",
-            ));
-            return;
-        }
-        let previous_current = self.chat.current_session;
-        let deleted_current = previous_current == Some(id);
+    pub(crate) fn forget_deleted_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let deleted_current = self.chat.current_session == Some(id);
         self.chat.remove_session_local(id);
         self.workspace.logs.forget(id);
         self.workspace.panels.clear(id);
@@ -189,13 +177,33 @@ impl DesktopApp {
         self.config.ui.chat_models.remove(&id);
         self.config.ui.single_turn.remove(&id);
         self.config.ui.history_limit.remove(&id);
-        self.persist_config();
+        if self.config.ui.last_chat == Some(id) {
+            self.config.ui.last_chat = None;
+        }
         if deleted_current {
             self.composer.update(cx, |input, cx| input.reset_text(cx));
             self.selected_server = None;
             self.workspace.files.clear();
             self.reset_chat_snapshot();
         }
+    }
+
+    pub(crate) fn delete_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.chat.active_for(id).is_some() || self.scheduling(id) {
+            return;
+        }
+        let workspace_id = self.chat.workspace_id;
+        if self.workspace.editors.has_drafts(Some(id), None) {
+            self.notify_error(self.lang().pick(
+                "这个任务仍有文件草稿，请先保存或关闭对应编辑页。",
+                "Save or discard this task's file drafts first.",
+            ));
+            return;
+        }
+        let previous_current = self.chat.current_session;
+        let deleted_current = previous_current == Some(id);
+        self.forget_deleted_session(id, cx);
+        self.persist_config();
         let store = self.store.clone();
         run_background(
             cx,

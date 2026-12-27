@@ -130,12 +130,9 @@ impl Archive {
             .gap(px(6.))
             .text_size(p.text(13.))
             .child(format!("旧版记录 · {count} 项未接管"))
-            .child(
-                div()
-                    .text_size(p.text(12.))
-                    .text_color(p.fg_muted)
-                    .child("仅显示启动时的快照，不计入原生任务。旧版暂停后，可按原服务器新建只读巡检，需重新设置内容和时间。"),
-            );
+            .child(div().text_size(p.text(12.)).text_color(p.fg_muted).child(
+                "这里只显示启动时的记录。请先暂停旧版任务，再为同一服务器新建只读巡检并设置时间。",
+            ));
         for (i, (_, title, summary, target)) in self
             .records
             .iter()

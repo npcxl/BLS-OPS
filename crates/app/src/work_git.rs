@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Grant {
-    id: Uuid,
-    server: ServerId,
+    pub(crate) id: Uuid,
+    pub(crate) server: ServerId,
     host: String,
     port: u16,
     account: String,

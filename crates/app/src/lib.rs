@@ -13,6 +13,7 @@ mod checkpoint;
 pub mod config;
 mod config_writer;
 mod conversation_model;
+mod data_deletion;
 mod data_tools;
 pub mod display;
 mod file_icons;
@@ -165,7 +166,7 @@ pub fn run() -> anyhow::Result<()> {
             log::warn!("旧版数据读取失败，将在下次启动时重试");
             events.notify(
                 rust_ops_common::events::NoticeLevel::Warning,
-                "旧版数据导入未完成，请关闭旧版后重新启动原生版重试",
+                "导入未完成，请关闭旧版后重启 BLS-OPS Work 重试",
             );
         }
         Ok(None) => {}

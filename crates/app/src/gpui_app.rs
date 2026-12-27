@@ -113,6 +113,7 @@ pub enum SettingsTab {
     Git,
     External,
     Scope,
+    DataDeletion,
     Release,
     /// Version, paths and shortcuts.
     About,
@@ -122,7 +123,7 @@ pub enum SettingsTab {
 pub struct DesktopApp {
     pub(crate) workspace: crate::gpui_workspace::WorkspaceUi,
     pub(crate) paths: AppPaths,
-    config_writer: crate::config_writer::ConfigWriter,
+    pub(crate) config_writer: crate::config_writer::ConfigWriter,
     pub(crate) config: AppConfig,
     pub(crate) runtime: AppRuntime,
     pub(crate) store: Store,
@@ -155,6 +156,7 @@ pub struct DesktopApp {
     pub(crate) form_model: Entity<TextInput>,
     pub(crate) form_api_key: Entity<TextInput>,
     pub(crate) palette_input: Entity<TextInput>,
+    pub(crate) deletion: crate::data_deletion::Deletion,
     pub(crate) settings_open: bool,
     pub(crate) file_focus: gpui::FocusHandle,
     pub(crate) file_restore: Option<gpui::FocusHandle>,
@@ -347,6 +349,7 @@ impl DesktopApp {
             form_model,
             form_api_key,
             palette_input,
+            deletion: Default::default(),
             settings_open: false,
             file_focus: cx.focus_handle(),
             file_restore: None,
@@ -448,6 +451,10 @@ impl DesktopApp {
     }
 
     pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.deletion.busy {
+            return;
+        }
+        self.deletion = Default::default();
         self.settings_open = false;
         self.settings_search
             .update(cx, |input, cx| input.clear(window, cx));

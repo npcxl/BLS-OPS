@@ -174,6 +174,13 @@ impl Tab {
 
 impl DesktopApp {
     pub(crate) fn can_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.deletion.busy {
+            self.notify_error(self.lang().pick(
+                "正在删除本地数据，请稍后再退出。",
+                "Local deletion in progress. Please wait before quitting.",
+            ));
+            return false;
+        }
         let book = &mut self.workspace.editors;
         if book.closing {
             return false;

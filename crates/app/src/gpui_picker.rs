@@ -41,6 +41,10 @@ impl DesktopApp {
         }
     }
     pub(crate) fn open_picker(&mut self, mode: Picker, w: &mut Window, cx: &mut Context<Self>) {
+        if self.deletion.busy {
+            return;
+        }
+        self.deletion = Default::default();
         if self.workspace.picker == Some(Picker::NewTask) {
             if mode == Picker::NewTask {
                 return;

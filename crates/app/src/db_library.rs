@@ -152,6 +152,19 @@ impl Profile {
         };
         (self.id, label)
     }
+    pub(crate) fn deletion_label(&self) -> String {
+        if let Some(path) = &self.path {
+            return format!("SQLite · {}", path.display());
+        }
+        format!(
+            "{} · {}@{}:{}/{}",
+            self.group_label().1,
+            self.user,
+            self.host,
+            self.port,
+            self.database
+        )
+    }
     fn label(&self) -> String {
         if let Some(path) = &self.path {
             return format!("SQLite · {}", path.display());
@@ -169,6 +182,12 @@ impl Profile {
                 ""
             }
         )
+    }
+    pub(crate) fn local_account(&self) -> Option<String> {
+        (self.protected && self.work_name.is_none()).then(|| self.account())
+    }
+    pub(crate) fn linked_password(&self) -> bool {
+        self.protected && self.work_name.is_some()
     }
     fn account(&self) -> String {
         format!("work-database-{}", self.id)
@@ -222,7 +241,58 @@ impl Library {
         self.history.truncate(24);
     }
 }
+impl SqlState {
+    fn forget_profiles(
+        &mut self,
+        ids: &std::collections::HashSet<Uuid>,
+        fresh_form: impl FnOnce() -> db_form::Form,
+    ) {
+        if self
+            .chat_grant
+            .as_ref()
+            .is_some_and(|p| ids.contains(&p.id))
+        {
+            self.chat_grant = None;
+        }
+        self.library.restore = self.library.restore.filter(|id| !ids.contains(id));
+        self.library.removing = self.library.removing.filter(|id| !ids.contains(id));
+        if self.library.selected.is_some_and(|id| ids.contains(&id)) {
+            // Invalidate callbacks and connection data, keeping SQL drafts and query history.
+            self.key = Uuid::new_v4();
+            self.library.selected = None;
+            self.form = (self.kind != Engine::SQLite).then(fresh_form);
+            self.path = None;
+            self.table = Table::default();
+            self.browser = None;
+            self.error = None;
+        }
+    }
+}
+
 impl DataTools {
+    pub(crate) fn sql_busy_for_deletion(&self) -> bool {
+        std::iter::once(&self.sql)
+            .chain(self.saved_sql.iter().map(|(_, s)| s))
+            .any(|s| s.pending.is_some() || s.library.busy)
+    }
+
+    pub(crate) fn forget_local_sql(
+        &mut self,
+        profiles: &std::collections::HashSet<Uuid>,
+        chats: &std::collections::HashSet<SessionId>,
+        p: &OpsPalette,
+        cx: &mut Context<DesktopApp>,
+    ) {
+        self.saved_sql.retain(|(id, _)| !chats.contains(id));
+        if self.session.is_some_and(|id| chats.contains(&id)) {
+            self.sql = SqlState::default();
+            self.session = None;
+        }
+        for s in std::iter::once(&mut self.sql).chain(self.saved_sql.iter_mut().map(|(_, s)| s)) {
+            s.forget_profiles(profiles, || db_form::Form::new(p, cx));
+        }
+    }
+
     pub(super) fn sql_by_key(&mut self, key: Uuid) -> Option<&mut SqlState> {
         if self.sql.key == key {
             return Some(&mut self.sql);
@@ -472,8 +542,8 @@ impl DesktopApp {
         run_background(
             cx,
             async move {
-                if p.protected && p.work_name.is_none() {
-                    secrets::delete_secret(&p.account())
+                if let Some(account) = p.local_account() {
+                    secrets::delete_secret(&account)
                 } else {
                     Ok(())
                 }
@@ -657,6 +727,25 @@ mod tests {
             String::from_utf8(data).unwrap(),
             "\u{feff}\"a,\"\"b\",\"' =1+1\",\"日期\"\r\n"
         );
+    }
+    #[test]
+    fn deleting_a_profile_keeps_query_history_and_other_targets() {
+        let id = Uuid::new_v4();
+        let keep = Uuid::new_v4();
+        let mut s = SqlState::default();
+        s.library.selected = Some(keep);
+        s.library.restore = Some(id);
+        s.library.record(Engine::SQLite, "SELECT 1");
+        s.table.headers.push("value".into());
+        s.forget_profiles(&[id].into(), || panic!());
+        assert_eq!(s.library.selected, Some(keep));
+        assert_eq!(s.library.restore, None);
+        assert_eq!(s.table.headers, ["value"]);
+        let old = s.key;
+        s.forget_profiles(&[keep].into(), || panic!());
+        assert_ne!(s.key, old);
+        assert!(s.library.selected.is_none() && s.table.headers.is_empty());
+        assert_eq!(s.library.history[0].1, "SELECT 1");
     }
     #[test]
     fn late_result_stays_in_its_original_session() {

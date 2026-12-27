@@ -6,7 +6,7 @@ use rust_ops_ssh::CredentialSecrets;
 use rust_ops_storage::{AiProviderRecord, ServerRecord};
 
 pub(crate) const IMPORTED: &str = "work:linked-v1";
-const UNAVAILABLE: &str = "旧版连接已更改或凭据不可用，请在原生版重新填写";
+const UNAVAILABLE: &str = "旧版连接已更改或凭据不可用，请重新填写登录信息";
 fn original() -> Result<Connection> {
     let path = source_path().ok_or_else(|| anyhow::anyhow!(UNAVAILABLE))?;
     source(&path).map_err(|_| anyhow::anyhow!(UNAVAILABLE))

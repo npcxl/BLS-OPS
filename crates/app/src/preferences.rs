@@ -23,7 +23,11 @@ pub(crate) const SECTIONS: &[(&str, &str, &[SettingsTab])] = &[
             Shortcuts,
         ],
     ),
-    ("权限与安全", "Permissions", &[Access, Scope, Git, Recovery]),
+    (
+        "权限与安全",
+        "Permissions",
+        &[Access, Scope, Git, Recovery, DataDeletion],
+    ),
     (
         "记忆与工具",
         "Memory & tools",
@@ -41,6 +45,9 @@ pub(crate) fn aliases(tab: SettingsTab) -> &'static str {
         Notifications => "告警 提醒 通知渠道 Webhook",
         Access => "安全 只读 完全访问 确认",
         Scope => "主机 服务器 server",
+        DataDeletion => {
+            "清除 删除数据 密码 私钥 服务器 对话 数据库 清理 delete remove data credentials chats"
+        }
         Recovery => "文件变更",
         External => "MCP",
         Conversation => "历史 上下文 context history",
@@ -274,7 +281,11 @@ impl DesktopApp {
                     )
                     .child(
                         div()
-                            .id(format!("settings-body-{:?}", self.settings_tab))
+                            .id(format!(
+                                "settings-body-{:?}-{}",
+                                self.settings_tab,
+                                self.deletion.reviewing()
+                            ))
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
@@ -320,7 +331,8 @@ mod tests {
                 seen.push(tab);
             }
         }
-        assert_eq!(seen.len(), 17);
+        assert_eq!(seen.len(), 18);
+        assert_eq!(first_match("数据删除"), Some(DataDeletion));
         assert!(matches(Git, "ssh"));
         assert!(matches(Execution, "重连"));
         assert_eq!(first_match("  SSH  "), Some(Git));

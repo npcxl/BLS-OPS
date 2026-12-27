@@ -21,6 +21,7 @@ impl DesktopApp {
             SettingsTab::Memory => self.memory_page(cx),
             SettingsTab::Market | SettingsTab::Connections => self.mcp_page(cx),
             SettingsTab::Shortcuts => self.shortcut_list(&p, &lang),
+            SettingsTab::DataDeletion => self.deletion_page(cx),
             SettingsTab::About => self.settings_about(&p, &lang, cx),
             tab => self.settings_detail(tab, cx),
         }
@@ -571,17 +572,13 @@ impl DesktopApp {
     }
 
     fn settings_about(&self, p: &OpsPalette, lang: &Language, cx: &mut Context<Self>) -> Div {
-        let renderer = if cfg!(target_os = "windows") {
-            "GPUI · DirectX 11"
-        } else if cfg!(target_os = "macos") {
-            "GPUI · Metal"
-        } else {
-            "GPUI · GPU"
-        };
         let mut column = div()
             .flex()
             .flex_col()
             .gap(px(8.))
+            .child(div().flex().items_center().gap(px(12.)).pb(px(8.))
+                .child(rust_ops_ui::icons::app_mark(p,40.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(p.text(18.)).child("BLS-OPS Work")))
             .when_some(self.config.ui.import_report.as_ref(),|d,report| d
               .child(section_label(p, lang.pick("旧版 Work", "Previous Work data")))
               .child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(if *lang==Language::Zh{report.summary()}else{report.english_summary()}))
@@ -596,20 +593,6 @@ impl DesktopApp {
                 p,
                 lang.pick("平台", "Platform"),
                 crate::platform::platform_summary(),
-            ))
-            .child(meta_line(
-                p,
-                lang.pick("界面渲染", "Renderer"),
-                renderer.to_owned(),
-            ))
-            .child(meta_line(
-                p,
-                lang.pick("后台运行时", "Runtime"),
-                format!(
-                    "Tokio · {} {}",
-                    self.runtime.worker_threads(),
-                    lang.pick("线程", "threads")
-                ),
             ))
             .child(meta_line(
                 p,
@@ -636,17 +619,7 @@ impl DesktopApp {
                     this.run_self_check(cx);
                 })),
         );
-        column.child(
-            div()
-                .pt(px(4.))
-                .text_size(p.text(11.))
-                .line_height(relative(1.5))
-                .text_color(p.fg_subtle)
-                .child(lang.pick(
-                    "主窗口、对话、设置与辅助面板全部由 GPUI 绘制，无 WebView。",
-                    "Window, chat, settings and auxiliary panels are all drawn by GPUI with no WebView.",
-                )),
-        )
+        column
     }
 }
 

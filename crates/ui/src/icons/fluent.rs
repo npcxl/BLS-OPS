@@ -34,8 +34,8 @@ impl Icon {
             use Icon::*;
             let family = SYMBOLS.get().copied().flatten()?;
             let code = match self {
-                LeftPanel => '\u{E700}',
-                RightPanel => '\u{E90D}',
+                // Keep the mirrored panel artwork. The Windows left glyph is a hamburger menu.
+                LeftPanel | RightPanel => return None,
                 Sun => '\u{E706}',
                 Moon => '\u{E708}',
                 Down => '\u{E70D}',

@@ -215,6 +215,11 @@ impl Jobs {
             error: None,
         }
     }
+    pub(crate) fn requires_server(&self, id: ServerId) -> bool {
+        self.items
+            .iter()
+            .any(|job| job.server == id && (job.enabled || self.busy.contains(&job.id)))
+    }
     pub fn count(&self, page: Page) -> usize {
         self.items.iter().filter(|j| j.page == page).count()
     }

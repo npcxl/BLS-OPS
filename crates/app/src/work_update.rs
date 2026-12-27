@@ -56,7 +56,7 @@ impl Package {
     fn checked(self) -> Result<Option<Self>> {
         ensure!(
             self.product == "bls-ops-windows-work" && self.arch == std::env::consts::ARCH,
-            "不匹配当前原生客户端"
+            "与当前版本不兼容"
         );
         ensure!(
             (1..=MAX_BYTES).contains(&self.size)
@@ -180,8 +180,8 @@ impl DesktopApp {
                     }
                     Ok(Ok(None)) => l.pick("已是最新版本", "Up to date"),
                     _ => l.pick(
-                        "未取得有效签名的原生版更新，请检查网络或稍后重试。",
-                        "No verified native update feed. Check the network or try later.",
+                        "无法获取通过签名验证的更新，请检查网络或稍后重试。",
+                        "Could not verify the update. Check the network or try later.",
                     ),
                 });
                 cx.notify()
@@ -295,7 +295,7 @@ impl DesktopApp {
             el.child(
                 button(&p, ButtonKind::Secondary)
                     .id("check-work-updates")
-                    .child(l.pick("检查原生版更新", "Check for native updates"))
+                    .child(l.pick("检查更新", "Check for updates"))
                     .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.check_work_update(cx))),
             )
         })

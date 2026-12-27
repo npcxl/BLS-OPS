@@ -8,7 +8,7 @@ use rust_ops_ui::theme::Language;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tray_icon::{
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 use winsafe::{self as win, co, guard::CloseHandleGuard, HEVENT, HWND};
@@ -41,6 +41,8 @@ impl Instance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
     Show,
+    About,
+    Contact(&'static str),
     Exit,
 }
 
@@ -55,38 +57,45 @@ fn click(event: &TrayIconEvent) -> Option<Command> {
     }
 }
 
-const OPEN: &str = "work.tray.open";
+const ABOUT: &str = "work.tray.about";
+const CONTACTS: [(&str, &str); 2] = [
+    ("work.tray.mail.163", "18569795073@163.com"),
+    ("work.tray.mail.gmail", "baolongshenadd@gmail.com"),
+];
 const QUIT: &str = "work.tray.quit";
 fn menu_command(event: &MenuEvent) -> Option<Command> {
     match event.id.0.as_str() {
-        OPEN => Some(Command::Show),
+        ABOUT => Some(Command::About),
         QUIT => Some(Command::Exit),
-        _ => None,
+        id => CONTACTS
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, email)| Command::Contact(email)),
     }
 }
 
 struct IconMenu {
     icon: TrayIcon,
-    open: MenuItem,
+    about: MenuItem,
+    contact: Submenu,
     quit: MenuItem,
     language: Language,
 }
 const TIP: &str = "BLS-OPS · Work";
 impl IconMenu {
     fn create(language: Language, tx: async_channel::Sender<Command>) -> Result<Self> {
-        let open = MenuItem::with_id(
-            OPEN,
-            language.pick("打开 BLS-OPS", "Open BLS-OPS"),
+        let about = MenuItem::with_id(
+            ABOUT,
+            language.pick("关于 BLS-OPS Work", "About BLS-OPS Work"),
             true,
             None,
         );
-        let quit = MenuItem::with_id(
-            QUIT,
-            language.pick("退出 BLS-OPS", "Quit BLS-OPS"),
-            true,
-            None,
-        );
-        let menu = Menu::with_items(&[&open, &PredefinedMenuItem::separator(), &quit])?;
+        let contact = Submenu::new(language.pick("联系我", "Contact me"), true);
+        for (key, address) in CONTACTS {
+            contact.append(&MenuItem::with_id(key, address, true, None))?;
+        }
+        let quit = MenuItem::with_id(QUIT, language.pick("退出", "Quit"), true, None);
+        let menu = Menu::with_items(&[&about, &contact, &PredefinedMenuItem::separator(), &quit])?;
         // Resource 1 is shared with the main window (assets/windows.rc).
         let icon = TrayIconBuilder::new()
             .with_icon(Icon::from_resource(1, None)?)
@@ -111,15 +120,18 @@ impl IconMenu {
         }));
         Ok(Self {
             icon,
-            open,
+            about,
+            contact,
             quit,
             language,
         })
     }
     fn localize(&mut self, l: Language) {
         if l != self.language {
-            self.open.set_text(l.pick("打开 BLS-OPS", "Open BLS-OPS"));
-            self.quit.set_text(l.pick("退出 BLS-OPS", "Quit BLS-OPS"));
+            self.about
+                .set_text(l.pick("关于 BLS-OPS Work", "About BLS-OPS Work"));
+            self.contact.set_text(l.pick("联系我", "Contact me"));
+            self.quit.set_text(l.pick("退出", "Quit"));
             self.language = l;
         }
     }
@@ -186,9 +198,18 @@ impl DesktopApp {
                                     return;
                                 }
                                 match command {
-                                    Command::Show => {
+                                    Command::Show | Command::About => {
                                         restore(window);
                                         app.set_work_hidden(false, cx);
+                                        if command == Command::About {
+                                            app.open_settings(
+                                                crate::gpui_app::SettingsTab::About,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                    Command::Contact(address) => {
+                                        cx.open_url(&format!("mailto:{address}"))
                                     }
                                     Command::Exit => {
                                         if app.workspace.editors.has_drafts(None, None) {
@@ -280,7 +301,11 @@ mod tests {
     #[test]
     fn only_explicit_quit_menu_event_exits() {
         let action = |name: &str| menu_command(&MenuEvent { id: name.into() });
-        assert_eq!(action(OPEN), Some(Command::Show));
+        assert_eq!(action(ABOUT), Some(Command::About));
+        for (key, email) in CONTACTS {
+            assert_eq!(action(key), Some(Command::Contact(email)));
+        }
+        assert_eq!(action("work.tray.mail.other"), None);
         assert_eq!(action(QUIT), Some(Command::Exit));
         assert_eq!(action("unrelated"), None);
         let press = |button, button_state| {

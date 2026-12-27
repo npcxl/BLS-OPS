@@ -96,6 +96,7 @@ import SwiftUI
       slot.width = width
       let body = AnyView(
         content(width)
+          .environment(\.inTranscriptCard, true)
           .frame(width: width)
           .fixedSize(horizontal: false, vertical: true)
           .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
@@ -177,6 +178,28 @@ import SwiftUI
 // SwiftUI keyboard equivalents normally match throughout a window. Keep decision
 // keys local to this card, including when AppKit has a field editor or sheet up.
 @MainActor final class CardHostingView: NSHostingView<AnyView> {
+  // A disabled button inside a clickable card takes precedence over its
+  // background. Search fields and AppKit controls are resolved by hitTest.
+  func actionCursor(at location: NSPoint) -> NSCursor {
+    var closest: ActionCursorArea.Area?
+    var size = CGFloat.infinity
+    func visit(_ view: NSView) {
+      guard !view.isHidden, view.alphaValue > 0,
+        view.bounds.contains(view.convert(location, from: nil)) else { return }
+      if let area = view as? ActionCursorArea.Area {
+        let surface = area.bounds.width * area.bounds.height
+        if surface < size {
+          closest = area
+          size = surface
+        }
+      } else {
+        for child in view.subviews { visit(child) }
+      }
+    }
+    visit(self)
+    return closest?.enabled == true ? .pointingHand : .arrow
+  }
+
   var decision = false
   weak var handler: DecisionKeys.Target?
   override var acceptsFirstResponder: Bool { decision || super.acceptsFirstResponder }

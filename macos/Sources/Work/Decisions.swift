@@ -296,13 +296,13 @@ struct ApprovalDiff: View {
         if loading { ProgressView().controlSize(.mini) }
         Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(item["path"].text) }.labelStyle(
           .iconOnly
-        ).help("复制路径")
+        ).workActionCursor().help("复制路径")
         Button("复制差异", systemImage: "doc.text") {
           store.copyInChat(
             lines.map {
               ($0["kind"] == "add" ? "+" : $0["kind"] == "del" ? "-" : " ") + $0["text"].text
             }.joined(separator: "\n"))
-        }.labelStyle(.iconOnly).help("复制差异").disabled(lines.isEmpty)
+        }.labelStyle(.iconOnly).workActionCursor().help("复制差异").disabled(lines.isEmpty)
       }
       Divider()
       HStack {

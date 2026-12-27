@@ -301,6 +301,7 @@ final class TranscriptScrollView: NSScrollView {
       self.timeline.sync(current: active, reload: self.reloadTimeline)
       self.reloadTimeline = false
       if nav.away != away { nav.away = away }
+      self.transcript?.view?.refreshPointer()
       self.remember()
     }
   }

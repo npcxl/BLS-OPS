@@ -389,7 +389,7 @@ struct QueryResultCard: View {
             Button("在查询编辑器打开") {
               store.inspect(.database)
               store.review = nil
-            }
+            }.workActionCursor()
           }
           Button("引用到对话") {
             let text = ([result.columns] + result.rows.prefix(10)).map {
@@ -397,7 +397,7 @@ struct QueryResultCard: View {
             }.joined(separator: "\n")
             store.reference(TextReference(kind: "命令输出", text: String(text.prefix(6000))))
             store.review = nil
-          }
+          }.workActionCursor()
         }
         ResultTable(result: result).frame(height: 155)
       }.padding(6)

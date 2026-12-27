@@ -180,9 +180,9 @@ struct CSVExportButton: View {
     HStack {
       if job != nil {
         ProgressView(value: Double(count), total: Double(max(1, total))).frame(width: 68)
-        Button("取消导出") { job?.cancel() }
+        Button("取消导出") { job?.cancel() }.workActionCursor()
       } else {
-        Button("导出 CSV", systemImage: "square.and.arrow.up") { save() }.disabled(
+        Button("导出 CSV", systemImage: "square.and.arrow.up") { save() }.workActionCursor().disabled(
           result.columns.isEmpty)
       }
     }.controlSize(.small)

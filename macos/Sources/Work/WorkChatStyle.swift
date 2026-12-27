@@ -332,24 +332,40 @@ struct WorkHoverIconButtonStyle: ButtonStyle {
 extension View {
   func workActionCursor() -> some View { modifier(WorkActionCursor()) }
 }
+extension EnvironmentValues {
+  @Entry var inTranscriptCard = false
+}
+
 private struct WorkActionCursor: ViewModifier {
+  @Environment(\.inTranscriptCard) private var inCard
   @Environment(\.isEnabled) private var enabled
   func body(content: Content) -> some View {
-    if #available(macOS 15, *) {
+    if inCard {
+      content.background { ActionCursorArea(enabled: enabled).allowsHitTesting(false) }
+    } else if #available(macOS 15, *) {
       content.pointerStyle(enabled ? .link : .default)
     } else {
-      content.background {
-        if enabled { ActionCursorArea().allowsHitTesting(false) }
-      }
+      content.background { ActionCursorArea(enabled: enabled).allowsHitTesting(false) }
     }
   }
-  private struct ActionCursorArea: NSViewRepresentable {
-    final class Area: NSView {
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-      override func resetCursorRects() { addCursorRect(visibleRect, cursor: .pointingHand) }
+}
+
+// SwiftUI buttons can share a single hosting view. Expose each control's
+// measured bounds to the transcript without intercepting clicks or drags.
+struct ActionCursorArea: NSViewRepresentable {
+  let enabled: Bool
+  final class Area: NSView {
+    var enabled = true
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func resetCursorRects() {
+      addCursorRect(visibleRect, cursor: enabled ? .pointingHand : .arrow)
     }
-    func makeNSView(context: Context) -> Area { Area() }
-    func updateNSView(_ view: Area, context: Context) {}
+  }
+  func makeNSView(context: Context) -> Area { Area() }
+  func updateNSView(_ view: Area, context: Context) {
+    guard view.enabled != enabled else { return }
+    view.enabled = enabled
+    view.window?.invalidateCursorRects(for: view)
   }
 }
 

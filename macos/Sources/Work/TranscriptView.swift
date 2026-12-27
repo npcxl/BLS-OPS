@@ -13,16 +13,18 @@ final class TranscriptView: NSTextView {
     forEachCursorRect { rect, cursor in self.addCursorRect(rect, cursor: cursor) }
   }
 
-  func forEachCursorRect(_ register: @escaping (NSRect, NSCursor) -> Void) {
-    let visible = visibleRect
+  private var latestRect: NSRect {
+    guard let button = (enclosingScrollView as? TranscriptScrollView)?.navigation?.latestButton,
+      let window, button.window === window, !button.isHiddenOrHasHiddenAncestor else { return .zero }
+    return convert(button.bounds, from: button).intersection(visibleRect)
+  }
+
+  func forEachCursorRect(in region: NSRect? = nil, _ register: @escaping (NSRect, NSCursor) -> Void) {
+    let visible = region.map { $0.intersection(visibleRect) } ?? visibleRect
     guard !visible.isEmpty, let storage = textStorage, storage.length > 0,
       let manager = layoutManager, let container = textContainer else { return }
-    var overlay = NSRect.zero
-    if let button = (enclosingScrollView as? TranscriptScrollView)?.navigation?.latestButton,
-      let window, button.window === window, !button.isHiddenOrHasHiddenAncestor {
-      overlay = convert(button.bounds, from: button).intersection(visible)
-      if !overlay.isEmpty { register(overlay, .pointingHand) }
-    }
+    let overlay = latestRect.intersection(visible)
+    if !overlay.isEmpty { register(overlay, .pointingHand) }
     let origin = textContainerOrigin
     let glyphs = manager.glyphRange(
       forBoundingRect: visible.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
@@ -130,6 +132,9 @@ final class TranscriptView: NSTextView {
       button.heightAnchor.constraint(equalToConstant: 20).isActive = true
       bar.addArrangedSubview(button)
     }
+    // Avoid constraining 20 pt buttons inside a zero-size stack when AppKit
+    // performs its first layout during hit testing.
+    bar.frame.size = bar.fittingSize
     bar.isHidden = true
     addSubview(bar)
     return bar
@@ -144,9 +149,60 @@ final class TranscriptView: NSTextView {
     addTrackingArea(area)
     hoverArea = area
   }
+  // NSTextView also installs a full-view tracking area. Its mouseMoved and
+  // cursorUpdate both set the I-beam, even above hosted controls. Resolve the
+  // topmost target for both paths without changing selection or click routing.
+  func transcriptCursor(at point: NSPoint) -> NSCursor? {
+    guard visibleRect.contains(point), let window, let root = window.contentView else { return nil }
+    if latestRect.contains(point) { return .pointingHand }
+    let location = convert(point, to: nil)
+    guard let hit = root.hitTest(root.superview?.convert(location, from: nil) ?? location) else {
+      return nil
+    }
+    if hit !== self {
+      if hit is TimelineTick { return .pointingHand }
+      guard hit.isDescendant(of: self) else { return nil }
+      var current: NSView? = hit
+      while let view = current, view !== self {
+        if let field = view as? NSTextField, field.isEditable || field.isSelectable {
+          return field.isEnabled ? .iBeam : .arrow
+        }
+        if let text = view as? NSTextView { return text.isSelectable ? .iBeam : .arrow }
+        if let control = view as? NSControl, control is NSButton || control is NSSegmentedControl {
+          return control.isEnabled ? .pointingHand : .arrow
+        }
+        if let card = view as? CardHostingView { return card.actionCursor(at: location) }
+        current = view.superview
+      }
+      return .arrow
+    }
+    var result = NSCursor.arrow
+    // Only inspect the line under the pointer, even in a long transcript.
+    forEachCursorRect(in: NSRect(x: point.x - 1, y: point.y - 1, width: 2, height: 2)) {
+      rect, cursor in
+      if rect.contains(point) { result = cursor }
+    }
+    return result
+  }
+
+  private func updatePointer(at point: NSPoint) {
+    if let cursor = transcriptCursor(at: point), cursor != NSCursor.current { cursor.set() }
+  }
+
+  override func cursorUpdate(with event: NSEvent) {
+    updatePointer(at: convert(event.locationInWindow, from: nil))
+  }
+
+  func refreshPointer() {
+    guard let window, window.isKeyWindow, window.attachedSheet == nil,
+      !isHiddenOrHasHiddenAncestor, NSEvent.pressedMouseButtons == 0 else { return }
+    updatePointer(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+  }
+
   override func mouseMoved(with event: NSEvent) {
-    super.mouseMoved(with: event)
+    // Calling super here would restore the text cursor over the whole document.
     let pt = convert(event.locationInWindow, from: nil)
+    updatePointer(at: pt)
     guard let manager = layoutManager, let container = textContainer else { return }
     let origin = textContainerOrigin
     let length = textStorage?.length ?? 0

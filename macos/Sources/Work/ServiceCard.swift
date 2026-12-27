@@ -437,10 +437,10 @@ private struct ServiceItem: View {
   }
   @ViewBuilder private var checkButtons: some View {
     Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
-      .disabled(!live || result.busy)
+      .workActionCursor().disabled(!live || result.busy)
     Button("重启", systemImage: "arrow.clockwise") {
       panel.run(original, action: "restart", store: store)
-    }.disabled(true).help("重启目标待确认，请先检查")
+    }.workActionCursor().disabled(true).help("重启目标待确认，请先检查")
   }
   @ViewBuilder private func actionButtons(_ options: [JSON]) -> some View {
     ForEach(options.indices, id: \.self) { i in

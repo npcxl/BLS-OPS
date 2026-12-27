@@ -20,6 +20,10 @@ on:
     tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
+      include_tauri_macos:
+        description: "Also build Tauri macOS Universal (requires Apple signing and notarization)"
+        type: boolean
+        default: false
       bump:
         description: "SemVer level (ignored when 'tag' is set)"
         required: false
@@ -67,10 +71,12 @@ jobs:
 
       - name: Compute the version
         id: resolve
+        env:
+          EXPLICIT_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          explicit="${{ inputs.tag || '' }}"
+          explicit="$EXPLICIT_TAG"
           if [ -n "$explicit" ]; then
             # Baseline / re-publish: tag only, never touch the version files.
             case "$explicit" in v*) ;; *) echo "::error::tag must start with 'v'"; exit 1 ;; esac
@@ -81,7 +87,10 @@ jobs:
           else
             version="${GITHUB_REF_NAME#v}"
           fi
-          if [ -z "$version" ]; then echo "::error::could not resolve a version"; exit 1; fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a numeric Tauri version (vX.Y.Z)"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
@@ -209,33 +218,12 @@ jobs:
   build:
     name: Build ${{ matrix.platform }}
     needs: [version, frontend, backend]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos-universal' && 'macos-latest' || 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Phase 1 ships one fully verified channel: Windows x86_64.
-          - os: windows-latest
-            platform: windows-x86_64
-            args: --target x86_64-pc-windows-msvc
-          # macOS：universal（Apple Silicon + Intel 一份产物）。
-          #
-          # 需要下面这些 secrets 才谈得上"可分发"：
-          #   APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD  —— Developer ID .p12
-          #   APPLE_SIGNING_IDENTITY                          —— "Developer ID Application: …"
-          #   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID       —— 公证（notarization）
-          # 没配齐时 Tauri 只会产出**未签名**的 .app/.dmg，Gatekeeper 会隔离它，
-          # 所以这个平台的失败暂时不拖垮 Windows 发布（见 continue-on-error）。
-          - os: macos-latest
-            platform: macos-universal
-            args: --target universal-apple-darwin
-          # Extension point: Linux needs per-distro packaging verification
-          # (AppImage/DEB) before it can be published.
-          # - os: ubuntu-22.04
-          #   platform: linux-x86_64
-          #   args: ""
-    # 未签名的 macOS 包不能给用户，但它的失败也不该挡住 Windows 的发版。
-    continue-on-error: ${{ matrix.platform == 'macos-universal' }}
+        # Only request a Mac runner for an explicit Tauri Mac release.
+        platform: ${{ fromJSON(inputs.include_tauri_macos && '["windows-x86_64","macos-universal"]' || '["windows-x86_64"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -300,7 +288,7 @@ jobs:
           updaterJsonPreferNsis: true
           uploadUpdaterSignatures: true
           retryAttempts: 1
-          args: ${{ matrix.args }}
+          args: --target ${{ matrix.platform == 'macos-universal' && 'universal-apple-darwin' || 'x86_64-pc-windows-msvc' }}
 
   # ---------------------------------------------------------------------------
   # 发布收尾：**所有平台都构建完**之后，只重写一次 latest.json。
@@ -313,9 +301,7 @@ jobs:
   finalize:
     name: Finalize updater manifest
     needs: [version, build]
-    # 只要不是被取消、且构建阶段已实际执行（非 skipped），就进入收尾；
-    # macOS 保持 continue-on-error，单平台失败时 Windows 产物仍能正常收尾并发布自动更新清单。
-    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result != 'skipped' }}
+    # Default success() condition: never publish a failed or cancelled build.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -377,6 +363,15 @@ jobs:
           node scripts/rewrite-updater-urls.mjs latest.json
           # The bilingual release body and updater notes must come from the same file.
           node scripts/sync-release-notes.mjs RELEASE_NOTES.md latest.json
+          # Fail closed when a draft lacks the Windows updater's installer or signature.
+          jq -e --arg tag "$TAG" --slurpfile rel release.json '
+            .platforms["windows-x86_64-nsis"] as $win |
+            ($win.url | split("/") | last) as $file |
+            (.version | ltrimstr("v")) == ($tag | ltrimstr("v")) and
+            ($win.signature | length > 0) and ($file | endswith("-setup.exe")) and
+            any($rel[0].assets[]; .name == $file and .size > 0) and
+            any($rel[0].assets[]; .name == ($file + ".sig") and .size > 0)
+          ' latest.json >/dev/null
           gh release edit "$TAG" --notes-file RELEASE_NOTES.md
           # `gh release upload` matches via the release *list*, so drafts work.
           gh release upload "$TAG" latest.json --clobber

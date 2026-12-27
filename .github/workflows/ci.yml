@@ -6,6 +6,11 @@ on:
     branches: [prod, main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      check_tauri_macos:
+        description: "Also run the optional Tauri macOS compatibility checks"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -79,17 +84,11 @@ jobs:
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
           }
 
-  # ---------------------------------------------------------------------------
-  # macOS：只做"能不能在 Apple Silicon + Xcode 工具链上编出来、单元测试过得去"。
-  #
-  # 适配阶段用 `continue-on-error`（advisory）：Windows 专属路径在 macOS 上仍是
-  # 红的时候不要卡住 main 的合并。等适配完成、这个 job 连续全绿之后，删掉
-  # `continue-on-error: true` 就变成必过门禁 —— 不需要改其它任何一行。
-  # ---------------------------------------------------------------------------
+  # Native macOS Work is distributed separately. Keep the Tauri check on demand.
   backend-macos:
-    name: Rust / macOS compile + unit (advisory)
+    name: Rust / macOS compile + unit (optional)
+    if: github.event_name == 'workflow_dispatch' && inputs.check_tauri_macos
     runs-on: macos-latest
-    continue-on-error: true
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

@@ -298,6 +298,13 @@ impl DesktopApp {
                     .events()
                     .notify(NoticeLevel::Info, "这条草稿已取消");
             } else {
+                self.runtime.events().notify(
+                    NoticeLevel::Info,
+                    self.lang().pick(
+                        "计划仍是草稿，尚未提交。可在计划卡片上确认或取消。",
+                        "The plan is still a draft. Confirm or cancel it on the plan card.",
+                    ),
+                );
                 self.follow_output();
                 cx.notify()
             }

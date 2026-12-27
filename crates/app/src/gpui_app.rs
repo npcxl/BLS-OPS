@@ -850,7 +850,8 @@ impl DesktopApp {
             |this, input, event: &TextInputEvent, cx| match event {
                 TextInputEvent::Submit => cx.dispatch_action(&SubmitInput),
                 TextInputEvent::Changed
-                    if this.workspace.has_draft == input.read(cx).is_empty()
+                    if this.workspace.native.health.has_pending_send()
+                        || this.workspace.has_draft == input.read(cx).is_empty()
                         || input.read(cx).materials().len() != this.workspace.material_count =>
                 {
                     this.workspace.material_count = input.read(cx).materials().len();

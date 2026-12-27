@@ -10,6 +10,7 @@ use rust_ops_common::{
 };
 use serde_json::{json, Value};
 
+#[derive(Clone, PartialEq)]
 pub(crate) enum Access {
     Off,
     On(Profile),

@@ -11,25 +11,6 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let connection = self.reconnect_controls(cx);
-        if self.connecting() {
-            return div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .px(px(26.))
-                .pb(px(16.))
-                .when_some(connection, |el, status| {
-                    el.child(status.rounded(px(12.)).bg(p.hover))
-                })
-                .when(self.chat.active_in_current(), |el| {
-                    el.child(
-                        button(p, ButtonKind::Ghost)
-                            .id("stop-while-offline")
-                            .child(lang.pick("停止任务", "Stop task"))
-                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.stop_reply(cx))),
-                    )
-                });
-        }
         let available = if large {
             (width - 48.).min(WELCOME_WIDTH)
         } else {
@@ -63,7 +44,7 @@ impl DesktopApp {
             .max_w(px(if compact { 165. } else { 215. }))
             .aria_label(model_label.clone())
             .tooltip(crate::gpui_chrome::hint(p, model_hint))
-            .rounded(px(4.))
+            .rounded(px(7.))
             .min_h(px(30.))
             .px(px(8.))
             .cursor_pointer()
@@ -89,6 +70,7 @@ impl DesktopApp {
         let active = self.chat.active_in_current();
         let waiting = self.waiting_for_files();
         let ready = (self.workspace.has_draft || self.has_files())
+            && !self.connecting()
             && !waiting
             && self.workspace.loading.is_none();
         let next = self.attachment_step();
@@ -99,6 +81,11 @@ impl DesktopApp {
         };
         let send_hint = if self.workspace.loading.is_some() {
             lang.pick("正在载入对话", "Loading conversation")
+        } else if self.connecting() {
+            lang.pick(
+                "连接中，可继续编辑草稿",
+                "Connecting. You can keep editing.",
+            )
         } else if waiting {
             lang.pick("附件就绪后自动发送", "Sending when attachments are ready")
         } else if !ready {
@@ -141,7 +128,7 @@ impl DesktopApp {
                                 .size(px(30.))
                                 .p(px(0.))
                                 .justify_center()
-                                .rounded(px(5.))
+                                .rounded(px(9.))
                                 .bg(p.accent)
                                 .child(send_icon.tinted(16., p.on_accent))
                                 .hover(move |s| s.bg(p.accent_hover))
@@ -170,7 +157,7 @@ impl DesktopApp {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .rounded(px(5.))
+                        .rounded(px(9.))
                         .bg(p.fg)
                         .hover(|s| s.opacity(0.82))
                         .tooltip(crate::gpui_chrome::hint(p, lang.pick("停止任务", "Stop")))
@@ -184,7 +171,7 @@ impl DesktopApp {
                 .aria_label(send_hint)
                 .tooltip(crate::gpui_chrome::hint(p, send_hint))
                 .size(px(30.))
-                .rounded(px(5.))
+                .rounded(px(9.))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -259,33 +246,29 @@ impl DesktopApp {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .rounded(px(8.))
+                .rounded(px(15.))
                 .bg(p.surface1)
                 .border_1()
-                .border_color(p.line)
+                .border_color(if focused {
+                    p.accent.opacity(0.65)
+                } else {
+                    p.line_strong
+                })
                 .shadow(vec![gpui::BoxShadow::new(
                     px(0.),
                     px(2.),
                     gpui::black().opacity(if p.dark { 0.14 } else { 0.065 }),
                 )
-                .blur_radius(px(5.))])
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(4.))
-                        .right(px(4.))
-                        .bottom(px(-1.))
-                        .h(px(if focused { 2. } else { 1. }))
-                        .rounded_full()
-                        .bg(if focused { p.accent } else { p.line_strong }),
-                )
+                .blur_radius(px(12.))])
                 .when_some(self.suggestions(p, lang, cx), |d, v| d.child(v))
                 .when_some(attachments, |d, v| d.child(v))
                 .when_some(self.material_list(p, cx), |d, v| d.child(v))
                 .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
                     a.attach_dropped_text(paths, cx)
                 }))
-                .hover(move |s| s.border_color(p.line_strong))
+                .when(!focused, |el| {
+                    el.hover(move |s| s.border_color(p.fg_subtle))
+                })
                 .child(
                     div()
                         .id("composer-area")

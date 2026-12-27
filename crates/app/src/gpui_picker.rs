@@ -51,14 +51,18 @@ impl DesktopApp {
             }
             self.close_picker(w, cx);
         }
-        if mode == Picker::NewTask {
-            self.workspace.task_target = self.selected_server;
-        }
         let l = self.lang();
         self.settings_open = false;
         self.set_search_open(false, cx);
         self.workspace.picker_nav = Default::default();
         self.workspace.picker = Some(mode);
+        if mode == Picker::NewTask {
+            self.workspace.picker_nav.choice =
+                self.selected_server.map(Choice::Server).or_else(|| {
+                    self.bound_database()
+                        .map(|db| Choice::Database(db.group_label().0))
+                });
+        }
         if mode == Picker::Models {
             self.open_catalog(cx);
         }
@@ -76,6 +80,7 @@ impl DesktopApp {
             input.set_placeholder(
                 match mode {
                     Picker::Rename(_) => l.pick("输入对话名称", "Chat name"),
+                    Picker::NewTask => l.pick("搜索服务器或数据库…", "Find a server or database…"),
                     Picker::History => l.pick(
                         "搜索任务、服务器或数据库…",
                         "Find a chat, server or database…",
@@ -100,7 +105,7 @@ impl DesktopApp {
             if self.workspace.create_after_save {
                 self.cancel_server_form(w, cx);
             }
-            self.workspace.task_target = None;
+            self.workspace.picker_nav = Default::default();
         }
         self.workspace.picker = None;
         self.focus_composer(w, cx);
@@ -276,6 +281,7 @@ impl DesktopApp {
                             }
                             continue;
                         }
+                        Choice::Database(_) => continue, // Only listed on the full new-chat page.
                         Choice::ChatOnly => (
                             Icon::Chat,
                             l.pick("仅对话", "Chat only").into(),
@@ -651,18 +657,19 @@ fn rename_requires_a_changed_nonempty_title_and_an_existing_chat() {
 pub(crate) enum Choice {
     ChatOnly,
     Server(ServerId),
+    Database(uuid::Uuid),
     History(SessionId),
 }
 
 #[derive(Default)]
 pub(crate) struct PickerNav {
-    scroll: gpui::ScrollHandle,
-    choice: Option<Choice>,
+    pub(crate) scroll: gpui::ScrollHandle,
+    pub(crate) choice: Option<Choice>,
 }
 
 impl PickerNav {
     // Keep a stable ID rather than an index while incoming events reorder the list.
-    fn candidate(&self, choices: &[Choice], query: &str) -> Option<Choice> {
+    pub(crate) fn candidate(&self, choices: &[Choice], query: &str) -> Option<Choice> {
         match self.choice {
             Some(c) => choices.contains(&c).then_some(c),
             None if !query.is_empty() && choices.len() == 1 => choices.first().copied(),
@@ -711,26 +718,38 @@ impl DesktopApp {
         self.lang().pick("未关联服务器", "No server").to_owned()
     }
 
-    fn picker_results(&self, mode: Picker, query: &str) -> Vec<Choice> {
+    pub(crate) fn picker_results(&self, mode: Picker, query: &str) -> Vec<Choice> {
         match mode {
-            Picker::Servers | Picker::Remote(_) => (mode == Picker::Servers && query.is_empty())
-                .then_some(Choice::ChatOnly)
-                .into_iter()
-                .chain(
-                    self.servers
-                        .iter()
-                        .filter(|s| {
-                            query.is_empty()
-                                || format!(
-                                    "{} {}@{}:{} {}",
-                                    s.name, s.username, s.host, s.port, s.group_name
-                                )
-                                .to_lowercase()
-                                .contains(query)
-                        })
-                        .map(|s| Choice::Server(s.id)),
-                )
-                .collect(),
+            Picker::NewTask | Picker::Servers | Picker::Remote(_) => (mode == Picker::Servers
+                && query.is_empty())
+            .then_some(Choice::ChatOnly)
+            .into_iter()
+            .chain(
+                self.servers
+                    .iter()
+                    .filter(|s| {
+                        query.is_empty()
+                            || format!(
+                                "{} {}@{}:{} {}",
+                                s.name, s.username, s.host, s.port, s.group_name
+                            )
+                            .to_lowercase()
+                            .contains(query)
+                    })
+                    .map(|s| Choice::Server(s.id)),
+            )
+            .chain(
+                self.config
+                    .ui
+                    .database_profiles
+                    .iter()
+                    .take_while(|_| mode == Picker::NewTask)
+                    .filter(|db| {
+                        query.is_empty() || db.chat_label().1.to_lowercase().contains(query)
+                    })
+                    .map(|db| Choice::Database(db.group_label().0)),
+            )
+            .collect(),
             Picker::History => self
                 .chat
                 .sessions
@@ -757,14 +776,15 @@ impl DesktopApp {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(mode @ (Picker::History | Picker::Servers | Picker::Remote(_))) =
+        let Some(mode @ (Picker::NewTask | Picker::History | Picker::Servers | Picker::Remote(_))) =
             self.workspace.picker
         else {
             return false;
         };
         let input = self.workspace.input.read(cx);
         let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.modified()
+        if (mode == Picker::NewTask && self.workspace.create_after_save)
+            || event.keystroke.modifiers.modified()
             || !matches!(key, "up" | "down")
             || !input.focus_handle_clone().is_focused(w)
         {
@@ -789,7 +809,8 @@ impl DesktopApp {
         match mode {
             Picker::Rename(id) => self.finish_rename(id, w, cx),
             Picker::Models => self.submit_model(w, cx),
-            Picker::History | Picker::Servers | Picker::Remote(_) => {
+            Picker::NewTask if self.workspace.create_after_save => return,
+            Picker::NewTask | Picker::History | Picker::Servers | Picker::Remote(_) => {
                 let input = self.workspace.input.read(cx);
                 if !input.focus_handle_clone().is_focused(w) {
                     return;
@@ -813,11 +834,29 @@ impl DesktopApp {
             return;
         };
         let q = self.workspace.input.read(cx).text().trim().to_lowercase();
-        if !self.picker_results(mode, &q).contains(&choice) {
+        let choices = self.picker_results(mode, &q);
+        if !choices.contains(&choice) {
+            return;
+        }
+        // New chat must never rebind the current conversation through the server picker.
+        if mode == Picker::NewTask {
+            if self.workspace.create_after_save
+                || self.workspace.picker_nav.candidate(&choices, &q) != Some(choice)
+            {
+                return;
+            }
+            let group = match choice {
+                Choice::Server(id) => crate::gpui_workspace::TaskGroup::Server(id),
+                Choice::Database(id) => crate::gpui_workspace::TaskGroup::Database(id),
+                _ => return,
+            };
+            self.close_picker(w, cx);
+            self.create_group_task(group, w, cx);
             return;
         }
         self.close_picker(w, cx);
         match choice {
+            Choice::Database(_) => {}
             Choice::History(id) => self.select_session(id, w, cx),
             Choice::Server(server) => {
                 self.server_form_visible = false;
@@ -854,4 +893,19 @@ fn picker_selects_a_stable_visible_target_and_never_detaches_by_default() {
     assert_eq!(nav.candidate(&[a], "srv"), None);
     assert_eq!(nav.step(&[a, b], true), Some(0));
     assert_eq!(nav.step(&[], true), None);
+}
+
+#[test]
+fn new_chat_uses_only_the_visible_connection_and_keeps_target_types_separate() {
+    let server = Choice::Server(ServerId::new());
+    let db = Choice::Database(uuid::Uuid::new_v4());
+    let mut nav = PickerNav::default();
+    assert_eq!(nav.candidate(&[db, server], "demo"), None);
+    assert_eq!(nav.candidate(&[db], "demo"), Some(db));
+    assert_eq!(nav.step(&[db, server], true), Some(0));
+    assert_eq!(nav.candidate(&[server, db], "demo"), Some(db));
+    assert_eq!(nav.candidate(&[server], "demo"), None);
+    assert_eq!(nav.step(&[db, server], false), Some(1));
+    assert_eq!(nav.candidate(&[db, server], "demo"), Some(server));
+    assert_eq!(nav.candidate(&[], "missing"), None);
 }

@@ -12,6 +12,7 @@ pub(crate) struct Scope {
     model: Option<(ProviderId, String, String, i64)>,
     mode: PermissionMode,
     database: Option<Uuid>,
+    database_access: Option<crate::data_tools::db_chat::Access>,
     single: bool,
     history: Option<usize>,
 }
@@ -239,6 +240,7 @@ impl DesktopApp {
                 .as_ref()
                 .map(|m| (m.id, m.model.clone(), m.base_url.clone(), m.updated_at)),
             mode: self.access(),
+            database_access: self.database_access(),
             database: self
                 .chat
                 .current_session

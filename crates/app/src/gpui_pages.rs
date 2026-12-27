@@ -1,5 +1,8 @@
 //! Full-workspace pages use the same two columns as the Extreme task picker and settings.
-use crate::{gpui_app::DesktopApp, gpui_picker::Picker};
+use crate::{
+    gpui_app::DesktopApp,
+    gpui_picker::{Choice, Picker},
+};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, FontWeight, Window};
 use rust_ops_ui::{
     icons::{Icon, MotionIcon},
@@ -33,6 +36,14 @@ pub(crate) fn page_link(
     icon: Icon,
     active: bool,
 ) -> gpui::Stateful<Div> {
+    connection_row(id, p, active).motion_icon(icon, 15., p.nav_icon(active))
+}
+
+fn connection_row(
+    id: impl Into<gpui::ElementId>,
+    p: &OpsPalette,
+    active: bool,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .w_full()
@@ -53,7 +64,6 @@ pub(crate) fn page_link(
                 .child(rust_ops_ui::widgets::selection_bar(p))
         })
         .hover(move |s| s.bg(p.fg.opacity(if active { 0.105 } else { 0.055 })))
-        .motion_icon(icon, 15., p.nav_icon(active))
 }
 
 pub(crate) fn page_header(p: &OpsPalette, title: &str) -> Div {
@@ -86,106 +96,125 @@ impl DesktopApp {
         }
     }
 
+    fn clear_task_search(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.input.update(cx, |input, cx| {
+            input.clear(w, cx);
+            w.focus(&input.focus_handle_clone(), cx);
+        });
+    }
+
     pub(crate) fn render_task_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let adding = self.workspace.create_after_save;
         let query = self.workspace.input.read(cx).text().trim().to_lowercase();
         // Filtering only affects the list. Never bind the old conversation to a preview target.
+        let choices = self.picker_results(Picker::NewTask, &query);
+        let cursor = self.workspace.picker_nav.candidate(&choices, &query);
+        let any = !choices.is_empty();
         let mut selected = None;
         let mut list = div()
             .id("task-servers")
             .mt(px(8.))
             .flex_1()
             .min_h(px(0.))
+            .track_scroll(&self.workspace.picker_nav.scroll)
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(2.));
-        let mut any = false;
-        for server in &self.servers {
-            let id = server.id;
-            let address = format!("{}@{}:{}", server.username, server.host, server.port);
-            if !query.is_empty()
-                && !format!("{} {address} {}", server.name, server.group_name)
-                    .to_lowercase()
-                    .contains(&query)
-            {
-                continue;
-            }
-            any = true;
-            if self.workspace.task_target == Some(id) {
-                selected = Some(server);
-            }
-            list = list.child(
-                page_link(
-                    format!("task-server-{id}"),
-                    &p,
-                    Icon::Server,
-                    !adding && self.workspace.task_target == Some(id),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(div().truncate().child(server.name.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(p.text(12.))
-                                .text_color(p.fg_subtle)
-                                .child(address),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                    if this.workspace.create_after_save {
-                        this.cancel_server_form(w, cx);
+        let servers: std::collections::HashMap<_, _> =
+            self.servers.iter().map(|s| (s.id, s)).collect();
+        let databases: std::collections::HashMap<_, _> = self
+            .config
+            .ui
+            .database_profiles
+            .iter()
+            .map(|db| (db.group_label().0, db))
+            .collect();
+        for choice in choices {
+            let active = !adding && cursor == Some(choice);
+            let (row, title, address) = match choice {
+                Choice::Server(id) => {
+                    let Some(server) = servers.get(&id) else {
+                        continue;
+                    };
+                    if active {
+                        selected = Some((
+                            choice,
+                            server.name.clone(),
+                            Icon::Server.tinted(22., p.ai).into_any_element(),
+                            l.pick("使用此服务器开始新对话", "Start a chat with this server"),
+                            vec![
+                                (l.pick("主机", "Host"), server.host.clone()),
+                                (l.pick("端口", "Port"), server.port.to_string()),
+                                (l.pick("用户名", "Username"), server.username.clone()),
+                            ],
+                        ));
                     }
-                    this.workspace.task_target = Some(id);
-                    cx.notify();
-                })),
-            );
-        }
-        let mut has_database = false;
-        for profile in &self.config.ui.database_profiles {
-            let (id, name) = profile.group_label();
-            let (_, detail) = profile.chat_label();
-            if !query.is_empty() && !format!("{name} {detail}").to_lowercase().contains(&query) {
-                continue;
-            }
-            if !has_database {
-                list = list.child(
-                    div()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .text_size(p.text(12.))
-                        .text_color(p.fg_subtle)
-                        .child(l.pick("数据库 · 新建对话", "Database · New chat")),
-                );
-                has_database = true;
-            }
-            any = true;
+                    (
+                        page_link(format!("task-server-{id}"), &p, Icon::Server, active),
+                        server.name.clone(),
+                        format!("{}@{}:{}", server.username, server.host, server.port),
+                    )
+                }
+                Choice::Database(id) => {
+                    let Some(db) = databases.get(&id) else {
+                        continue;
+                    };
+                    let detail = db.chat_label().1;
+                    if active {
+                        selected = Some((
+                            choice,
+                            db.display_name(),
+                            db.badge(&p),
+                            l.pick(
+                                "新对话默认不授权数据库查询。",
+                                "Database queries are off by default in a new chat.",
+                            ),
+                            vec![
+                                (l.pick("数据库连接", "Connection"), detail.clone()),
+                                (
+                                    l.pick("查询权限", "Access"),
+                                    l.pick(
+                                        "可在 SQL 面板开启只读查询",
+                                        "Enable read-only queries in SQL",
+                                    )
+                                    .to_owned(),
+                                ),
+                            ],
+                        ));
+                    }
+                    (
+                        connection_row(format!("new-chat-db-{id}"), &p, active).child(db.badge(&p)),
+                        db.display_name(),
+                        db.endpoint(),
+                    )
+                }
+                _ => continue,
+            };
             list = list.child(
-                div()
-                    .id(format!("new-chat-db-{id}"))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .flex_none()
-                    .px(px(10.))
-                    .h(px(35.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(p.hover))
-                    .child(profile.badge(&p))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(name))
-                    .child(Icon::Plus.tinted(14., p.fg_muted))
-                    .tooltip(crate::gpui_chrome::hint(&p, &detail))
-                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                        a.create_group_task(crate::gpui_workspace::TaskGroup::Database(id), w, cx)
+                row.tooltip(crate::gpui_chrome::hint(&p, &address))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().truncate().child(title))
+                            .child(
+                                div()
+                                    .text_size(p.text(12.))
+                                    .text_color(p.fg_subtle)
+                                    .truncate()
+                                    .child(address),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                        if this.workspace.create_after_save {
+                            this.cancel_server_form(w, cx);
+                        }
+                        this.workspace.picker_nav.choice = Some(choice);
+                        w.focus(&this.workspace.input.read(cx).focus_handle_clone(), cx);
+                        cx.notify();
                     })),
             );
         }
@@ -221,7 +250,16 @@ impl DesktopApp {
                             .flex_1()
                             .min_w(px(0.))
                             .child(self.workspace.input.clone()),
-                    ),
+                    )
+                    .when(!query.is_empty(), |bar| {
+                        bar.child(
+                            rust_ops_ui::widgets::icon_button(&p)
+                                .id("task-search-clear")
+                                .aria_label(l.pick("清空搜索", "Clear search"))
+                                .child(Icon::Close.symbol(12., p.fg_muted))
+                                .on_click(cx.listener(Self::clear_task_search)),
+                        )
+                    }),
             )
             .child(list)
             .child(
@@ -275,8 +313,7 @@ impl DesktopApp {
                 })
                 .child(self.render_server_form(&p, &l, cx))
                 .into_any_element()
-        } else if let Some(server) = selected {
-            let id = server.id;
+        } else if let Some((choice, title, icon, description, fields)) = selected {
             let field = |name: &'static str, value: String| {
                 div()
                     .flex()
@@ -316,7 +353,7 @@ impl DesktopApp {
                                         .items_center()
                                         .justify_center()
                                         .bg(p.ai_soft)
-                                        .child(Icon::Server.tinted(22., p.ai)),
+                                        .child(icon),
                                 )
                                 .child(
                                     div()
@@ -327,31 +364,38 @@ impl DesktopApp {
                                                 .truncate()
                                                 .text_size(p.text(18.))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child(server.name.clone()),
+                                                .child(title),
                                         )
                                         .child(
                                             div()
                                                 .mt(px(3.))
                                                 .text_size(p.text(13.))
                                                 .text_color(p.fg_muted)
-                                                .child(l.pick(
-                                                    "使用此服务器开始新对话",
-                                                    "Start a chat with this server",
-                                                )),
+                                                .child(description),
                                         ),
                                 ),
                         )
-                        .child(field(l.pick("主机", "Host"), server.host.clone()))
-                        .child(field(l.pick("端口", "Port"), server.port.to_string()))
-                        .child(field(l.pick("用户名", "Username"), server.username.clone())),
+                        .children(fields.into_iter().map(|(k, v)| field(k, v))),
                 )
                 .child(
                     div()
                         .flex()
-                        .justify_end()
+                        .items_center()
+                        .justify_between()
                         .border_t_1()
                         .border_color(p.line)
                         .p(px(16.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(p.text(12.))
+                                .text_color(p.fg_subtle)
+                                .child(
+                                    l.pick("↑ ↓ 选择连接　Enter 开始", "↑ ↓ Select   Enter Start"),
+                                ),
+                        )
                         .child(
                             button(&p, ButtonKind::Primary)
                                 .id("task-start")
@@ -359,9 +403,8 @@ impl DesktopApp {
                                 .min_h(px(32.))
                                 .child(l.pick("开始对话", "Start chat"))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                                    if this.servers.iter().any(|s| s.id == id) {
-                                        this.close_picker(w, cx);
-                                        this.create_task(Some(id), w, cx);
+                                    if this.workspace.picker == Some(Picker::NewTask) {
+                                        this.choose_result(choice, w, cx);
                                     }
                                 })),
                         ),
@@ -376,26 +419,57 @@ impl DesktopApp {
                 .items_center()
                 .gap(px(14.))
                 .pb(px(65.))
-                .child(Icon::Server.tinted(36., p.fg_subtle))
+                .child(
+                    if !any && !query.is_empty() {
+                        Icon::Search
+                    } else {
+                        Icon::Chat
+                    }
+                    .tinted(34., p.fg_subtle),
+                )
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(p.text(17.))
-                        .child(if query.is_empty() || any {
-                            l.pick("选择服务器", "Choose a server")
-                        } else {
+                        .child(if !any && !query.is_empty() {
                             l.pick("没有匹配的连接", "No matching connections")
+                        } else if any {
+                            l.pick("选择服务器或数据库", "Choose a server or database")
+                        } else {
+                            l.pick("还没有保存的连接", "No saved connections yet")
                         }),
                 )
-                .child(
-                    button(&p, ButtonKind::Secondary)
-                        .id("empty-add-server")
-                        .motion_icon(Icon::Plus, 15., p.icon())
-                        .child(l.pick("添加服务器", "Add server"))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, w, cx| this.open_new_server(w, cx)),
-                        ),
-                )
+                .when(any, |el| {
+                    el.child(
+                        div()
+                            .text_size(p.text(13.))
+                            .text_color(p.fg_muted)
+                            .text_center()
+                            .child(l.pick(
+                                "在左侧搜索，按 ↑ ↓ 切换预览，按 Enter 开始对话。",
+                                "Search on the left. Use ↑ ↓ to preview and Enter to start a chat.",
+                            )),
+                    )
+                })
+                .when(!any && !query.is_empty(), |el| {
+                    el.child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("task-reset-search")
+                            .child(l.pick("清空搜索", "Clear search"))
+                            .on_click(cx.listener(Self::clear_task_search)),
+                    )
+                })
+                .when(!any && query.is_empty(), |el| {
+                    el.child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("empty-add-server")
+                            .motion_icon(Icon::Plus, 15., p.icon())
+                            .child(l.pick("添加服务器", "Add server"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                                this.open_new_server(w, cx)
+                            })),
+                    )
+                })
                 .into_any_element()
         };
         div()

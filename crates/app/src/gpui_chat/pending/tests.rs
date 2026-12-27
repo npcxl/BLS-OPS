@@ -3,6 +3,7 @@ fn queued(after: MessageId, text: &str) -> Pending {
     let scope = Scope {
         server: None,
         database: None,
+        database_access: None,
         single: false,
         history: None,
         model: Some((ProviderId::new(), "model".into(), "url".into(), 1)),
@@ -10,6 +11,29 @@ fn queued(after: MessageId, text: &str) -> Pending {
     };
     Pending::new(after, scope, text.to_string().into(), None)
 }
+#[test]
+fn queued_text_cannot_inherit_a_new_database_grant() {
+    use crate::data_tools::db_chat::Access;
+    let id = Uuid::new_v4();
+    let mut original = queued(MessageId::new(), "inspect").scope;
+    original.database = Some(id);
+    original.database_access = Some(Access::Off);
+    let mut granted = original.clone();
+    let profile = |db| {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "engine":"MySQL", "host":"db.invalid", "port":3306, "database":db,
+            "user":"sample", "path":null, "protected":false
+        }))
+        .unwrap()
+    };
+    granted.database_access = Some(Access::On(profile("a")));
+    assert!(original != granted);
+    let mut changed = granted.clone();
+    changed.database_access = Some(Access::On(profile("b")));
+    assert!(changed != granted);
+    assert!(granted.clone() == granted);
+}
+
 #[test]
 fn cancel_distinguishes_withdrawal_from_a_runner_that_already_received_it() {
     let b = Mailbox::default();

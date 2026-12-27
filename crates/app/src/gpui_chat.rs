@@ -7,6 +7,7 @@ mod composer;
 mod dock;
 pub(crate) mod evidence;
 mod suggestions;
+mod welcome;
 pub(crate) use dock::Dock;
 pub(crate) mod pending;
 mod plan;
@@ -42,7 +43,7 @@ use crate::chat_state::ChatMessageView;
 use crate::gpui_app::DesktopApp;
 use crate::gpui_picker::Picker;
 
-pub(crate) const WELCOME_WIDTH: f32 = 680.;
+pub(crate) const WELCOME_WIDTH: f32 = 720.;
 
 /// Immutable view data for one message in the virtualized list.
 #[derive(Debug, Clone)]
@@ -468,242 +469,6 @@ impl DesktopApp {
         }
         column.into_any_element()
     }
-
-    fn render_welcome(
-        &self,
-        p: &OpsPalette,
-        lang: &Language,
-        width: f32,
-        height: f32,
-        window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let compact = width < 600. * p.scale;
-        let database = self.bound_database();
-        let suggestions = match &database {
-            Some(db) if db.is_redis() => [
-                (
-                    Icon::Disk,
-                    "键数量",
-                    "Key count",
-                    "查看当前 Redis 数据库的键数量。",
-                    "Count keys in this Redis database.",
-                ),
-                (
-                    Icon::History,
-                    "有效期",
-                    "Time to live",
-                    "查看这个 Redis 键的剩余有效期，键名为 ",
-                    "Check the remaining TTL for Redis key ",
-                ),
-                (
-                    Icon::Network,
-                    "键类型",
-                    "Key type",
-                    "查看这个 Redis 键的类型，键名为 ",
-                    "Show the type of Redis key ",
-                ),
-            ],
-            Some(_) => [
-                (
-                    Icon::Disk,
-                    "查看表",
-                    "Tables",
-                    "列出当前数据库的表和视图，说明清单是否完整。",
-                    "List the tables and views. Flag any incomplete results.",
-                ),
-                (
-                    Icon::File,
-                    "查看字段",
-                    "Columns",
-                    "查看这张表的字段、类型和可空性，表名为 ",
-                    "Describe the columns, types and nullability for table ",
-                ),
-                (
-                    Icon::Network,
-                    "梳理结构",
-                    "Schema",
-                    "根据当前库的表和字段梳理业务结构，区分实测与推测。",
-                    "Summarize the schema and distinguish observations from guesses.",
-                ),
-            ],
-            None => [
-                (
-                    Icon::Disk,
-                    "磁盘空间",
-                    "Disk usage",
-                    "检查服务器磁盘空间，列出使用率较高的分区。",
-                    "Check server disk usage and list the busiest partitions.",
-                ),
-                (
-                    Icon::Pulse,
-                    "服务状态",
-                    "Services",
-                    "查看服务运行状态，标出异常并说明依据。",
-                    "Check service health and explain any issues you find.",
-                ),
-                (
-                    Icon::Network,
-                    "端口占用",
-                    "Ports",
-                    "检查服务器监听端口及对应进程。",
-                    "Show listening ports and their corresponding processes.",
-                ),
-            ],
-        };
-        let selected = self.selected_server.is_some() || database.is_some();
-        let title = if let Some(db) = &database {
-            db.group_label().1
-        } else {
-            lang.pick("今天要处理什么？", "What would you like to work on?")
-                .to_string()
-        };
-        let subtitle = if let Some(db) = &database {
-            if matches!(
-                self.database_access(),
-                Some(crate::data_tools::db_chat::Access::Off)
-            ) {
-                lang.pick(
-                    "在右侧 SQL 面板启用只读查询，或直接讨论数据库问题。",
-                    "Enable read-only access in SQL or discuss your database.",
-                )
-            } else if db.is_redis() {
-                lang.pick(
-                    "可以查询键数量、类型和剩余有效期。",
-                    "Check key counts, types and expiry times.",
-                )
-            } else {
-                lang.pick(
-                    "可以查看表和字段结构，分析数据库设计。",
-                    "Inspect tables and columns, or discuss schema design.",
-                )
-            }
-        } else if selected {
-            lang.pick(
-                "描述你想在这台服务器上完成的任务。",
-                "Describe what you want to do on this server.",
-            )
-        } else {
-            lang.pick(
-                "选择或添加服务器，开始运维对话。",
-                "Choose or add a server to start your first task.",
-            )
-        };
-        let top = if height <= 650. {
-            20.
-        } else {
-            (height * 0.14).clamp(24., 140.)
-        };
-        div()
-            .id("welcome-scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(px(24.))
-            .pt(px(top))
-            .pb(px(26.))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(WELCOME_WIDTH))
-                    .flex_none()
-                    .child(
-                        div()
-                            .mb(px(18.))
-                            .child(rust_ops_ui::icons::app_mark(p, 48.)),
-                    )
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(p.text(if compact { 24. } else { 30. }))
-                            .line_height(relative(1.35))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_center()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .mt(px(12.))
-                            .text_size(p.text(15.))
-                            .text_color(p.fg_subtle)
-                            .text_center()
-                            .child(subtitle),
-                    )
-                    .when(!selected, |el| {
-                        el.child(
-                            button(p, ButtonKind::Secondary)
-                                .id("welcome-new-task")
-                                .mt(px(16.))
-                                .gap(px(6.))
-                                .px(px(16.))
-                                .h(px(32.))
-                                .rounded(px(8.))
-                                .motion_icon(Icon::Plus, 14., p.icon())
-                                .child(if self.servers.is_empty() {
-                                    lang.pick("添加服务器", "Add server")
-                                } else {
-                                    lang.pick("选择服务器", "Choose server")
-                                })
-                                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                    this.pick_remote_target(crate::gpui_app::AuxTab::Server, w, cx);
-                                })),
-                        )
-                    })
-                    .child(div().h(px((height * 0.05).clamp(20., 62.))))
-                    .child(self.render_composer(p, lang, true, width, window, cx))
-                    .child(
-                        div()
-                            .w_full()
-                            .mt(px(12.))
-                            .flex()
-                            .flex_wrap()
-                            .justify_center()
-                            .gap(px(9.))
-                            .children(
-                                suggestions
-                                    .into_iter()
-                                    .filter(|_| !self.config.ui.hide_suggestions)
-                                    .map(|(icon, zh, en, zh_prompt, en_prompt)| {
-                                        let prompt = lang.pick(zh_prompt, en_prompt).to_owned();
-                                        div()
-                                            .id(SharedString::from(format!("suggest-{en}")))
-                                            .active(|s| s.opacity(0.68))
-                                            .border_1()
-                                            .border_color(p.line)
-                                            .bg(p.surface1)
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(7.))
-                                            .px(px(if compact { 9. } else { 14. }))
-                                            .py(px(5.))
-                                            .rounded(px(5.))
-                                            .text_size(p.text(13.))
-                                            .text_color(p.fg_muted)
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(p.ai_soft).text_color(p.ai))
-                                            .motion_icon(icon, 15., p.icon())
-                                            .child(lang.pick(zh, en))
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, window, cx| {
-                                                    this.composer.update(cx, |input, cx| {
-                                                        input.set_text(prompt.clone(), window, cx)
-                                                    });
-                                                    this.focus_composer(window, cx);
-                                                    cx.notify();
-                                                },
-                                            ))
-                                    }),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
 }
 
 // Match the paper under the timeline. The fades have no hitbox and leave
@@ -732,6 +497,8 @@ pub(crate) fn bound_server_pill(
     let server = app
         .selected_server
         .and_then(|id| app.servers.iter().find(|s| s.id == id));
+    let database = app.bound_database();
+    let database_id = database.as_ref().map(|db| db.group_label().0);
     let (state, color) = match server.and_then(|s| app.server_states.get(&s.id)) {
         Some(ServerConnectionState::Connected { .. }) => {
             (lang.pick("已连接", "Connected"), p.success)
@@ -756,12 +523,23 @@ pub(crate) fn bound_server_pill(
         .cursor_pointer()
         .hover(move |s| s.bg(p.hover))
         .text_size(p.text(14.))
-        .child(Icon::Server.tinted(16., p.fg_muted))
+        .when_some(database.as_ref(), |row, db| {
+            row.tooltip(crate::gpui_chrome::hint(p, &db.chat_label().1))
+                .child(db.badge(p))
+                .child(
+                    div()
+                        .max_w(px(190.))
+                        .truncate()
+                        .text_color(p.fg_muted)
+                        .child(db.display_name()),
+                )
+        })
         .when_some(server, |row, s| {
             row.tooltip(crate::gpui_chrome::hint(
                 p,
                 &format!("{}@{}:{} · {state}", s.username, s.host, s.port),
             ))
+            .child(Icon::Server.tinted(16., p.fg_muted))
             .child(
                 div()
                     .max_w(px(180.))
@@ -769,27 +547,15 @@ pub(crate) fn bound_server_pill(
                     .text_color(p.fg_muted)
                     .child(s.name.clone()),
             )
-            .when(color != p.fg_subtle && color != p.success, |d| {
+            .when(color != p.fg_subtle, |d| {
                 d.child(div().size(px(5.)).rounded_full().bg(color))
             })
         })
-        .when(server.is_none(), |row| {
-            row.child(
-                div().text_color(p.fg_muted).child(
-                    app.chat
-                        .current_session
-                        .and_then(|id| app.config.ui.database_targets.get(&id))
-                        .and_then(|id| {
-                            app.config
-                                .ui
-                                .database_profiles
-                                .iter()
-                                .map(|d| d.group_label())
-                                .find(|(key, _)| key == id)
-                        })
-                        .map(|(_, label)| label)
-                        .unwrap_or_else(|| "Work".to_owned()),
-                ),
+        .when(server.is_none() && database.is_none(), |row| {
+            row.child(Icon::Chat.tinted(16., p.fg_muted)).child(
+                div()
+                    .text_color(p.fg_muted)
+                    .child(lang.pick("普通对话", "Chat")),
             )
         })
         .child(Icon::Next.symbol(11., p.fg_subtle))
@@ -804,8 +570,17 @@ pub(crate) fn bound_server_pill(
                     &app.chat.current_title,
                 )),
         )
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.open_picker(Picker::Servers, window, cx);
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if let Some(id) = database_id {
+                if this
+                    .bound_database()
+                    .is_some_and(|db| db.group_label().0 == id)
+                {
+                    this.show_inspector(crate::gpui_app::AuxTab::Sql, cx);
+                }
+            } else {
+                this.open_picker(Picker::Servers, window, cx);
+            }
         }))
         .into_any_element()
 }

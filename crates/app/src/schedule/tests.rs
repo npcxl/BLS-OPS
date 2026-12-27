@@ -46,6 +46,70 @@ fn explicit_intent_keeps_inspection_questions_and_shell_requests_in_chat() {
     assert_eq!(classify("再建一个任务", true, true), Some(Command::Choose));
 }
 #[test]
+fn punctuation_cannot_turn_a_question_into_draft_approval() {
+    for text in [
+        "确认发布？",
+        "提交？!",
+        "取消草稿?",
+        "确认执行 ？",
+        "confirm?",
+        "cancel？",
+    ] {
+        assert_eq!(classify(text, true, true), Some(Command::Status), "{text}");
+    }
+    for text in ["确认发布。", "提交！", "confirm"] {
+        assert_eq!(classify(text, true, true), Some(Command::Confirm), "{text}");
+    }
+    assert_eq!(
+        classify("能不能帮我每天检查磁盘？", false, false),
+        Some(Command::New)
+    );
+}
+
+#[test]
+fn talking_about_a_schedule_or_a_file_does_not_change_a_draft() {
+    for text in [
+        "帮我建立一个 html文件 来测试自动化任务发布的 建立好了后 给我路径",
+        "生成一份配置文件，用来测试定时发布，先把路径给我",
+        "检查 /srv/demo/index.html 是否存在",
+        "/opt/demo/app.yaml 里面写了什么",
+        "目标文件在哪里",
+        "只看一下这个域名，不要发布",
+        "/opt/demo/app.yaml 里面写了什么？",
+        "https://demo.invalid/index.html 可以访问吗？",
+        "当前 Git 分支是什么",
+        "核对这个域名的证书",
+        "检查源文件内容",
+        "HTTP 服务为什么没有响应",
+        "帮我排查自动化任务发布失败的原因",
+        "别创建自动化任务，先检查这个文件",
+        "看看每天八点执行的自动化任务有没有报错",
+        "定时发布支持哪些文件？",
+    ] {
+        for active in [false, true] {
+            assert_eq!(
+                classify(text, active, active),
+                None,
+                "{text} active={active}"
+            );
+        }
+    }
+    for text in [
+        "目标 /srv/www/index.html",
+        "分支 release/demo",
+        "改为十分钟后",
+        "验证地址 https://demo.invalid/index.html",
+        "/tmp/demo.conf",
+    ] {
+        assert_eq!(classify(text, true, true), Some(Command::Change), "{text}");
+    }
+    assert_eq!(
+        classify("十分钟后发布 /tmp/a.yaml 到 /srv/a.yaml", false, false),
+        Some(Command::New)
+    );
+}
+
+#[test]
 fn follow_up_preserves_first_request_and_forces_fresh_review() {
     let now = Local::now();
     let raw="帮我创建一个 HTML 测试页面，加入自动化任务，15分钟后发布。发布前检查页面完整性，验证通过后再替换，失败则保留原版本。";

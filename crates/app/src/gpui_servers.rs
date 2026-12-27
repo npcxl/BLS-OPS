@@ -381,7 +381,7 @@ impl DesktopApp {
                         app.server_error = None;
                         if create_after_save {
                             app.workspace.create_after_save = false;
-                            app.workspace.task_target = None;
+                            app.workspace.picker_nav = Default::default();
                             app.workspace.picker = None;
                             app.start_task(Some(saved.id), cx);
                         } else {

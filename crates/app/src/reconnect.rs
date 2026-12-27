@@ -30,6 +30,9 @@ impl Health {
     pub fn manual(&mut self, id: ServerId, task: TaskId) {
         self.manual.insert(id, task);
     }
+    pub(crate) fn has_pending_send(&self) -> bool {
+        self.send.is_some()
+    }
     pub fn cancel_send(&mut self) {
         self.send = None;
     }
@@ -381,12 +384,31 @@ impl DesktopApp {
         match self.server_states.get(&id).unwrap_or(&State::Disconnected) {
             State::Connecting => Some(
                 row.child(if sending {
-                    l.pick("正在连接，成功后发送…", "Connecting before sending…")
+                    l.pick(
+                        "连接成功后发送，编辑草稿可取消自动发送",
+                        "Will send when connected. Editing the draft cancels sending.",
+                    )
                 } else {
-                    l.pick("正在连接服务器…", "Connecting…")
+                    l.pick(
+                        "正在连接，可继续编辑草稿…",
+                        "Connecting. You can keep editing…",
+                    )
                 })
                 .child(div().flex_1())
-                .when(health.manual.contains_key(&id), |row| {
+                .when(sending, |row| {
+                    row.child(
+                        button(&p, ButtonKind::Ghost)
+                            .id("cancel-connecting-send")
+                            .child(l.pick("取消发送", "Cancel send"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                if a.selected_server == Some(id) {
+                                    a.workspace.native.health.cancel_send();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                })
+                .when(!sending && health.manual.contains_key(&id), |row| {
                     row.child(
                         button(&p, ButtonKind::Secondary)
                             .id("stop-connection")

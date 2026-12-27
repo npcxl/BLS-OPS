@@ -181,6 +181,10 @@ pub fn run() -> anyhow::Result<()> {
     let model = model::UiModel::new();
 
     application().run(move |cx: &mut App| {
+        // WindowOptions::app_id does not set the Windows taskbar identity.
+        // Set it at process scope before any window or notification is created.
+        #[cfg(windows)]
+        cx.set_app_identity(platform::APP_ID, "BLS-OPS Work");
         #[cfg(windows)]
         rust_ops_ui::theme::init_windows_fonts(cx);
         gpui_kit::init(cx);

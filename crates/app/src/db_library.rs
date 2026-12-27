@@ -122,6 +122,34 @@ impl Profile {
         }
         self.engine.badge(p)
     }
+    pub(crate) fn endpoint(&self) -> String {
+        match &self.path {
+            Some(path) => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            None => format!("{}:{}", self.host, self.port),
+        }
+    }
+
+    pub(crate) fn display_name(&self) -> String {
+        if let Some(alias) = self
+            .work_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return alias.to_owned();
+        }
+        if let Some(file) = self.path.as_deref().and_then(|path| path.file_name()) {
+            return file.to_string_lossy().into_owned();
+        }
+        if self.database.trim().is_empty() {
+            return self.engine.label().to_owned();
+        }
+        format!("{} · {}", self.engine.label(), self.database)
+    }
     pub(crate) fn group_label(&self) -> (Uuid, String) {
         (
             self.id,

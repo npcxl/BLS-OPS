@@ -4,9 +4,17 @@ fn main() {
     {
         println!("cargo:rerun-if-changed=assets/windows.rc");
         println!("cargo:rerun-if-changed=assets/icon.ico");
-        embed_resource::compile("assets/windows.rc", embed_resource::NONE)
-            .manifest_optional()
-            .expect("failed to embed the Rust-OPS window icon");
+        // Windows version numbers have four numeric fields. Keep the full
+        // Cargo version (including any preview suffix) in the display strings.
+        let version = [
+            concat!("BLS_MAJOR=", env!("CARGO_PKG_VERSION_MAJOR")),
+            concat!("BLS_MINOR=", env!("CARGO_PKG_VERSION_MINOR")),
+            concat!("BLS_PATCH=", env!("CARGO_PKG_VERSION_PATCH")),
+            concat!("BLS_VERSION=\"", env!("CARGO_PKG_VERSION"), "\""),
+        ];
+        embed_resource::compile("assets/windows.rc", version)
+            .manifest_required()
+            .expect("failed to embed the BLS-OPS icon and version information");
     }
 }
 

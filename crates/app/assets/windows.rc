@@ -1,2 +1,29 @@
 // GPUI's Windows platform loads the application icon from resource 1.
 1 ICON "assets/icon.ico"
+
+// Explorer uses FileDescription as the label for the unpackaged executable.
+1 VERSIONINFO
+FILEVERSION BLS_MAJOR,BLS_MINOR,BLS_PATCH,0
+PRODUCTVERSION BLS_MAJOR,BLS_MINOR,BLS_PATCH,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "BLS-OPS contributors"
+            VALUE "FileDescription", "BLS-OPS Work"
+            VALUE "FileVersion", BLS_VERSION
+            VALUE "InternalName", "bls-ops-windows"
+            VALUE "LegalCopyright", "Copyright (c) 2026 BLS-OPS contributors"
+            VALUE "OriginalFilename", "bls-ops-windows.exe"
+            VALUE "ProductName", "BLS-OPS Work"
+            VALUE "ProductVersion", BLS_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

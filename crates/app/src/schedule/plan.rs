@@ -102,6 +102,10 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
     {
         return Some(Status);
     }
+    // short() discards punctuation. Never treat a question as consent to submit or cancel.
+    let question = raw
+        .trim_end_matches(|c: char| c.is_whitespace() || "。！!，,.".contains(c))
+        .ends_with(['?', '？']);
     let submit = matches!(
         t.as_str(),
         "提交吧" | "提交" | "确认提交" | "确认发布" | "保存并启用" | "确认并启用" | "就这样提交"
@@ -123,10 +127,10 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
                 | "不要提交"
                 | "cancel"
         ) {
-            return Some(Cancel);
+            return Some(if question { Status } else { Cancel });
         }
         if submit || matches!(t.as_str(), "确认" | "确认执行" | "确定" | "confirm") {
-            return Some(Confirm);
+            return Some(if question { Status } else { Confirm });
         }
         if has(&t, &["再建", "再创建", "另一个任务", "另外安排"]) {
             return Some(Choose);
@@ -135,6 +139,13 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
     if has(
         &t,
         &[
+            "别创建",
+            "别新建",
+            "先别",
+            "不要安排",
+            "不要发布",
+            "别发布",
+            "不要执行",
             "不要创建",
             "不要添加",
             "不用创建",
@@ -163,9 +174,48 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
     {
         return None;
     }
+    // An existing draft must not turn a lookup or a diagnosis into an edit.
+    let request = [
+        "请安排",
+        "请创建",
+        "帮我安排",
+        "帮我创建",
+        "能否帮我",
+        "能不能帮我",
+    ]
+    .iter()
+    .any(|prefix| t.starts_with(prefix));
+    if !request
+        && (question
+            || has(
+                &t,
+                &[
+                    "是什么",
+                    "什么原因",
+                    "失败的原因",
+                    "失败原因",
+                    "支持哪些",
+                    "写了什么",
+                    "在哪里",
+                    "能访问吗",
+                ],
+            )
+            || ([
+                "看看",
+                "查一下",
+                "排查",
+                "帮我排查",
+                "帮我看看",
+                "帮我查一下",
+            ]
+            .iter()
+            .any(|prefix| t.starts_with(prefix))
+                && has(&t, &["自动化任务", "定时任务", "定时发布"])))
+    {
+        return None;
+    }
     // A file created to test a future workflow is not a scheduling request.
-    if !active
-        && has(&t, &["测试自动化任务", "测试定时发布", "测试自动化发布"])
+    if has(&t, &["测试自动化任务", "测试定时发布", "测试自动化发布"])
         && has(&t, &["建一个", "建立", "创建", "生成", "写个", "写一个"])
         && has(&t, &["文件", "页面", "html"])
         && !time::looks_scheduled(&t)
@@ -207,35 +257,33 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
     let timing = time::looks_scheduled(&WEB.replace_all(raw, " "));
     if active
         && (timing
-            || t.contains(".html")
             || t.starts_with('/')
             || t.starts_with("目标")
             || t.starts_with("改成")
             || t.starts_with("改为")
             || t.starts_with("改到")
             || t.starts_with("任务内容改为")
-            || t.starts_with("http")
+            || t.starts_with("http://")
+            || t.starts_with("https://")
             || t.starts_with("git@")
+            || [
+                "分支",
+                "产物目录",
+                "输出目录",
+                "发布目录",
+                "健康检查",
+                "源文件",
+                "发布文件",
+                "网站地址",
+                "验证地址",
+                "页面地址",
+                "域名",
+            ]
+            .iter()
+            .any(|field| t.starts_with(field))
             || has(
                 &t,
                 &[
-                    "分支",
-                    "产物目录",
-                    "输出目录",
-                    "发布目录",
-                    "健康检查",
-                    ".zip",
-                ],
-            )
-            || has(
-                &t,
-                &[
-                    "源文件",
-                    "目标文件",
-                    "网站地址",
-                    "验证地址",
-                    "页面地址",
-                    "域名",
                     "立即执行",
                     "立即发布",
                     "仅一次",

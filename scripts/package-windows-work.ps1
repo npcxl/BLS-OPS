@@ -31,6 +31,11 @@ try {
     cargo build --locked --release -p rust-ops-app --bin bls-ops-windows -j $Jobs
     if ($LASTEXITCODE -ne 0) { throw 'Native release build failed.' }
     $exe = Join-Path $workspace.target_directory 'release/bls-ops-windows.exe'
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+    if ($info.FileDescription -cne 'BLS-OPS Work' -or $info.ProductName -cne 'BLS-OPS Work' -or
+        $info.ProductVersion -cne $version -or $info.FileVersion -cne $version) {
+        throw "Missing or mismatched Windows application name or version. Expected BLS-OPS Work $version."
+    }
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
     try {
         $reader.BaseStream.Position = 0x3c

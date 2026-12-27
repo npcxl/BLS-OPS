@@ -1,0 +1,316 @@
+use super::*;
+use crate::gpui_app::AuxTab;
+
+impl DesktopApp {
+    pub(super) fn render_welcome(
+        &self,
+        p: &OpsPalette,
+        lang: &Language,
+        width: f32,
+        height: f32,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let compact = width < 600. * p.scale;
+        let database = self.bound_database();
+        let suggestions = match &database {
+            Some(db) if db.is_redis() => [
+                (
+                    Icon::Disk,
+                    "键数量",
+                    "Key count",
+                    "查看当前 Redis 数据库的键数量。",
+                    "Count keys in this Redis database.",
+                ),
+                (
+                    Icon::History,
+                    "有效期",
+                    "Time to live",
+                    "查看这个 Redis 键的剩余有效期，键名为 ",
+                    "Check the remaining TTL for Redis key ",
+                ),
+                (
+                    Icon::Network,
+                    "键类型",
+                    "Key type",
+                    "查看这个 Redis 键的类型，键名为 ",
+                    "Show the type of Redis key ",
+                ),
+            ],
+            Some(_) => [
+                (
+                    Icon::Disk,
+                    "查看表",
+                    "Tables",
+                    "列出当前数据库的表和视图，说明清单是否完整。",
+                    "List the tables and views. Flag any incomplete results.",
+                ),
+                (
+                    Icon::File,
+                    "查看字段",
+                    "Columns",
+                    "查看这张表的字段、类型和可空性，表名为 ",
+                    "Describe the columns, types and nullability for table ",
+                ),
+                (
+                    Icon::Network,
+                    "梳理结构",
+                    "Schema",
+                    "根据当前库的表和字段梳理业务结构，区分实测与推测。",
+                    "Summarize the schema and distinguish observations from guesses.",
+                ),
+            ],
+            None if self.selected_server.is_some() => [
+                (
+                    Icon::Disk,
+                    "磁盘空间",
+                    "Disk usage",
+                    "检查服务器磁盘空间，列出使用率较高的分区。",
+                    "Check server disk usage and list the busiest partitions.",
+                ),
+                (
+                    Icon::Pulse,
+                    "服务状态",
+                    "Services",
+                    "查看服务运行状态，标出异常并说明依据。",
+                    "Check service health and explain any issues you find.",
+                ),
+                (
+                    Icon::Network,
+                    "端口占用",
+                    "Ports",
+                    "检查服务器监听端口及对应进程。",
+                    "Show listening ports and their corresponding processes.",
+                ),
+            ],
+            None => [
+                (Icon::Pulse, "分析日志", "Analyze logs",
+                 "请分析下面的日志，按时间说明异常、可能原因和下一步检查方法。", "Review these logs. Summarize the timeline, likely causes and next checks."),
+                (Icon::File, "检查配置", "Review config",
+                 "请检查下面的配置，指出可能的问题和修改建议，先不要改动文件。", "Review this configuration and suggest fixes. Do not change files."),
+                (Icon::Network, "制定方案", "Plan a change",
+                 "请针对以下需求整理操作步骤、验证方法和回滚方案，先不要执行。", "Outline steps, verification and rollback for the following change. Do not run it yet."),
+            ],
+        };
+        let server = self
+            .selected_server
+            .and_then(|id| self.servers.iter().find(|s| s.id == id));
+        let subtitle = if database.is_some() {
+            if matches!(
+                self.database_access(),
+                Some(crate::data_tools::db_chat::Access::Off)
+            ) {
+                lang.pick(
+                    "当前仅对话，可在 SQL 面板开启只读查询。",
+                    "Chat only. Enable read-only queries in the SQL panel.",
+                )
+            } else {
+                lang.pick(
+                    "已允许在此对话中只读查询。",
+                    "Read-only queries are enabled for this chat.",
+                )
+            }
+        } else if server.is_some() && self.config.ui.hide_suggestions {
+            lang.pick(
+                "描述你想在这台服务器上完成的任务。",
+                "Describe your task for this server.",
+            )
+        } else if server.is_some() {
+            lang.pick(
+                "描述任务，或从下方选择一项检查。",
+                "Describe a task or choose a check below.",
+            )
+        } else {
+            lang.pick(
+                "直接提问，或选择要操作的服务器或数据库。",
+                "Ask a question or choose a server or database.",
+            )
+        };
+        let session = self.chat.current_session;
+        let top = if height < 650. {
+            20.
+        } else {
+            (height * 0.16).min(150.)
+        };
+        let target = |id: &'static str| {
+            button(p, ButtonKind::Secondary)
+                .id(id)
+                .h(px(33.))
+                .max_w(px(if compact { 210. } else { 340. }))
+                .gap(px(7.))
+                .px(px(12.))
+                .rounded(px(9.))
+        };
+        let choices = div()
+            .mt(px(15.))
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(9.))
+            .when_some(database.as_ref(), |el, db| {
+                el.child(
+                    target("welcome-database")
+                        .child(db.badge(p))
+                        .tooltip(crate::gpui_chrome::hint(p, &db.chat_label().1))
+                        .child(div().min_w(px(0.)).truncate().child(db.display_name()))
+                        .child(Icon::Next.symbol(11., p.fg_subtle))
+                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                            a.show_inspector(AuxTab::Sql, cx)
+                        })),
+                )
+            })
+            .when_some(server, |el, s| {
+                el.child(
+                    target("welcome-server")
+                        .motion_icon(Icon::Server, 15., p.icon())
+                        .tooltip(crate::gpui_chrome::hint(
+                            p,
+                            &format!("{}@{}:{}", s.username, s.host, s.port),
+                        ))
+                        .child(div().min_w(px(0.)).truncate().child(s.name.clone()))
+                        .child(Icon::Down.symbol(12., p.fg_muted))
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.open_picker(Picker::Servers, w, cx)
+                        })),
+                )
+            })
+            .when(database.is_none() && server.is_none(), |el| {
+                el.child(
+                    target("welcome-new-task")
+                        .motion_icon(Icon::Server, 15., p.icon())
+                        .child(if self.servers.is_empty() {
+                            lang.pick("添加服务器", "Add server")
+                        } else {
+                            lang.pick("选择服务器", "Choose server")
+                        })
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.pick_remote_target(AuxTab::Server, w, cx)
+                        })),
+                )
+                .child(
+                    target("welcome-sql")
+                        .motion_icon(Icon::Disk, 15., p.icon())
+                        .child(lang.pick("数据库连接", "Database connections"))
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.open_database_from_chat(None, w, cx)
+                        })),
+                )
+            });
+        let composer = self.render_composer(p, lang, true, width, window, cx);
+        let stacked = width < 465. * p.scale;
+        let cards = suggestions
+            .into_iter()
+            .map(|(icon, zh, en, zh_prompt, en_prompt)| {
+                let prompt = lang.pick(zh_prompt, en_prompt);
+                div()
+                    .id(SharedString::from(format!("suggest-{en}")))
+                    .when(!stacked, |el| el.flex_1().min_w(px(0.)))
+                    .when(stacked, |el| el.w_full())
+                    .aria_label(format!(
+                        "{} · {}",
+                        lang.pick("添加到草稿", "Add to draft"),
+                        lang.pick(zh, en)
+                    ))
+                    .tooltip(crate::gpui_chrome::hint(
+                        p,
+                        &format!("{}\n{}", lang.pick("添加到草稿", "Add to draft"), prompt),
+                    ))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.surface1)
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .px(px(if compact { 10. } else { 15. }))
+                    .py(px(if compact { 7. } else { 13. }))
+                    .rounded(px(11.))
+                    .text_size(p.text(13.))
+                    .text_color(p.fg_muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.hover).border_color(p.line_strong).text_color(p.fg))
+                    .active(|s| s.opacity(0.68))
+                    .motion_icon(icon, 16., p.icon())
+                    .child(div().truncate().child(lang.pick(zh, en)))
+                    .when(!compact || stacked, |el| {
+                        el.child(div().flex_1())
+                            .child(Icon::Plus.tinted(13., p.fg_subtle))
+                    })
+                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                        if session == a.chat.current_session && a.workspace.loading.is_none() {
+                            a.append_suggestion(prompt, w, cx);
+                        }
+                    }))
+            });
+        div()
+            .id("welcome-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(24.))
+            .pt(px(top))
+            .pb(px(26.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(WELCOME_WIDTH))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .mb(px(14.))
+                            .child(rust_ops_ui::icons::app_mark(p, 42.)),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.text(if compact { 23. } else { 28. }))
+                            .line_height(relative(1.35))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_center()
+                            .child(
+                                lang.pick("今天要处理什么？", "What would you like to work on?"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(9.))
+                            .text_size(p.text(14.))
+                            .text_color(p.fg_muted)
+                            .text_center()
+                            .child(subtitle),
+                    )
+                    .child(choices)
+                    .child(div().h(px((height * 0.038).clamp(19., 36.))))
+                    .child(composer)
+                    .when(!self.config.ui.hide_suggestions, |body| {
+                        body.child(
+                            div()
+                                .w_full()
+                                .mt(px(15.))
+                                .flex()
+                                .when(stacked, |el| el.flex_col())
+                                .justify_center()
+                                .gap(px(if compact { 7. } else { 10. }))
+                                .children(cards),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn append_suggestion(&mut self, prompt: &str, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |input, cx| {
+            if !input.text().trim_end().ends_with(prompt.trim_end()) {
+                input.append_line(prompt, w, cx);
+            }
+        });
+        self.focus_composer(w, cx);
+        cx.notify();
+    }
+}

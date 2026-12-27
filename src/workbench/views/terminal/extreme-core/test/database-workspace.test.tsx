@@ -294,8 +294,11 @@ it.each(["mac", "win"])("%s 服务器和数据库对话都只显示一个任务�
   const checkPosition = () => {
     const buttons = holder.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-task-tools"]');
     expect(buttons).toHaveLength(1);
-    if (os === "mac") expect(holder.querySelector("[data-prompt-effort]")?.nextElementSibling).toBe(buttons[0]);
-    else expect(buttons[0].closest("[data-extreme-composer]")).toBeNull();
+    if (os === "mac") {
+      // Work now chooses effort automatically. The tools belong to the prompt bar.
+      expect(holder.querySelector("[data-prompt-effort]")).toBeNull();
+      expect(buttons[0].closest("[data-extreme-composer] .extreme-core-prompt-bar")).toBeTruthy();
+    } else expect(buttons[0].closest("[data-extreme-composer]")).toBeNull();
     return buttons[0];
   };
   try {

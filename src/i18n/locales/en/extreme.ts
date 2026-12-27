@@ -531,6 +531,10 @@ export default {
     "Single choice",
   "多选":
     "Multiple choice",
+  "单选 · 需要你决定": "Choose one · Your decision is needed",
+  "多选 · 需要你决定": "Choose one or more · Your decision is needed",
+  "请输入具体内容…": "Enter your answer…",
+  "请输入有效内容": "Enter a valid answer",
   "需要你决定":
     "Needs your decision",
   "按 1–{{n}} 快选":

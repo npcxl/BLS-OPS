@@ -202,7 +202,8 @@ extension RuntimeTests {
           $0.turns[$0.turns.count - 1].questionDraft = QuestionDraft(
             questionID: "q-bg", selected: ["14"])
         }
-        XCTAssertEqual(store.chats[0].turns[0].questionDraft?.selected, ["14"])
+        XCTAssertEqual(store.chats[0].turns.last?.questionDraft?.selected, ["14"])
+        XCTAssertNil(store.chats[0].turns.first?.questionDraft)
         XCTAssertEqual(first.id, store.chat?.current?.id)
       }
       window.appearance = NSAppearance(named: mode)

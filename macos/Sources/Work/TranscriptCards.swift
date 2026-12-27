@@ -35,7 +35,7 @@ import SwiftUI
     let key = Key.service(panel.key)
     let previous = slots[key]?.host?.frame
     insert(key, to: doc, co: co) { width in
-      ServiceCard(store: store, panel: panel, compact: width < 555)
+      ServiceCard(store: store, panel: panel, compact: width < 520)
     }
     guard let slot = slots[key] else { return }
     let wasFiltered = slot.filtered

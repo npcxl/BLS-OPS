@@ -171,7 +171,13 @@ import XCTest
       serverId: "srv",
       turns: [Turn(prompt: "检查", status: "running")]
     )
+    store.sessions["srv"] = "test-session"
+    store.providers = [
+      Provider(id: "test", name: "测试", model: "sample", base_url: "https://example.invalid",
+               enabled: true, is_default: true, model_ids: ["sample"], catalog_fetched_at: nil)
+    ]
     store.chats = [row]
+    store.chats[0].queueWhileBusy = true
     store.selected = row.id
     defer {
       store.chats = []

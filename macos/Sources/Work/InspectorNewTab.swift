@@ -51,12 +51,7 @@ struct InspectorNewTab: View {
 
   private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-  private var parsedURL: URL? {
-    guard trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"),
-      let u = URL(string: trimmed), u.host != nil, u.user == nil, u.password == nil
-    else { return nil }
-    return u
-  }
+  private var parsedURL: URL? { WorkAddress.normalize(trimmed, selection: true) }
 
   private var parsedPath: String? {
     guard trimmed.hasPrefix("/"), !trimmed.hasPrefix("//"),

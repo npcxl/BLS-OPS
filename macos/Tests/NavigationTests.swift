@@ -4,6 +4,16 @@ import XCTest
 @testable import BLSWork
 
 @MainActor final class NavigationTests: XCTestCase {
+  // A choice saves its draft before the next approval appears. Exercise the
+  // real save path so a closed-runtime alert cannot take over the window.
+  private func startPersistence(_ store: Workspace) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock {
+      await store.shutdown()
+      try? FileManager.default.removeItem(at: dir)
+    }
+    try await store.runtime.start(at: dir)
+  }
   private func host(_ store: Workspace) async throws -> NSWindow {
     _ = NSApplication.shared
     store.ready = true
@@ -51,6 +61,7 @@ import XCTest
   }
   func testQuestionAndApprovalShortcuts() async throws {
     let store = Workspace()
+    try await startPersistence(store)
     store.sidebar = true
     let seeded = seed(store)
     let window = try await host(store)
@@ -163,6 +174,7 @@ extension NavigationTests {
 extension NavigationTests {
   func testNativeTaskAndInspectorNavigation() async throws {
     let store = Workspace()
+    try await startPersistence(store)
     store.ready = true
     try await exerciseWindow(store, "NativeHome")
     store.creating = true

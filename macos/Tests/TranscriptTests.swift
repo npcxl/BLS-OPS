@@ -94,13 +94,14 @@ import XCTest
     let summary = "巡检摘要：\n\n" + (1...12).map { "- 第 \($0) 项服务单元配置与端口监听已核对完成。" }.joined(separator: "\n")
     let turn = Turn(
       prompt: "检查服务器当前运行的所有托管服务\n统计 systemd 单元、异常服务和监听端口\n并给出下一步处理建议",
+      answer: summary, status: "success",
       steps: [
         .object([
           "tool": "run_shell", "summary": "列出系统服务与监听端口",
           "command": "systemctl list-units --type=service", "state": "success", "elapsedMs": 420,
         ])
       ],
-      answer: summary, status: "success", services: items,
+      services: items,
       serviceGroups: [
         ServiceGroup(
           id: "svc-demo", title: "托管服务", server: srv.name, count: items.count, after: 1)
@@ -121,7 +122,12 @@ import XCTest
     let document = try XCTUnwrap(scroll.documentView)
     let card = try XCTUnwrap(document.subviews.first(where: { $0 is NSHostingView<AnyView> }))
     XCTAssertGreaterThan(card.bounds.height, 130)
-    XCTAssertLessThan(document.frame.maxY - card.frame.maxY, 85)
+    // A short conversation fills the clip view. Measure TextKit's laid-out
+    // content, excluding unused viewport space below it.
+    let text = try XCTUnwrap(document as? TranscriptView)
+    let manager = try XCTUnwrap(text.layoutManager)
+    let used = manager.usedRect(for: try XCTUnwrap(text.textContainer))
+    XCTAssertLessThan(used.maxY + text.textContainerOrigin.y - card.frame.maxY, 85)
     XCTAssertLessThanOrEqual(card.frame.maxY, scroll.documentVisibleRect.maxY + 2)
   }
   func testServiceFilterKeepsControlsInPlace() async throws {
@@ -129,6 +135,12 @@ import XCTest
     store.sidebar = true
     store.ready = true
     seedServiceDemo(store)
+    // This scenario needs a stable, connected header and enough content before
+    // the card to let the shorter filter reach the actual document end.
+    store.sessions["srv-1"] = "local-test-session"
+    let intro = Turn(prompt: "准备巡检", answer: store.chats[0].turns[0].answer, status: "success")
+    store.chats[0].turns[0].answer = "托管服务核验完成。"
+    store.chats[0].turns.insert(intro, at: 0)
     let turn = try XCTUnwrap(store.chat?.current)
     let panel = store.panel(for: try XCTUnwrap(turn.serviceCards.first), turn: turn)
     let name = "TranscriptTests." + UUID().uuidString
@@ -289,6 +301,7 @@ import XCTest
     XCTAssertFalse(scroll.pinned)
     XCTAssertEqual(scroll.position?.turn, anchor.turn)
     scroll.navigation?.latest()
+    for _ in 0..<30 where scroll.gap > 1 { try await Task.sleep(for: .milliseconds(20)) }
     try await settle(w)
     XCTAssertTrue(scroll.pinned)
     XCTAssertEqual(scroll.gap, 0, accuracy: 1)
@@ -442,5 +455,179 @@ extension TranscriptTests {
     try verify(paneWidth: 1120, column: 800)
     scroll.returnToLatest()
     XCTAssertEqual(scroll.gap, 0, accuracy: 1)
+  }
+}
+
+extension TranscriptTests {
+  func seedDockerCard(_ store: Workspace) throws -> ServicePanel {
+    store.ready = true
+    store.sidebar = true
+    seedServiceDemo(store)
+    let owner = store.selected
+    store.sessions["srv-1"] = "test-session"
+    let services = (1...9).map { n -> JSON in
+      let name = n == 1 ? "power-v2" : n == 2 ? "bls-test-web" : "web-worker-\(n)"
+      return .object([
+        "serviceId": .string("container-\(n)"), "name": .string(name), "serverId": "srv-1",
+        "serverName": "prod-web-01", "sessionId": "test-session", "workspaceId": .string(owner),
+        "kind": "compose", "status": n == 9 ? "stopped" : "running",
+        "statusText": n == 9 ? "已停止" : n == 2 ? "Up 4 days (healthy)" : "Up 4 days",
+        "summary": .string("镜像：" + name + ":1.0"),
+        "configPaths": .array([.string("/opt/" + name + "/docker-compose.yml")]),
+        "ports": .array([.string("172.18.0.1:80\(n)9→80/tcp")]),
+        "evidence": .array(["docker ps -a", "docker inspect"]),
+        "target": .object(["kind": "compose", "containerId": .string("container-\(n)")]),
+        "actions": .array(["detail", "restart", "stop", "view_config", "view_logs"].map {
+          .object(["action": .string($0), "enabled": true])
+        }),
+      ])
+    }
+    var turn = Turn(prompt: "查看所有 docker 服务", status: "success", steps: [
+      .object(["tool": "run_shell", "command": "docker ps -a", "state": "success", "elapsedMs": 830])
+    ])
+    turn.answer = "已列出 9 个容器，其中 8 个运行中。"
+    turn.services = services
+    turn.serviceGroups = [
+      ServiceGroup(id: "docker-list", title: "全部 Docker 容器", server: "prod-web-01", count: 9, after: 1)
+    ]
+    store.chats[0].turns = [turn]
+    return store.panel(for: try XCTUnwrap(turn.serviceCards.first), turn: turn)
+  }
+
+  func testServiceConfigOnlyOpensForMatchingSessionAndPath() throws {
+    let store = Workspace()
+    let panel = try seedDockerCard(store)
+    let sample = try XCTUnwrap(panel.list.items.first)
+    let path = "/opt/power-v2/docker-compose.yml"
+    panel.openFile("/opt/other/docker-compose.yml", original: sample, store: store)
+    XCTAssertNil(store.serviceConfig)
+    store.sessions["srv-1"] = "new-session"
+    panel.openFile(path, original: sample, store: store)
+    XCTAssertNil(store.serviceConfig)
+    store.sessions["srv-1"] = "test-session"
+    panel.openFile(path, original: sample, store: store)
+    XCTAssertEqual(store.serviceConfig?.path, path)
+    XCTAssertEqual(store.serviceConfig?.owner, store.toolScope)
+    XCTAssertEqual(store.serviceConfig?.session, store.session)
+    XCTAssertEqual(store.selectedTab, .files)
+  }
+
+  func testDockerCardAndInspectorRoundTrip() async throws {
+    let store = Workspace()
+    let panel = try seedDockerCard(store)
+    let sample = try XCTUnwrap(panel.list.items.first)
+    XCTAssertEqual(sample.serviceKindLabel, "Compose")
+    XCTAssertTrue(sample.serviceEvidence.isEmpty)
+    XCTAssertEqual(ServiceFacts(sample).sources.count, 2)
+    let suite = "DockerCard." + UUID().uuidString
+    let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+    settings.set(370, forKey: "work.paneWidth")
+    let w = window(store, settings: settings)
+    defer { w.close(); settings.removePersistentDomain(forName: suite) }
+    w.setContentSize(.init(width: 1310, height: 680))
+    w.orderFront(nil)
+    try await settle(w)
+    let host = try XCTUnwrap(w.contentView)
+    let scroll = try XCTUnwrap(findScroll(host))
+    let card = try XCTUnwrap(scroll.documentView?.subviews.first { $0 is CardHostingView })
+    func fields(_ view: NSView) -> [NSSearchField] {
+      if let f = view as? NSSearchField, f.placeholderString == "搜索服务名或摘要" { return [f] }
+      return view.subviews.flatMap(fields)
+    }
+    let search = try XCTUnwrap(fields(card).first)
+    func click(_ point: NSPoint) async throws {
+      let up = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: point,
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime + 0.01,
+        windowNumber: w.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0))
+      let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point,
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: w.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+      NSApp.postEvent(up, atStart: true)
+      w.sendEvent(down)
+      if let event = NSApp.nextEvent(matching: .leftMouseUp, until: .now, inMode: .default, dequeue: true) {
+        w.sendEvent(event)
+      }
+      try await settle(w)
+    }
+    scroll.contentView.scroll(to: .init(x: 0, y: max(0, card.frame.minY - 140)))
+    try await settle(w)
+    try save(w, "DockerCard")
+    func clickTitle(trailing: Bool = false) async throws {
+      let rect = card.convert(card.bounds, to: nil)
+      try await click(NSPoint(x: trailing ? rect.maxX - 35 : rect.minX + 74, y: rect.maxY - 18))
+    }
+    try await clickTitle(trailing: true)
+    XCTAssertTrue(store.inspector)
+    XCTAssertEqual(store.selectedTab, .services)
+    XCTAssertTrue(store.servicePanel === panel)
+    XCTAssertNil(panel.selectedID)
+    XCTAssertEqual(fields(host).count, 2)
+    XCTAssertEqual(InspectorBar(store: store).label(for: store.activePane).name, "服务列表")
+    try save(w, "DockerList")
+    let field = try XCTUnwrap(fields(host).first(where: { $0 !== search }))
+    let list = try XCTUnwrap(field.enclosingScrollView)
+    XCTAssertGreaterThan(try XCTUnwrap(list.documentView).frame.height, list.contentSize.height)
+    let filterAnchor = field.convert(field.bounds, to: nil)
+    try await click(.init(x: filterAnchor.minX + 244, y: filterAnchor.minY - 20))
+    XCTAssertEqual(panel.inspectorFilters.filter, .issue)
+    try await click(.init(x: filterAnchor.minX + 144, y: filterAnchor.minY - 20))
+    XCTAssertEqual(panel.inspectorFilters.filter, .running)
+    XCTAssertEqual(panel.filter, .all)
+    let scrollRange = try XCTUnwrap(list.documentView).frame.height - list.contentSize.height
+    XCTAssertGreaterThan(scrollRange, 70)
+    list.contentView.scroll(to: NSPoint(x: 0, y: 70))
+    try await settle(w)
+    let y = list.contentView.bounds.minY
+    XCTAssertGreaterThan(y, 0)
+    let frame = list.convert(list.bounds, to: nil)
+    func back() async throws {
+      try await click(.init(x: frame.minX + 40, y: frame.maxY + 16))
+      XCTAssertNil(panel.selectedID)
+    }
+    // Actual mouse events on the second inspector row and the native back button.
+    let rightSearch = field.convert(field.bounds, to: nil)
+    try await click(.init(x: rightSearch.minX + 28, y: rightSearch.minY - 164))
+    XCTAssertEqual(panel.selectedID, "container-2")
+    try await back()
+    XCTAssertEqual(panel.inspectorFilters.filter, .running)
+    XCTAssertEqual(list.contentView.bounds.minY, y, accuracy: 1)
+    // A click in chat reopens this card's own filter, even with the inspector open.
+    let rect = search.convert(search.bounds, to: nil)
+    try await click(.init(x: rect.minX + 24, y: rect.minY - 23))
+    XCTAssertEqual(panel.selectedID, sample.serviceKey)
+    // The fixture has no external endpoint, so the read failure belongs only in detail.
+    XCTAssertTrue(panel.results[sample.serviceKey]?.readingDetail == true)
+    XCTAssertEqual(InspectorBar(store: store).label(for: store.activePane).name, "服务详情")
+    try save(w, "DockerDetails")
+    try await back()
+    XCTAssertEqual(panel.inspectorFilters.filter, .all)
+    panel.query = "web"
+    panel.filter = .running
+    try await settle(w)
+    try await clickTitle()
+    XCTAssertEqual(panel.inspectorFilters, panel.cardFilters)
+    XCTAssertEqual(fields(host).first(where: { $0 !== search })?.stringValue, "web")
+    w.appearance = NSAppearance(named: .darkAqua)
+    try await settle(w)
+    try save(w, "DockerFilterDark")
+    store.servicePanel = nil
+    try await settle(w)
+    try await clickTitle()
+    XCTAssertTrue(store.servicePanel === panel)
+    XCTAssertEqual(fields(host).count, 2)
+    store.sessions["srv-1"] = nil
+    try await settle(w)
+    try await clickTitle()
+    XCTAssertEqual(store.selectedTab, .services)
+    XCTAssertEqual(fields(host).count, 2)
+    XCTAssertNil(store.session)
+    store.sessions["srv-1"] = "test-session"
+    panel.cardFilters = ServiceFilters()
+    try await settle(w)
+    let source = search.convert(search.bounds, to: nil)
+    try await click(.init(x: source.minX + 67, y: source.minY - 65))
+    XCTAssertEqual(store.selectedTab, .files)
+    XCTAssertNil(store.serviceConfig, "Do not replay the file request after SFTP fails")
+    XCTAssertNil(panel.selectedID)
   }
 }

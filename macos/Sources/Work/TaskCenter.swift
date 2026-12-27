@@ -230,7 +230,8 @@ struct WorkTaskCenter: View {
         }
       }
       .padding(14)
-      .frame(width: 268, maxHeight: .infinity, alignment: .topLeading)
+      .frame(width: 268, alignment: .leading)
+      .frame(maxHeight: .infinity, alignment: .top)
 
       Divider()
 

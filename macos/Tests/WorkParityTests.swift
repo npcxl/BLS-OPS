@@ -378,16 +378,16 @@ extension WorkParityTests {
   func testParallelDurationAndExpiredCard() throws {
     let phase = ToolPhase(
       id: "p", objective: "检查", server: "srv", sections: [[0, 1], [2]], isolated: false)
-    var turn = Turn(
+    var measuredTurn = Turn(
       prompt: "检查",
       steps: [
         .object(["tool": "child_agent", "elapsedMs": 5000, "childId": "one"]),
         .object(["tool": "child_agent", "elapsedMs": 3000, "childId": "two"]),
         .object(["tool": "run_shell", "elapsedMs": 1000]),
       ])
-    XCTAssertEqual(phase.elapsed(turn), "6 秒")
-    turn.steps[1] = .object(["tool": "parallel_readonly_agents", "elapsedMs": 7000])
-    XCTAssertEqual(phase.elapsed(turn), "8 秒")
+    XCTAssertEqual(phase.elapsed(measuredTurn), "6 秒")
+    measuredTurn.steps[1] = .object(["tool": "parallel_readonly_agents", "elapsedMs": 7000])
+    XCTAssertEqual(phase.elapsed(measuredTurn), "8 秒")
     let store = Workspace()
     let turn = Turn(prompt: "清理日志", status: "waiting")
     let row = ExtremeWorkspace(title: "清理日志", serverId: "srv", turns: [turn])

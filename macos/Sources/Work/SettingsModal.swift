@@ -381,7 +381,8 @@ private struct ThemePreviewCard: View {
         Spacer()
       }
       .padding(5)
-      .frame(width: 28, maxHeight: .infinity, alignment: .leading)
+      .frame(width: 28, alignment: .leading)
+      .frame(maxHeight: .infinity)
       .background(rail)
       VStack(alignment: .trailing, spacing: 5) {
         RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.28)).frame(

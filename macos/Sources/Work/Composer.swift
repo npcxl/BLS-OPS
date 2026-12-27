@@ -10,8 +10,6 @@ struct Composer: View {
   @State var usage = false
   @State private var choosingModel = false
   @State private var configure: ProviderPreset?
-  @State private var sendLaunching = false
-  @State private var hoveringSend = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var active: Bool { row.current?.active == true }
   var queue: Bool {
@@ -47,18 +45,6 @@ struct Composer: View {
       return
     }
     store.submit(alternate: current?.current?.active == true && alternate && !store.pending)
-  }
-  private func triggerSendLaunch() {
-    guard !reduceMotion else { return }
-    withAnimation(.spring(response: 0.14, dampingFraction: 0.52)) {
-      sendLaunching = true
-    }
-    Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(150))
-      withAnimation(.spring(response: 0.26, dampingFraction: 0.5)) {
-        sendLaunching = false
-      }
-    }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: WorkChatMetrics.toolGap) {
@@ -356,36 +342,17 @@ struct Composer: View {
           send()
         } label: {
           Image(systemName: active && queue ? "plus" : "paperplane.fill")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(ready ? Color.white : Color.secondary)
-            .offset(
-              x: active && queue ? 0 : -0.5,
-              y: sendLaunching ? -3 : (active && queue ? 0 : 0.5)
-            )
-            .frame(width: 28, height: 28)
-            .background(
-              Circle().fill(
-                ready
-                  ? Color.accentColor.opacity(hoveringSend ? 0.86 : 1.0)
-                  : Color.primary.opacity(0.10))
-            )
-            .scaleEffect(
-              x: sendLaunching ? 1.14 : (!reduceMotion && ready && hoveringSend ? 1.05 : 1.0),
-              y: sendLaunching ? 0.82 : (!reduceMotion && ready && hoveringSend ? 1.05 : 1.0),
-              anchor: .bottom
-            )
-            .clipShape(Circle())
-            .onHover { hoveringSend = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hoveringSend)
+            .font(.body.weight(.semibold))
+            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: active && queue)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
         .disabled(!ready)
         .accessibilityLabel(sendLabel)
         .help(disconnected || welcome ? blockedReason : sendLabel)
       }
-    }
-    .onChange(of: store.sendLaunch) { _, effect in
-      if effect?.owner == row.id { triggerSendLaunch() }
     }
   }
   func modelPicker(compact: Bool) -> some View {

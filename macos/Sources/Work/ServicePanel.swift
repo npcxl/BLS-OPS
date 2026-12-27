@@ -118,8 +118,18 @@ extension Workspace {
     servicePanels[key] = panel
     return panel
   }
-  func inspectServices(_ panel: ServicePanel, selected: String? = nil) {
-    guard selectedChatMatches(panel.key) else { return }
+  func inspectServices(_ panel: ServicePanel, selected: String? = nil, fromCard: Bool = true) {
+    guard selectedChatMatches(panel.key),
+      let list = chat?.turns.first(where: { $0.id == panel.key.turn })?.serviceCards
+        .first(where: { $0.id == panel.key.list }),
+      selected == nil || list.items.contains(where: { $0.serviceKey == selected })
+    else { return }
+    if panel.list != list { panel.list = list }
+    if fromCard {
+      panel.inspectorFilters = panel.cardFilters
+      panel.listRevision += 1
+      inspectorExpanded = false
+    }
     servicePanel = panel
     panel.selectedID = selected
     focusedHistory = panel.key.turn
@@ -131,6 +141,7 @@ extension Workspace {
 }
 
 struct ServiceResult {
+  var readingDetail = false
   var busy = false
   var phase = ""
   var execution = ""
@@ -138,12 +149,26 @@ struct ServiceResult {
   var error = ""
 }
 
+struct ServiceFilters: Equatable {
+  var query = ""
+  var filter = ServiceFilter.all
+}
+
 @MainActor @Observable
 final class ServicePanel {
   let key: ServiceKey
   var list: ServiceList
-  var query = ""
-  var filter = ServiceFilter.all
+  var cardFilters = ServiceFilters()
+  var inspectorFilters = ServiceFilters()
+  var listRevision = 0
+  var query: String {
+    get { cardFilters.query }
+    set { cardFilters.query = newValue }
+  }
+  var filter: ServiceFilter {
+    get { cardFilters.filter }
+    set { cardFilters.filter = newValue }
+  }
   var expanded = false
   var selectedID: String?
   var results = [String: ServiceResult]()
@@ -153,9 +178,11 @@ final class ServicePanel {
     self.key = key
     self.list = list
   }
-  var matching: [JSON] {
-    list.items.filter { ServiceFacts(value($0)).matches(query) }
+  func matching(_ query: String) -> [JSON] {
+    guard !query.isEmpty else { return list.items }
+    return list.items.filter { ServiceFacts(value($0)).matches(query) }
   }
+  var matching: [JSON] { matching(query) }
   var visible: [JSON] {
     matching.filter { filter == .all || ServiceFilter.group(value($0)) == filter }
   }
@@ -195,18 +222,41 @@ final class ServicePanel {
     store.inspectorExpanded = false
     store.appendDraft("请只读检查服务「" + name + "」的运行方式、配置文件、监听端口和日志位置，并更新服务卡片。不要修改配置或运行状态。")
   }
+  func openFile(_ path: String, original: JSON, store: Workspace) {
+    let item = value(original)
+    guard list.items.contains(original), live(original, store), let session = store.session,
+      ServiceFacts(item).paths.contains(path) || item.directServiceConfig == path
+    else { return }
+    store.serviceConfig = (key.owner, session, path)
+    store.inspect(.files)
+  }
+  func openDetail(_ original: JSON, store: Workspace, fromCard: Bool) {
+    guard list.items.contains(original) else { return }
+    // Show the known record even when offline, busy, or reading historical data.
+    store.inspectServices(self, selected: original.serviceKey, fromCard: fromCard)
+    if store.servicePanel === self, selectedID == original.serviceKey {
+      run(original, action: "detail", store: store)
+    }
+  }
   func run(_ original: JSON, action: String, store: Workspace, presenting: NSWindow? = nil) {
     let id = original["serviceId"].text
     guard !id.isEmpty, results[id]?.busy != true, let session = store.session,
       enabled(action, original, store)
     else { return }
     let service = value(original)
+    if action == "view_config", let path = service.directServiceConfig {
+      openFile(path, original: original, store: store)
+      return
+    }
     if action == "view_logs", let source = ServiceLog(service, session: session) {
       store.serviceLog = source
       store.inspect(.logs)
       return
     }
-    if ["detail", "view_config"].contains(action) {
+    if ["detail", "view_config"].contains(action),
+      store.servicePanel !== self || selectedID != id || store.selectedTab != .services
+        || !store.inspector
+    {
       store.inspectServices(self, selected: id)
     }
     let mode = store.permission
@@ -220,7 +270,8 @@ final class ServicePanel {
     let reading = ["detail", "view_config"].contains(action)
     let receipt = results[id]
     results[id] = ServiceResult(
-      busy: true, phase: reading ? "读取详情…" : action == "verify" ? "检查中…" : "正在准备…",
+      readingDetail: reading, busy: true,
+      phase: reading ? "读取详情…" : action == "verify" ? "检查中…" : "正在准备…",
       execution: reading || action == "verify" ? (receipt?.execution ?? "") : "",
       verification: reading ? (receipt?.verification ?? "") : "")
 

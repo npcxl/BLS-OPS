@@ -83,7 +83,9 @@ extension Workspace {
         shells.removeValue(forKey: scope)?.coordinator.stop()
         outputTargets[scope] = nil
         outputMode.remove(scope)
-      case .browser: browserURLs[scope] = nil
+      case .browser:
+        browserTabs.removeValue(forKey: scope)?.close()
+        browserURLs[scope] = nil
       case .files: fileFolders[scope] = nil
       case .logs:
         logSessions.removeValue(forKey: scope)?.stop()
@@ -124,6 +126,9 @@ extension Workspace {
       logSessions.removeValue(forKey: key)?.stop()
     }
     for key in fileFolders.keys.filter({ includes($0) }) { fileFolders[key] = nil }
+    for key in browserTabs.keys.filter({ includes($0) }) {
+      browserTabs.removeValue(forKey: key)?.close()
+    }
     for key in browserURLs.keys.filter({ includes($0) }) { browserURLs[key] = nil }
     for key in outputTargets.keys.filter({ includes($0) }) { outputTargets[key] = nil }
     outputMode = outputMode.filter { !includes($0) }

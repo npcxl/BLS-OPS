@@ -41,6 +41,7 @@ struct Transcript: NSViewRepresentable {
     scroll.setup(context.coordinator, owner: store.selected, navigation: navigation)
     if let pos = store.readingPositions[store.selected] {
       context.coordinator.windowSize = pos.windowSize
+      context.coordinator.windowEnd = pos.windowEnd
     }
     context.coordinator.expanded = store.expandedRows[store.selected] ?? []
     context.coordinator.view = v
@@ -60,6 +61,11 @@ struct Transcript: NSViewRepresentable {
     }
     context.coordinator.view?.store = store
     context.coordinator.store = store
+    if turns.last?.active == true, context.coordinator.turns.last?.id != turns.last?.id,
+      !context.coordinator.turns.isEmpty
+    {
+      context.coordinator.windowEnd = nil
+    }
     context.coordinator.turns = turns
     context.coordinator.render(target: focus)
     if let focus, context.coordinator.positions[focus] != nil {
@@ -68,7 +74,10 @@ struct Transcript: NSViewRepresentable {
     }
   }
   static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-    (scroll as? TranscriptScrollView)?.remember()
+    guard let view = scroll as? TranscriptScrollView else { return }
+    view.stopMotion()
+    view.timeline.reset()
+    view.remember()
   }
   @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
     weak var store: Workspace?
@@ -101,8 +110,7 @@ struct Transcript: NSViewRepresentable {
         }
       } else if let url = URL(string: key), ["http", "https"].contains(url.scheme?.lowercased()) {
         guard let store, url.host != nil, url.user == nil, url.password == nil else { return true }
-        store.browserURLs[store.selected] = url
-        store.inspect(.browser)
+        store.openBrowser(url)
       }
       return true
     }
@@ -112,6 +120,7 @@ struct Transcript: NSViewRepresentable {
     var showInternal = false
     var decision: JSON?
     var windowSize = 32
+    var windowEnd: Int?
     var dark = false
     var knownPlans = Set<String>()
     private var symbols = [String: NSTextAttachment]()
@@ -132,7 +141,8 @@ struct Transcript: NSViewRepresentable {
       let height: CGFloat = dim ? 12 : 13
       let scale = min(14 / max(symbol.size.width, 1), height / max(symbol.size.height, 1))
       attachment.bounds = NSRect(
-        x: 0, y: -1.8, width: symbol.size.width * scale, height: symbol.size.height * scale)
+        x: 0, y: (NSFont.preferredFont(forTextStyle: .callout).capHeight - symbol.size.height * scale) / 2,
+        width: symbol.size.width * scale, height: symbol.size.height * scale)
       symbols[identifier] = attachment
       return attachment
     }
@@ -143,12 +153,12 @@ struct Transcript: NSViewRepresentable {
           $0.id == target || target.hasPrefix("work:step-" + $0.id + "-")
         })
       {
-        windowSize = max(windowSize, turns.count - i)
+        mount(i)
       }
       if let target, target.hasPrefix("work:step-"), expanded.insert(target).inserted {
         previous = ""
       }
-      let visibleTurns = turns.suffix(windowSize)
+      let visibleTurns = mountedTurns
       let padding = view.textContainer?.lineFragmentPadding ?? 0
       let available = max(120, columnWidth > 0 ? columnWidth : view.bounds.width - 2 * padding)
       let token =
@@ -244,8 +254,8 @@ struct Transcript: NSViewRepresentable {
           glyph(icon, "操作", key, dim: true)
           add("  ", small, .secondaryLabelColor, extra: attr)
         }
-        let font = compact ? NSFont.preferredFont(forTextStyle: .callout) : NSFont.systemFont(ofSize: size * 0.94, weight: .medium)
-        let metaFont = NSFont.preferredFont(forTextStyle: .caption1)
+        let font = compact || !open ? small : NSFont.systemFont(ofSize: size * 0.94, weight: .medium)
+        let metaFont = small
         let secondary = WorkChatColor.muted
         let suffix = elapsed.isEmpty ? "" : elapsed
         let usable = max(
@@ -256,7 +266,7 @@ struct Transcript: NSViewRepresentable {
         let label = (title as NSString).size(withAttributes: [.font: font]).width
         let limit = max(65, min(maxLabel, usable * 0.78))
         let text = title.shortened(to: limit, font: font)
-        add(text, font, WorkChatColor.body, extra: attr)
+        add(text, font, open ? WorkChatColor.body : secondary, extra: attr)
         if !meta.isEmpty && label < limit - 16 {
           add("   ", small, secondary, extra: attr)
           var pillAttr = attr
@@ -284,12 +294,11 @@ struct Transcript: NSViewRepresentable {
         )
       }
       let store = self.store
-      if turns.count > windowSize {
-        link("载入更早的对话 · 还有 \(turns.count-windowSize) 轮") { [weak self] in
+      if visibleTurns.startIndex > 0 {
+        link("载入更早的对话 · 还有 \(visibleTurns.startIndex) 轮") { [weak self] in
           guard let self else { return }
-          let anchor = self.turns.suffix(self.windowSize).first?.id
-          self.windowSize += 32
-          self.render(force: true)
+          let anchor = self.mountedTurns.first?.id
+          self.loadEarlier()
           if let anchor { (self.view?.enclosingScrollView as? TranscriptScrollView)?.jump(anchor) }
         }
         add("\n\n", normal)
@@ -688,7 +697,7 @@ struct Transcript: NSViewRepresentable {
                   alert: state == "失败" || state == "待核实",
                   open: stepOpen, lastSection: isLastRow && !stepOpen, cardID: group.id)
                 if stepOpen {
-                  let fieldIndent = (nested ? 26 : 12) + 22
+                  let fieldIndent: CGFloat = (nested ? 26 : 12) + 22
                   if !step["command"].text.isEmpty && store?.chat?.database == nil {
                     let actStart = doc.length
                     let actStyle = NSMutableParagraphStyle()

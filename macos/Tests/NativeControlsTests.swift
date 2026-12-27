@@ -300,13 +300,13 @@ extension NativeControlsTests {
         "statusText": "运行中", "managedLabel": "systemd",
       ]),
     ]
-    let turn = Turn(
+    let sample = Turn(
       prompt: "查看服务", answer: "", status: "success", services: items,
       serviceGroups: [
         ServiceGroup(
           id: "svc-list", title: "服务列表", server: "staging-01", count: items.count, after: 0)
       ])
-    let row = ExtremeWorkspace(title: "服务列表", serverId: "srv-1", turns: [turn])
+    let row = ExtremeWorkspace(title: "服务列表", serverId: "srv-1", turns: [sample])
     store.servers = [srv]
     store.chats = [row]
     store.selected = row.id
@@ -332,8 +332,9 @@ extension NativeControlsTests {
     XCTAssertNil(descendant(host, type: NSSegmentedControl.self))
     let search = try XCTUnwrap(descendant(host, type: NSSearchField.self))
     let frame = search.convert(search.bounds, to: host)
-    XCTAssertGreaterThan(frame.width, 80)
-    XCTAssertGreaterThan(host.bounds.maxX - frame.maxX, 80)
+    // In the narrow layout the search field occupies its own row, with filters below.
+    XCTAssertGreaterThan(frame.width, 230)
+    XCTAssertEqual(frame.midX, host.bounds.midX, accuracy: 2)
     let options = card.statusOptions(panel.matching)
     XCTAssertEqual(options.map(\.filter), [.all, .running, .issue])
     XCTAssertEqual(options.map(\.label), ["全部 1", "运行中 0", "异常/停止 1"])

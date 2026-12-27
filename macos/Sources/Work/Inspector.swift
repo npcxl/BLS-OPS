@@ -1,6 +1,5 @@
 import SwiftTerm
 import SwiftUI
-import WebKit
 
 enum InspectorTab: String, CaseIterable, Identifiable {
   case newTab = "新标签页"
@@ -28,23 +27,10 @@ struct Inspector: View {
           let approval = store.snapshot?.pendingApproval, !approval["changeId"].text.isEmpty
         {
           ApprovalDiff(store: store, item: approval)
-        } else if store.selectedTab == .services, store.session == nil,
+        } else if store.selectedTab == .services,
           let panel = store.servicePanel, store.selectedChatMatches(panel.key)
         {
-          VStack(spacing: 0) {
-            HStack {
-              if panel.selectedID != nil {
-                Button("返回服务列表", systemImage: "chevron.left") { panel.selectedID = nil }
-                  .buttonStyle(
-                    .plain)
-              }
-              Spacer()
-              if let server = store.server, panel.selectedID == nil {
-                Button("连接服务器") { store.perform { _ = try await store.connect(server) } }
-              }
-            }.padding(9)
-            ServiceInspector(store: store, panel: panel)
-          }
+          ServiceInspector(store: store, panel: panel).id(panel.key)
         } else {
           switch store.selectedTab {
           case .newTab:
@@ -184,176 +170,6 @@ struct ShellView: NSViewRepresentable {
   }
   func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
-@MainActor @Observable final class LogSession {
-  let store: Workspace
-  let session: String
-  var sourceID: UUID?
-  var namespace: String?
-  var kind = "file"
-  var target = ""
-  var output = ""
-  var streamID = ""
-  @ObservationIgnored var reader: Task<Void, Never>?
-  init(_ store: Workspace, _ session: String) {
-    self.store = store
-    self.session = session
-  }
-  func start() {
-    let id = UUID().uuidString
-    let stream = store.runtime.bus.stream()
-    streamID = id
-    output = ""
-    var source: Args = [
-      "kind": .string(kind), "label": .string(target),
-      kind == "file" ? "path" : (kind == "journal" ? "unit" : "container"): .string(target),
-    ]
-    if kind == "k8s" {
-      source["container"] = nil
-      source["pod"] = .string(target)
-      if let namespace { source["namespace"] = .string(namespace) }
-    }
-    reader = Task { [self] in
-      do {
-        try await store.runtime.call(
-          "extreme_log_start",
-          [
-            "request": .object([
-              "streamId": .string(id), "sessionId": .string(session),
-              "server": .string(store.server?.name ?? ""), "source": .object(source),
-            ])
-          ])
-        if Task.isCancelled {
-          try await store.runtime.call("extreme_log_stop", ["streamId": .string(id)])
-          return
-        }
-        for await e in stream {
-          switch e {
-          case .bytes(let key, let data) where key == id:
-            output += String(decoding: data, as: UTF8.self)
-            if output.utf8.count > 200000 { output = String(output.suffix(80000)) }
-          case .named("extreme-log", let value) where value["streamId"].text == id:
-            let event = value["event"]
-            if event["kind"] != "started" {
-              output += "\n" + event["error"].text
-              streamID = ""
-              return
-            }
-          default: break
-          }
-        }
-      } catch {
-        if !Task.isCancelled {
-          store.error = error.localizedDescription
-          streamID = ""
-        }
-      }
-    }
-  }
-  func stop() {
-    reader?.cancel()
-    let old = streamID
-    streamID = ""
-    if !old.isEmpty {
-      store.perform { [store] in
-        try await store.runtime.call("extreme_log_stop", ["streamId": .string(old)])
-      }
-    }
-  }
-}
-struct Logs: View {
-  let store: Workspace
-  let session: String
-  let scope: String
-  @Bindable var log: LogSession
-  init(store: Workspace, session: String, scope: String) {
-    self.store = store
-    self.session = session
-    self.scope = scope
-    if let current = store.logSessions[scope], current.session == session {
-      log = current
-    } else {
-      store.logSessions[scope]?.stop()
-      let item = LogSession(store, session)
-      store.logSessions[scope] = item
-      log = item
-    }
-  }
-  var body: some View {
-    VStack {
-      Picker("来源", selection: $log.kind) {
-        Text("文件").tag("file")
-        Text("服务").tag("journal")
-        Text("容器").tag("docker")
-        if log.kind == "k8s" { Text("Pod").tag("k8s") }
-      }.pickerStyle(.menu).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
-      HStack {
-        TextField(log.kind == "file" ? "日志绝对路径" : "名称", text: $log.target)
-          .textFieldStyle(.roundedBorder)
-          .multilineTextAlignment(.leading)
-          .onSubmit {
-            if log.streamID.isEmpty,
-              !log.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-              log.start()
-            }
-          }
-        Button(log.streamID.isEmpty ? "跟踪" : "停止") {
-          if log.streamID.isEmpty { log.start() } else { log.stop() }
-        }
-        .disabled(
-          log.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && log.streamID.isEmpty
-        )
-        if !log.output.isEmpty {
-          Button("引用到对话", systemImage: "text.quote") {
-            store.reference(TextReference(kind: "命令输出", text: String(log.output.suffix(6000))))
-          }
-          .labelStyle(.iconOnly)
-          .help("引用日志输出到对话")
-          .disabled(store.chat == nil)
-          Button("清空", systemImage: "trash") {
-            log.output = ""
-          }
-          .labelStyle(.iconOnly)
-          .help("清空已加载日志")
-        }
-      }
-      ScrollView {
-        Text(log.output).font(.caption.monospaced()).textSelection(.enabled).frame(
-          maxWidth: .infinity, alignment: .leading)
-      }
-      .defaultScrollAnchor(.bottom)
-      .overlay {
-        if log.output.isEmpty {
-          if log.streamID.isEmpty {
-            ContentUnavailableView(
-              "尚未跟踪日志",
-              systemImage: "doc.text.magnifyingglass",
-              description: Text("选择来源并输入路径或名称后点击「跟踪」")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-          } else {
-            VStack(spacing: 8) {
-              ProgressView()
-              Text("正在等待日志输出…").font(.callout).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-          }
-        }
-      }
-    }.padding(12).onAppear {
-      if scope == store.selected, let source = store.serviceLog, source.session == session,
-        source.id != log.sourceID
-      {
-        log.stop()
-        log.sourceID = source.id
-        log.namespace = source.namespace
-        log.kind = source.kind
-        log.target = source.target
-        if log.streamID.isEmpty { log.start() }
-      }
-    }
-  }
-}
 struct PlanView: View {
   let store: Workspace
   var body: some View {
@@ -365,83 +181,6 @@ struct PlanView: View {
     }
   }
 }
-struct BrowserPreview: View {
-  @Bindable var store: Workspace
-  @State var address = ""
-  @State var invalid = false
-  @State var reload = 0
-  var target: URL? { store.browserURLs[store.toolScope] }
-  var body: some View {
-    VStack {
-      HStack {
-        TextField("https://", text: $address)
-          .textFieldStyle(.roundedBorder)
-          .multilineTextAlignment(.leading)
-          .onSubmit { navigate() }
-        Button("打开", systemImage: "arrow.right") { navigate() }.labelStyle(.iconOnly).help("打开网址")
-        if let target {
-          Button("重新载入", systemImage: "arrow.clockwise") { reload += 1 }.labelStyle(.iconOnly).help(
-            "重新载入")
-          Button("在默认浏览器中打开", systemImage: "safari") { NSWorkspace.shared.open(target) }.labelStyle(
-            .iconOnly
-          ).help("在默认浏览器中打开")
-        }
-      }.padding(10)
-      if invalid { WorkIssue("请输入完整的 HTTP 或 HTTPS 网址") }
-      if let target {
-        IsolatedBrowser(url: target).id(reload)
-      } else {
-        ContentUnavailableView("输入网址或从「+ 新标签页」打开页面", systemImage: "globe")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
-    }.onChange(of: target, initial: true) { _, value in
-      address = value?.absoluteString ?? ""
-      invalid = false
-    }
-  }
-  func navigate() {
-    let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let u = URL(string: raw), ["https", "http"].contains(u.scheme?.lowercased()),
-      u.host != nil, u.user == nil, u.password == nil
-    else {
-      invalid = true
-      return
-    }
-    address = raw
-    invalid = false
-    store.browserURLs[store.toolScope] = u
-  }
-}
-private struct IsolatedBrowser: NSViewRepresentable {
-  let url: URL
-  final class Policy: NSObject, WKNavigationDelegate {
-    var loaded: URL?
-    func webView(
-      _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
-    ) {
-      let scheme = action.request.url?.scheme?.lowercased() ?? ""
-      decisionHandler(
-        ["http", "https"].contains(scheme) && action.request.url?.user == nil
-          && action.request.url?.password == nil ? .allow : .cancel)
-    }
-  }
-  func makeCoordinator() -> Policy { Policy() }
-  func makeNSView(context: Context) -> WKWebView {
-    let cfg = WKWebViewConfiguration()
-    cfg.websiteDataStore = .nonPersistent()
-    let v = WKWebView(frame: .zero, configuration: cfg)
-    v.navigationDelegate = context.coordinator
-    return v
-  }
-  func updateNSView(_ v: WKWebView, context: Context) {
-    if context.coordinator.loaded != url {
-      context.coordinator.loaded = url
-      v.load(URLRequest(url: url))
-    }
-  }
-}
-
 extension InspectorTab {
   var symbol: String {
     switch self {
@@ -468,6 +207,12 @@ struct InspectorBar: View {
   }
   var tabs: [InspectorInstance] { store.panes }
   func close(_ tab: InspectorInstance) { store.closePane(tab) }
+  func label(for tab: InspectorInstance) -> (name: String, symbol: String) {
+    guard tab.kind == .services, let panel = store.servicePanel, store.selectedChatMatches(panel.key)
+    else { return (tab.kind.rawValue, tab.kind.symbol) }
+    let detail = panel.list.items.contains { $0.serviceKey == panel.selectedID }
+    return (detail ? "服务详情" : "服务列表", "server.rack")
+  }
 
   var body: some View {
     HStack(spacing: 6) {
@@ -476,15 +221,16 @@ struct InspectorBar: View {
           HStack(spacing: 4) {
             ForEach(tabs) { tab in
               let active = tab == store.activePane
+              let label = label(for: tab)
               let showClose = active || hoveredTab == tab
               HStack(spacing: 5) {
                 Button {
                   store.selectPane(tab)
                 } label: {
                   HStack(spacing: 5) {
-                    Image(systemName: tab.kind.symbol)
+                    Image(systemName: label.symbol)
                       .font(.system(size: 11, weight: .medium))
-                    Text(tab.kind.rawValue)
+                    Text(label.name)
                       .font(.callout.weight(active ? .medium : .regular))
                       .lineLimit(1)
                       .fixedSize()

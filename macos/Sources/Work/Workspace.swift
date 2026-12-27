@@ -31,13 +31,6 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var id: Self { self }
 }
 
-struct SendLaunchEffect: Equatable {
-  let id = UUID()
-  let owner: String
-  let text: String
-  let queued: Bool
-}
-
 @MainActor @Observable final class Workspace {
   let runtime = OpsRuntime()
   var chats = [ExtremeWorkspace]()
@@ -48,7 +41,15 @@ struct SendLaunchEffect: Equatable {
   var model = ""
   var page = Destination.chat
   var snapshots = [String: AgentSnapshot]()
-  var sessions = [String: String]()
+  var sessions = [String: String]() {
+    didSet {
+      for (key, log) in logSessions where sessions[log.server] != log.session {
+        log.stop()
+        logSessions[key] = nil
+      }
+    }
+  }
+  var serviceConfig: (owner: String, session: String, path: String)?
   var remoteFolder: (session: String, path: String)?
   var security: JSON = .null
   var jobs = [JSON]()
@@ -59,6 +60,7 @@ struct SendLaunchEffect: Equatable {
   }
   var taskTools = false
   var initialDraft = ""
+  @ObservationIgnored var browserTabs = [String: WorkBrowserTab]()
   var browserURLs = [String: URL]()
   var inspectorExpanded = false
   var paneOrder = [String: [InspectorInstance]]()
@@ -185,7 +187,6 @@ struct SendLaunchEffect: Equatable {
   var snapshot: AgentSnapshot? { snapshots[chat?.current?.id ?? ""] }
   @ObservationIgnored weak var messageEditor: NSTextView?
   var inputFocused = false
-  var sendLaunch: SendLaunchEffect?
   var dbReplies = [String: QueryResult]()
   var sideThreads = [String: SideThread]()
   var dbStreams = [String: String]()

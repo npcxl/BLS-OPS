@@ -19,6 +19,7 @@ struct RemoteFiles: View {
   @State var files = [RemoteFile]()
   @State var path = ""
   @State var busy = false
+  @State private var previewPath: String?
   @State private var previewData: RemoteFilePreviewData?
   var body: some View {
     VStack {
@@ -41,6 +42,7 @@ struct RemoteFiles: View {
       }.padding([.horizontal, .top], 12).disabled(busy)
       FileList(
         files: files, store: store, session: session, open: load, refresh: { load(path) },
+        previewPath: $previewPath,
         onPreview: { data in previewData = data }
       )
       .overlay {
@@ -55,28 +57,62 @@ struct RemoteFiles: View {
     .sheet(item: $previewData) { item in
       RemoteFilePreviewSheet(store: store, data: item)
     }
+    .onChange(of: store.serviceConfig?.path) { _, _ in
+      if let path = takeConfig() { openConfig(path) }
+    }
     .task {
+      let requested = takeConfig()
+      let initial = requestID
       do {
         let root = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
+        guard !Task.isCancelled, initial == requestID else { return }
+        if let requested {
+          openConfig(requested)
+          return
+        }
         if scope == store.selected, let target = store.remoteFolder, target.session == session {
           store.remoteFolder = nil
           load(target.path)
         } else {
           load(store.fileFolders[scope] ?? root.text)
         }
-      } catch { store.error = error.localizedDescription }
+      } catch {
+        if !Task.isCancelled && initial == requestID { store.error = error.localizedDescription }
+      }
     }
   }
-  func load(_ folder: String) {
+  // Consume the request before opening SFTP so a failed connection cannot replay it later.
+  private func takeConfig() -> String? {
+    guard let target = store.serviceConfig, target.owner == scope, target.session == session,
+      store.selectedTab == .files, store.session == session, store.toolScope == scope
+    else { return nil }
+    store.serviceConfig = nil
+    return target.path
+  }
+  private func openConfig(_ path: String) {
+    loadFolder((path as NSString).deletingLastPathComponent, preview: path)
+  }
+  func load(_ folder: String) { loadFolder(folder, preview: nil) }
+  @State private var requestID = UUID()
+  private func loadFolder(_ folder: String, preview: String?) {
+    let id = UUID()
+    requestID = id
     busy = true
     store.perform {
-      defer { busy = false }
+      defer { if requestID == id { busy = false } }
       let data = try await store.runtime.call(
         "sftp_list_dir", ["sessionId": .string(session), "path": .string(folder)])
-      guard store.session == session && store.toolScope == scope else { return }
+      guard requestID == id, store.session == session, store.toolScope == scope,
+        store.selectedTab == .files else { return }
       files = try data["entries"].decode([RemoteFile].self)
       path = data["path"].text
       store.fileFolders[scope] = path
+      if let preview {
+        guard files.contains(where: { $0.path == preview && !$0.folder }) else {
+          throw WorkError("当前目录中未找到配置文件 " + preview)
+        }
+      }
+      previewPath = preview
     }
   }
 }
@@ -99,6 +135,7 @@ private struct FileList: NSViewRepresentable {
   let session: String
   let open: (String) -> Void
   let refresh: () -> Void
+  @Binding var previewPath: String?
   let onPreview: (RemoteFilePreviewData) -> Void
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
@@ -143,6 +180,18 @@ private struct FileList: NSViewRepresentable {
     let old = context.coordinator.owner.files
     context.coordinator.owner = self
     if old != files { context.coordinator.table?.reloadData() }
+    if let previewPath {
+      Task { @MainActor [weak co = context.coordinator] in
+        guard let co, co.owner.previewPath == previewPath, let table = co.table, table.window != nil,
+          co.owner.store.session == co.owner.session, co.owner.store.selectedTab == .files,
+          let row = co.owner.files.firstIndex(where: { $0.path == previewPath && !$0.folder })
+        else { return }
+        co.owner.previewPath = nil
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+        co.preview()
+      }
+    }
   }
   static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) {
     coordinator.cleanup()
@@ -270,6 +319,11 @@ private struct FileList: NSViewRepresentable {
               "sessionId": .string(model.session), "path": .string(f.path),
               "localPath": .string(target.path),
             ])
+          guard self.table?.window != nil, model.store.session == model.session,
+            model.store.selectedTab == .files else {
+            try? FileManager.default.removeItem(at: dir)
+            return
+          }
           let ext = (f.name as NSString).pathExtension.lowercased()
           let utType = ext.isEmpty ? nil : UTType(filenameExtension: ext)
           let isRichMedia =

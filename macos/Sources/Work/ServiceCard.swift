@@ -6,416 +6,431 @@ struct ServiceCard: View {
   var compact = false
   var preview = true
   static let previewCount = 6
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var searchFocus = false
+  @FocusState private var focusedRow: String?
+  @State private var restoreFocus: String?
+
+  private var filters: Binding<ServiceFilters> {
+    preview ? $panel.cardFilters : $panel.inspectorFilters
+  }
+
   var body: some View {
-    let matches = panel.matching
-    let rows = panel.visible
+    let state = filters.wrappedValue
+    let matches = panel.matching(state.query)
+    let rows = matches.filter {
+      state.filter == .all || ServiceFilter.group(panel.value($0)) == state.filter
+    }
     let all = panel.list.items.count
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Image(systemName: "server.rack")
-          .font(.callout.weight(.medium))
-          .foregroundStyle(.secondary)
-          .frame(width: 24, height: 24)
-          .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-        Text(panel.list.title).font(.headline).lineLimit(1)
-        Text(rows.count == all ? String(all) : "\(rows.count)/\(all)")
-          .font(.caption.monospacedDigit().weight(.medium))
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, 7)
-          .padding(.vertical, 2)
-          .background(Color.primary.opacity(0.06), in: Capsule())
-        Spacer(minLength: 0)
-        if !panel.list.server.isEmpty {
-          Text(panel.list.server)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.045), in: Capsule())
-            .lineLimit(1)
+    let filtered = !state.query.isEmpty || state.filter != .all
+    VStack(alignment: .leading, spacing: 6) {
+      if preview {
+        Button {
+          store.inspectServices(panel)
+        } label: {
+          header(count: rows.count, total: all)
+            .contentShape(Rectangle())
         }
-        if store.permission == "readonly" {
-          Text("只读模式")
-            .font(.caption)
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Color.orange.opacity(0.10), in: Capsule())
+        .buttonStyle(.plain)
+        .help("在右侧查看完整服务列表")
+        .accessibilityIdentifier("service.openList")
+      } else {
+        header(count: rows.count, total: all)
+      }
+      if all >= Self.previewCount || filtered {
+        let layout = compact
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+          : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        layout {
+          WorkSearchField("搜索服务名或摘要", text: filters.query, focus: $searchFocus)
+            .controlSize(.large)
+            .frame(minWidth: 90, maxWidth: .infinity)
+            .accessibilityIdentifier("service.search")
+          let options = statusOptions(matches)
+          ViewThatFits(in: .horizontal) {
+            picker(options).pickerStyle(.segmented).controlSize(.large).fixedSize()
+            picker(options).pickerStyle(.menu).fixedSize()
+          }
         }
-        if preview {
-          Button("在右侧查看", systemImage: "sidebar.right") { store.inspectServices(panel) }
-            .labelStyle(.iconOnly)
-            .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
-            .foregroundStyle(.secondary)
-            .help("在右侧查看")
-        }
-      }.font(.callout).padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 2)
-      if all >= Self.previewCount || !panel.query.isEmpty || panel.filter != .all {
-        HStack(spacing: 8) {
-          search
-          filters(matches)
-        }
+        .padding(.horizontal, 6)
       }
       if rows.isEmpty {
-        VStack(spacing: 8) {
-          Text(all == 0 ? "本次未返回服务记录" : "没有匹配当前筛选条件的服务").foregroundStyle(.secondary)
-          if all > 0 {
+        HStack(spacing: 8) {
+          Text(filtered ? "没有匹配当前筛选条件的服务" : "本次未返回服务记录")
+            .foregroundStyle(.secondary)
+          if filtered {
             Button("清除筛选") {
-              panel.query = ""
-              panel.filter = .all
-            }
+              filters.wrappedValue = ServiceFilters()
+              searchFocus = true
+            }.buttonStyle(.borderless)
           }
-        }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 16)
+        }.frame(maxWidth: .infinity).padding(.vertical, 14)
       } else {
-        VStack(alignment: .leading, spacing: 6) {
-          let shown = Array(
-            rows.prefix(preview && !panel.expanded ? Self.previewCount : rows.count))
-          ForEach(Array(shown.enumerated()), id: \.element.serviceKey) { idx, item in
-            if idx > 0 { Divider().padding(.horizontal, 4) }
-            ServiceItem(store: store, panel: panel, original: item, compact: compact)
+        let limit = preview && !panel.expanded ? Self.previewCount : rows.count
+        VStack(alignment: .leading, spacing: 2) {
+          ForEach(rows.prefix(limit), id: \.serviceKey) { item in
+            ServiceItem(
+              store: store, panel: panel, original: item,
+              compact: compact, preview: preview, focusedRow: $focusedRow)
           }
         }
         if preview && rows.count > Self.previewCount {
-          Button(panel.expanded ? "收起服务" : "展开全部 \(rows.count) 个服务") {
-            panel.expanded.toggle()
-          }.buttonStyle(.borderless).font(.callout).foregroundStyle(.secondary).frame(
-            maxWidth: .infinity
-          ).padding(.bottom, 4)
+          Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+              panel.expanded.toggle()
+            }
+          } label: {
+            Label(
+              panel.expanded ? "收起服务" : "展开全部 \(rows.count) 个服务",
+              systemImage: panel.expanded ? "chevron.up" : "chevron.down"
+            )
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .contentShape(Rectangle())
+          }.buttonStyle(.plain).foregroundStyle(.secondary).font(.callout)
+            .accessibilityIdentifier("service.expand")
         }
       }
-    }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
-      .modifier(CardGrouping(enabled: preview))
-      .accessibilityElement(children: .contain).accessibilityIdentifier("service-list-card")
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background {
+      if preview {
+        Color.clear.contentShape(Rectangle()).onTapGesture { store.inspectServices(panel) }
+      }
+    }
+    .modifier(CardGrouping(enabled: preview))
+    .onChange(of: panel.selectedID) { _, selected in
+      guard !preview else { return }
+      if let selected {
+        restoreFocus = focusedRow == selected ? selected : nil
+      } else if let id = restoreFocus {
+        focusedRow = id
+        restoreFocus = nil
+      }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier(preview ? "service-list-card" : "service.inspectorList")
   }
-  var search: some View {
-    WorkSearchField("搜索服务名或摘要", text: $panel.query).controlSize(.large)
-      .accessibilityIdentifier("service.search")
+
+  private func header(count: Int, total: Int) -> some View {
+    HStack(alignment: .center, spacing: 7) {
+      Image(systemName: "server.rack")
+      Text(panel.list.title).font(.body.weight(.semibold)).truncationMode(.middle)
+      Text(count == total ? String(total) : "\(count)/\(total)")
+        .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+      Spacer(minLength: 0)
+      if !panel.list.server.isEmpty {
+        Text(panel.list.server).foregroundStyle(.secondary).truncationMode(.middle)
+          .help(panel.list.server)
+      }
+      if store.permission == "readonly" {
+        Text("只读模式").foregroundStyle(.secondary).fixedSize()
+      }
+      if preview {
+        Text("在右侧查看").foregroundStyle(.secondary).fixedSize()
+      }
+    }
+    .font(.callout).lineLimit(1)
+    .padding(.horizontal, 6).frame(maxWidth: .infinity, minHeight: 26)
   }
+
   func statusOptions(_ rows: [JSON]) -> [(filter: ServiceFilter, label: String)] {
     let counts = Dictionary(grouping: rows, by: { ServiceFilter.group(panel.value($0)) })
     let keys = ServiceFilter.allCases.filter { key in
-      counts[key] != nil || [.running, .issue, .all, panel.filter].contains(key)
+      counts[key] != nil || [.running, .issue, .all, filters.wrappedValue.filter].contains(key)
     }
     return keys.map { key in
       let count = key == .all ? rows.count : (counts[key]?.count ?? 0)
       return (key, "\(key.rawValue) \(count)")
     }
   }
-  func filters(_ rows: [JSON]) -> some View {
-    Picker("服务状态", selection: $panel.filter) {
-      ForEach(statusOptions(rows), id: \.filter) { option in
-        Text(option.label).tag(option.filter)
+
+  private func picker(_ options: [(filter: ServiceFilter, label: String)]) -> some View {
+    Picker("服务状态", selection: filters.filter) {
+      ForEach(options, id: \.filter) { option in
+        Text(option.label).monospacedDigit().tag(option.filter)
       }
-    }.pickerStyle(.menu).labelsHidden().fixedSize()
-      .accessibilityIdentifier("service.filter")
+    }.labelsHidden().accessibilityIdentifier("service.filter")
   }
 }
+
 private struct CardGrouping: ViewModifier {
   let enabled: Bool
   @ViewBuilder func body(content: Content) -> some View {
     if enabled { GroupBox { content } } else { content }
   }
 }
+
 extension JSON {
   var serviceKey: String { self["serviceId"].text }
-}
-private struct ServiceItem: View {
-  let store: Workspace
-  let panel: ServicePanel
-  let original: JSON
-  let compact: Bool
-  @State private var showSources = false
-  var item: JSON { panel.value(original) }
-  var info: ServiceFacts { ServiceFacts(item) }
-  var live: Bool { panel.live(original, store) }
-  var name: String { item["name"].text }
-  var result: ServiceResult { panel.results[original.serviceKey] ?? ServiceResult() }
-  var statusSymbol: String {
-    switch item["status"].text {
-    case "running", "enabled": "checkmark.circle.fill"
-    case "failed": "xmark.circle.fill"
-    case "restarting", "degraded": "exclamationmark.triangle.fill"
-    default: "minus.circle"
+  var isContainerService: Bool { ["docker", "compose", "podman"].contains(self["kind"].text) }
+  var serviceKindLabel: String {
+    let kind = self["kind"].text
+    if kind == "k8s" {
+      let resource = self["target"]["resourceKind"].text
+      return resource.isEmpty ? "Kubernetes" : "K8s · " + resource
     }
+    let custom = self["managedLabel"].text
+    return [
+      "docker": "Docker", "compose": "Compose", "podman": "Podman", "swarm": "Swarm",
+      "systemd": "systemd", "systemd_timer": "定时器", "openrc": "OpenRC", "helm": "Helm",
+      "nginx_instance": "Nginx 实例", "nginx_site": "Nginx 站点", "caddy": "Caddy",
+      "apache": "Apache", "haproxy": "HAProxy", "traefik": "Traefik",
+      "supervisor": "Supervisor", "pm2": "PM2", "cron": "定时任务",
+    ][kind] ?? (custom.isEmpty ? "其他服务" : custom)
   }
-  var tone: Color {
-    switch item["status"].text {
+  var serviceStatusLabel: String {
+    let text = self["statusText"].text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let status = self["status"].text
+    if text == "待确认" || text == "未确认" { return "运行状态待确认" }
+    if text.lowercased().hasPrefix("managed by ") { return "由 " + text.dropFirst(11) + " 管理" }
+    guard text.isEmpty || text.lowercased() == status else { return text }
+    return [
+      "running": "运行中", "enabled": "已启用", "stopped": "已停止", "failed": "失败",
+      "restarting": "重启中", "degraded": "降级", "disabled": "未启用",
+    ][status] ?? "未知"
+  }
+  var serviceTone: Color {
+    switch self["status"].text {
     case "running", "enabled": .green
     case "failed": .red
     case "restarting", "degraded": .orange
     default: .secondary
     }
   }
-  var title: String {
-    let raw = item["statusText"].text
-    return raw.isEmpty ? (item["status"].text.isEmpty ? "未知" : item["status"].text) : raw
+  var directServiceConfig: String? {
+    let target = self["target"]
+    let path: String
+    switch target["kind"].text {
+    case "nginx_instance" where target["managedBy"] == "docker": return nil
+    case "nginx_site", "nginx_instance", "supervisor", "caddy", "apache", "haproxy", "traefik":
+      path = target["configPath"].text
+    case "cron": path = target["sourcePath"].text
+    default: return nil
+    }
+    guard path.hasPrefix("/"), !path.contains("\0"), !path.split(separator: "/").contains("..")
+    else { return nil }
+    return path
   }
-  var management: String {
-    let custom = item["managedLabel"].text
-    return custom.isEmpty ? item["kind"].text : custom
+  var serviceEvidence: [String] {
+    ServiceFacts(self).sources.filter {
+      !(["docker", "compose"].contains(self["kind"].text)
+        && ["docker ps -a", "docker inspect"].contains($0))
+    }
+  }
+}
+
+private struct ServiceItem: View {
+  let store: Workspace
+  let panel: ServicePanel
+  let original: JSON
+  let compact: Bool
+  let preview: Bool
+  let focusedRow: FocusState<String?>.Binding
+  @State private var hovering = false
+  var item: JSON { panel.value(original) }
+  var live: Bool { panel.live(original, store) }
+  var name: String { item["name"].text }
+  var result: ServiceResult { panel.results[original.serviceKey] ?? ServiceResult() }
+  var selected: Bool {
+    preview && store.inspector && store.selectedTab == .services && store.servicePanel === panel
+      && panel.selectedID == original.serviceKey
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if compact {
-        contentHeader
-        controls
-      } else {
-        HStack(alignment: .top, spacing: 12) {
-          contentHeader.layoutPriority(1)
-          Spacer(minLength: 0)
-          controls.fixedSize()
-        }
-      }
-      if !item["summary"].text.isEmpty && panel.checked[original.serviceKey] == nil {
-        Text(item["summary"].text)
-          .font(.callout)
-          .foregroundStyle(.primary.opacity(0.9))
-          .lineLimit(compact ? 3 : 2)
-          .textSelection(.enabled)
+    HStack(alignment: .center, spacing: 10) {
+      VStack(alignment: .leading, spacing: 7) {
+        Button {
+          detail()
+        } label: {
+          VStack(alignment: .leading, spacing: 6) {
+            title
+            if !item["summary"].text.isEmpty {
+              Text(item["summary"].text).lineLimit(1).truncationMode(.tail)
+                .help(item["summary"].text).font(.callout).foregroundStyle(.secondary)
+                .padding(.leading, 12)
+            }
+          }
           .frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(Rectangle())
-          .onTapGesture { detail() }
-      }
-      if !info.paths.isEmpty || !info.ports.isEmpty || !info.sources.isEmpty {
-        metadataBox
-      }
-      if !live && store.session != nil && result.phase.isEmpty {
-        HStack(spacing: 5) {
-          Image(systemName: "clock.arrow.circlepath").imageScale(.small)
-          Text("历史快照 · 点击「重新核验」确认当前状态并解锁操作")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("service.info." + original.serviceKey)
+        VStack(alignment: .leading, spacing: 3) {
+          if item["target"]["kind"] == "unknown" {
+            Text("重启目标待确认，请先检查").font(.subheadline)
+          }
+          FlowChipLayout(spacing: 12, rowSpacing: 7) { metadata }
+          if !result.execution.isEmpty { Text(result.execution).textSelection(.enabled) }
+          if !result.verification.isEmpty { Text(result.verification) }
+          if !result.readingDetail && !result.error.isEmpty {
+            WorkIssue(result.error).textSelection(.enabled)
+          }
+        }
+        .font(.callout).foregroundStyle(.secondary).padding(.leading, 12)
       }
-      if !result.phase.isEmpty {
-        Label(result.phase, systemImage: "clock").foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background {
+        Color.clear.contentShape(Rectangle()).onTapGesture { detail() }
       }
-      if !result.execution.isEmpty { Text(result.execution).textSelection(.enabled) }
-      if !result.verification.isEmpty { Text(result.verification).foregroundStyle(.secondary) }
-      if !result.error.isEmpty { WorkIssue(result.error).textSelection(.enabled) }
+
+      controls.fixedSize()
     }
-    .font(.callout)
-    .padding(.horizontal, 10)
-    .padding(.vertical, 10)
+    .padding(.horizontal, 6).padding(.vertical, 10)
+    .background(
+      Color.primary.opacity(selected ? 0.085 : hovering ? 0.045 : 0), in: .rect(cornerRadius: 8)
+    )
     .contentShape(Rectangle())
+    .onHover { hovering = $0 }
     .contextMenu { actions }
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("service.row." + original.serviceKey)
   }
-  private var serviceName: some View {
-    Text(name)
-      .font(.body.monospaced().weight(.semibold))
-      .foregroundStyle(Color(nsColor: WorkChatColor.body))
-      .lineLimit(1)
-      .truncationMode(.middle)
-      .textSelection(.enabled)
-      .help(name)
-  }
-  @ViewBuilder private var statusLabels: some View {
-    if !management.isEmpty {
-      Text(management)
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
-        .lineLimit(1)
-    }
-    HStack(spacing: 4) {
-      Image(systemName: statusSymbol)
-        .font(.system(size: 11))
-        .foregroundStyle(tone)
-      Text(title)
-        .font(.caption.weight(.medium))
-        .foregroundStyle(tone == .secondary ? Color.secondary : Color.primary)
-    }
-    .padding(.horizontal, 7)
-    .padding(.vertical, 2)
-    .background(tone.opacity(0.11), in: Capsule())
-    .lineLimit(1)
-    .help(title)
-    .layoutPriority(1)
-    if !item["serverName"].text.isEmpty && item["serverName"].text != panel.list.server {
-      Text(item["serverName"].text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-    }
-  }
-  private var contentHeader: some View {
+  private var title: some View {
     ViewThatFits(in: .horizontal) {
-      HStack(spacing: 7) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
         serviceName
+        kindLabel
         statusLabels
       }.fixedSize(horizontal: true, vertical: false)
-      VStack(alignment: .leading, spacing: 5) {
-        serviceName
-        HStack(spacing: 6) { statusLabels }
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          serviceName
+          kindLabel
+        }
+        HStack(alignment: .firstTextBaseline, spacing: 8) { statusLabels }
       }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .contentShape(Rectangle())
-    .onTapGesture { detail() }
   }
-  private var metadataBox: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      if !info.paths.isEmpty {
+  private var serviceName: some View {
+    Text(name).font(.body.monospaced().weight(.semibold))
+      .lineLimit(1).truncationMode(.middle).help(name)
+  }
+  private var kindLabel: some View {
+    Text(item.serviceKindLabel).font(.callout).foregroundStyle(.secondary)
+      .lineLimit(1).help(item.serviceKindLabel)
+  }
+  @ViewBuilder private var statusLabels: some View {
+    Text(item.serviceStatusLabel).font(.callout.weight(.medium))
+      .foregroundStyle(item.serviceTone).lineLimit(1).help(item.serviceStatusLabel).layoutPriority(
+        1)
+    if !item["serverName"].text.isEmpty && item["serverName"].text != panel.list.server {
+      Text(item["serverName"].text).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+    }
+    if result.busy && !result.readingDetail {
+      Text(result.phase).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+    }
+  }
+  @ViewBuilder private var metadata: some View {
+    let info = ServiceFacts(item)
+    let ports = info.ports.filter { !item["summary"].text.contains($0) }
+    let sources = item.serviceEvidence
+    if !info.paths.isEmpty {
+      HStack(spacing: 6) {
+        Image(systemName: "doc.text").imageScale(.small)
         ForEach(info.paths.prefix(2), id: \.self) { path in
-          factRow("配置") {
-            HStack(spacing: 6) {
-              if live {
-                Button {
-                  guard let session = store.session, live else { return }
-                  store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
-                  store.inspect(.files)
-                } label: {
-                  Label(path, systemImage: "folder").font(.caption.monospaced())
-                    .lineLimit(1).truncationMode(.middle)
-                }.buttonStyle(.borderless).help("在文件面板中打开：" + path)
-              } else {
-                Label(path, systemImage: "doc.text").font(.caption.monospaced())
-                  .foregroundStyle(.primary.opacity(0.85))
-                  .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-              }
-              Spacer(minLength: 4)
-              Button("复制路径", systemImage: "doc.on.doc") { copyText(path) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(WorkHoverIconButtonStyle(width: 20, height: 20))
-                .foregroundStyle(.secondary)
-                .help("复制配置路径")
-            }
+          let label = info.paths.count > 1 ? (path as NSString).lastPathComponent : path
+          if live {
+            Button {
+              panel.openFile(path, original: original, store: store)
+            } label: {
+              Text(label).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+            }.buttonStyle(.plain).foregroundStyle(hovering ? Color.accentColor : .primary).help(path)
+              .accessibilityIdentifier("service.config." + path)
+          } else {
+            Text(path).font(.callout.monospaced()).lineLimit(1)
+              .truncationMode(.middle).textSelection(.enabled).help(path)
           }
         }
-      }
-      if !info.ports.isEmpty {
-        factRow("端口") {
-          HStack(spacing: 6) {
-            ForEach(info.ports.prefix(4), id: \.self) { port in
-              Text(port)
-                .font(.caption.monospaced().weight(.medium))
-                .foregroundStyle(.primary.opacity(0.88))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
-            }
-          }
-        }
-      }
-      if !info.sources.isEmpty {
-        factRow("依据") {
-          VStack(alignment: .leading, spacing: 3) {
-            let shown = showSources ? info.sources : Array(info.sources.prefix(1))
-            ForEach(shown, id: \.self) { src in
-              HStack(alignment: .top, spacing: 5) {
-                Image(systemName: "checkmark.circle")
-                  .font(.system(size: 10))
-                  .foregroundStyle(.secondary)
-                  .padding(.top, 2)
-                Text(src)
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-                  .lineLimit(showSources ? nil : 1)
-                  .truncationMode(.tail)
-                  .textSelection(.enabled)
-              }
-            }
-            if info.sources.count > 1 {
-              Button(showSources ? "收起依据" : "查看全部 \(info.sources.count) 项依据") {
-                showSources.toggle()
-              }
-              .buttonStyle(.borderless)
-              .font(.caption)
-              .foregroundStyle(Color.accentColor)
-            }
-          }
+        if info.paths.count > 2 {
+          Text("+\(info.paths.count - 2)").help(info.paths.dropFirst(2).joined(separator: "\n"))
         }
       }
     }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 8)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
-        .fill(Color.primary.opacity(0.028))
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
-        .stroke(Color.primary.opacity(0.065), lineWidth: 1)
-    )
-  }
-  @ViewBuilder private func factRow<Content: View>(
-    _ label: String, @ViewBuilder content: () -> Content
-  ) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(label)
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.secondary)
-        .frame(width: 34, alignment: .leading)
-      content()
-        .frame(maxWidth: .infinity, alignment: .leading)
+    if !ports.isEmpty {
+      let rest = ports.count > 3 ? " +\(ports.count - 3)" : ""
+      Text("端口  " + ports.prefix(3).joined(separator: ", ") + rest)
+        .font(.callout.monospaced()).lineLimit(1).textSelection(.enabled)
+        .help(ports.joined(separator: ", "))
+    }
+    if !sources.isEmpty {
+      Text("验证来源  " + sources.prefix(2).joined(separator: " · "))
+        .lineLimit(1).textSelection(.enabled).help(sources.joined(separator: " · "))
     }
   }
-  func detail() {
-    if panel.enabled("detail", original, store) {
-      panel.run(original, action: "detail", store: store)
-    } else {
-      store.inspectServices(panel, selected: original.serviceKey)
+  private func detail() {
+    panel.openDetail(original, store: store, fromCard: preview)
+  }
+  var specs: [JSON] {
+    item["actions"].list.filter { spec in
+      switch spec["action"].text {
+      case "detail": false
+      case "restart" where needsCheck: false
+      case "view_config": item.directServiceConfig != nil
+      case "view_logs":
+        !item.isContainerService && ServiceLog(item, session: store.session ?? "") != nil
+      default: true
+      }
     }
   }
+  var inlineCount: Int { compact ? 0 : item.isContainerService ? 2 : 1 }
+  var needsCheck: Bool { item["target"]["kind"] == "unknown" }
   var controls: some View {
-    HStack(spacing: 5) {
-      if result.busy { ProgressView().controlSize(.small) }
-      Button("详情") { detail() }.help("查看服务详情").accessibilityLabel(
-        "查看 " + name + " 详情")
-      if store.session != nil {
-        if !live {
-          Button("重新核验", systemImage: "arrow.clockwise") {
-            panel.run(original, action: "verify", store: store)
-          }
-          .disabled(!panel.canVerify(original, store)).help(
-            store.session == nil ? "请先连接服务器" : "重新核验当前服务")
-        } else if item["actions"].list.contains(where: { $0["action"] == "restart" }) {
-          Button("重启", systemImage: "arrow.clockwise") {
-            panel.run(original, action: "restart", store: store)
-          }
-          .disabled(!panel.enabled("restart", original, store)).help(
-            store.permission == "readonly" ? "只读模式受限" : "重启 " + name)
-        } else {
-          Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
-        }
-        Menu {
-          actions
-        } label: {
-          Image(systemName: "ellipsis")
-            .foregroundStyle(.secondary)
-        }
-        .menuStyle(.button)
-        .buttonStyle(WorkHoverIconButtonStyle(width: 24, height: 24))
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("更多操作")
-        .accessibilityLabel("更多操作")
+    let available = specs
+    return HStack(alignment: .center, spacing: 5) {
+      if result.busy && !result.readingDetail { ProgressView().controlSize(.small) }
+      Button("详情") { detail() }.help("查看服务详情")
+        .focused(focusedRow, equals: original.serviceKey)
+        .accessibilityLabel("查看 " + name + " 详情")
+        .accessibilityIdentifier("service.detail." + original.serviceKey)
+      if !live && store.session != nil {
+        Button("重新核验", systemImage: "arrow.clockwise") {
+          panel.run(original, action: "verify", store: store)
+        }.disabled(!panel.canVerify(original, store) || result.busy)
       }
-    }.disabled(result.busy).controlSize(.small)
+      if live {
+        actionButtons(Array(available.prefix(inlineCount)))
+        if needsCheck && !compact { checkButtons }
+      }
+      if available.count > (live ? inlineCount : 0) || (needsCheck && (compact || !live)) {
+        Menu {
+          actionButtons(Array(available.dropFirst(live ? inlineCount : 0)))
+          if needsCheck && (compact || !live) { checkButtons }
+        } label: {
+          Image(systemName: "ellipsis").frame(width: 20, height: 16)
+        }
+        .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("更多操作").help("更多操作")
+      }
+    }.controlSize(.regular)
   }
   @ViewBuilder var actions: some View {
     Button("在对话中追问", systemImage: "bubble.left") { panel.requestCheck(original, store) }
-    Button("复制服务名", systemImage: "doc.on.doc") { copyText(name) }
+    Button("复制服务名", systemImage: "doc.on.doc") { store.copyInChat(name) }
+    if !item["summary"].text.isEmpty {
+      Button("复制摘要", systemImage: "doc.on.doc") { store.copyInChat(item["summary"].text) }
+    }
+    ForEach(ServiceFacts(item).paths, id: \.self) { path in
+      Button("复制路径 · " + (path as NSString).lastPathComponent, systemImage: "doc.on.doc") {
+        store.copyInChat(path)
+      }
+    }
     Button("重新核验", systemImage: "arrow.clockwise") {
       panel.run(original, action: "verify", store: store)
-    }
-    .disabled(!panel.canVerify(original, store) || result.busy)
+    }.disabled(!panel.canVerify(original, store) || result.busy)
     Divider()
-    if !live && store.session != nil {
-      Section("需先「重新核验」才可执行操作") {
-        actionButtons
-      }
-    } else {
-      actionButtons
-    }
+    actionButtons(specs)
+    if needsCheck { checkButtons }
   }
-  @ViewBuilder private var actionButtons: some View {
-    ForEach(item["actions"].list.indices, id: \.self) { n in
-      let spec = item["actions"].list[n]
-      let key = spec["action"].text
-      if key != "detail" {
-        ServiceActionButton(store: store, panel: panel, original: original, spec: spec)
-      }
+  @ViewBuilder private var checkButtons: some View {
+    Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
+      .disabled(!live || result.busy)
+    Button("重启", systemImage: "arrow.clockwise") {
+      panel.run(original, action: "restart", store: store)
+    }.disabled(true).help("重启目标待确认，请先检查")
+  }
+  @ViewBuilder private func actionButtons(_ options: [JSON]) -> some View {
+    ForEach(options.indices, id: \.self) { i in
+      let spec = options[i]
+      ServiceActionButton(store: store, panel: panel, original: original, spec: spec)
     }
   }
 }
@@ -438,12 +453,14 @@ struct ServiceActionButton: View {
         "reload": "arrow.triangle.2.circlepath", "test_config": "checkmark.circle",
         "view_logs": "text.alignleft", "view_config": "doc.text",
       ][key] ?? "gearshape"
-    Button(name, systemImage: icon) {
+    Button(name, systemImage: icon, role: key == "stop" ? .destructive : nil) {
       panel.run(original, action: key, store: store)
     }.disabled(
       panel.results[original.serviceKey]?.busy == true || !panel.enabled(key, original, store)
     )
     .accessibilityIdentifier("service.action." + key)
-    .help(spec["disabledReason"].text.isEmpty ? name : spec["disabledReason"].text)
+    .help(
+      store.permission == "readonly" && ["start", "stop", "restart", "reload"].contains(key)
+        ? "只读模式受限" : spec["disabledReason"].text.isEmpty ? name : spec["disabledReason"].text)
   }
 }

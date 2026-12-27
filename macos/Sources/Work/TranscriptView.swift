@@ -95,13 +95,16 @@ final class TranscriptView: NSTextView {
     guard let manager = layoutManager, let container = textContainer else { return }
     let origin = textContainerOrigin
     let length = textStorage?.length ?? 0
-    var replyIndex: Int?
     let char = characterIndexForInsertion(at: pt)
     highlightDisclosure(at: char)
-    for (i, prompt) in prompts.enumerated()
-    where NSMaxRange(prompt) <= length && i < promptTurns.count {
+    // Only the preceding prompt and the next one can be under the pointer.
+    // Avoid laying out every offscreen paragraph on each mouse event.
+    let replyIndex = prompts.lastIndex { NSMaxRange($0) <= char }
+    let candidate = replyIndex ?? 0
+    for i in candidate..<min(candidate + 2, prompts.count, promptTurns.count) {
+      let prompt = prompts[i]
+      guard NSMaxRange(prompt) <= length else { continue }
       let turn = promptTurns[i]
-      if char >= NSMaxRange(prompt) { replyIndex = i }
       let glyphs = manager.glyphRange(forCharacterRange: prompt, actualCharacterRange: nil)
       var rect = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(
         dx: origin.x, dy: origin.y)
@@ -112,6 +115,7 @@ final class TranscriptView: NSTextView {
           responseControls.isHidden = true
           hoveredReply = nil
         }
+        if hovered?.id == turn.id && !controls.isHidden { return }
         hovered = turn
         stamp.stringValue = turn.chatTime
         let width = controls.fittingSize.width
@@ -133,6 +137,7 @@ final class TranscriptView: NSTextView {
           controls.isHidden = true
           hovered = nil
         }
+        if hoveredReply?.id == promptTurns[i].id && !responseControls.isHidden { return }
         hoveredReply = promptTurns[i]
         let size = responseControls.fittingSize
         responseControls.frame = NSRect(
@@ -183,8 +188,19 @@ final class TranscriptView: NSTextView {
       entry.target = self
       entry.representedObject = (store.selected, (string as NSString).substring(with: range))
       menu.insertItem(entry, at: 0)
+      if let url = WorkAddress.normalize((string as NSString).substring(with: range), selection: true) {
+        let open = NSMenuItem(title: "在右侧浏览器打开", action: #selector(openSelection(_:)), keyEquivalent: "")
+        open.target = self
+        open.representedObject = (store.selected, url)
+        menu.insertItem(open, at: 1)
+      }
     }
     return menu
+  }
+  @objc private func openSelection(_ sender: NSMenuItem) {
+    guard let store, let (owner, url) = sender.representedObject as? (String, URL),
+      store.selected == owner else { return }
+    store.openBrowser(url)
   }
   @objc private func quoteSelection(_ sender: NSMenuItem) {
     guard let store, let (owner, text) = sender.representedObject as? (String, String),
@@ -208,13 +224,13 @@ final class TranscriptView: NSTextView {
   private func drawRichDecorations(
     in range: NSRange, storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer
   ) {
-    manager.ensureLayout(for: container)
     let origin = textContainerOrigin
     let colLeft = origin.x + container.lineFragmentPadding
     let colWidth = max(40, container.containerSize.width - 2 * container.lineFragmentPadding)
     let docRange = NSRange(location: 0, length: storage.length)
 
-    // 1. Transcript rounded pills (collapsed) & full-width cards (expanded)
+    // Collapsed rows share the text baseline. Only expanded groups need an enclosure.
+    let source = storage.string as NSString
     var seenCards = Set<Int>()
     storage.enumerateAttribute(.workCardGroup, in: range) { mark, chars, _ in
       guard mark != nil else { return }
@@ -222,13 +238,14 @@ final class TranscriptView: NSTextView {
       _ = storage.attribute(
         .workCardGroup, at: chars.location, longestEffectiveRange: &full, in: docRange)
       guard full.length > 0, seenCards.insert(full.location).inserted else { return }
-      let visibleLen = (storage.string as NSString).substring(with: full).hasSuffix("\n")
+      guard storage.attribute(.workCardStyle, at: full.location, effectiveRange: nil) as? String != "pill"
+      else { return }
+      let visibleLen = source.character(at: NSMaxRange(full) - 1) == 10
         ? max(1, full.length - 1) : full.length
       let contentChars = NSRange(location: full.location, length: visibleLen)
       let glyphs = manager.glyphRange(forCharacterRange: contentChars, actualCharacterRange: nil)
       guard glyphs.length > 0 else { return }
 
-      let style = storage.attribute(.workCardStyle, at: full.location, effectiveRange: nil) as? String
       let firstLine = manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
       let firstLoc = manager.location(forGlyphAt: glyphs.location)
       var detectedFirstFont: NSFont?
@@ -254,26 +271,10 @@ final class TranscriptView: NSTextView {
         (storage.attribute(.font, at: lastChar, effectiveRange: nil) as? NSFont)
         ?? detectedLastFont ?? firstFont
 
-      let box: NSRect
-      let radius: CGFloat
-      if style == "pill" {
-        let contentRect = manager.boundingRect(forGlyphRange: glyphs, in: container)
-        let baselineY = origin.y + firstLine.minY + firstLoc.y
-        let topY = baselineY - firstFont.ascender - 5.5
-        let bottomY = baselineY - firstFont.descender + 5.5
-        let rightEdge = min(colLeft + colWidth, origin.x + contentRect.maxX + 12)
-        box = NSRect(
-          x: colLeft, y: topY, width: max(48, rightEdge - colLeft), height: max(24, bottomY - topY))
-        radius = 8
-      } else {
-        let firstBaseline = origin.y + firstLine.minY + firstLoc.y
-        let lastBaseline = origin.y + lastLine.minY + lastLoc.y
-        let topY = firstBaseline - firstFont.ascender - 9
-        let bottomY = lastBaseline - lastFont.descender + 9
-        box = NSRect(x: colLeft, y: topY, width: colWidth, height: max(30, bottomY - topY))
-        radius = 10
-      }
-
+      let topY = origin.y + firstLine.minY + firstLoc.y - firstFont.ascender - 9
+      let bottomY = origin.y + lastLine.minY + lastLoc.y - lastFont.descender + 9
+      let box = NSRect(x: colLeft, y: topY, width: colWidth, height: max(30, bottomY - topY))
+      let radius: CGFloat = 10
       let path = NSBezierPath(
         roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
       let tone = storage.attribute(.workCardTone, at: full.location, effectiveRange: nil) as? String
@@ -383,7 +384,9 @@ final class TranscriptView: NSTextView {
 
     // 5. Status & elapsed pills inside transcript cards
     storage.enumerateAttribute(.workStatusPill, in: range) { mark, chars, _ in
-      guard let tone = mark as? String else { return }
+      guard let tone = mark as? String,
+        storage.attribute(.workCardStyle, at: chars.location, effectiveRange: nil) as? String != "pill"
+      else { return }
       let glyphs = manager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
       guard glyphs.length > 0 else { return }
       let font =

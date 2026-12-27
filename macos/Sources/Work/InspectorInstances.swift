@@ -37,6 +37,7 @@ extension Workspace {
     return list
   }
   func selectPane(_ next: InspectorInstance) {
+    serviceBrowseID = nil
     var list = paneOrder[selected] ?? []
     if !list.contains(next) { list.append(next) }
     paneOrder[selected] = list

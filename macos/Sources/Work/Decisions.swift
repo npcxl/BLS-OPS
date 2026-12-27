@@ -68,6 +68,7 @@ struct AgentApprovalCard: View {
       if keyboardChoice == value { Label(title, systemImage: "checkmark") } else { Text(title) }
     }
     .accessibilityAddTraits(keyboardChoice == value ? .isSelected : [])
+    .workActionCursor()
     .disabled(value && missingConfirmation)
     .focused($focused, equals: value)
     .onKeyPress(.leftArrow) {
@@ -245,20 +246,20 @@ struct AgentApprovalCard: View {
     Button(details ? "收起命令与影响" : item["tool"] == "database" ? "核对操作影响" : "查看命令与影响") {
       details.toggle()
     }
-    .foregroundStyle(.secondary).fixedSize()
+    .foregroundStyle(.secondary).fixedSize().workActionCursor()
     if !item["changeId"].text.isEmpty {
       Button(inlineDiff ? "收起差异" : "预览差异", systemImage: "plus.forwardslash.minus") {
         inlineDiff.toggle()
       }
       .foregroundStyle(.primary)
-      .fixedSize()
+      .fixedSize().workActionCursor()
       Button("右栏对比", systemImage: "sidebar.right") {
         store.focusedHistory = nil
         store.pendingChange[store.selected] = item["changeId"].text
         store.inspect(.changes)
       }
       .foregroundStyle(.secondary)
-      .fixedSize()
+      .fixedSize().workActionCursor()
     }
     if details {
       Button(copied ? "已复制" : "复制命令", systemImage: copied ? "checkmark" : "doc.on.doc") {
@@ -269,7 +270,7 @@ struct AgentApprovalCard: View {
           copied = false
         }
       }
-      .labelStyle(.iconOnly).help(copied ? "已复制" : "复制命令")
+      .labelStyle(.iconOnly).workActionCursor().help(copied ? "已复制" : "复制命令")
     }
   }
   var answers: some View {

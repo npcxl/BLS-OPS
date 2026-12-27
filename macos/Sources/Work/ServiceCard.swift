@@ -31,7 +31,7 @@ struct ServiceCard: View {
           header(count: rows.count, total: all)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).workActionCursor()
         .help("在右侧查看完整服务列表")
         .accessibilityIdentifier("service.openList")
       } else {
@@ -62,7 +62,7 @@ struct ServiceCard: View {
             Button("清除筛选") {
               filters.wrappedValue = ServiceFilters()
               searchFocus = true
-            }.buttonStyle(.borderless)
+            }.buttonStyle(.borderless).workActionCursor()
           }
         }.frame(maxWidth: .infinity).padding(.vertical, 14)
       } else {
@@ -86,7 +86,7 @@ struct ServiceCard: View {
             )
             .frame(maxWidth: .infinity, minHeight: 28)
             .contentShape(Rectangle())
-          }.buttonStyle(.plain).foregroundStyle(.secondary).font(.callout)
+          }.buttonStyle(.plain).workActionCursor().foregroundStyle(.secondary).font(.callout)
             .accessibilityIdentifier("service.expand")
         }
       }
@@ -95,6 +95,7 @@ struct ServiceCard: View {
     .background {
       if preview {
         Color.clear.contentShape(Rectangle()).onTapGesture { store.inspectServices(panel) }
+          .workActionCursor()
       }
     }
     .modifier(CardGrouping(enabled: preview))
@@ -252,7 +253,7 @@ private struct ServiceItem: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).workActionCursor()
         .accessibilityIdentifier("service.info." + original.serviceKey)
         VStack(alignment: .leading, spacing: 3) {
           if item["target"]["kind"] == "unknown" {
@@ -269,7 +270,7 @@ private struct ServiceItem: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .background {
-        Color.clear.contentShape(Rectangle()).onTapGesture { detail() }
+        Color.clear.contentShape(Rectangle()).onTapGesture { detail() }.workActionCursor()
       }
 
       controls.fixedSize()
@@ -328,13 +329,22 @@ private struct ServiceItem: View {
         Image(systemName: "doc.text").imageScale(.small)
         ForEach(info.paths.prefix(2), id: \.self) { path in
           let label = info.paths.count > 1 ? (path as NSString).lastPathComponent : path
-          if live && panel.facts(original).links.contains(path) {
+          if panel.canBrowse(path, original: original, store: store) {
             Button {
               panel.openFile(path, original: original, store: store)
             } label: {
               Text(label).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-            }.buttonStyle(.plain).foregroundStyle(hovering ? Color.accentColor : .primary).help(path)
-              .accessibilityIdentifier("service.config." + path)
+            }
+            .buttonStyle(.plain).workActionCursor()
+            .foregroundStyle(!preview || hovering ? Color.accentColor : .primary)
+            .help((store.session == nil ? "重新连接后" : "") + "打开目录或预览文件 · " + path)
+            .accessibilityIdentifier("service.config." + path)
+            if !preview {
+              Button("在远程文件中定位", systemImage: "folder") {
+                panel.openFile(path, original: original, store: store, action: .reveal)
+              }.labelStyle(.iconOnly).buttonStyle(.borderless).workActionCursor()
+                .help("在远程文件中定位 · " + path)
+            }
           } else {
             Text(path).font(.callout.monospaced()).lineLimit(1)
               .truncationMode(.middle).textSelection(.enabled).help(path)
@@ -377,14 +387,14 @@ private struct ServiceItem: View {
     let available = specs
     return HStack(alignment: .center, spacing: 5) {
       if result.busy && !result.readingDetail { ProgressView().controlSize(.small) }
-      Button("详情") { detail() }.help("查看服务详情")
+      Button("详情") { detail() }.help("查看服务详情").workActionCursor()
         .focused(focusedRow, equals: original.serviceKey)
         .accessibilityLabel("查看 " + name + " 详情")
         .accessibilityIdentifier("service.detail." + original.serviceKey)
       if !live && store.session != nil {
         Button("重新核验", systemImage: "arrow.clockwise") {
           panel.run(original, action: "verify", store: store)
-        }.disabled(!panel.canVerify(original, store) || result.busy)
+        }.workActionCursor().disabled(!panel.canVerify(original, store) || result.busy)
       }
       if live {
         actionButtons(Array(available.prefix(inlineCount)))
@@ -398,7 +408,7 @@ private struct ServiceItem: View {
           Image(systemName: "ellipsis").frame(width: 20, height: 16)
         }
         .menuStyle(.button).menuIndicator(.hidden).fixedSize()
-        .accessibilityLabel("更多操作").help("更多操作")
+        .workActionCursor().accessibilityLabel("更多操作").help("更多操作")
       }
     }.controlSize(.regular)
   }
@@ -408,14 +418,19 @@ private struct ServiceItem: View {
     if !item["summary"].text.isEmpty {
       Button("复制摘要", systemImage: "doc.on.doc") { store.copyInChat(item["summary"].text) }
     }
-    ForEach(ServiceFacts(item).paths, id: \.self) { path in
+    ForEach(panel.facts(original).paths, id: \.self) { path in
+      if panel.canBrowse(path, original: original, store: store) {
+        Button("在远程文件中定位 · " + (path as NSString).lastPathComponent, systemImage: "folder") {
+          panel.openFile(path, original: original, store: store, action: .reveal)
+        }
+      }
       Button("复制路径 · " + (path as NSString).lastPathComponent, systemImage: "doc.on.doc") {
         store.copyInChat(path)
       }
     }
     Button("重新核验", systemImage: "arrow.clockwise") {
       panel.run(original, action: "verify", store: store)
-    }.disabled(!panel.canVerify(original, store) || result.busy)
+    }.workActionCursor().disabled(!panel.canVerify(original, store) || result.busy)
     Divider()
     actionButtons(specs)
     if needsCheck { checkButtons }
@@ -455,7 +470,7 @@ struct ServiceActionButton: View {
       ][key] ?? "gearshape"
     Button(name, systemImage: icon, role: key == "stop" ? .destructive : nil) {
       panel.run(original, action: key, store: store)
-    }.disabled(
+    }.workActionCursor().disabled(
       panel.results[original.serviceKey]?.busy == true || !panel.enabled(key, original, store)
     )
     .accessibilityIdentifier("service.action." + key)

@@ -25,7 +25,7 @@ struct ChatView: View {
               Spacer()
               Button("回到最新") {
                 navigation.latest()
-              }
+              }.workActionCursor()
             }.font(.caption).controlSize(.small).padding(.horizontal, 22).padding(.bottom, 5)
           }
           if row.turns.isEmpty {

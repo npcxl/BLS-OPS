@@ -128,7 +128,9 @@ struct WorkMonitorView: View {
           ].filter { !$0.isEmpty }.joined(separator: " · ")
         )
         .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-        MonitorOverview(snapshot: snapshot)
+        MonitorOverview(snapshot: snapshot) { path in
+          store.browseRemote(path, session: monitor.session)
+        }
         let cpu = snapshot["cpu"]
         LabeledContent(
           "平均负载",
@@ -216,7 +218,13 @@ struct WorkMonitorView: View {
         ForEach(items.indices, id: \.self) { index in
           GridRow {
             ForEach(fields, id: \.self) { field in
-              Text(format(items[index][field].text, field)).textSelection(.enabled)
+              let value = items[index][field].text
+              if field == "mount_point", ServiceDetailFacts.valid(value) {
+                Button(value) { store.browseRemote(value, session: monitor.session) }
+                  .buttonStyle(.link).workActionCursor().help("在远程文件中打开 " + value)
+              } else {
+                Text(format(value, field)).textSelection(.enabled)
+              }
             }
           }
         }

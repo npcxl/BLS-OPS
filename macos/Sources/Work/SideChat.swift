@@ -132,10 +132,7 @@ struct SideChat: View {
             .help("停止回复")
         } else {
           let canSend = !thread.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          Button("发送侧边消息", systemImage: "arrow.up") { thread.send(store) }
-            .labelStyle(.iconOnly)
-            .buttonStyle(WorkHoverIconButtonStyle(width: 28, height: 28, cornerRadius: 14))
-            .disabled(!canSend)
+          WorkSendButton(title: "发送侧边消息", enabled: canSend) { thread.send(store) }
             .help("发送  ↩")
         }
       }

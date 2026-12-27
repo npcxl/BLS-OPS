@@ -170,7 +170,7 @@ struct QuestionCard: View {
             } label: {
               Text(busy ? "提交中…" : store.cardFailures[taskID] == nil ? "完成" : "重试").frame(
                 minWidth: 48)
-            }.controlSize(.large).buttonStyle(.borderedProminent).disabled(!canSubmit || expired)
+            }.controlSize(.large).buttonStyle(.borderedProminent).workActionCursor().disabled(!canSubmit || expired)
               .help("提交回答  ⌘↩").fixedSize()
           }
         }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
@@ -217,7 +217,7 @@ struct QuestionCard: View {
               selected: other ? draft.customActive : draft.selected.contains(options[i]["id"].text),
               index: i
             ) { choose(i) }
-            .controlSize(.large).focused($focusedOption, equals: i)
+            .controlSize(.large).workActionCursor().focused($focusedOption, equals: i)
             if !other && i < 9 {
               Button {
                 choose(i)

@@ -952,6 +952,7 @@ struct Transcript: NSViewRepresentable {
       view.serviceOffset = nil
       TranscriptRevision.replaceChangedText(in: storage, with: doc)
       cards.position(view)
+      view.window?.invalidateCursorRects(for: view)
       if view.prompts != prompts || view.responseFooters != footers
         || view.promptTurns.last?.id != visibleTurns.last?.id
       {

@@ -244,7 +244,7 @@ struct TurnWait: View {
             !store.deciding.contains(turn.id), store.chat?.current?.id == turn.id
           {
             Button("停止") { store.decide("cancel") }
-              .buttonStyle(.borderless)
+              .buttonStyle(.borderless).workActionCursor()
               .controlSize(.small)
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -308,7 +308,7 @@ struct EndFeedback: View {
           Spacer(minLength: 0)
           if turn.answer.count > 120 || turn.answer.contains("\n") {
             Button(details ? "收起详情" : "完整详情") { details.toggle() }
-              .buttonStyle(.borderless)
+              .buttonStyle(.borderless).workActionCursor()
               .font(.caption)
           }
         }
@@ -333,6 +333,7 @@ struct EndFeedback: View {
           HStack(spacing: 8) {
             if offline, let server = store.server {
               Button("重新连接") { store.perform { _ = try await store.connect(server) } }
+                .workActionCursor()
               if resumable {
                 Button("重连并继续") {
                   store.perform {
@@ -340,21 +341,22 @@ struct EndFeedback: View {
                     store.submit(resume: true)
                   }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).workActionCursor()
               }
             } else if resumable {
               Button("从断点继续") { store.submit(resume: true) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).workActionCursor()
             } else if turn.deployment != true && turn.filenames?.isEmpty != false && turn.steps.isEmpty {
               Button("重试") { store.submit(override: turn.prompt) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).workActionCursor()
             }
             Button("编辑重发") {
               store.draft = turn.prompt
               store.focusInput()
             }
+            .workActionCursor()
             if needsModelCheck {
-              Button("模型设置") { store.openSettings(.models) }
+              Button("模型设置") { store.openSettings(.models) }.workActionCursor()
             }
             Spacer(minLength: 0)
           }

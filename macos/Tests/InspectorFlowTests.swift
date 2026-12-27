@@ -329,3 +329,68 @@ extension InspectorFlowTests {
     XCTAssertNil(store.pendingPanels[owner])
   }
 }
+
+extension InspectorFlowTests {
+  func testCursorOnlyCoversRealTextAndActions() throws {
+    _ = NSApplication.shared
+    let view = TranscriptView(frame: NSRect(x: 0, y: 0, width: 560, height: 300))
+    view.isEditable = false
+    view.isSelectable = true
+    let document = NSMutableAttributedString(
+      string: "正文 Copy\n执行了命令\n \n", attributes: [.font: NSFont.systemFont(ofSize: 14)])
+    let action = (document.string as NSString).range(of: "执行了命令")
+    document.addAttribute(.link, value: "work:step-1", range: action)
+    let placeholder = NSMutableParagraphStyle()
+    placeholder.minimumLineHeight = 110
+    document.addAttribute(.paragraphStyle, value: placeholder,
+                          range: NSRange(location: document.length - 2, length: 2))
+    view.textStorage?.setAttributedString(document)
+    let manager = try XCTUnwrap(view.layoutManager)
+    let container = try XCTUnwrap(view.textContainer)
+    manager.ensureLayout(for: container)
+    func point(_ index: Int) -> NSPoint {
+      let glyph = manager.glyphIndexForCharacter(at: index)
+      let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+      return NSPoint(x: rect.midX + view.textContainerOrigin.x, y: rect.midY + view.textContainerOrigin.y)
+    }
+    var areas = [(NSRect, NSCursor)]()
+    view.forEachCursorRect { areas.append(($0, $1)) }
+    func cursor(at p: NSPoint) -> NSCursor {
+      areas.first(where: { $0.0.contains(p) })?.1 ?? .arrow
+    }
+    XCTAssertEqual(cursor(at: point(0)), .iBeam)
+    XCTAssertEqual(cursor(at: point(action.location)), .pointingHand)
+    XCTAssertEqual(cursor(at: NSPoint(x: 440, y: point(0).y)), .arrow)
+    XCTAssertEqual(cursor(at: point(document.length - 2)), .arrow)
+    view.setSelectedRange(NSRange(location: 0, length: document.length))
+    XCTAssertEqual(view.selectedRange().length, document.length)
+  }
+
+  func testServiceTargetsAndRevealOnlyFollowHostPaths() throws {
+    let store = workspace()
+    let service: JSON = .object([
+      "serviceId": "compose", "name": "api", "serverId": "a", "sessionId": "session",
+      "kind": "compose", "target": .object([
+        "kind": "compose", "workingDir": "/opt/worker app",
+        "configFiles": .array(["/opt/worker app/compose.yml", "/opt/../escape"]),
+      ]),
+    ])
+    let turn = Turn(prompt: "检查服务", status: "success", services: [service])
+    store.chats[0].turns = [turn]
+    let panel = store.panel(for: try XCTUnwrap(turn.serviceCards.first), turn: turn)
+    XCTAssertEqual(panel.facts(service).links, ["/opt/worker app", "/opt/worker app/compose.yml"])
+    panel.openFile("/opt/worker app", original: service, store: store, action: .reveal)
+    let reveal = try XCTUnwrap(store.serviceConfig)
+    XCTAssertEqual(reveal.action, .reveal)
+    XCTAssertEqual(reveal.owner, store.selected)
+    panel.openFile(reveal.path, original: service, store: store)
+    XCTAssertNotEqual(reveal.id, store.serviceConfig?.id)
+    XCTAssertEqual(store.serviceConfig?.action, .open)
+    XCTAssertNil(ServiceDetailFacts.targetPath(
+      .object(["kind": "nginx_instance", "managedBy": "docker", "configPath": "/etc/nginx.conf"]),
+      field: "configPath"))
+    XCTAssertNil(ServiceDetailFacts.source(.object(["label": "工作目录", "value": "/app"]),
+                                           section: "overview", kind: "docker"))
+    XCTAssertFalse(ServiceDetailFacts.valid("/tmp/name\nunexpected"))
+  }
+}

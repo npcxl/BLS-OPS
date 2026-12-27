@@ -12,6 +12,58 @@ struct RemoteFilePreviewData: Identifiable {
   let binary: Bool
 }
 
+struct ServiceFileRequest: Identifiable {
+  enum Action { case open, reveal }
+  let id = UUID()
+  let owner, session, path: String
+  let action: Action
+  typealias Location = (directory: String, name: String?)
+  var location: Location? = nil
+
+  // Opening follows a symlink like dev. Revealing selects the link itself without
+  // downloading its target. Only open a regular file after confirming its type.
+  func locate(in runtime: OpsRuntime) async throws -> Location {
+    if let location { return location }
+    func stat(_ path: String) async throws -> RemoteFile {
+      try await runtime.call(
+        "sftp_stat", ["sessionId": .string(session), "path": .string(path)]
+      ).decode(RemoteFile.self)
+    }
+    var item = try await stat(path)
+    if action == .open, item.kind == "symlink" {
+      let resolved = try await runtime.call(
+        "sftp_realpath", ["sessionId": .string(session), "path": .string(item.path)]).text
+      guard ServiceDetailFacts.valid(resolved) else { throw WorkError("无法解析此符号链接。") }
+      item = try await stat(resolved)
+    }
+    if item.path == "/" || (action == .open && item.folder) { return (item.path, nil) }
+    guard action == .reveal || item.kind == "file" else {
+      throw WorkError("此路径不是可打开的目录或文件。")
+    }
+    return ((item.path as NSString).deletingLastPathComponent, item.name)
+  }
+}
+
+extension Workspace {
+  func browseRemote(
+    _ path: String, session: String, action: ServiceFileRequest.Action = .open,
+    location: ServiceFileRequest.Location? = nil
+  ) {
+    guard self.session == session, !session.isEmpty, !selected.isEmpty,
+      ServiceDetailFacts.valid(path) else { return }
+    remoteFolder = nil
+    serviceConfig = ServiceFileRequest(
+      owner: selected, session: session, path: path, action: action, location: location)
+    inspect(.files)
+  }
+}
+
+private struct FileSelection: Identifiable {
+  let id = UUID()
+  let path: String
+  let preview: Bool
+}
+
 struct RemoteFiles: View {
   let store: Workspace
   let session: String
@@ -19,8 +71,7 @@ struct RemoteFiles: View {
   @State var files = [RemoteFile]()
   @State var path = ""
   @State var busy = false
-  @State private var previewPath: String?
-  @State private var previewData: RemoteFilePreviewData?
+  @State private var selection: FileSelection?
   var body: some View {
     VStack {
       HStack {
@@ -42,8 +93,11 @@ struct RemoteFiles: View {
       }.padding([.horizontal, .top], 12).disabled(busy)
       FileList(
         files: files, store: store, session: session, open: load, refresh: { load(path) },
-        previewPath: $previewPath,
-        onPreview: { data in previewData = data }
+        scope: scope, selection: $selection,
+        onPreview: { data in
+          store.remoteEditor = RemoteEditor(
+            store: store, session: session, path: data.file.path, preview: data)
+        }
       )
       .overlay {
         if busy {
@@ -54,14 +108,12 @@ struct RemoteFiles: View {
         }
       }
     }
-    .sheet(item: $previewData) { item in
-      RemoteFilePreviewSheet(store: store, data: item)
-    }
+    .onChange(of: store.remoteFileRevision) { _, _ in load(path) }
     .onChange(of: store.remoteFolder?.path) { _, _ in
       if let target = takeFolder() { load(target) }
     }
-    .onChange(of: store.serviceConfig?.path) { _, _ in
-      if let path = takeConfig() { openConfig(path) }
+    .onChange(of: store.serviceConfig?.id) { _, _ in
+      if let target = takeConfig() { load(target.path, request: target) }
     }
     .task {
       let requested = takeConfig()
@@ -71,7 +123,7 @@ struct RemoteFiles: View {
         let root = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
         guard !Task.isCancelled, initial == requestID else { return }
         if let requested {
-          openConfig(requested)
+          load(requested.path, request: requested)
           return
         }
         load(folder ?? store.fileFolders[scope] ?? root.text)
@@ -88,49 +140,46 @@ struct RemoteFiles: View {
     store.remoteFolder = nil
     return target.path
   }
-  private func takeConfig() -> String? {
+  private func takeConfig() -> ServiceFileRequest? {
     guard let target = store.serviceConfig, target.owner == scope, target.session == session,
       store.selectedTab == .files, store.session == session, store.toolScope == scope
     else { return nil }
     store.serviceConfig = nil
-    return target.path
+    return target
   }
-  private func openConfig(_ path: String) {
-    loadFolder((path as NSString).deletingLastPathComponent, preview: path)
-  }
-  func load(_ folder: String) { loadFolder(folder, preview: nil) }
   @State private var requestID = UUID()
-  private func loadFolder(_ folder: String, preview: String?) {
+  func load(_ folder: String) { load(folder, request: nil) }
+  private func load(_ folder: String, request: ServiceFileRequest?) {
     let id = UUID()
     requestID = id
+    selection = nil
     busy = true
     store.perform {
+      @MainActor func current() -> Bool {
+        requestID == id && store.session == session && store.toolScope == scope
+          && store.inspector && store.selectedTab == .files
+      }
       defer { if requestID == id { busy = false } }
-      var target = folder
-      var preview = preview
-      if let path = preview {
-        let entry = try await store.runtime.call("sftp_stat",
-          ["sessionId": .string(session), "path": .string(path)]).decode(RemoteFile.self)
-        guard requestID == id, store.session == session, store.toolScope == scope,
-          store.selectedTab == .files else { return }
-        if entry.folder {
-          target = path
-          preview = nil
+      do {
+        let location = try await request?.locate(in: store.runtime)
+        guard current() else { return }
+        let data = try await store.runtime.call(
+          "sftp_list_dir", ["sessionId": .string(session), "path": .string(location?.directory ?? folder)])
+        guard current() else { return }
+        files = try data["entries"].decode([RemoteFile].self)
+        path = data["path"].text
+        store.fileFolders[scope] = path
+        if let name = location?.name, let request {
+          // SFTP canonicalizes parent directories. Match within this listing
+          // instead of comparing a possibly aliased full path.
+          guard let item = files.first(where: { $0.name == name }),
+            request.action == .reveal || item.kind == "file"
+          else { throw WorkError("当前目录中未找到目标 " + request.path) }
+          selection = FileSelection(path: item.path, preview: request.action == .open)
         }
+      } catch {
+        if current() { throw error }
       }
-      let data = try await store.runtime.call(
-        "sftp_list_dir", ["sessionId": .string(session), "path": .string(target)])
-      guard requestID == id, store.session == session, store.toolScope == scope,
-        store.selectedTab == .files else { return }
-      files = try data["entries"].decode([RemoteFile].self)
-      path = data["path"].text
-      store.fileFolders[scope] = path
-      if let preview {
-        guard files.contains(where: { $0.path == preview && !$0.folder }) else {
-          throw WorkError("当前目录中未找到配置文件 " + preview)
-        }
-      }
-      previewPath = preview
     }
   }
 }
@@ -153,7 +202,8 @@ private struct FileList: NSViewRepresentable {
   let session: String
   let open: (String) -> Void
   let refresh: () -> Void
-  @Binding var previewPath: String?
+  let scope: String
+  @Binding var selection: FileSelection?
   let onPreview: (RemoteFilePreviewData) -> Void
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
@@ -173,6 +223,8 @@ private struct FileList: NSViewRepresentable {
     table.preview = { [weak coord] in coord?.preview() }
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
     let menu = NSMenu()
+    menu.addItem(withTitle: "编辑…", action: #selector(Coordinator.editFile), keyEquivalent: "")
+      .target = coord
     menu.addItem(withTitle: "引用到对话", action: #selector(Coordinator.reference), keyEquivalent: "")
       .target = coord
     menu.addItem(withTitle: "复制远程路径", action: #selector(Coordinator.copyPath), keyEquivalent: "")
@@ -198,16 +250,16 @@ private struct FileList: NSViewRepresentable {
     let old = context.coordinator.owner.files
     context.coordinator.owner = self
     if old != files { context.coordinator.table?.reloadData() }
-    if let previewPath {
+    if let selection {
       Task { @MainActor [weak co = context.coordinator] in
-        guard let co, co.owner.previewPath == previewPath, let table = co.table, table.window != nil,
-          co.owner.store.session == co.owner.session, co.owner.store.selectedTab == .files,
-          let row = co.owner.files.firstIndex(where: { $0.path == previewPath && !$0.folder })
+        guard let co, co.owner.selection?.id == selection.id, let table = co.table,
+          table.window != nil, co.active,
+          let row = co.owner.files.firstIndex(where: { $0.path == selection.path })
         else { return }
-        co.owner.previewPath = nil
+        co.owner.selection = nil
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         table.scrollRowToVisible(row)
-        co.preview()
+        if selection.preview { co.preview() } else { table.window?.makeFirstResponder(table) }
       }
     }
   }
@@ -220,6 +272,11 @@ private struct FileList: NSViewRepresentable {
   {
     var owner: FileList
     weak var table: NSTableView?
+    var active: Bool {
+      owner.store.session == owner.session && owner.store.toolScope == owner.scope
+        && owner.store.inspector && owner.store.selectedTab == .files
+    }
+    private var previewID = UUID()
     var local: URL?
     var promises = [Promise]()
     init(_ owner: FileList) { self.owner = owner }
@@ -285,7 +342,40 @@ private struct FileList: NSViewRepresentable {
     @objc func copyPath() { if let file = row(table?.clickedRow) { copyText(file.path) } }
     @objc func activate() {
       guard let f = row(table?.clickedRow) else { return }
-      if f.folder { owner.open(f.path) } else { preview() }
+      if f.folder { owner.open(f.path) }
+      else if f.kind == "symlink" { follow(f, forceEdit: false) }
+      else if f.opensInEditor { edit(f) }
+      else { preview() }
+    }
+    @objc func editFile() {
+      guard let f = row(table?.clickedRow) else { return }
+      if f.kind == "symlink" { follow(f, forceEdit: true) } else { edit(f) }
+    }
+    func edit(_ file: RemoteFile) {
+      guard active else { return }
+      guard file.kind == "file" else {
+        owner.store.error = "请选择普通文本文件。"
+        return
+      }
+      previewID = UUID()
+      owner.store.remoteEditor = RemoteEditor(
+        store: owner.store, session: owner.session, path: file.path)
+    }
+    func follow(_ file: RemoteFile, forceEdit: Bool) {
+      let id = UUID()
+      previewID = id
+      let model = owner
+      model.store.perform {
+        let target = try await model.store.runtime.call(
+          "sftp_realpath", ["sessionId": .string(model.session), "path": .string(file.path)])
+        let resolved = try await model.store.runtime.call(
+          "sftp_stat", ["sessionId": .string(model.session), "path": target]
+        ).decode(RemoteFile.self)
+        guard self.active, self.previewID == id, self.table?.window != nil else { return }
+        if resolved.folder { model.open(resolved.path) }
+        else if forceEdit || resolved.opensInEditor { self.edit(resolved) }
+        else { model.store.browseRemote(resolved.path, session: model.session) }
+      }
     }
     @objc func deploy() {
       guard let f = row(table?.clickedRow), owner.store.session == owner.session else { return }
@@ -324,7 +414,10 @@ private struct FileList: NSViewRepresentable {
         return
       }
       let model = owner
+      let id = UUID()
+      previewID = id
       model.store.perform {
+        guard self.previewID == id, self.active else { return }
         self.cleanup()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(
@@ -337,8 +430,8 @@ private struct FileList: NSViewRepresentable {
               "sessionId": .string(model.session), "path": .string(f.path),
               "localPath": .string(target.path),
             ])
-          guard self.table?.window != nil, model.store.session == model.session,
-            model.store.selectedTab == .files else {
+          guard self.table?.window != nil, self.active, self.previewID == id,
+            self.row(self.table?.selectedRow)?.path == f.path else {
             try? FileManager.default.removeItem(at: dir)
             return
           }
@@ -384,7 +477,7 @@ private struct FileList: NSViewRepresentable {
           }
         } catch {
           try? FileManager.default.removeItem(at: dir)
-          throw error
+          if self.active && self.previewID == id { throw error }
         }
       }
     }
@@ -464,6 +557,10 @@ struct ChangesView: View {
           store.pendingChange[store.selected] = row["id"].text
         } label: {
           HStack(spacing: 8) {
+            if row["tool"] == "editor" {
+              Label("编辑器保存", systemImage: "square.and.pencil")
+                .font(.caption).foregroundStyle(.secondary)
+            }
             Text(row["path"].text)
               .font(.callout.monospaced())
               .lineLimit(1)
@@ -538,19 +635,18 @@ struct ChangesView: View {
       }
     }.task(id: [
       store.selected, store.inspectedTurn?.id ?? "", store.pendingChange[store.selected] ?? "",
-      String(store.snapshot?.updatedAt ?? 0),
+      String(store.snapshot?.updatedAt ?? 0), String(store.remoteFileRevision),
     ]) {
       let owner = store.selected
       let change = store.pendingChange[owner]
-      guard let id = store.inspectedTurn?.id else {
+      let id = store.inspectedTurn?.id
+      guard !owner.isEmpty else {
         rows = []
         detail = .null
         return
       }
       do {
-        let list = try await store.runtime.call(
-          "agent_file_changes", ["workspaceId": .string(owner), "taskId": .string(id)]
-        ).list
+        let list = try await Self.changes(store.runtime, owner: owner, turn: id)
         try Task.checkCancellation()
         guard owner == store.selected, store.inspectedTurn?.id == id,
           change == store.pendingChange[owner]
@@ -573,6 +669,16 @@ struct ChangesView: View {
         if !Task.isCancelled { store.error = error.localizedDescription }
       }
     }
+  }
+  // The editor has its own batch, including in conversations with no agent run.
+  static func changes(_ runtime: OpsRuntime, owner: String, turn: String?) async throws -> [JSON] {
+    var rows = [JSON]()
+    for task in [turn, "editor"].compactMap({ $0 }) {
+      let batch = try await runtime.call(
+        "agent_file_changes", ["workspaceId": .string(owner), "taskId": .string(task)])
+      rows.append(contentsOf: batch.list)
+    }
+    return rows
   }
   var lines: [JSON] { detail["diff"]["hunks"].list.flatMap { $0["lines"].list } }
 }
@@ -608,21 +714,19 @@ struct FileDiffLines: View {
   }
 }
 
-private struct RemoteFilePreviewSheet: View {
+struct RemoteFilePreviewSheet: View {
   let store: Workspace
   let data: RemoteFilePreviewData
+  let editor: RemoteEditor
   @Environment(\.dismiss) private var dismiss
   @State private var copied = false
+  @State private var exportFailure: String?
 
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 10) {
-        Image(
-          nsImage: NSWorkspace.shared.icon(
-            for: UTType(filenameExtension: (data.file.name as NSString).pathExtension) ?? .plainText)
-        )
-        .resizable()
-        .frame(width: 24, height: 24)
+        Image(systemName: data.image != nil ? "photo" : (data.binary ? "doc.zipper" : "doc.text"))
+          .font(.title2).foregroundStyle(.secondary)
         VStack(alignment: .leading, spacing: 2) {
           Text(data.file.name).font(.headline).lineLimit(1)
           Text(
@@ -647,6 +751,10 @@ private struct RemoteFilePreviewSheet: View {
           dismiss()
         }
         if let text = data.text {
+          Button("编辑", systemImage: "square.and.pencil") { editor.editing = true }
+            .keyboardShortcut("e")
+            .disabled(!editor.connected(store) || data.file.size > RemoteEditor.limit)
+            .help(data.file.size > RemoteEditor.limit ? "仅支持编辑 2 MiB 以内的文件" : "编辑远程文件  ⌘E")
           Button(copied ? "已复制" : "复制内容", systemImage: copied ? "checkmark" : "doc.on.doc") {
             copyText(text)
             copied = true
@@ -660,8 +768,20 @@ private struct RemoteFilePreviewSheet: View {
           let panel = NSSavePanel()
           panel.nameFieldStringValue = data.file.name
           if panel.runModal() == .OK, let dest = panel.url {
-            try? FileManager.default.removeItem(at: dest)
-            try? FileManager.default.copyItem(at: data.tempURL, to: dest)
+            do {
+              let manager = FileManager.default
+              if manager.fileExists(atPath: dest.path) {
+                let dir = try manager.url(
+                  for: .itemReplacementDirectory, in: .userDomainMask,
+                  appropriateFor: dest, create: true)
+                defer { try? manager.removeItem(at: dir) }
+                let staged = dir.appendingPathComponent("download")
+                try manager.copyItem(at: data.tempURL, to: staged)
+                _ = try manager.replaceItemAt(dest, withItemAt: staged)
+              } else {
+                try manager.copyItem(at: data.tempURL, to: dest)
+              }
+            } catch { exportFailure = error.localizedDescription }
           }
         }
         Button("关闭", systemImage: "xmark") { dismiss() }
@@ -672,6 +792,9 @@ private struct RemoteFilePreviewSheet: View {
 
       Divider()
 
+      if let exportFailure {
+        Text(exportFailure).foregroundStyle(.red).textSelection(.enabled).padding(10)
+      }
       if let image = data.image {
         ScrollView([.horizontal, .vertical]) {
           Image(nsImage: image)
@@ -682,7 +805,6 @@ private struct RemoteFilePreviewSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if let text = data.text {
-        let lines = text.components(separatedBy: "\n")
         VStack(alignment: .leading, spacing: 0) {
           if data.truncated {
             Text("文件较大，仅展示前 512 KB 内容。")
@@ -696,24 +818,7 @@ private struct RemoteFilePreviewSheet: View {
             ContentUnavailableView("空文件", systemImage: "doc.text", description: Text("该文件当前没有任何内容。"))
               .frame(maxWidth: .infinity, maxHeight: .infinity)
           } else {
-            ScrollView([.horizontal, .vertical]) {
-              LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                  HStack(alignment: .top, spacing: 10) {
-                    Text("\(index + 1)")
-                      .font(.caption.monospacedDigit())
-                      .foregroundStyle(.tertiary)
-                      .frame(minWidth: 34, alignment: .trailing)
-                    Text(line.isEmpty ? " " : line)
-                      .font(.callout.monospaced())
-                      .textSelection(.enabled)
-                      .frame(maxWidth: .infinity, alignment: .leading)
-                  }
-                  .padding(.horizontal, 12)
-                }
-              }
-              .padding(.vertical, 10)
-            }
+            RemoteSourceText(value: .constant(text), editable: false, find: 0).clipped()
           }
         }
       } else {
@@ -723,10 +828,7 @@ private struct RemoteFilePreviewSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
-    .frame(width: 680, height: 480)
+    .frame(width: 800, height: 520)
     .background(Color(nsColor: .textBackgroundColor))
-    .onDisappear {
-      try? FileManager.default.removeItem(at: data.tempURL.deletingLastPathComponent())
-    }
   }
 }

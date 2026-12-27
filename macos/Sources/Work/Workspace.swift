@@ -52,7 +52,10 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
       }
     }
   }
-  var serviceConfig: (owner: String, session: String, path: String)?
+  @ObservationIgnored var serviceBrowseID: UUID?
+  var serviceConfig: ServiceFileRequest?
+  var remoteEditor: RemoteEditor?
+  var remoteFileRevision = 0
   var remoteFolder: (owner: String, session: String, path: String)?
   @ObservationIgnored var panelRequests = [String: UUID]()
   @ObservationIgnored var pendingPanels = [String: PendingPanel]()
@@ -337,6 +340,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     return thread
   }
   func choose(_ id: String) {
+    serviceBrowseID = nil
     if selected != id { sideThreads[selected]?.stop(self) }
     if !selected.isEmpty && selected != id {
       paneVisibility[selected] = inspector

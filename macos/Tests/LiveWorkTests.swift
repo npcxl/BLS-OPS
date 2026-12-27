@@ -209,6 +209,8 @@ import XCTest
     store.newChat(endpoint)
     try await exerciseService(store, server: endpoint, session: session)
     try await store.runtime.call("ssh_disconnect", ["sessionId": .string(session)])
+    store.sessions[endpoint.id] = nil
+    try await exerciseDisconnectedService(store, server: endpoint, previous: session)
     await store.shutdown()
     let reopened = Workspace()
     await reopened.open(at: dir)
@@ -338,7 +340,102 @@ extension LiveWorkTests {
       store.selectedTab == .files && store.fileFolders[store.selected] == "/tmp"
     }
     try await exerciseWindow(store, "LiveDirectory")
+    // Follow the actual systemd FragmentPath from the detail response. The
+    // fixture links current.service to worker.service on the SFTP server.
+    let path = "/tmp/current.service"
+    XCTAssertTrue(panel.facts(item).links.isSuperset(of: [path, "/tmp"]))
+    func fileTable(_ view: NSView?) -> NSTableView? {
+      guard let view else { return nil }
+      if let table = view as? NSTableView, table.tableColumns.first?.identifier.rawValue == "name" {
+        return table
+      }
+      for subview in view.subviews {
+        if let table = fileTable(subview) { return table }
+      }
+      return nil
+    }
+    func selectedName() -> String? {
+      guard let table = fileTable(window.contentView), table.selectedRow >= 0 else { return nil }
+      let cell = table.view(atColumn: 0, row: table.selectedRow, makeIfNecessary: true)
+      return (cell as? NSTableCellView)?.textField?.stringValue
+    }
+    store.inspect(.services)
+    try await waitFor(store, "切回服务详情") { fileTable(window.contentView) == nil }
+    panel.openFile(path, original: item, store: store, action: .reveal)
+    try await waitFor(store, "在远程文件中定位链接") { selectedName() == "current.service" }
+    XCTAssertNil(window.attachedSheet)
+    XCTAssertEqual(store.fileFolders[store.selected], "/tmp")
+    XCTAssertEqual(panel.selectedID, item.serviceKey)
+    store.inspect(.services)
+    try await waitFor(store, "保留服务详情") { fileTable(window.contentView) == nil }
+    panel.openFile("/tmp", original: item, store: store)
+    try await waitFor(store, "浏览服务目录") {
+      (fileTable(window.contentView)?.numberOfRows ?? 0) >= 2
+    }
+    XCTAssertNil(selectedName())
+    XCTAssertNil(window.attachedSheet)
+    panel.openFile(path, original: item, store: store)
+    try await waitFor(store, "跟随符号链接并打开文件预览") {
+      selectedName() == "worker.service" && window.attachedSheet != nil
+    }
+    let sheet = try XCTUnwrap(window.attachedSheet)
+    try await exerciseRemoteEditor(store, session: session, sheet: sheet)
+    store.remoteEditor = nil
+    try await waitFor(store, "关闭远程编辑器") { window.attachedSheet == nil }
+    let table = try XCTUnwrap(fileTable(window.contentView))
+    let fileRow = try XCTUnwrap((0..<table.numberOfRows).first {
+      (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? NSTableCellView)?.textField?.stringValue
+        == "worker.service"
+    })
+    try doubleClickRemoteFile(table, row: fileRow, in: window)
+    try await waitFor(store, "双击服务文件直接进入编辑器") {
+      store.remoteEditor?.loaded == true && window.attachedSheet != nil
+    }
+    XCTAssertNil(store.remoteEditor?.preview)
+    XCTAssertEqual(store.remoteEditor?.text, "latest\n")
+    store.remoteEditor = nil
+    try await waitFor(store, "关闭文件编辑器") { window.attachedSheet == nil }
+    try await exerciseRemoteEditorEdges(store, session: session)
     let connected = try await store.runtime.call("ssh_status", ["sessionId": .string(session)])
     XCTAssertTrue(connected.flag)
+  }
+}
+
+extension LiveWorkTests {
+  func exerciseDisconnectedService(_ store: Workspace, server: Server, previous: String) async throws {
+    store.newChat(server)
+    let item: JSON = .object([
+      "serviceId": "archived", "serverId": .string(server.id), "workspaceId": .string(store.selected),
+      "sessionId": .string(previous), "name": "worker", "kind": "compose", "fromHistory": true,
+      "target": .object([
+        "kind": "compose", "workingDir": "/tmp",
+        "configFiles": .array(["/tmp/current.service", "/tmp/worker.service"]),
+      ]),
+    ])
+    let turn = Turn(prompt: "服务配置", status: "success", services: [item], archived: true)
+    store.edit(store.selected) { $0.turns = [turn] }
+    let panel = store.panel(for: try XCTUnwrap(turn.serviceCards.first), turn: turn)
+    store.inspectServices(panel, selected: item.serviceKey)
+    let facts = ServiceFacts(item)
+    XCTAssertFalse(facts.targets.contains("configFiles"))
+    XCTAssertEqual(facts.paths, ["/tmp/current.service", "/tmp/worker.service"])
+    XCTAssertTrue(panel.canBrowse("/tmp", original: item, store: store))
+    XCTAssertFalse(panel.canBrowse("/tmp/other", original: item, store: store))
+    XCTAssertNil(store.session)
+    try await exerciseWindow(store, "DisconnectedDetail")
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: WorkWindow(store: store))
+    defer { window.close() }
+    panel.openFile("/tmp/current.service", original: item, store: store, action: .reveal)
+    try await waitFor(store, "从断线的服务详情重新连接并定位") {
+      store.selectedTab == .files && store.fileFolders[store.selected] == "/tmp"
+    }
+    let connected = try XCTUnwrap(store.session)
+    XCTAssertNotEqual(connected, previous)
+    XCTAssertFalse(panel.live(item, store))
+    XCTAssertFalse(panel.enabled("restart", item, store))
+    try await store.runtime.call("ssh_disconnect", ["sessionId": .string(connected)])
   }
 }

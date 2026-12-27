@@ -39,6 +39,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
   weak var workspace: Workspace?
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     guard let workspace, workspace.ready else { return .terminateNow }
+    if let editor = workspace.remoteEditor {
+      if editor.saving { return .terminateCancel }
+      if editor.dirty {
+        let alert = NSAlert()
+        alert.messageText = "远程文件有未保存的修改"
+        alert.informativeText = "退出会放弃对「" + editor.name + "」的修改。"
+        alert.addButton(withTitle: "继续编辑")
+        alert.addButton(withTitle: "放弃修改并退出").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+      }
+    }
     Task {
       await workspace.shutdown()
       sender.reply(toApplicationShouldTerminate: true)
@@ -255,6 +266,9 @@ struct WorkWindow: View {
     .sheet(isPresented: $store.history) { HistoryPanel(store: store) }
     .sheet(isPresented: $store.search) { SearchView(store: store) }
     .sheet(isPresented: $store.importingHistory) { LegacyHistoryView(store: store) }
+    .sheet(item: $store.remoteEditor) { editor in
+      RemoteEditorSheet(store: store, editor: editor)
+    }
     .sheet(isPresented: $store.taskTools) { WorkTaskCenter(store: store) }
     .alert(
       "操作未完成",

@@ -11,6 +11,7 @@ struct ReadingPosition {
 @MainActor @Observable
 final class ChatNavigation {
   @ObservationIgnored weak var scroll: TranscriptScrollView?
+  @ObservationIgnored weak var latestButton: NSView?
   var away = false
   func latest() {
     scroll?.returnToLatest(smooth: true)
@@ -359,6 +360,8 @@ struct TranscriptControls: View {
         .buttonStyle(.bordered)
         .buttonBorderShape(running ? .capsule : .circle)
         .controlSize(.large)
+        .workActionCursor()
+        .background { LatestButtonRegion(navigation: navigation).allowsHitTesting(false) }
         .onHover { hovering = $0 }
         .onDisappear { hovering = false }
         .help("回到底部")
@@ -371,5 +374,47 @@ struct TranscriptControls: View {
     .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: navigation.away)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovering)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+  }
+}
+
+// The SwiftUI button floats above an AppKit scroll view. Pass its actual frame
+// to TextKit so that a line scrolling underneath cannot claim its cursor.
+private struct LatestButtonRegion: NSViewRepresentable {
+  let navigation: ChatNavigation
+  final class Region: NSView {
+    weak var navigation: ChatNavigation?
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func resetCursorRects() { addCursorRect(visibleRect, cursor: .pointingHand) }
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if window != nil { navigation?.latestButton = self }
+      invalidateTextCursor()
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+      super.setFrameSize(newSize)
+      invalidateTextCursor()
+    }
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+      super.setFrameOrigin(newOrigin)
+      invalidateTextCursor()
+    }
+    func invalidateTextCursor() {
+      if let view = navigation?.scroll?.documentView { view.window?.invalidateCursorRects(for: view) }
+    }
+  }
+  func makeNSView(context: Context) -> Region {
+    let region = Region()
+    region.navigation = navigation
+    return region
+  }
+  func updateNSView(_ view: Region, context: Context) {
+    view.navigation = navigation
+    navigation.latestButton = view
+  }
+  static func dismantleNSView(_ view: Region, coordinator: ()) {
+    if view.navigation?.latestButton === view {
+      view.navigation?.latestButton = nil
+      view.invalidateTextCursor()
+    }
   }
 }

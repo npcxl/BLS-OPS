@@ -257,12 +257,53 @@ final class ServicePanel {
     store.inspectorExpanded = false
     store.appendDraft("请只读检查服务「" + name + "」的运行方式、配置文件、监听端口和日志位置，并更新服务卡片。不要修改配置或运行状态。")
   }
-  func openFile(_ path: String, original: JSON, store: Workspace) {
-    guard list.items.contains(original), live(original, store), let session = store.session,
-      facts(original).links.contains(path)
-    else { return }
-    store.serviceConfig = (key.owner, session, path)
-    store.inspect(.files)
+  // Browsing a known host path is read-only. It must not unlock service
+  // controls or run an operation from an old SSH session.
+  func canBrowse(_ path: String, original: JSON, store: Workspace) -> Bool {
+    guard store.selectedChatMatches(key), let server = store.server,
+      !server.id.isEmpty, list.items.contains(original), original["serverId"].text == server.id,
+      value(original)["serverId"].text == server.id, facts(original).links.contains(path)
+    else { return false }
+    let workspace = original["workspaceId"].text
+    return workspace.isEmpty || workspace == key.owner
+      || (original["fromHistory"].flag && workspace == store.chat?.legacyID)
+  }
+  func openFile(
+    _ path: String, original: JSON, store: Workspace, action: ServiceFileRequest.Action = .open
+  ) {
+    guard canBrowse(path, original: original, store: store), let server = store.server else { return }
+    if live(original, store), let session = store.session {
+      store.browseRemote(path, session: session, action: action)
+      return
+    }
+    let ticket = UUID()
+    store.serviceBrowseID = ticket
+    let previous = store.session
+    let pane = store.activePane
+    let shown = store.inspector
+    let selection = store.servicePanel?.selectedID
+    store.perform {
+      @MainActor func current() -> Bool {
+        store.serviceBrowseID == ticket && store.page == .chat && store.activePane == pane
+          && store.inspector == shown && store.servicePanel?.selectedID == selection
+          && store.server?.id == server.id && store.server?.host == server.host
+          && store.server?.port == server.port && store.server?.username == server.username
+          && self.canBrowse(path, original: original, store: store)
+      }
+      defer { if store.serviceBrowseID == ticket { store.serviceBrowseID = nil } }
+      guard current(), store.session == previous else { return }
+      do {
+        let session = try await store.connect(server)
+        guard current(), store.session == session else { return }
+        // Check that a historical path still exists before switching away from details.
+        let request = ServiceFileRequest(owner: self.key.owner, session: session, path: path, action: action)
+        let location = try await request.locate(in: store.runtime)
+        guard current(), store.session == session else { return }
+        store.browseRemote(path, session: session, action: action, location: location)
+      } catch {
+        if current() { throw error }
+      }
+    }
   }
   func openDetail(_ original: JSON, store: Workspace, fromCard: Bool) {
     guard list.items.contains(original) else { return }

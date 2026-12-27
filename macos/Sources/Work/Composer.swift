@@ -10,7 +10,6 @@ struct Composer: View {
   @State var usage = false
   @State private var choosingModel = false
   @State private var configure: ProviderPreset?
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var active: Bool { row.current?.active == true }
   var queue: Bool {
     store.shouldQueue(row, option: false, hasMedia: store.media[row.id]?.isEmpty == false)
@@ -332,26 +331,15 @@ struct Composer: View {
         Button("停止", systemImage: "stop.circle.fill") { store.decide("cancel") }.labelStyle(
           .iconOnly
         ).buttonStyle(.borderless).imageScale(.large).controlSize(.large)
-          .help("停止任务").disabled(store.deciding.contains(row.current?.id ?? ""))
+          .help("停止任务").workActionCursor().disabled(store.deciding.contains(row.current?.id ?? ""))
       }
       if busy {
         ProgressView().controlSize(.small)
       } else if !active || (hasContent && !disconnected && !reconnecting) {
         let ready = hasContent && !reconnecting && !disconnected && !welcome && hasEnabledModel
-        Button {
-          send()
-        } label: {
-          Image(systemName: active && queue ? "plus" : "paperplane.fill")
-            .font(.body.weight(.semibold))
-            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: active && queue)
-        }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .disabled(!ready)
-        .accessibilityLabel(sendLabel)
-        .help(disconnected || welcome ? blockedReason : sendLabel)
+        WorkSendButton(title: sendLabel, enabled: ready, queued: active && queue) { send() }
+          .accessibilityIdentifier("work.send")
+          .help(disconnected || welcome ? blockedReason : sendLabel)
       }
     }
   }

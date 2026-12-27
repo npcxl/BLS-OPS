@@ -22,12 +22,16 @@ struct ServiceDetailFacts {
       kind == "compose" && $0["label"] == "Compose 配置" && $0["readable"].flag
     }
     .map { $0["path"].text }
+    let target = service["target"]
     var unique = Set<String>()
     paths = (hostConfigs + info.paths).filter {
       Self.valid($0) && !missing.contains($0) && unique.insert($0).inserted
     }
     var candidates = Set(paths + configs.map { $0["path"].text })
     if let direct = service.directServiceConfig { candidates.insert(direct) }
+    for key in info.targets {
+      if let path = Self.targetPath(target, field: key) { candidates.insert(path) }
+    }
     var livePorts = [String]()
     var verified = [String]()
     for section in sections {
@@ -54,11 +58,29 @@ struct ServiceDetailFacts {
     evidence = verified.isEmpty ? info.sources : verified
   }
   static func valid(_ path: String) -> Bool {
-    path.hasPrefix("/") && !path.contains("\0") && !path.split(separator: "/").contains("..")
+    path.hasPrefix("/") && !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+      && !path.split(separator: "/").contains("..")
+  }
+
+  static func targetPath(_ target: JSON, field: String) -> String? {
+    // A container's working directory or config is not a location on the SFTP host.
+    let path = target[field].text
+    guard valid(path) else { return nil }
+    switch (target["kind"].text, field) {
+    case ("compose", "workingDir"), ("pm2", "cwd"), ("pm2", "execPath"),
+      ("cron", "sourcePath"), ("apache", "binary"):
+      return path
+    case (_, "configPath") where ["nginx_instance", "nginx_site", "supervisor", "caddy",
+      "apache", "haproxy", "traefik"].contains(target["kind"].text)
+      && target["managedBy"] != "docker":
+      return path
+    default: return nil
+    }
   }
   static func source(_ field: JSON, section: String, kind: String) -> String? {
     let label = field["label"].text.trimmingCharacters(in: .whitespacesAndNewlines)
     let value = field["value"].text
+    guard field["state"] != "unavailable" else { return nil }
     if section == "mounts" {
       guard ["docker", "compose", "nginx_instance"].contains(kind),
         ["bind", "volume"].contains(where: { label.lowercased().hasPrefix($0) }),
@@ -68,7 +90,8 @@ struct ServiceDetailFacts {
       let host = value[..<split.lowerBound].trimmingCharacters(in: .whitespaces)
       return valid(host) ? host : nil
     }
-    return ["项目目录", "工作目录", "入口脚本"].contains(label) && valid(value) ? value : nil
+    if label == "工作目录", ["docker", "podman"].contains(kind) { return nil }
+    return ["项目目录", "工作目录", "入口脚本", "主配置"].contains(label) && valid(value) ? value : nil
   }
 }
 
@@ -101,22 +124,42 @@ struct DetailPath: View {
   let original: JSON
   let path: String
   var body: some View {
+    let canOpen = panel.canBrowse(path, original: original, store: store)
+    let prefix = store.session == nil ? "重新连接后" : ""
     HStack(spacing: 6) {
-      if panel.live(original, store), panel.facts(original).links.contains(path) {
+      if canOpen {
         Button {
           panel.openFile(path, original: original, store: store)
         } label: {
           Text(path).font(.callout.monospaced()).multilineTextAlignment(.leading).textSelection(
             .disabled)
-        }.buttonStyle(.link).help("在远程文件中打开 " + path)
-          .accessibilityIdentifier("service.path." + path)
+        }
+        .buttonStyle(.link).workActionCursor()
+        .help(prefix + "打开目录或预览文件 · " + path)
+        .accessibilityIdentifier("service.path." + path)
+        .contextMenu {
+          Button("打开", systemImage: "arrow.up.forward.square") {
+            panel.openFile(path, original: original, store: store)
+          }
+          Button("在远程文件中定位", systemImage: "folder") { reveal() }
+          Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }
+        }
       } else {
         Text(path).font(.callout.monospaced()).textSelection(.enabled)
       }
       Spacer(minLength: 0)
+      if canOpen {
+        Button("在远程文件中定位", systemImage: "folder") { reveal() }
+          .labelStyle(.iconOnly).buttonStyle(.borderless).workActionCursor()
+          .help(prefix + "在远程文件中定位 · " + path)
+          .accessibilityIdentifier("service.reveal." + path)
+      }
       Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }
-        .buttonStyle(.borderless).labelStyle(.iconOnly).help("复制路径")
+        .buttonStyle(.borderless).labelStyle(.iconOnly).workActionCursor().help("复制路径")
     }
+  }
+  private func reveal() {
+    panel.openFile(path, original: original, store: store, action: .reveal)
   }
 }
 

@@ -229,6 +229,7 @@ impl Handler for TestHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data);
+        let snapshot;
         let output = if self.banner == "native-work" && command == "uname -s" {
             "Linux\n"
         } else if self.banner == "native-work" && command.starts_with("systemctl list-units ") {
@@ -244,7 +245,9 @@ impl Handler for TestHandler {
             && command.starts_with("systemctl show ")
             && command.contains("orbit-worker.service")
         {
-            "Id=orbit-worker.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
+            self.fs.insert("/tmp/worker.service", file_with_content(b"[Service]\nWorkingDirectory=/tmp\n"));
+            self.fs.insert("/tmp/current.service", link_to("/tmp/worker.service"));
+            "Id=orbit-worker.service\nLoadState=loaded\nActiveState=active\nSubState=running\nWorkingDirectory=/tmp\nFragmentPath=/tmp/current.service\n"
         } else if self.banner == "native-work"
             && command == "systemctl restart -- 'orbit-worker.service'"
         {
@@ -281,6 +284,22 @@ impl Handler for TestHandler {
                 let _ = session.channel_failure(channel);
                 let _ = session.close(channel);
                 return Ok(());
+            }
+        } else if self.banner == "native-work"
+            && command.starts_with("__bls_snap='/tmp/worker.service")
+        {
+            // Report actual virtual SFTP bytes before/after an editor save.
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let path = command.split('\'').nth(1).unwrap_or_default();
+            if let Some(bytes) = self.fs.get(path).and_then(|entry| entry.content) {
+                snapshot = format!(
+                    "__BLS_SNAP_SIZE__{}\n__BLS_SNAP_PATH__{path}\n__BLS_SNAP_B64__\n{}\n",
+                    bytes.len(),
+                    STANDARD.encode(bytes)
+                );
+                snapshot.as_str()
+            } else {
+                "__BLS_SNAP_MISSING__\n"
             }
         } else if self.banner == "native-work"
             && command.starts_with("__bls_snap='/tmp/work-approval-fixture'")

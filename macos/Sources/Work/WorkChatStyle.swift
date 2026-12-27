@@ -275,6 +275,7 @@ struct WorkHoverCardButtonStyle: ButtonStyle {
             lineWidth: 1)
         )
         .contentShape(shape)
+        .workActionCursor()
         .scaleEffect(reduceMotion || !configuration.isPressed || !isEnabled ? 1.0 : 0.985)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: configuration.isPressed)
@@ -320,8 +321,59 @@ struct WorkHoverIconButtonStyle: ButtonStyle {
               : Color.clear)
         )
         .contentShape(shape)
+        .workActionCursor()
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
         .onHover { hovering = $0 }
     }
+  }
+}
+
+// A control's cursor must end at its hit area, including inside a selectable transcript.
+extension View {
+  func workActionCursor() -> some View { modifier(WorkActionCursor()) }
+}
+private struct WorkActionCursor: ViewModifier {
+  @Environment(\.isEnabled) private var enabled
+  func body(content: Content) -> some View {
+    if #available(macOS 15, *) {
+      content.pointerStyle(enabled ? .link : .default)
+    } else {
+      content.background {
+        if enabled { ActionCursorArea().allowsHitTesting(false) }
+      }
+    }
+  }
+  private struct ActionCursorArea: NSViewRepresentable {
+    final class Area: NSView {
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+      override func resetCursorRects() { addCursorRect(visibleRect, cursor: .pointingHand) }
+    }
+    func makeNSView(context: Context) -> Area { Area() }
+    func updateNSView(_ view: Area, context: Context) {}
+  }
+}
+
+struct WorkSendButton: View {
+  let title: String
+  let enabled: Bool
+  var queued = false
+  let action: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: queued ? "plus.circle.fill" : "arrow.up.circle.fill")
+        .font(.system(size: 26))
+        .symbolRenderingMode(.monochrome)
+        .foregroundStyle(enabled ? Color.accentColor : Color(nsColor: .disabledControlTextColor))
+        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: queued)
+        .frame(width: 30, height: 30)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .workActionCursor()
+    .disabled(!enabled)
+    .accessibilityLabel(title)
   }
 }

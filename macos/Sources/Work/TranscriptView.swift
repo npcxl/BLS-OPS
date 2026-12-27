@@ -1,6 +1,61 @@
 import SwiftUI
 
+private final class TranscriptActionButton: NSButton {
+  override func resetCursorRects() {
+    if isEnabled { addCursorRect(visibleRect, cursor: .pointingHand) }
+  }
+}
+
 final class TranscriptView: NSTextView {
+  // NSTextView normally assigns an I-beam to its entire bounds. Only register
+  // visible text runs. This leaves whitespace and the hosted controls to AppKit.
+  override func resetCursorRects() {
+    forEachCursorRect { rect, cursor in self.addCursorRect(rect, cursor: cursor) }
+  }
+
+  func forEachCursorRect(_ register: @escaping (NSRect, NSCursor) -> Void) {
+    let visible = visibleRect
+    guard !visible.isEmpty, let storage = textStorage, storage.length > 0,
+      let manager = layoutManager, let container = textContainer else { return }
+    var overlay = NSRect.zero
+    if let button = (enclosingScrollView as? TranscriptScrollView)?.navigation?.latestButton,
+      let window, button.window === window, !button.isHiddenOrHasHiddenAncestor {
+      overlay = convert(button.bounds, from: button).intersection(visible)
+      if !overlay.isEmpty { register(overlay, .pointingHand) }
+    }
+    let origin = textContainerOrigin
+    let glyphs = manager.glyphRange(
+      forBoundingRect: visible.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+    let text = storage.string as NSString
+    let ink = CharacterSet.whitespacesAndNewlines.inverted
+    manager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, line, _ in
+      let chars = manager.characterRange(forGlyphRange: line, actualGlyphRange: nil)
+      storage.enumerateAttribute(.link, in: chars) { link, range, _ in
+        var span = range
+        if link == nil {
+          let start = text.rangeOfCharacter(from: ink, options: [], range: range)
+          guard start.location != NSNotFound else { return }
+          let end = text.rangeOfCharacter(from: ink, options: .backwards, range: range)
+          span = NSRange(location: start.location, length: NSMaxRange(end) - start.location)
+        }
+        let run = manager.glyphRange(forCharacterRange: span, actualCharacterRange: nil)
+        let rect = manager.boundingRect(forGlyphRange: run, in: container)
+          .intersection(used).offsetBy(dx: origin.x, dy: origin.y).intersection(visible)
+        guard !rect.isEmpty else { return }
+        let covered = rect.intersection(overlay)
+        let cursor: NSCursor = link == nil ? .iBeam : .pointingHand
+        guard !covered.isEmpty else { register(rect, cursor); return }
+        // Keep text selectable immediately on either side of the button.
+        for part in [
+          NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: covered.minY - rect.minY),
+          NSRect(x: rect.minX, y: covered.maxY, width: rect.width, height: rect.maxY - covered.maxY),
+          NSRect(x: rect.minX, y: covered.minY, width: covered.minX - rect.minX, height: covered.height),
+          NSRect(x: covered.maxX, y: covered.minY, width: rect.maxX - covered.maxX, height: covered.height),
+        ] where !part.isEmpty { register(part, cursor) }
+      }
+    }
+  }
+
   // AppKit resets the text view's minimum size when the inspector resizes.
   // Leave just enough room after the last reply to keep the visible filter still.
   var serviceOffset: CGFloat?
@@ -64,7 +119,7 @@ final class TranscriptView: NSTextView {
     for (iconName, title, tag) in items {
       guard let icon = NSImage(systemSymbolName: iconName, accessibilityDescription: title)
       else { continue }
-      let button = NSButton(image: icon, target: self, action: #selector(performPrompt(_:)))
+      let button = TranscriptActionButton(image: icon, target: self, action: #selector(performPrompt(_:)))
       button.tag = tag
       button.toolTip = title
       button.isBordered = true

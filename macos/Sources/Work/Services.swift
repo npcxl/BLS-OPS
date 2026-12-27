@@ -69,6 +69,7 @@ struct Services: View {
 /// capacity as its backing filesystem, so the percentages must not be added.
 struct MonitorOverview: View {
   let snapshot: JSON
+  var openMount: ((String) -> Void)?
   @State private var expanded = false
   var root: JSON? { snapshot["disks"].list.first { $0["mount_point"] == "/" } }
   var mounts: [JSON] { snapshot["disks"].list.filter { $0["mount_point"] != "/" } }
@@ -111,8 +112,13 @@ struct MonitorOverview: View {
               let disk = disks[index]
               let path = disk["mount_point"].text
               HStack(spacing: 6) {
-                Text(path).lineLimit(1).truncationMode(.middle)
-                  .textSelection(.enabled).help(path)
+                if let openMount, ServiceDetailFacts.valid(path) {
+                  Button(path) { openMount(path) }
+                    .buttonStyle(.link).workActionCursor().lineLimit(1).truncationMode(.middle)
+                    .help("在远程文件中打开 " + path)
+                } else {
+                  Text(path).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(path)
+                }
                 Spacer(minLength: 0)
                 Text(Self.usage(disk).map(Self.percent) ?? "—").monospacedDigit().fixedSize()
                 Button("复制路径", systemImage: "doc.on.doc") { copyText(path) }
@@ -159,14 +165,19 @@ struct ServiceFacts {
       return entries.map(\.text).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
     let target = service["target"]
-    targets = target.object.keys.filter { $0 != "kind" && !target[$0].text.isEmpty }.sorted()
+    targets = target.object.keys.filter { field in
+      guard !["kind", "configFiles"].contains(field) else { return false }
+      switch target[field] {
+      case .array, .object, .null: return false
+      default: return !target[field].text.isEmpty
+      }
+    }.sorted()
     ports = unique(service["ports"].list)
     sources = unique(service["evidence"].list)
     reasons = unique(
       service["actions"].list.compactMap { $0["enabled"].flag ? nil : $0["disabledReason"] })
-    paths = unique(service["configPaths"].list).filter { path in
-      path.hasPrefix("/") && !path.contains("\0") && !path.split(separator: "/").contains("..")
-    }
+    let composeFiles = target["kind"] == "compose" ? target["configFiles"].list : []
+    paths = unique(service["configPaths"].list + composeFiles).filter(ServiceDetailFacts.valid)
     label = unique([service["managedLabel"], service["kind"]]).joined(separator: " · ")
   }
   static func targetLabel(_ key: String) -> String {
@@ -174,7 +185,8 @@ struct ServiceFacts {
       "unit": "服务单元", "containerName": "容器", "containerId": "容器 ID", "image": "镜像", "service": "服务",
       "project": "项目", "appName": "应用", "resourceName": "资源名", "resourceKind": "资源类型",
       "namespace": "命名空间", "workingDir": "工作目录", "configPath": "配置文件", "siteName": "站点",
-      "program": "程序", "managedBy": "管理方式",
+      "program": "程序", "managedBy": "管理方式", "cwd": "工作目录", "execPath": "入口脚本",
+      "sourcePath": "来源文件", "binary": "可执行文件",
     ][key] ?? key
   }
   func bound(to session: String, server: String?, workspace: String) -> Bool {
@@ -205,12 +217,13 @@ struct ServiceInspector: View {
       HStack {
         if selected != nil {
           Button("返回服务列表", systemImage: "chevron.left") { panel.selectedID = nil }
+            .workActionCursor()
             .accessibilityIdentifier("service.back")
         }
         Spacer()
         if store.session != nil {
           Button("系统监控", systemImage: "waveform.path.ecg") { store.servicePanel = nil }
-            .accessibilityIdentifier("service.monitor")
+            .workActionCursor().accessibilityIdentifier("service.monitor")
         } else if let server = store.server, selected == nil {
           Button("连接服务器") { store.perform { _ = try await store.connect(server) } }
         }
@@ -273,7 +286,10 @@ struct ServiceInspector: View {
           HStack(spacing: 8) {
             Image(systemName: store.session == nil ? "wifi.slash" : "clock.arrow.circlepath")
               .foregroundStyle(store.session == nil ? Color.orange : Color.secondary)
-            Text(store.session == nil ? "服务器未连接，暂无法操作" : "历史记录，重新核验后可执行控制操作")
+            Text(store.session == nil
+              ? (store.connecting.contains(value["serverId"].text) ? "正在重新连接…" :
+                facts.links.isEmpty ? "服务器未连接" : "未连接，点击路径可重连并打开")
+              : "历史记录，重新核验后可执行控制操作")
               .font(.caption)
               .foregroundStyle(.secondary)
             Spacer(minLength: 4)
@@ -295,8 +311,9 @@ struct ServiceInspector: View {
           HStack(spacing: 6) {
             Button("重新核验", systemImage: "arrow.clockwise") {
               panel.run(original, action: "verify", store: store)
-            }.disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
+            }.workActionCursor().disabled(!panel.canVerify(original, store) || panel.results[key]?.busy == true)
             Button("刷新详情") { panel.run(original, action: "detail", store: store) }
+              .workActionCursor()
               .disabled(
                 !panel.enabled("detail", original, store) || panel.results[key]?.busy == true)
           }.controlSize(.small)
@@ -315,7 +332,7 @@ struct ServiceInspector: View {
               Button("实时日志", systemImage: "text.alignleft") {
                 panel.openLogs(original, store: store)
               }
-              .accessibilityIdentifier("service.openLogs")
+              .workActionCursor().accessibilityIdentifier("service.openLogs")
             }
             if value["target"]["kind"] == "unknown" {
               Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
@@ -331,17 +348,26 @@ struct ServiceInspector: View {
         }
         ForEach(info.targets, id: \.self) { field in
           inspectorRow(ServiceFacts.targetLabel(field)) {
-            Text(value["target"][field].text)
-              .font(.callout.monospaced())
-              .textSelection(.enabled)
+            if let path = ServiceDetailFacts.targetPath(value["target"], field: field) {
+              DetailPath(store: store, panel: panel, original: original, path: path)
+            } else {
+              Text(value["target"][field].text)
+                .font(.callout.monospaced())
+                .textSelection(.enabled)
+            }
           }
         }
         inspectorRow("监听端口") {
           Text(facts.ports.isEmpty ? "未获取" : facts.ports.joined(separator: ", "))
             .font(.callout.monospaced())
         }
-        if facts.paths.isEmpty { inspectorRow("配置文件") { Text("未获取").font(.callout) } }
-        ForEach(facts.paths, id: \.self) { path in
+        let shown = Set(info.targets.compactMap {
+          ServiceDetailFacts.targetPath(value["target"], field: $0)
+        })
+        if facts.paths.isEmpty && facts.configs.isEmpty && value.directServiceConfig == nil {
+          inspectorRow("配置文件") { Text("未获取").font(.callout) }
+        }
+        ForEach(facts.paths.filter { !shown.contains($0) }, id: \.self) { path in
           inspectorRow("配置文件") {
             DetailPath(store: store, panel: panel, original: original, path: path)
           }

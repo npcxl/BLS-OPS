@@ -631,3 +631,64 @@ extension TranscriptTests {
     XCTAssertNil(panel.selectedID)
   }
 }
+
+extension TranscriptTests {
+  func testReturnToLatestButtonOwnsCursorAboveText() async throws {
+    let store = Workspace()
+    store.ready = true
+    seedQuestionDemo(store)
+    let line = String(repeating: "正文应当可以选择复制", count: 7)
+    store.chats[0].turns = [Turn(prompt: "返回最新", answer: String(repeating: line + "\n", count: 90), status: "success")]
+    let w = window(store)
+    defer { w.close() }
+    w.orderFront(nil)
+    try await settle(w)
+    let scroll = try XCTUnwrap(findScroll(try XCTUnwrap(w.contentView)))
+    let view = try XCTUnwrap(scroll.documentView as? TranscriptView)
+    let nav = try XCTUnwrap(scroll.navigation)
+    for running in [false, true] {
+      store.chats[0].turns[0].status = running ? "running" : "success"
+      try await settle(w)
+      scroll.contentView.scroll(to: NSPoint(x: 0, y: 132))
+      try await settle(w)
+      XCTAssertTrue(nav.away)
+      let button = try XCTUnwrap(nav.latestButton)
+      let area = view.convert(button.bounds, from: button)
+      XCTAssertTrue(view.visibleRect.contains(area))
+      XCTAssertEqual(area.width > 55, running)
+      var hand = false
+      var textPoint: NSPoint?
+      view.forEachCursorRect { rect, cursor in
+        if cursor == .iBeam {
+          XCTAssertFalse(rect.intersects(area))
+          if rect.maxX <= area.minX && rect.maxY > area.minY && rect.minY < area.maxY {
+            textPoint = NSPoint(x: rect.midX, y: rect.midY)
+          }
+        } else if rect.contains(NSPoint(x: area.midX, y: area.midY)) {
+          hand = cursor == .pointingHand
+        }
+      }
+      XCTAssertTrue(hand)
+      let neighbor = try XCTUnwrap(textPoint)
+      let center = NSPoint(x: area.midX, y: area.midY)
+      func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+          with: type, location: view.convert(point, to: nil), modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+          context: nil, eventNumber: 1, clickCount: type == .mouseMoved ? 0 : 1,
+          pressure: type == .leftMouseDown ? 1 : 0))
+      }
+      for point in [center, neighbor, center] { w.sendEvent(try event(.mouseMoved, point)) }
+      NSApp.postEvent(try event(.leftMouseUp, center), atStart: true)
+      w.sendEvent(try event(.leftMouseDown, center))
+      if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .now, inMode: .default, dequeue: true) {
+        w.sendEvent(up)
+      }
+      try await Task.sleep(for: .milliseconds(650))
+      XCTAssertEqual(scroll.gap, 0, accuracy: 1)
+      XCTAssertTrue(scroll.pinned)
+      XCTAssertFalse(nav.away)
+      XCTAssertNil(nav.latestButton)
+    }
+  }
+}

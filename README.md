@@ -10,12 +10,26 @@
 
 [官网 Website](https://ops.xlcig.cn) ·
 [English](https://ops.xlcig.cn/en/) ·
-[下载 Download](https://github.com/npcxl/BLS-OPS/releases) ·
+[下载 Download](#downloads) ·
 [MIT](LICENSE)
 
 </div>
 
 ---
+
+<a id="downloads"></a>
+
+## 选择客户端 · Downloads
+
+| 客户端 / Client | 下载 / Download | 更新 / Updates |
+| --- | --- | --- |
+| Tauri 桌面版 · Windows x64 | [正式版 / Stable](https://github.com/npcxl/BLS-OPS/releases/latest) · `-setup.exe` / `.msi` | 应用内更新 / In-app updates |
+| Windows Work 原生版 · x64 | [预览构建 / Preview builds](https://github.com/npcxl/BLS-OPS/actions/workflows/windows-work.yml?query=branch%3Awin-dev+is%3Asuccess) · ZIP | 手动解压 / Portable |
+| macOS Work 原生版 · Apple Silicon + Intel | [通用包 / Universal](https://github.com/npcxl/BLS-OPS/tree/mac-dev/mac-build) · DMG / ZIP | 独立版本 / Separate builds |
+
+三个客户端独立编号。Windows 原生预览版仅含 Work 模式。登录 GitHub，打开最近一次成功的构建，在 **Artifacts** 下载 Windows-Work-x64，解压并核对内层 ZIP 的 SHA-256。此预览版没有 Windows 代码签名。Mac 包由 macOS 维护者单独上传。
+
+Each client has its own version. For the unsigned, Work-only Windows preview, sign in to GitHub and open the latest successful run. Download Windows-Work-x64 under **Artifacts**, extract it and verify the inner ZIP against its SHA-256 file. The macOS maintainer uploads Mac builds separately.
 
 ## 中文
 
@@ -34,7 +48,7 @@
 
 **安装**
 
-到 [Releases](https://github.com/npcxl/BLS-OPS/releases) 下载 `*.exe` 或 `*.msi` 双击安装即可，应用内置自动更新。
+到 [Tauri 正式版](https://github.com/npcxl/BLS-OPS/releases/latest) 下载 `*-setup.exe` 或 `*.msi` 双击安装即可，应用内置自动更新。
 也可以从官网 [ops.xlcig.cn](https://ops.xlcig.cn) 进入下载页。
 
 **官网与专题页**
@@ -55,7 +69,9 @@ pnpm build && pnpm test # 类型检查 / 构建 / 单测
 cargo test --lib --manifest-path src-tauri/Cargo.toml
 ```
 
-CI 见 `.github/workflows/ci.yml`（frontend / backend / database 三个 job），发布由 tag 触发 `.github/workflows/release.yml`。
+Tauri 使用 `prod` 分支和 `vX.Y.Z` 标签。默认发布 Windows x64，Tauri macOS 兼容性检查和打包可手动勾选。先更新双语 `RELEASE_NOTES.md`，再运行 `.github/workflows/release.yml`。只有 Tauri 正式版更新 `latest.json`。
+
+原生 Windows 客户端在 `win-dev` 开发。相关改动推送后自动测试、打包，手动运行 Windows Work 工作流也会构建 `win-dev`。本地在该分支用 PowerShell 7 运行 `./scripts/package-windows-work.ps1`，产物在 `target/windows-work/`。需要公开预览版时，先更新 `crates/app/WINDOWS_NOTES.md`，再推送与原生 Cargo 版本一致的 `win-work-v<版本号>` 标签。预览版不会替换最新正式版。
 
 ---
 
@@ -76,7 +92,7 @@ Built on Tauri 2 + React + Rust, Windows-first: the installer is under 15 MB and
 
 **Install**
 
-Grab the `*.exe` or `*.msi` from [Releases](https://github.com/npcxl/BLS-OPS/releases) and run it — the app updates itself.
+Run the `*-setup.exe` or `*.msi` from the [stable Tauri release](https://github.com/npcxl/BLS-OPS/releases/latest). The app updates itself.
 You can also start from the website: [ops.xlcig.cn](https://ops.xlcig.cn).
 
 **Site and topic pages**
@@ -96,7 +112,9 @@ pnpm build && pnpm test # typecheck / build / unit tests
 cargo test --lib --manifest-path src-tauri/Cargo.toml
 ```
 
-CI lives in `.github/workflows/ci.yml` (frontend / backend / database jobs); releases are cut by pushing a tag, see `.github/workflows/release.yml`.
+Tauri uses `prod` and `vX.Y.Z` tags. Windows x64 is the default. Tauri macOS checks and packaging are optional manual inputs. Update the bilingual `RELEASE_NOTES.md` before running `.github/workflows/release.yml`. Only a stable Tauri release updates `latest.json`.
+
+Native Windows changes on `win-dev` trigger tests and packaging. Manual Windows Work runs also build `win-dev`. On that branch, run `./scripts/package-windows-work.ps1` with PowerShell 7 for a local build under `target/windows-work/`. For a public preview, update `crates/app/WINDOWS_NOTES.md` and push a `win-work-v<version>` tag matching the native Cargo version. Previews leave the latest stable release unchanged.
 
 ---
 

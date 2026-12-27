@@ -347,8 +347,8 @@ struct InspectorNewTab: View {
       store.browserURLs[target.scope(store.selected)] = url
       store.selectPane(target)
     } else if let path = parsedPath, let session = store.session {
-      store.remoteFolder = (session, path)
       open(.files)
+      store.remoteFolder = (store.toolScope, session, path)
     } else {
       failed = true
     }

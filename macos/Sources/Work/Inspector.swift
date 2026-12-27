@@ -300,6 +300,26 @@ struct InspectorBar: View {
         }
       }
 
+      Menu {
+        Picker("已打开的标签", selection: Binding(
+          get: { store.activePane }, set: { store.selectPane($0) })
+        ) {
+          ForEach(tabs) { tab in Text(label(for: tab).name).tag(tab) }
+        }
+        .pickerStyle(.inline)
+        Divider()
+        ForEach(tabs) { tab in
+          Button("关闭标签 · " + label(for: tab).name, systemImage: "xmark") { close(tab) }
+        }
+      } label: {
+        Label("已打开的标签", systemImage: "square.stack.3d.up")
+          .labelStyle(.iconOnly)
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("已打开的标签")
+
       Spacer(minLength: 4)
 
       HStack(spacing: 6) {

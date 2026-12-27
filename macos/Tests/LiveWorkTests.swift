@@ -314,5 +314,31 @@ extension LiveWorkTests {
     XCTAssertTrue(panel.results[item.serviceKey]?.verification.contains("active") == true)
     XCTAssertEqual(store.selectedTab, .services)
     try await exerciseWindow(store, "LiveDetail")
+    let units = try await store.runtime.call("service_list", ["sessionId": .string(session)])
+    XCTAssertEqual(LogChoice.units(units).map(\.target), ["orbit-worker.service"])
+    panel.openLogs(item, store: store)
+    XCTAssertEqual(store.selectedTab, .logs)
+    XCTAssertEqual(store.serviceLog?.session, session)
+    XCTAssertEqual(store.serviceLog?.target, "orbit-worker.service")
+    try await waitFor(store, "订阅服务日志") { store.logSessions[store.selected]?.chosen != nil }
+    let log = try XCTUnwrap(store.logSessions[store.selected])
+    try await waitFor(store, "等待测试日志流结束") { log.streamID.isEmpty }
+    XCTAssertEqual(log.buffer.lines, ["worker ready", "ERROR 测试日志"])
+    guard case .error = log.phase else { return XCTFail("Unexpected EOF must report a disconnect") }
+    log.query = "error"
+    XCTAssertEqual(log.text, "ERROR 测试日志")
+    try await exerciseWindow(store, "LiveJournal")
+    store.closePane(store.activePane)
+    XCTAssertNil(store.logSessions[store.selected])
+    let journal = try await PanelRequest.logs(LogChoice(kind: "journal", target: "orbit-worker"))
+      .exists(runtime: store.runtime, session: session)
+    XCTAssertTrue(journal)
+    store.resolvePanel(.directory("/tmp"), for: try XCTUnwrap(store.chat), task: turn.id, session: session)
+    try await waitFor(store, "定位远程目录") {
+      store.selectedTab == .files && store.fileFolders[store.selected] == "/tmp"
+    }
+    try await exerciseWindow(store, "LiveDirectory")
+    let connected = try await store.runtime.call("ssh_status", ["sessionId": .string(session)])
+    XCTAssertTrue(connected.flag)
   }
 }

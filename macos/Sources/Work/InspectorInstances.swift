@@ -90,7 +90,7 @@ extension Workspace {
       case .logs:
         logSessions.removeValue(forKey: scope)?.stop()
         if scope == selected { serviceLog = nil }
-      case .services: servicePanel = nil
+      case .services: servicePanel = nil; monitors[selected] = nil
       default: break
       }
     }
@@ -115,10 +115,12 @@ extension Workspace {
     return next
   }
   func releaseTools(_ owner: String? = nil) {
+    if owner == nil { panelRequests.removeAll(); pendingPanels.removeAll(); livePanelSessions.removeAll() }
     func includes(_ scope: String) -> Bool {
       guard let owner else { return true }
       return scope == owner || scope.hasPrefix(owner + "#")
     }
+    for key in monitors.keys.filter({ includes($0) }) { monitors[key] = nil }
     for key in shells.keys.filter({ includes($0) }) {
       shells.removeValue(forKey: key)?.coordinator.stop()
     }
@@ -133,6 +135,8 @@ extension Workspace {
     for key in outputTargets.keys.filter({ includes($0) }) { outputTargets[key] = nil }
     outputMode = outputMode.filter { !includes($0) }
     if let owner {
+      panelRequests[owner] = nil
+      pendingPanels[owner] = nil
       selectedServicePanels[owner] = nil
       selectedServiceLogs[owner] = nil
       paneOrder[owner] = nil

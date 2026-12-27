@@ -328,7 +328,7 @@ private struct ServiceItem: View {
         Image(systemName: "doc.text").imageScale(.small)
         ForEach(info.paths.prefix(2), id: \.self) { path in
           let label = info.paths.count > 1 ? (path as NSString).lastPathComponent : path
-          if live {
+          if live && panel.facts(original).links.contains(path) {
             Button {
               panel.openFile(path, original: original, store: store)
             } label: {

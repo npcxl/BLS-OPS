@@ -231,6 +231,15 @@ impl Handler for TestHandler {
         let command = String::from_utf8_lossy(data);
         let output = if self.banner == "native-work" && command == "uname -s" {
             "Linux\n"
+        } else if self.banner == "native-work" && command.starts_with("systemctl list-units ") {
+            "orbit-worker.service loaded active running Orbit worker\nidle.service loaded inactive dead Idle\n"
+        } else if self.banner == "native-work" && command.starts_with("systemctl list-unit-files ") {
+            "orbit-worker.service enabled\n"
+        } else if self.banner == "native-work"
+            && command.starts_with("echo __BLS_LOG_PID__$$; exec journalctl -u 'orbit-worker.service' ")
+        {
+            // Fixed journal data on the virtual SSH server, never a host process.
+            "__BLS_LOG_PID__12345\nworker ready\nERROR 测试日志\n"
         } else if self.banner == "native-work"
             && command.starts_with("systemctl show ")
             && command.contains("orbit-worker.service")

@@ -69,24 +69,43 @@ struct ServiceLog: Identifiable {
   let id = UUID()
   let session, kind, target: String
   let namespace: String?
+  init(_ source: LogChoice, session: String) {
+    self.session = session
+    target = source.target
+    kind = source.kind
+    namespace = source.namespace
+  }
   init?(_ service: JSON, session: String) {
     let t = service["target"]
     let k = t["kind"].text
     self.session = session
-    namespace = t["namespace"].text.isEmpty ? nil : t["namespace"].text
-    if k == "systemd" || t["managedBy"] == "systemd" {
+    func trimmed(_ value: JSON) -> String {
+      value.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    namespace = k == "k8s" && !trimmed(t["namespace"]).isEmpty ? trimmed(t["namespace"]) : nil
+    let name = trimmed(service["name"])
+    let container = trimmed(t["containerId"])
+    let nginx = ["nginx_instance", "nginx_site"].contains(k)
+    if k == "systemd"
+      || (t["managedBy"] == "systemd"
+        && (nginx || ["caddy", "apache", "haproxy", "traefik"].contains(k)))
+    {
       kind = "journal"
-      target = t["unit"].text
-    } else if ["docker", "compose"].contains(k) || t["managedBy"] == "docker" {
+      target = trimmed(t["unit"])
+    } else if k == "docker" {
       kind = "docker"
-      target = t["containerId"].text.isEmpty ? t["containerName"].text : t["containerId"].text
+      let display = trimmed(t["containerName"])
+      target = display.isEmpty ? container : display
+    } else if k == "compose" || (nginx && t["managedBy"] == "docker" && !container.isEmpty) {
+      kind = "docker"
+      target = k == "nginx_site" || name.isEmpty ? container : name
     } else if k == "k8s" && t["resourceKind"].text.lowercased() == "pod" {
       kind = "k8s"
-      target = t["resourceName"].text
+      target = trimmed(t["resourceName"])
     } else {
       return nil
     }
-    if target.isEmpty { return nil }
+    if target.isEmpty || target.hasPrefix("-") { return nil }
   }
 }
 
@@ -157,7 +176,22 @@ struct ServiceFilters: Equatable {
 @MainActor @Observable
 final class ServicePanel {
   let key: ServiceKey
-  var list: ServiceList
+  var list: ServiceList {
+    didSet {
+      // A refreshed list can reuse an ID for a different container or connection.
+      for old in oldValue.items where !list.items.contains(old) {
+        let id = old.serviceKey
+        checked[id] = nil
+        results[id] = nil
+        details[id] = nil
+        requests[id] = nil
+      }
+      if let selectedID, !list.items.contains(where: { $0.serviceKey == selectedID }) {
+        self.selectedID = nil
+      }
+    }
+  }
+  @ObservationIgnored private var requests = [String: UUID]()
   var cardFilters = ServiceFilters()
   var inspectorFilters = ServiceFilters()
   var listRevision = 0
@@ -206,8 +240,9 @@ final class ServicePanel {
       && (item["workspaceId"].text.isEmpty || item["workspaceId"].text == key.owner)
   }
   func enabled(_ action: String, _ item: JSON, _ store: Workspace) -> Bool {
-    if action == "verify" { return canVerify(item, store) }
-    guard live(item, store) else { return false }
+    if action == "verify" { return list.items.contains(item) && canVerify(item, store) }
+    guard list.items.contains(item), live(item, store) else { return false }
+    if action == "restart" && value(item)["target"]["kind"] == "unknown" { return false }
     let spec = value(item)["actions"].list.first { $0["action"].text == action }
     if store.permission == "readonly"
       && (["stop", "restart", "start", "reload"].contains(action) || spec?["mutating"].flag == true)
@@ -223,9 +258,8 @@ final class ServicePanel {
     store.appendDraft("请只读检查服务「" + name + "」的运行方式、配置文件、监听端口和日志位置，并更新服务卡片。不要修改配置或运行状态。")
   }
   func openFile(_ path: String, original: JSON, store: Workspace) {
-    let item = value(original)
     guard list.items.contains(original), live(original, store), let session = store.session,
-      ServiceFacts(item).paths.contains(path) || item.directServiceConfig == path
+      facts(original).links.contains(path)
     else { return }
     store.serviceConfig = (key.owner, session, path)
     store.inspect(.files)
@@ -248,9 +282,8 @@ final class ServicePanel {
       openFile(path, original: original, store: store)
       return
     }
-    if action == "view_logs", let source = ServiceLog(service, session: session) {
-      store.serviceLog = source
-      store.inspect(.logs)
+    if action == "view_logs" {
+      openLogs(original, store: store)
       return
     }
     if ["detail", "view_config"].contains(action),
@@ -275,11 +308,19 @@ final class ServicePanel {
       execution: reading || action == "verify" ? (receipt?.execution ?? "") : "",
       verification: reading ? (receipt?.verification ?? "") : "")
 
+    let request = UUID()
+    requests[id] = request
     Task { @MainActor in
-      defer { results[id]?.busy = false }
+      defer {
+        if requests[id] == request {
+          results[id]?.busy = false
+          requests[id] = nil
+        }
+      }
       do {
         @MainActor func matches() -> Bool {
-          store.selectedChatMatches(key) && store.session == session && store.permission == mode
+          requests[id] == request && store.selectedChatMatches(key) && store.session == session
+            && store.permission == mode
             && store.server?.id == service["serverId"].text && value(original) == service
         }
         @MainActor func checkBinding() throws {
@@ -290,7 +331,9 @@ final class ServicePanel {
           let detail = try await store.runtime.call(
             "extreme_service_detail", ["request": .object(args)])
           try checkBinding()
-          guard detail["sessionId"].text == session, detail["serviceId"] == service["serviceId"]
+          guard detail["sessionId"].text == session, detail["serviceId"] == service["serviceId"],
+            detail["serverId"].text.isEmpty || detail["serverId"] == service["serverId"],
+            detail["workspaceId"].text.isEmpty || detail["workspaceId"].text == key.owner
           else {
             throw WorkError("该详情与当前服务不匹配，请重新核验。")
           }
@@ -335,6 +378,7 @@ final class ServicePanel {
           results[id]?.phase = approved ? (action == "restart" ? "重启中…" : "执行中…") : "正在拒绝…"
           let response = try await store.runtime.call(
             "extreme_service_action_execute", ["request": .object(execution)])
+          guard requests[id] == request else { return }
           let state = response["state"].text
           let status =
             ["succeeded": "已执行", "unverified": "结果待核实", "denied": "已拒绝", "failed": "执行失败"][state]
@@ -358,6 +402,7 @@ final class ServicePanel {
         results[id]?.verification = "状态核查 · " + item["statusText"].text
         results[id]?.phase = ""
       } catch {
+        guard requests[id] == request else { return }
         results[id]?.error =
           (reading ? "详情读取失败 · " : results[id]?.execution.isEmpty == false ? "状态核查未完成 · " : "")
           + error.localizedDescription

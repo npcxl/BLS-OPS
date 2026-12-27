@@ -3,9 +3,8 @@ import SwiftUI
 struct Services: View {
   let store: Workspace
   let session: String
-  @State var monitor: JSON = .null
   @State var docker: JSON = .null
-  @State private var monitorFailure = ""
+  @State private var dockerFailure = ""
   var cards: [ServiceList] {
     store.inspectedTurn?.serviceCards ?? []
   }
@@ -28,28 +27,13 @@ struct Services: View {
         }
       }
       Section {
-        if !monitorFailure.isEmpty {
-          Text(monitorFailure).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-        if monitor["supported"].flag {
-          MonitorOverview(snapshot: monitor).listRowSeparator(.hidden)
-        } else if monitor == .null {
-          if monitorFailure.isEmpty {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-          }
-        } else {
-          Text(monitor["unsupported_reason"].text).foregroundStyle(.secondary)
-            .multilineTextAlignment(.center).frame(maxWidth: .infinity)
-        }
-      } header: {
-        HStack {
-          Text("系统监控")
-          Spacer()
-          Button("刷新", systemImage: "arrow.clockwise") { store.perform { try await refresh() } }
-            .labelStyle(.iconOnly).buttonStyle(.borderless).help("刷新系统监控和 Docker")
-        }
+        WorkMonitorView(store: store, monitor: store.monitor(for: session)).listRowSeparator(
+          .hidden)
       }
       Section("Docker") {
+        if !dockerFailure.isEmpty {
+          Text(dockerFailure).foregroundStyle(.secondary).textSelection(.enabled)
+        }
         if !docker["available"].flag && !docker["unavailable_reason"].text.isEmpty {
           Text(docker["unavailable_reason"].text).multilineTextAlignment(.center)
             .foregroundStyle(.secondary).frame(maxWidth: .infinity)
@@ -68,7 +52,7 @@ struct Services: View {
       .task {
         while !Task.isCancelled {
           do { try await refresh() } catch is CancellationError { return } catch {
-            if !Task.isCancelled { monitorFailure = error.localizedDescription }
+            if !Task.isCancelled { dockerFailure = error.localizedDescription }
           }
           try? await Task.sleep(for: .seconds(10))
         }
@@ -76,10 +60,8 @@ struct Services: View {
   }
   func refresh() async throws {
     let args: Args = ["sessionId": .string(session)]
-    monitor = try await store.runtime.call("monitor_snapshot", args)
-    try Task.checkCancellation()
     docker = try await store.runtime.call("docker_snapshot", args)
-    monitorFailure = ""
+    dockerFailure = ""
   }
 }
 
@@ -90,7 +72,7 @@ struct MonitorOverview: View {
   @State private var expanded = false
   var root: JSON? { snapshot["disks"].list.first { $0["mount_point"] == "/" } }
   var mounts: [JSON] { snapshot["disks"].list.filter { $0["mount_point"] != "/" } }
-  static func usage(_ value: JSON) -> Double? {
+  nonisolated static func usage(_ value: JSON) -> Double? {
     guard let number = Double(value["usage_percent"].text), number.isFinite, number >= 0 else {
       return nil
     }
@@ -260,6 +242,8 @@ struct ServiceInspector: View {
     let info = ServiceFacts(value)
     let details = panel.details[key] ?? .null
     let status = details["status"].text.isEmpty ? value : details
+    let facts = panel.facts(original)
+    let logSource = panel.logSource(original, store: store)
     return VStack(alignment: .leading, spacing: 12) {
       VStack(alignment: .leading, spacing: 10) {
         Label(value["name"].text, systemImage: "server.rack")
@@ -317,7 +301,7 @@ struct ServiceInspector: View {
                 !panel.enabled("detail", original, store) || panel.results[key]?.busy == true)
           }.controlSize(.small)
           let specs = value["actions"].list.filter {
-            ["start", "stop", "restart", "reload", "test_config", "view_logs"].contains(
+            ["start", "stop", "restart", "reload", "test_config"].contains(
               $0["action"].text)
           }
           LazyVGrid(
@@ -326,6 +310,12 @@ struct ServiceInspector: View {
           ) {
             ForEach(specs.indices, id: \.self) { i in
               ServiceActionButton(store: store, panel: panel, original: original, spec: specs[i])
+            }
+            if logSource != nil {
+              Button("实时日志", systemImage: "text.alignleft") {
+                panel.openLogs(original, store: store)
+              }
+              .accessibilityIdentifier("service.openLogs")
             }
             if value["target"]["kind"] == "unknown" {
               Button("检查", systemImage: "magnifyingglass") { panel.requestCheck(original, store) }
@@ -347,41 +337,19 @@ struct ServiceInspector: View {
           }
         }
         inspectorRow("监听端口") {
-          Text(info.ports.isEmpty ? "未获取" : info.ports.joined(separator: ", "))
+          Text(facts.ports.isEmpty ? "未获取" : facts.ports.joined(separator: ", "))
             .font(.callout.monospaced())
         }
-        if info.paths.isEmpty { inspectorRow("配置文件") { Text("未获取").font(.callout) } }
-        ForEach(info.paths, id: \.self) { path in
+        if facts.paths.isEmpty { inspectorRow("配置文件") { Text("未获取").font(.callout) } }
+        ForEach(facts.paths, id: \.self) { path in
           inspectorRow("配置文件") {
-            HStack(spacing: 4) {
-              Text(path)
-                .font(.caption.monospaced())
-                .lineLimit(2)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-              Spacer(minLength: 4)
-              if panel.live(original, store), let session = store.session {
-                Button("打开所在目录", systemImage: "folder") {
-                  guard store.session == session, panel.live(original, store) else { return }
-                  store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
-                  store.inspect(.files)
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
-                .foregroundStyle(.secondary)
-                .help("打开所在目录")
-              }
-              Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
-                .foregroundStyle(.secondary)
-                .help("复制路径")
-            }
+            DetailPath(store: store, panel: panel, original: original, path: path)
           }
         }
+        inspectorRow("实时日志") { Text(logSource == nil ? "未获取" : "可查看").font(.callout) }
       }
       inspectorRow("验证来源") {
-        Text(info.sources.isEmpty ? "未获取" : info.sources.joined(separator: " · "))
+        Text(facts.evidence.isEmpty ? "未获取" : facts.evidence.joined(separator: " · "))
           .font(.callout).foregroundStyle(.secondary)
       }
       if details != .null {
@@ -389,46 +357,47 @@ struct ServiceInspector: View {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(details["sections"].list.indices, id: \.self) { i in
             let section = details["sections"].list[i]
-            DisclosureGroup(section["title"].text) {
+            ServiceDetailSection(
+              title: section["title"].text,
+              initiallyOpen:
+                section["kind"] == "mounts"
+                || (section["kind"] == "config-files" && facts.configs.count == 1)
+            ) {
               VStack(alignment: .leading, spacing: 6) {
                 ForEach(section["fields"].list.indices, id: \.self) { j in
                   let field = section["fields"].list[j]
                   inspectorRow(field["label"].text) {
-                    Text(field["value"].text).font(.callout).textSelection(.enabled)
+                    if let path = ServiceDetailFacts.source(
+                      field, section: section["kind"].text, kind: facts.kind)
+                    {
+                      VStack(alignment: .leading, spacing: 4) {
+                        DetailPath(store: store, panel: panel, original: original, path: path)
+                        if section["kind"] == "mounts" {
+                          Text(String(field["value"].text.dropFirst(path.count))).font(
+                            .callout.monospaced())
+                        }
+                      }
+                    } else {
+                      Text(field["value"].text).font(.callout).textSelection(.enabled)
+                    }
                   }
                 }
                 ForEach(section["items"].list.indices, id: \.self) { k in
                   let config = section["items"].list[k]
                   VStack(alignment: .leading, spacing: 5) {
                     let path = config["path"].text
-                    HStack {
-                      Text(path).font(.caption.monospaced()).textSelection(.enabled)
-                      Spacer()
-                      if path.hasPrefix("/"), config["state"] != "unavailable",
-                        panel.live(original, store), let session = store.session
-                      {
-                        Button("打开所在目录", systemImage: "folder") {
-                          guard store.session == session, panel.live(original, store) else {
-                            return
-                          }
-                          store.remoteFolder = (
-                            session, (path as NSString).deletingLastPathComponent
-                          )
-                          store.inspect(.files)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
-                        .help("打开所在目录")
-                      }
-                      Button("复制路径", systemImage: "doc.on.doc") { store.copyInChat(path) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(WorkHoverIconButtonStyle(width: 22, height: 22))
-                        .help("复制路径")
+                    DetailPath(store: store, panel: panel, original: original, path: path)
+                    if config["state"] == "unavailable" {
+                      Text("不可用").foregroundStyle(.secondary)
+                    } else if config["state"] == "unread" {
+                      Text("未读取").foregroundStyle(.secondary)
                     }
                     if !config["source"].text.isEmpty {
                       Text(config["source"].text).font(.caption).foregroundStyle(.secondary)
                     }
-                    if config["readable"].flag && !config["content"].text.isEmpty {
+                    if config["state"] != "unavailable", config["readable"].flag,
+                      !config["content"].text.isEmpty
+                    {
                       HStack {
                         if config["redacted"].flag {
                           Text("已脱敏").font(.caption).foregroundStyle(.secondary)

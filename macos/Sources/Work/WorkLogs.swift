@@ -16,13 +16,12 @@ struct WorkLogBuffer {
       String(decoding: payload.last == 13 ? payload.dropLast() : payload, as: UTF8.self)
     }
     var start = data.startIndex
-    func storeLine(_ value: String) -> Int { value.utf8.count }
     for i in data.indices where data[i] == 10 {
       if !skipping && partial.count + (i - start) <= Self.budget {
         partial.append(data[start..<i])
         let value = emit(partial)
         lines.append(value)
-        bytes += storeLine(value)
+        bytes += value.utf8.count
         added += 1
       } else {
         dropped += 1

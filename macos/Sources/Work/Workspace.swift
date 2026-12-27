@@ -43,6 +43,9 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var snapshots = [String: AgentSnapshot]()
   var sessions = [String: String]() {
     didSet {
+      let active = Set(sessions.values)
+      monitors = monitors.filter { active.contains($0.value.session) }
+      if let pending = serviceConfig, !active.contains(pending.session) { serviceConfig = nil }
       for (key, log) in logSessions where sessions[log.server] != log.session {
         log.stop()
         logSessions[key] = nil
@@ -50,7 +53,10 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     }
   }
   var serviceConfig: (owner: String, session: String, path: String)?
-  var remoteFolder: (session: String, path: String)?
+  var remoteFolder: (owner: String, session: String, path: String)?
+  @ObservationIgnored var panelRequests = [String: UUID]()
+  @ObservationIgnored var pendingPanels = [String: PendingPanel]()
+  @ObservationIgnored var livePanelSessions = [String: String]()
   var security: JSON = .null
   var jobs = [JSON]()
   var section = 0
@@ -70,6 +76,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
   var outputMode = Set<String>()
   var fileFolders = [String: String]()
   @ObservationIgnored var shells = [String: ShellSession]()
+  @ObservationIgnored var monitors = [String: WorkMonitor]()
   @ObservationIgnored var logSessions = [String: LogSession]()
   var lastTab = [String: InspectorTab]()
   var paneVisibility = [String: Bool]()
@@ -364,6 +371,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
     filter = ""
     page = .chat
     search = false
+    consumePanel()
     if ready, chat?.database == nil, chat?.current?.archived != true,
       let task = chat?.current?.id
     {
@@ -665,6 +673,9 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
           request["carryUsage"] = turn.usage?["cumulative"]
           if turn.planSteps.isEmpty { request["plan"] = nil }
         }
+        self.panelRequests[row.id] = nil
+        self.pendingPanels[row.id] = nil
+        self.livePanelSessions[turn.id] = session
         self.launching.insert(turn.id)
         self.snapshots.removeValue(forKey: turn.id)
         self.running.insert(turn.id)
@@ -683,6 +694,7 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
           self.launching.remove(turn.id)
           await self.sync(turn.id)
         } catch {
+          self.livePanelSessions[turn.id] = nil
           self.running.remove(turn.id)
           if !resume {
             self.edit(row.id) {
@@ -860,6 +872,11 @@ enum SidebarFilter: String, CaseIterable, Identifiable {
       turn.finished = s.updatedAt
       running.remove(turn.id)
       turn.answer = s.error ?? (s.content.isEmpty ? turn.answer : s.content)
+      if s.status == "success" { turn.answer = PanelRequest.strip(turn.answer) }
+      if let session = livePanelSessions.removeValue(forKey: turn.id), session == s.sessionId,
+        s.status == "success", s.error == nil, let action = PanelRequest.parse(s.content) {
+        resolvePanel(action, for: chats[i], task: turn.id, session: session)
+      }
       let prefix = (turn.preceding ?? []).map(\.text).joined()
       if !prefix.isEmpty && turn.answer.hasPrefix(prefix) {
         turn.answer = String(turn.answer.dropFirst(prefix.count))

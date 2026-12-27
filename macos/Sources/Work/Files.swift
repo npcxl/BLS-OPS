@@ -57,11 +57,15 @@ struct RemoteFiles: View {
     .sheet(item: $previewData) { item in
       RemoteFilePreviewSheet(store: store, data: item)
     }
+    .onChange(of: store.remoteFolder?.path) { _, _ in
+      if let target = takeFolder() { load(target) }
+    }
     .onChange(of: store.serviceConfig?.path) { _, _ in
       if let path = takeConfig() { openConfig(path) }
     }
     .task {
       let requested = takeConfig()
+      let folder = takeFolder()
       let initial = requestID
       do {
         let root = try await store.runtime.call("sftp_open", ["sessionId": .string(session)])
@@ -70,18 +74,20 @@ struct RemoteFiles: View {
           openConfig(requested)
           return
         }
-        if scope == store.selected, let target = store.remoteFolder, target.session == session {
-          store.remoteFolder = nil
-          load(target.path)
-        } else {
-          load(store.fileFolders[scope] ?? root.text)
-        }
+        load(folder ?? store.fileFolders[scope] ?? root.text)
       } catch {
         if !Task.isCancelled && initial == requestID { store.error = error.localizedDescription }
       }
     }
   }
   // Consume the request before opening SFTP so a failed connection cannot replay it later.
+  private func takeFolder() -> String? {
+    guard let target = store.remoteFolder, target.owner == scope, target.session == session,
+      store.selectedTab == .files, store.session == session, store.toolScope == scope
+    else { return nil }
+    store.remoteFolder = nil
+    return target.path
+  }
   private func takeConfig() -> String? {
     guard let target = store.serviceConfig, target.owner == scope, target.session == session,
       store.selectedTab == .files, store.session == session, store.toolScope == scope
@@ -100,8 +106,20 @@ struct RemoteFiles: View {
     busy = true
     store.perform {
       defer { if requestID == id { busy = false } }
+      var target = folder
+      var preview = preview
+      if let path = preview {
+        let entry = try await store.runtime.call("sftp_stat",
+          ["sessionId": .string(session), "path": .string(path)]).decode(RemoteFile.self)
+        guard requestID == id, store.session == session, store.toolScope == scope,
+          store.selectedTab == .files else { return }
+        if entry.folder {
+          target = path
+          preview = nil
+        }
+      }
       let data = try await store.runtime.call(
-        "sftp_list_dir", ["sessionId": .string(session), "path": .string(folder)])
+        "sftp_list_dir", ["sessionId": .string(session), "path": .string(target)])
       guard requestID == id, store.session == session, store.toolScope == scope,
         store.selectedTab == .files else { return }
       files = try data["entries"].decode([RemoteFile].self)

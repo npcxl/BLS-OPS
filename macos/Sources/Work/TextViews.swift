@@ -102,7 +102,7 @@ struct Transcript: NSViewRepresentable {
         let raw = String(key.dropFirst("work:file-".count))
         let path = raw.components(separatedBy: "#L").first?.components(separatedBy: ":").first ?? raw
         if let store, let session = store.session, path.hasPrefix("/") {
-          store.remoteFolder = (session, (path as NSString).deletingLastPathComponent)
+          store.remoteFolder = (store.selected, session, (path as NSString).deletingLastPathComponent)
           store.inspect(.files)
         } else {
           copyText(path)

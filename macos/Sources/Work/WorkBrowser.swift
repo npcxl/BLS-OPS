@@ -5,7 +5,7 @@ enum WorkAddress {
   static func allowed(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
       let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
-      url.port.map { (0...65535).contains($0) } ?? true
+      url.port.map({ (0...65535).contains($0) }) ?? true
     else { return false }
     return true
   }

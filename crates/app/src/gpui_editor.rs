@@ -1,6 +1,7 @@
 //! Session-scoped remote file tabs. Text remains in memory. A review always
 //! captures the exact bytes and version which will be submitted to SFTP.
 mod changes;
+mod dialog;
 mod view;
 use crate::{gpui_app::DesktopApp, gpui_inspector::FilePreview};
 use gpui::{AppContext, Context, Entity, Window};
@@ -107,6 +108,17 @@ impl EditorBook {
             .get(&target)
             .is_some_and(|id| self.tabs.iter().any(|t| t.id == *id && t.target == target))
     }
+    pub(crate) fn editing_path(&self, server: ServerId, path: &str) -> bool {
+        self.tabs.iter().any(|tab| {
+            tab.target.1 == server
+                && (tab.base.path == path
+                    || tab
+                        .base
+                        .path
+                        .strip_prefix(path)
+                        .is_some_and(|tail| tail.starts_with('/')))
+        })
+    }
     pub fn has_drafts(&self, session: Option<SessionId>, server: Option<ServerId>) -> bool {
         self.tabs.iter().any(|tab| {
             (tab.busy || tab.dirty)
@@ -206,6 +218,9 @@ impl DesktopApp {
         else {
             return;
         };
+        if files.target != Some(target) || self.file_target() != Some(target) || file.binary {
+            return;
+        }
         let Some(text) = file.content.as_deref() else {
             return;
         };
@@ -217,7 +232,7 @@ impl DesktopApp {
         }
         let p = self.palette();
         let book = &mut self.workspace.editors;
-        let (id, input) = if let Some(tab) = book
+        let id = if let Some(tab) = book
             .tabs
             .iter_mut()
             .find(|t| t.target == target && t.base.path == file.path)
@@ -238,7 +253,7 @@ impl DesktopApp {
                 }
                 tab.error = None;
             }
-            (tab.id, tab.input.clone())
+            tab.id
         } else {
             book.serial += 1;
             let id = book.serial;
@@ -277,11 +292,10 @@ impl DesktopApp {
                 error: None,
                 backup: None,
             });
-            (id, input)
+            id
         };
         book.active.insert(target, id);
         self.workspace.files.preview = None;
-        window.focus(&input.read(cx).focus_handle_clone(), cx);
         cx.notify();
     }
 

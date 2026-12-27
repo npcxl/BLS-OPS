@@ -7897,6 +7897,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "log",
+ "markdown",
  "serde",
  "unicode-segmentation",
 ]

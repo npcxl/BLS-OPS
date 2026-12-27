@@ -345,6 +345,7 @@ impl ServerService {
 
 /// Agent executor bound to exactly one persistent server id.
 pub struct ServerToolExecutor {
+    pub(crate) hints: String,
     pub gate: Option<crate::approval::Gate>,
     /// Shared server backend.
     pub service: ServerService,
@@ -406,7 +407,7 @@ impl ToolExecutor for ServerToolExecutor {
     fn environment_summary(&self) -> String {
         match self.service.store.get_server(self.server_id) {
             Ok(Some(record)) => format!(
-                "绑定服务器 ID={} 名称={} 地址={}@{}:{} 凭据类型={} 跳板机={}；实时连接状态请调用 server_info 查询。",
+                "绑定服务器 ID={} 名称={} 地址={}@{}:{} 凭据类型={} 跳板机={}；实时连接状态请调用 server_info 查询。{}",
                 record.id,
                 record.name,
                 record.username,
@@ -416,7 +417,8 @@ impl ToolExecutor for ServerToolExecutor {
                 record
                     .proxy_jump_id
                     .map(|id| id.to_string())
-                    .unwrap_or_else(|| "无".to_owned())
+                    .unwrap_or_else(|| "无".to_owned()),
+                self.hints
             ),
             _ => format!("绑定服务器 ID={}（本地记录不存在）", self.server_id),
         }

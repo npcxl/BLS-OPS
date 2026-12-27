@@ -152,7 +152,7 @@ mod tests {
             pending: true,
             generation: 4,
             page: 2,
-            request: Some((Some("/var".into()), false)),
+            request: Some((Some("/var".into()), ReadMode::Folder)),
             reader: Some(task.abort_handle()),
             ..Default::default()
         };
@@ -162,4 +162,125 @@ mod tests {
         assert_eq!(state.page, 2);
         assert!(task.await.unwrap_err().is_cancelled());
     }
+}
+
+impl FilesState {
+    pub(super) fn reveal_progress(&mut self, generation: u64) -> bool {
+        if self.generation != generation || !self.pending || self.request.is_none() {
+            return false;
+        }
+        self.show_progress = true;
+        true
+    }
+}
+
+impl DesktopApp {
+    // Position independently of both scroll containers. Only the indicator
+    // consumes clicks, so a different selection can supersede a slow read.
+    pub(crate) fn file_loader(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let state = &self.workspace.files;
+        if self.aux_tab != AuxTab::Files || !state.pending || !state.show_progress {
+            return None;
+        }
+        let target = self.file_target()?;
+        if state.target != Some(target) {
+            return None;
+        }
+        let (path, mode) = state.request.as_ref()?;
+        let path = path.as_deref().unwrap_or("~");
+        let generation = state.generation;
+        let p = self.palette();
+        let l = self.lang();
+        let label = if *mode == ReadMode::Locate {
+            l.pick("正在定位", "Locating")
+        } else if mode.reads_file() {
+            l.pick("正在打开文件", "Opening file")
+        } else if state.folder.as_ref().is_some_and(|f| f.path() == path) {
+            l.pick("正在刷新", "Refreshing")
+        } else {
+            l.pick("正在打开目录", "Opening folder")
+        };
+        let name = path
+            .rsplit('/')
+            .next()
+            .filter(|v| !v.is_empty())
+            .unwrap_or(path);
+        Some(
+            div()
+                .absolute()
+                .top(px(46.))
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("files-loading")
+                        .occlude()
+                        .max_w(gpui::relative(1.))
+                        .min_w(px(0.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded_lg()
+                        .shadow_md()
+                        .border_1()
+                        .border_color(p.line)
+                        .bg(p.content)
+                        .pl(px(12.))
+                        .pr(px(5.))
+                        .py(px(6.))
+                        .text_size(p.text(12.))
+                        .text_color(p.fg_muted)
+                        .tooltip(crate::gpui_chrome::hint(&p, path))
+                        .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
+                        .child(div().flex_none().child(label))
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_color(p.fg)
+                                .child(name.to_owned()),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("cancel-files-read")
+                                .child(l.pick("取消", "Cancel"))
+                                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                    if a.file_target() == Some(target)
+                                        && a.workspace.files.generation == generation
+                                        && a.workspace.files.pending
+                                    {
+                                        a.workspace.files.stop_read();
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                ),
+        )
+    }
+}
+
+#[test]
+fn progress_timer_never_resurrects_a_finished_or_superseded_read() {
+    let mut f = FilesState {
+        generation: 3,
+        page: 4,
+        pending: true,
+        request: Some((Some("/tmp/a".into()), ReadMode::Preview)),
+        ..Default::default()
+    };
+    let scroll = f.scroll_key();
+    assert!(!f.show_progress);
+    assert!(!f.reveal_progress(2));
+    f.pending = false;
+    assert!(!f.reveal_progress(3));
+    f.pending = true;
+    assert!(f.reveal_progress(3));
+    f.stop_read();
+    assert!(!f.show_progress && !f.reveal_progress(3));
+    assert_eq!(f.scroll_key(), scroll);
 }

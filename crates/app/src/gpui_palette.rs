@@ -2,6 +2,7 @@
 
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, ClickEvent, Context, FontWeight};
+use std::time::Instant;
 
 use rust_ops_ui::theme::shortcut_label;
 use rust_ops_ui::widgets::kbd;
@@ -11,13 +12,24 @@ use crate::gpui_commands::{filter_commands, CommandAction};
 use rust_ops_ui::icons::Icon;
 use rust_ops_ui::widgets::icon_button;
 
+const SEARCH_WIDTH: f32 = 448.;
+
 fn search_width(viewport: f32, active: bool) -> f32 {
     let max = (viewport - 704.).max(160.);
     if active {
-        max.min(564.)
+        max.min(SEARCH_WIDTH)
     } else {
-        (viewport * 0.34).clamp(220., 480.).min(max)
+        (viewport * 0.15).clamp(156., 216.).min(max)
     }
+}
+
+fn expansion(open: bool, transition: Option<(Instant, f32)>, now: Instant) -> f32 {
+    let end = if open { 1. } else { 0. };
+    let Some((started, from)) = transition else {
+        return end;
+    };
+    let t = (now.saturating_duration_since(started).as_secs_f32() / 0.18).min(1.);
+    end + (from - end) * (1. - t).powi(3)
 }
 
 fn command_icon(action: &CommandAction, lang: rust_ops_ui::theme::Language) -> Icon {
@@ -42,11 +54,30 @@ fn command_icon(action: &CommandAction, lang: rust_ops_ui::theme::Language) -> I
 const VISIBLE_ROWS: usize = 7;
 
 impl DesktopApp {
+    pub(crate) fn set_search_open(&mut self, open: bool, cx: &Context<Self>) {
+        if self.palette_open != open {
+            let now = Instant::now();
+            let from = expansion(self.palette_open, self.palette_transition, now);
+            self.palette_transition = (!cx.reduce_motion()).then_some((now, from));
+            self.palette_open = open;
+        }
+    }
+
     pub(crate) fn title_search(&self, window: &gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let viewport = f32::from(window.viewport_size().width);
-        let width = search_width(viewport, self.palette_open);
+        let resting = search_width(viewport, false);
+        let end = if self.palette_open { 1. } else { 0. };
+        let t = if cx.reduce_motion() {
+            end
+        } else {
+            expansion(self.palette_open, self.palette_transition, Instant::now())
+        };
+        if t != end {
+            window.request_animation_frame();
+        }
+        let width = resting + (search_width(viewport, true) - resting) * t;
         let label = l.pick(
             "搜索命令、会话或服务器",
             "Search commands, chats or servers",
@@ -56,21 +87,29 @@ impl DesktopApp {
             // Keep the native caption drag hitbox behind the whole field out of hit testing.
             .occlude()
             .absolute()
-            .left(px((viewport - width).round() / 2.))
-            .top(px(8.))
+            .left(px(((viewport - width) / 2.).round()))
+            .top(px(10. - 2. * t))
             .w(px(width))
-            .h(px(32.))
-            .px(px(11.))
-            .rounded(px(5.))
+            .h(px(28. + 4. * t))
+            .px(px(10.))
+            .rounded(px(9. - 3. * t))
             .flex()
             .items_center()
-            .gap(px(10.))
-            .bg(p.surface1)
+            .gap(px(7.))
+            .bg(if self.palette_open {
+                p.surface1
+            } else {
+                p.fg.opacity(0.065)
+            })
             .border_1()
-            .border_color(p.line)
-            .text_size(p.text(13.))
+            .border_color(if self.palette_open {
+                p.line
+            } else {
+                p.fg.opacity(0.)
+            })
+            .text_size(p.text(12.5))
             .text_color(p.fg_muted)
-            .cursor_text()
+            .when(self.palette_open, |d| d.cursor_text())
             .aria_label(label)
             .child(Icon::Search.symbol(
                 14.,
@@ -110,9 +149,18 @@ impl DesktopApp {
                 .into_any_element()
         } else {
             field
-                .hover(move |s| s.border_color(p.line_strong))
-                .child(div().min_w(px(0.)).flex_1().truncate().child(label))
-                .when(width > 350., |b| {
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.fg.opacity(0.105)).text_color(p.fg))
+                .active(move |s| s.bg(p.fg.opacity(0.14)))
+                .tooltip(crate::gpui_chrome::hint(&p, label))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
+                        .child(l.pick("搜索", "Search")),
+                )
+                .when(resting >= 188., |b| {
                     b.child(
                         div()
                             .flex_none()
@@ -236,10 +284,17 @@ impl DesktopApp {
                 .collect()
         };
 
-        let width = search_width(viewport, true).max(488.).min(viewport - 24.);
+        let width = SEARCH_WIDTH.min(viewport - 24.);
+        let t = if cx.reduce_motion() {
+            1.
+        } else {
+            expansion(true, self.palette_transition, Instant::now())
+        };
         let panel =
             div()
                 .relative()
+                .top(px(-5. * (1. - t)))
+                .opacity(0.55 + 0.45 * t)
                 .occlude()
                 .w(px(width))
                 .flex()
@@ -316,12 +371,32 @@ impl DesktopApp {
 
 #[cfg(test)]
 mod tests {
-    use super::search_width;
+    use super::*;
+    #[test]
+    fn search_reverses_smoothly_and_settles() {
+        let start = Instant::now();
+        let middle = start + std::time::Duration::from_millis(70);
+        let t = expansion(true, Some((start, 0.)), middle);
+        assert!(t > 0. && t < 1.);
+        assert_eq!(expansion(false, Some((middle, t)), middle), t);
+        assert_eq!(
+            expansion(
+                false,
+                Some((middle, t)),
+                middle + std::time::Duration::from_millis(190)
+            ),
+            0.
+        );
+        assert_eq!(expansion(true, None, start), 1.);
+        assert_eq!(expansion(false, None, start), 0.);
+    }
     #[test]
     fn centered_search_reserves_space_for_window_controls() {
         for width in [980., 1080., 1280., 1440., 1920.] {
             let active = search_width(width, true);
-            assert!(active >= search_width(width, false));
+            assert!(active > search_width(width, false));
+            assert!(search_width(width, false) <= 216.);
+            assert!(active <= 448.);
             assert!((width - active) * 0.5 >= 352.);
         }
     }

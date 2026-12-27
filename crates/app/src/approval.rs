@@ -23,6 +23,28 @@ struct Request {
     reason: String,
     reply: oneshot::Sender<bool>,
 }
+impl Request {
+    fn live(&self) -> bool {
+        !self.reply.is_closed() && self.expires > std::time::Instant::now()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Approved,
+    Declined,
+    Stale,
+}
+fn decision(approve: bool, active: bool, stopping: bool, live: bool) -> Decision {
+    if !active || stopping || !live {
+        Decision::Stale
+    } else if approve {
+        Decision::Approved
+    } else {
+        Decision::Declined
+    }
+}
+
 #[derive(Clone)]
 pub struct Gate {
     tx: async_channel::Sender<Request>,
@@ -69,7 +91,7 @@ impl Gate {
 pub struct Inbox {
     tx: async_channel::Sender<Request>,
     pending: Vec<Request>,
-    receipt: Option<(SessionId, ServerId, ToolCallId, bool)>,
+    receipt: Option<(SessionId, ServerId, ToolCallId, Decision)>,
     modes: HashMap<(SessionId, ServerId), PermissionMode>,
 }
 impl Inbox {
@@ -79,20 +101,18 @@ impl Inbox {
             while let Ok(request) = rx.recv().await {
                 if weak
                     .update(cx, |app, cx| {
-                        if request.reply.is_closed() {
+                        if !request.live() {
                             return;
                         }
                         let inbox = &mut app.workspace.native.approvals;
-                        inbox.pending.retain(|r| !r.reply.is_closed());
+                        inbox.pending.retain(Request::live);
                         let id = request.id;
                         inbox.pending.push(request);
                         cx.spawn(async move |weak, cx| loop {
                             cx.background_executor().timer(Duration::from_secs(1)).await;
                             let active = weak.update(cx, |app, cx| {
                                 let inbox = &mut app.workspace.native.approvals;
-                                inbox.pending.retain(|r| {
-                                    !r.reply.is_closed() && r.expires > std::time::Instant::now()
-                                });
+                                inbox.pending.retain(|r| r.live());
                                 let pending = inbox.pending.iter().any(|r| r.id == id);
                                 cx.notify();
                                 pending
@@ -129,9 +149,7 @@ impl Inbox {
         }
     }
     pub fn waiting(&self, id: SessionId) -> bool {
-        self.pending.iter().any(|r| {
-            r.session == id && !r.reply.is_closed() && r.expires > std::time::Instant::now()
-        })
+        self.pending.iter().any(|r| r.session == id && r.live())
     }
     pub fn invalidate(&mut self, id: ServerId) {
         self.pending.retain(|r| r.server != id);
@@ -140,9 +158,12 @@ impl Inbox {
 }
 impl DesktopApp {
     pub fn access(&self) -> PermissionMode {
+        self.access_for(self.selected_server)
+    }
+    pub(crate) fn access_for(&self, server: Option<ServerId>) -> PermissionMode {
         self.chat
             .current_session
-            .zip(self.selected_server)
+            .zip(server)
             .and_then(|key| self.workspace.native.approvals.modes.get(&key).copied())
             .unwrap_or(PermissionMode::ReadOnly)
     }
@@ -296,7 +317,7 @@ impl DesktopApp {
                     .approvals
                     .pending
                     .iter()
-                    .any(|r| (r.session, r.server) == key && !r.reply.is_closed())
+                    .any(|r| (r.session, r.server) == key && r.live())
             })
     }
     pub(crate) fn approval_for(&self, step: ToolCallId) -> bool {
@@ -309,7 +330,7 @@ impl DesktopApp {
                     .approvals
                     .pending
                     .iter()
-                    .any(|r| r.id == step && (r.session, r.server) == key && !r.reply.is_closed())
+                    .any(|r| r.id == step && (r.session, r.server) == key && r.live())
             })
     }
 
@@ -326,25 +347,26 @@ impl DesktopApp {
         {
             return;
         }
-        let still_active = a.chat.active_in_current()
-            && a.chat.messages.last().is_some_and(|m| {
-                m.streaming
-                    && m.steps.iter().any(|s| {
-                        s.step_id == id
-                            && s.status == rust_ops_common::events::AgentToolStatus::Running
-                    })
-            })
-            && a.chat.current_session.zip(a.selected_server) == Some(key);
+        let still_active = a.chat.messages.last().is_some_and(|m| {
+            a.chat
+                .current_active()
+                .is_some_and(|active| active.message_id == m.id)
+                && m.streaming
+                && m.steps.iter().any(|s| {
+                    s.step_id == id && s.status == rust_ops_common::events::AgentToolStatus::Running
+                })
+        }) && a.chat.current_session.zip(a.selected_server) == Some(key);
+        let stopping = a.stopping_reply();
         let pending = &mut a.workspace.native.approvals.pending;
         if let Some(i) = pending
             .iter()
-            .position(|r| r.id == id && (r.session, r.server) == key && !r.reply.is_closed())
+            .position(|r| r.id == id && (r.session, r.server) == key)
         {
             let item = pending.remove(i);
-            let allowed = ok && still_active && std::time::Instant::now() < item.expires;
-            if item.reply.send(allowed).is_ok() {
+            let receipt = decision(ok, still_active, stopping, item.live());
+            if item.reply.send(receipt == Decision::Approved).is_ok() {
                 a.focus_composer(w, cx);
-                a.workspace.native.approvals.receipt = Some((key.0, key.1, id, allowed));
+                a.workspace.native.approvals.receipt = Some((key.0, key.1, id, receipt));
                 cx.spawn(async move |weak, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(720))
@@ -366,16 +388,20 @@ impl DesktopApp {
     pub fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use gpui::{Animation, AnimationExt, FontWeight};
         use rust_ops_ui::icons::Icon;
+        if self.stopping_reply() {
+            return None;
+        }
         let key = self.chat.current_session.zip(self.selected_server)?;
         let l = self.lang();
         let p = self.palette();
         let inbox = &self.workspace.native.approvals;
-        if let Some((session, server, id, ok)) = inbox
+        if let Some((session, server, id, receipt)) = inbox
             .receipt
             .filter(|(s, v, _, _)| (*s, *v) == key && !self.pending_approval())
         {
             let _ = (session, server);
-            let color = if ok { p.success } else { p.danger };
+            let ok = receipt == Decision::Approved;
+            let color = if ok { p.success } else { p.fg_muted };
             let note = div()
                 .flex()
                 .w_full()
@@ -385,10 +411,10 @@ impl DesktopApp {
                 .text_size(p.text(12.))
                 .text_color(color)
                 .child(if ok { Icon::Shield } else { Icon::Close }.tinted(14., color))
-                .child(if ok {
-                    l.pick("已允许本次操作", "Approved once")
-                } else {
-                    l.pick("已拒绝执行", "Declined")
+                .child(match receipt {
+                    Decision::Approved => l.pick("已允许本次操作", "Approved once"),
+                    Decision::Declined => l.pick("已拒绝执行", "Declined"),
+                    Decision::Stale => l.pick("确认请求已失效", "Request no longer active"),
                 });
             if cx.reduce_motion() {
                 return Some(note.into_any_element());
@@ -419,7 +445,7 @@ impl DesktopApp {
             .approvals
             .pending
             .iter()
-            .find(|r| (r.session, r.server) == key && !r.reply.is_closed())?;
+            .find(|r| (r.session, r.server) == key && r.live())?;
         let seconds = r
             .expires
             .saturating_duration_since(std::time::Instant::now())
@@ -536,6 +562,20 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_or_stopping_requests_cannot_be_approved_or_shown_as_declined() {
+        assert!(decision(true, true, false, true) == Decision::Approved);
+        assert!(decision(false, true, false, true) == Decision::Declined);
+        for (active, stopping, live) in [
+            (false, false, true),
+            (true, true, true),
+            (true, false, false),
+        ] {
+            for approve in [true, false] {
+                assert!(decision(approve, active, stopping, live) == Decision::Stale);
+            }
+        }
+    }
     #[tokio::test]
     async fn approval_is_scoped_and_consumed() {
         let (tx, rx) = async_channel::bounded(1);

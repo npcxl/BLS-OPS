@@ -34,6 +34,18 @@ impl DesktopApp {
         let Some((page, body, publish)) = draft(text) else {
             return false;
         };
+        let mut attached = None;
+        if publish && body.is_empty() {
+            if let Some(id) = self.chat.current_session {
+                match self.schedule_attachment(id) {
+                    Ok(path) => attached = path.map(str::to_owned),
+                    Err(e) => {
+                        self.notify_error(e);
+                        return true;
+                    }
+                }
+            }
+        }
         self.workspace.native.page = Some(page);
         self.job_form(page, None, w, cx);
         let jobs = &mut self.workspace.native.jobs;
@@ -42,12 +54,12 @@ impl DesktopApp {
         jobs.publish = publish;
         if publish {
             let mut args = body.split_whitespace();
-            let src = args.next().unwrap_or("").to_owned();
+            let src = attached.unwrap_or_else(|| args.next().unwrap_or("").to_owned());
             let dst = args.next().unwrap_or("").to_owned();
             jobs.src.update(cx, |i, cx| i.set_text(src, w, cx));
             jobs.dst.update(cx, |i, cx| i.set_text(dst, w, cx));
             jobs.name
-                .update(cx, |i, cx| i.set_text("静态页面发布", w, cx));
+                .update(cx, |i, cx| i.set_text("定时文件发布", w, cx));
         } else if !body.is_empty() {
             jobs.prompt
                 .update(cx, |i, cx| i.set_text(body.to_owned(), w, cx));
@@ -60,12 +72,19 @@ impl DesktopApp {
         true
     }
     pub(super) fn review_publication(&mut self, mut job: Job, cx: &mut Context<Self>) {
+        let readonly = self.access_for(Some(job.server)) == PermissionMode::ReadOnly;
         let jobs = &mut self.workspace.native.jobs;
+        if readonly {
+            jobs.error =
+                Some("当前对话对目标服务器为只读，请先在该服务器对话中确认写入权限。".into());
+            cx.notify();
+            return;
+        }
         if jobs.preparing {
             return;
         }
         if job.every != 0 || job.ai {
-            jobs.error = Some("HTML 发布仅支持一次，重复间隔请填 0".to_owned());
+            jobs.error = Some("文件发布仅支持一次，重复间隔请填 0".to_owned());
             cx.notify();
             return;
         }

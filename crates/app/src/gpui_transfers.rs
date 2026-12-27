@@ -45,8 +45,13 @@ impl Transfers {
             }
         })
         .detach();
-        cx.subscribe(&rename, |_, _, _: &TextInputEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&rename, |app, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Submit) && app.workspace.files.renaming.is_some() {
+                app.submit_file_rename(cx);
+            }
+            cx.notify()
+        })
+        .detach();
         Self {
             query,
             rename,
@@ -113,6 +118,7 @@ impl DesktopApp {
         self.file_target() == Some(owner)
             && files.target == Some(owner)
             && files.generation == generation
+            && files.renaming.is_none()
             && !files.pending
             && files.folder.is_some()
     }
@@ -337,6 +343,7 @@ impl DesktopApp {
             && !files.pending
             && files.preview.is_none()
             && files.upload.is_none()
+            && files.renaming.is_none()
         {
             self.load_remote(Some(job.dir.clone()), false, cx);
         }

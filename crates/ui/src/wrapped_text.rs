@@ -36,7 +36,7 @@ impl WrappedSnapshot {
         color: Hsla,
         marked_range: Option<Range<usize>>,
         content_empty: bool,
-        editor: bool,
+        syntax: Option<&(String, theme::OpsPalette)>,
     ) -> Self {
         let mut runs = Vec::new();
         match marked_range {
@@ -61,9 +61,12 @@ impl WrappedSnapshot {
                     runs.push(run(text.len() - end, color, None));
                 }
             }
-            _ => runs.push(run(text.len(), color, None)),
+            _ => match syntax {
+                Some((lang, palette)) => runs = code_runs(&text, lang, palette, color),
+                None => runs.push(run(text.len(), color, None)),
+            },
         }
-        if editor {
+        if syntax.is_some() {
             for run in &mut runs {
                 run.font = theme::mono_font();
             }
@@ -98,7 +101,11 @@ impl WrappedSnapshot {
         }
         let total_visual_lines = total_visual_lines.max(1);
         Self {
-            limit: if editor { 18 } else { MAX_VISIBLE_LINES },
+            limit: if syntax.is_some() {
+                22
+            } else {
+                MAX_VISIBLE_LINES
+            },
             text,
             lines,
             line_starts,
@@ -192,6 +199,23 @@ impl WrappedSnapshot {
     }
 }
 
+// Keep the IME composition path above independent of syntax spans.
+fn code_runs(text: &str, lang: &str, palette: &theme::OpsPalette, color: Hsla) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    for (span, style) in crate::syntax::highlight_code(palette, lang, text) {
+        if span.start > offset {
+            runs.push(run(span.start - offset, color, None));
+        }
+        runs.push(run(span.len(), style.color.unwrap_or(color), None));
+        offset = span.end;
+    }
+    if offset < text.len() || runs.is_empty() {
+        runs.push(run(text.len() - offset, color, None));
+    }
+    runs
+}
+
 fn run(len: usize, color: Hsla, underline: Option<UnderlineStyle>) -> TextRun {
     TextRun {
         len,
@@ -216,4 +240,26 @@ pub(crate) fn clamp_utf8_range(text: &str, range: Range<usize>) -> Range<usize> 
         end = start;
     }
     start..end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_highlights_preserve_utf8_offsets_and_line_breaks() {
+        let text = "# 中文注释\nserver { listen 80; }\n";
+        for p in [theme::OpsPalette::light(), theme::OpsPalette::dark()] {
+            let runs = code_runs(text, "conf", &p, p.fg.into());
+            assert_eq!(runs[0].color, Hsla::from(p.syn_comment));
+            assert!(runs.iter().any(|run| run.color == Hsla::from(p.syn_number)));
+            let mut offset = 0;
+            for run in runs {
+                offset += run.len;
+                assert!(text.is_char_boundary(offset));
+            }
+            assert_eq!(offset, text.len());
+            assert_eq!(code_runs("", "rs", &p, p.fg.into())[0].len, 0);
+        }
+    }
 }

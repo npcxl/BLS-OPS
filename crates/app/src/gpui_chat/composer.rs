@@ -84,7 +84,18 @@ impl DesktopApp {
             && !self.waiting_for_files()
             && self.workspace.loading.is_none();
 
-        let action = if active {
+        let action = if self.stopping_reply() {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(p.text(12.))
+                .text_color(p.fg_muted)
+                .child(activity_dots(p, cx.reduce_motion()))
+                .child(lang.pick("正在停止", "Stopping"))
+                .into_any_element()
+        } else if active {
             div()
                 .flex()
                 .items_center()
@@ -99,7 +110,7 @@ impl DesktopApp {
                             .justify_center()
                             .rounded(px(5.))
                             .bg(p.accent)
-                            .child(Icon::Send.symbol(15., p.on_accent))
+                            .child(Icon::Send.tinted(16., p.on_accent))
                             .aria_label(lang.pick("发送", "Send"))
                             .on_click(
                                 cx.listener(|a, _: &ClickEvent, w, cx| a.send_message(w, cx)),
@@ -146,9 +157,9 @@ impl DesktopApp {
                 .active(|s| s.opacity(0.65))
                 .map(|b| {
                     if ready {
-                        b.motion_icon(Icon::Send, 15., IconInk::solid(p.on_accent))
+                        b.motion_svg(Icon::Send, 16., IconInk::solid(p.on_accent))
                     } else {
-                        b.child(Icon::Send.symbol(15., p.fg_subtle))
+                        b.child(Icon::Send.tinted(16., p.fg_subtle))
                     }
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -262,7 +273,7 @@ impl DesktopApp {
                     .items_center()
                     .when_some(connection, |el, status| el.child(status))
                     .when_some(self.answer_bar(p, cx), |el, row| el.child(row))
-                    .when_some(self.render_dock(p, cx), |el, row| el.child(row))
+                    .when_some(self.render_dock(p, width, cx), |el, row| el.child(row))
                     .child(card),
             )
     }

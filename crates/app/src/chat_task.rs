@@ -4,9 +4,7 @@
 //! `ChatDelta` events, persists the final assistant message, and always ends
 //! with exactly one `ChatCompleted` event before returning to the scheduler.
 
-use rust_ops_agent::{
-    runner::run_work_agent, AgentError, AgentObserver, PermissionMode, ToolExecutor as _,
-};
+use rust_ops_agent::{runner::run_work_agent, AgentError, AgentObserver, PermissionMode};
 use rust_ops_ai::{AiClientConfig, AiError, ChatTurn, OpenAiClient};
 use rust_ops_common::events::{AgentToolStep, AppEvent, ChatOutcome, NoticeLevel};
 use rust_ops_common::ids::{MessageId, ServerId, SessionId, TaskId};
@@ -24,6 +22,7 @@ pub const CHAT_TASK_TITLE: &str = "AI 对话";
 /// permanently bound to this stable server id.
 #[derive(Clone)]
 pub struct ServerBinding {
+    pub(crate) recovery_enabled: bool,
     pub(crate) mailbox: crate::gpui_chat::steering::Mailbox,
     pub access: PermissionMode,
     pub gate: crate::approval::Gate,
@@ -390,15 +389,27 @@ async fn run_agent_reply(
 ) -> anyhow::Result<()> {
     let session_id = request.session_id;
     let message_id = request.assistant_message_id;
+    let hints = if binding.recovery_enabled {
+        let latest = request
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| turn.role == "user")
+            .map(|turn| turn.content.as_str())
+            .unwrap_or_default();
+        crate::recovery::hints(&store, binding.server_id, latest).unwrap_or_default()
+    } else {
+        String::new()
+    };
     let executor = ServerToolExecutor {
+        hints,
         gate: Some(binding.gate),
         service: binding.service,
         server_id: binding.server_id,
     };
     log::info!(
-        "Agent 请求开始: session={session_id} server={} env={}",
-        binding.server_id,
-        executor.environment_summary()
+        "Agent 请求开始: session={session_id} server={}",
+        binding.server_id
     );
     let mut observer = ChatAgentObserver {
         phase: rust_ops_common::events::StepContext {
@@ -425,6 +436,16 @@ async fn run_agent_reply(
     .await;
     match result {
         Ok(reply) => {
+            if binding.recovery_enabled && !cancel.is_cancelled() {
+                match crate::recovery::learn(&store, binding.server_id, &observer.steps) {
+                    Ok(n) if n > 0 => ctx.notice(
+                        NoticeLevel::Info,
+                        format!("已记住 {n} 条操作纠错方法，可在「已保存的记忆」查看"),
+                    ),
+                    Err(_) => ctx.notice(NoticeLevel::Warning, "未能保存本次操作纠错方法"),
+                    _ => {}
+                }
+            }
             let content = if reply.content.trim().is_empty() {
                 observer.accumulated.trim().to_owned()
             } else {

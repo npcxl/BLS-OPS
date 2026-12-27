@@ -46,7 +46,9 @@ impl DesktopApp {
             self.notify_error("当前目录或权限已变化，请重新核对上传目标。");
             return;
         }
-        let file = item.file.clone();
+        let Some(file) = item.origin.local().cloned() else {
+            return;
+        };
         let name = item.name.clone();
         if let Some(task) = self.schedule_file(owner, file, name, true, cx) {
             self.workspace.error = None;
@@ -74,7 +76,7 @@ impl DesktopApp {
     ) -> Div {
         let l = self.lang();
         let key = item.key;
-        let mut row = div()
+        let heading = div()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -83,11 +85,28 @@ impl DesktopApp {
             .child(Icon::File.tinted(14., p.fg_muted))
             .child(
                 div()
+                    .id(format!("attach-name-{panel}-{key}"))
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
+                    .tooltip(crate::gpui_chrome::hint(p, &item.name))
                     .child(item.name.clone()),
             );
+        let (header, mut row) = if panel {
+            (
+                Some(heading),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_muted),
+            )
+        } else {
+            (None, heading)
+        };
         let mut section = div()
             .w_full()
             .flex_none()
@@ -96,7 +115,15 @@ impl DesktopApp {
             .gap(px(3.))
             .rounded_md()
             .bg(p.surface2)
-            .p(px(6.));
+            .p(px(6.))
+            .when(panel, |v| {
+                v.bg(p.surface1)
+                    .border_1()
+                    .border_color(p.hairline)
+                    .rounded(px(10.))
+                    .gap(px(6.))
+                    .p(px(10.))
+            });
         let mut detail = None;
         let mut fraction = None;
         let mut warning = false;
@@ -109,9 +136,17 @@ impl DesktopApp {
                     size_label(data.len() as u64),
                     l.pick("文本", "Text")
                 ));
-                if panel {
-                    detail = Some(data.chars().take(600).collect::<String>())
-                }
+                row = row.child(
+                    icon_button(p)
+                        .id(format!("preview-{panel}-{key}"))
+                        .child(l.pick("预览", "Preview"))
+                        .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                            if let Some(files) = app.workspace.attachments.get_mut(&id) {
+                                files.preview = Some(key);
+                                cx.notify();
+                            }
+                        })),
+                );
             }
             FileState::Error(e) => {
                 warning = true;
@@ -130,10 +165,10 @@ impl DesktopApp {
                 row = row.child(size_label(*bytes));
                 let files = &self.workspace.files;
                 let gen = files.generation;
-                if self.access() == PermissionMode::ReadOnly {
+                if self.file_target().is_some() && self.access() == PermissionMode::ReadOnly {
                     detail = Some(
                         l.pick(
-                            "非文本或较大附件需上传，当前对话为只读。",
+                            "上传文件需要写入权限，当前对话为只读。",
                             "Uploading requires write access.",
                         )
                         .into(),
@@ -158,8 +193,15 @@ impl DesktopApp {
                     .and_then(|f| f.child_path(&item.name).ok())
                 {
                     let exists = files.entries.iter().any(|e| e.name == item.name);
+                    warning = exists;
                     detail = Some(if exists {
-                        format!("已存在同名文件，请切换目录 · {dest}")
+                        format!(
+                            "{} · {dest}",
+                            l.pick(
+                                "已存在同名文件，请切换目录",
+                                "File exists, choose another folder"
+                            )
+                        )
                     } else {
                         format!("{} → {dest}", l.pick("上传后仅发送路径", "Send path only"))
                     });
@@ -204,7 +246,10 @@ impl DesktopApp {
                     );
                 }
             }
-            FileState::Upload { task, .. } => {
+            FileState::Upload { task, path, .. } => {
+                if panel {
+                    detail = Some(path.clone());
+                }
                 cancel = Some(*task);
                 let progress = self
                     .model
@@ -223,39 +268,46 @@ impl DesktopApp {
                 row = row.child(if warning {
                     l.pick("其他服务器", "Different server")
                 } else {
-                    l.pick("已上传", "Uploaded")
+                    if matches!(item.origin, Origin::Server) {
+                        l.pick("服务器文件 · 仅发路径", "Server file · path only")
+                    } else {
+                        l.pick("已上传 · 仅发路径", "Uploaded · path only")
+                    }
                 });
                 detail = Some(path.clone());
             }
         }
-        row = row.child(
-            icon_button(p)
-                .id(format!("detach-{panel}-{key}"))
-                .tooltip(crate::gpui_chrome::hint(
-                    p,
-                    if cancel.is_some() {
-                        l.pick("取消上传", "Cancel upload")
-                    } else {
-                        l.pick("移除引用，保留文件", "Detach only")
-                    },
-                ))
-                .motion_icon(Icon::Close, 14., p.icon())
-                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                    a.cancel_send_intent(id);
-                    if let Some(task) = cancel {
-                        a.cancel_task(task, cx);
-                        return;
+        let remove = icon_button(p)
+            .id(format!("detach-{panel}-{key}"))
+            .tooltip(crate::gpui_chrome::hint(
+                p,
+                if cancel.is_some() {
+                    l.pick("取消上传", "Cancel upload")
+                } else {
+                    l.pick("移除引用，保留文件", "Detach only")
+                },
+            ))
+            .motion_icon(Icon::Close, 14., p.icon())
+            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                a.cancel_send_intent(id);
+                if let Some(task) = cancel {
+                    a.cancel_task(task, cx);
+                    return;
+                }
+                if let Some(f) = a.workspace.attachments.get_mut(&id) {
+                    f.items.retain(|i| i.key != key);
+                    if f.items.is_empty() {
+                        a.workspace.attachments.remove(&id);
                     }
-                    if let Some(f) = a.workspace.attachments.get_mut(&id) {
-                        f.items.retain(|i| i.key != key);
-                        if f.items.is_empty() {
-                            a.workspace.attachments.remove(&id);
-                        }
-                    }
-                    a.workspace.error = None;
-                    cx.notify();
-                })),
-        );
+                }
+                a.workspace.error = None;
+                cx.notify();
+            }));
+        if let Some(header) = header {
+            section = section.child(header.child(remove));
+        } else {
+            row = row.child(remove);
+        }
         section = section.child(row);
         if let Some(t) = detail {
             let info = div()
@@ -263,7 +315,7 @@ impl DesktopApp {
                 .text_size(p.text(11.5))
                 .text_color(if warning { p.warning } else { p.fg_muted });
             section = section.child(if panel {
-                info.child(t)
+                info.w_full().overflow_hidden().child(t)
             } else {
                 div().child(
                     info.id(format!("info-{key}"))
@@ -329,19 +381,120 @@ impl DesktopApp {
         }
         el.into_any_element()
     }
+
     pub(crate) fn file_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
-        let mut view=div().flex().flex_col().gap(px(10.)).text_size(p.text(12.5))
-            .child(button(&p,ButtonKind::Secondary).id("panel-attach").motion_icon(Icon::Paperclip,15.,p.icon())
-                .child(l.pick("添加附件","Attach files")).on_click(cx.listener(|a,_:&ClickEvent,_,cx|a.choose_attachment(cx))))
-            .child(div().text_color(p.fg_muted).child(l.pick("最多 8 个文件。UTF-8 文本合计 64 KiB 以内随消息发送。压缩包和其他文件需确认上传，只发送服务器路径。移除引用不会删除服务器文件。","Up to 8 files. Text up to 64 KiB total travels with the request. Upload other files explicitly to share server paths. Detaching keeps remote files.")));
-        if let Some(id) = self.chat.current_session {
-            if let Some(files) = self.workspace.attachments.get(&id) {
-                for item in &files.items {
-                    view = view.child(self.file_row(id, item, &p, true, cx))
+        let Some(id) = self.chat.current_session else {
+            return div()
+                .text_color(p.fg_muted)
+                .child(l.pick("请先新建或选择对话", "Start or select a conversation first"))
+                .into_any_element();
+        };
+        let items = self
+            .workspace
+            .attachments
+            .get(&id)
+            .map(|f| f.items.as_slice())
+            .unwrap_or_default();
+        let upload = div()
+            .id("panel-attach")
+            .aria_label(l.pick("选择要上传的文件", "Choose files to upload"))
+            .w_full()
+            .flex_none()
+            .min_h(px(if items.is_empty() { 176. } else { 128. }))
+            .py(px(16.))
+            .px(px(12.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .rounded(px(12.))
+            .border_1()
+            .border_dashed()
+            .border_color(p.line)
+            .bg(p.surface2)
+            .cursor_pointer()
+            .hover(move |d| d.bg(p.accent_soft).border_color(p.accent))
+            .active(move |d| d.border_color(p.accent).opacity(0.82))
+            .drag_over::<gpui::ExternalPaths>(move |d, _, _, _| {
+                d.bg(p.accent_soft).border_color(p.accent)
+            })
+            .child(Icon::Upload.symbol(24., p.accent))
+            .child(
+                div()
+                    .text_size(p.text(14.))
+                    .text_color(p.fg)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(l.pick("拖入文件或点击选择", "Drop files here or click to browse")),
+            )
+            .child(
+                div()
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_muted)
+                    .child(l.pick(
+                        "确认目录后上传，对话中仅发送服务器路径",
+                        "Confirm the folder to upload. Only paths are shared.",
+                    )),
+            )
+            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                if a.chat.current_session == Some(id) {
+                    a.choose_attachment(true, cx)
                 }
-            }
+            }))
+            .on_drop(cx.listener(move |a, paths: &gpui::ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                a.attach_paths(id, paths.paths().to_vec(), true, cx)
+            }));
+        let mut view = div()
+            .w_full()
+            .min_w(px(0.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .text_size(p.text(12.5))
+            .child(upload)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
+                        "{}  {} / {MAX_FILES}",
+                        l.pick("对话附件", "Attachments"),
+                        items.len()
+                    )))
+                    .child(
+                        button(&p, ButtonKind::Ghost)
+                            .id("panel-attach-text")
+                            .motion_icon(Icon::File, 14., p.icon())
+                            .child(l.pick("附加文本", "Attach text"))
+                            .tooltip(crate::gpui_chrome::hint(
+                                &p,
+                                l.pick(
+                                    "文本内容随消息发送，合计最多 64 KiB。",
+                                    "Include up to 64 KiB of text in the message.",
+                                ),
+                            ))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                if a.chat.current_session == Some(id) {
+                                    a.choose_attachment(false, cx)
+                                }
+                            })),
+                    ),
+            );
+        if items.is_empty() {
+            view = view.child(div().text_color(p.fg_muted).child(l.pick(
+                "已有服务器文件？在「远程文件」中右键选择「添加到对话」。",
+                "Right-click a remote file and choose Add to chat.",
+            )));
+        }
+        for item in items {
+            view = view.child(self.file_row(id, item, &p, true, cx))
         }
         view.into_any_element()
     }

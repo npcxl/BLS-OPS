@@ -754,7 +754,10 @@ impl Element for TextAreaElement {
             color,
             input.marked_range.clone(),
             content_empty,
-            input.editor.is_some(),
+            input
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.syntax.as_ref()),
         ));
         let height = px(f32::from(snapshot.line_height) * snapshot.visible_lines() as f32);
         let mut style = Style::default();
@@ -859,6 +862,46 @@ impl Element for TextAreaElement {
         let snapshot = prepaint.snapshot.clone();
         let scroll_line = prepaint.scroll_line;
         let line_height = snapshot.line_height;
+        // Logical line numbers stay outside the text/IME coordinate space.
+        let gutter = self
+            .input
+            .read(cx)
+            .editor
+            .as_ref()
+            .and_then(|e| e.syntax.as_ref())
+            .map(|(_, p)| *p);
+        if let Some(p) = gutter {
+            let first = snapshot
+                .visual_starts
+                .partition_point(|start| *start < scroll_line);
+            for (index, start) in snapshot.visual_starts.iter().enumerate().skip(first) {
+                if *start >= scroll_line + snapshot.visible_lines() {
+                    break;
+                }
+                let number = (index + 1).to_string();
+                let run = gpui::TextRun {
+                    len: number.len(),
+                    font: theme::mono_font(),
+                    color: p.fg_subtle.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line =
+                    window
+                        .text_system()
+                        .shape_line(number.into(), p.text(11.), &[run], None);
+                let y = bounds.top() + px((*start - scroll_line) as f32 * f32::from(line_height));
+                let _ = line.paint(
+                    point(bounds.left() - line.width - p.text(10.), y),
+                    line_height,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
         let mask = ContentMask { bounds };
         window.with_content_mask(Some(mask), |window| {
             for quad in prepaint.selection.drain(..) {
@@ -917,6 +960,10 @@ impl Render for TextArea {
                     .on_action(cx.listener(Self::review_edit))
                     .on_scroll(cx.listener(Self::scroll_editor))
             })
+            .when_some(
+                self.editor.as_ref().and_then(|e| e.syntax.as_ref()),
+                |el, (_, p)| el.pl(p.text(48.)),
+            )
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))

@@ -3,7 +3,7 @@ use super::*;
 use gpui::Div;
 use rust_ops_ui::widgets::icon_button;
 
-fn clock(created: i64) -> String {
+pub(super) fn clock(created: i64) -> String {
     Local
         .timestamp_millis_opt(created)
         .single()
@@ -93,6 +93,46 @@ impl timeline::Timeline<'_> {
             };
         }
         if !user {
+            if !msg.steps.is_empty() {
+                let count = msg.steps.len();
+                let issues = msg
+                    .steps
+                    .iter()
+                    .filter(|s| evidence::needs_review(s.status, msg.streaming))
+                    .count();
+                let id = msg.id;
+                let owner = self.owner.clone();
+                let review = issues > 0;
+                let hint = if review {
+                    lang.pick("查看本轮待核对操作", "Review actions in this turn")
+                } else {
+                    lang.pick("查看本轮操作", "View actions in this turn")
+                };
+                tools = tools.child(
+                    button(p, ButtonKind::Ghost)
+                        .id(format!("records-{id}"))
+                        .px(px(5.))
+                        .py(px(3.))
+                        .text_size(p.text(11.5))
+                        .aria_label(hint)
+                        .tooltip(crate::gpui_chrome::hint(p, hint))
+                        .child(
+                            Icon::Journal.tinted(13., if review { p.warning } else { p.fg_muted }),
+                        )
+                        .child(
+                            div()
+                                .text_color(if review { p.warning } else { p.fg_muted })
+                                .child(if review {
+                                    format!("{} {issues}", lang.pick("待核对", "Review"))
+                                } else {
+                                    format!("{} {count}", lang.pick("操作", "Actions"))
+                                }),
+                        )
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            let _ = owner.update(cx, |a, cx| a.inspect_turn(id, None, review, cx));
+                        }),
+                );
+            }
             tools = tools.child(div().flex_1());
             if let Some(label) = self.different_access() {
                 tools = tools.child(label);
@@ -183,25 +223,41 @@ impl timeline::Timeline<'_> {
                     > 5
             });
         let open = self.app.workspace.expanded_text.contains(&id);
+        let motion = self
+            .app
+            .workspace
+            .outgoing_bubble
+            .as_ref()
+            .and_then(|entrance| entrance.frame(id, self.reduce, long));
+        if motion.is_some() {
+            window.request_animation_frame();
+        }
         let bubble = div()
             .max_w(relative(0.82))
             .min_w(px(0.))
             .flex()
             .flex_col()
-            .overflow_hidden()
             .gap(px(5.))
-            .px(px(15.))
-            .py(px(9.))
-            .rounded(px(8.))
-            .bg(p.user_bubble)
-            .border_1()
-            .border_color(p.user_border)
+            // Identical text width and row height on every frame. Only the
+            // painted outline moves independently of the message content.
+            .when(motion.is_none(), |d| {
+                d.overflow_hidden()
+                    .px(px(15.))
+                    .py(px(9.))
+                    .rounded(px(15.))
+                    .rounded_br(px(5.))
+                    .bg(p.user_bubble)
+                    .border_1()
+                    .border_color(p.user_border)
+            })
+            .when_some(motion, |d, frame| frame.decorate(d, p))
             .text_size(p.text(14.))
             .line_height(relative(1.65))
             .text_color(p.fg)
             .child(
                 div()
                     .min_w(px(0.))
+                    .when_some(motion, |d, frame| d.opacity(frame.ink))
                     .when(long && !open, |d| {
                         d.max_h(p.text(14. * 1.65 * 5.)).overflow_hidden()
                     })
@@ -209,32 +265,37 @@ impl timeline::Timeline<'_> {
             )
             .when(long, |el| {
                 el.child(
-                    div().flex().child(
-                        button(p, ButtonKind::Ghost)
-                            .id(format!("long-{id}"))
-                            .text_size(p.text(12.))
-                            .child(if open {
-                                l.pick("收起", "Collapse")
-                            } else {
-                                l.pick("展开全文", "Show full message")
-                            })
-                            .on_click(move |_: &ClickEvent, window, cx| {
-                                let _ = owner.update(cx, |a, cx| {
-                                    if !a.workspace.expanded_text.remove(&id) {
-                                        a.workspace.expanded_text.insert(id);
-                                    }
-                                    if let Some(i) = a.chat.messages.iter().position(|m| m.id == id)
-                                    {
-                                        a.resize_disclosure(i, window, cx);
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    ),
+                    div()
+                        .flex()
+                        .when_some(motion, |d, frame| d.opacity(frame.ink))
+                        .child(
+                            button(p, ButtonKind::Ghost)
+                                .id(format!("long-{id}"))
+                                .text_size(p.text(12.))
+                                .child(if open {
+                                    l.pick("收起", "Collapse")
+                                } else {
+                                    l.pick("展开全文", "Show full message")
+                                })
+                                .on_click(move |_: &ClickEvent, window, cx| {
+                                    let _ = owner.update(cx, |a, cx| {
+                                        if !a.workspace.expanded_text.remove(&id) {
+                                            a.workspace.expanded_text.insert(id);
+                                        }
+                                        if let Some(i) =
+                                            a.chat.messages.iter().position(|m| m.id == id)
+                                        {
+                                            a.resize_disclosure(i, window, cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
                 )
             });
         let group = format!("msg-{id}");
         div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
@@ -242,11 +303,9 @@ impl timeline::Timeline<'_> {
             .items_end()
             .group(group.clone())
             .child(bubble)
-            .child(
-                self.actions(true)
-                    .opacity(0.)
-                    .group_hover(group, |s| s.opacity(1.)),
-            )
+            .child(self.actions(true).opacity(0.).when(motion.is_none(), |d| {
+                d.group_hover(group, |s| s.opacity(1.))
+            }))
     }
     pub fn orphaned(&self) -> Div {
         let p = self.p;

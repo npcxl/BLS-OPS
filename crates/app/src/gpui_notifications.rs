@@ -267,6 +267,11 @@ impl DesktopApp {
             .into_any_element()
     }
 
+    pub(crate) fn banner_covers_browser(&self) -> bool {
+        !self.config.ui.hide_banners
+            && self.workspace.notices.banner.is_some()
+            && self.workspace.native.browser.narrow_left_margin()
+    }
     pub(crate) fn notice_banner(
         &self,
         width: f32,
@@ -300,14 +305,21 @@ impl DesktopApp {
         } else {
             51.
         };
+        let right = self
+            .workspace
+            .native
+            .browser
+            .visible_bounds()
+            .filter(|b| f32::from(b.origin.x) > 280.)
+            .map_or(16., |b| (width - f32::from(b.origin.x)).max(0.) + 16.);
         let close = l.pick("关闭通知", "Dismiss notification");
         Some(
             div()
                 .id("notice-banner")
                 .absolute()
                 .top(px(top))
-                .right(px(16.))
-                .w(px((width - 32.).clamp(0., 386.)))
+                .right(px(right))
+                .w(px((width - right - 16.).clamp(0., 386.)))
                 .occlude()
                 .px(px(14.))
                 .pt(px(9.))

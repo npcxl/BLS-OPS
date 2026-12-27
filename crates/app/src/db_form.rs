@@ -59,7 +59,22 @@ impl Form {
         })
     }
 }
+impl Engine {
+    pub(super) fn badge(self, p: &OpsPalette) -> AnyElement {
+        let name = match self {
+            Self::SQLite => "sqlite",
+            Self::MySQL => "mysql",
+            Self::Postgres => "postgres",
+            Self::Redis => "redis",
+        };
+        crate::brands::database(name, p.dark)
+    }
+}
 impl DesktopApp {
+    pub(crate) fn sql_tab_icon(&self, p: &OpsPalette) -> AnyElement {
+        self.workspace.native.data.sql.kind.badge(p)
+    }
+
     pub(super) fn switch_database(&mut self, kind: Engine, w: &mut Window, cx: &mut Context<Self>) {
         let data = &mut self.workspace.native.data.sql;
         if data.kind == kind || data.querying {
@@ -102,6 +117,10 @@ impl DesktopApp {
                     },
                 )
                 .id(engine.label())
+                .flex_none()
+                .gap(px(4.))
+                .px(px(6.))
+                .child(engine.badge(&p))
                 .child(engine.label())
                 .text_size(p.text(12.))
                 .on_click(

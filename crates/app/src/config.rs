@@ -119,6 +119,7 @@ pub struct UiConfig {
     pub hide_errors: bool,
     pub hide_banners: bool,
     pub hide_memory_preview: bool,
+    pub disable_recovery_memory: bool,
     pub tools_collapsed: bool,
     /// Whether the right auxiliary panel is visible.
     pub right_panel_visible: bool,
@@ -158,6 +159,7 @@ impl Default for UiConfig {
             hide_errors: false,
             hide_banners: false,
             hide_memory_preview: false,
+            disable_recovery_memory: false,
             tools_collapsed: true,
             right_panel_visible: false,
             right_panel_width: DEFAULT_RIGHT_PANEL_WIDTH,

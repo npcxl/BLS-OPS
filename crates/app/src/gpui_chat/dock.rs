@@ -17,7 +17,12 @@ fn completed(plan: &Plan) -> usize {
         .count()
 }
 impl DesktopApp {
-    pub(super) fn render_dock(&self, p: &OpsPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_dock(
+        &self,
+        p: &OpsPalette,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let id = self.chat.current_session?;
         let l = self.lang();
         let plan = self
@@ -30,7 +35,9 @@ impl DesktopApp {
                     .filter(|m| m.id == r.message_id && m.streaming)
             })
             .and_then(|m| plan::read(&m.steps));
-        let queue = self.workspace.pending.get(&id).map_or(0, |q| q.len());
+        let pending = self.workspace.pending.get(&id);
+        let queue = pending.map_or(0, |q| q.len());
+        let review = pending.map_or(0, |q| q.iter().filter(|item| item.needs_review()).count());
         let changes = self.changed_file_count();
         let mut tabs = Vec::new();
         if queue > 0 {
@@ -89,6 +96,14 @@ impl DesktopApp {
                     b.child(if open { Icon::Down } else { Icon::Up }.tinted(12., p.fg_muted))
                 })
                 .child(title)
+                .when(tab == Dock::Queue && review > 0, |d| {
+                    d.child(
+                        div()
+                            .text_color(p.warning)
+                            .text_size(p.text(11.5))
+                            .child(format!("{} {review}", l.pick("待处理", "Review"))),
+                    )
+                })
                 .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
                     if a.chat.current_session == Some(id) {
                         a.workspace.dock.insert(id, (tab, !here || !open));
@@ -111,7 +126,7 @@ impl DesktopApp {
             .child(bar);
         if open {
             match selected {
-                Dock::Queue => panel = panel.child(self.pending_bar(p, cx)?),
+                Dock::Queue => panel = panel.child(self.pending_bar(p, width, cx)?),
                 Dock::Plan => {
                     let mut goals = div()
                         .id("active-goals")

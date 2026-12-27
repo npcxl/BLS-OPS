@@ -1,0 +1,150 @@
+use super::*;
+fn queued(after: MessageId, text: &str) -> Pending {
+    let scope = Scope {
+        server: None,
+        database: None,
+        single: false,
+        history: None,
+        model: Some((ProviderId::new(), "model".into(), "url".into(), 1)),
+        mode: PermissionMode::ReadOnly,
+    };
+    Pending::new(after, scope, text.to_string().into(), None)
+}
+#[test]
+fn cancel_distinguishes_withdrawal_from_a_runner_that_already_received_it() {
+    let b = Mailbox::default();
+    let mut first = queued(MessageId::new(), "one");
+    let mut second = queued(MessageId::new(), "two");
+    first.offer(&b);
+    second.offer(&b);
+    assert!(second.cancel());
+    assert_eq!(b.receive(), ["one"]);
+    assert!(!first.cancel());
+    assert!(b.receive().is_empty());
+}
+
+#[test]
+fn missing_receipt_retires_only_this_turn_and_late_success_cannot_replay() {
+    let a = MessageId::new();
+    let b = MessageId::new();
+    let inbox = Mailbox::default();
+    let mut q = VecDeque::from([
+        queued(a, "received"),
+        queued(a, "missed"),
+        queued(b, "other"),
+    ]);
+    q[0].offer(&inbox);
+    assert_eq!(inbox.receive(), ["received"]);
+    q[1].offer(&inbox);
+    release(&mut q, a, Some(Pause::MissingReceipt));
+    release(&mut q, a, None);
+    assert_eq!(q.len(), 2);
+    assert!(q[0].needs_review());
+    assert!(q[0].state == State::Paused(Pause::MissingReceipt));
+    assert!(!q[0].requeue_supplement());
+    assert!(q[1].state == State::Waiting);
+    assert!(inbox.receive().is_empty());
+}
+
+#[test]
+fn stop_wins_over_a_late_success_and_preserves_unread_text() {
+    let a = MessageId::new();
+    let b = MessageId::new();
+    let inbox = Mailbox::default();
+    let mut q = VecDeque::from([queued(a, "first"), queued(a, "second"), queued(b, "other")]);
+    q[1].offer(&inbox);
+    release(&mut q, a, Some(Pause::StopRequested));
+    release(&mut q, a, None);
+    assert!(inbox.receive().is_empty());
+    assert_eq!(q[1].draft.text(), "second");
+    assert!(q[0].needs_review() && q[1].needs_review());
+    assert!(q[2].state == State::Waiting);
+}
+#[test]
+fn cancel_all_also_invalidates_deferred_sends() {
+    let a = MessageId::new();
+    let mut q = VecDeque::from([queued(a, "first"), queued(a, "second"), queued(a, "third")]);
+    q[0].state = State::Scheduled;
+    q[1].state = State::Ready;
+    q[2].state = State::Expired;
+    pause_dispatch(&mut q);
+    assert!(q.iter().all(Pending::needs_review));
+    assert!(q[2].state == State::Expired);
+}
+
+#[test]
+fn preview_does_not_change_the_queued_content() {
+    let text = format!("  给我\n{}", "消息".repeat(1024));
+    let item = queued(MessageId::new(), &text);
+    assert!(item.preview.starts_with("给我 消息"));
+    assert!(item.preview.ends_with('…'));
+    assert_eq!(item.preview.chars().count(), 121);
+    assert_eq!(item.draft.text(), text);
+}
+
+#[test]
+fn ordered_queue_rebinds_only_to_the_next_owned_turn() {
+    let a = MessageId::new();
+    let b = MessageId::new();
+    let mut q = VecDeque::from([queued(a, "one"), queued(a, "two")]);
+    release(&mut q, b, None);
+    assert!(q.iter().all(|p| p.state == State::Waiting));
+    release(&mut q, a, None);
+    assert_eq!(q.pop_front().unwrap().draft.text(), "one");
+    advance(&mut q, a, b);
+    release(&mut q, a, None);
+    assert!(q[0].state == State::Waiting);
+    release(&mut q, b, Some(Pause::Interrupted));
+    release(&mut q, b, None);
+    assert!(q[0].state == State::Paused(Pause::Interrupted));
+    assert_eq!(q[0].draft.text(), "two");
+}
+#[test]
+fn clean_finish_queues_only_the_unconsumed_supplement() {
+    let a = MessageId::new();
+    let b = Mailbox::default();
+    let mut q = VecDeque::from([queued(a, "accepted"), queued(a, "missed")]);
+    q[0].offer(&b);
+    assert_eq!(b.receive(), ["accepted"]);
+    q[1].offer(&b);
+    release(&mut q, a, None);
+    assert_eq!(q.len(), 1);
+    assert!(q[0].state == State::Ready);
+    assert_eq!(q[0].draft.text(), "missed");
+    assert!(b.receive().is_empty());
+}
+#[test]
+fn interrupted_run_keeps_unconsumed_supplement_paused() {
+    let b = Mailbox::default();
+    let after = MessageId::new();
+    let mut q = VecDeque::from([queued(after, "stop")]);
+    q[0].offer(&b);
+    release(&mut q, after, Some(Pause::Interrupted));
+    assert!(q[0].state == State::Paused(Pause::Interrupted));
+    assert!(b.receive().is_empty());
+}
+#[test]
+fn expired_supplement_waits_for_explicit_send() {
+    let b = Mailbox::default();
+    let mut p = queued(MessageId::new(), "clarification");
+    p.offer(&b);
+    assert!(!p.requeue_supplement());
+    p.offered.as_mut().unwrap().1 -= Duration::from_secs(61);
+    assert!(p.settle(false));
+    assert!(b.receive().is_empty());
+    let after = p.after;
+    let mut q = VecDeque::from([p]);
+    release(&mut q, after, None);
+    assert!(q[0].state == State::Expired);
+    assert!(q[0].requeue_supplement());
+}
+#[test]
+fn change_of_target_or_authority_invalidates_scope() {
+    let p = queued(MessageId::new(), "test");
+    let mut scope = p.scope.clone();
+    scope.mode = PermissionMode::Full;
+    assert!(scope != p.scope);
+    scope = p.scope.clone();
+    scope.server = Some((ServerId::new(), "other".into(), 22, "ops".into()));
+    assert!(scope != p.scope);
+}

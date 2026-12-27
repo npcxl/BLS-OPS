@@ -55,6 +55,7 @@ pub mod platform;
 mod preferences;
 mod publication;
 mod reconnect;
+mod recovery;
 mod resources;
 pub mod runtime;
 pub mod scheduler;
@@ -109,6 +110,11 @@ pub fn run() -> anyhow::Result<()> {
     let config_store = ConfigStore::new(paths.config_file(UI_STATE_FILE));
     let mut config = config_store.load();
     let imported = legacy::on_start(&store, workspace.id, &config_store, &mut config);
+    match recovery::prepare(&store, !config.ui.disable_recovery_memory) {
+        Ok(n) if n > 0 => log::info!("已从近期操作记录提取 {n} 条纠错方法"),
+        Err(_) => log::warn!("操作纠错记忆初始化失败"),
+        _ => {}
+    }
     let mut chat = ChatState::load(&store, workspace.id);
     chat.workspace_name = workspace.name.clone();
     let servers = store.list_servers().unwrap_or_else(|error| {

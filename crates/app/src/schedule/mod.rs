@@ -106,8 +106,11 @@ impl DesktopApp {
             return true;
         }
         if !pending && matches!(text, "/发布" | "/自动化" | "/schedule" | "/值守") {
-            self.composer.update(cx, |i, cx| i.clear(w, cx));
-            return self.schedule_draft(text, w, cx);
+            let handled = self.schedule_draft(text, w, cx);
+            if handled && self.workspace.native.page.is_some() {
+                self.composer.update(cx, |i, cx| i.clear(w, cx));
+            }
+            return handled;
         }
         let mut attached = None;
         if let Some(id) = self.chat.current_session {
@@ -119,7 +122,13 @@ impl DesktopApp {
                             .iter()
                             .any(|s| text.contains(s)) =>
                 {
-                    attached = Some(format!("{text}，压缩包 {path}"));
+                    match plan::attached_request(text, path) {
+                        Ok(input) => attached = Some(input),
+                        Err(e) => {
+                            self.notify_error(e.to_string());
+                            return true;
+                        }
+                    }
                 }
                 Ok(Some(_)) => {
                     self.notify_error("请先移除附件，或明确说明要使用附件发布。");
@@ -318,7 +327,7 @@ impl DesktopApp {
                 plan.revise(raw, now);
                 attach_grant(&mut plan);
                 if original == plan {
-                    self.notify_error("未识别到变更。请直接写执行时间、HTML 路径，或用「任务内容改为…」指定巡检内容。");
+                    self.notify_error("未识别到变更。请直接写执行时间、文件路径，或用「任务内容改为…」指定巡检内容。");
                     return;
                 }
             }
@@ -342,7 +351,7 @@ impl DesktopApp {
                         Some("请确认当前对话与任务使用同一台服务器".into())
                     } else if plan.ai && self.default_provider.is_none() {
                         Some("请先设置默认模型，或选择基础巡检".into())
-                    } else if matches!(plan.kind, Kind::Html | Kind::Site)
+                    } else if matches!(plan.kind, Kind::File | Kind::Site)
                         && self.access() == PermissionMode::ReadOnly
                     {
                         Some("当前为只读权限，不能安排发布".into())
@@ -356,7 +365,7 @@ impl DesktopApp {
                     cx.notify();
                     return;
                 }
-                preview = matches!(plan.kind, Kind::Html | Kind::Site) && plan.review.is_none();
+                preview = matches!(plan.kind, Kind::File | Kind::Site) && plan.review.is_none();
             }
             _ => {}
         }

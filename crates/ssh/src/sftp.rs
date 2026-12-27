@@ -49,7 +49,11 @@ fn sftp_kind(file_type: FileType) -> &'static str {
     }
 }
 
-fn build_entry(path: &str, name: &str, meta: &russh_sftp::client::fs::Metadata) -> RemoteFileEntry {
+pub(crate) fn build_entry(
+    path: &str,
+    name: &str,
+    meta: &russh_sftp::client::fs::Metadata,
+) -> RemoteFileEntry {
     RemoteFileEntry {
         name: name.to_owned(),
         path: path.to_owned(),
@@ -70,6 +74,22 @@ fn parse_path(parent: &str, name: &str) -> String {
         format!("/{name}")
     } else {
         format!("{parent}/{name}")
+    }
+}
+
+fn location(path: &str, kind: FileType) -> Result<(&str, Option<&str>)> {
+    match kind {
+        FileType::Dir => Ok((path, None)),
+        FileType::File => {
+            let (dir, name) = path
+                .rsplit_once('/')
+                .filter(|(_, name)| !name.is_empty())
+                .ok_or_else(|| anyhow!("无效路径 / Invalid path"))?;
+            Ok((if dir.is_empty() { "/" } else { dir }, Some(name)))
+        }
+        _ => Err(anyhow!(
+            "只能定位普通文件或目录 / Only files and directories can be located"
+        )),
     }
 }
 
@@ -106,6 +126,26 @@ impl SshSessionManager {
         session_id: &str,
         path: Option<String>,
     ) -> Result<(crate::TransferFolder, Vec<RemoteFileEntry>)> {
+        self.browse_location(session_id, path, false)
+            .await
+            .map(|(dir, entries, _)| (dir, entries))
+    }
+
+    /// Resolve a clicked path and list on the same live session. Never read file contents.
+    pub async fn locate_path(
+        &self,
+        session_id: &str,
+        path: String,
+    ) -> Result<(crate::TransferFolder, Vec<RemoteFileEntry>, Option<usize>)> {
+        self.browse_location(session_id, Some(path), true).await
+    }
+
+    async fn browse_location(
+        &self,
+        session_id: &str,
+        path: Option<String>,
+        locate: bool,
+    ) -> Result<(crate::TransferFolder, Vec<RemoteFileEntry>, Option<usize>)> {
         let session = self.get(session_id).await?;
         let sftp = Arc::clone(&session.sftp_client().await?);
         let requested = match path.as_deref().filter(|value| !value.is_empty()) {
@@ -117,8 +157,17 @@ impl SshSessionManager {
                 .clone()
                 .unwrap_or_else(|| ".".to_owned()),
         };
+        let (directory, selected) = if locate {
+            let meta = sftp
+                .symlink_metadata(&requested)
+                .await
+                .map_err(|e| sftp_error(&requested, e))?;
+            location(&requested, meta.file_type())?
+        } else {
+            (requested.as_str(), None)
+        };
         let canonical = sftp
-            .canonicalize(requested.as_str())
+            .canonicalize(directory)
             .await
             .map_err(|error| sftp_error(&requested, error))?;
         let mut entries = Vec::new();
@@ -140,7 +189,19 @@ impl SshSessionManager {
                 .cmp(&(left.kind == KIND_DIRECTORY))
                 .then_with(|| left.name.cmp(&right.name))
         });
-        Ok((crate::TransferFolder::new(&session, canonical), entries))
+        let index = selected
+            .map(|name| {
+                entries
+                    .iter()
+                    .position(|entry| entry.name == name && entry.kind == KIND_FILE)
+                    .ok_or_else(|| anyhow!("文件已变化，请重新定位 / File changed, try again"))
+            })
+            .transpose()?;
+        Ok((
+            crate::TransferFolder::new(&session, canonical),
+            entries,
+            index,
+        ))
     }
 
     /// Reads a remote text file up to `max_len` bytes. Binary or oversized
@@ -250,4 +311,25 @@ pub(crate) async fn read_snapshot(
         content,
         version,
     })
+}
+
+#[cfg(test)]
+mod locate_path_tests {
+    use super::*;
+    #[test]
+    fn locate_path_uses_observed_file_type_not_extension() {
+        assert_eq!(
+            location("/etc/cron.d", FileType::Dir).unwrap(),
+            ("/etc/cron.d", None)
+        );
+        assert_eq!(
+            location("/etc/hosts", FileType::File).unwrap(),
+            ("/etc", Some("hosts"))
+        );
+        assert_eq!(
+            location("/file", FileType::File).unwrap(),
+            ("/", Some("file"))
+        );
+        assert!(location("/link", FileType::Symlink).is_err());
+    }
 }

@@ -39,7 +39,7 @@ pub(crate) fn render(
         .current_session
         .and_then(|s| jobs.conversation.errors.get(&s))
         .filter(|_| editing);
-    let html = job.map_or(matches!(plan.kind, Kind::Site | Kind::Html), |j| {
+    let html = job.map_or(matches!(plan.kind, Kind::Site | Kind::File), |j| {
         j.publication.is_some()
     });
     let review = plan.review.as_ref();
@@ -95,7 +95,7 @@ pub(crate) fn render(
     };
     let icon = match plan.kind {
         Kind::Security => Icon::Shield,
-        Kind::Html | Kind::Site => Icon::Upload,
+        Kind::File | Kind::Site => Icon::Upload,
         Kind::Inspect => Icon::Pulse,
         Kind::Clarify => Icon::Tasks,
     };
@@ -236,6 +236,12 @@ pub(crate) fn render(
                     dst.clone()
                 },
             ));
+            if plan.kind == Kind::File && !dst.is_empty() {
+                details = details.child(row(
+                    "文件类型",
+                    crate::publication::category(dst).0.to_owned(),
+                ));
+            }
             if let Some(spec) = &plan.bundle {
                 if !spec.branch.is_empty() {
                     details = details.child(row("Git 分支", spec.branch.clone()))
@@ -300,6 +306,13 @@ pub(crate) fn render(
                 "先检查已上线的站点和来源版本。仅发布已构建的静态文件，不运行仓库脚本。".into()
             } else {
                 "将替换整个站点目录。先验证入口和资源，切换后复检，复检失败尝试回退原目录。".into()
+            }
+        } else if html && !crate::publication::is_page(&plan.destination) {
+            if review.is_none() {
+                "先核对两个文件的 SHA-256。确认后才会加入自动化任务。".into()
+            } else {
+                "版本变化会停止发布。备份目标并替换后回读核对，不执行文件、不解压、不重载服务。"
+                    .into()
             }
         } else if html && review.is_none() {
             "先只读核对页面结构和线上版本，确认发布后才会加入自动化任务。".into()

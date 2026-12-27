@@ -122,7 +122,7 @@ impl Icon {
             (Paperclip, _) => turn(-17. * lift),
             (Plus, _) => turn(90. * ease),
             (Close, _) => turn(-90. * ease),
-            (Send, _) => slide(0., -2.6 * lift),
+            (Send, _) => slide(1.8 * lift, -1.8 * lift),
             (Model, _) => Pose {
                 y: -lift,
                 ..turn(11. * sway)
@@ -142,7 +142,8 @@ impl Icon {
             (Tune, 1) => slide(2. * lift, 0.),
             (Next, _) => slide(2. * lift, 0.),
             (Quote, _) => slide(-1.5 * lift, 0.),
-            (Up, _) => slide(0., -2. * lift),
+            (SortAscending, 0) | (Up, _) => slide(0., -2. * lift),
+            (SortDescending, 0) => slide(0., 2. * lift),
             (Down | ArrowDown, _) => slide(0., 2. * lift),
             _ => STILL,
         }

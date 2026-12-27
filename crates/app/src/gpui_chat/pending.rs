@@ -3,6 +3,7 @@
 use super::*;
 use gpui::{Div, Window};
 use rust_ops_agent::PermissionMode;
+use rust_ops_common::events::ChatOutcome;
 use rust_ops_common::ids::{ProviderId, ServerId, SessionId};
 
 #[derive(PartialEq, Clone)]
@@ -23,22 +24,60 @@ use std::{
 use uuid::Uuid;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
+enum Pause {
+    StopRequested,
+    Interrupted,
+    Failed,
+    Background,
+    Review,
+    MissingReceipt,
+}
+impl Pause {
+    fn label(self, l: Language) -> &'static str {
+        match self {
+            Self::StopRequested => l.pick("已请求停止，队列暂停", "Stop requested, queue paused"),
+            Self::Interrupted => l.pick("上一轮已停止", "Previous turn stopped"),
+            Self::Failed => l.pick("上一轮失败", "Previous turn failed"),
+            Self::Background => l.pick("上一轮在其他会话中结束", "Turn finished in the background"),
+            Self::Review => l.pick("请先核对上一轮", "Review previous turn"),
+            Self::MissingReceipt => l.pick(
+                "未收到结束回执，请核对结果",
+                "Missing receipt, check the result",
+            ),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
 enum State {
     Waiting,
     Ready,
     Scheduled,
-    Paused,
-    Missed,
+    Paused(Pause),
+    Expired,
 }
 pub(crate) struct Pending {
     id: Uuid,
     after: MessageId,
     draft: Draft,
+    preview: SharedString,
     files: Option<crate::attachments::Files>,
     scope: Scope,
     state: State,
     offered: Option<(Mailbox, Instant)>,
     editor: Option<gpui::Entity<TextArea>>,
+}
+// Keep layout work bounded even when a queued draft includes large pasted blocks.
+fn preview(text: &str) -> SharedString {
+    let mut chars = text
+        .trim()
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c });
+    let mut short = chars.by_ref().take(120).collect::<String>();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    short.into()
 }
 impl Pending {
     fn new(
@@ -51,6 +90,7 @@ impl Pending {
             id: Uuid::new_v4(),
             after,
             scope,
+            preview: preview(&draft.text()),
             draft,
             files,
             state: State::Waiting,
@@ -58,11 +98,32 @@ impl Pending {
             editor: None,
         }
     }
+    pub(super) fn needs_review(&self) -> bool {
+        self.offered.is_none() && matches!(self.state, State::Paused(_) | State::Expired)
+    }
+
     fn offer(&mut self, b: &Mailbox) {
         if self.files.is_none() && self.offered.is_none() {
             b.offer(self.id, self.draft.text());
             self.offered = Some((b.clone(), Instant::now()));
         }
+    }
+    // Expired supplements are never replayed automatically. Explicitly
+    // requeue through the normal send path with its second scope check.
+    fn requeue_supplement(&mut self) -> bool {
+        if self.offered.is_some() || self.editor.is_some() || !matches!(self.state, State::Expired)
+        {
+            return false;
+        }
+        self.state = State::Ready;
+        true
+    }
+    // The runner and the cancel button compete for the same mailbox packet.
+    // Only a successful withdrawal guarantees the task did not take it.
+    fn cancel(&self) -> bool {
+        self.offered
+            .as_ref()
+            .is_none_or(|(b, _)| b.withdraw(self.id))
     }
     fn settle(&mut self, finish: bool) -> bool {
         let Some((b, start)) = &self.offered else {
@@ -75,13 +136,20 @@ impl Pending {
             if !b.withdraw(self.id) {
                 return false;
             }
+            let expired = start.elapsed() >= Duration::from_secs(60);
             self.offered = None;
-            self.state = State::Missed;
+            // Only successful withdrawal proves that the runner never took it.
+            // A late supplement becomes a normal queued turn on clean completion.
+            self.state = if expired {
+                State::Expired
+            } else {
+                State::Waiting
+            };
         }
         true
     }
 }
-fn release(entries: &mut VecDeque<Pending>, after: MessageId, ok: bool) {
+fn release(entries: &mut VecDeque<Pending>, after: MessageId, pause: Option<Pause>) {
     entries.retain_mut(|p| {
         if p.after != after {
             return true;
@@ -90,10 +158,18 @@ fn release(entries: &mut VecDeque<Pending>, after: MessageId, ok: bool) {
             return false;
         }
         if p.state == State::Waiting {
-            p.state = if ok { State::Ready } else { State::Paused };
+            p.state = pause.map_or(State::Ready, State::Paused);
         }
         true
     });
+}
+fn pause_dispatch(entries: &mut VecDeque<Pending>) {
+    for item in entries
+        .iter_mut()
+        .filter(|p| matches!(p.state, State::Ready | State::Scheduled))
+    {
+        item.state = State::Paused(Pause::StopRequested);
+    }
 }
 fn advance(entries: &mut VecDeque<Pending>, after: MessageId, next: MessageId) {
     for p in entries
@@ -113,6 +189,44 @@ fn pauses_queue(s: &rust_ops_common::events::AgentToolStep) -> bool {
         )
 }
 impl DesktopApp {
+    pub(crate) fn stopping_reply(&self) -> bool {
+        self.chat
+            .current_active()
+            .is_some_and(|r| self.workspace.stopping.contains(&r.message_id))
+    }
+
+    // Cancellation can race with an already emitted successful completion.
+    // Pause before requesting the stop, so that receipt cannot start another turn.
+    pub(crate) fn pause_chat_queue(&mut self, task: Option<rust_ops_common::ids::TaskId>) {
+        let mut consumed = false;
+        for reply in self
+            .chat
+            .running_replies()
+            .filter(|r| task.is_none_or(|id| id == r.task_id))
+        {
+            self.workspace.stopping.insert(reply.message_id);
+            self.workspace.steering.remove(&reply.message_id);
+            if let Some(q) = self.workspace.pending.get_mut(&reply.session_id) {
+                let before = q.len();
+                release(q, reply.message_id, Some(Pause::StopRequested));
+                consumed |=
+                    before != q.len() && self.chat.current_session == Some(reply.session_id);
+            }
+        }
+        if task.is_none() {
+            self.workspace.native.health.cancel_send();
+            if let Some(session) = self.chat.current_session {
+                self.cancel_send_intent(session);
+            }
+            for q in self.workspace.pending.values_mut() {
+                pause_dispatch(q);
+            }
+        }
+        if consumed {
+            self.notify_supplement();
+        }
+    }
+
     pub(crate) fn send_scope(&self) -> Scope {
         Scope {
             server: self
@@ -160,6 +274,13 @@ impl DesktopApp {
         self.focus_composer(w, cx)
     }
     pub(crate) fn queue_chat_prepared(&mut self, steer: bool, cx: &mut Context<Self>) {
+        if self.stopping_reply() {
+            self.notify_error(self.lang().pick(
+                "正在停止任务，草稿已保留。",
+                "Task is stopping. Your draft is safe.",
+            ));
+            return;
+        }
         let Some(active) = self.chat.current_active() else {
             return;
         };
@@ -203,22 +324,39 @@ impl DesktopApp {
         self.composer.update(cx, |i, cx| i.reset_text(cx));
         cx.notify();
     }
-    pub(crate) fn release_queue(&mut self, session: SessionId, after: MessageId, success: bool) {
+    pub(crate) fn release_queue(
+        &mut self,
+        session: SessionId,
+        after: MessageId,
+        outcome: Option<&ChatOutcome>,
+    ) {
+        self.workspace.stopping.remove(&after);
         self.workspace.steering.remove(&after);
-        let ok = success
-            && self.chat.current_session == Some(session)
-            && self
-                .chat
-                .current_active()
-                .is_some_and(|m| m.message_id == after)
-            && self
-                .chat
-                .messages
-                .last()
-                .is_some_and(|m| m.id == after && !m.steps.iter().any(pauses_queue));
+        let pause = match outcome {
+            None => Some(Pause::MissingReceipt),
+            Some(ChatOutcome::Cancelled { .. }) => Some(Pause::Interrupted),
+            Some(ChatOutcome::Failed { .. }) => Some(Pause::Failed),
+            Some(ChatOutcome::Completed { .. }) if self.chat.current_session != Some(session) => {
+                Some(Pause::Background)
+            }
+            Some(ChatOutcome::Completed { .. })
+                if self
+                    .chat
+                    .current_active()
+                    .is_some_and(|m| m.message_id == after)
+                    && self
+                        .chat
+                        .messages
+                        .last()
+                        .is_some_and(|m| m.id == after && !m.steps.iter().any(pauses_queue)) =>
+            {
+                None
+            }
+            _ => Some(Pause::Review),
+        };
         if let Some(q) = self.workspace.pending.get_mut(&session) {
             let before = q.len();
-            release(q, after, ok);
+            release(q, after, pause);
             if before != q.len() && self.chat.current_session == Some(session) {
                 self.notify_supplement();
             }
@@ -247,6 +385,10 @@ impl DesktopApp {
             || self.settings_open
             || self.workspace.picker.is_some()
             || self.workspace.menu.is_some()
+            || self.palette_open
+            || self.file_dialog_open()
+            || self.server_form_visible
+            || self.connecting()
         {
             Some(l.pick("等待当前操作结束", "Waiting for current action"))
         } else if !self.composer_available(session) {
@@ -337,8 +479,11 @@ impl DesktopApp {
                     advance(q, after, next);
                 }
             } else if let Some(q) = a.workspace.pending.get_mut(&session) {
-                for p in q {
-                    p.state = State::Paused;
+                for p in q
+                    .iter_mut()
+                    .filter(|p| p.after == after && p.state == State::Ready)
+                {
+                    p.state = State::Paused(Pause::Review);
                 }
             }
             cx.notify();
@@ -377,8 +522,8 @@ impl DesktopApp {
             )
         } else if steer {
             l.pick(
-                "补充给当前任务，点击切换为完成后发送",
-                "Steer now. Click to queue instead.",
+                "优先补充本轮，正常结束时未接收则排队发送。点击切换为排队",
+                "Steer this turn. Unread, unexpired messages queue after a clean finish. Click to queue.",
             )
         } else {
             l.pick(
@@ -420,6 +565,7 @@ enum Action {
     Save,
     Discard,
     Restore,
+    SendNext,
     Steer,
 }
 
@@ -433,6 +579,33 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) {
         if self.chat.current_session != Some(session) {
+            return;
+        }
+        if matches!(action, Action::SendNext) {
+            let Some(p) = self
+                .workspace
+                .pending
+                .get(&session)
+                .and_then(|q| q.front())
+                .filter(|p| p.id == id)
+            else {
+                return;
+            };
+            if let Some(reason) = self.hold(session, p) {
+                self.notify_error(reason);
+                return;
+            }
+            if self.composer.read(cx).is_empty() {
+                if let Some(p) = self
+                    .workspace
+                    .pending
+                    .get_mut(&session)
+                    .and_then(|q| q.front_mut())
+                {
+                    p.requeue_supplement();
+                    cx.notify();
+                }
+            }
             return;
         }
         let mailbox = self.steer_target();
@@ -451,10 +624,17 @@ impl DesktopApp {
         }
         match action {
             Action::Cancel => {
-                if let Some((b, _)) = &q[i].offered {
-                    b.withdraw(id);
-                }
+                let withdrawn = q[i].cancel();
                 q.remove(i);
+                if !withdrawn {
+                    self.runtime.events().notify(
+                        rust_ops_common::events::NoticeLevel::Info,
+                        self.lang().pick(
+                            "任务已接收这条补充，无法撤回。",
+                            "The task already received this message. It cannot be withdrawn.",
+                        ),
+                    );
+                }
             }
             Action::Earlier
                 if i > 0 && q[i - 1].offered.is_none() && q[i - 1].after == q[i].after =>
@@ -488,6 +668,7 @@ impl DesktopApp {
                     );
                     return;
                 }
+                q[i].preview = preview(&text);
                 q[i].draft = draft;
                 q[i].editor = None;
                 self.focus_composer(w, cx);
@@ -533,7 +714,12 @@ impl DesktopApp {
         }
     }
 
-    pub(super) fn pending_bar(&self, p: &OpsPalette, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn pending_bar(
+        &self,
+        p: &OpsPalette,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let session = self.chat.current_session?;
         let queue = self
             .workspace
@@ -543,7 +729,7 @@ impl DesktopApp {
         let l = self.lang();
         let mut list = div()
             .id("queue-rows")
-            .max_h(px(138.))
+            .max_h(px(156.))
             .overflow_y_scroll()
             .pb(px(5.));
         let active = self.chat.current_active().map(|m| m.message_id);
@@ -564,12 +750,19 @@ impl DesktopApp {
             let mut row = div()
                 .flex()
                 .items_center()
-                .gap(px(3.))
+                .gap(px(7.))
                 .px(px(10.))
-                .py(px(3.))
+                .py(px(6.))
+                .when(index > 0, |d| d.border_t_1().border_color(p.hairline))
                 .w_full()
                 .min_w(px(0.))
-                .child(div().text_color(p.fg_subtle).child((index + 1).to_string()));
+                .child(
+                    div()
+                        .min_w(px(16.))
+                        .text_size(p.text(11.5))
+                        .text_color(p.fg_subtle)
+                        .child(format!("{}.", index + 1)),
+                );
             if let Some(input) = item.editor.as_ref() {
                 let material_count = input.read(cx).materials().len();
                 row = row
@@ -595,36 +788,65 @@ impl DesktopApp {
             } else {
                 let offered = item.offered.is_some();
                 let note = if offered {
-                    Some(l.pick("等待接收", "Pending"))
-                } else if item.state == State::Missed {
-                    Some(l.pick("未送达", "Not delivered"))
-                } else if item.state == State::Paused {
-                    Some(l.pick("已暂停", "Paused"))
-                } else if active.is_none() && index == 0 {
-                    self.hold(session, item)
-                } else if item.files.is_some() {
-                    Some(l.pick("含附件", "Files"))
+                    l.pick("等待本轮任务接收", "Waiting for the current task")
+                } else if item.state == State::Expired {
+                    l.pick("60 秒内未接收，已撤回", "Withdrawn after 60s")
+                } else if let State::Paused(reason) = item.state {
+                    reason.label(l)
+                } else if item.scope != scope {
+                    l.pick("目标、模型或权限已变化", "Target, model or access changed")
+                } else if index > 0 {
+                    l.pick("等待前面的消息", "Waiting in queue")
+                } else if queue.iter().any(|e| e.editor.is_some()) {
+                    l.pick("等待编辑完成", "Waiting for edits")
+                } else if active.is_some() {
+                    l.pick("本轮正常结束后发送", "Send after this turn completes")
                 } else {
-                    None
+                    self.hold(session, item)
+                        .unwrap_or(l.pick("准备发送", "Ready to send"))
                 };
-                let text = item.draft.text();
-                row = row
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(
-                        if text.trim().is_empty() {
-                            l.pick("附件", "Attachments").to_string()
-                        } else {
-                            text
-                        },
-                    ))
-                    .when_some(note, |r, msg| {
-                        r.child(
+                let summary =
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().truncate().text_color(p.fg).child(
+                            if item.preview.is_empty() {
+                                SharedString::from(l.pick("附件", "Attachments"))
+                            } else {
+                                item.preview.clone()
+                            },
+                        ))
+                        .child(
                             div()
-                                .truncate()
-                                .text_size(p.text(11.))
-                                .text_color(p.fg_subtle)
-                                .child(msg),
-                        )
-                    })
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .when(item.files.is_some(), |d| {
+                                    d.child(Icon::Paperclip.tinted(12., p.fg_muted))
+                                })
+                                .child(
+                                    div()
+                                        .id(format!("queue-status-{id}"))
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(p.text(11.5))
+                                        .text_color(if item.needs_review() || item.scope != scope {
+                                            p.warning
+                                        } else {
+                                            p.fg_muted
+                                        })
+                                        .tooltip(crate::gpui_chrome::hint(p, note))
+                                        .child(note),
+                                ),
+                        );
+                let actions = div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(3.))
                     .when(!offered, |r| {
                         r.when(
                             index > 0
@@ -633,6 +855,10 @@ impl DesktopApp {
                             |r| {
                                 r.child(
                                     control("earlier", Action::Earlier)
+                                        .tooltip(crate::gpui_chrome::hint(
+                                            p,
+                                            l.pick("上移", "Move up"),
+                                        ))
                                         .aria_label(l.pick("上移", "Move up"))
                                         .child(Icon::Up.tinted(13., p.fg_muted)),
                                 )
@@ -650,6 +876,18 @@ impl DesktopApp {
                                 )
                             },
                         )
+                        .when(
+                            index == 0
+                                && matches!(item.state, State::Expired)
+                                && self.hold(session, item).is_none()
+                                && self.composer.read(cx).is_empty(),
+                            |r| {
+                                r.child(
+                                    control("send-next", Action::SendNext)
+                                        .child(l.pick("作为新消息发送", "Send as new")),
+                                )
+                            },
+                        )
                         .when(active.is_none(), |r| {
                             r.child(
                                 control("draft", Action::Restore)
@@ -658,15 +896,45 @@ impl DesktopApp {
                         })
                         .child(
                             control("edit", Action::Edit)
+                                .tooltip(crate::gpui_chrome::hint(
+                                    p,
+                                    l.pick("编辑消息", "Edit message"),
+                                ))
                                 .aria_label(l.pick("编辑", "Edit"))
                                 .child(Icon::Compose.tinted(13., p.fg_muted)),
                         )
                     })
                     .child(
                         control("cancel", Action::Cancel)
-                            .aria_label(l.pick("取消", "Cancel"))
+                            .tooltip(crate::gpui_chrome::hint(
+                                p,
+                                if offered {
+                                    l.pick("撤回补充", "Withdraw message")
+                                } else {
+                                    l.pick("移出队列", "Remove from queue")
+                                },
+                            ))
+                            .aria_label(if offered {
+                                l.pick("撤回补充", "Withdraw message")
+                            } else {
+                                l.pick("移出队列", "Remove from queue")
+                            })
                             .child(Icon::Close.tinted(13., p.fg_muted)),
                     );
+                row = if width < 480. {
+                    row.child(
+                        div()
+                            .min_w(px(0.))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(summary.flex_none().w_full())
+                            .child(actions.justify_end()),
+                    )
+                } else {
+                    row.child(summary).child(actions.flex_none())
+                };
             }
             list = list.child(row);
         }
@@ -674,57 +942,4 @@ impl DesktopApp {
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn queued(after: MessageId, text: &str) -> Pending {
-        let scope = Scope {
-            server: None,
-            database: None,
-            single: false,
-            history: None,
-            model: Some((ProviderId::new(), "model".into(), "url".into(), 1)),
-            mode: PermissionMode::ReadOnly,
-        };
-        Pending::new(after, scope, text.to_string().into(), None)
-    }
-    #[test]
-    fn ordered_queue_rebinds_only_to_the_next_owned_turn() {
-        let a = MessageId::new();
-        let b = MessageId::new();
-        let mut q = VecDeque::from([queued(a, "one"), queued(a, "two")]);
-        release(&mut q, b, true);
-        assert!(q.iter().all(|p| p.state == State::Waiting));
-        release(&mut q, a, true);
-        assert_eq!(q.pop_front().unwrap().draft.text(), "one");
-        advance(&mut q, a, b);
-        release(&mut q, a, true);
-        assert!(q[0].state == State::Waiting);
-        release(&mut q, b, false);
-        release(&mut q, b, true);
-        assert!(q[0].state == State::Paused);
-        assert_eq!(q[0].draft.text(), "two");
-    }
-    #[test]
-    fn steering_is_never_replayed_when_a_run_ends() {
-        let a = MessageId::new();
-        let b = Mailbox::default();
-        let mut q = VecDeque::from([queued(a, "accepted"), queued(a, "missed")]);
-        q[0].offer(&b);
-        assert_eq!(b.receive(), ["accepted"]);
-        q[1].offer(&b);
-        release(&mut q, a, true);
-        assert_eq!(q.len(), 1);
-        assert!(q[0].state == State::Missed);
-        assert!(b.receive().is_empty());
-    }
-    #[test]
-    fn change_of_target_or_authority_invalidates_scope() {
-        let p = queued(MessageId::new(), "test");
-        let mut scope = p.scope.clone();
-        scope.mode = PermissionMode::Full;
-        assert!(scope != p.scope);
-        scope = p.scope.clone();
-        scope.server = Some((ServerId::new(), "other".into(), 22, "ops".into()));
-        assert!(scope != p.scope);
-    }
-}
+mod tests;

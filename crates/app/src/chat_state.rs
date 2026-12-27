@@ -637,6 +637,10 @@ impl ChatState {
         self.active_replies.get(&session_id)
     }
 
+    pub(crate) fn running_replies(&self) -> impl Iterator<Item = &ActiveReply> {
+        self.active_replies.values()
+    }
+
     /// Running reply of the currently selected session.
     pub fn current_active(&self) -> Option<&ActiveReply> {
         self.current_session
@@ -668,7 +672,13 @@ impl ChatState {
     /// Reconciles running replies after an event-lag resync. A reply whose task
     /// is no longer active but never produced `ChatCompleted` must not stay in
     /// the streaming state forever.
-    pub fn reconcile_with_snapshot(&mut self, snapshot: &TaskSnapshot, store: &Store) {
+    /// Returns only the replies retired by this snapshot, so their queues can
+    /// stop waiting without guessing whether the missing completion succeeded.
+    pub fn reconcile_with_snapshot(
+        &mut self,
+        snapshot: &TaskSnapshot,
+        store: &Store,
+    ) -> Vec<ActiveReply> {
         let active_tasks: HashSet<TaskId> = snapshot.active.iter().map(|info| info.id).collect();
         let orphaned: Vec<ActiveReply> = self
             .active_replies
@@ -676,7 +686,7 @@ impl ChatState {
             .filter(|reply| !active_tasks.contains(&reply.task_id))
             .cloned()
             .collect();
-        for reply in orphaned {
+        for reply in &orphaned {
             if self
                 .active_replies
                 .get(&reply.session_id)
@@ -723,6 +733,7 @@ impl ChatState {
                 }
             }
         }
+        orphaned
     }
 
     /// Builds request turns from persisted/visible history, excluding streaming

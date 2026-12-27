@@ -22,6 +22,7 @@ pub(super) struct History {
     redo: Vec<Frame>,
     pub(super) scrolled: bool,
     delta: f32,
+    pub(super) syntax: Option<(String, theme::OpsPalette)>,
 }
 
 impl TextArea {
@@ -30,6 +31,25 @@ impl TextArea {
         field.editor = Some(History::default());
         field.content = text.into();
         field
+    }
+
+    pub fn configure_file(
+        &mut self,
+        name: &str,
+        palette: theme::OpsPalette,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(history) = &mut self.editor else {
+            return;
+        };
+        let lang = name.rsplit('.').next().unwrap_or_default();
+        if !matches!(&history.syntax, Some((old,p)) if old == lang && p.dark == palette.dark && p.scale == palette.scale)
+        {
+            history.syntax = Some((lang.to_owned(), palette));
+            cx.notify();
+        }
+        self.set_wrap_width((width - palette.text(48.)).max(px(40.)), cx);
     }
 
     pub(super) fn follow_editor_cursor(&mut self) {

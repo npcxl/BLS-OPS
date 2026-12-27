@@ -1,4 +1,4 @@
-//! One-time HTML publication on an existing, trusted SSH connection.
+//! One-time file publication on an existing, trusted SSH connection.
 mod bundle;
 mod site;
 use crate::server_service::{server_session_key, ServerService};
@@ -28,19 +28,69 @@ pub(crate) fn normalize_url(raw: &str) -> Result<String> {
 }
 pub(crate) fn validate(src: &str, dst: &str) -> Result<()> {
     ensure!(src != dst, "源文件和目标文件不能相同");
-    validate_target(src)?;
-    validate_target(dst)
+    validate_path(src)?;
+    validate_path(dst)?;
+    if is_page(dst) {
+        ensure!(is_page(src), "发布网页请提供 HTML 源文件");
+    }
+    Ok(())
+}
+pub(crate) fn is_page(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+pub(crate) fn category(path: &str) -> (&'static str, &'static str) {
+    let name = path
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if is_page(path) {
+        return ("HTML 网页", "HTML page");
+    }
+    if name.starts_with(".env.")
+        || matches!(
+            name.as_str(),
+            "nginx.conf" | "caddyfile" | "dockerfile" | "hosts"
+        )
+        || matches!(
+            name.rsplit('.').next(),
+            Some(
+                "conf"
+                    | "config"
+                    | "cfg"
+                    | "ini"
+                    | "env"
+                    | "yaml"
+                    | "yml"
+                    | "json"
+                    | "toml"
+                    | "xml"
+                    | "properties"
+            )
+        )
+    {
+        return ("配置文件", "Configuration");
+    }
+    match name.rsplit('.').next() {
+        Some("zip" | "gz" | "tar" | "7z" | "rar" | "jar") => ("归档文件", "Archive"),
+        Some("sh" | "py" | "ps1" | "bat") => ("脚本文件", "Script"),
+        _ => ("普通文件", "File"),
+    }
 }
 pub(crate) fn validate_target(path: &str) -> Result<()> {
+    ensure!(is_page(path), "内置测试页需要 .html 或 .htm 目标文件");
+    validate_path(path)
+}
+pub(crate) fn validate_path(path: &str) -> Result<()> {
     ensure!(
         path.starts_with('/')
-            && path.to_ascii_lowercase().ends_with(".html")
             && !path.chars().any(|c| c.is_control() || c == '\\')
             && path
                 .split('/')
                 .skip(1)
                 .all(|part| !matches!(part, "" | "." | "..")),
-        "请填写远端 .html 文件的完整绝对路径，不支持相对路径"
+        "请填写服务器上已有文件的完整绝对路径，不支持目录或相对路径"
     );
     Ok(())
 }
@@ -121,18 +171,34 @@ impl Publication {
             .transpose()?
             .map(|url| url.to_string());
         let endpoint = endpoint(ssh, id).await?;
-        let original = snapshot(ssh, id, dst).await?;
-        let html = candidate(ssh, id, src, test_id.as_deref()).await?;
-        let version = site::digest(&html);
-        ensure!(
-            original.version.sha256 != version,
-            "文件内容已一致，无需发布"
-        );
+        let (previous, version) = if is_page(dst) {
+            let original = snapshot(ssh, id, dst).await?;
+            let html = candidate(ssh, id, src, test_id.as_deref()).await?;
+            (original.version.sha256, site::digest(&html))
+        } else {
+            ensure!(
+                verify_url.is_none(),
+                "普通文件仅通过 SFTP 回读核对，不支持网页验证"
+            );
+            let session = server_session_key(id);
+            let previous = ssh
+                .sessions
+                .publication_digest(&session, dst)
+                .await
+                .map_err(|e| anyhow::anyhow!("无法核对目标文件：{e}"))?;
+            let version = ssh
+                .sessions
+                .publication_digest(&session, src)
+                .await
+                .map_err(|e| anyhow::anyhow!("无法核对源文件：{e}"))?;
+            (previous, version)
+        };
+        ensure!(previous != version, "文件内容已一致，无需发布");
         Ok(Self {
             source: src.to_owned(),
             destination: dst.to_owned(),
             version,
-            previous: original.version.sha256,
+            previous,
             endpoint,
             test_id,
             bundle: None,
@@ -165,6 +231,20 @@ impl Publication {
             folder.child_path(name)? == self.destination,
             "目标目录已变化，已停止发布"
         );
+        if !is_page(&self.destination) {
+            ensure!(
+                self.verify_url.is_none(),
+                "普通文件不支持网页验证，请重新核对"
+            );
+            ensure!(
+                endpoint(ssh, id).await? == self.endpoint,
+                "服务器身份或账户已改变，请重新核对"
+            );
+            let backup = folder
+                .publish_file(name, &self.previous, &self.source, &self.version)
+                .await?;
+            return Ok(format!("已备份并替换文件，SFTP 回读一致\n{} → {}\nSHA-256 {}\n保留备份 {}\n仅替换文件，未执行、解压或重载服务。",self.source,self.destination,self.version,backup));
+        }
         let old = snapshot(ssh, id, &self.destination).await?;
         let html = candidate(ssh, id, &self.source, self.test_id.as_deref()).await?;
         ensure!(
@@ -200,6 +280,21 @@ impl Publication {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_publication_accepts_arbitrary_extensions_but_requires_real_paths() {
+        for (src, dst) in [
+            ("/staging/default.conf.new", "/etc/nginx/default.conf"),
+            ("/tmp/secret", "/srv/.env"),
+            ("/tmp/应用 1", "/app/server"),
+            ("/build/tool.zip", "/srv/tool.zip"),
+        ] {
+            assert!(validate(src, dst).is_ok());
+            assert!(validate_target(dst).is_err());
+        }
+        for bad in ["/srv/a", "/a//b", "/a/../x", "/tmp/", "relative", "/a\0b"] {
+            assert!(validate(bad, "/srv/a").is_err());
+        }
+    }
     #[test]
     fn publication_requires_distinct_explicit_html() {
         for bad in [

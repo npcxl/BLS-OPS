@@ -53,7 +53,13 @@ impl server::Handler for Peer {
     }
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
         let mut attrs = FileAttributes::empty();
-        attrs.permissions = Some(0o100600);
+        attrs.permissions = Some(if path.ends_with("/folder") {
+            0o040755
+        } else if path.ends_with("/link") {
+            0o120777
+        } else {
+            0o100600
+        });
         attrs.size = Some(
             self.0
                 .lock()
@@ -352,5 +358,101 @@ async fn editor_rollback_and_cancel_leave_original_intact() -> Result<()> {
         .is_err());
     assert_eq!(files.lock().unwrap()[path], b"original");
     assert_eq!(files.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn publication_streams_binary_and_refuses_stale_versions() -> Result<()> {
+    let (_session, folder, files) = setup().await?;
+    let source = "/staging/app.bin";
+    let target = "/projects/app.bin";
+    let data = [0, 255, 17, 23].repeat(40000);
+    let old = b"old";
+    {
+        let mut f = files.lock().unwrap();
+        f.insert(source.into(), data.clone());
+        f.insert(target.into(), old.to_vec());
+    }
+    let expected = crate::edit::fingerprint(old);
+    let digest = crate::edit::fingerprint(&data);
+    let stale = crate::edit::fingerprint(b"new");
+    assert!(folder
+        .publish_file("app.bin", &expected, source, &stale)
+        .await
+        .is_err());
+    assert!(folder
+        .publish_file("app.bin", &stale, source, &digest)
+        .await
+        .is_err());
+    assert_eq!(files.lock().unwrap().len(), 2);
+    assert_eq!(files.lock().unwrap()[target], old);
+    let backup = folder
+        .publish_file("app.bin", &expected, source, &digest)
+        .await?;
+    let f = files.lock().unwrap();
+    assert_eq!(f[target], data);
+    assert_eq!(f[source], data);
+    assert_eq!(f[&backup], old);
+    assert_eq!(f.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rename_is_scoped_to_original_listing_and_never_replaces_an_entry() -> Result<()> {
+    let (session, dir, files) = setup().await?;
+    let entry = |name: &str, kind: &str| crate::RemoteFileEntry {
+        name: name.into(),
+        path: format!("/projects/{name}"),
+        kind: kind.into(),
+        size: 3,
+        modified_at: None,
+        permissions: None,
+        hidden: false,
+    };
+    for name in ["one.txt", "existing", "folder", "link"] {
+        files
+            .lock()
+            .unwrap()
+            .insert(dir.child_path(name)?, vec![1, 2, 3]);
+    }
+    let src = entry("one.txt", crate::KIND_FILE);
+    for bad in [
+        "one.txt",
+        "existing",
+        "folder",
+        "link",
+        "../other",
+        "/abs",
+        " ",
+        "a\n",
+        "a\u{202e}txt",
+    ] {
+        assert!(dir.rename_entry(&src, bad).await.is_err(), "{bad:?}");
+    }
+    let mut changed = src.clone();
+    changed.size = 4;
+    assert!(dir.rename_entry(&changed, "new").await.is_err());
+    assert!(dir
+        .rename_entry(&entry("link", crate::KIND_FILE), "new")
+        .await
+        .is_err());
+    assert_eq!(files.lock().unwrap().len(), 4);
+    dir.rename_entry(&src, "测试 2.txt").await?;
+    dir.rename_entry(&entry("folder", crate::KIND_DIRECTORY), "next")
+        .await?;
+    {
+        let files = files.lock().unwrap();
+        assert_eq!(files["/projects/测试 2.txt"], [1, 2, 3]);
+        assert_eq!(files["/projects/existing"], [1, 2, 3]);
+        assert!(files.contains_key("/projects/next"));
+        assert!(
+            !files.contains_key("/projects/folder") && !files.contains_key("/projects/one.txt")
+        );
+    }
+    drop(session);
+    assert!(dir
+        .rename_entry(&entry("测试 2.txt", crate::KIND_FILE), "again")
+        .await
+        .is_err());
     Ok(())
 }

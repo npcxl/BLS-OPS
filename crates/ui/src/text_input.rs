@@ -162,6 +162,14 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Select a UTF-8 prefix, leaving the file extension outside the selection.
+    pub fn select_prefix(&mut self, end: usize, window: &Window, cx: &mut Context<Self>) {
+        if self.content.is_char_boundary(end) {
+            self.move_to(0, window, cx);
+            self.select_to(end, window, cx);
+        }
+    }
+
     /// Clears the content.
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_text("", window, cx);

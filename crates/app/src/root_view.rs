@@ -30,6 +30,7 @@ impl Render for DesktopApp {
                 &self.workspace.native.git.path,
                 &self.workspace.native.git.repo,
                 &self.workspace.native.browser.address,
+                &self.workspace.native.launch_query,
                 &self.workspace.native.jobs.name,
                 &self.workspace.native.jobs.every,
                 &self.workspace.native.jobs.delay,
@@ -168,6 +169,7 @@ impl Render for DesktopApp {
         self.composer
             .update(cx, |input, cx| input.set_wrap_width(px(wrap_width), cx));
 
+        let file_dialog = self.render_file_dialog(window, cx);
         let root = div()
             .size_full()
             .flex()
@@ -177,19 +179,23 @@ impl Render for DesktopApp {
             .text_color(palette.fg)
             .font(rust_ops_ui::theme::ui_font())
             .text_size(palette.text(13.))
-            .on_action(cx.listener(Self::on_new_chat))
-            .on_action(cx.listener(Self::on_toggle_sidebar))
-            .on_action(cx.listener(Self::on_toggle_right_panel))
-            .on_action(cx.listener(Self::on_open_settings))
-            .on_action(cx.listener(Self::on_open_palette))
-            .on_action(cx.listener(Self::on_focus_composer))
-            .on_action(cx.listener(Self::on_show_aux_tasks))
-            .on_action(cx.listener(Self::on_show_aux_server))
-            .on_action(cx.listener(Self::on_show_aux_system))
             .on_action(cx.listener(Self::on_close_modal))
-            .on_action(cx.listener(Self::on_submit_input))
-            .on_key_down(cx.listener(Self::on_root_key_down))
-            .on_drag_move::<crate::gpui_views::ResizeDrag>(cx.listener(Self::on_resize_drag));
+            .when(file_dialog.is_none(), |el| {
+                el.on_action(cx.listener(Self::on_new_chat))
+                    .on_action(cx.listener(Self::on_toggle_sidebar))
+                    .on_action(cx.listener(Self::on_toggle_right_panel))
+                    .on_action(cx.listener(Self::on_open_settings))
+                    .on_action(cx.listener(Self::on_open_palette))
+                    .on_action(cx.listener(Self::on_focus_composer))
+                    .on_action(cx.listener(Self::on_show_aux_tasks))
+                    .on_action(cx.listener(Self::on_show_aux_server))
+                    .on_action(cx.listener(Self::on_show_aux_system))
+                    .on_action(cx.listener(Self::on_submit_input))
+                    .on_key_down(cx.listener(Self::on_root_key_down))
+                    .on_drag_move::<crate::gpui_views::ResizeDrag>(
+                        cx.listener(Self::on_resize_drag),
+                    )
+            });
 
         // Draw the paper once. GPUI's overflow mask is rectangular, so painting
         // another full-size child under a rounded edge leaves square corner pixels.
@@ -297,7 +303,9 @@ impl Render for DesktopApp {
         if self.palette_open {
             body = body.child(self.render_palette(viewport_width, cx));
         }
-        let mut root = root.child(body);
+        let mut root = root
+            .child(body)
+            .when_some(file_dialog, |root, dialog| root.child(dialog));
         if self.settings_open {
             if self.settings_pending_focus {
                 // A model picker or the command palette can disappear while opening settings.

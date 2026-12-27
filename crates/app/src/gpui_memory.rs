@@ -1,4 +1,4 @@
-//! Native manual memory editor. Nothing is sent until the user submits a draft.
+//! Manual notes and separate, read-only server correction records.
 use crate::{
     gpui_app::{run_background, DesktopApp},
     gpui_management::note,
@@ -15,6 +15,7 @@ use rust_ops_ui::{
 
 pub(crate) struct MemoryUi {
     items: Vec<Memory>,
+    corrections: Vec<crate::recovery::Record>,
     pub title: Entity<TextInput>,
     pub text: Entity<TextArea>,
     editing: Option<Option<(String, i64)>>,
@@ -27,6 +28,7 @@ impl MemoryUi {
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
         Self {
             items: vec![],
+            corrections: vec![],
             title: cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(13.), cx)),
             text: cx.new(|cx| TextArea::new("", p.fg.into(), p.text(14.), cx)),
             editing: None,
@@ -48,6 +50,15 @@ impl DesktopApp {
         self.memory_action(MemoryAction::List, cx);
     }
     fn memory_action(&mut self, action: MemoryAction, cx: &mut Context<Self>) {
+        self.update_memory(action, None, cx);
+    }
+
+    fn update_memory(
+        &mut self,
+        action: MemoryAction,
+        forget: Option<crate::recovery::Record>,
+        cx: &mut Context<Self>,
+    ) {
         let m = &mut self.workspace.memory;
         if m.pending {
             return;
@@ -58,14 +69,24 @@ impl DesktopApp {
         let store = self.store.clone();
         run_background(
             cx,
-            async move { store.user_memories(action) },
+            async move {
+                if let Some(item) = forget {
+                    item.delete(&store)?;
+                }
+                Ok::<_, anyhow::Error>((
+                    store.user_memories(action)?,
+                    crate::recovery::list(&store, None)?,
+                ))
+            },
             move |app, result, cx| {
                 let l = app.lang();
                 let m = &mut app.workspace.memory;
                 m.pending = false;
                 match result {
-                    Ok(rows) => {
+                    Ok((rows, corrections)) => {
                         m.items = rows;
+                        m.corrections = corrections;
+                        m.removing = None;
                         if !refresh {
                             m.editing = None;
                             m.removing = None;
@@ -197,6 +218,110 @@ impl DesktopApp {
                         ),
                 );
         }
+        if !m.corrections.is_empty() {
+            body = body
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                    "{} · {}",
+                    l.pick("操作自动纠错", "Automatic corrections"),
+                    m.corrections.len()
+                )))
+                .child(note(
+                    &p,
+                    if self.config.ui.disable_recovery_memory {
+                        l.pick(
+                            "已停用，不再读取或新增。",
+                            "Disabled. New requests will not read or save methods.",
+                        )
+                    } else {
+                        l.pick(
+                            "仅供同一服务器的相关任务参考，30 天后过期。",
+                            "Relevant tasks on the same server only. Expires after 30 days.",
+                        )
+                    },
+                ));
+            for item in &m.corrections {
+                let key = item.key();
+                let record = item.clone();
+                let host = self
+                    .servers
+                    .iter()
+                    .find(|s| s.id == item.server)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| l.pick("未知服务器", "Unknown server").to_owned());
+                let date = chrono::DateTime::from_timestamp_millis(item.updated)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%m/%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let mut line = div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(Icon::Memory.tinted(14., p.fg_muted))
+                    .child(item.title(l))
+                    .child(div().min_w(px(0.)).truncate().child(host))
+                    .child(note(&p, date))
+                    .child(div().flex_1());
+                if m.removing.as_ref() == Some(&key) {
+                    line = line
+                        .child(
+                            button(&p, ButtonKind::Ghost)
+                                .id(format!("keep-{key}"))
+                                .child(l.pick("取消", "Cancel"))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    a.workspace.memory.removing = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Danger)
+                                .id(format!("forget-{key}"))
+                                .child(l.pick("确认删除", "Confirm delete"))
+                                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                    a.update_memory(MemoryAction::List, Some(record.clone()), cx)
+                                })),
+                        );
+                } else {
+                    line = line.child(
+                        button(&p, ButtonKind::Ghost)
+                            .id(format!("delete-{key}"))
+                            .child(l.pick("删除", "Delete"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.workspace.memory.removing = Some(key.clone());
+                                cx.notify();
+                            })),
+                    );
+                }
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .pb(px(10.))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .child(line)
+                        .when(!self.config.ui.hide_memory_preview, |d| {
+                            let (failed, verified) = item.evidence(l);
+                            let row = |label: &'static str, detail: &'static str, color| {
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .items_start()
+                                    .text_size(p.text(13.))
+                                    .child(div().flex_none().text_color(color).child(label))
+                                    .child(div().min_w(px(0.)).child(detail))
+                            };
+                            d.child(row(l.pick("失败", "Failed"), failed, p.danger))
+                                .child(row(l.pick("成功", "Succeeded"), verified, p.success))
+                                .child(note(&p, item.text(l)))
+                        }),
+                );
+            }
+        }
         body =
             body.child(
                 div()
@@ -217,7 +342,7 @@ impl DesktopApp {
                             })),
                     ),
             );
-        if m.items.is_empty() {
+        if m.items.is_empty() && m.corrections.is_empty() {
             return body.child(
                 div()
                     .flex()

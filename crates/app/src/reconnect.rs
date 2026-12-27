@@ -1,5 +1,5 @@
 //! Watch transports opened by this process. Never connect on startup or repeat a command.
-use crate::gpui_app::DesktopApp;
+use crate::{attachments::DeferredDraft, gpui_app::DesktopApp};
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, Window};
 use rust_ops_common::{
     events::ServerConnectionState as State,
@@ -22,7 +22,7 @@ pub(crate) struct Health {
 struct AfterConnect {
     server: ServerId,
     session: SessionId,
-    draft: String,
+    draft: DeferredDraft,
     scope: crate::gpui_chat::pending::Scope,
     files: Vec<uuid::Uuid>,
 }
@@ -89,7 +89,7 @@ impl DesktopApp {
         let send = AfterConnect {
             server,
             session,
-            draft: self.composer.read(cx).text(),
+            draft: DeferredDraft::capture(self, cx),
             scope: self.send_scope(),
             files: self.draft_file_keys(session),
         };
@@ -104,7 +104,7 @@ impl DesktopApp {
             && self.selected_server == Some(s.server)
             && self.send_scope() == s.scope
             && self.draft_file_keys(s.session) == s.files
-            && self.composer.read(cx).text() == s.draft
+            && s.draft.still_current(self, cx)
             && !self.chat.active_in_current()
             && !self.settings_open
             && !self.server_form_visible
@@ -120,12 +120,16 @@ impl DesktopApp {
             self.workspace.native.health.cancel_send();
             return;
         }
-        if self.offline() {
+        if self.offline() || self.file_dialog_open() || self.workspace.menu.is_some() {
             return;
         }
         if let Some(send) = self.workspace.native.health.send.take() {
             cx.defer_in(w, move |app, w, cx| {
-                if app.matches_connect_request(&send, cx) && !app.offline() {
+                if app.matches_connect_request(&send, cx)
+                    && !app.offline()
+                    && !app.file_dialog_open()
+                    && app.workspace.menu.is_none()
+                {
                     app.send_message(w, cx)
                 }
             });

@@ -8,133 +8,82 @@ use rust_ops_ui::{
 };
 
 impl DesktopApp {
-    pub(crate) fn editor_workspace(
+    pub(crate) fn editor_tabs(
         &self,
         target: Target,
         width: f32,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Option<AnyElement>)> {
+    ) -> Option<AnyElement> {
         let p = self.palette();
         let l = self.lang();
         let book = &self.workspace.editors;
         let mut iter = book.tabs.iter().filter(|t| t.target == target).peekable();
         iter.peek()?;
-        let selected = book.active.get(&target).copied();
-        let mut editor = None;
         let mut bar = div()
             .flex()
             .items_center()
             .flex_wrap()
             .gap(px(3.))
-            .rounded_md()
-            .bg(p.surface2)
-            .p(px(4.))
+            .px(px(8.))
             .child(
-                icon_button(&p)
-                    .id("editor-files")
-                    .motion_icon(Icon::Folder, 14., p.nav_icon(selected.is_none()))
-                    .child(l.pick("目录", "Files"))
-                    .when(selected.is_none(), |el| el.bg(p.surface1).shadow_sm())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.workspace.editors.active.remove(&target);
-                        this.workspace.files.preview = None;
-                        cx.notify();
-                    })),
+                div()
+                    .text_color(p.fg_muted)
+                    .text_size(p.text(12.))
+                    .child(l.pick("已打开", "Open files")),
             );
         for tab in iter {
             let id = tab.id;
-            let active = Some(id) == selected;
-            if active {
-                editor = Some(self.render_editor(tab, width, cx));
-            }
             bar = bar.child(
                 icon_button(&p)
                     .id(format!("edit-tab-{id}"))
                     .max_w(px((width - 54.).clamp(125., 260.)))
-                    .when(active, |el| el.bg(p.surface1).shadow_sm().text_color(p.fg))
+                    .bg(p.surface2)
                     .when(tab.dirty, |el| {
                         el.child(div().size(px(6.)).rounded_full().bg(p.warning))
                     })
                     .child(div().min_w(px(0.)).truncate().child(tab.name.clone()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        let book = &mut this.workspace.editors;
-                        book.active.insert(target, id);
-                        if let Some(t) = book.tab(id) {
-                            if t.review.is_none() {
-                                window.focus(&t.input.read(cx).focus_handle_clone(), cx);
-                            }
-                        }
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.workspace.files.cancel_file_open();
+                        this.workspace.editors.active.insert(target, id);
                         cx.notify();
                     })),
             );
         }
-        Some((bar.into_any_element(), editor))
+        Some(bar.into_any_element())
     }
 
-    fn render_editor(&self, tab: &Tab, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_editor(
+        &self,
+        tab: &Tab,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let id = tab.id;
         let target = tab.target;
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(9.))
-            .w_full()
-            .child(
-                div()
-                    .text_size(p.text(12.))
-                    .font(mono_font())
-                    .text_color(p.fg_muted)
-                    .child(tab.base.path.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_color(if tab.dirty { p.warning } else { p.fg_subtle })
-                            .text_size(p.text(11.))
-                            .child(format!(
-                                "{} · UTF-8 · {}",
-                                if tab.dirty {
-                                    l.pick("未保存", "Modified")
-                                } else {
-                                    l.pick("已同步", "Loaded")
-                                },
-                                if crlf(tab.original()) {
-                                    "CRLF"
-                                } else if tab.original().contains("\r\n") {
-                                    "Mixed"
-                                } else {
-                                    "LF"
-                                }
-                            )),
-                    )
-                    .when(!tab.busy, |el| {
-                        el.child(
-                            icon_button(&p)
-                                .id("editor-close")
-                                .motion_icon(Icon::Close, 13., p.icon())
-                                .child(l.pick("关闭", "Close"))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    let book = &mut this.workspace.editors;
-                                    if let Some(t) = book.tab(id) {
-                                        if t.dirty {
-                                            t.discard = true;
-                                        } else {
-                                            book.active.remove(&target);
-                                            book.tabs.retain(|t| t.id != id);
-                                        }
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
+        let mut panel = div().flex().flex_col().gap(px(9.)).w_full().child(
+            div()
+                .text_color(if tab.dirty { p.warning } else { p.fg_subtle })
+                .text_size(p.text(12.))
+                .child(format!(
+                    "{} · UTF-8 · {}",
+                    if tab.dirty {
+                        l.pick("未保存", "Modified")
+                    } else if tab.backup.is_some() {
+                        l.pick("已保存", "Saved")
+                    } else {
+                        l.pick("已同步", "Loaded")
+                    },
+                    if crlf(tab.original()) {
+                        "CRLF"
+                    } else if tab.original().contains("\r\n") {
+                        "Mixed"
+                    } else {
+                        "LF"
+                    }
+                )),
+        );
         if tab.discard {
             return panel
                 .child(l.pick(
@@ -232,7 +181,7 @@ impl DesktopApp {
                 .into_any_element();
         }
         tab.input.update(cx, |input, cx| {
-            input.set_wrap_width(px((width - 55.).max(80.)), cx);
+            input.configure_file(&tab.name, p, px((width - 24.).max(80.)), cx);
             input.set_font_size(p.text(13.), cx);
             input.set_color(p.fg.into(), cx);
         });
@@ -253,37 +202,6 @@ impl DesktopApp {
                             window.focus(&t.input.read(cx).focus_handle_clone(), cx);
                         }
                     })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .text_size(p.text(11.))
-                            .text_color(p.fg_subtle)
-                            .child(format!(
-                                "{} · {}",
-                                crate::gpui_transfers::size_label(tab.text(cx).len() as u64),
-                                if cfg!(target_os = "macos") {
-                                    "⌘S"
-                                } else {
-                                    "Ctrl+S"
-                                }
-                            )),
-                    )
-                    .when(tab.dirty && tab.conflict.is_none(), |el| {
-                        el.child(
-                            button(&p, ButtonKind::Primary)
-                                .id("editor-review")
-                                .child(l.pick("查看修改", "Review changes"))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.review_editor(id, cx)
-                                })),
-                        )
-                    }),
             )
             .into_any_element()
     }

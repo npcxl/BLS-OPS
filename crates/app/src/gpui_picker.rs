@@ -33,7 +33,7 @@ impl DesktopApp {
         }
         let l = self.lang();
         self.settings_open = false;
-        self.palette_open = false;
+        self.set_search_open(false, cx);
         self.workspace.picker = Some(mode);
         if mode == Picker::Models {
             self.open_catalog(cx);
@@ -116,7 +116,7 @@ impl DesktopApp {
             Picker::Models => l.pick("切换默认模型", "Default model"),
             Picker::Actions(_) => l.pick("对话操作", "Chat actions"),
             Picker::Rename(_) => l.pick("重命名", "Rename"),
-            Picker::Delete(_) => l.pick("删除对话？", "Delete chat?"),
+            Picker::Delete(_) => l.pick("删除这条对话？", "Delete this chat?"),
         };
         let query = self.workspace.input.read(cx).text().trim().to_lowercase();
         let mut body = div().flex().flex_col().gap(px(8.));
@@ -255,15 +255,70 @@ impl DesktopApp {
             }
             Picker::Models => unreachable!(),
             Picker::Actions(id) | Picker::Delete(id) | Picker::Rename(id) => {
-                let name = self
-                    .chat
-                    .sessions
-                    .iter()
-                    .find(|s| s.id == id)
-                    .map(|s| s.title.clone())
-                    .unwrap_or_default();
-                let active = self.chat.active_for(id).is_some();
-                if mode != Picker::Rename(id) {
+                let session = self.chat.sessions.iter().find(|s| s.id == id);
+                let name = session.map(|s| s.title.clone()).unwrap_or_default();
+                let active = self.chat.active_for(id).is_some() || self.scheduling(id);
+                if mode == Picker::Delete(id) {
+                    let name = crate::display::session_title(l, &name);
+                    let ui = &self.config.ui;
+                    let group = ui
+                        .targets
+                        .get(&id)
+                        .and_then(|key| self.servers.iter().find(|s| s.id == *key))
+                        .map(|s| s.name.clone())
+                        .or_else(|| {
+                            let key = ui.database_targets.get(&id)?;
+                            ui.database_profiles
+                                .iter()
+                                .map(|v| v.group_label())
+                                .find(|(k, _)| k == key)
+                                .map(|(_, name)| name)
+                        });
+                    let date = session
+                        .and_then(|s| chrono::DateTime::from_timestamp_millis(s.updated_at))
+                        .map(|t| {
+                            t.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M")
+                                .to_string()
+                        });
+                    let detail = group
+                        .into_iter()
+                        .chain(date)
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .p(px(10.))
+                            .rounded_md()
+                            .bg(p.hover)
+                            .child(Icon::Chat.tinted(17., p.fg_muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .id("delete-chat-title")
+                                            .truncate()
+                                            .tooltip(crate::gpui_chrome::hint(&p, &name))
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(p.text(12.))
+                                            .text_color(p.fg_muted)
+                                            .child(detail),
+                                    ),
+                            ),
+                    );
+                } else if mode == Picker::Actions(id) {
                     body = body.child(div().text_color(p.fg_muted).truncate().child(name.clone()));
                 }
                 if mode == Picker::Actions(id) {
@@ -339,43 +394,40 @@ impl DesktopApp {
                                 this.finish_rename(id, w, cx)
                             })),
                     );
+                } else if session.is_none() {
+                    body = body.child(l.pick("这条对话已不存在。", "This chat no longer exists."));
                 } else if active {
                     body = body.child(l.pick(
                         "请先停止运行中的任务，再删除对话。",
                         "Stop this task before deleting its chat.",
                     ));
+                } else if mode == Picker::Delete(id) {
+                    body = body
+                        .child(div().text_size(p.text(13.)).text_color(p.fg_muted).child(l.pick(
+                            "将从本机永久删除这条对话及其消息，无法撤销。",
+                            "This chat and its messages will be permanently deleted from this device. This cannot be undone.",
+                        )))
+                        .child(div().flex().justify_end().items_center().gap(px(8.)).mt(px(10.))
+                            .child(button(&p, ButtonKind::Secondary).id("cancel-delete-chat")
+                                .px(px(16.)).child(l.pick("取消", "Cancel"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.close_picker(w, cx))))
+                            .child(button(&p, ButtonKind::Danger).id("confirm-delete-chat")
+                                .px(px(16.)).child(l.pick("删除", "Delete"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                    if this.workspace.picker == Some(Picker::Delete(id)) && this.chat.sessions.iter().any(|s| s.id == id) {
+                                        this.close_picker(w, cx);
+                                        this.delete_session(id, cx);
+                                    }
+                                }))));
                 } else {
-                    let confirm = mode == Picker::Delete(id);
                     body = body.child(
-                        button(
-                            &p,
-                            if confirm {
-                                ButtonKind::Danger
-                            } else {
-                                ButtonKind::Ghost
-                            },
-                        )
-                        .id("delete-conversation")
-                        .motion_icon(
-                            Icon::Trash,
-                            16.,
-                            IconInk::solid(if confirm { p.on_accent } else { p.danger }),
-                        )
-                        .child(if confirm {
-                            l.pick("确认永久删除", "Delete permanently")
-                        } else {
-                            l.pick("删除对话", "Delete chat")
-                        })
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, w, cx| {
-                                if confirm {
-                                    this.close_picker(w, cx);
-                                    this.delete_session(id, cx);
-                                } else {
-                                    this.open_picker(Picker::Delete(id), w, cx);
-                                }
-                            },
-                        )),
+                        button(&p, ButtonKind::Ghost)
+                            .id("delete-conversation")
+                            .motion_icon(Icon::Trash, 16., IconInk::solid(p.danger))
+                            .child(l.pick("删除对话", "Delete chat"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                this.open_picker(Picker::Delete(id), w, cx);
+                            })),
                     );
                 }
             }
@@ -412,7 +464,11 @@ impl DesktopApp {
             .child(
                 div()
                     .occlude()
-                    .w(px(490.))
+                    .w(px(if matches!(mode, Picker::Delete(_)) {
+                        380.
+                    } else {
+                        490.
+                    }))
                     .rounded(px(8.))
                     .bg(p.surface1)
                     .p(px(20.))
@@ -434,6 +490,7 @@ impl DesktopApp {
                             .child(
                                 icon_button(&p)
                                     .id("picker-close")
+                                    .aria_label(l.pick("关闭", "Close"))
                                     .motion_icon(Icon::Close, 18., p.icon())
                                     .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                                         this.close_picker(w, cx)

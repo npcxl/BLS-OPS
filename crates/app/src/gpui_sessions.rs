@@ -170,6 +170,7 @@ impl DesktopApp {
         self.chat.remove_session_local(id);
         self.workspace.logs.forget(id);
         self.workspace.panels.clear(id);
+        self.workspace.native.browser.forget(id, cx);
         self.workspace.editors.forget_session(id);
         self.workspace.transfers.forget(id);
         self.workspace.attachments.remove(&id);
@@ -404,6 +405,7 @@ impl DesktopApp {
             server: self
                 .selected_server
                 .map(|server_id| chat_task::ServerBinding {
+                    recovery_enabled: !self.config.ui.disable_recovery_memory,
                     mailbox: mailbox.clone(),
                     access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
                     gate: self.workspace.native.approvals.gate(session_id, server_id),
@@ -424,6 +426,9 @@ impl DesktopApp {
                         .insert(message_id, (mailbox, self.send_scope()));
                 }
                 self.chat.register_reply(task_id, session_id, message_id);
+                // Only a newly accepted turn gets an entrance, never history or the queue.
+                self.workspace.outgoing_bubble =
+                    (!cx.reduce_motion()).then(|| crate::gpui_chat::Entrance::new(user_record.id));
                 self.workspace.replying_to = None;
                 self.workspace.attachments.remove(&session_id);
                 self.workspace.error = None;

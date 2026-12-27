@@ -1,27 +1,29 @@
 //! Versioned, user-confirmed editing over an existing SFTP connection.
 use crate::{sftp::read_snapshot, RemoteFileContent, RemoteFileVersion, TransferFolder};
 use anyhow::{bail, ensure, Context, Result};
+use russh_sftp::client::fs::File;
 use russh_sftp::{
     client::SftpSession,
     protocol::{FileAttributes, FileType, OpenFlags},
 };
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const MAX_EDIT_BYTES: u64 = 128 * 1024;
 
-pub enum EditResult {
-    Saved {
-        file: RemoteFileContent,
-        backup: String,
-    },
-    Conflict(RemoteFileContent),
+pub enum EditResult<T = RemoteFileContent> {
+    Saved { file: T, backup: String },
+    Conflict(T),
 }
 
 pub(crate) fn fingerprint(bytes: &[u8]) -> String {
+    digest_hex(&Sha256::digest(bytes))
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut value = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in bytes {
         write!(value, "{byte:02x}").expect("writing to a string");
     }
     value
@@ -37,10 +39,97 @@ fn same_identity(a: &FileAttributes, b: &FileAttributes) -> bool {
     a.permissions == b.permissions && a.uid == b.uid && a.gid == b.gid
 }
 
-async fn prepare(
+// Binary publication shares the editor's guarded replace and recovery path,
+// but streams bytes and retains only the digest, never a decoded file.
+async fn stream_digest(
+    sftp: &SftpSession,
+    path: &str,
+    mut output: Option<&mut File>,
+) -> Result<String> {
+    ensure!(
+        sftp.canonicalize(path).await? == path,
+        "请使用真实路径，发布路径不能包含链接"
+    );
+    let meta = sftp.symlink_metadata(path).await?;
+    ensure!(meta.file_type() == FileType::File, "只能发布已有普通文件");
+    let size = meta.size.context("未能获取文件大小")?;
+    let mut input = sftp.open(path).await?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 32 * 1024];
+    let mut count = 0u64;
+    loop {
+        let n = input.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        count += n as u64;
+        ensure!(count <= size, "读取期间文件大小变化");
+        digest.update(&buffer[..n]);
+        if let Some(file) = output.as_mut() {
+            file.write_all(&buffer[..n]).await?;
+        }
+    }
+    ensure!(count == size, "文件读取不完整，请重新核对版本");
+    Ok(digest_hex(&digest.finalize()))
+}
+
+impl crate::SshSessionManager {
+    pub async fn publication_digest(&self, session_id: &str, path: &str) -> Result<String> {
+        let sftp = self.get(session_id).await?.sftp_client().await?;
+        stream_digest(&sftp, path, None).await
+    }
+}
+
+trait Replacement {
+    type Snapshot;
+    async fn read(sftp: &SftpSession, path: &str) -> Result<Self::Snapshot>;
+    fn hash(snapshot: &Self::Snapshot) -> &str;
+    async fn stage(&self, sftp: &SftpSession, file: &mut File) -> Result<()>;
+    fn matches(&self, snapshot: &Self::Snapshot) -> bool;
+}
+impl Replacement for str {
+    type Snapshot = RemoteFileContent;
+    async fn read(sftp: &SftpSession, path: &str) -> Result<Self::Snapshot> {
+        read_text(sftp, path).await
+    }
+    fn hash(snapshot: &Self::Snapshot) -> &str {
+        &snapshot.version.sha256
+    }
+    async fn stage(&self, _: &SftpSession, file: &mut File) -> Result<()> {
+        Ok(file.write_all(self.as_bytes()).await?)
+    }
+    fn matches(&self, snapshot: &Self::Snapshot) -> bool {
+        snapshot.content.as_deref() == Some(self)
+    }
+}
+struct RemoteSource<'a> {
+    path: &'a str,
+    digest: &'a str,
+}
+impl Replacement for RemoteSource<'_> {
+    type Snapshot = String;
+    async fn read(sftp: &SftpSession, path: &str) -> Result<String> {
+        stream_digest(sftp, path, None).await
+    }
+    fn hash(snapshot: &String) -> &str {
+        snapshot
+    }
+    async fn stage(&self, sftp: &SftpSession, file: &mut File) -> Result<()> {
+        ensure!(
+            stream_digest(sftp, self.path, Some(file)).await? == self.digest,
+            "源文件与预览版本不一致，未替换目标"
+        );
+        Ok(())
+    }
+    fn matches(&self, snapshot: &String) -> bool {
+        snapshot == self.digest
+    }
+}
+
+async fn prepare<R: Replacement + ?Sized>(
     sftp: &SftpSession,
     part: &str,
-    text: &str,
+    data: &R,
     original: &FileAttributes,
 ) -> Result<()> {
     let permissions = original.permissions.context("服务器未提供文件权限")?;
@@ -56,7 +145,7 @@ async fn prepare(
         .await
         .context("创建临时文件失败")?;
     let result = async {
-        file.write_all(text.as_bytes()).await?;
+        data.stage(sftp, &mut file).await?;
         file.shutdown().await?;
         let staged = sftp.symlink_metadata(part).await?;
         ensure!(staged.file_type() == FileType::File, "临时文件类型已变化");
@@ -83,7 +172,7 @@ async fn prepare(
             "临时文件权限或所有者不匹配"
         );
         ensure!(
-            read_text(sftp, part).await?.content.as_deref() == Some(text),
+            data.matches(&R::read(sftp, part).await?),
             "临时文件校验失败"
         );
         Ok(())
@@ -117,10 +206,52 @@ impl TransferFolder {
             "仅支持不超过 128 KiB 的 UTF-8 文本"
         );
         ensure!(!expected.sha256.is_empty(), "缺少原始版本，请重新打开文件");
+        self.replace_file(name, &expected.sha256, text, begin_publish)
+            .await
+    }
+
+    pub async fn publish_file(
+        &self,
+        name: &str,
+        expected: &str,
+        source: &str,
+        digest: &str,
+    ) -> Result<String> {
+        ensure!(
+            source != self.child_path(name)?
+                && !expected.is_empty()
+                && !digest.is_empty()
+                && expected != digest,
+            "请重新核对源文件与目标版本"
+        );
+        match self
+            .replace_file(
+                name,
+                expected,
+                &RemoteSource {
+                    path: source,
+                    digest,
+                },
+                || Ok(()),
+            )
+            .await?
+        {
+            EditResult::Saved { backup, .. } => Ok(backup),
+            EditResult::Conflict(_) => bail!("目标文件与预览版本不一致，未替换目标"),
+        }
+    }
+
+    async fn replace_file<R: Replacement + ?Sized>(
+        &self,
+        name: &str,
+        expected: &str,
+        data: &R,
+        begin_publish: impl FnOnce() -> Result<()> + Send,
+    ) -> Result<EditResult<R::Snapshot>> {
         let path = self.child_path(name)?;
         let sftp = self.client().await?;
-        let current = read_text(&sftp, &path).await?;
-        if current.version.sha256 != expected.sha256 {
+        let current = R::read(&sftp, &path).await?;
+        if R::hash(&current) != expected {
             return Ok(EditResult::Conflict(current));
         }
         let original = sftp.symlink_metadata(&path).await?;
@@ -128,10 +259,10 @@ impl TransferFolder {
         let unique = uuid::Uuid::new_v4();
         let part = self.child_path(&format!(".rust-ops-{unique}.part"))?;
         let backup = self.child_path(&format!(".rust-ops-{unique}.bak"))?;
-        prepare(&sftp, &part, text, &original).await?;
+        prepare(&sftp, &part, data, &original).await?;
         let result = async {
-            let current = read_text(&sftp, &path).await?;
-            if current.version.sha256 != expected.sha256 {
+            let current = R::read(&sftp, &path).await?;
+            if R::hash(&current) != expected {
                 return Ok(EditResult::Conflict(current));
             }
             ensure!(
@@ -144,9 +275,9 @@ impl TransferFolder {
                 .await
                 .with_context(|| format!("备份未确认，请核对 {path} 与 {backup}"))?;
             let publish: Result<()> = async {
-                let captured = read_text(&sftp, &backup).await?;
+                let captured = R::read(&sftp, &backup).await?;
                 ensure!(
-                    captured.version.sha256 == expected.sha256
+                    R::hash(&captured) == expected
                         && same_identity(&original, &sftp.symlink_metadata(&backup).await?),
                     "保存期间远端文件被修改"
                 );
@@ -161,10 +292,10 @@ impl TransferFolder {
                 }
                 return Err(error.context(format!("未确认恢复，请核对 {path} 和备份 {backup}")));
             }
-            let file = read_text(&sftp, &path)
+            let file = R::read(&sftp, &path)
                 .await
                 .with_context(|| format!("已提交但回读失败，备份 {backup}"))?;
-            if file.content.as_deref() != Some(text) {
+            if !data.matches(&file) {
                 bail!("已提交但回读内容不符，备份 {backup}");
             }
             Ok(EditResult::Saved { file, backup })

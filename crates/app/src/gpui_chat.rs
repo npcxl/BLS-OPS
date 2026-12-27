@@ -1,8 +1,11 @@
 //! Chat center: virtualized message list, native Markdown cards and composer.
 
+mod bubble;
+pub(crate) use bubble::Entrance;
 mod choices;
 mod composer;
 mod dock;
+pub(crate) mod evidence;
 pub(crate) use dock::Dock;
 pub(crate) mod pending;
 mod plan;
@@ -29,7 +32,7 @@ use rust_ops_common::events::ServerConnectionState;
 use rust_ops_common::events::{AgentToolStatus, AgentToolStep};
 use rust_ops_common::ids::MessageId;
 use rust_ops_ui::icons::{Icon, IconInk, MotionIcon};
-use rust_ops_ui::markdown_gpui::markdown_blocks_view;
+use rust_ops_ui::markdown_gpui::{markdown_with_paths, OpenPath, PathLinks};
 use rust_ops_ui::theme::{Language, OpsPalette};
 use rust_ops_ui::widgets::{button, ButtonKind};
 
@@ -50,6 +53,7 @@ pub(crate) struct RenderMessage {
     pub content: Rc<str>,
     /// Pre-parsed Markdown blocks for assistant replies.
     parts: Rc<Vec<timeline::Part>>,
+    paths: Rc<PathLinks>,
     plan: Option<Rc<rust_ops_agent::plan::Plan>>,
     plan_snapshot: Option<Rc<str>>,
     question: Option<Rc<rust_ops_agent::question::Question>>,
@@ -109,6 +113,15 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
         plan,
         question,
         plan_snapshot: plan::snapshot(&message.steps).map(Rc::from),
+        paths: Rc::new(PathLinks::new(
+            parts
+                .iter()
+                .filter_map(|part| match part {
+                    timeline::Part::Text(blocks) => Some(blocks),
+                    _ => None,
+                })
+                .flatten(),
+        )),
         parts: Rc::new(parts),
         model: message.model.clone(),
         created_at: message.created_at,
@@ -352,7 +365,15 @@ impl DesktopApp {
                 .when_some(self.turn_ruler(height, cx), |d, r| d.child(r));
             if clipped_bottom {
                 let busy = self.chat.active_in_current();
-                let label = lang.pick("回到最新", "Jump to latest");
+                let review = self.pending_approval() && !self.stopping_reply();
+                let question = self.pending_question().is_some();
+                let label = if review {
+                    lang.pick("查看待确认操作", "Review pending action")
+                } else if question {
+                    lang.pick("查看待回答问题", "View question")
+                } else {
+                    lang.pick("回到最新", "Jump to latest")
+                };
                 container = container.child(
                     div()
                         .absolute()
@@ -384,7 +405,10 @@ impl DesktopApp {
                                 .text_size(p.text(12.))
                                 .text_color(p.fg_muted)
                                 .motion_icon(Icon::ArrowDown, 16., p.icon())
-                                .when(busy, |b| b.child(label))
+                                .when(review || question, |b| {
+                                    b.text_color(p.warning).border_color(p.warning.opacity(0.4))
+                                })
+                                .when(busy || question, |b| b.child(label))
                                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                                     a.follow_output();
                                     cx.notify()

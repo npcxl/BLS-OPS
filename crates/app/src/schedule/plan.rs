@@ -14,7 +14,9 @@ use std::sync::LazyLock;
 pub enum Kind {
     Inspect,
     Security,
-    Html,
+    // Reviewed drafts are compared byte-for-byte before commit. Keep their wire tag.
+    #[serde(rename = "Html")]
+    File,
     Site,
     Clarify,
 }
@@ -161,6 +163,16 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
     {
         return None;
     }
+    // A file created to test a future workflow is not a scheduling request.
+    if !active
+        && has(&t, &["测试自动化任务", "测试定时发布", "测试自动化发布"])
+        && has(&t, &["建一个", "建立", "创建", "生成", "写个", "写一个"])
+        && has(&t, &["文件", "页面", "html"])
+        && !time::looks_scheduled(&t)
+        && !has(&t, &["加入自动化任务", "创建自动化任务", "安排发布"])
+    {
+        return None;
+    }
     let explicit = has(
         &t,
         &[
@@ -173,6 +185,9 @@ pub fn classify(raw: &str, active: bool, has_card: bool) -> Option<Command> {
         ],
     ) || raw.to_ascii_lowercase().starts_with("schedule ");
     let script = has(&t, &["shell", "脚本", "crontab", "cron任务"])
+        && !(has(&t, &["发布", "上线"])
+            && has(&t, &["脚本文件", "原样", "不执行"])
+            && !has(&t, &["执行脚本", "运行脚本", "写脚本", "生成脚本"]))
         && !has(
             &t,
             &[
@@ -269,7 +284,7 @@ pub fn safe_urls(raw: &str) -> bool {
         .all(|m| crate::publication::normalize_url(m.as_str()).is_ok())
 }
 static FILE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)/[^\s"'<>\x60，。；、（）：:;,]+?\.html"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"/[^\s"'<>\x60，。；、（）：:;,()]+"#).unwrap());
 fn files(raw: &str) -> Result<Vec<String>> {
     let mut result = vec![];
     for m in FILE.find_iter(raw) {
@@ -283,14 +298,48 @@ fn files(raw: &str) -> Result<Vec<String>> {
             .is_some_and(|c| c.is_ascii_alphanumeric() || "_-/?.#".contains(c));
         ensure!(
             !invalid_start && !invalid_end,
-            "请提供以 / 开头、以 .html 结尾的完整文件路径"
+            "请提供以 / 开头的完整文件路径"
         );
-        result.push(m.as_str().to_owned());
+        let path = m.as_str();
+        ensure!(
+            !path.contains(['?', '#', '*', '|', ';', '>', '<']),
+            "请提供一个完整文件路径，复杂文件名请使用发布表单"
+        );
+        crate::publication::validate_path(path)?;
+        result.push(path.to_owned());
     }
     Ok(result)
 }
+pub(super) fn attached_request(raw: &str, path: &str) -> Result<String> {
+    crate::publication::validate_path(path)?;
+    ensure!(
+        files(path)?.as_slice() == [path] && !path.chars().any(char::is_whitespace),
+        "文件名含特殊字符，请在定时发布表单填写准确路径"
+    );
+    let (cmd, body) = slash(raw).unwrap_or(("", raw));
+    let masked = WEB.replace_all(body, " ");
+    let supplied = files(&masked)?;
+    ensure!(supplied.len() <= 1, "附件已是源文件，请只填写一个目标文件");
+    if path.ends_with(".zip")
+        && !has(raw, &["单文件", "原样", "不解压"])
+        && !supplied.first().is_some_and(|p| p.ends_with(".zip"))
+    {
+        return Ok(format!("{raw}，压缩包 {path}"));
+    }
+    let message = format!("源文件 {path}，{body}");
+    Ok(if cmd.is_empty() {
+        message
+    } else {
+        format!("{cmd} {message}")
+    })
+}
+
 fn logic(cmd: &str, text: &str) -> Kind {
-    let t = text.to_ascii_lowercase();
+    let clean = WEB.replace_all(text, " ");
+    let t = FILE.replace_all(&clean, " ").to_ascii_lowercase();
+    let paths = files(&clean).unwrap_or_default();
+    let zip = paths.iter().any(|p| p.ends_with(".zip"));
+    let pair = paths.len() == 2;
     if has(
         &t,
         &[
@@ -306,7 +355,9 @@ fn logic(cmd: &str, text: &str) -> Kind {
         return Kind::Clarify;
     }
     if (cmd == "/发布" || has(&t, &["发布", "部署", "上线", "更新"]))
-        && has(&t, &["git", "仓库", ".zip", "产物目录", "压缩包"])
+        && (has(&t, &["git", "仓库", "产物目录", "压缩包"])
+            || (text.contains(".git") && text.contains("://"))
+            || (zip && !has(&t, &["源文件", "单文件"]) && (!pair || !paths[1].ends_with(".zip"))))
         && !has(&t, &["打包", "编译", "运行脚本", "执行构建", "构建并"])
     {
         return Kind::Site;
@@ -327,9 +378,14 @@ fn logic(cmd: &str, text: &str) -> Kind {
         || (t.contains("html") && t.contains("自动化任务"))
     {
         if !has(&t, &["git", "仓库", "docker", "打包", "编译", "数据库"])
-            && (cmd == "/发布" || has(&t, &["html", "静态页面", "测试页", "网页"]))
+            && (cmd == "/发布"
+                || !paths.is_empty()
+                || has(
+                    &t,
+                    &["html", "静态页面", "测试页", "网页", "文件", "配置", "附件"],
+                ))
         {
-            return Kind::Html;
+            return Kind::File;
         }
         return Kind::Clarify;
     }
@@ -363,7 +419,7 @@ impl Plan {
         let title = match kind {
             Kind::Inspect => "服务器巡检",
             Kind::Security => "安全值守",
-            Kind::Html => "静态页面发布",
+            Kind::File => "定时文件发布",
             Kind::Site => "静态站点发布",
             Kind::Clarify => "待确认的自动化任务",
         };
@@ -391,8 +447,9 @@ impl Plan {
         plan
     }
     pub fn revise(&mut self, raw: &str, now: DateTime<Local>) {
-        let text = raw.to_ascii_lowercase();
-        let masked = WEB.replace_all(raw, " ");
+        let body = slash(raw).map_or(raw, |(_, body)| body);
+        let masked = WEB.replace_all(body, " ");
+        let text = body.to_ascii_lowercase();
         let input = FILE.replace_all(&masked, " ");
         match time::parse(&input, now) {
             Ok(t) => {
@@ -414,6 +471,7 @@ impl Plan {
         if self.kind == Kind::Clarify
             && self.request != raw
             && has(&text, &[".zip", "git@", "产物目录", "已构建的仓库"])
+            && !text.contains("源文件")
         {
             self.kind = Kind::Site;
             self.title = "静态站点发布".into()
@@ -430,14 +488,16 @@ impl Plan {
         }
         if self.kind == Kind::Clarify
             && self.request != raw
-            && (text.contains(".html") || text.contains("测试页") || text.contains("html发布"))
+            && (files(&masked).is_ok_and(|p| !p.is_empty())
+                || text.contains("测试页")
+                || text.contains("html发布"))
             && !has(
                 &self.request.to_ascii_lowercase(),
                 &["git", "仓库", "docker"],
             )
         {
-            self.kind = Kind::Html;
-            self.title = "静态页面发布".into();
+            self.kind = Kind::File;
+            self.title = "定时文件发布".into();
         }
         if self.kind == Kind::Clarify
             && self.request != raw
@@ -472,7 +532,7 @@ impl Plan {
                 self.ai = true;
             }
         }
-        if self.kind != Kind::Html {
+        if self.kind != Kind::File {
             return;
         }
         let links = WEB
@@ -487,6 +547,7 @@ impl Plan {
                 return;
             }
         };
+        let text = input.to_ascii_lowercase();
         if has(
             &text.replace(' ', ""),
             &[
@@ -536,8 +597,7 @@ impl Plan {
         } else if (masked.contains('/') && !masked.trim_start().starts_with("/发布"))
             || has(&text, &["目标文件改", "源文件改"])
         {
-            self.path_error =
-                Some("请提供现有 .html 文件的完整路径，不能只写目录或其他类型文件。".into());
+            self.path_error = Some("请提供已有文件的完整路径，不能只写目录。".into());
         }
         match files.as_slice() {
             [src, dst] => {
@@ -575,7 +635,7 @@ impl Plan {
     }
     pub fn missing(&self, now: i64) -> Option<String> {
         if self.kind == Kind::Clarify {
-            return Some("请说明是只读巡检、安全值守、HTML 还是已构建的 Git / ZIP 站点发布。不会自动执行构建脚本。".into());
+            return Some("请说明是只读巡检、安全值守、单文件发布还是已构建的 Git / ZIP 站点发布。不会自动执行构建脚本。".into());
         }
         if self.server.is_none() {
             return Some("先选择本次任务要使用的服务器。".into());
@@ -601,16 +661,16 @@ impl Plan {
                 .err()
                 .map(|e| e.to_string());
         }
-        if self.kind == Kind::Html {
+        if self.kind == Kind::File {
             if self.every != 0 {
-                return Some("HTML 发布只支持一次，请回复「仅一次」并指定时间。".into());
+                return Some("文件发布只支持一次，请回复「仅一次」并指定时间。".into());
             }
             if !self.test && self.source.is_empty() {
                 return Some("请提供源文件路径，或回复「用测试页」。".into());
             }
             if self.destination.is_empty() {
                 return Some(
-                    "要替换服务器上的哪个文件？请提供现有 HTML 文件的完整路径，域名无法确定目录。"
+                    "要替换服务器上的哪个文件？请提供已有目标文件的完整路径，域名无法确定目录。"
                         .into(),
                 );
             }
@@ -621,6 +681,11 @@ impl Plan {
             };
             if let Err(e) = valid {
                 return Some(e.to_string());
+            }
+            if (self.wants_web || self.url.is_some())
+                && !crate::publication::is_page(&self.destination)
+            {
+                return Some("普通文件仅做 SFTP 回读核对。请回复「不要网页验证」。".into());
             }
             if let Some(url) = &self.url {
                 if let Err(e) = crate::publication::normalize_url(url) {
@@ -658,14 +723,14 @@ impl Plan {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("未指定时间"))?
             .due(now)?;
-        if matches!(self.kind, Kind::Site | Kind::Html) {
+        if matches!(self.kind, Kind::Site | Kind::File) {
             let p = self
                 .review
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("请先核对发布前后的版本"))?;
             ensure!(
                 (self.kind == Kind::Site) == p.bundle.is_some()
-                    && (!self.test || self.kind == Kind::Html)
+                    && (!self.test || self.kind == Kind::File)
                     && p.bundle == self.bundle
                     && p.source == self.source
                     && p.destination == self.destination

@@ -33,12 +33,57 @@ fn service_totals(block: &MarkdownBlock, kinds: &BTreeSet<String>) -> bool {
     true
 }
 impl timeline::Timeline<'_> {
+    fn path_handler(&self) -> Option<OpenPath> {
+        let session = self.app.chat.current_session?;
+        let m = self.message;
+        let target = self.app.selected_server.filter(|&server| {
+            !self.app.config.ui.database_targets.contains_key(&session)
+                && m.steps
+                    .iter()
+                    .filter_map(|s| s.context.as_ref())
+                    .all(|c| c.server == server)
+                && m.history_layout
+                    .cards
+                    .iter()
+                    .chain(m.service_cards.values())
+                    .all(|s| s.server == server)
+        });
+        let owner = self.owner.clone();
+        let id = m.id;
+        Some(std::sync::Arc::new(move |path, w, cx| {
+            let _ = owner.update(cx, |app, cx| {
+                if app.chat.current_session != Some(session)
+                    || !app.chat.messages.iter().any(|m| m.id == id)
+                {
+                    return;
+                }
+                if !path.starts_with('/') {
+                    app.open_web_page(path, w, cx);
+                } else if target.is_some()
+                    && app.selected_server == target
+                    && !app.config.ui.database_targets.contains_key(&session)
+                {
+                    app.reveal_reply_path(path, cx);
+                } else {
+                    app.notify_error("请切回文件所属的服务器后再打开。");
+                }
+            });
+        }))
+    }
+
     pub(super) fn report(&self, part: usize, blocks: &[MarkdownBlock]) -> AnyElement {
         let p = self.p;
         let l = self.lang;
-        let render =
-            |piece: &[MarkdownBlock]| markdown_blocks_view(p, piece, l.pick("复制", "Copy"));
         let m = self.message;
+        let open = self.path_handler();
+        let render = |piece: &[MarkdownBlock]| {
+            markdown_with_paths(
+                p,
+                piece,
+                l.pick("复制", "Copy"),
+                open.as_ref().map(|h| (m.paths.as_ref(), h)),
+            )
+        };
         if m.service_cards.is_empty()
             || !blocks
                 .iter()

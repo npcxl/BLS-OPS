@@ -24,10 +24,30 @@ pub(crate) struct Native {
     pub data: DataTools,
     pub jobs: Jobs,
     pub browser: Browser,
+    pub launch_query: gpui::Entity<rust_ops_ui::text_input::TextInput>,
 }
 impl Native {
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
+        use rust_ops_ui::text_input::{TextInput, TextInputEvent};
+        let launch_query = cx.new(|cx| {
+            TextInput::new(
+                "搜索当前目录、输入路径或 URL",
+                false,
+                p.fg.into(),
+                p.text(13.),
+                cx,
+            )
+        });
+        cx.subscribe(
+            &launch_query,
+            |_, _, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Submit => cx.dispatch_action(&crate::gpui_app::SubmitInput),
+                TextInputEvent::Changed => cx.notify(),
+            },
+        )
+        .detach();
         Self {
+            launch_query,
             git: crate::work_git::Form::new(p, cx),
             updates: Default::default(),
             alerts: crate::alerts::Alerts::new(p, cx),
@@ -54,7 +74,7 @@ impl DesktopApp {
         self.sync_file_send(w, cx);
         self.sync_pending(w, cx);
         self.init_job_loop(cx);
-        self.sync_browser(w);
+        self.sync_browser(w, cx);
         self.init_editor(w, cx);
     }
     pub(crate) fn return_to_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {

@@ -219,13 +219,17 @@ impl DesktopApp {
                     .child(open(l.pick("后台任务","Background tasks"),"see-tasks",AuxTab::Tasks))),
             Notifications => self.notification_settings(cx),
             MemoryOptions => base
+                .child(preference!(disable_recovery_memory,
+                    l.pick("操作自动纠错","Learn from successful retries"),
+                    l.pick("同一服务器 30 天内优先参考已核实的只读排查方法。关闭后，新对话请求停止读取和保存，已有记录可手动删除。",
+                        "Use verified read-only methods on the same server for 30 days. Disabling stops recall and learning for new requests. Saved entries can be deleted.")))
                 .child(preference!(hide_memory_preview,
                     l.pick("显示记忆内容预览","Show memory previews"),
                     l.pick("关闭后列表只显示标题。",
                        "Turn off to show only titles in the list.")))
                 .child(note(&p,
-                    l.pick("记忆保存在本机。选择「插入对话」后可在发送前检查内容。",
-                       "Memories stay on this device. Insert a memory into a draft to review it before sending."))),
+                    l.pick("自动纠错只保存方法类型，不保存命令和输出。手动记忆仍需选择「插入对话」。",
+                       "Automatic corrections store method types only. Manual notes still require Insert into chat."))),
             Recovery => base
                 .child(section_label(&p,
                     l.pick("远程文件","Remote files")))

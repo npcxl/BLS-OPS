@@ -109,6 +109,7 @@ impl DesktopApp {
                                         {
                                             return;
                                         }
+                                        this.workspace.files.cancel_file_open();
                                         this.workspace.editors.active.insert(target, id);
                                         this.show_inspector(AuxTab::Files, cx);
                                         this.review_editor(id, cx);

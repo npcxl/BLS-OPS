@@ -20,6 +20,7 @@ impl DesktopApp {
         let p = self.palette();
         let lang = self.lang();
         let content: AnyElement = match self.aux_tab {
+            AuxTab::Launcher => self.launcher(cx),
             AuxTab::Terminal => self.terminal_pane(cx),
             AuxTab::Monitor => self.monitor_pane(width, cx),
             AuxTab::Services => self.services_pane(cx),
@@ -120,7 +121,7 @@ impl DesktopApp {
             .child(
                 div()
                     .id(format!(
-                        "aux-scroll-{:?}-{:?}-{:?}-{}-{}",
+                        "aux-scroll-{:?}-{:?}-{:?}-{}",
                         self.aux_tab,
                         if self.aux_tab == AuxTab::Services {
                             self.selected_service()
@@ -128,8 +129,11 @@ impl DesktopApp {
                             None
                         },
                         self.selected_server,
-                        self.workspace.files.scroll_key(),
-                        self.workspace.editors.scroll_key(self.file_target())
+                        if self.aux_tab == AuxTab::Files {
+                            self.workspace.files.scroll_key()
+                        } else {
+                            String::new()
+                        }
                     ))
                     .flex_1()
                     .min_h(px(0.))
@@ -138,6 +142,7 @@ impl DesktopApp {
                             self.aux_tab,
                             AuxTab::Logs
                                 | AuxTab::Terminal
+                                | AuxTab::Output
                                 | AuxTab::Browser
                                 | AuxTab::Sql
                                 | AuxTab::Monitor
@@ -146,9 +151,7 @@ impl DesktopApp {
                     )
                     .when(
                         self.aux_tab != AuxTab::Monitor
-                            && (self.aux_tab != AuxTab::Files
-                                || self.file_target().is_none()
-                                || self.workspace.files.preview.is_some()),
+                            && (self.aux_tab != AuxTab::Files || self.file_target().is_none()),
                         |b| {
                             b.p(px(if self.aux_tab == AuxTab::Services {
                                 16.
@@ -162,6 +165,7 @@ impl DesktopApp {
                     .gap(px(10.))
                     .child(content),
             )
+            .when_some(self.file_loader(cx), |pane, loader| pane.child(loader))
             .when_some(self.connection_strip(true, cx), |pane, row| {
                 pane.child(div().flex_none().px(px(12.)).pb(px(6.)).child(row))
             })
@@ -233,8 +237,7 @@ impl DesktopApp {
                                 .text_color(p.danger)
                                 .child(lang.pick("取消全部", "Cancel all"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.runtime.scheduler().cancel_all();
-                                    cx.notify();
+                                    this.cancel_all_tasks(cx);
                                 })),
                         )
                     },
@@ -630,6 +633,7 @@ impl AuxTab {
     ];
     pub(crate) fn presentation(self, l: Language) -> (Icon, &'static str) {
         match self {
+            Self::Launcher => (Icon::Plus, l.pick("新标签页", "New tab")),
             Self::Terminal => (Icon::Terminal, l.pick("终端", "Terminal")),
             Self::Monitor => (Icon::Pulse, l.pick("服务监控", "Monitor")),
             Self::Services => (Icon::Network, l.pick("服务列表", "Services")),

@@ -19,6 +19,7 @@ fn explicit_intent_keeps_inspection_questions_and_shell_requests_in_chat() {
         "查看所有服务",
         "立即执行检查磁盘命令",
         "检查 /var/www/index.html",
+        "帮我建立一个 html文件 来测试自动化任务发布的 建立好了后 给我路径",
     ] {
         assert_eq!(classify(question, false, false), None, "{question}");
     }
@@ -51,7 +52,7 @@ fn follow_up_preserves_first_request_and_forces_fresh_review() {
     assert_eq!(classify(raw, false, false), Some(Command::New));
     let mut p = draft(raw);
     assert!(p.test && !p.ai);
-    assert_eq!(p.kind, Kind::Html);
+    assert_eq!(p.kind, Kind::File);
     assert!(p.missing(now.timestamp()).unwrap().contains("文件"));
     let supplemental = "确认发布，目录随便选，域名放到 demo.invalid";
     assert_eq!(classify(supplemental, true, true), Some(Command::Change));
@@ -187,4 +188,49 @@ fn static_site_is_reviewed_after_supplements_and_never_auto_submitted() {
         altered.revise(bad, now);
         assert!(altered.missing(now.timestamp()).is_some(), "{bad}");
     }
+}
+
+#[test]
+fn single_files_keep_their_exact_paths_and_require_review() {
+    let now = Local::now().timestamp();
+    for (src, dst) in [
+        ("/staging/docker.yaml", "/etc/app/docker.yaml"),
+        ("/tmp/a", "/opt/tool"),
+        ("/a.zip", "/b.zip"),
+        ("/tmp/a.php", "/var/www/index.php"),
+    ] {
+        let raw = format!("/发布 {src} {dst} 10分钟后");
+        let p = draft(&raw);
+        assert_eq!(p.kind, Kind::File, "{raw}");
+        assert_eq!((&*p.source, &*p.destination), (src, dst));
+        assert!(p.missing(now).is_none(), "{:?}", p.missing(now));
+        assert!(p.job(now).is_err());
+    }
+    let p = draft(
+        &attached_request("10分钟后将附件发布到 /etc/app.yaml", "/staged/配置.yaml").unwrap(),
+    );
+    assert_eq!(p.kind, Kind::File);
+    assert_eq!(p.source, "/staged/配置.yaml");
+    assert_eq!(p.destination, "/etc/app.yaml");
+    assert!(p.missing(now).is_none());
+    assert!(attached_request("10分钟后发布 /a /b", "/c").is_err());
+    assert!(draft("/发布 /a /b 10分钟后 验证地址 https://example.org")
+        .missing(now)
+        .is_some());
+    assert!(draft("/发布 /a /b/ 10分钟后").missing(now).is_some());
+    assert_eq!(
+        draft("定时发布压缩包 /a.zip，目标 /srv/site").kind,
+        Kind::Site
+    );
+}
+
+#[test]
+fn existing_reviewed_file_drafts_keep_their_wire_tag() {
+    let saved =
+        serde_json::to_string(&draft("/发布 /tmp/src.html /var/www/index.html 15分钟后")).unwrap();
+    assert!(saved.contains(r#""kind":"Html""#));
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<Plan>(&saved).unwrap()).unwrap(),
+        saved
+    );
 }

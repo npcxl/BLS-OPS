@@ -4,6 +4,10 @@
 //! GPUI elements only; no HTML or WebView is involved.
 
 use std::collections::hash_map::DefaultHasher;
+mod paths;
+pub use paths::{OpenPath, PathLinks};
+type Navigation<'a> = Option<(&'a PathLinks, &'a OpenPath)>;
+
 use std::hash::{Hash, Hasher};
 
 use gpui::prelude::*;
@@ -26,6 +30,15 @@ pub fn markdown_view(p: &OpsPalette, text: &str) -> Div {
 /// Renders pre-parsed Markdown blocks; used by the virtualized message list so
 /// streaming or scrolling does not re-parse unchanged messages.
 pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label: &str) -> Div {
+    markdown_with_paths(p, blocks, copy_label, None)
+}
+
+pub fn markdown_with_paths(
+    p: &OpsPalette,
+    blocks: &[MarkdownBlock],
+    copy_label: &str,
+    navigation: Navigation<'_>,
+) -> Div {
     let mut column = div().flex().flex_col().w_full().min_w(px(0.));
     let mut previous = None;
     for (index, block) in blocks.iter().enumerate() {
@@ -56,7 +69,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                     _ => 14.5,
                 };
                 column = column.child(
-                    inline_text(("md", index), p, text, size, p.fg)
+                    inline_text(("md", index), p, text, navigation, size, p.fg)
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(relative(1.6)),
                 );
@@ -79,7 +92,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                                 .text_color(p.fg_subtle)
                                 .child("•"),
                         )
-                        .child(inline_text(("md", index), p, text, 14., p.fg)),
+                        .child(inline_text(("md", index), p, text, navigation, 14., p.fg)),
                 );
             }
             MarkdownBlock::Ordered { marker, text } => {
@@ -99,7 +112,7 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                                 .text_color(p.fg_subtle)
                                 .child(marker.clone()),
                         )
-                        .child(inline_text(("md", index), p, text, 14., p.fg)),
+                        .child(inline_text(("md", index), p, text, navigation, 14., p.fg)),
                 );
             }
             MarkdownBlock::Quote(text) => {
@@ -110,17 +123,24 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
                         .flex_row()
                         .gap(px(10.))
                         .child(div().w(px(2.)).flex_none().rounded_full().bg(p.line_strong))
-                        .child(inline_text(("md", index), p, text, 14., p.fg_muted)),
+                        .child(inline_text(
+                            ("md", index),
+                            p,
+                            text,
+                            navigation,
+                            14.,
+                            p.fg_muted,
+                        )),
                 );
             }
             MarkdownBlock::Code { language, code } => {
                 column = column.child(code_block(index, p, language, code, copy_label));
             }
             MarkdownBlock::Table { header, rows } => {
-                column = column.child(table_view(index, p, header, rows));
+                column = column.child(table_view(index, p, header, rows, navigation));
             }
             MarkdownBlock::Paragraph(text) => {
-                column = column.child(inline_text(("md", index), p, text, 14., p.fg));
+                column = column.child(inline_text(("md", index), p, text, navigation, 14., p.fg));
             }
             MarkdownBlock::Rule => {
                 column = column.child(div().h(px(1.)).w_full().bg(p.hairline).my(px(4.)));
@@ -133,7 +153,13 @@ pub fn markdown_blocks_view(p: &OpsPalette, blocks: &[MarkdownBlock], copy_label
     column
 }
 
-fn table_view(index: usize, p: &OpsPalette, header: &[String], rows: &[Vec<String>]) -> Div {
+fn table_view(
+    index: usize,
+    p: &OpsPalette,
+    header: &[String],
+    rows: &[Vec<String>],
+    navigation: Navigation<'_>,
+) -> Div {
     // Limit the influence of long paths on column widths and leave room for prose.
     let mut weights = vec![6usize; header.len()];
     for row in std::iter::once(header).chain(rows.iter().map(Vec::as_slice)) {
@@ -170,6 +196,7 @@ fn table_view(index: usize, p: &OpsPalette, header: &[String], rows: &[Vec<Strin
                                     format!("cell-{index}-{row}-{col}"),
                                     p,
                                     cell,
+                                    navigation,
                                     if heading { 12. } else { 13.5 },
                                     if heading { p.fg_muted } else { p.fg },
                                 )
@@ -199,6 +226,7 @@ fn inline_text(
     id: impl Into<gpui::ElementId>,
     p: &OpsPalette,
     raw: &str,
+    navigation: Navigation<'_>,
     base: f32,
     color: gpui::Rgba,
 ) -> Div {
@@ -210,9 +238,11 @@ fn inline_text(
         .text_color(color);
     // A text highlight fills the entire line height. TextView measures each
     // inline box when wrapping and keeps its padding out of copied text.
-    if raw
-        .split_once('`')
-        .is_some_and(|(_, tail)| tail.contains('`'))
+    let linked = navigation.and_then(|(links, open)| links.get(raw).map(|s| (s, open)));
+    if linked.is_some()
+        || raw
+            .split_once('`')
+            .is_some_and(|(_, tail)| tail.contains('`'))
     {
         let code = StyleRefinement::default()
             .font(mono_font())
@@ -227,15 +257,25 @@ fn inline_text(
             .with_foreground(color.into())
             .with_link(p.ai.into())
             .with_inline_code_style(code);
+        let source = linked.map_or(raw, |(text, _)| &text.source);
+        let action = linked.map(|(text, open)| (text.paths.clone(), open.clone()));
         return row.child(
-            TextView::markdown(id, raw.to_owned())
+            TextView::markdown(id, source.to_owned())
                 .style(style)
                 .w_full()
                 .min_w(px(0.))
                 .markdown_raw_html(false)
-                // Rich text must not fetch resources or open URLs from a reply.
+                // Rendering never fetches resources. Only explicit clicks can navigate.
                 .image_source(|_| gpui::ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
-                .on_link_click(|_, _, _, _| {}),
+                .on_link_click(move |url, event, w, cx| {
+                    if let Some((paths, open)) = &action {
+                        if event.click_count() == 1
+                            && paths.iter().any(|p| p.as_str() == url.as_ref())
+                        {
+                            open(url.as_ref(), w, cx);
+                        }
+                    }
+                }),
         );
     }
     let doc = inline_document(raw);

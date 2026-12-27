@@ -71,6 +71,7 @@ where
 /// Right auxiliary panel tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxTab {
+    Launcher,
     /// Background tasks and notices.
     Tasks,
     /// Selected server details.
@@ -154,6 +155,8 @@ pub struct DesktopApp {
     pub(crate) form_api_key: Entity<TextInput>,
     pub(crate) palette_input: Entity<TextInput>,
     pub(crate) settings_open: bool,
+    pub(crate) file_focus: gpui::FocusHandle,
+    pub(crate) file_restore: Option<gpui::FocusHandle>,
     pub(crate) settings_focus: gpui::FocusHandle,
     pub(crate) settings_search: Entity<TextInput>,
     settings_restore: Option<gpui::FocusHandle>,
@@ -164,6 +167,7 @@ pub struct DesktopApp {
     pub(crate) provider_error: Option<String>,
     pub(crate) provider_notice: Option<String>,
     pub(crate) palette_open: bool,
+    pub(crate) palette_transition: Option<(std::time::Instant, f32)>,
     pub(crate) palette_query: String,
     pub(crate) palette_selected: usize,
     pub(crate) aux_tab: AuxTab,
@@ -329,6 +333,8 @@ impl DesktopApp {
             form_api_key,
             palette_input,
             settings_open: false,
+            file_focus: cx.focus_handle(),
+            file_restore: None,
             settings_focus: cx.focus_handle(),
             settings_search: cx
                 .new(|cx| TextInput::new("", false, palette.fg.into(), palette.text(12.5), cx)),
@@ -340,6 +346,7 @@ impl DesktopApp {
             provider_error: None,
             provider_notice: None,
             palette_open: false,
+            palette_transition: None,
             palette_query: String::new(),
             palette_selected: 0,
             aux_tab: AuxTab::Files,
@@ -408,7 +415,7 @@ impl DesktopApp {
             self.workspace.picker = None;
         }
         self.workspace.menu = None;
-        self.palette_open = false;
+        self.set_search_open(false, cx);
         if !self.settings_open {
             self.settings_pending_focus = true;
         }
@@ -441,7 +448,7 @@ impl DesktopApp {
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_page(window, cx);
         self.workspace.picker = None;
-        self.palette_open = true;
+        self.set_search_open(true, cx);
         self.palette_query.clear();
         self.palette_selected = 0;
         self.palette_input.update(cx, |input, cx| {
@@ -452,7 +459,7 @@ impl DesktopApp {
     }
 
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette_open = false;
+        self.set_search_open(false, cx);
         self.palette_query.clear();
         self.palette_selected = 0;
         self.palette_input.update(cx, |input, cx| {
@@ -545,7 +552,7 @@ impl DesktopApp {
             CommandAction::RunEnvironmentCheck => self.run_self_check(cx),
             CommandAction::CancelReply => self.stop_reply(cx),
             CommandAction::CancelAllTasks => {
-                self.runtime.scheduler().cancel_all();
+                self.cancel_all_tasks(cx);
             }
             CommandAction::OpenServer(id) => {
                 self.server_form_visible = false;
@@ -561,13 +568,20 @@ impl DesktopApp {
 
     pub(crate) fn stop_reply(&mut self, cx: &mut Context<Self>) {
         if let Some(task_id) = self.chat.active_task_id() {
-            self.runtime.scheduler().cancel(task_id);
+            self.cancel_task(task_id, cx);
         }
         cx.notify();
     }
 
     pub(crate) fn cancel_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        self.pause_chat_queue(Some(id));
         let _ = self.runtime.scheduler().cancel(id);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_all_tasks(&mut self, cx: &mut Context<Self>) {
+        self.pause_chat_queue(None);
+        self.runtime.scheduler().cancel_all();
         cx.notify();
     }
 
@@ -707,6 +721,14 @@ impl DesktopApp {
             self.close_picker(window, cx);
         } else if self.palette_open {
             self.close_palette(window, cx);
+        } else if self.file_dialog_open() {
+            self.close_file_dialog(true, cx);
+        } else if self.aux_tab == AuxTab::Files
+            && self.config.ui.right_panel_visible
+            && self.workspace.files.renaming.is_some()
+            && self.workspace.native.page.is_none()
+        {
+            self.cancel_file_rename(window, cx);
         } else if self.workspace.native.page.take().is_some() {
             self.focus_composer(window, cx);
             cx.notify();
@@ -715,6 +737,7 @@ impl DesktopApp {
 
     pub(crate) fn decision_keys_enabled(&self) -> bool {
         !self.settings_open
+            && !self.file_dialog_open()
             && !self.palette_open
             && !self.workspace.create_after_save
             && self.workspace.picker.is_none()
@@ -889,6 +912,17 @@ impl DesktopApp {
             self.confirm_palette(window, cx);
         } else if self.workspace.native.page.is_some() {
             // Task editing requires an explicit action in the task form.
+        } else if self.aux_tab == AuxTab::Launcher
+            && self.config.ui.right_panel_visible
+            && self
+                .workspace
+                .native
+                .launch_query
+                .read(cx)
+                .focus_handle_clone()
+                .is_focused(window)
+        {
+            self.submit_launcher(window, cx);
         } else if self.aux_tab == AuxTab::Browser
             && self
                 .workspace

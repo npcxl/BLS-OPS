@@ -1,4 +1,5 @@
 //! Shared cursor menus. Mouse and keyboard commands run through the same handlers.
+mod file_popup;
 use crate::{
     gpui_app::{AuxTab, DesktopApp},
     gpui_commands::CommandAction,
@@ -60,6 +61,34 @@ impl Menu {
     }
     pub(crate) fn shows_notices(&self) -> bool {
         self.notifications
+    }
+
+    pub(crate) fn width(&self, lang: rust_ops_ui::theme::Language) -> Pixels {
+        px(if self.notifications {
+            386.
+        } else if self.message {
+            if lang == rust_ops_ui::theme::Language::Zh {
+                156.
+            } else {
+                198.
+            }
+        } else {
+            224.
+        })
+    }
+
+    // WebView2 paints above GPUI. Keep the popup inside the chat column.
+    fn position(&self, width: Pixels, browser_left: Option<Pixels>) -> Point<Pixels> {
+        let mut point = self.point;
+        if let Some(left) = browser_left {
+            let right = (left - px(8.)).max(width + px(6.));
+            point.x = point.x.min(if self.notifications {
+                right
+            } else {
+                right - width
+            });
+        }
+        point
     }
 
     fn navigate(&mut self, down: bool) {
@@ -198,10 +227,17 @@ impl DesktopApp {
         let mut menu = Menu::at(point);
         menu.add(
             Icon::Paperclip,
-            l.pick("添加附件", "Attach files"),
+            l.pick("上传附件…", "Upload files…"),
             "",
             true,
-            |a, _, cx| a.choose_attachment(cx),
+            |a, _, cx| a.choose_attachment(true, cx),
+        );
+        menu.add(
+            Icon::File,
+            l.pick("附加文本…", "Attach text…"),
+            "",
+            true,
+            |a, _, cx| a.choose_attachment(false, cx),
         );
         for (icon, label, prefix) in [
             (
@@ -216,7 +252,7 @@ impl DesktopApp {
             ),
             (
                 Icon::Upload,
-                l.pick("定时发布 HTML", "Schedule HTML publication"),
+                l.pick("定时发布文件", "Schedule file publication"),
                 "/发布",
             ),
         ] {
@@ -560,15 +596,7 @@ impl DesktopApp {
                 l.pick("在右侧打开", "Open in browser pane"),
                 "",
                 true,
-                move |a, w, cx| {
-                    a.workspace
-                        .native
-                        .browser
-                        .address
-                        .update(cx, |i, cx| i.set_text(url.clone(), w, cx));
-                    a.show_inspector(crate::gpui_app::AuxTab::Browser, cx);
-                    a.browse(w, cx)
-                },
+                move |a, w, cx| a.open_web_page(&url, w, cx),
             );
         }
         self.show_menu(menu, cx);
@@ -576,6 +604,7 @@ impl DesktopApp {
 
     pub(crate) fn directory_menu(
         &mut self,
+        window: &mut Window,
         point: Point<Pixels>,
         target: (SessionId, ServerId),
         generation: u64,
@@ -646,11 +675,12 @@ impl DesktopApp {
                 }
             },
         );
-        self.show_menu(menu, cx)
+        self.show_file_popup(menu, window, cx)
     }
 
     pub(crate) fn file_menu(
         &mut self,
+        window: &mut Window,
         point: Point<Pixels>,
         target: (SessionId, ServerId),
         generation: u64,
@@ -688,7 +718,43 @@ impl DesktopApp {
             true,
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
         );
+        let source = path.clone();
+        menu.add(
+            Icon::Compose,
+            l.pick("重命名…", "Rename…"),
+            "",
+            true,
+            move |a, w, cx| {
+                if valid(a) {
+                    a.begin_file_rename(target, generation, &source, w, cx);
+                }
+            },
+        );
         if file {
+            let attached = path.clone();
+            menu.add(
+                Icon::Paperclip,
+                l.pick("添加到对话", "Add to chat"),
+                "",
+                true,
+                move |a, w, cx| {
+                    if valid(a) {
+                        a.attach_server_file(target, attached.clone(), w, cx);
+                    }
+                },
+            );
+            let edit = path.clone();
+            menu.add(
+                Icon::Compose,
+                l.pick("编辑文件", "Edit file"),
+                "",
+                true,
+                move |a, _, cx| {
+                    if valid(a) {
+                        a.edit_remote(edit.clone(), cx);
+                    }
+                },
+            );
             menu.add(
                 Icon::Download,
                 l.pick("下载…", "Download…"),
@@ -712,7 +778,7 @@ impl DesktopApp {
                 },
             );
         }
-        self.show_menu(menu, cx);
+        self.show_file_popup(menu, window, cx);
     }
 
     pub(crate) fn workspace_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
@@ -788,19 +854,16 @@ impl DesktopApp {
     pub(crate) fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette();
         let menu = self.workspace.menu.as_ref()?;
+        let width = menu.width(self.lang());
+        let browser_left = self
+            .workspace
+            .native
+            .browser
+            .visible_bounds()
+            .map(|b| b.origin.x);
         let popup = div()
             .occlude()
-            .w(px(if menu.notifications {
-                386.
-            } else if menu.message {
-                if self.lang() == rust_ops_ui::theme::Language::Zh {
-                    156.
-                } else {
-                    198.
-                }
-            } else {
-                224.
-            }))
+            .w(width)
             .p(px(5.))
             .rounded(px(11.))
             .border_1()
@@ -896,7 +959,7 @@ impl DesktopApp {
                         } else {
                             gpui::Anchor::TopLeft
                         })
-                        .position(menu.point)
+                        .position(menu.position(width, browser_left))
                         .snap_to_window_with_margin(px(6.))
                         .child(popup),
                 )
@@ -908,6 +971,19 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_avoids_browser_for_left_and_right_anchors() {
+        let mut menu = Menu::at(gpui::point(px(890.), px(780.)));
+        let lang = rust_ops_ui::theme::Language::Zh;
+        let width = menu.width(lang);
+        assert_eq!(menu.position(width, None), menu.point);
+        assert_eq!(menu.position(width, Some(px(998.))).x + width, px(990.));
+        assert_eq!(menu.position(width, Some(px(1200.))), menu.point);
+        assert_eq!(menu.position(width, Some(px(14.))).x, px(6.));
+        menu.notifications = true;
+        assert_eq!(menu.position(menu.width(lang), Some(px(850.))).x, px(842.));
+    }
 
     #[test]
     fn keyboard_wraps_and_skips_disabled_commands() {

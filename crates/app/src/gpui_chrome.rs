@@ -90,24 +90,104 @@ fn caption_controls(p: &OpsPalette, l: Language, maximized: bool) -> gpui::Div {
         }))
 }
 
+// A native child WebView paints above GPUI, including deferred tooltips.
+// Move only intersecting hints after layout, when their actual size is known.
+type Rect = gpui::Bounds<gpui::Pixels>;
+fn hint_offset(hint: Rect, web: Rect) -> gpui::Point<gpui::Pixels> {
+    if !hint.intersects(&web) {
+        return gpui::point(px(0.), px(0.));
+    }
+    let dx = web.origin.x - hint.right() - px(8.);
+    if hint.origin.x + dx >= px(0.) {
+        gpui::point(dx, px(0.))
+    } else {
+        gpui::point(
+            px(0.),
+            (web.origin.y - hint.bottom() - px(8.)).max(-hint.origin.y),
+        )
+    }
+}
+struct HintBody(AnyElement);
+impl gpui::Element for HintBody {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.0.request_layout(w, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Rect,
+        _: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let web = w
+            .root::<DesktopApp>()
+            .flatten()
+            .and_then(|root| root.read(cx).workspace.native.browser.visible_bounds());
+        let offset = web.map(|web| hint_offset(bounds, web)).unwrap_or_default();
+        w.with_element_offset(offset, |w| {
+            self.0.prepaint(w, cx);
+        });
+    }
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Rect,
+        _: &mut (),
+        _: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(w, cx)
+    }
+}
+
+#[test]
+fn gpui_hint_avoids_native_browser() {
+    let rect = |x, y, w, h| Rect::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
+    let hint = rect(205., 715., 330., 31.);
+    assert_eq!(hint_offset(hint, rect(325., 75., 425., 680.)).y, px(-679.));
+    assert_eq!(hint_offset(hint, rect(430., 75., 425., 680.)).x, px(-113.));
+    assert_eq!(hint_offset(hint, rect(535., 75., 425., 680.)).x, px(0.));
+}
+
 struct Hint(OpsPalette, String);
 
 impl Render for Hint {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(
-                (f32::from(window.viewport_size().width) * 0.4).clamp(210., 356.)
-            ))
-            .whitespace_normal()
-            .line_height(self.0.text(19.))
-            .bg(self.0.fg)
-            .text_color(self.0.content)
-            .text_size(self.0.text(12.))
-            .rounded_md()
-            .px(px(9.))
-            .py(px(5.))
-            .shadow_sm()
-            .child(self.1.clone())
+        HintBody(
+            div()
+                .max_w(px(
+                    (f32::from(window.viewport_size().width) * 0.4).clamp(210., 356.)
+                ))
+                .whitespace_normal()
+                .line_height(self.0.text(19.))
+                .bg(self.0.fg)
+                .text_color(self.0.content)
+                .text_size(self.0.text(12.))
+                .rounded_md()
+                .px(px(9.))
+                .py(px(5.))
+                .shadow_sm()
+                .child(self.1.clone())
+                .into_any_element(),
+        )
     }
 }
 

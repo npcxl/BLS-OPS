@@ -201,7 +201,13 @@ fn lost_completion_event_after_resync_does_not_spin_forever() {
         as_of_seq: 10,
         active: Vec::new(),
     };
-    chat.reconcile_with_snapshot(&snapshot, &store);
+    let retired = chat.reconcile_with_snapshot(&snapshot, &store);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(
+        (retired[0].session_id, retired[0].message_id),
+        (session_id, message_id)
+    );
+    assert!(chat.reconcile_with_snapshot(&snapshot, &store).is_empty());
     assert!(!chat.any_active());
     let message = chat.messages.last().expect("message");
     assert!(!message.streaming);
@@ -225,7 +231,12 @@ fn lost_completion_event_after_resync_does_not_spin_forever() {
         as_of_seq: 20,
         active: Vec::new(),
     };
-    chat.reconcile_with_snapshot(&snapshot, &store);
+    let retired = chat.reconcile_with_snapshot(&snapshot, &store);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(
+        (retired[0].session_id, retired[0].message_id),
+        (session_b, message_b)
+    );
     assert!(!chat.any_active());
     assert_eq!(chat.messages.last().expect("message b").content, "真实回复");
     assert!(chat.messages.last().expect("message b").error.is_none());

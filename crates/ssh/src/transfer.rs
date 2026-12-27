@@ -85,6 +85,41 @@ impl TransferFolder {
         Ok(sftp)
     }
 
+    /// Same-directory, standard SFTP v3 rename. Never use the POSIX overwrite
+    /// extension, unlink the destination, or retry on a replacement connection.
+    pub async fn rename_entry(&self, source: &crate::RemoteFileEntry, name: &str) -> Result<()> {
+        let old = self.child_path(&source.name)?;
+        let new = self.child_path(name)?;
+        ensure!(old == source.path && new != old, "请核对原路径并输入新名称");
+        ensure!(
+            !name.trim().is_empty()
+                && !name
+                    .chars()
+                    .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')),
+            "无效的文件名"
+        );
+        let sftp = self.client().await?;
+        require_absent(&sftp, &new).await?;
+        let meta = sftp
+            .symlink_metadata(&old)
+            .await
+            .map_err(|e| sftp_error(&old, e))?;
+        let current = crate::sftp::build_entry(&old, &source.name, &meta);
+        ensure!(
+            matches!(
+                current.kind.as_str(),
+                crate::KIND_FILE | crate::KIND_DIRECTORY
+            ) && source.kind == current.kind
+                && source.modified_at == current.modified_at
+                && source.size == current.size,
+            "源文件或目录已变化，请刷新后重试"
+        );
+        self.live()?;
+        sftp.rename(&old, &new)
+            .await
+            .map_err(|e| sftp_error(&new, e))
+    }
+
     /// Create a new file only. Never follow a destination symlink.
     pub async fn upload_new(
         &self,

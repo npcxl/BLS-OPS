@@ -130,6 +130,7 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
     })
     .await??;
     let executor = ServerToolExecutor {
+        hints: String::new(),
         server_id: j.server,
         service: ssh,
         gate: None,
@@ -198,8 +199,8 @@ impl Jobs {
             prompt: field("描述希望执行的检查…"),
             ai: false,
             publish: false,
-            src: field("待发布的 HTML 文件路径"),
-            dst: field("已有线上 HTML 文件路径"),
+            src: field("源文件绝对路径，例如 /staging/app.yaml"),
+            dst: field("已有目标文件，例如 /etc/app/app.yaml"),
             preparing: false,
             saving: false,
             baseline: None,
@@ -679,7 +680,7 @@ impl DesktopApp {
                         if plan.bundle.is_some() {
                             "静态站点"
                         } else {
-                            "HTML"
+                            crate::publication::category(&plan.destination).0
                         },
                         if plan.test_id.is_some() {
                             "内置测试页"

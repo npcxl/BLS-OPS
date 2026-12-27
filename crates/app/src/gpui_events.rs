@@ -127,14 +127,7 @@ impl DesktopApp {
                                 self.workspace.notices.current_chat.insert(active.task_id);
                             }
                         }
-                        self.release_queue(
-                            *session_id,
-                            *message_id,
-                            matches!(
-                                outcome,
-                                rust_ops_common::events::ChatOutcome::Completed { .. }
-                            ),
-                        );
+                        self.release_queue(*session_id, *message_id, Some(outcome));
                         if let Some(m) = self
                             .chat
                             .messages
@@ -206,7 +199,10 @@ impl DesktopApp {
         }
         if lagged || self.model.needs_resync() {
             let snapshot = self.runtime.scheduler().snapshot();
-            self.chat.reconcile_with_snapshot(&snapshot, &self.store);
+            for reply in self.chat.reconcile_with_snapshot(&snapshot, &self.store) {
+                self.workspace.compacting.remove(&reply.message_id);
+                self.release_queue(reply.session_id, reply.message_id, None);
+            }
             self.model.apply_snapshot(snapshot);
             refresh = ChatRefresh::All;
         }

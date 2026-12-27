@@ -21,6 +21,10 @@ pub(crate) struct OpenPanels(HashMap<SessionId, Tabs>);
 impl OpenPanels {
     pub fn show(&mut self, id: SessionId, tab: AuxTab) {
         let tabs = self.0.entry(id).or_default();
+        if tab != AuxTab::Launcher {
+            tabs.order.retain(|t| *t != AuxTab::Launcher);
+            tabs.recent.retain(|t| *t != AuxTab::Launcher);
+        }
         if !tabs.order.contains(&tab) {
             tabs.order.push(tab);
         }
@@ -118,7 +122,13 @@ impl DesktopApp {
                     })
                     .hover(move |b| b.bg(p.hover))
                     .tooltip(crate::gpui_chrome::hint(&p, label))
-                    .motion_icon(icon, 14., p.nav_icon(selected))
+                    .map(|b| {
+                        if tab == AuxTab::Sql {
+                            b.child(self.sql_tab_icon(&p))
+                        } else {
+                            b.motion_icon(icon, 14., p.nav_icon(selected))
+                        }
+                    })
                     .child(div().min_w(px(0.)).truncate().child(label))
                     .when(selected, |b| {
                         b.child(
@@ -132,12 +142,18 @@ impl DesktopApp {
                                     l.pick("关闭当前标签", "Close current tab"),
                                 ))
                                 .motion_icon(Icon::Close, 11., p.icon())
-                                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                                     cx.stop_propagation();
                                     if session != a.chat.current_session || tab != a.aux_tab {
                                         return;
                                     }
                                     if let Some(id) = session {
+                                        if tab == AuxTab::Browser && a.close_browser_page(w, cx) {
+                                            return;
+                                        }
+                                        if tab == AuxTab::Output {
+                                            a.workspace.evidence = Default::default();
+                                        }
                                         if tab == AuxTab::Services {
                                             a.reset_service_filters(cx);
                                         }
@@ -168,13 +184,13 @@ impl DesktopApp {
                     .flex_none()
                     .px(px(5.))
                     .motion_icon(Icon::Plus, 15., p.icon())
-                    .aria_label(l.pick("打开工具", "Open tool"))
-                    .tooltip(crate::gpui_chrome::hint(
-                        &p,
-                        l.pick("打开工具", "Open tool"),
-                    ))
+                    .aria_label(l.pick("新标签页", "New tab"))
+                    .tooltip(crate::gpui_chrome::hint(&p, l.pick("新标签页", "New tab")))
                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                        a.workspace_menu_at(w.mouse_position(), cx)
+                        let input = a.workspace.native.launch_query.clone();
+                        input.update(cx, |i, cx| i.reset_text(cx));
+                        a.show_inspector(AuxTab::Launcher, cx);
+                        w.focus(&input.read(cx).focus_handle_clone(), cx);
                     })),
             )
             .child(div().flex_1());
@@ -234,5 +250,228 @@ mod tests {
         panels.clear(a);
         assert_eq!(panels.last(a), None);
         assert_eq!(panels.close(b, Sql), None);
+    }
+}
+
+const COMMON: [AuxTab; 6] = [
+    AuxTab::Terminal,
+    AuxTab::Files,
+    AuxTab::Browser,
+    AuxTab::Logs,
+    AuxTab::Attachments,
+    AuxTab::Access,
+];
+
+fn web_input(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    s.starts_with("http://") || s.starts_with("https://") || s.starts_with("www.")
+}
+
+impl DesktopApp {
+    fn launch_files(&self, query: &str) -> Vec<String> {
+        let files = &self.workspace.files;
+        if query.is_empty()
+            || files.pending
+            || files.target.is_none()
+            || files.target != self.file_target()
+        {
+            return vec![];
+        }
+        let q = query.to_lowercase();
+        files
+            .entries
+            .iter()
+            .filter(|f| f.name.to_lowercase().contains(&q))
+            .take(6)
+            .map(|f| f.path.clone())
+            .collect()
+    }
+    pub(crate) fn submit_launcher(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let query = self.workspace.native.launch_query.read(cx).text();
+        let text = query.trim();
+        if text.is_empty() {
+            return;
+        }
+        if text.starts_with('/') {
+            self.reveal_reply_path(text, cx);
+        } else if web_input(text) {
+            self.open_web_page(text, w, cx);
+        } else {
+            let paths = self.launch_files(text);
+            if let [path] = paths.as_slice() {
+                self.reveal_reply_path(path, cx);
+            } else if paths.is_empty() {
+                self.notify_error(self.lang().pick(
+                    "请从当前目录选择文件，或输入绝对路径、完整网址。",
+                    "Choose a file, an absolute path or a full URL.",
+                ));
+            }
+        }
+    }
+    pub(crate) fn launcher(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let l = self.lang();
+        let input = &self.workspace.native.launch_query;
+        let query = input.read(cx).text();
+        let text = query.trim();
+        let mut body = div()
+            .w_full()
+            .min_h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(14.))
+            .px(px(5.))
+            .py(px(16.))
+            .child(
+                div()
+                    .w_full()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.hairline)
+                    .bg(p.surface1)
+                    .shadow_sm()
+                    .px(px(14.))
+                    .h(px(44.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Icon::Search.symbol(16., p.fg_muted))
+                    .child(div().flex_1().min_w(px(0.)).child(input.clone())),
+            );
+        if !text.is_empty() {
+            if web_input(text) || text.starts_with('/') {
+                body = body.child(
+                    rust_ops_ui::widgets::button(&p, rust_ops_ui::widgets::ButtonKind::Secondary)
+                        .id("launch-go")
+                        .child(if text.starts_with('/') {
+                            l.pick("定位远程文件", "Locate remote file")
+                        } else {
+                            l.pick("打开网页", "Open web page")
+                        })
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.submit_launcher(w, cx))),
+                );
+            } else {
+                let paths = self.launch_files(text);
+                if paths.is_empty() {
+                    body = body.child(div().text_size(p.text(12.)).text_color(p.fg_muted).child(
+                        l.pick(
+                            "当前已加载目录无匹配。也可输入绝对路径或 https:// 网址。",
+                            "No match in the loaded folder. Try an absolute path or https:// URL.",
+                        ),
+                    ));
+                }
+                let owner = self.file_target();
+                let generation = self.workspace.files.generation;
+                for (i, path) in paths.into_iter().enumerate() {
+                    body = body.child(
+                        div()
+                            .id(format!("launch-path-{i}"))
+                            .w_full()
+                            .truncate()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .p(px(6.))
+                            .hover(move |d| d.bg(p.hover))
+                            .child(path.clone())
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                if owner == a.file_target()
+                                    && generation == a.workspace.files.generation
+                                {
+                                    a.reveal_reply_path(&path, cx)
+                                }
+                            })),
+                    );
+                }
+            }
+        }
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .mt(px(6.))
+                .text_color(p.fg_muted)
+                .child(l.pick("常用", "Quick access"))
+                .child(
+                    icon_button(&p)
+                        .id("launch-more")
+                        .aria_label(l.pick("更多工具", "More tools"))
+                        .motion_icon(Icon::More, 16., p.icon())
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                            a.workspace_menu_at(w.mouse_position(), cx)
+                        })),
+                ),
+        );
+        let mut cards = div().flex().flex_col().gap(px(8.));
+        for group in COMMON.chunks(2) {
+            let mut row = div().flex().w_full().gap(px(8.));
+            for &tab in group {
+                let (icon, label) = tab.presentation(l);
+                row = row.child(
+                    div()
+                        .id(format!("launch-{tab:?}"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .justify_center()
+                        .gap(px(9.))
+                        .rounded(px(14.))
+                        .p(px(15.))
+                        .min_h(px(84.))
+                        .bg(p.surface2)
+                        .text_size(p.text(13.))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(p.hover))
+                        .active(move |d| d.bg(p.accent_soft))
+                        .child(icon.symbol(17., p.fg))
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |a, _: &ClickEvent, _, cx| a.show_inspector(tab, cx)),
+                        ),
+                );
+            }
+            cards = cards.child(row);
+        }
+        body.child(cards).into_any_element()
+    }
+}
+
+#[test]
+fn gpui_launcher_replaces_only_the_start_page() {
+    let mut panels = OpenPanels::default();
+    let id = SessionId::new();
+    for tab in [
+        AuxTab::Files,
+        AuxTab::Launcher,
+        AuxTab::Launcher,
+        AuxTab::Terminal,
+    ] {
+        panels.show(id, tab);
+    }
+    assert_eq!(
+        panels.visible(Some(id), AuxTab::Terminal, 3),
+        [AuxTab::Files, AuxTab::Terminal]
+    );
+    assert_eq!(panels.close(id, AuxTab::Terminal), Some(AuxTab::Files));
+    assert!(web_input("https://example.org"));
+    assert!(!web_input("config.yaml"));
+}
+
+#[test]
+fn gpui_launcher_attachment_and_access_return_to_previous_tab() {
+    let mut panels = OpenPanels::default();
+    let id = SessionId::new();
+    panels.show(id, AuxTab::Files);
+    for tab in [AuxTab::Attachments, AuxTab::Access] {
+        assert!(COMMON.contains(&tab));
+        panels.show(id, AuxTab::Launcher);
+        panels.show(id, tab);
+        assert_eq!(panels.visible(Some(id), tab, 3), [AuxTab::Files, tab]);
+        assert_eq!(panels.close(id, tab), Some(AuxTab::Files));
     }
 }

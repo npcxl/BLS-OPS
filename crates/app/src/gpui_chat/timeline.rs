@@ -100,7 +100,7 @@ pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
     }
     parts
 }
-fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
+pub(super) fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
     match tool {
         "run_command" => (Icon::Terminal, l.pick("执行命令", "Command")),
         "read_file" => (Icon::File, l.pick("读取文件", "Read file")),
@@ -111,6 +111,23 @@ fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
         "search_local_tools" => (Icon::Search, l.pick("查找工具", "Find tool")),
         "use_local_tool" => (Icon::Plug, l.pick("本地工具", "Tool")),
         _ => (Icon::Output, l.pick("操作", "Action")),
+    }
+}
+pub(super) fn status(
+    s: &AgentToolStep,
+    live: bool,
+    approval: bool,
+    p: &OpsPalette,
+    l: Language,
+) -> (gpui::Rgba, &'static str) {
+    match s.status {
+        AgentToolStatus::Running if !live => (p.fg_subtle, l.pick("未完成", "Unfinished")),
+        AgentToolStatus::Running if approval => (p.warning, l.pick("待确认", "Approval")),
+        AgentToolStatus::Running => (p.ai, l.pick("执行中", "Running")),
+        AgentToolStatus::Blocked => (p.warning, l.pick("权限限制", "Blocked")),
+        AgentToolStatus::Unapproved => (p.fg_muted, l.pick("未获批准", "Not approved")),
+        AgentToolStatus::Failed => (p.danger, l.pick("失败", "Failed")),
+        AgentToolStatus::Succeeded => (p.success, l.pick("完成", "Done")),
     }
 }
 fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> String {
@@ -242,7 +259,7 @@ pub(crate) fn dots(p: &OpsPalette, reduce: bool) -> Div {
     }
     line
 }
-fn elapsed(ms: u64, l: Language) -> String {
+pub(super) fn elapsed(ms: u64, l: Language) -> String {
     if ms < 1000 {
         return l.pick("不足 1 秒", "<1s").into();
     }
@@ -343,11 +360,7 @@ impl Timeline<'_> {
                     ));
                 }
             }
-            body = body.child(line.with_animation(
-                format!("wait-{}-{}", m.id, m.steps.len()),
-                Animation::new(Duration::from_millis(260)),
-                |d, t| d.opacity(((t * 260. - 200.) / 60.).clamp(0., 1.)),
-            ));
+            body = body.child(line);
         }
         body
     }
@@ -358,12 +371,19 @@ impl Timeline<'_> {
         let msg = m.id;
         let key = steps[0].step_id;
         let expanded = self.app.workspace.expanded_steps.contains(&key);
-        let running = steps
+        let waiting = steps.iter().find(|s| {
+            m.streaming && s.status == AgentToolStatus::Running && self.app.approval_for(s.step_id)
+        });
+        let running = waiting.or_else(|| {
+            steps
+                .iter()
+                .find(|s| m.streaming && s.status == AgentToolStatus::Running)
+        });
+        let pending = waiting.is_some();
+        let review = steps
             .iter()
-            .find(|s| s.status == AgentToolStatus::Running)
-            .filter(|_| m.streaming);
-        let failed = steps.iter().any(|s| s.status == AgentToolStatus::Failed);
-        let tone = if failed { p.warning } else { p.fg_subtle };
+            .any(|s| evidence::needs_review(s.status, m.streaming));
+        let tone = if review { p.warning } else { p.fg_subtle };
         let inventory = steps
             .iter()
             .filter_map(|step| m.service_cards.get(&step.step_id))
@@ -388,7 +408,11 @@ impl Timeline<'_> {
             .and_then(|c| c.phase.as_ref())
             .map(|(_, title)| title);
         let summary = if let Some(title) = phase.filter(|_| inventory.is_none()) {
-            title.clone()
+            if review {
+                format!("{} · {title}", l.pick("待核对", "Review"))
+            } else {
+                title.clone()
+            }
         } else if let Some(snapshot) = inventory {
             let actions = steps.len();
             if l == Language::En {
@@ -402,18 +426,13 @@ impl Timeline<'_> {
                 format!("已检查 {} 项服务 · {actions} 项操作", snapshot.count)
             }
         } else {
-            describe(
-                steps,
-                m.streaming,
-                steps.iter().any(|s| self.app.approval_for(s.step_id)),
-                l,
-            )
+            describe(steps, m.streaming, pending, l)
         };
         let owner = self.owner.clone();
-        let pending = running.is_some_and(|s| self.app.approval_for(s.step_id));
         let hover = p.hover;
         let mut header = div()
             .id(format!("steps-{msg}-{key}"))
+            .aria_label(summary.clone())
             .w_full()
             .flex()
             .gap(px(7.))
@@ -508,19 +527,7 @@ impl Timeline<'_> {
         let msg = self.message.id;
         let key = s.step_id;
         let (icon, name) = kind(&s.tool, l);
-        let (color, status) = match s.status {
-            AgentToolStatus::Running if !self.message.streaming => {
-                (p.fg_subtle, l.pick("未完成", "Unfinished"))
-            }
-            AgentToolStatus::Running if self.app.approval_for(key) => {
-                (p.warning, l.pick("待确认", "Approval"))
-            }
-            AgentToolStatus::Running => (p.ai, l.pick("执行中", "Running")),
-            AgentToolStatus::Blocked => (p.warning, l.pick("权限限制", "Blocked")),
-            AgentToolStatus::Unapproved => (p.fg_muted, l.pick("未获批准", "Not approved")),
-            AgentToolStatus::Failed => (p.danger, l.pick("失败", "Failed")),
-            AgentToolStatus::Succeeded => (p.success, l.pick("完成", "Done")),
-        };
+        let (color, status) = status(s, self.message.streaming, self.app.approval_for(key), p, l);
         let open = self.app.workspace.show_output.contains(&key)
             ^ (!self.app.config.ui.compact_steps && self.message.steps.len() == 1);
         let owner = self.owner.clone();
@@ -604,10 +611,10 @@ impl Timeline<'_> {
                             .child(
                                 button(p, ButtonKind::Ghost)
                                     .id(format!("right-log-{key}"))
-                                    .child(l.pick("查看全部输出", "View all output"))
+                                    .child(l.pick("在右侧查看这一步", "Open step in panel"))
                                     .on_click(move |_: &ClickEvent, _, cx| {
                                         let _ = owner.update(cx, |a, cx| {
-                                            a.show_inspector(crate::gpui_app::AuxTab::Output, cx)
+                                            a.inspect_turn(msg, Some(key), false, cx)
                                         });
                                     }),
                             ),

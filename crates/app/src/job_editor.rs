@@ -123,7 +123,7 @@ impl Jobs {
 
     fn mode(&self, sec: bool, l: Language) -> (&'static str, &'static str) {
         if self.publish {
-            (l.pick("定时发布 HTML","Publish HTML"), l.pick("选择同一服务器上两个已有的 HTML 文件。发布前核对结构与版本，备份后替换并回读验证。","Use two existing HTML files on this server. Verify both versions, back up the live file, replace it and verify the result."))
+            (l.pick("定时发布文件","Publish file"), l.pick("选择同一服务器上的两个已有文件，支持配置、脚本、网页和二进制文件。发布前备份目标，替换后回读核对 SHA-256。","Select two existing files on this server. Back up the target, replace it, then verify its SHA-256 by reading it back."))
         } else if self.ai {
             (l.pick("AI 自定义巡检","AI inspection"),l.pick("使用默认模型进行只读检查。检查结果会发送给模型，请勿在指令中填写密钥。","Read-only checks use the default model. Results are shared with it. Do not include secrets."))
         } else if sec {
@@ -241,7 +241,7 @@ impl DesktopApp {
                 false,
                 true,
                 Icon::Upload,
-                l.pick("定时发布 HTML", "Publish HTML"),
+                l.pick("定时发布文件", "Publish file"),
             ),
         ] {
             if sec && publish {
@@ -278,7 +278,7 @@ impl DesktopApp {
                         j.error = None;
                         if publish {
                             if j.name.read(cx).text() == "服务器巡检" {
-                                j.name.update(cx, |i, cx| i.set_text("静态页面发布", w, cx));
+                                j.name.update(cx, |i, cx| i.set_text("定时文件发布", w, cx));
                             }
                             j.every.update(cx, |i, cx| i.set_text("0", w, cx));
                             w.focus(&j.src.read(cx).focus_handle_clone(), cx);
@@ -302,7 +302,15 @@ impl DesktopApp {
         if j.publish {
             content = content
                 .child(field(&p, l.pick("待发布文件", "Source file"), &j.src, "").flex_none())
-                .child(field(&p, l.pick("线上文件", "Live file"), &j.dst, "").flex_none());
+                .child(
+                    field(
+                        &p,
+                        l.pick("目标文件（将被覆盖）", "Target to replace"),
+                        &j.dst,
+                        "",
+                    )
+                    .flex_none(),
+                );
         } else if j.ai {
             content = content
                 .child(field(&p, l.pick("巡检指令", "Instructions"), &j.prompt, "").flex_none());
@@ -338,9 +346,10 @@ impl DesktopApp {
                     }),
             );
         if j.publish {
-            timing = timing.child(
-                caption(&p).child(l.pick("HTML 发布只执行一次。", "HTML publication runs once.")),
-            );
+            timing = timing.child(caption(&p).child(l.pick(
+                "仅替换一次。源文件或目标文件版本变化时停止发布。",
+                "Runs once. Stops if either version changes.",
+            )));
         } else {
             let mut options = row().flex_wrap().gap(px(6.));
             for minutes in [0, 15, 60, 1440] {
@@ -535,15 +544,55 @@ impl DesktopApp {
             ));
         }
         if j.publish {
+            let src = j.src.read(cx).text();
+            let dst = j.dst.read(cx).text();
+            let path = dst.trim();
+            let (zh, en) =
+                crate::publication::category(if path.is_empty() { src.trim() } else { path });
+            let show = |v: &str| {
+                if v.trim().is_empty() {
+                    l.pick("待填写", "Required").to_owned()
+                } else {
+                    v.trim().to_owned()
+                }
+            };
+            if !src.trim().is_empty() || !path.is_empty() {
+                preview = preview
+                    .child(detail(
+                        &p,
+                        Icon::File,
+                        l.pick("文件类型", "File type"),
+                        l.pick(zh, en).into(),
+                    ))
+                    .child(detail(
+                        &p,
+                        Icon::Upload,
+                        l.pick("来源", "Source"),
+                        show(&src),
+                    ))
+                    .child(detail(
+                        &p,
+                        Icon::File,
+                        l.pick("覆盖目标", "Replace"),
+                        show(path),
+                    ));
+            }
+            let note = if crate::publication::is_page(path) {
+                l.pick(
+                    "HTML 需为 128 KiB 以内的 UTF-8 网页，核对页面结构，不验证网址。",
+                    "HTML requires UTF-8 up to 128 KiB. Checks markup, not HTTP.",
+                )
+            } else {
+                l.pick("仅替换文件，不执行脚本、不解压、不重载服务。配置语法需另行验证。","File replacement only. No execution, extraction, service reload or configuration syntax checks.")
+            };
+            preview = preview.child(caption(&p).child(note));
             if let Some(plan) = j.reviewed(cx) {
                 preview = preview.child(
                     column(5.)
-                        .child(
-                            caption(&p)
-                                .text_color(p.warning)
-                                .child(l.pick("将替换以下文件并备份旧版", "Back up and replace")),
-                        )
-                        .child(plan.destination.clone())
+                        .child(caption(&p).text_color(p.warning).child(l.pick(
+                            "已核对 SHA-256 · 旧版 → 新版",
+                            "Verified SHA-256 · old → new",
+                        )))
                         .child(caption(&p).child(format!(
                             "{} → {}",
                             plan.previous.chars().take(10).collect::<String>(),

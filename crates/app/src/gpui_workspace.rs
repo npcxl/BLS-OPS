@@ -58,6 +58,7 @@ pub(crate) struct WorkspaceUi {
     pub input: Entity<TextInput>,
     pub expanded: bool,
     pub pending: HashMap<SessionId, std::collections::VecDeque<crate::gpui_chat::pending::Pending>>,
+    pub stopping: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub steering: HashMap<
         rust_ops_common::ids::MessageId,
         (
@@ -72,11 +73,13 @@ pub(crate) struct WorkspaceUi {
     pub has_draft: bool,
     pub replying_to: Option<rust_ops_common::ids::MessageId>,
     pub expanded_steps: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
+    pub evidence: crate::gpui_chat::evidence::View,
     pub show_output: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub expanded_services: std::collections::HashSet<String>,
     pub service_pages: std::collections::HashMap<String, (String, bool)>,
     pub service_preview: Option<crate::gpui_chat::ServicePreview>,
     pub expanded_plans: std::collections::HashSet<rust_ops_common::ids::MessageId>,
+    pub outgoing_bubble: Option<crate::gpui_chat::Entrance>,
     pub expanded_text: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub reply_durations: HashMap<rust_ops_common::ids::MessageId, u64>,
     pub create_after_save: bool,
@@ -155,6 +158,7 @@ impl WorkspaceUi {
             picker: None,
             input: cx.new(|cx| TextInput::new("", false, p.fg.into(), p.text(14.), cx)),
             expanded: false,
+            stopping: Default::default(),
             steering: Default::default(),
             prefer_steer: Default::default(),
             dock: Default::default(),
@@ -167,7 +171,9 @@ impl WorkspaceUi {
             service_pages: Default::default(),
             service_preview: None,
             expanded_plans: Default::default(),
+            outgoing_bubble: None,
             expanded_text: Default::default(),
+            evidence: Default::default(),
             show_output: Default::default(),
             reply_durations: Default::default(),
             create_after_save: false,
@@ -234,12 +240,18 @@ impl DesktopApp {
                 .drafts
                 .insert(old, self.composer.read(cx).draft());
         }
+        self.workspace
+            .native
+            .launch_query
+            .update(cx, |q, cx| q.reset_text(cx));
         let text = self.workspace.drafts.remove(&id).unwrap_or_default();
         self.composer
             .update(cx, |input, cx| input.load_draft(text, cx));
         self.workspace.files.clear();
         self.workspace.expanded_steps.clear();
+        self.workspace.evidence = Default::default();
         self.workspace.show_output.clear();
+        self.workspace.outgoing_bubble = None;
         self.workspace.expanded_text.clear();
         self.workspace.replying_to = None;
         self.workspace.expanded_services.clear();

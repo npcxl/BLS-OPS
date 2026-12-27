@@ -7,7 +7,7 @@ use crate::{
     model::TaskStatus,
 };
 use gpui::{Context, PathPromptOptions, Window};
-use rust_ops_common::ids::{ServerId, SessionId, TaskId};
+use rust_ops_common::ids::{MessageId, ServerId, SessionId, TaskId};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -31,22 +31,105 @@ enum FileState {
     },
     Error(String),
 }
+enum Origin {
+    Upload(PathBuf),
+    Inline(PathBuf),
+    Server,
+}
+impl Origin {
+    fn local(&self) -> Option<&PathBuf> {
+        match self {
+            Origin::Upload(path) | Origin::Inline(path) => Some(path),
+            Origin::Server => None,
+        }
+    }
+}
 struct Item {
     key: Uuid,
     name: String,
-    file: PathBuf,
+    origin: Origin,
     state: FileState,
 }
-struct Intent {
+// Both attachment preparation and reconnect may finish after a user edit.
+// Compare the actual composer, before expansion of numbered answers.
+pub(crate) struct DeferredDraft {
     text: String,
+    replying_to: Option<MessageId>,
+    materials: usize,
+}
+impl DeferredDraft {
+    pub(crate) fn capture(app: &DesktopApp, cx: &Context<DesktopApp>) -> Self {
+        let input = app.composer.read(cx);
+        Self {
+            text: input.text(),
+            replying_to: app.workspace.replying_to,
+            materials: input.materials().len(),
+        }
+    }
+    fn matches(
+        &self,
+        text: &str,
+        materials: usize,
+        reply: Option<MessageId>,
+        last: Option<MessageId>,
+    ) -> bool {
+        self.replying_to == reply
+            && (reply.is_none() || reply == last)
+            && self.materials == materials
+            && self.text == text
+    }
+    pub(crate) fn still_current(&self, app: &DesktopApp, cx: &Context<DesktopApp>) -> bool {
+        let input = app.composer.read(cx);
+        self.matches(
+            &input.text(),
+            input.materials().len(),
+            app.workspace.replying_to,
+            app.chat.messages.last().map(|m| m.id),
+        )
+    }
+}
+
+struct Intent {
+    draft: DeferredDraft,
     scope: Scope,
 }
 #[derive(Default)]
 pub(crate) struct Files {
     items: Vec<Item>,
+    pub(crate) preview: Option<Uuid>,
     intent: Option<Intent>,
 }
 impl Files {
+    pub(crate) fn preview_text(&self) -> Option<(&str, &str)> {
+        let key = self.preview?;
+        let item = self.items.iter().find(|i| i.key == key)?;
+        match &item.state {
+            FileState::Text(data) => Some((&item.name, data)),
+            _ => None,
+        }
+    }
+
+    fn add_remote(&mut self, target: Target, path: String) -> Result<(), &'static str> {
+        if crate::publication::validate_path(&path).is_err()
+            || rust_ops_common::redact::redact_str(&path) != path
+        {
+            return Err("文件路径无效或包含敏感信息，无法引用。");
+        }
+        if self.items.iter().any(|item| matches!(&item.state, FileState::Remote {path: p,target: t} if *t == target && *p == path)) {
+            return Ok(());
+        }
+        if self.items.len() >= MAX_FILES {
+            return Err("每次最多添加 8 个附件。");
+        }
+        self.intent = None;
+        self.items.push(Item {
+            key: Uuid::new_v4(),
+            name: path.rsplit('/').next().unwrap_or_default().to_owned(),
+            origin: Origin::Server,
+            state: FileState::Remote { path, target },
+        });
+        Ok(())
+    }
     fn busy(&self) -> bool {
         self.items
             .iter()
@@ -100,7 +183,7 @@ impl Files {
         }
     }
 }
-fn inspect(path: &std::path::Path, lang: rust_ops_ui::theme::Language) -> FileState {
+fn inspect(path: &std::path::Path, lang: rust_ops_ui::theme::Language, upload: bool) -> FileState {
     let Ok(meta) = path.symlink_metadata() else {
         return FileState::Error("文件无法访问".into());
     };
@@ -134,7 +217,11 @@ fn inspect(path: &std::path::Path, lang: rust_ops_ui::theme::Language) -> FileSt
             if clean != s {
                 return FileState::Error("检测到凭据信息，请先脱敏".into());
             }
-            FileState::Text(s)
+            if upload {
+                FileState::Local(meta.len())
+            } else {
+                FileState::Text(s)
+            }
         }
         Err(_) => FileState::Local(meta.len()),
     }
@@ -185,11 +272,9 @@ impl DesktopApp {
         };
         if files.busy() {
             let scope = self.send_scope();
+            let draft = DeferredDraft::capture(self, cx);
             if let Some(files) = self.workspace.attachments.get_mut(&id) {
-                files.intent = Some(Intent {
-                    text: content.clone(),
-                    scope,
-                });
+                files.intent = Some(Intent { draft, scope });
             }
             cx.notify();
             return false;
@@ -206,6 +291,33 @@ impl DesktopApp {
             }
         }
     }
+    pub(crate) fn attach_server_file(
+        &mut self,
+        owner: (SessionId, ServerId),
+        path: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_target() != Some(owner) {
+            return;
+        }
+        let Some(target) = self.attachment_target() else {
+            return;
+        };
+        if let Err(reason) = self
+            .workspace
+            .attachments
+            .entry(owner.0)
+            .or_default()
+            .add_remote(target, path)
+        {
+            self.notify_error(reason);
+            return;
+        }
+        self.workspace.error = None;
+        self.focus_composer(w, cx);
+        cx.notify()
+    }
     pub(crate) fn schedule_attachment(&self, id: SessionId) -> Result<Option<&str>, &'static str> {
         let Some(files) = self.workspace.attachments.get(&id) else {
             return Ok(None);
@@ -215,16 +327,12 @@ impl DesktopApp {
             ..
         }] = files.items.as_slice()
         {
-            if self.attachment_target().as_ref() == Some(target)
-                && path.ends_with(".zip")
-                && path
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))
-            {
+            if self.attachment_target().as_ref() == Some(target) {
                 return Ok(Some(path));
             }
+            return Err("请切回附件所属服务器后再安排发布。");
         }
-        Err("自动化发布需要一个已上传的 ZIP 附件，或移除附件后直接指定服务器上的源文件。")
+        Err("请选择一个服务器文件，或先确认上传本地文件。")
     }
     // Uploads also finish while their owning chat is in the background.
     pub(crate) fn settle_uploads(&mut self) {
@@ -257,24 +365,31 @@ impl DesktopApp {
         let Some(id) = self.chat.current_session else {
             return;
         };
-        let Some(files) = self.workspace.attachments.get_mut(&id) else {
+        let Some(files) = self.workspace.attachments.get(&id) else {
             return;
         };
         let Some(current) = files.intent.as_ref() else {
             return;
         };
-        if self.composer.read(cx).text().trim() != current.text
+        if !current.draft.still_current(self, cx)
             || self.settings_open
             || self.workspace.picker.is_some()
             || self.workspace.native.page.is_some()
             || self.chat.active_for(id).is_some()
         {
-            files.intent = None;
+            self.cancel_send_intent(id);
             return;
         }
-        if files.busy() {
+        if files.busy()
+            || self.palette_open
+            || self.file_dialog_open()
+            || self.workspace.menu.is_some()
+        {
             return;
         }
+        let Some(files) = self.workspace.attachments.get_mut(&id) else {
+            return;
+        };
         let Some(intent) = files.intent.take() else {
             return;
         };
@@ -285,7 +400,10 @@ impl DesktopApp {
         cx.defer_in(w, move |a, w, cx| {
             if a.chat.current_session == Some(id)
                 && a.send_scope() == intent.scope
-                && a.composer.read(cx).text().trim() == intent.text
+                && intent.draft.still_current(a,cx)
+                && !a.palette_open
+                && !a.file_dialog_open()
+                && a.workspace.menu.is_none()
                 && !a.connecting()
                 && !a.chat.active_in_current()
                 && !a.settings_open
@@ -298,6 +416,9 @@ impl DesktopApp {
             {
                 a.send_message(w, cx)
             } else {
+                if a.chat.current_session == Some(id) {
+                    a.notify_error(a.lang().pick("发送条件已变化，附件和草稿已保留，请核对后发送。","The send context changed. Review the draft and attachments before sending."));
+                }
                 cx.notify()
             }
         });
@@ -308,10 +429,16 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(id) = self.chat.current_session {
-            self.attach_paths(id, paths.paths().to_vec(), cx)
+            self.attach_paths(id, paths.paths().to_vec(), false, cx)
         }
     }
-    fn attach_paths(&mut self, id: SessionId, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn attach_paths(
+        &mut self,
+        id: SessionId,
+        paths: Vec<PathBuf>,
+        upload: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.chat.current_session != Some(id) || paths.is_empty() {
             return;
         }
@@ -329,7 +456,7 @@ impl DesktopApp {
         self.workspace.error = None;
         for file in paths {
             let list = self.workspace.attachments.entry(id).or_default();
-            if list.items.iter().any(|i| i.file == file) {
+            if list.items.iter().any(|i| i.origin.local() == Some(&file)) {
                 continue;
             }
             let name = file
@@ -341,7 +468,11 @@ impl DesktopApp {
             list.items.push(Item {
                 key,
                 name,
-                file,
+                origin: if upload {
+                    Origin::Upload(file)
+                } else {
+                    Origin::Inline(file)
+                },
                 state: FileState::Reading,
             });
             self.load_item(id, key, cx);
@@ -358,15 +489,22 @@ impl DesktopApp {
         else {
             return;
         };
+        let Some(path) = item.origin.local().cloned() else {
+            return;
+        };
+        let upload = matches!(item.origin, Origin::Upload(_));
         item.state = FileState::Reading;
-        let path = item.file.clone();
-        run_background(cx, async move { inspect(&path, lang) }, move |a, res, _| {
-            if let Some(files) = a.workspace.attachments.get_mut(&id) {
-                files.settle(key, res)
-            }
-        })
+        run_background(
+            cx,
+            async move { inspect(&path, lang, upload) },
+            move |a, res, _| {
+                if let Some(files) = a.workspace.attachments.get_mut(&id) {
+                    files.settle(key, res)
+                }
+            },
+        )
     }
-    pub(crate) fn choose_attachment(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn choose_attachment(&mut self, upload: bool, cx: &mut Context<Self>) {
         let Some(id) = self.chat.current_session else {
             return;
         };
@@ -374,12 +512,19 @@ impl DesktopApp {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some(self.lang().pick("添加附件", "Attach files").into()),
+            prompt: Some(
+                (if upload {
+                    self.lang().pick("上传附件", "Upload files")
+                } else {
+                    self.lang().pick("附加文本", "Attach text")
+                })
+                .into(),
+            ),
         });
         cx.spawn(async move |weak, cx| {
             let result = picker.await;
             let _ = weak.update(cx, |a, cx| match result {
-                Ok(Ok(Some(paths))) => a.attach_paths(id, paths, cx),
+                Ok(Ok(Some(paths))) => a.attach_paths(id, paths, upload, cx),
                 Ok(Ok(None)) => (),
                 _ => a.notify_error("无法打开文件选择器"),
             });
@@ -394,9 +539,77 @@ mod tests {
         Item {
             key: Uuid::new_v4(),
             name: "test.zip".into(),
-            file: PathBuf::from("test.zip"),
+            origin: Origin::Upload(PathBuf::from("test.zip")),
             state,
         }
+    }
+    #[test]
+    fn delayed_numbered_answer_stays_bound_to_the_original_draft_and_question() {
+        let id = MessageId::new();
+        let draft = DeferredDraft {
+            text: "1".into(),
+            replying_to: Some(id),
+            materials: 0,
+        };
+        assert!(draft.matches("1", 0, Some(id), Some(id)));
+        assert!(!draft.matches("1", 0, None, Some(id)));
+        assert!(!draft.matches("1", 0, Some(id), Some(MessageId::new())));
+        assert!(!draft.matches("2", 0, Some(id), Some(id)));
+        assert!(!draft.matches("1", 1, Some(id), Some(id)));
+        let quoted = DeferredDraft {
+            text: "  引用\n".into(),
+            replying_to: None,
+            materials: 1,
+        };
+        assert!(quoted.matches("  引用\n", 1, None, None));
+        assert!(!quoted.matches("引用", 1, None, None));
+    }
+    #[test]
+    fn preview_only_uses_the_selected_text_snapshot() {
+        let mut f = Files {
+            items: vec![
+                item(FileState::Text("first".into())),
+                item(FileState::Text("second".into())),
+                item(FileState::Local(100)),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(f.preview_text(), None);
+        f.preview = Some(f.items[1].key);
+        assert_eq!(f.preview_text(), Some(("test.zip", "second")));
+        f.items.remove(1);
+        assert_eq!(f.preview_text(), None);
+        f.preview = Some(f.items[1].key);
+        assert_eq!(f.preview_text(), None);
+    }
+
+    #[test]
+    fn remote_reference_is_scoped_and_deduplicated() {
+        let mut f = Files::default();
+        let target = Target(ServerId::new(), "demo".into(), 22, "test".into());
+        for _ in 0..2 {
+            f.add_remote(target.clone(), "/srv/配置/app.conf".into())
+                .unwrap();
+        }
+        assert_eq!(f.items.len(), 1);
+        assert_eq!(f.items[0].name, "app.conf");
+        assert!(f.items[0].origin.local().is_none());
+        assert!(f.ready() && f.intent.is_none());
+        assert!(f.compose(None).is_err());
+        assert_eq!(
+            f.compose(Some(target.clone())).unwrap(),
+            "\n\n服务器附件路径 /srv/配置/app.conf"
+        );
+        assert!(f.add_remote(target, "/tmp/a\nother".into()).is_err());
+    }
+    #[test]
+    fn explicit_upload_keeps_small_text_as_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.html");
+        std::fs::write(&path, "<html/>").unwrap();
+        let l = rust_ops_ui::theme::Language::Zh;
+        assert!(matches!(inspect(&path, l, true), FileState::Local(7)));
+        assert!(matches!(inspect(&path, l, false), FileState::Text(_)));
     }
     #[test]
     fn send_requires_all_files_and_same_server() {
@@ -441,7 +654,7 @@ mod tests {
         let key = tmp.path().join("config.txt");
         std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----").unwrap();
         assert!(matches!(
-            inspect(&key, rust_ops_ui::theme::Language::Zh),
+            inspect(&key, rust_ops_ui::theme::Language::Zh, true),
             FileState::Error(_)
         ));
     }

@@ -72,6 +72,22 @@ impl DesktopApp {
                 self.accept_notice(&envelope, cx);
             }
             match &envelope.event {
+                AppEvent::ChatReconnecting {
+                    session_id,
+                    message_id,
+                    attempt,
+                    limit,
+                } => {
+                    if self
+                        .chat
+                        .active_for(*session_id)
+                        .is_some_and(|r| r.message_id == *message_id)
+                    {
+                        self.workspace
+                            .model_retry
+                            .insert(*message_id, (*attempt, *limit));
+                    }
+                }
                 AppEvent::ChatContext {
                     measured,
                     cached,
@@ -120,6 +136,7 @@ impl DesktopApp {
                     message_id,
                     ..
                 } => {
+                    self.workspace.model_retry.remove(message_id);
                     self.workspace.compacting.remove(message_id);
                     if let AppEvent::ChatCompleted { outcome, .. } = &envelope.event {
                         if self.chat.current_session == Some(*session_id) {
@@ -132,6 +149,15 @@ impl DesktopApp {
                             }
                         }
                         self.workspace.native.approvals.finish(*message_id);
+                        use rust_ops_common::events::ChatOutcome;
+                        if matches!(outcome, ChatOutcome::Cancelled { .. })
+                            && self.workspace.stopping.contains(message_id)
+                        {
+                            self.workspace.interruptions.stopped.insert(*message_id);
+                        }
+                        if matches!(outcome, ChatOutcome::Completed { .. }) {
+                            self.workspace.interruptions.targets.remove(message_id);
+                        }
                         self.release_queue(*session_id, *message_id, Some(outcome));
                         if let Some(m) = self
                             .chat
@@ -217,6 +243,7 @@ impl DesktopApp {
             let snapshot = self.runtime.scheduler().snapshot();
             for reply in self.chat.reconcile_with_snapshot(&snapshot, &self.store) {
                 self.workspace.native.approvals.finish(reply.message_id);
+                self.workspace.model_retry.remove(&reply.message_id);
                 self.workspace.compacting.remove(&reply.message_id);
                 self.release_queue(reply.session_id, reply.message_id, None);
             }

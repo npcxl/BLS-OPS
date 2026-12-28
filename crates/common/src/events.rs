@@ -236,6 +236,17 @@ pub enum AppEvent {
         /// Notice text.
         message: String,
     },
+    /// Waiting to retry one model request, without replaying previous operations.
+    ChatReconnecting {
+        /// Owning conversation.
+        session_id: SessionId,
+        /// Current assistant turn.
+        message_id: MessageId,
+        /// Retry number, starting at one.
+        attempt: usize,
+        /// Retry budget for this inference.
+        limit: usize,
+    },
     /// Input estimate before the request or confirmed usage after the response.
     ChatContext {
         /// Session owning the request.
@@ -336,7 +347,7 @@ impl AppEvent {
                 level,
                 message: redact_str(&message),
             },
-            Self::ChatContext { .. } => self,
+            Self::ChatReconnecting { .. } | Self::ChatContext { .. } => self,
             Self::ChatDelta {
                 session_id,
                 message_id,

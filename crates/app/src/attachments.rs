@@ -1,5 +1,6 @@
 //! Text goes in the model request. Other files require an explicit, create-only
 //! SFTP upload. Neither local paths nor binary contents become model input.
+mod paste;
 mod view;
 use crate::{
     gpui_app::{run_background, DesktopApp},
@@ -34,13 +35,19 @@ enum FileState {
 enum Origin {
     Upload(PathBuf),
     Inline(PathBuf),
+    Clipboard {
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    },
+    PreparingImage,
     Server,
 }
 impl Origin {
     fn local(&self) -> Option<&PathBuf> {
         match self {
             Origin::Upload(path) | Origin::Inline(path) => Some(path),
-            Origin::Server => None,
+            Origin::Clipboard { path, .. } => Some(path),
+            Origin::Server | Origin::PreparingImage => None,
         }
     }
 }
@@ -62,7 +69,7 @@ impl DeferredDraft {
         let input = app.composer.read(cx);
         Self {
             text: input.text(),
-            replying_to: app.workspace.replying_to,
+            replying_to: app.workspace.replying_to.as_ref().map(|(id, _)| *id),
             materials: input.materials().len(),
         }
     }
@@ -83,7 +90,7 @@ impl DeferredDraft {
         self.matches(
             &input.text(),
             input.materials().len(),
-            app.workspace.replying_to,
+            app.workspace.replying_to.as_ref().map(|(id, _)| *id),
             app.chat.messages.last().map(|m| m.id),
         )
     }
@@ -492,7 +499,7 @@ impl DesktopApp {
         let Some(path) = item.origin.local().cloned() else {
             return;
         };
-        let upload = matches!(item.origin, Origin::Upload(_));
+        let upload = !matches!(item.origin, Origin::Inline(_));
         item.state = FileState::Reading;
         run_background(
             cx,

@@ -38,7 +38,53 @@ struct WebPages {
     active: usize,
     address: String,
 }
+// Cache only a successfully applied placement of the active child. WebView2
+// forwards visibility and size setters to HWND even on identical requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+impl PageRect {
+    fn from_bounds(bounds: Bounds<Pixels>, scale: f32) -> Option<Self> {
+        let unit = |v: Pixels| (f32::from(v) * scale).round();
+        let width = unit(bounds.size.width) as u32;
+        let height = unit(bounds.size.height) as u32;
+        (width > 0 && height > 0).then_some(Self {
+            x: unit(bounds.origin.x) as i32,
+            y: unit(bounds.origin.y) as i32,
+            width,
+            height,
+        })
+    }
+}
+#[derive(Default)]
+struct Placement {
+    rect: Option<PageRect>,
+    shown: bool,
+}
+impl Placement {
+    fn apply<E>(
+        &mut self,
+        target: Option<PageRect>,
+        resize: impl FnOnce(PageRect) -> Result<(), E>,
+        show: impl FnOnce(bool) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if let Some(next) = target.filter(|r| Some(*r) != self.rect) {
+            resize(next)?;
+            self.rect = Some(next);
+        }
+        if self.shown != target.is_some() {
+            show(target.is_some())?;
+            self.shown = target.is_some();
+        }
+        Ok(())
+    }
+}
 pub struct Browser {
+    placement: Placement,
     pub(crate) address: Entity<TextInput>,
     error: Option<String>,
     bounds: Option<Bounds<Pixels>>,
@@ -64,6 +110,7 @@ impl Browser {
         )
         .detach();
         Self {
+            placement: Default::default(),
             address,
             error: None,
             bounds: None,
@@ -83,6 +130,7 @@ impl Browser {
             #[cfg(windows)]
             {
                 self.pages = Default::default();
+                self.placement = Placement::default();
             }
             self.address.update(cx, |i, cx| i.reset_text(cx));
             self.error = None;
@@ -117,6 +165,7 @@ impl Browser {
             self.address
                 .update(cx, |input, cx| input.set_text(address, w, cx));
         }
+        self.placement = Placement::default();
         self.owner = session;
         self.visible = false;
         self.error = None;
@@ -135,24 +184,24 @@ impl Browser {
         None
     }
     #[cfg(windows)]
-    fn place(&self, bounds: Bounds<Pixels>, scale: f32) {
-        if let Some(view) = self.pages.views.get(self.pages.active) {
-            let bounds = page_bounds(bounds, self.menu_width);
-            let unit = |v: Pixels| f32::from(v) * scale;
-            let rect = wry::Rect {
-                position: wry::dpi::PhysicalPosition::new(
-                    unit(bounds.origin.x) as i32,
-                    unit(bounds.origin.y) as i32,
-                )
-                .into(),
-                size: wry::dpi::PhysicalSize::new(
-                    unit(bounds.size.width) as u32,
-                    unit(bounds.size.height) as u32,
-                )
-                .into(),
-            };
-            let _ = view.set_bounds(rect);
-            let _ = view.set_visible(self.visible);
+    fn place(&mut self, scale: f32) {
+        let Some(view) = self.pages.views.get(self.pages.active) else {
+            return;
+        };
+        let target = self
+            .visible_bounds()
+            .and_then(|b| PageRect::from_bounds(b, scale));
+        if let Err(e) = self.placement.apply(
+            target,
+            |rect| {
+                view.set_bounds(wry::Rect {
+                    position: wry::dpi::PhysicalPosition::new(rect.x, rect.y).into(),
+                    size: wry::dpi::PhysicalSize::new(rect.width, rect.height).into(),
+                })
+            },
+            |visible| view.set_visible(visible),
+        ) {
+            self.error = Some(format!("网页显示失败 · {e}"));
         }
     }
 }
@@ -190,19 +239,9 @@ impl DesktopApp {
             .map(|menu| menu.width(w, self.palette()));
         let b = &mut self.workspace.native.browser;
         b.menu_width = menu_width;
-        if visible != b.visible {
-            b.visible = visible;
-            #[cfg(windows)]
-            if let Some(view) = b.pages.views.get(b.pages.active) {
-                let _ = view.set_visible(visible && b.bounds.is_some());
-            }
-        }
+        b.visible = visible;
         #[cfg(windows)]
-        if b.visible {
-            if let Some(bounds) = b.bounds {
-                b.place(bounds, w.scale_factor())
-            }
-        }
+        b.place(w.scale_factor());
     }
     pub(crate) fn open_web_page(&mut self, raw: &str, w: &mut Window, cx: &mut Context<Self>) {
         let Some(url) = http_url(raw) else {
@@ -246,6 +285,7 @@ impl DesktopApp {
             return;
         }
         let _ = b.pages.views[b.pages.active].set_visible(false);
+        b.placement = Placement::default();
         if close {
             b.pages.views.remove(index);
             b.pages.active = index.min(b.pages.views.len().saturating_sub(1));
@@ -281,6 +321,7 @@ impl DesktopApp {
                 wry::WebViewBuilder::new()
                     .with_incognito(true)
                     .with_visible(false)
+                    .with_focused(false)
                     .with_url(url)
                     .with_navigation_handler(|s| {
                         s.starts_with("https://") || s.starts_with("http://")
@@ -292,6 +333,7 @@ impl DesktopApp {
                         if let Some(old) = b.pages.views.get(b.pages.active) {
                             let _ = old.set_visible(false);
                         }
+                        b.placement = Placement::default();
                         b.pages.active = b.pages.views.len();
                         b.pages.views.push(view);
                     })
@@ -305,6 +347,12 @@ impl DesktopApp {
         let browser = &self.workspace.native.browser;
         let l = self.lang();
         let weak = cx.weak_entity();
+        let previous = browser.bounds;
+        let owner = browser.owner;
+        #[cfg(windows)]
+        let has_page = !browser.pages.views.is_empty();
+        #[cfg(not(windows))]
+        let has_page = false;
         let mut tabs = div().flex().flex_none().items_center().gap(px(4.));
         #[cfg(windows)]
         if browser.pages.views.len() > 1 {
@@ -373,6 +421,31 @@ impl DesktopApp {
                             .p(px(7.))
                             .child(browser.address.clone()),
                     )
+                    .when(has_page, |row| {
+                        row.child(
+                            rust_ops_ui::widgets::icon_button(&p)
+                                .id("refresh-web")
+                                .aria_label(l.pick("刷新网页", "Reload page"))
+                                .tooltip(crate::gpui_chrome::hint(
+                                    &p,
+                                    l.pick("刷新网页", "Reload page"),
+                                ))
+                                .child(rust_ops_ui::icons::Icon::Refresh.tinted(15., p.fg_muted))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    #[cfg(windows)]
+                                    {
+                                        let b = &mut a.workspace.native.browser;
+                                        if let Some(view) = b.pages.views.get(b.pages.active) {
+                                            b.error = view
+                                                .reload()
+                                                .err()
+                                                .map(|e| format!("刷新失败 · {e}"));
+                                            cx.notify();
+                                        }
+                                    }
+                                })),
+                        )
+                    })
                     .child(
                         button(&p, ButtonKind::Secondary)
                             .id("go-url")
@@ -394,13 +467,19 @@ impl DesktopApp {
             .child(
                 canvas(
                     move |bounds, w, cx| {
+                        if previous == Some(bounds) {
+                            return;
+                        }
                         let scale = w.scale_factor();
                         cx.defer(move |cx| {
                             let _ = weak.update(cx, |app, _| {
                                 let b = &mut app.workspace.native.browser;
+                                if b.owner != owner {
+                                    return;
+                                }
                                 b.bounds = Some(bounds);
                                 #[cfg(windows)]
-                                b.place(bounds, scale);
+                                b.place(scale);
                             });
                         });
                     },
@@ -445,4 +524,50 @@ mod tests {
             assert!(http_url(s).is_none(), "{s}")
         }
     }
+}
+
+#[test]
+fn browser_layout_only_crosses_the_native_boundary_on_change() {
+    let mut p = Placement::default();
+    let rect = PageRect {
+        x: 10,
+        y: 50,
+        width: 500,
+        height: 800,
+    };
+    let mut sizes = Vec::new();
+    let mut visible = Vec::new();
+    for target in [
+        Some(rect),
+        Some(rect),
+        Some(PageRect { width: 420, ..rect }),
+        None,
+        None,
+        Some(rect),
+    ] {
+        p.apply(
+            target,
+            |r| {
+                sizes.push(r.width);
+                Ok::<_, ()>(())
+            },
+            |v| {
+                visible.push(v);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(sizes, [500, 420, 500]);
+    assert_eq!(visible, [true, false, true]);
+    let mut other = Placement::default();
+    assert!(other
+        .apply(
+            Some(rect),
+            |_| Err(()),
+            |_| panic!("cannot show without bounds")
+        )
+        .is_err());
+    assert!(other.rect.is_none() && !other.shown);
+    assert!(PageRect::from_bounds(Bounds::default(), 1.5).is_none());
 }

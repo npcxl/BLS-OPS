@@ -189,7 +189,7 @@ impl DesktopApp {
                         .child(title)
                         .child(div().text_color(color).child(status))
                         .when_some(s.elapsed_ms, |d, ms| {
-                            d.child(div().text_color(p.fg_muted).child(timeline::elapsed(ms, l)))
+                            d.child(div().text_color(p.fg_muted).child(timeline::elapsed(ms)))
                         }),
                 );
             if let Some(context) = &s.context {

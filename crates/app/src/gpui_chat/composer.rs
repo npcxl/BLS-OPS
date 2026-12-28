@@ -123,8 +123,13 @@ impl DesktopApp {
                 .when(ready, |row| {
                     row.when(next.is_none(), |r| r.child(self.send_policy(p, cx)))
                         .child(
-                            rust_ops_ui::widgets::icon_button(p)
+                            div()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
                                 .id("queue-chat")
+                                .role(gpui::Role::Button)
+                                .active(|s| s.opacity(0.68))
                                 .size(px(30.))
                                 .p(px(0.))
                                 .justify_center()
@@ -310,7 +315,6 @@ impl DesktopApp {
                     .flex_col()
                     .items_center()
                     .when_some(connection, |el, status| el.child(status))
-                    .when_some(self.answer_bar(p, cx), |el, row| el.child(row))
                     .when_some(self.render_dock(p, width, cx), |el, row| el.child(row))
                     .child(card),
             )

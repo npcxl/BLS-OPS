@@ -312,9 +312,10 @@ impl DesktopApp {
             FileState::Error(e) => {
                 warning = true;
                 detail = Some(e.clone());
-                row = row
-                    .child(div().text_color(p.danger).child(l.pick("失败", "Failed")))
-                    .child(
+                row = row.child(div().text_color(p.danger).child(l.pick("失败", "Failed")));
+                // A failed clipboard write has no file to retry.
+                if !matches!(item.origin, Origin::PreparingImage) {
+                    row = row.child(
                         action("retry", ButtonKind::Ghost)
                             .child(l.pick("重试", "Retry"))
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
@@ -322,6 +323,7 @@ impl DesktopApp {
                                 a.load_item(id, key, cx);
                             })),
                     );
+                }
             }
             FileState::Local(bytes) => {
                 let size = size_label(*bytes);

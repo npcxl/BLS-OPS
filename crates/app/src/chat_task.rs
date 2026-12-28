@@ -205,6 +205,15 @@ async fn run_chat(
         }
     };
 
+    let events = ctx.clone();
+    let client = client.with_reconnect(move |attempt, limit| {
+        events.publish(AppEvent::ChatReconnecting {
+            session_id,
+            message_id,
+            attempt,
+            limit,
+        });
+    });
     let cancel = ctx.cancellation_token();
     if let Some(binding) = request.server.clone() {
         return run_agent_reply(ctx, store, request, client, binding, cancel).await;

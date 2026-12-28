@@ -248,7 +248,8 @@ async fn truncated_sse_response_is_reported_as_error() {
         allow_insecure_http: true,
         timeout_seconds: 10,
     })
-    .expect("client");
+    .expect("client")
+    .with_reconnect(|_, _| panic!("must not replay partial text"));
     let result = client
         .chat_stream(
             vec![ChatTurn::new("user", "hi")],
@@ -290,4 +291,33 @@ fn cache_hits_are_a_subset_of_input() {
             .cached_tokens,
         None
     );
+}
+
+#[tokio::test]
+async fn stop_interrupts_reconnect_before_the_next_request() {
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let notify = move |n, max| {
+        assert_eq!((n, max), (1, 5));
+        stop.cancel();
+    };
+    let mut retry = Retry {
+        notify: Some(&notify),
+        used: 0,
+    };
+    assert_eq!(retry.wait(&cancel, None).await, Err(AiError::Cancelled));
+    assert_eq!(retry.used, 1);
+}
+
+#[tokio::test]
+async fn retry_limit_and_long_retry_after_end_the_request() {
+    let notify = |_, _| panic!("unexpected retry");
+    let mut retry = Retry {
+        notify: Some(&notify),
+        used: 0,
+    };
+    let cancel = CancellationToken::new();
+    assert_eq!(retry.wait(&cancel, Some(60)).await, Ok(false));
+    retry.used = 5;
+    assert_eq!(retry.wait(&cancel, None).await, Ok(false));
 }

@@ -281,13 +281,14 @@ impl OpenAiClient {
         turns: &[ChatTurn],
         tools: Option<&Value>,
         cancel: &CancellationToken,
+        retry: &mut super::Retry<'_>,
         on_delta: &mut impl FnMut(&str),
     ) -> Result<ChatReply, AiError> {
         let base = root(&self.base_url);
         let model = self.model();
         let body = request(base, model, turns, tools)?;
         let response = self
-            .post_stream(format!("{base}/responses"), &body, cancel)
+            .post_stream(format!("{base}/responses"), &body, cancel, retry)
             .await?;
         let mut state = Stream::default();
         if response

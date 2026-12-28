@@ -117,6 +117,32 @@ async fn browse(query: &str) -> anyhow::Result<Vec<Listing>> {
     listings(&serde_json::from_slice(&bytes)?)
 }
 impl DesktopApp {
+    pub(crate) fn mcp_scope_label(&self, server: rust_ops_common::ids::ServerId) -> String {
+        let l = self.lang();
+        let state = &self.workspace.mcp;
+        if state.reading {
+            return l
+                .pick("MCP · 正在读取工具目录", "MCP · Reading catalog")
+                .into();
+        }
+        if state.read_error {
+            return l
+                .pick("MCP · 工具目录读取失败", "MCP · Cannot load catalog")
+                .into();
+        }
+        let target = server.to_string();
+        let count = state
+            .local
+            .iter()
+            .filter(|s| crate::mcp_ui::allowed(s, &target))
+            .flat_map(|s| s.tools.iter())
+            .filter(|t| t.enabled)
+            .count();
+        format!(
+            "MCP · {} {count}",
+            l.pick("当前服务器可检索工具", "Tools available on this server")
+        )
+    }
     pub(crate) fn load_connections(&mut self, cx: &mut Context<Self>) {
         if self.workspace.mcp.reading {
             return;

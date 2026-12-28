@@ -481,6 +481,16 @@ impl timeline::Timeline<'_> {
             let step = &self.message.steps[index];
             return Some(self.db_result(step, table(step)?));
         }
+        // Connection and file reads are supporting evidence. Keep them inside
+        // the operation disclosure instead of interrupting the answer.
+        if !self
+            .app
+            .workspace
+            .expanded_steps
+            .contains(&steps.first()?.step_id)
+        {
+            return None;
+        }
         if latest.files.is_some_and(|i| range.contains(&i)) {
             return self.file_result(steps);
         }

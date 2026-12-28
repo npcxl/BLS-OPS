@@ -126,7 +126,7 @@ async fn clarification_preempts_other_actions_even_in_full_access() {
             &json.to_string(),
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ])],
-        requests,
+        requests.clone(),
     )
     .await;
     let client = OpenAiClient::new(AiClientConfig {
@@ -150,13 +150,18 @@ async fn clarification_preempts_other_actions_even_in_full_access() {
         &client,
         &executor,
         PermissionMode::Full,
-        vec![ChatTurn::new("user", "更新站点")],
+        vec![ChatTurn::new("user", "更新 Nginx 站点")],
         &CancellationToken::new(),
         &mut sink,
     )
     .await
     .unwrap();
     assert_eq!(executor.calls.lock().unwrap().len(), 0);
+    let sent = requests.lock().unwrap();
+    assert!(!sent[0].contains("ask_user"));
+    assert!(sent[0].contains("run_command"));
+    assert!(sent[0].contains("[nginx]"));
+    assert!(!sent[0].contains("search_local_tools"));
     assert_eq!(
         answer.content,
         crate::question::Question::from_steps(&sink.steps)
@@ -299,6 +304,15 @@ async fn check_inventory(prompt: &str, expected: ToolInvocation) {
 
 #[tokio::test]
 async fn agent_runs_tool_round_trip_and_feeds_real_result_back() {
+    tool_round_trip(false).await;
+}
+
+#[tokio::test]
+async fn model_reconnect_reuses_tool_receipts_without_reexecuting() {
+    tool_round_trip(true).await;
+}
+
+async fn tool_round_trip(disconnect: bool) {
     let first = sse_response(&[
         r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"run_command","arguments":"{\"command\":\"ps aux\"}"}}]}}]}"#,
         r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
@@ -308,7 +322,12 @@ async fn agent_runs_tool_round_trip_and_feeds_real_result_back() {
         r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
     ]);
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let base_url = spawn_model_server(vec![first, second], requests.clone()).await;
+    let responses = if disconnect {
+        vec![first, sse_response(&[]).replace("data: [DONE]", ""), second]
+    } else {
+        vec![first, second]
+    };
+    let base_url = spawn_model_server(responses, requests.clone()).await;
     let client = OpenAiClient::new(AiClientConfig {
         base_url,
         model: "stub-model".to_owned(),
@@ -317,6 +336,11 @@ async fn agent_runs_tool_round_trip_and_feeds_real_result_back() {
         timeout_seconds: 10,
     })
     .expect("client");
+    let client = if disconnect {
+        client.with_reconnect(|n, max| assert_eq!((n, max), (1, 5)))
+    } else {
+        client
+    };
     let executor = MockExecutor {
         calls: Mutex::new(Vec::new()),
         replies: Mutex::new(vec![ToolOutcome::success(
@@ -358,7 +382,10 @@ async fn agent_runs_tool_round_trip_and_feeds_real_result_back() {
         }]
     );
     let captured = requests.lock().expect("requests");
-    assert_eq!(captured.len(), 2);
+    assert_eq!(captured.len(), if disconnect { 3 } else { 2 });
+    if disconnect {
+        assert_eq!(captured[1], captured[2]);
+    }
     assert!(captured[0].contains("tools"));
     assert!(!captured[0].contains("report only the active services"));
     assert_eq!(
@@ -418,4 +445,105 @@ async fn read_only_mode_rejects_mutating_command_and_executor_is_not_called() {
     assert!(observer.steps[0].output.contains("只读模式"));
     let captured = requests.lock().expect("requests");
     assert!(captured[1].contains("操作被权限策略拒绝"));
+}
+
+#[tokio::test]
+async fn work_discovers_scoped_mcp_then_uses_reviewed_tool_once() {
+    #[derive(Default)]
+    struct Catalog(Mutex<Vec<&'static str>>);
+    impl ToolExecutor for Catalog {
+        fn environment_summary(&self) -> String {
+            "demo".into()
+        }
+        fn extend_schema(&self, s: &mut serde_json::Value) {
+            for name in ["search_local_tools", "use_local_tool"] {
+                s.as_array_mut().unwrap().push(serde_json::json!({"type":"function","function":{"name":name,"description":"inspect_metric","parameters":{"type":"object"}}}));
+            }
+        }
+        fn review_mcp(
+            &self,
+            connection: &str,
+            tool: &str,
+            arguments: &serde_json::Value,
+        ) -> Option<(u64, bool)> {
+            assert_eq!((connection, tool), ("demo", "inspect_metric"));
+            assert_eq!(arguments["metric"], "cpu");
+            self.0.lock().unwrap().push("review");
+            Some((1, true))
+        }
+        fn execute<'a>(
+            &'a self,
+            invocation: ToolInvocation,
+        ) -> Pin<Box<dyn Future<Output = ToolOutcome> + Send + 'a>> {
+            Box::pin(async move {
+                match invocation {
+                    ToolInvocation::SearchTools { query, offset } => {
+                        assert_eq!(query, "inspect_metric");
+                        assert_eq!(offset, 0);
+                        self.0.lock().unwrap().push("discovery");
+                        ToolOutcome::success(
+                            r#"{"tools":[{"connection":"demo","tool":"inspect_metric","schema":{"type":"object"}}]}"#,
+                        )
+                    }
+                    ToolInvocation::UseTool {
+                        reviewed: Some((1, true)),
+                        ..
+                    } => {
+                        self.0.lock().unwrap().push("invoke");
+                        ToolOutcome::success("sample_fixture_42")
+                    }
+                    _ => panic!("unexpected execution"),
+                }
+            })
+        }
+    }
+    let call = |name: &str, args: serde_json::Value| {
+        let event = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":name,"function":{"name":name,"arguments":args.to_string()}}]}}]});
+        sse_response(&[
+            &event.to_string(),
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ])
+    };
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let base_url=spawn_model_server(vec![
+        call("search_local_tools",serde_json::json!({"query":"inspect_metric"})),
+        call("use_local_tool",serde_json::json!({"connection":"demo","tool":"inspect_metric","arguments":{"metric":"cpu"}})),
+        sse_response(&[r#"{"choices":[{"delta":{"content":"Done"}}]}"#,r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#])
+    ],requests.clone()).await;
+    let client = OpenAiClient::new(AiClientConfig {
+        base_url,
+        model: "stub-model".into(),
+        api_key: "test-key".into(),
+        allow_insecure_http: true,
+        timeout_seconds: 4,
+    })
+    .unwrap();
+    let executor = Catalog::default();
+    let mut sink = RecordingObserver {
+        supplemental: vec![],
+        deltas: String::new(),
+        steps: vec![],
+    };
+    run_work_agent(
+        &client,
+        &executor,
+        PermissionMode::Full,
+        vec![ChatTurn::new("user", "使用 MCP 查看 CPU")],
+        &CancellationToken::new(),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert!(
+        sent[0].contains("inspect_metric")
+            && sent[0].contains("[resources]")
+            && !sent[0].contains("ask_user")
+    );
+    assert!(sent[1].contains("demo") && sent[2].contains("sample_fixture_42"));
+    assert_eq!(
+        *executor.0.lock().unwrap(),
+        ["discovery", "review", "invoke"]
+    );
 }

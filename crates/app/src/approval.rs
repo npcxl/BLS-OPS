@@ -14,6 +14,8 @@ use rust_ops_ui::{
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::oneshot;
 
+mod preferences;
+pub(crate) use preferences::AccessPreferences;
 struct Request {
     id: ToolCallId,
     expires: std::time::Instant,
@@ -176,7 +178,6 @@ pub struct Inbox {
     tx: async_channel::Sender<Request>,
     pending: Vec<Request>,
     receipt: Option<(SessionId, ServerId, ToolCallId, Decision)>,
-    modes: HashMap<(SessionId, ServerId), PermissionMode>,
 }
 impl Inbox {
     pub fn new(cx: &mut Context<DesktopApp>) -> Self {
@@ -238,7 +239,6 @@ impl Inbox {
             grants: HashMap::new(),
             pending: vec![],
             receipt: None,
-            modes: HashMap::new(),
         }
     }
     pub fn finish(&mut self, run: MessageId) {
@@ -259,19 +259,11 @@ impl Inbox {
     pub fn invalidate(&mut self, id: ServerId) {
         self.grants.retain(|(_, s, _), _| *s != id);
         self.pending.retain(|r| r.server != id);
-        self.modes.retain(|(_, s), _| *s != id);
     }
 }
 impl DesktopApp {
     pub fn access(&self) -> PermissionMode {
         self.access_for(self.selected_server)
-    }
-    pub(crate) fn access_for(&self, server: Option<ServerId>) -> PermissionMode {
-        self.chat
-            .current_session
-            .zip(server)
-            .and_then(|key| self.workspace.native.approvals.modes.get(&key).copied())
-            .unwrap_or(PermissionMode::ReadOnly)
     }
     pub fn access_label(&self) -> &'static str {
         match self.access() {
@@ -297,7 +289,7 @@ impl DesktopApp {
             return;
         }
         if let Some(key) = bound {
-            self.workspace.native.approvals.modes.insert(key, value);
+            self.save_task_access(key.0, key.1, value);
         }
         cx.notify()
     }
@@ -328,8 +320,8 @@ impl DesktopApp {
                 )
             );
             col = col.child(div().p(px(12.)).text_color(p.fg_muted).child(l.pick(
-                "连接后可以为本次会话设置权限。重新连接后恢复只读。",
-                "Connect before choosing access. Reconnecting resets access to read only.",
+                "连接后会核对服务器身份，再恢复已保存的权限。",
+                "Connect to verify the server identity and restore saved access.",
             )));
             if self.connecting() {
                 return col
@@ -405,13 +397,10 @@ impl DesktopApp {
                     })),
             )
         }
-        col.child(
-            div()
-                .text_size(p.text(12.))
-                .text_color(p.fg_muted)
-                .child("仅对当前对话和当前服务器生效。连接变化后恢复只读。"),
-        )
-        .into_any_element()
+        if let Some((session, server)) = bound {
+            col = col.child(self.server_access_controls(session, server, cx));
+        }
+        col.into_any_element()
     }
     pub(crate) fn pending_approval(&self) -> bool {
         self.chat

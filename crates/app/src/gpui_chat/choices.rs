@@ -1,8 +1,8 @@
-//! Native, in-conversation decisions. Suggested replies only fill an editable
-//! draft. Local connections do not enter the model transcript.
+//! Native, in-conversation decisions. A selected option sends only that answer. Local connections do not enter the model transcript.
 use super::*;
 use gpui::Div;
 use rust_ops_agent::question::Question;
+use rust_ops_ui::text_input::{TextInput, TextInputEvent};
 impl timeline::Timeline<'_> {
     fn decision(&self, title: String) -> Div {
         let p = self.p;
@@ -117,13 +117,72 @@ impl timeline::Timeline<'_> {
                     .hover(move |e| e.bg(hover))
                     .child(div().text_color(p.fg_muted).child(format!("{}", i + 1)))
                     .child(div().flex_1().min_w(px(0.)).child(choice.clone()))
-                    .child(Icon::Next.tinted(13., p.fg_muted))
+                    .tooltip(crate::gpui_chrome::hint(
+                        p,
+                        l.pick(
+                            "直接回复此选项，保留输入框草稿",
+                            "Send only this answer and keep your draft",
+                        ),
+                    ))
+                    .child(Icon::Send.tinted(13., p.fg_muted))
                     .on_click(move |_: &ClickEvent, w, cx| {
                         let _ = owner.update(cx, |a, cx| a.answer_question(id, Some(i), w, cx));
                     }),
             );
         }
         let owner = self.owner.clone();
+        if let Some((_, input)) = self
+            .app
+            .workspace
+            .replying_to
+            .as_ref()
+            .filter(|(key, _)| *key == id)
+        {
+            let dismiss = owner.clone();
+            return card.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(p.line_strong)
+                            .p(px(8.))
+                            .child(input.clone()),
+                    )
+                    .child(
+                        button(p, ButtonKind::Ghost)
+                            .id(format!("cancel-answer-{id}"))
+                            .child(l.pick("取消", "Cancel"))
+                            .on_click(move |_: &ClickEvent, w, cx| {
+                                let _ = dismiss.update(cx, |a, cx| {
+                                    if a.workspace
+                                        .replying_to
+                                        .as_ref()
+                                        .is_some_and(|(key, _)| *key == id)
+                                    {
+                                        a.workspace.replying_to = None;
+                                        a.focus_composer(w, cx);
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    )
+                    .child(
+                        button(p, ButtonKind::Primary)
+                            .id(format!("submit-answer-{id}"))
+                            .child(l.pick("回复", "Reply"))
+                            .on_click(move |_: &ClickEvent, w, cx| {
+                                let _ = owner.update(cx, |a, cx| a.submit_custom_answer(id, w, cx));
+                            }),
+                    ),
+            );
+        }
         card.child(
             div().flex().items_center().child(
                 button(p, ButtonKind::Secondary)
@@ -133,7 +192,7 @@ impl timeline::Timeline<'_> {
                     .on_key_down(self.choice_keys(len, len))
                     .motion_icon(Icon::Compose, 13., p.icon())
                     .child(if q.options.is_empty() {
-                        l.pick("直接回复", "Reply")
+                        l.pick("输入回答", "Type an answer")
                     } else {
                         l.pick("自己填写", "Other answer")
                     })
@@ -167,15 +226,7 @@ impl timeline::Timeline<'_> {
                     "up" | "left" if index > 0 => w.focus_prev(cx),
                     "down" | "right" if index < len => w.focus_next(cx),
                     "enter" if !e.is_held => {
-                        // Never send an unrelated draft or attachment with a keyboard choice.
-                        let submit = m.control
-                            && index < len
-                            && a.composer.read(cx).is_empty()
-                            && !a.has_files();
                         a.answer_question(id, (index < len).then_some(index), w, cx);
-                        if submit && a.workspace.replying_to == Some(id) {
-                            a.send_message(w, cx);
-                        }
                     }
                     _ if !e.is_held => {
                         let Some(n) = choice_number(key, len) else {
@@ -306,100 +357,81 @@ impl DesktopApp {
         let Some((_, q)) = self.pending_question().filter(|(key, _)| *key == id) else {
             return;
         };
-        let l = self.lang();
-        if let Some(choice) = index.and_then(|i| option_text(&q, i, l)) {
-            let old = self.composer.read(cx).text();
-            let existing_materials = !self.composer.read(cx).materials().is_empty();
-            if existing_materials {
-                if !old.lines().any(|line| line == choice) {
-                    self.composer
-                        .update(cx, |input, cx| input.append_line(&choice, w, cx));
-                }
-            } else {
-                let replaced = if old.is_empty()
-                    || (0..q.options.len()).any(|i| option_text(&q, i, l).as_ref() == Some(&old))
-                {
-                    choice
-                } else if old.lines().any(|line| line == choice) {
-                    old
-                } else {
-                    format!("{old}\n{choice}")
-                };
-                self.composer
-                    .update(cx, |input, cx| input.set_text(replaced, w, cx));
-            }
+        if !self.decision_keys_enabled() || self.pending_approval() {
+            return;
         }
-        self.workspace.replying_to = Some(id);
+        if let Some(index) = index {
+            if let Some(choice) = option_text(&q, index, self.lang()) {
+                self.send_turn(choice, Some(q.transcript()), w, cx);
+            }
+            return;
+        }
+        let p = self.palette();
+        let placeholder = self.lang().pick("在这里回答…", "Answer here…");
+        let input = cx.new(|cx| TextInput::new(placeholder, false, p.fg.into(), p.text(13.), cx));
+        cx.subscribe_in(&input, w, move |a, input, event: &TextInputEvent, w, cx| {
+            if matches!(event, TextInputEvent::Submit)
+                && a.workspace
+                    .replying_to
+                    .as_ref()
+                    .is_some_and(|(key, current)| *key == id && current == input)
+            {
+                a.submit_custom_answer(id, w, cx);
+            }
+        })
+        .detach();
+        w.focus(&input.read(cx).focus_handle_clone(), cx);
+        self.workspace.replying_to = Some((id, input));
         self.follow_output();
-        self.focus_composer(w, cx);
         cx.notify();
     }
-    pub(super) fn answer_bar(&self, p: &OpsPalette, cx: &mut Context<Self>) -> Option<Div> {
-        let id = self.workspace.replying_to?;
-        let (_, q) = self.pending_question().filter(|(key, _)| *key == id)?;
-        let l = self.lang();
-        Some(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .mb(px(5.))
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(8.))
-                .bg(p.fg.opacity(0.035))
-                .text_size(p.text(12.))
-                .text_color(p.fg_muted)
-                .child(Icon::Chat.tinted(14., p.fg_muted))
-                .child(l.pick("回复", "Reply to"))
-                .child(
-                    div()
-                        .id("reply-preview")
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .cursor_pointer()
-                        .tooltip(crate::gpui_chrome::hint(p, &q.question))
-                        .child(q.question)
-                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                            a.answer_question(id, None, w, cx)
-                        })),
-                )
-                .child(
-                    rust_ops_ui::widgets::icon_button(p)
-                        .id("reply-close")
-                        .motion_icon(Icon::Close, 13., p.icon())
-                        .tooltip(crate::gpui_chrome::hint(
-                            p,
-                            l.pick("取消引用，保留草稿", "Remove reference and keep draft"),
-                        ))
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            a.workspace.replying_to = None;
-                            a.focus_composer(w, cx);
-                            cx.notify()
-                        })),
-                ),
-        )
-    }
-    /// Interpret a number only for a currently pending structured question.
-    pub(crate) fn prepare_answer(&self, content: &mut String) -> Option<String> {
-        let (id, q) = self.pending_question()?;
-        if self.workspace.replying_to != Some(id) {
-            return None;
+
+    fn submit_custom_answer(
+        &mut self,
+        id: MessageId,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.decision_keys_enabled() || self.pending_approval() {
+            return;
         }
-        if let Some(answer) =
-            choice_number(content, q.options.len()).and_then(|i| option_text(&q, i, self.lang()))
-        {
-            *content = answer;
+        let Some((_, question)) = self.pending_question().filter(|(key, _)| *key == id) else {
+            return;
+        };
+        let Some((_, input)) = self
+            .workspace
+            .replying_to
+            .as_ref()
+            .filter(|(key, _)| *key == id)
+        else {
+            return;
+        };
+        let answer = input.read(cx).text().trim().to_owned();
+        if answer.is_empty() {
+            w.focus(&input.read(cx).focus_handle_clone(), cx);
+            return;
         }
-        // In single-turn mode include only the question the user deliberately referenced.
-        Some(q.transcript())
+        let answer = choice_number(&answer, question.options.len())
+            .and_then(|index| option_text(&question, index, self.lang()))
+            .unwrap_or(answer);
+        self.send_turn(answer, Some(question.transcript()), w, cx);
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn option_reply_contains_only_the_selected_answer() {
+        let q = Question {
+            question: "Choose a site".into(),
+            options: vec!["alpha".into(), "beta".into()],
+        };
+        assert_eq!(
+            option_text(&q, 1, Language::En).as_deref(),
+            Some("Option 2 (beta)")
+        );
+        assert!(option_text(&q, 2, Language::En).is_none());
+    }
     #[test]
     fn numbers_must_match_a_current_option() {
         assert_eq!(choice_number("1", 0), None);

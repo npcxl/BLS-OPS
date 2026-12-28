@@ -3,7 +3,9 @@
 
 mod editor;
 mod materials;
+mod paste;
 pub use materials::{Draft, Material};
+pub use paste::PasteAttachment;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -454,7 +456,16 @@ impl TextArea {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if self.fold_paste && self.marked_range.is_none() {
+            if let Some(attachment) = PasteAttachment::from_clipboard(&item) {
+                cx.emit(attachment);
+                return;
+            }
+        }
+        if let Some(text) = item.text() {
             if !self.fold_clipboard(&text, window, cx) {
                 self.replace_text_in_range(None, &text, window, cx);
             }

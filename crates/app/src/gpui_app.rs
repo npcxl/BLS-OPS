@@ -816,6 +816,7 @@ impl DesktopApp {
     }
 
     fn subscribe_inputs(&mut self, cx: &mut Context<Self>) {
+        self.subscribe_paste(cx);
         cx.subscribe(
             &self.workspace.input,
             |this, _, event: &TextInputEvent, cx| {

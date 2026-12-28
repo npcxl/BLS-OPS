@@ -16,8 +16,24 @@ fn size(m: &ChatTurn) -> usize {
 
 /// Estimate after trimming whole groups. This is local telemetry, not billed usage.
 pub fn prepare_input(m: &mut Vec<ChatTurn>, schema: Option<&serde_json::Value>) -> (usize, bool) {
+    prepare_run_input(m, schema, None)
+}
+pub(crate) fn prepare_run_input(
+    m: &mut Vec<ChatTurn>,
+    schema: Option<&serde_json::Value>,
+    goal: Option<&str>,
+) -> (usize, bool) {
     let before = m.iter().map(size).sum::<usize>();
-    compact(m);
+    // Large parameter schemas compete with history for the same prompt budget.
+    let encoded = schema.map(|s| s.to_string());
+    let schema_bytes = encoded.as_ref().map_or(0, String::len);
+    compact_to(
+        m,
+        HISTORY_BYTES
+            .saturating_sub(schema_bytes)
+            .max(HISTORY_BYTES / 2),
+        goal,
+    );
     let after = m.iter().map(size).sum::<usize>();
     let mut tokens = 0;
     let mut count = |text: &str| {
@@ -25,8 +41,8 @@ pub fn prepare_input(m: &mut Vec<ChatTurn>, schema: Option<&serde_json::Value>) 
         let ascii = text.bytes().filter(u8::is_ascii).count();
         tokens += non_ascii + ascii.div_ceil(4);
     };
-    if let Some(tools) = schema {
-        count(&tools.to_string());
+    if let Some(tools) = encoded {
+        count(&tools);
     }
     for turn in m.iter() {
         count(&turn.content);
@@ -39,13 +55,71 @@ pub fn prepare_input(m: &mut Vec<ChatTurn>, schema: Option<&serde_json::Value>) 
     (tokens + m.len() * 5 + replay.div_ceil(4), after < before)
 }
 
-pub(crate) fn compact(m: &mut Vec<ChatTurn>) {
-    if m.iter().map(size).sum::<usize>() <= HISTORY_BYTES {
+#[cfg(test)]
+fn compact(m: &mut Vec<ChatTurn>) {
+    compact_to(m, HISTORY_BYTES, None)
+}
+
+// Replace only an older, byte-identical read and only within an uninterrupted
+// sequence of reads. Keep IDs and roles intact for provider tool replay.
+fn slim_reads(m: &mut [ChatTurn]) {
+    let mut next = None;
+    for i in (1..m.len()).rev() {
+        let Some(calls) = m[i - 1].tool_calls.as_ref() else {
+            if m[i].role != "assistant" || m[i].tool_calls.is_none() {
+                next = None;
+            }
+            continue;
+        };
+        let [call] = calls.as_slice() else {
+            next = None;
+            continue;
+        };
+        if !matches!(
+            call.name.as_str(),
+            "read_file" | "list_dir" | "grep_search" | "server_info"
+        ) || m[i].role != "tool"
+            || m[i].tool_call_id.as_ref() != Some(&call.id)
+            || m[i].content.len() < 512
+            || m[i].content.starts_with("ERROR:")
+        {
+            next = None;
+            continue;
+        }
+        let same = next.is_some_and(|j: usize| {
+            let later = &m[j - 1].tool_calls.as_ref().unwrap()[0];
+            call.name == later.name
+                && call.arguments == later.arguments
+                && m[i].content == m[j].content
+        });
+        if same {
+            m[i].content = "重复只读结果，内容与后一次相同，详见后一次读取。".into();
+        } else {
+            next = Some(i);
+        }
+    }
+}
+fn compact_to(m: &mut Vec<ChatTurn>, budget: usize, original: Option<&str>) {
+    if m.iter().map(size).sum::<usize>() <= budget {
+        return;
+    }
+    slim_reads(m);
+    if m.iter().map(size).sum::<usize>() <= budget {
         return;
     }
     let Some(user) = m.iter().rposition(|turn| turn.role == "user") else {
         return;
     };
+    // Supplements arrive as additional user turns. Keep both the original
+    // request that started this run and the newest correction verbatim.
+    let goal = original
+        .and_then(|s| m.iter().rposition(|t| t.role == "user" && t.content == s))
+        .or_else(|| {
+            m.iter()
+                .position(|t| t.tool_calls.is_some())
+                .and_then(|start| m[..start].iter().rposition(|t| t.role == "user"))
+        })
+        .unwrap_or(user);
     let recent = m
         .iter()
         .rposition(|t| t.tool_calls.is_some())
@@ -55,11 +129,11 @@ pub(crate) fn compact(m: &mut Vec<ChatTurn>) {
     let mut keep = recent;
     // Keep only whole groups, so each retained tool response has its assistant message.
     for i in (1..m.len()).rev() {
-        if i == user {
+        if i == user || i == goal {
             continue;
         }
         bytes += size(&m[i]);
-        if bytes > HISTORY_BYTES / 2 {
+        if bytes > budget / 2 {
             break;
         }
         if m[i].role != "tool" {
@@ -73,7 +147,7 @@ pub(crate) fn compact(m: &mut Vec<ChatTurn>) {
             tail.push(turn);
             continue;
         }
-        if i >= keep || i == user {
+        if i >= keep || i == user || i == goal {
             tail.push(turn);
             continue;
         }
@@ -165,6 +239,45 @@ mod tests {
             ),
             ChatTurn::tool_result(i.to_string(), "汉字".repeat(3000)),
         ]
+    }
+    #[test]
+    fn long_turn_keeps_task_and_correction_without_losing_tool_pairing() {
+        let mut m = vec![
+            ChatTurn::new("system", "rules"),
+            ChatTurn::new("user", "only inspect site A"),
+        ];
+        for i in 0..12 {
+            m.extend(round(i));
+        }
+        m.push(ChatTurn::new("user", "also check its log"));
+        m.extend(round(13));
+        compact(&mut m);
+        for i in 14..28 {
+            m.extend(round(i));
+            prepare_run_input(&mut m, None, Some("only inspect site A"));
+        }
+        for text in ["only inspect site A", "also check its log"] {
+            assert_eq!(
+                m.iter()
+                    .filter(|t| t.role == "user" && t.content == text)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(m.last().unwrap().tool_call_id.as_deref(), Some("27"));
+    }
+    #[test]
+    fn repeated_reads_keep_all_call_ids_and_latest_data() {
+        let mut a = round(1);
+        let mut b = round(2);
+        for item in [&mut a, &mut b] {
+            item[0].tool_calls.as_mut().unwrap()[0].name = "read_file".into();
+        }
+        let mut m = [a, b].concat();
+        slim_reads(&mut m);
+        assert!(m[1].content.contains("重复只读"));
+        assert_eq!(m[1].tool_call_id.as_deref(), Some("1"));
+        assert_eq!(m[3].content, "汉字".repeat(3000));
     }
     #[test]
     fn preserves_boundaries_and_last_request() {

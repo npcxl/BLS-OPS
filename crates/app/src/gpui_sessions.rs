@@ -173,6 +173,7 @@ impl DesktopApp {
         self.workspace.input_usage.remove(&id);
         self.config.ui.pinned.remove(&id);
         self.config.ui.targets.remove(&id);
+        self.config.ui.access.forget_chat(id);
         self.config.ui.database_targets.remove(&id);
         self.config.ui.chat_models.remove(&id);
         self.config.ui.single_turn.remove(&id);
@@ -261,7 +262,6 @@ impl DesktopApp {
         if self.connecting() || self.workspace.loading.is_some() {
             return;
         }
-        let lang = self.lang();
         let composer = self.composer.read(cx);
         let mut content = composer.text();
         if composer.materials().is_empty() {
@@ -286,14 +286,71 @@ impl DesktopApp {
             return;
         }
         let original = content.clone();
-        let answer_to = self.prepare_answer(&mut content);
         if !self.collect_attachments(&mut content, cx)
-            || (answer_to.is_none()
-                && self.composer.read(cx).materials().is_empty()
+            || (self.composer.read(cx).materials().is_empty()
                 && !original.is_empty()
                 && (self.local_command(&original, window, cx)
                     || self.schedule_from_chat(&original, window, cx)))
         {
+            return;
+        }
+        self.send_turn(content, None, window, cx);
+    }
+
+    // A question answer is already a complete user turn. It must not collect
+    // attachments, run local shortcuts or consume the independent composer draft.
+    pub(crate) fn send_turn(
+        &mut self,
+        content: String,
+        answer_to: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch_turn(content, answer_to, None, window, cx)
+    }
+
+    pub(crate) fn continue_task(
+        &mut self,
+        id: rust_ops_common::ids::MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.active_in_current()
+            || self.workspace.loading.is_some()
+            || !self.workspace.interruptions.can_resume(
+                &self.chat.messages,
+                self.selected_server,
+                id,
+            )
+        {
+            return;
+        }
+        let label = self.lang().pick("继续上次任务", "Continue task");
+        self.dispatch_turn(label.into(), None, Some(id), window, cx);
+    }
+
+    fn dispatch_turn(
+        &mut self,
+        content: String,
+        answer_to: Option<String>,
+        resume: Option<rust_ops_common::ids::MessageId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang();
+        let from_card = answer_to.is_some() || resume.is_some();
+        if from_card && content.contains("-----BEGIN ") && content.contains("PRIVATE KEY-----") {
+            self.notify_error(lang.pick(
+                "请勿在回答中发送私钥。",
+                "Do not include a private key in your answer.",
+            ));
+            return;
+        }
+        if from_card && (self.connecting() || self.offline() || self.waiting_for_files()) {
+            self.notify_error(lang.pick(
+                "请等待连接或附件就绪后再选择，尚未发送。",
+                "Wait for the connection or attachments before answering. Nothing was sent.",
+            ));
             return;
         }
         let provider = self.chat_provider();
@@ -332,9 +389,41 @@ impl DesktopApp {
             }
             Some(_) => {}
         }
-        if self.connect_before_send(cx) {
+        if !from_card && self.connect_before_send(cx) {
             return;
         }
+        let single = self
+            .chat
+            .current_session
+            .is_some_and(|id| self.config.ui.single_turn.contains(&id));
+        let database = self
+            .chat
+            .current_session
+            .is_some_and(|id| self.config.ui.database_targets.contains_key(&id));
+        let interrupted = self
+            .chat
+            .messages
+            .last()
+            .is_some_and(|m| m.cancelled || m.error.is_some());
+        let continuation =
+            if interrupted && !database && answer_to.is_none() && (!single || resume.is_some()) {
+                self.workspace.interruptions.continuation(
+                    &self.chat.messages,
+                    self.selected_server,
+                    &content,
+                    resume.is_some(),
+                )
+            } else {
+                None
+            };
+        if resume.is_some() && continuation.is_none() {
+            self.notify_error(lang.pick(
+                "无法确认原任务目标，请核对后重新发送。",
+                "Check the original target before resending.",
+            ));
+            return;
+        }
+        let verify_only = continuation.as_ref().is_some_and(|c| c.verify_only);
         let user_record = match self.chat.stage_user_message(&content) {
             Ok(record) => record,
             Err(error) => {
@@ -343,7 +432,13 @@ impl DesktopApp {
                 return;
             }
         };
-        let request_access = self.selected_server.map(|_| self.access());
+        let request_access = self.selected_server.map(|_| {
+            if verify_only {
+                rust_ops_agent::PermissionMode::ReadOnly
+            } else {
+                self.access()
+            }
+        });
         if let Some(last) = self
             .chat
             .messages
@@ -409,6 +504,9 @@ impl DesktopApp {
         if turns.len() > limit + 1 {
             turns.drain(1..turns.len() - limit);
         }
+        if interrupted && !database {
+            crate::checkpoint::apply_continuation(&mut turns, continuation);
+        }
         if limit == 1 {
             if let Some(question) = answer_to {
                 turns.insert(1, rust_ops_ai::ChatTurn::new("assistant", question));
@@ -449,15 +547,23 @@ impl DesktopApp {
                         .steering
                         .insert(message_id, (mailbox, self.send_scope()));
                 }
+                if !database {
+                    self.workspace
+                        .interruptions
+                        .targets
+                        .insert(message_id, self.selected_server);
+                }
                 self.chat.register_reply(task_id, session_id, message_id);
                 // Only a newly accepted turn gets an entrance, never history or the queue.
                 self.workspace.outgoing_bubble =
                     (!cx.reduce_motion()).then(|| crate::gpui_chat::Entrance::new(user_record.id));
                 self.workspace.replying_to = None;
-                self.workspace.attachments.remove(&session_id);
-                self.workspace.error = None;
-                self.composer
-                    .update(cx, |input, cx| input.clear(window, cx));
+                if !from_card {
+                    self.workspace.attachments.remove(&session_id);
+                    self.workspace.error = None;
+                    self.composer
+                        .update(cx, |input, cx| input.clear(window, cx));
+                }
                 self.sync_chat_appended();
                 self.follow_output();
             }

@@ -229,12 +229,54 @@ impl AiError {
     }
 }
 
+type Reconnect = dyn Fn(usize, usize) + Send + Sync;
+
+struct Retry<'a> {
+    notify: Option<&'a Reconnect>,
+    used: usize,
+}
+
+impl Retry<'_> {
+    // One budget per inference, shared by HTTP rejections and dropped streams.
+    async fn wait(
+        &mut self,
+        cancel: &CancellationToken,
+        after: Option<u64>,
+    ) -> Result<bool, AiError> {
+        let delays: &[u64] = if self.notify.is_some() {
+            &[2, 4, 8, 12, 16]
+        } else {
+            &[1, 2]
+        };
+        let Some(&default) = delays.get(self.used) else {
+            return Ok(false);
+        };
+        let delay = after.unwrap_or(default).max(1);
+        if delay > if self.notify.is_some() { 30 } else { 15 } {
+            return Ok(false);
+        }
+        if cancel.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+        self.used += 1;
+        if let Some(notify) = self.notify {
+            notify(self.used, delays.len());
+        }
+        tokio::select! {
+            biased;
+            _=cancel.cancelled()=>Err(AiError::Cancelled),
+            _=tokio::time::sleep(std::time::Duration::from_secs(delay))=>Ok(true),
+        }
+    }
+}
+
 /// Validated OpenAI-compatible HTTP client.
 pub struct OpenAiClient {
     config: AiClientConfig,
     base_url: String,
     http: reqwest::Client,
     responses: AtomicBool,
+    reconnect: Option<Box<Reconnect>>,
 }
 
 impl fmt::Debug for OpenAiClient {
@@ -272,6 +314,7 @@ impl OpenAiClient {
             .build()
             .map_err(|error| AiError::Network(error.to_string()))?;
         Ok(Self {
+            reconnect: None,
             responses: AtomicBool::new(responses::preferred(&base_url)),
             base_url,
             config,
@@ -322,14 +365,24 @@ impl OpenAiClient {
         Ok(models)
     }
 
+    /// Enable bounded reconnect for interactive chats. Replays only the current
+    /// inference before any text has been delivered, never an agent/tool loop.
+    pub fn with_reconnect(mut self, notify: impl Fn(usize, usize) + Send + Sync + 'static) -> Self {
+        self.reconnect = Some(Box::new(notify));
+        self
+    }
+
     async fn post_stream(
         &self,
         target: String,
         body: &serde_json::Value,
         cancel: &CancellationToken,
+        retry: &mut Retry<'_>,
     ) -> Result<reqwest::Response, AiError> {
-        let mut attempt = 0u32;
         loop {
+            if cancel.is_cancelled() {
+                return Err(AiError::Cancelled);
+            }
             let request = self
                 .http
                 .post(&target)
@@ -345,7 +398,7 @@ impl OpenAiClient {
 
             let status = response.status().as_u16();
             // Retry only explicit transient rejections, never a partially consumed stream.
-            if matches!(status, 429 | 502 | 503 | 504) && attempt < 2 {
+            if matches!(status, 429 | 502 | 503 | 504) {
                 let delay = response
                     .headers()
                     .get(reqwest::header::RETRY_AFTER)
@@ -354,19 +407,15 @@ impl OpenAiClient {
                             .ok()
                             .and_then(|s| s.trim().parse::<u64>().ok())
                             .unwrap_or(u64::MAX)
-                    })
-                    .unwrap_or(1 << attempt);
-                if delay <= 15 {
-                    drop(response);
-                    tokio::select! {_=cancel.cancelled()=>return Err(AiError::Cancelled),_=tokio::time::sleep(std::time::Duration::from_secs(delay.max(1)))=>{}}
-                    attempt += 1;
+                    });
+                if retry.wait(cancel, delay).await? {
                     continue;
                 }
             }
             if !(200..300).contains(&status) {
                 let bytes = tokio::select! {
                     _ = cancel.cancelled()=>return Err(AiError::Cancelled),
-                    bytes = response.bytes()=>bytes.map_err(map_transport_error)?,
+                    bytes = response.bytes()=>bytes.map_err(|_| status_error(status, &[]))?,
                 };
                 return Err(status_error(status, &bytes));
             }
@@ -405,9 +454,42 @@ impl OpenAiClient {
     where
         F: FnMut(&str),
     {
+        let mut retry = Retry {
+            notify: self.reconnect.as_deref(),
+            used: 0,
+        };
+        loop {
+            let mut visible = false;
+            let result = self
+                .stream_once(&messages, tools.as_ref(), cancel, &mut retry, |delta| {
+                    visible |= !delta.is_empty();
+                    on_delta(delta);
+                })
+                .await;
+            if self.reconnect.is_none()
+                || visible
+                || !matches!(
+                    result,
+                    Err(AiError::Network(_) | AiError::Timeout | AiError::IncompleteStream)
+                )
+                || !retry.wait(cancel, None).await?
+            {
+                return result;
+            }
+        }
+    }
+
+    async fn stream_once(
+        &self,
+        messages: &[ChatTurn],
+        tools: Option<&serde_json::Value>,
+        cancel: &CancellationToken,
+        retry: &mut Retry<'_>,
+        mut on_delta: impl FnMut(&str),
+    ) -> Result<ChatReply, AiError> {
         if self.responses.load(Ordering::Relaxed) {
             return self
-                .respond(&messages, tools.as_ref(), cancel, &mut on_delta)
+                .respond(messages, tools, cancel, retry, &mut on_delta)
                 .await;
         }
         let mut body = serde_json::json!({
@@ -416,17 +498,17 @@ impl OpenAiClient {
             "stream": true,
             "stream_options": { "include_usage": true },
         });
-        if let Some(tools) = &tools {
+        if let Some(tools) = tools {
             body["tools"] = tools.clone();
             body["tool_choice"] = serde_json::json!("auto");
         }
         let target = completions_url(&self.base_url);
-        let response = match self.post_stream(target, &body, cancel).await {
+        let response = match self.post_stream(target, &body, cancel, retry).await {
             Ok(response) => response,
             // Retry only a rejected HTTP request, before any output or action.
             Err(err) if tools.is_some() && responses::tool_conflict(&err) => {
                 let reply = self
-                    .respond(&messages, tools.as_ref(), cancel, &mut on_delta)
+                    .respond(messages, tools, cancel, retry, &mut on_delta)
                     .await?;
                 self.responses.store(true, Ordering::Relaxed);
                 return Ok(reply);

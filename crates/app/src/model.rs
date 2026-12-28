@@ -233,7 +233,8 @@ impl UiModel {
             }
             // Chat/agent/server events are applied by their owning state; the
             // task/notice model only advances its sequence guard.
-            AppEvent::ChatContext { .. }
+            AppEvent::ChatReconnecting { .. }
+            | AppEvent::ChatContext { .. }
             | AppEvent::ChatDelta { .. }
             | AppEvent::ChatCompleted { .. }
             | AppEvent::AgentStep { .. }

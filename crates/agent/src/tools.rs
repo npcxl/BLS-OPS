@@ -42,6 +42,7 @@ pub enum ToolInvocation {
     },
     SearchTools {
         query: String,
+        offset: usize,
     },
     UseTool {
         /// Populated only by the executor from the bound local catalogue.
@@ -86,7 +87,7 @@ impl ToolInvocation {
             Self::ListDir { path } => {
                 format!("列出目录 {}", if path.is_empty() { "." } else { path })
             }
-            Self::SearchTools { query } => format!("查找本地工具 · {query}"),
+            Self::SearchTools { query, .. } => format!("查找本地工具 · {query}"),
             Self::UseTool { tool, .. } => format!("MCP · {tool}"),
             Self::ServerInfo => "服务器身份与连接状态".to_owned(),
             Self::ServiceSnapshot => "查看服务运行状态".to_owned(),
@@ -175,6 +176,15 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolInvocation, String> {
         "write_file" | "edit_file" | "grep_search" => file_operation(&call.name, &args),
         "search_local_tools" => Ok(ToolInvocation::SearchTools {
             query: required_string(object, "query")?,
+            offset: object
+                .get("offset")
+                .map(|v| {
+                    v.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or("offset 必须为非负整数")
+                })
+                .transpose()?
+                .unwrap_or_default(),
         }),
         "use_local_tool" => Ok(ToolInvocation::UseTool {
             reviewed: None,

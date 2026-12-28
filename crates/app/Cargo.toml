@@ -40,6 +40,7 @@ redis = { version = "=0.27.6", default-features = false, features = ["tokio-rust
 futures-util.workspace = true
 url.workspace = true
 uuid.workspace = true
+tempfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
@@ -67,9 +68,6 @@ winsafe = { version = "=0.0.29", features = ["user"] }
 version = "=0.55.1"
 default-features = false
 features = ["os-webview"]
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true

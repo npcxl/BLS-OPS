@@ -140,7 +140,7 @@ impl DesktopApp {
         if tab == Memory {
             self.load_memories(cx);
         }
-        if tab == Connections || tab == Market || tab == External {
+        if tab == Connections || tab == Market || tab == External || tab == Access {
             self.load_connections(cx);
         }
         cx.notify();

@@ -260,20 +260,34 @@ pub(crate) fn dots(p: &OpsPalette, reduce: bool) -> Div {
     }
     line
 }
-pub(super) fn elapsed(ms: u64, l: Language) -> String {
+pub(super) fn elapsed(ms: u64) -> String {
+    if ms == 0 {
+        return "<1 ms".into();
+    }
     if ms < 1000 {
-        return l.pick("不足 1 秒", "<1s").into();
+        return format!("{ms} ms");
     }
-    if ms < 60000 {
-        return format!("{} {}", ms / 1000, l.pick("秒", "s"));
+    let seconds = ms / 1000;
+    let rest = ms % 1000;
+    if rest == 0 {
+        return format!("{seconds} s");
     }
-    format!(
-        "{} {} {} {}",
-        ms / 60000,
-        l.pick("分", "m"),
-        ms / 1000 % 60,
-        l.pick("秒", "s")
-    )
+    format!("{seconds}.{} s", format!("{rest:03}").trim_end_matches('0'))
+}
+
+#[test]
+fn command_duration_keeps_millisecond_precision() {
+    for (ms, value) in [
+        (0, "<1 ms"),
+        (57, "57 ms"),
+        (999, "999 ms"),
+        (1000, "1 s"),
+        (1001, "1.001 s"),
+        (1250, "1.25 s"),
+        (61700, "61.7 s"),
+    ] {
+        assert_eq!(elapsed(ms), value);
+    }
 }
 pub(super) struct Timeline<'a> {
     pub p: &'a OpsPalette,
@@ -342,9 +356,18 @@ impl Timeline<'_> {
                 .chat
                 .current_active()
                 .is_some_and(|r| r.message_id == m.id)
-            && (m.content.trim().is_empty() || matches!(m.parts.last(), Some(Part::Activity(_))))
+            && (self.app.workspace.model_retry.contains_key(&m.id)
+                || m.content.trim().is_empty()
+                || matches!(m.parts.last(), Some(Part::Activity(_))))
         {
-            let title = if self.app.workspace.compacting.contains(&m.id) {
+            let retry_label;
+            let title = if let Some((attempt, limit)) = self.app.workspace.model_retry.get(&m.id) {
+                retry_label = format!(
+                    "{} · {attempt}/{limit}",
+                    l.pick("正在重连模型", "Reconnecting to model")
+                );
+                retry_label.as_str()
+            } else if self.app.workspace.compacting.contains(&m.id) {
                 l.pick("正在压缩上下文", "Compacting context")
             } else {
                 l.pick("正在思考", "Thinking")
@@ -355,7 +378,7 @@ impl Timeline<'_> {
                 .text_size(p.text(13.))
                 .text_color(p.fg_muted);
             if self.reduce {
-                line = line.child(title);
+                line = line.child(title.to_owned());
             } else {
                 let n = title.chars().count() as f32;
                 for (i, c) in title.chars().enumerate() {
@@ -486,18 +509,13 @@ impl Timeline<'_> {
                 );
         }
         if running.is_none() && !steps.iter().any(|s| s.tool == "parallel_inspections") {
-            if let Some(ms) = steps
-                .iter()
-                .map(|s| s.elapsed_ms)
-                .sum::<Option<u64>>()
-                .filter(|v| *v > 0)
-            {
+            if let Some(ms) = steps.iter().map(|s| s.elapsed_ms).sum::<Option<u64>>() {
                 header = header.child(
                     div()
                         .flex_none()
                         .text_size(p.text(12.))
                         .text_color(p.fg_subtle)
-                        .child(elapsed(ms, l)),
+                        .child(elapsed(ms)),
                 );
             }
         }
@@ -578,7 +596,7 @@ impl Timeline<'_> {
                         .child(s.summary.clone()),
                 )
                 .child(div().text_color(color).child(status))
-                .when_some(s.elapsed_ms, |el, ms| el.child(elapsed(ms, l)))
+                .when_some(s.elapsed_ms, |el, ms| el.child(elapsed(ms)))
                 .child(if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle))
                 .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, true, w, cx)),
         );

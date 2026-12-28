@@ -365,7 +365,14 @@ impl timeline::Timeline<'_> {
             .is_some_and(|last| last.id == id);
         let raw = m.error.as_deref().unwrap_or("").trim();
         let reason = if m.cancelled {
-            l.pick("已停止", "Stopped")
+            if self.app.workspace.interruptions.stopped.contains(&id) {
+                l.pick(
+                    "已手动停止，不会自动重试",
+                    "Stopped by you · No automatic retry",
+                )
+            } else {
+                l.pick("任务已停止", "Task stopped")
+            }
         } else {
             error_title(raw, l)
         };
@@ -412,50 +419,32 @@ impl timeline::Timeline<'_> {
                         }),
                 )
             });
-        if let Some(request) =
-            previous.filter(|_| (latest || expanded) && !self.app.chat.active_in_current())
-        {
-            let safe_retry = m.steps.is_empty();
-            let prompt = if safe_retry {
-                request.content.clone()
-            } else {
-                let evidence = m
-                    .steps
-                    .iter()
-                    .rev()
-                    .take(6)
-                    .rev()
-                    .map(|s| {
-                        format!(
-                            "{} · {}",
-                            s.summary.chars().take(120).collect::<String>(),
-                            match s.status {
-                                AgentToolStatus::Succeeded => "已完成",
-                                AgentToolStatus::Failed => "未成功",
-                                AgentToolStatus::Blocked => "受权限限制，未执行",
-                                AgentToolStatus::Unapproved => "未获批准，不重复请求",
-                                AgentToolStatus::Running => "结果未知",
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!("继续此前任务。先只读核对现场，已完成的操作不要重复，结果未知的操作先确认状态。\n原请求\n{}\n上次操作记录\n{}",request.content,evidence)
-            };
+        if let Some(request) = previous.filter(|_| latest && !self.app.chat.active_in_current()) {
+            let direct =
+                self.app.workspace.interruptions.can_resume(
+                    &self.app.chat.messages,
+                    self.app.selected_server,
+                    id,
+                ) && !self.app.chat.current_session.is_some_and(|session| {
+                    self.app.config.ui.database_targets.contains_key(&session)
+                });
+            let edit = (!direct).then(|| request.content.clone());
             el = el.child(
                 button(p, ButtonKind::Ghost)
                     .id(format!("retry-{id}"))
-                    .child(if safe_retry {
-                        l.pick("重新编辑", "Edit request")
+                    .child(if direct {
+                        l.pick("继续任务", "Continue task")
                     } else {
-                        l.pick("核对续做草稿", "Review continuation")
+                        l.pick("重新编辑", "Edit request")
                     })
-                    .tooltip(crate::gpui_chrome::hint(
-                        p,
-                        l.pick("填入草稿，核对后发送", "Review the draft before sending"),
-                    ))
                     .on_click(move |_: &ClickEvent, w, cx| {
-                        let _ = owner.update(cx, |a, cx| draft(a, &prompt, w, cx));
+                        let _ = owner.update(cx, |a, cx| {
+                            if let Some(text) = &edit {
+                                draft(a, text, w, cx)
+                            } else {
+                                a.continue_task(id, w, cx)
+                            }
+                        });
                     }),
             );
         }
@@ -487,7 +476,16 @@ impl timeline::Timeline<'_> {
 
 fn error_title(detail: &str, l: Language) -> &str {
     let msg = detail.to_ascii_lowercase();
-    if msg.contains("reasoning") && msg.contains("tool") {
+    if detail.starts_with("模型响应在完成前中断") {
+        l.pick(
+            "模型回复中断，内容不完整",
+            "Model reply interrupted · Partial response",
+        )
+    } else if detail.starts_with("网络请求失败") {
+        l.pick("模型连接中断", "Model connection lost")
+    } else if detail.starts_with("请求超时") {
+        l.pick("模型请求超时", "Model request timed out")
+    } else if msg.contains("reasoning") && msg.contains("tool") {
         l.pick(
             "模型接口与工具调用不兼容",
             "Model endpoint incompatible with tools",
@@ -506,11 +504,25 @@ fn error_title(detail: &str, l: Language) -> &str {
         l.pick("模型未接受这次请求", "Model rejected this request")
     } else if msg.contains("超时") || msg.contains("timeout") {
         l.pick("请求超时", "Request timed out")
-    } else if msg.contains("网络请求失败") {
-        l.pick("无法连接模型服务", "Could not reach the model")
     } else if !detail.is_empty() && detail.chars().count() < 40 && !detail.contains('\n') {
         detail
     } else {
         l.pick("回复中断", "Reply interrupted")
     }
+}
+
+#[test]
+fn interrupted_titles_distinguish_model_transport_from_server_failures() {
+    use rust_ops_ai::AiError;
+    let l = Language::En;
+    assert_eq!(
+        error_title(&AiError::Timeout.user_message(), l),
+        "Model request timed out"
+    );
+    assert_eq!(
+        error_title(&AiError::Network("fixture".into()).user_message(), l),
+        "Model connection lost"
+    );
+    assert!(error_title(&AiError::IncompleteStream.user_message(), l).contains("Partial"));
+    assert!(!error_title("SSH 连接超时", l).contains("Model"));
 }

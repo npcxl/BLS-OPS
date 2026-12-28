@@ -459,6 +459,7 @@ impl DesktopApp {
                             app.bind_target(None, cx);
                         }
                         app.config.ui.targets.retain(|_, target| *target != id);
+                        app.config.ui.access.forget_server(id);
                         app.persist_config();
                         app.workspace.logs.remove_server(id);
                         app.workspace.editors.forget_server(id);

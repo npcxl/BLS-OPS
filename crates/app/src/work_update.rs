@@ -12,9 +12,18 @@ use rust_ops_ui::{
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::PathBuf, time::Duration};
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
-const FEED: &str = "https://github.com/npcxl/BLS-OPS/releases/latest/download/windows-work.json";
+const FEED: &str =
+    "https://raw.githubusercontent.com/npcxl/BLS-OPS/win-work-updates/windows-work.json";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,15 +54,17 @@ fn public_key() -> Result<PublicKey> {
     )?)?)
 }
 fn verify_manifest(body: &[u8]) -> Result<Option<Package>> {
+    read_signed(body, &public_key()?)?.checked()
+}
+fn read_signed(body: &[u8], key: &PublicKey) -> Result<Package> {
     let envelope: Envelope = serde_json::from_slice(body)?;
     let payload = STANDARD.decode(envelope.payload)?;
     let signature = Signature::decode(std::str::from_utf8(&STANDARD.decode(envelope.signature)?)?)?;
-    public_key()?.verify(&payload, &signature, false)?;
-    let pkg: Package = serde_json::from_slice(&payload)?;
-    pkg.checked()
+    key.verify(&payload, &signature, false)?;
+    Ok(serde_json::from_slice(&payload)?)
 }
 impl Package {
-    fn checked(self) -> Result<Option<Self>> {
+    fn validate(&self) -> Result<Version> {
         ensure!(
             self.product == "bls-ops-windows-work" && self.arch == std::env::consts::ARCH,
             "与当前版本不兼容"
@@ -66,6 +77,10 @@ impl Package {
         );
         let v = Version::parse(&self.version)?;
         ensure!(v.pre.is_empty() && v.build.is_empty(), "仅支持正式发布版本");
+        Ok(v)
+    }
+    fn checked(self) -> Result<Option<Self>> {
+        let v = self.validate()?;
         Ok((v > Version::parse(env!("CARGO_PKG_VERSION"))?).then_some(self))
     }
     fn file(&self) -> String {
@@ -76,7 +91,7 @@ impl Package {
     }
     fn url(&self) -> String {
         format!(
-            "https://github.com/npcxl/BLS-OPS/releases/download/v{}/{}",
+            "https://github.com/npcxl/BLS-OPS/releases/download/win-work-v{}/{}",
             self.version,
             self.file()
         )
@@ -99,13 +114,14 @@ fn allowed(url: &url::Url) -> bool {
         && matches!(
             url.host_str(),
             Some(
-                "github.com"
+                "raw.githubusercontent.com"
+                    | "github.com"
                     | "release-assets.githubusercontent.com"
                     | "objects.githubusercontent.com"
             )
         )
 }
-async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>> {
+async fn fetch(url: &str, limit: usize, progress: Option<&AtomicUsize>) -> Result<Vec<u8>> {
     ensure!(allowed(&url::Url::parse(url)?), "无效的更新地址");
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -117,7 +133,7 @@ async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>> {
             }
         }))
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(if limit == MAX_BYTES {
+        .timeout(Duration::from_secs(if progress.is_some() {
             240
         } else {
             25
@@ -140,6 +156,9 @@ async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>> {
     while let Some(chunk) = response.chunk().await? {
         ensure!(chunk.len() <= limit - bytes.len(), "文件过大");
         bytes.extend_from_slice(&chunk);
+        if let Some(counter) = progress {
+            counter.store(bytes.len(), Ordering::Relaxed);
+        }
     }
     Ok(bytes)
 }
@@ -149,8 +168,128 @@ pub(crate) struct Updates {
     busy: bool,
     status: Option<&'static str>,
     package: Option<Package>,
+    ready: Option<PathBuf>,
+    progress: Option<Arc<AtomicUsize>>,
 }
+impl Updates {
+    pub(crate) fn available(&self) -> bool {
+        self.package.is_some()
+    }
+}
+
+fn cached_installer(pkg: &Package) -> Result<PathBuf> {
+    let dir = dirs::cache_dir()
+        .context("no cache directory")?
+        .join("BLS-OPS-Windows")
+        .join("updates");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join(format!("{}-{}", pkg.sha256, pkg.file())))
+}
+
+// Keep this handle until CreateProcess succeeds. On Windows another process
+// cannot swap out or modify the validated installer while it is open.
+fn verified_file(path: &std::path::Path, pkg: &Package) -> Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(1);
+    }
+    let mut file = opts.open(path)?;
+    ensure!(
+        file.metadata()?.len() == pkg.size as u64,
+        "installer size mismatch"
+    );
+    let mut data = Vec::new();
+    (&mut file)
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut data)?;
+    pkg.verify(&data)?;
+    Ok(file)
+}
+
+async fn prepare(pkg: Package, counter: Arc<AtomicUsize>) -> Result<PathBuf> {
+    let check = pkg.clone();
+    let (path, ready) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let path = cached_installer(&check)?;
+        let ready = verified_file(&path, &check).is_ok();
+        Ok((path, ready))
+    })
+    .await??;
+    if ready {
+        return Ok(path);
+    }
+    let bytes = fetch(&pkg.url(), pkg.size, Some(&counter)).await?;
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        pkg.verify(&bytes)?;
+        let temp = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+        let mut file = std::fs::File::create_new(&temp)?;
+        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(e) = result.and_then(|_| std::fs::rename(&temp, &path)) {
+            let _ = std::fs::remove_file(temp);
+            if verified_file(&path, &pkg).is_err() {
+                return Err(e.into());
+            }
+        }
+        Ok(path)
+    })
+    .await?
+}
+
 impl DesktopApp {
+    #[cfg(windows)]
+    pub(crate) fn start_update_checks(&self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        // Acknowledge the installation only after the GPUI window has rendered.
+        if std::env::args_os()
+            .nth(1)
+            .is_some_and(|s| s == "--work-update-probe")
+        {
+            cx.on_next_frame(window, |_, _, _| {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::fs::File::create_new(exe.with_file_name(".work-ready"));
+                }
+            });
+        }
+        if std::env::args_os()
+            .nth(1)
+            .is_some_and(|s| s == "--work-rollback")
+        {
+            cx.on_next_frame(window, |a, _, _| {
+                a.notify_error(a.lang().pick(
+                    "新版启动失败，已恢复旧版。",
+                    "Startup failed. The previous version has been restored.",
+                ));
+            });
+        }
+        if cfg!(debug_assertions)
+            || std::env::var_os(rust_ops_common::paths::AppPaths::DATA_DIR_ENV).is_some()
+        {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            let mut delay = 6;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(delay))
+                    .await;
+                if weak
+                    .update(cx, |a, cx| {
+                        if a.workspace.native.updates.ready.is_none() {
+                            a.check_work_update(cx)
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                delay = 6 * 60 * 60;
+            }
+        })
+        .detach()
+    }
+
     fn check_work_update(&mut self, cx: &mut Context<Self>) {
         let l = self.lang();
         let Some(rt) = self.runtime.handle() else {
@@ -162,34 +301,37 @@ impl DesktopApp {
         }
         state.busy = true;
         state.status = Some(l.pick("正在检查更新…", "Checking…"));
-        state.package = None;
         cx.notify();
         let task = rt.spawn(async {
-            let bytes = fetch(FEED, 128 * 1024).await?;
+            let bytes = fetch(FEED, 128 * 1024, None).await?;
             verify_manifest(&bytes)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |a, cx| {
-                let state = &mut a.workspace.native.updates;
-                state.busy = false;
-                state.status = Some(match result {
-                    Ok(Ok(Some(pkg))) => {
-                        state.package = Some(pkg);
-                        l.pick("有新版本 · 签名已验证", "Signed update available")
-                    }
-                    Ok(Ok(None)) => l.pick("已是最新版本", "Up to date"),
-                    _ => l.pick(
-                        "无法获取通过签名验证的更新，请检查网络或稍后重试。",
-                        "Could not verify the update. Check the network or try later.",
-                    ),
+            let _ =
+                this.update(cx, |a, cx| {
+                    let state = &mut a.workspace.native.updates;
+                    state.busy = false;
+                    match result {
+                        Ok(Ok(Some(pkg))) => {
+                            state.package = Some(pkg);
+                            a.download_work_update(cx);
+                        }
+                        Ok(Ok(None)) => {
+                            state.package = None;
+                            state.status = Some(l.pick("已是最新版本", "Up to date"));
+                        }
+                        _ => state.status = Some(l.pick(
+                            "未能获取有效的签名清单，请检查网络后重试。",
+                            "Could not verify the update feed. Check your connection and retry.",
+                        )),
+                    };
+                    cx.notify()
                 });
-                cx.notify()
-            });
         })
         .detach();
     }
-    fn download_work_update(&mut self, pkg: Package, directory: PathBuf, cx: &mut Context<Self>) {
+    fn download_work_update(&mut self, cx: &mut Context<Self>) {
         let l = self.lang();
         let Some(rt) = self.runtime.handle() else {
             return;
@@ -198,100 +340,195 @@ impl DesktopApp {
         if state.busy {
             return;
         }
+        let Some(pkg) = state.package.clone() else {
+            return;
+        };
         state.busy = true;
+        state.ready = None;
         state.status = Some(l.pick("正在下载并校验…", "Downloading and verifying…"));
-        cx.notify();
-        let task = rt.spawn(async move {
-            let bytes = fetch(&pkg.url(), MAX_BYTES).await?;
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                pkg.verify(&bytes)?;
-                let path = directory.join(pkg.file());
-                let mut file = std::fs::File::create_new(&path)?;
-                if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
-                    drop(file);
-                    let _ = std::fs::remove_file(path);
-                    return Err(error.into());
-                }
-                Ok(())
-            })
-            .await?
-        });
-        cx.spawn(async move |this, cx| {
+        let progress = Arc::new(AtomicUsize::new(0));
+        state.progress = Some(progress.clone());
+        let task = rt.spawn(prepare(pkg, progress));
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            if !weak
+                .update(cx, |a, cx| {
+                    let active = a.workspace.native.updates.progress.is_some();
+                    if active
+                        && a.settings_open
+                        && a.settings_tab == crate::gpui_app::SettingsTab::Release
+                    {
+                        cx.notify()
+                    }
+                    active
+                })
+                .unwrap_or(false)
+            {
+                break;
+            }
+        })
+        .detach();
+        cx.spawn(async move |weak, cx| {
             let result = task.await;
-            let _ = this.update(cx, |a, cx| {
+            let _ = weak.update(cx, |a, cx| {
                 let state = &mut a.workspace.native.updates;
                 state.busy = false;
-                state.status = Some(if matches!(result, Ok(Ok(()))) {
-                    state.package = None;
+                state.progress = None;
+                state.status = Some(if let Ok(Ok(path)) = result {
+                    state.ready = Some(path);
                     l.pick(
-                        "已校验并保存，请关闭 Work 后手动安装。",
-                        "Verified and saved. Close Work before installing.",
+                        "更新已就绪。重启会断开连接，历史和设置将保留。",
+                        "Update ready. Restarting disconnects sessions and keeps your data.",
                     )
                 } else {
                     l.pick(
-                        "下载、校验或保存失败。请检查网络及目录中是否有同名文件。",
-                        "Could not verify or save. Check connectivity and existing files.",
+                        "下载或校验失败，当前版本未变。",
+                        "Download or verification failed. The current version is unchanged.",
                     )
                 });
-                cx.notify()
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn update_blocked(&self, cx: &Context<Self>) -> bool {
+        self.chat.any_active()
+            || self.model.active_count() > 0
+            || self.workspace.native.jobs.blocks_update()
+            || self.workspace.native.data.sql_busy_for_deletion()
+            || self.workspace.editors.has_drafts(None, None)
+            || self.server_busy
+            || self.deletion.busy
+            || self.workspace.loading.is_some()
+            || self.chat.sessions.iter().any(|s| self.scheduling(s.id))
+            || self.has_files()
+            || !self.composer.read(cx).text().trim().is_empty()
+    }
+
+    fn install_work_update(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let l = self.lang();
+        let blocked = l.pick(
+            "请先处理未发送的草稿，并等待任务和保存完成。",
+            "Finish pending drafts, tasks and saves before updating.",
+        );
+        if self.update_blocked(cx) {
+            self.notify_error(blocked);
+            return;
+        }
+        let Some(rt) = self.runtime.handle() else {
+            return;
+        };
+        let state = &mut self.workspace.native.updates;
+        if state.busy || !cfg!(windows) {
+            return;
+        }
+        let (Some(pkg), Some(path)) = (state.package.clone(), state.ready.clone()) else {
+            return;
+        };
+        state.busy = true;
+        state.status = Some(l.pick("正在核对安装包…", "Verifying installer…"));
+        cx.notify();
+        let task = rt.spawn_blocking(move || verified_file(&path, &pkg).map(|file| (path, file)));
+        let weak = cx.weak_entity();
+        w.spawn(cx, async move |cx| {
+            let result = task.await;
+            let _ = cx.update(|w, cx| {
+                let _ = weak.update(cx, |a, cx| {
+                    a.workspace.native.updates.busy = false;
+                    cx.notify();
+                    if a.update_blocked(cx) {
+                        a.workspace.native.updates.status = Some(blocked);
+                        return;
+                    }
+                    if let Ok(Ok((path, _lock))) = result {
+                        if std::process::Command::new(path)
+                            .arg("/S")
+                            .arg(format!("/WORKPID={}", std::process::id()))
+                            .spawn()
+                            .is_ok()
+                        {
+                            a.prepare_exit(w);
+                            w.remove_window();
+                            return;
+                        }
+                    }
+                    let state = &mut a.workspace.native.updates;
+                    state.ready = None;
+                    state.status = Some(l.pick(
+                        "校验或启动失败，请重新下载。",
+                        "Could not verify or launch. Download again.",
+                    ));
+                });
             });
         })
         .detach();
     }
+
     pub(crate) fn update_controls(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let l = self.lang();
-        let state = &self.workspace.native.updates;
+        let s = &self.workspace.native.updates;
         let mut ui = div()
             .flex()
             .flex_col()
             .items_start()
+            .w_full()
             .gap(px(10.))
-            .when_some(state.status, |el, s| el.child(s));
-        if let Some(pkg) = &state.package {
+            .when_some(s.status, |el, status| el.child(status));
+        if let Some(pkg) = &s.package {
             ui = ui
                 .child(format!(
                     "v{} · {:.1} MiB",
                     pkg.version,
                     pkg.size as f64 / 1048576.
                 ))
-                .child(if l == Language::En {
-                    pkg.notes_en.clone()
-                } else {
-                    pkg.notes_zh.clone()
-                });
-            if !state.busy {
-                let pkg = pkg.clone();
+                .child(rust_ops_ui::markdown_gpui::markdown_view(
+                    &p,
+                    if l == Language::En {
+                        &pkg.notes_en
+                    } else {
+                        &pkg.notes_zh
+                    },
+                ));
+            if let Some(progress) = &s.progress {
+                let fraction = progress.load(Ordering::Relaxed) as f32 / pkg.size as f32;
+                ui = ui
+                    .child(
+                        div().w_full().h(px(5.)).rounded_full().bg(p.hover).child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .w(gpui::relative(fraction))
+                                .bg(p.accent),
+                        ),
+                    )
+                    .child(format!("{:.0}%", 100. * fraction));
+            }
+            if !s.busy {
+                let ready = s.ready.is_some();
                 ui = ui.child(
                     button(&p, ButtonKind::Primary)
-                        .id("save-work-update")
-                        .child(l.pick("选择下载目录", "Choose download folder"))
-                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                            if a.workspace.native.updates.busy {
-                                return;
+                        .id("install-work-update")
+                        .child(if ready {
+                            l.pick("重启并更新", "Restart and update")
+                        } else {
+                            l.pick("重新下载", "Retry download")
+                        })
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            if ready {
+                                a.install_work_update(w, cx)
+                            } else {
+                                a.download_work_update(cx)
                             }
-                            let pkg = pkg.clone();
-                            let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
-                                files: false,
-                                directories: true,
-                                multiple: false,
-                                prompt: None,
-                            });
-                            cx.spawn(async move |this, cx| {
-                                if let Ok(Ok(Some(mut paths))) = picker.await {
-                                    if let Some(dir) = paths.pop() {
-                                        let _ = this.update(cx, |a, cx| {
-                                            a.download_work_update(pkg, dir, cx)
-                                        });
-                                    }
-                                }
-                            })
-                            .detach()
                         })),
                 );
             }
         }
-        ui.when(!state.busy, |el| {
+        ui.when(!s.busy && s.ready.is_none(), |el| {
             el.child(
                 button(&p, ButtonKind::Secondary)
                     .id("check-work-updates")
@@ -301,6 +538,7 @@ impl DesktopApp {
         })
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +570,49 @@ mod tests {
             &url::Url::parse("https://github.com.other.invalid/my.exe").unwrap()
         ));
     }
+    #[test]
+    fn only_newer_stable_native_releases() {
+        let mut pkg = sample();
+        pkg.version = env!("CARGO_PKG_VERSION").into();
+        assert!(pkg.clone().checked().unwrap().is_none());
+        pkg.version = "1.2.3-dev.1".into();
+        assert!(pkg.checked().is_err());
+        assert_eq!(sample().url(), format!("https://github.com/npcxl/BLS-OPS/releases/download/win-work-v1.2.3/bls-ops-windows-work-1.2.3-{}-setup.exe",std::env::consts::ARCH));
+    }
+
+    fn check_artifacts(dir: PathBuf, key: PublicKey) {
+        let body = std::fs::read(dir.join("windows-work.json")).unwrap();
+        let pkg = read_signed(&body, &key).unwrap();
+        assert_eq!(
+            pkg.validate().unwrap().to_string(),
+            env!("CARGO_PKG_VERSION")
+        );
+        verified_file(&dir.join(pkg.file()), &pkg).unwrap();
+        let mut forged: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        forged["payload"] = serde_json::Value::String(STANDARD.encode(b"{}"));
+        assert!(read_signed(&serde_json::to_vec(&forged).unwrap(), &key).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the signed release artifact directory"]
+    fn verify_release_artifacts() {
+        check_artifacts(
+            std::env::var_os("WORK_RELEASE_DIR").unwrap().into(),
+            public_key().unwrap(),
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated Tauri signer test key and installer"]
+    fn verify_local_fixture() {
+        let dir = PathBuf::from(std::env::var_os("WORK_FIXTURE_DIR").unwrap());
+        let encoded = std::fs::read_to_string(dir.join("test.key.pub")).unwrap();
+        let decoded = STANDARD.decode(encoded.trim()).unwrap();
+        let key = PublicKey::decode(std::str::from_utf8(&decoded).unwrap()).unwrap();
+        assert!(verify_manifest(&std::fs::read(dir.join("windows-work.json")).unwrap()).is_err());
+        check_artifacts(dir, key);
+    }
+
     #[test]
     fn reject_modified_package() {
         let pkg = sample().checked().unwrap().unwrap();

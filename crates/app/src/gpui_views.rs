@@ -555,12 +555,24 @@ impl DesktopApp {
             .active(move |s| s.bg(p.active))
             .motion_icon(Icon::Settings, 16., p.icon())
             .child(l.pick("设置", "Settings"))
+            .when(self.workspace.native.updates.available(), |row| {
+                row.child(div().size(px(7.)).rounded_full().bg(p.danger))
+            })
             .child(div().flex_1())
             .tooltip(crate::gpui_chrome::hint(
                 &p,
                 l.pick("设置  Ctrl+,", "Settings  Ctrl+,"),
             ))
-            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.open_settings(a.settings_tab, cx)))
+            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                a.open_settings(
+                    if a.workspace.native.updates.available() {
+                        crate::gpui_app::SettingsTab::Release
+                    } else {
+                        a.settings_tab
+                    },
+                    cx,
+                )
+            }))
             .into_any_element()
     }
 }

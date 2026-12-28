@@ -183,6 +183,10 @@ pub struct Jobs {
     error: Option<String>,
 }
 impl Jobs {
+    pub(crate) fn blocks_update(&self) -> bool {
+        !self.busy.is_empty() || self.preparing || self.saving || self.review.is_some()
+    }
+
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
         let mut field = |placeholder: &'static str| {
             cx.new(|cx| TextInput::new(placeholder, false, p.fg.into(), p.text(13.), cx))

@@ -1,25 +1,21 @@
 ## 中文
 
-BLS-OPS Work · Windows x64 便携预览
+### BLS-OPS Work 0.1.52 · Windows x64
 
-解压后运行 bls-ops-windows.exe。仅包含 Work 模式，使用独立数据目录。压缩包未做 Windows 代码签名，安装前请核对 SHA-256。此预览包不通过 Tauri 自动更新。
+- 新增当前用户安装包。首次请从托盘退出旧版，运行下方的 setup.exe。旧便携版需手动升级一次，原有会话、设置和凭据继续使用。
+- 启动后自动检查并后台下载 Windows 原生版更新。设置出现红点后，打开「版本更新」查看进度，等待任务结束并保存草稿，再点「重启并更新」。
+- 安装前验证更新清单签名和安装包哈希。替换时保留旧程序，新版启动失败且文件可替换时自动恢复。此签名用于应用内更新，安装程序没有 Windows 代码签名。
+- 优化对话工作区、目标选择和托盘菜单，减少误提交自动化任务的情况。支持按项清理本地数据。
 
-### BLS-OPS Work 0.1.51-dev.1 预览
-
-- 完全访问下，常规 Git 拉取、构建、网页校验和 Docker 重启可直接执行。按需确认时，可一起批准当前批次列出的常规操作，或仅允许本任务对同一仓库的查询。关机、磁盘和可能中断 SSH 的操作仍需单独确认。
-- 在对话中说“加入记忆”可以保存当前服务器或全局笔记。仅在相关问题中引用，设置中可关闭。输入 / 查看常用操作，输入 @ 引用当前远程目录中的路径。
-- MCP 市场可配置兼容的远程服务和 npm、PyPI、容器包。保存时核对启动参数、凭据与可用范围。同一任务可以复用连接。
-- 增加 SSH 跳板机与密钥文件选择、命令实时输出、SFTP 文本检索和带版本核对的编辑。改进服务卡片、巡检图表、终端选择粘贴、输入撤销和通知。
+此版本仅适用于 Windows 原生 Work。Tauri 和 macOS 的更新通道保持独立。
 
 ## English
 
-BLS-OPS Work for Windows · x64 portable preview
+### BLS-OPS Work 0.1.52 · Windows x64
 
-Extract the archive and run bls-ops-windows.exe. This Work-only client uses a separate data directory. The executable is not code-signed. Check the SHA-256 digest before use. Tauri automatic updates do not install this preview.
+- Added a per-user installer. Quit the old version from the tray and run the setup.exe asset below. Older portable builds require this one manual upgrade. Existing conversations, settings and credentials carry over.
+- Work checks for native Windows updates at launch and downloads them in the background. When a red dot appears on Settings, open Updates to view progress. Finish tasks and save drafts before choosing Restart and update.
+- Work verifies the signed manifest and installer hash before installation. It retains the previous executable during replacement and restores it if startup fails and the files can be replaced. The signature protects in-app updates. The installer does not carry a Windows code signature.
+- Improved the chat workspace, target selection and tray menu. Added safeguards against accidental automation submissions and selective local data cleanup.
 
-### BLS-OPS Work for Windows 0.1.51-dev.1 preview
-
-- Full access now runs routine Git pulls, builds, HTTP verification and Docker restarts directly. In Ask mode, approve the listed routine operations together or allow checks on the same repository for this run. Power, disk and SSH access risks still require individual approval.
-- Ask Work to remember a note for the current server or globally. Relevant notes can be recalled in later chats or disabled in settings. Type / for common actions or @ for paths in the current remote directory.
-- Configure compatible remote services and npm, PyPI or container packages from the MCP market. Review arguments, credentials and scope before saving. Connections can be reused within a run.
-- Added SSH jump hosts, key file selection, live command output, SFTP text search and version-checked edits. Improved service cards, inspection charts, terminal selection and paste, input undo and notifications.
+This release is for native Windows Work only. Tauri and macOS use separate update channels.

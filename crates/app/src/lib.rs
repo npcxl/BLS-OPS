@@ -258,6 +258,8 @@ pub fn run() -> anyhow::Result<()> {
             app.update(cx, |app, cx| {
                 #[cfg(windows)]
                 app.attach_tray(instance, window, cx);
+                #[cfg(windows)]
+                app.start_update_checks(window, cx);
                 app.subscribe_edit_menu(window, cx);
                 app.watch_notification_visibility(window, cx);
                 let handle = app.composer.read(cx).focus_handle_clone();

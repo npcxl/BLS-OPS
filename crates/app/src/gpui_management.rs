@@ -270,42 +270,28 @@ impl DesktopApp {
                 .child(meta_line(&p,
                     l.pick("当前版本","Installed version"),env!("CARGO_PKG_VERSION").to_string()))
                 .child(self.update_controls(cx))
-                .child(release_notes(&p,l)),
+                .when(!self.workspace.native.updates.available(), |page| page.child(release_notes(&p,l))),
             _ => base,
         }
     }
 }
 
 fn release_notes(p: &OpsPalette, l: Language) -> Div {
-    #[cfg(debug_assertions)]
-    {
-        let source = include_str!("../WINDOWS_NOTES.md");
-        let section = source.split("## English").collect::<Vec<_>>();
-        let body = section
-            .get(usize::from(l == Language::En))
-            .copied()
-            .unwrap_or("")
-            .trim_start_matches("## 中文")
-            .trim();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(note(
-                p,
-                l.pick(
-                    "本地发行说明 · 开发预览",
-                    "Local release notes · Development preview",
-                ),
-            ))
-            .child(rust_ops_ui::markdown_gpui::markdown_view(p, body))
-    }
-    #[cfg(not(debug_assertions))]
-    note(
-        p,
-        l.pick(
-            "仅安装通过签名验证的 Windows 版本。",
-            "Only signed Windows updates can be installed.",
-        ),
-    )
+    let source = include_str!("../WINDOWS_NOTES.md");
+    let section = source.split("## English").collect::<Vec<_>>();
+    let body = section
+        .get(usize::from(l == Language::En))
+        .copied()
+        .unwrap_or("")
+        .trim_start_matches("## 中文")
+        .trim();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(note(
+            p,
+            l.pick("当前版本更新说明", "Installed release notes"),
+        ))
+        .child(rust_ops_ui::markdown_gpui::markdown_view(p, body))
 }

@@ -98,6 +98,9 @@ pub enum AgentToolStatus {
 /// Execution context recorded at the start of a call, absent in older histories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepContext {
+    /// Built-in playbook or reviewed MCP route selected for this call. Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_id: Option<String>,
     /// Bound host, never derived from the text of a command.
     pub server: ServerId,
     /// Model request that initiated this batch.

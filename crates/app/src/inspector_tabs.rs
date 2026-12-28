@@ -119,6 +119,14 @@ impl DesktopApp {
         }
     }
 
+    fn activate_panel(&mut self, tab: AuxTab, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.show_inspector(tab, cx);
+        if tab == AuxTab::Browser {
+            let address = &self.workspace.native.browser.address;
+            w.focus(&address.read(cx).focus_handle_clone(), cx);
+        }
+    }
+
     pub(crate) fn workspace_tabs(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
@@ -222,7 +230,7 @@ impl DesktopApp {
                         )
                     })
                     .on_click(
-                        cx.listener(move |a, _: &ClickEvent, _, cx| a.show_inspector(tab, cx)),
+                        cx.listener(move |a, _: &ClickEvent, w, cx| a.activate_panel(tab, w, cx)),
                     ),
             );
         }
@@ -286,7 +294,7 @@ impl DesktopApp {
                     .aria_label(label)
                     .motion_icon(icon, 14., p.icon())
                     .on_click(
-                        cx.listener(move |a, _: &ClickEvent, _, cx| a.show_inspector(tab, cx)),
+                        cx.listener(move |a, _: &ClickEvent, w, cx| a.activate_panel(tab, w, cx)),
                     ),
             );
         }
@@ -354,8 +362,43 @@ const COMMON: [AuxTab; 8] = [
 ];
 
 fn web_input(s: &str) -> bool {
-    let s = s.to_ascii_lowercase();
-    s.starts_with("http://") || s.starts_with("https://") || s.starts_with("www.")
+    ["http://", "https://", "www."].iter().any(|prefix| {
+        s.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
+}
+
+// Bare hosts are a fallback. A loaded remote file such as "site.conf" must
+// still be discoverable without unexpectedly sending its name to a browser.
+fn bare_host(s: &str) -> bool {
+    const FILE_SUFFIXES: &[&str] = &[
+        "yaml", "yml", "conf", "ini", "toml", "json", "env", "log", "xml", "txt", "csv", "html",
+        "css", "js", "zip", "tar", "gz", "sql", "pem", "key", "sh", "md", "bak",
+    ];
+    if s.starts_with(['/', '.'])
+        || s.contains(['@', '\\'])
+        || s.contains(char::is_whitespace)
+        || s.contains("://")
+    {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(&format!("https://{s}")) else {
+        return false;
+    };
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            name == "localhost"
+                || name.rsplit_once('.').is_some_and(|(host, tld)| {
+                    !host.is_empty()
+                        && !FILE_SUFFIXES.contains(&tld)
+                        && tld.len() >= 2
+                        && (tld.starts_with("xn--") || tld.bytes().all(|c| c.is_ascii_alphabetic()))
+                })
+        }
+        Some(url::Host::Ipv4(_)) => s.contains('.'),
+        Some(url::Host::Ipv6(_)) => true,
+        None => false,
+    }
 }
 
 impl DesktopApp {
@@ -372,7 +415,16 @@ impl DesktopApp {
         files
             .entries
             .iter()
-            .filter(|f| f.name.to_lowercase().contains(&q))
+            .filter(|f| {
+                if q.is_ascii() {
+                    f.name
+                        .as_bytes()
+                        .windows(q.len())
+                        .any(|part| part.eq_ignore_ascii_case(q.as_bytes()))
+                } else {
+                    f.name.to_lowercase().contains(&q)
+                }
+            })
             .take(6)
             .map(|f| f.path.clone())
             .collect()
@@ -391,6 +443,8 @@ impl DesktopApp {
             let paths = self.launch_files(text);
             if let [path] = paths.as_slice() {
                 self.reveal_reply_path(path, cx);
+            } else if paths.is_empty() && bare_host(text) {
+                self.open_web_page(text, w, cx);
             } else if paths.is_empty() {
                 self.notify_error(self.lang().pick(
                     "请从当前目录选择文件，或输入绝对路径、完整网址。",
@@ -404,19 +458,23 @@ impl DesktopApp {
         let l = self.lang();
         let input = &self.workspace.native.launch_query;
         let query = input.read(cx).text();
-        let text = query.trim();
+        let text = if self.workspace.native.launch_search.is_some() {
+            ""
+        } else {
+            query.trim()
+        };
         let mut body = div()
             .w_full()
             .min_h_full()
             .flex_none()
             .flex()
             .flex_col()
-            .justify_center()
             .gap(px(14.))
             .px(px(5.))
-            .py(px(16.))
+            .pt(px(24.))
+            .pb(px(16.))
             .child(
-                div()
+                crate::browser::address_field(input, cx)
                     .w_full()
                     .rounded_full()
                     .border_1()
@@ -433,7 +491,13 @@ impl DesktopApp {
                     .child(div().flex_1().min_w(px(0.)).child(input.clone())),
             );
         if !text.is_empty() {
-            if web_input(text) || text.starts_with('/') {
+            let direct = web_input(text) || text.starts_with('/');
+            let paths = if direct {
+                Vec::new()
+            } else {
+                self.launch_files(text)
+            };
+            if direct || (paths.is_empty() && bare_host(text)) {
                 body = body.child(
                     rust_ops_ui::widgets::button(&p, rust_ops_ui::widgets::ButtonKind::Secondary)
                         .id("launch-go")
@@ -445,7 +509,6 @@ impl DesktopApp {
                         .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.submit_launcher(w, cx))),
                 );
             } else {
-                let paths = self.launch_files(text);
                 if paths.is_empty() {
                     body = body.child(div().text_size(p.text(12.)).text_color(p.fg_muted).child(
                         l.pick(
@@ -521,9 +584,9 @@ impl DesktopApp {
                         .active(move |d| d.bg(p.accent_soft))
                         .child(icon.symbol(17., p.fg))
                         .child(label)
-                        .on_click(
-                            cx.listener(move |a, _: &ClickEvent, _, cx| a.show_inspector(tab, cx)),
-                        ),
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            a.activate_panel(tab, w, cx)
+                        })),
                 );
             }
             cards = cards.child(row);
@@ -564,5 +627,35 @@ fn gpui_launcher_attachment_and_access_return_to_previous_tab() {
         panels.show(id, tab);
         assert_eq!(panels.visible(Some(id), tab, 3), [AuxTab::Files, tab]);
         assert_eq!(panels.close(id, tab), Some(AuxTab::Files));
+    }
+}
+
+#[test]
+fn launcher_recognizes_domains_and_keeps_local_paths_and_commands_out() {
+    for host in [
+        "example.com",
+        "dev.example.org:8000/page",
+        "127.0.0.1:3000",
+        "localhost:8080",
+        "[::1]:8080",
+        "例子.测试",
+    ] {
+        assert!(bare_host(host), "{host}");
+    }
+    for input in [
+        "",
+        "README",
+        "config.yaml",
+        "site.conf",
+        "index.html",
+        ".env",
+        "/etc/site.conf",
+        "file:///tmp/example.com",
+        "user@example.org",
+        "example.com a",
+        "100",
+        "javascript:alert(1)",
+    ] {
+        assert!(!bare_host(input), "{input}");
     }
 }

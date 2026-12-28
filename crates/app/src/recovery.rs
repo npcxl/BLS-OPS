@@ -431,6 +431,7 @@ mod tests {
     fn pair(server: ServerId) -> [AgentToolStep; 2] {
         let step = |batch, summary: &str, code, err: &str| AgentToolStep {
             context: Some(StepContext {
+                skill_id: None,
                 server,
                 batch,
                 phase: None,

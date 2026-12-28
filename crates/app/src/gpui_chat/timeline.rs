@@ -103,6 +103,9 @@ pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
 pub(super) fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
     match tool {
         "run_command" => (Icon::Terminal, l.pick("执行命令", "Command")),
+        "grep_search" => (Icon::Search, l.pick("搜索文件", "Search files")),
+        "write_file" => (Icon::File, l.pick("写入文件", "Write file")),
+        "edit_file" => (Icon::Pencil, l.pick("编辑文件", "Edit file")),
         "read_file" => (Icon::File, l.pick("读取文件", "Read file")),
         "list_dir" => (Icon::Folder, l.pick("列出目录", "List directory")),
         "inspect_database" => (Icon::Disk, l.pick("数据库只读查询", "Database inspection")),
@@ -131,6 +134,75 @@ pub(super) fn status(
         AgentToolStatus::Succeeded => (p.success, l.pick("完成", "Done")),
     }
 }
+// Never infer a skill from the user's words, current settings or command output.
+fn skill_tag(
+    s: &AgentToolStep,
+    live: bool,
+    waiting: bool,
+    l: Language,
+) -> Option<(Icon, &'static str)> {
+    match s.status {
+        AgentToolStatus::Blocked | AgentToolStatus::Unapproved => return None,
+        AgentToolStatus::Running if !live || waiting => return None,
+        _ => (),
+    }
+    let id = s.context.as_ref()?.skill_id.as_deref()?;
+    let name = match id {
+        "mcp" if s.tool == "use_local_tool" => return Some((Icon::Plug, "MCP")),
+        "files" => l.pick("远程文件", "Remote files"),
+        "inspect" => l.pick("服务器巡检", "Inspection"),
+        "security" => l.pick("安全巡检", "Security"),
+        "logs" => l.pick("日志分析", "Logs"),
+        "dns" => "DNS / TLS / HTTP",
+        "docker" => "Docker / Compose",
+        "nginx" => l.pick("Nginx / 站点", "Nginx / Sites"),
+        "systemd" => "systemd",
+        "database" => l.pick("数据库排查", "Database"),
+        "cluster" => "Kubernetes",
+        "git" => "Git",
+        "release" => l.pick("构建部署", "Deployment"),
+        "resources" => l.pick("资源分析", "Resources"),
+        "timers" => l.pick("定时任务", "Schedules"),
+        "backups" => l.pick("备份恢复", "Backups"),
+        "apps" => l.pick("应用诊断", "Apps"),
+        "latency" => l.pick("性能分析", "Performance"),
+        _ => return None,
+    };
+    Some((Icon::Sparkles, name))
+}
+fn badge(p: &OpsPalette, l: Language, (icon, name): (Icon, &'static str), more: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .min_w(px(0.))
+        .rounded_md()
+        .bg(p.surface2)
+        .text_color(p.fg_muted)
+        .text_size(p.text(11.))
+        .px(px(6.))
+        .py(px(2.))
+        .child(icon.tinted(12., p.fg_muted))
+        .child(
+            div()
+                .min_w(px(0.))
+                .truncate()
+                .child(if icon == Icon::Sparkles {
+                    format!("{} · {name}", l.pick("技能", "Skill"))
+                } else {
+                    name.to_owned()
+                }),
+        )
+        .when(more > 0, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_color(p.fg_subtle)
+                    .child(format!("+{more}")),
+            )
+        })
+}
+
 fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> String {
     if let [s] = steps {
         if s.status == AgentToolStatus::Succeeded {
@@ -490,6 +562,19 @@ impl Timeline<'_> {
             .child(icon.tinted(14., tone))
             .child(div().min_w(px(0.)).truncate().child(summary))
             .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, false, w, cx));
+        if !expanded {
+            let mut seen = Vec::new();
+            for s in running.into_iter().chain(steps) {
+                if let Some(tag) = skill_tag(s, m.streaming, self.app.approval_for(s.step_id), l) {
+                    if !seen.contains(&tag) {
+                        seen.push(tag);
+                    }
+                }
+            }
+            if let Some(&tag) = seen.first() {
+                header = header.child(badge(p, l, tag, seen.len() - 1));
+            }
+        }
         if let Some(step) = running {
             header = header
                 .child(if pending {
@@ -540,18 +625,19 @@ impl Timeline<'_> {
                     .last()
                     .and_then(|s| s.context.as_ref())
                     .map(|c| c.batch);
+            // Backend batches can include hidden identity checks.
+            let mut visible_batch = 0;
             for s in steps {
                 let batch = s.context.as_ref().map(|c| c.batch);
-                if batches && batch != previous {
-                    if let Some(n) = batch {
-                        list = list.child(
-                            div()
-                                .pt(px(6.))
-                                .text_size(p.text(11.5))
-                                .text_color(p.fg_subtle)
-                                .child(format!("{} {n}", l.pick("批次", "Batch"))),
-                        );
-                    }
+                if batches && batch != previous && batch.is_some() {
+                    visible_batch += 1;
+                    list = list.child(
+                        div()
+                            .pt(px(6.))
+                            .text_size(p.text(11.5))
+                            .text_color(p.fg_subtle)
+                            .child(format!("{} {visible_batch}", l.pick("批次", "Batch"))),
+                    );
                 }
                 previous = batch;
                 list = list.child(self.step(s))
@@ -587,6 +673,10 @@ impl Timeline<'_> {
                 .text_color(p.fg_muted)
                 .child(icon.tinted(12., color))
                 .child(name)
+                .when_some(
+                    skill_tag(s, self.message.streaming, self.app.approval_for(key), l),
+                    |el, tag| el.child(badge(p, l, tag, 0)),
+                )
                 .child(
                     div()
                         .min_w(px(0.))
@@ -681,6 +771,51 @@ mod tests {
         }
     }
     #[test]
+    fn skill_tags_survive_history_but_never_guess_or_claim_denied_calls() {
+        let mut s = step(0);
+        s.summary = "nginx".into();
+        assert_eq!(skill_tag(&s, false, false, Language::Zh), None);
+        s.context = Some(rust_ops_common::events::StepContext {
+            server: rust_ops_common::ids::ServerId::new(),
+            phase: None,
+            batch: 1,
+            skill_id: Some("nginx".into()),
+        });
+        let mut saved = serde_json::to_value(&s).unwrap();
+        let restored = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(
+            skill_tag(&restored, false, false, Language::Zh),
+            Some((Icon::Sparkles, "Nginx / 站点"))
+        );
+        saved["context"].as_object_mut().unwrap().remove("skill_id");
+        assert_eq!(
+            skill_tag(
+                &serde_json::from_value(saved).unwrap(),
+                false,
+                false,
+                Language::Zh
+            ),
+            None
+        );
+        for status in [
+            AgentToolStatus::Blocked,
+            AgentToolStatus::Unapproved,
+            AgentToolStatus::Running,
+        ] {
+            s.status = status;
+            assert_eq!(skill_tag(&s, true, true, Language::Zh), None);
+        }
+        s.status = AgentToolStatus::Succeeded;
+        s.context.as_mut().unwrap().skill_id = Some("mcp".into());
+        s.tool = "search_local_tools".into();
+        assert_eq!(skill_tag(&s, false, false, Language::Zh), None);
+        s.tool = "use_local_tool".into();
+        assert_eq!(
+            skill_tag(&s, false, false, Language::Zh),
+            Some((Icon::Plug, "MCP"))
+        );
+    }
+    #[test]
     fn narration_and_retries_keep_their_order() {
         let result = parts(
             "先确认\n\n再核对\n\n已完成",
@@ -728,6 +863,7 @@ mod tests {
             .map(|i| {
                 let mut s = step(0);
                 s.context = Some(rust_ops_common::events::StepContext {
+                    skill_id: None,
                     server: host,
                     batch: i / 4,
                     phase: Some((i / 17, format!("Goal {}", i / 17))),

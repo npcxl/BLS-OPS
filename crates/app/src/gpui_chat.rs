@@ -83,17 +83,21 @@ impl RenderMessage {
     }
 }
 
+// Keep identity checks in the model history and recovery receipts only.
+// Service and Docker inventories use service_snapshot and remain visible.
+fn visible_steps(message: &ChatMessageView) -> impl Iterator<Item = &AgentToolStep> {
+    message.steps.iter().filter(|s| {
+        !matches!(
+            s.tool.as_str(),
+            "server_info" | rust_ops_agent::plan::NAME | rust_ops_agent::question::NAME
+        )
+    })
+}
+
 fn build_render_message(message: &ChatMessageView) -> RenderMessage {
     let plan = plan::read(&message.steps).map(Rc::new);
     let question = rust_ops_agent::question::Question::from_steps(&message.steps).map(Rc::new);
-    let steps = message
-        .steps
-        .iter()
-        .filter(|s| {
-            s.tool != rust_ops_agent::plan::NAME && s.tool != rust_ops_agent::question::NAME
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let steps = visible_steps(message).cloned().collect::<Vec<_>>();
     let parts = if matches!(message.role.as_str(), "assistant" | "work_response") {
         let text = question
             .as_ref()
@@ -146,9 +150,7 @@ fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
         || cached.question.as_deref()
             != rust_ops_agent::question::Question::from_steps(&message.steps).as_ref()
         || cached.plan_snapshot.as_deref() != plan::snapshot(&message.steps)
-        || !cached.steps.iter().eq(message.steps.iter().filter(|s| {
-            s.tool != rust_ops_agent::plan::NAME && s.tool != rust_ops_agent::question::NAME
-        }))
+        || !cached.steps.iter().eq(visible_steps(message))
 }
 
 impl DesktopApp {

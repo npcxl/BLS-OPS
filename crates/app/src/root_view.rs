@@ -204,6 +204,10 @@ impl Render for DesktopApp {
                     )
             });
 
+        #[cfg(windows)]
+        let root =
+            root.capture_any_mouse_down(|_, window, _| crate::browser::reclaim_keyboard(window));
+
         // Draw the paper once. GPUI's overflow mask is rectangular, so painting
         // another full-size child under a rounded edge leaves square corner pixels.
         let work = div()

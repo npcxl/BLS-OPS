@@ -401,6 +401,11 @@ impl AgentObserver for ChatAgentObserver<'_> {
         });
     }
 
+    fn on_skill_step(&mut self, step: &AgentToolStep, skill: &str) {
+        self.phase.skill_id = Some(skill.to_owned());
+        self.on_step(step);
+        self.phase.skill_id = None;
+    }
     fn on_step(&mut self, step: &AgentToolStep) {
         let mut step = step.clone();
         step.content_offset = self.accumulated.trim_start().len();
@@ -482,6 +487,7 @@ async fn run_agent_reply(
     );
     let mut observer = ChatAgentObserver {
         phase: rust_ops_common::events::StepContext {
+            skill_id: None,
             server: binding.server_id,
             batch: 0,
             phase: None,

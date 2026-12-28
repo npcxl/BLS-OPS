@@ -31,6 +31,93 @@ pub(crate) fn http_url(text: &str) -> Option<String> {
 }
 
 use rust_ops_common::ids::SessionId;
+/// GPUI focus only routes events once the top-level HWND receives them.
+/// WebView2 owns a separate keyboard focus after a click in the document.
+/// Only reclaim it on a pointer press delivered to our own GPUI surface.
+#[cfg(windows)]
+pub(crate) fn reclaim_keyboard(w: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winsafe::HWND;
+    let (Some(active), Some(focused)) = (HWND::GetActiveWindow(), HWND::GetFocus()) else {
+        return;
+    };
+    if active.ptr() == focused.ptr() {
+        return;
+    }
+    let Ok(handle) = HasWindowHandle::window_handle(w) else {
+        return;
+    };
+    if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+        if raw.hwnd.get() == active.ptr() as isize && active.IsChild(&focused) {
+            active.SetFocus();
+        }
+    }
+}
+
+/// The visible field includes padding and (on the launcher) a search icon.
+/// Focusing the wrapper must leave text hit-testing and selection to TextInput.
+pub(crate) fn address_field(input: &Entity<TextInput>, cx: &gpui::App) -> gpui::Div {
+    let focus = input.read(cx).focus_handle_clone();
+    div()
+        .cursor(gpui::CursorStyle::IBeam)
+        .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+}
+
+#[cfg(windows)]
+pub(crate) struct BrowserHost(pub std::rc::Rc<dyn gpui::Platform>);
+#[cfg(windows)]
+impl gpui::Global for BrowserHost {}
+
+#[cfg(windows)]
+impl BrowserHost {
+    // WebView2 waits for its controller by dispatching Win32 messages. Both
+    // input and frame callbacks may run here, so borrow neither App nor Window.
+    // Use a tiny hidden parent only until the real window is available again.
+    fn prepare(
+        &self,
+        handle: gpui::AnyWindowHandle,
+    ) -> anyhow::Result<(Box<dyn gpui::PlatformWindow>, wry::WebView)> {
+        let host = self.0.open_window(
+            handle,
+            gpui::WindowParams {
+                bounds: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(32.), px(32.))),
+                kind: gpui::WindowKind::Normal,
+                titlebar: None,
+                is_movable: false,
+                app_owns_titlebar_drag: false,
+                is_resizable: false,
+                is_minimizable: false,
+                focus: false,
+                show: false,
+                icon: None,
+                display_id: None,
+                app_id: None,
+                window_min_size: None,
+            },
+        )?;
+        let view = wry::WebViewBuilder::new()
+            .with_incognito(true)
+            .with_visible(false)
+            .with_focused(false)
+            .with_navigation_handler(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .build_as_child(&host)?;
+        Ok((host, view))
+    }
+}
+#[cfg(windows)]
+fn attach(view: wry::WebView, w: &Window, url: &str) -> anyhow::Result<wry::WebView> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use wry::WebViewExtWindows;
+    let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w)?.as_raw() else {
+        anyhow::bail!("无法获取浏览器所在窗口");
+    };
+    view.reparent(raw.hwnd.get())?;
+    view.load_url(url)?;
+    Ok(view)
+}
+
 #[cfg(windows)]
 #[derive(Default)]
 struct WebPages {
@@ -84,6 +171,7 @@ impl Placement {
     }
 }
 pub struct Browser {
+    pending: Option<std::rc::Rc<()>>,
     placement: Placement,
     pub(crate) address: Entity<TextInput>,
     error: Option<String>,
@@ -110,6 +198,7 @@ impl Browser {
         )
         .detach();
         Self {
+            pending: None,
             placement: Default::default(),
             address,
             error: None,
@@ -132,6 +221,7 @@ impl Browser {
                 self.pages = Default::default();
                 self.placement = Placement::default();
             }
+            self.pending = None;
             self.address.update(cx, |i, cx| i.reset_text(cx));
             self.error = None;
             self.bounds = None;
@@ -166,6 +256,7 @@ impl Browser {
                 .update(cx, |input, cx| input.set_text(address, w, cx));
         }
         self.placement = Placement::default();
+        self.pending = None;
         self.owner = session;
         self.visible = false;
         self.error = None;
@@ -281,6 +372,8 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) {
         let b = &mut self.workspace.native.browser;
+        b.pending = None;
+        cx.notify();
         if index >= b.pages.views.len() {
             return;
         }
@@ -307,6 +400,7 @@ impl DesktopApp {
     }
     fn navigate_browser(&mut self, new_page: bool, w: &mut Window, cx: &mut Context<Self>) {
         let b = &mut self.workspace.native.browser;
+        b.pending = None;
         let Some(url) = http_url(&b.address.read(cx).text()) else {
             b.error = Some("请输入不含登录凭据的 HTTP 或 HTTPS 地址".into());
             cx.notify();
@@ -314,31 +408,61 @@ impl DesktopApp {
         };
         #[cfg(windows)]
         {
-            let result = if let Some(view) = b.pages.views.get(b.pages.active).filter(|_| !new_page)
-            {
-                view.load_url(&url)
+            if let Some(view) = b.pages.views.get(b.pages.active).filter(|_| !new_page) {
+                b.error = view
+                    .load_url(&url)
+                    .err()
+                    .map(|e| format!("网页加载失败 · {e}"));
             } else {
-                wry::WebViewBuilder::new()
-                    .with_incognito(true)
-                    .with_visible(false)
-                    .with_focused(false)
-                    .with_url(url)
-                    .with_navigation_handler(|s| {
-                        s.starts_with("https://") || s.starts_with("http://")
-                    })
-                    .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-                    .with_download_started_handler(|_, _| false)
-                    .build_as_child(&*w)
-                    .map(|view| {
-                        if let Some(old) = b.pages.views.get(b.pages.active) {
-                            let _ = old.set_visible(false);
-                        }
-                        b.placement = Placement::default();
-                        b.pages.active = b.pages.views.len();
-                        b.pages.views.push(view);
-                    })
-            };
-            b.error = result.err().map(|e| format!("网页加载失败 · {e}"));
+                let ticket = std::rc::Rc::new(());
+                b.pending = Some(ticket.clone());
+                b.error = None;
+                let weak = cx.weak_entity();
+                let host = BrowserHost(cx.global::<BrowserHost>().0.clone());
+                let handle = w.window_handle();
+                w.spawn(cx, async move |cx| {
+                    // Closing a page, switching sessions or submitting another
+                    // address invalidates the ticket, including during creation.
+                    let current = |b: &Browser| {
+                        b.pending
+                            .as_ref()
+                            .is_some_and(|t| std::rc::Rc::ptr_eq(t, &ticket))
+                    };
+                    if !cx
+                        .update(|_, cx| {
+                            weak.upgrade()
+                                .is_some_and(|a| current(&a.read(cx).workspace.native.browser))
+                        })
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                    let prepared = host.prepare(handle);
+                    let _ = cx.update(|w, cx| {
+                        let _ = weak.update(cx, |app, cx| {
+                            let b = &mut app.workspace.native.browser;
+                            if !current(b) {
+                                return;
+                            }
+                            let result = prepared.and_then(|(_host, view)| attach(view, w, &url));
+                            b.pending = None;
+                            match result {
+                                Ok(view) => {
+                                    if let Some(old) = b.pages.views.get(b.pages.active) {
+                                        let _ = old.set_visible(false);
+                                    }
+                                    b.placement = Placement::default();
+                                    b.pages.active = b.pages.views.len();
+                                    b.pages.views.push(view);
+                                }
+                                Err(e) => b.error = Some(format!("网页加载失败 · {e}")),
+                            }
+                            cx.notify();
+                        });
+                    });
+                })
+                .detach();
+            }
         }
         cx.notify()
     }
@@ -413,7 +537,7 @@ impl DesktopApp {
                     .gap(px(4.))
                     .flex_none()
                     .child(
-                        div()
+                        address_field(&browser.address, cx)
                             .flex_1()
                             .min_w(px(0.))
                             .rounded_md()
@@ -449,7 +573,11 @@ impl DesktopApp {
                     .child(
                         button(&p, ButtonKind::Secondary)
                             .id("go-url")
-                            .child(l.pick("打开", "Open"))
+                            .child(if browser.pending.is_some() {
+                                l.pick("打开中…", "Opening…")
+                            } else {
+                                l.pick("打开", "Open")
+                            })
                             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.browse(w, cx))),
                     )
                     .child(

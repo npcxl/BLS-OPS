@@ -386,7 +386,11 @@ mod tests {
     }
 
     fn turn(streaming: bool, steps: Vec<AgentToolStep>) -> RenderMessage {
-        build_render_message(&ChatMessageView {
+        build_render_message(&source(streaming, steps))
+    }
+
+    fn source(streaming: bool, steps: Vec<AgentToolStep>) -> ChatMessageView {
+        ChatMessageView {
             id: MessageId::new(),
             role: "assistant".into(),
             content: String::new(),
@@ -398,7 +402,29 @@ mod tests {
             steps,
             sent_access: None,
             history_layout: Default::default(),
-        })
+        }
+    }
+
+    #[test]
+    fn server_identity_is_background_only_in_live_and_reopened_turns() {
+        let mut check = action(Running, "");
+        check.tool = "server_info".into();
+        let mut raw = source(true, vec![check]);
+        let live = build_render_message(&raw);
+        assert!(live.steps.is_empty() && live.parts.is_empty());
+        raw.steps[0].status = Succeeded;
+        raw.steps[0].output = "identity receipt".into();
+        assert!(!differs(&live, &raw));
+        let mut inventory = action(Succeeded, "");
+        inventory.tool = "service_snapshot".into();
+        let command = action(Succeeded, "ok");
+        raw.steps.extend([command.clone(), inventory.clone()]);
+        assert!(differs(&live, &raw));
+        raw.streaming = false;
+        let history = build_render_message(&raw);
+        assert_eq!(history.steps.as_slice(), &[command, inventory]);
+        assert!(!differs(&history, &raw));
+        assert_eq!(raw.steps[0].output, "identity receipt");
     }
 
     #[test]

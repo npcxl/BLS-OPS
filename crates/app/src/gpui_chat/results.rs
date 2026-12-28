@@ -545,6 +545,7 @@ mod tests {
     fn step(tool: &str, output: &str) -> AgentToolStep {
         AgentToolStep {
             context: Some(StepContext {
+                skill_id: None,
                 server: ServerId::new(),
                 batch: 0,
                 phase: None,

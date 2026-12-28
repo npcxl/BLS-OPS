@@ -24,6 +24,7 @@ pub(crate) struct Native {
     pub data: DataTools,
     pub jobs: Jobs,
     pub browser: Browser,
+    pub launch_search: Option<gpui::Task<()>>,
     pub launch_query: gpui::Entity<rust_ops_ui::text_input::TextInput>,
 }
 impl Native {
@@ -40,13 +41,28 @@ impl Native {
         });
         cx.subscribe(
             &launch_query,
-            |_, _, event: &TextInputEvent, cx| match event {
+            |app, _, event: &TextInputEvent, cx| match event {
                 TextInputEvent::Submit => cx.dispatch_action(&crate::gpui_app::SubmitInput),
-                TextInputEvent::Changed => cx.notify(),
+                TextInputEvent::Changed => {
+                    // TextInput paints keystrokes itself. Coalesce directory searches
+                    // and workbench updates, but submit always reads the live text.
+                    app.workspace.native.launch_search = Some(cx.spawn(async move |weak, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(110))
+                            .await;
+                        let _ = weak.update(cx, |app, cx| {
+                            app.workspace.native.launch_search = None;
+                            if app.aux_tab == crate::gpui_app::AuxTab::Launcher {
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
             },
         )
         .detach();
         Self {
+            launch_search: None,
             launch_query,
             git: crate::work_git::Form::new(p, cx),
             updates: Default::default(),

@@ -366,10 +366,7 @@ impl timeline::Timeline<'_> {
         let raw = m.error.as_deref().unwrap_or("").trim();
         let reason = if m.cancelled {
             if self.app.workspace.interruptions.stopped.contains(&id) {
-                l.pick(
-                    "已手动停止，不会自动重试",
-                    "Stopped by you · No automatic retry",
-                )
+                l.pick("已手动停止", "Stopped by you")
             } else {
                 l.pick("任务已停止", "Task stopped")
             }

@@ -131,7 +131,7 @@ impl Icon {
                 y: -1.2 * lift,
                 ..turn(-8. * lift)
             },
-            (Star | Pin, _) => Pose {
+            (Star | Pin | Sparkles, _) => Pose {
                 rotation: 0.22 * sway,
                 ..grow(0.11 * lift)
             },

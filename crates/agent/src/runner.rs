@@ -140,6 +140,10 @@ pub trait AgentObserver: Send {
     fn on_usage(&mut self, _usage: &rust_ops_ai::TokenUsage) {}
     /// New assistant text chunk.
     fn on_delta(&mut self, delta: &str);
+    /// A validated Work call with a known route. Never used for permission checks.
+    fn on_skill_step(&mut self, step: &AgentToolStep, _skill: &str) {
+        self.on_step(step);
+    }
     /// Step started or reached a terminal state.
     fn on_step(&mut self, step: &AgentToolStep);
 }
@@ -323,6 +327,8 @@ async fn run_loop(
         if executor.supports_files() {
             crate::tools::extend_files(&mut schema, permission != PermissionMode::ReadOnly);
         }
+        skills::extend(&mut schema);
+        messages[0].content.push_str("\n自动使用内置技能，无需用户勾选。查看服务用 list_services，查看容器用 list_containers，文件操作优先使用本次可用的专用文件工具。专用工具无法满足时再用 run_command，有对应技能时按本次命令的实际用途填写 skillId。不要为了展示标签额外执行操作。");
         team::extend(&mut schema);
         crate::plan::extend(&mut schema);
         // Full access uses normal conversation for genuine blockers. Tool
@@ -501,7 +507,15 @@ async fn run_loop(
                 status: AgentToolStatus::Running,
                 output: String::new(),
             };
-            observer.on_step(&running);
+            if let Some(skill) = (scope == Scope::Work)
+                .then(|| skills::route(&invocation, &call.arguments))
+                .flatten()
+            {
+                skills::activate(&mut messages[0].content, skill);
+                observer.on_skill_step(&running, skill);
+            } else {
+                observer.on_step(&running);
+            }
             let mut failure = AgentToolStatus::Failed;
             let outcome = match evaluate_invocation(permission, &invocation) {
                 action @ (Decision::Confirm(_) | Decision::Allow)

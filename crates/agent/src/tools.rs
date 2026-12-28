@@ -196,6 +196,8 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolInvocation, String> {
                 .cloned()
                 .ok_or("arguments 必须为对象")?,
         }),
+        "list_containers" if object.is_empty() => Ok(ToolInvocation::DockerSnapshot),
+        "list_services" if object.is_empty() => Ok(ToolInvocation::ServiceSnapshot),
         "server_info" if args["view"] == "docker" => Ok(ToolInvocation::DockerSnapshot),
         "server_info" if args["view"] == "services" => Ok(ToolInvocation::ServiceSnapshot),
         "server_info" => Ok(ToolInvocation::ServerInfo),

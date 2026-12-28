@@ -547,3 +547,87 @@ async fn work_discovers_scoped_mcp_then_uses_reviewed_tool_once() {
         ["discovery", "review", "invoke"]
     );
 }
+
+#[tokio::test]
+async fn work_offers_playbooks_and_routes_structured_calls_without_shell_fallback() {
+    #[derive(Default)]
+    struct Sink(Vec<String>);
+    impl AgentObserver for Sink {
+        fn on_delta(&mut self, _: &str) {}
+        fn on_step(&mut self, _: &AgentToolStep) {}
+        fn on_skill_step(&mut self, step: &AgentToolStep, id: &str) {
+            assert_eq!(step.status, AgentToolStatus::Running);
+            self.0.push(id.to_owned());
+        }
+    }
+    let first = sse_response(&[
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_services","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"list_containers","arguments":"{}"}},{"index":2,"id":"c","function":{"name":"read_file","arguments":"{\"path\":\"/tmp/fixture\",\"skillId\":\"docker\"}"}},{"index":3,"id":"d","function":{"name":"run_command","arguments":"{\"command\":\"ps aux\",\"skillId\":\"apps\"}"}},{"index":4,"id":"e","function":{"name":"run_command","arguments":"{\"command\":\"pwd\",\"skillId\":\"not-real\"}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+    ]);
+    let second =
+        sse_response(&[r#"{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}"#]);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let base_url = spawn_model_server(vec![first, second], requests.clone()).await;
+    let client = OpenAiClient::new(AiClientConfig {
+        base_url,
+        model: "stub".into(),
+        api_key: "fixture".into(),
+        allow_insecure_http: true,
+        timeout_seconds: 10,
+    })
+    .unwrap();
+    let executor = MockExecutor {
+        calls: Mutex::new(vec![]),
+        replies: Mutex::new(vec![]),
+    };
+    let mut observer = Sink::default();
+    run_work_agent(
+        &client,
+        &executor,
+        PermissionMode::ReadOnly,
+        vec![ChatTurn::new("user", "查看服务和容器")],
+        &CancellationToken::new(),
+        &mut observer,
+    )
+    .await
+    .unwrap();
+    assert_eq!(observer.0, ["inspect", "docker", "files", "apps"]);
+    let calls = executor.calls.lock().unwrap();
+    assert!(matches!(
+        calls.as_slice(),
+        [
+            ToolInvocation::ServiceSnapshot,
+            ToolInvocation::DockerSnapshot,
+            ToolInvocation::ReadFile { .. },
+            ToolInvocation::RunCommand { .. },
+            ToolInvocation::RunCommand { .. }
+        ]
+    ));
+    let requests = requests.lock().unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let tools = payload["tools"].as_array().unwrap();
+    for name in ["list_services", "list_containers"] {
+        assert_eq!(
+            tools
+                .iter()
+                .filter(|t| t["function"]["name"] == name)
+                .count(),
+            1
+        );
+    }
+    let cmd = tools
+        .iter()
+        .find(|t| t["function"]["name"] == "run_command")
+        .unwrap();
+    assert_eq!(
+        cmd["function"]["parameters"]["properties"]["skillId"]["enum"]
+            .as_array()
+            .unwrap()
+            .len(),
+        17
+    );
+    assert!(!requests[0].contains("[apps]"));
+    assert!(requests[1].contains("[apps]"));
+    assert_eq!(requests[1].matches("[docker]").count(), 1);
+}

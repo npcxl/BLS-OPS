@@ -74,7 +74,6 @@ mod work_update;
 use anyhow::Context;
 use gpui::prelude::*;
 use gpui::{App, KeyBinding};
-use gpui_platform::application;
 
 use rust_ops_common::events::EventBus;
 use rust_ops_common::logging::{self, LoggingConfig, DEFAULT_LOG_FILE};
@@ -180,7 +179,10 @@ pub fn run() -> anyhow::Result<()> {
 
     let model = model::UiModel::new();
 
-    application().run(move |cx: &mut App| {
+    let platform = gpui_platform::current_platform(false);
+    gpui::Application::with_platform(platform.clone()).run(move |cx: &mut App| {
+        #[cfg(windows)]
+        cx.set_global(browser::BrowserHost(platform));
         // WindowOptions::app_id does not set the Windows taskbar identity.
         // Set it at process scope before any window or notification is created.
         #[cfg(windows)]

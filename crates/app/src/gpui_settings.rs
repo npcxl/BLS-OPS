@@ -4,11 +4,14 @@ use gpui::prelude::*;
 use gpui::{div, px, relative, ClickEvent, Context, Div, Entity, FontWeight};
 
 use rust_ops_ui::text_input::TextInput;
-use rust_ops_ui::theme::{Language, OpsPalette, ThemeMode};
+use rust_ops_ui::theme::{Language, OpsPalette};
 use rust_ops_ui::widgets::{badge, button, h_line, ButtonKind};
 
 use crate::gpui_app::{DesktopApp, SettingsTab};
 use crate::gpui_panels::{empty_hint, meta_line, section_label};
+
+mod interface;
+pub(crate) mod motion;
 
 impl DesktopApp {
     pub(crate) fn settings_content(&self, cx: &mut Context<Self>) -> Div {
@@ -28,153 +31,6 @@ impl DesktopApp {
     }
 
     fn settings_appearance(&self, p: &OpsPalette, lang: &Language, cx: &mut Context<Self>) -> Div {
-        let theme_cards = div().flex().flex_row().gap(px(10.)).children(
-            [
-                (ThemeMode::System, lang.pick("跟随系统", "System")),
-                (ThemeMode::Light, lang.pick("浅色", "Light")),
-                (ThemeMode::Dark, lang.pick("深色", "Dark")),
-            ]
-            .into_iter()
-            .map(|(mode, label)| {
-                let selected = self.config.ui.theme == mode;
-                let preview = match mode {
-                    ThemeMode::Light => OpsPalette::light(),
-                    ThemeMode::Dark => OpsPalette::dark(),
-                    ThemeMode::System => {
-                        if self.system_dark {
-                            OpsPalette::dark()
-                        } else {
-                            OpsPalette::light()
-                        }
-                    }
-                };
-                div()
-                    .id(format!("theme-card-{label}"))
-                    .active(|s| s.opacity(0.68))
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.))
-                    .p(px(8.))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if selected { p.fg } else { p.line })
-                    .bg(if selected { p.surface2 } else { p.surface1 })
-                    .cursor_pointer()
-                    .hover(move |s| s.border_color(p.line_strong))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(66.))
-                            .rounded_md()
-                            .bg(preview.content)
-                            .border_1()
-                            .border_color(preview.line)
-                            .flex()
-                            .flex_row()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .w(px(44.))
-                                    .h_full()
-                                    .bg(preview.app)
-                                    .border_r_1()
-                                    .border_color(preview.hairline)
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(5.))
-                                    .p(px(7.))
-                                    .child(
-                                        div()
-                                            .w(px(20.))
-                                            .h(px(5.))
-                                            .rounded(px(2.))
-                                            .bg(preview.fg.opacity(0.55)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(26.))
-                                            .h(px(4.))
-                                            .rounded(px(2.))
-                                            .bg(preview.fg.opacity(0.18)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(18.))
-                                            .h(px(4.))
-                                            .rounded(px(2.))
-                                            .bg(preview.fg.opacity(0.18)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .p(px(9.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(5.))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px(5.))
-                                            .rounded(px(2.))
-                                            .bg(preview.fg.opacity(0.7)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(relative(0.7))
-                                            .h(px(4.))
-                                            .rounded(px(2.))
-                                            .bg(preview.fg.opacity(0.22)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(relative(0.5))
-                                            .h(px(4.))
-                                            .rounded(px(2.))
-                                            .bg(preview.fg.opacity(0.22)),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt(px(4.))
-                                            .px(px(6.))
-                                            .py(px(2.))
-                                            .rounded(px(3.))
-                                            .bg(preview.accent)
-                                            .w(px(28.))
-                                            .h(px(8.)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(p.text(12.))
-                                    .font_weight(if selected {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .child(label),
-                            )
-                            .child(div().size(px(7.)).rounded_full().bg(if selected {
-                                p.ai
-                            } else {
-                                p.line
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.config.ui.theme = mode;
-                        cx.notify();
-                    }))
-            }),
-        );
-
         let lang_row = self.segmented_row(
             p,
             cx,
@@ -225,16 +81,7 @@ impl DesktopApp {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(setting_block(
-                p,
-                lang.pick("主题", "Theme"),
-                lang.pick(
-                    "跟随系统设置，或固定使用浅色或深色主题。",
-                    "Match your system or choose a light or dark theme.",
-                ),
-                theme_cards,
-            ))
-            .child(h_line(p.hairline))
+            .child(self.interface_controls(p, cx))
             .child(setting_block(
                 p,
                 lang.pick("界面语言", "Language"),

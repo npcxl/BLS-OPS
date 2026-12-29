@@ -4,6 +4,9 @@
 use gpui::{px, rgb, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, Pixels, Rgba};
 use serde::{Deserialize, Serialize};
 
+mod season;
+pub use season::InterfaceStyle;
+
 /// User-selected appearance mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,7 +44,7 @@ impl Language {
 /// Resolved Airlock palette for light or dark appearance.
 ///
 /// Keep navigation neutral and reserve stronger colors for actions and status.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpsPalette {
     /// Whether dark colors are active.
     pub dark: bool,

@@ -35,7 +35,7 @@ impl SettingsTab {
             Conversation => l.pick("对话与上下文", "Chat & context"),
             Execution => l.pick("执行与计划", "Execution & plans"),
             Notifications => l.pick("通知", "Notifications"),
-            Appearance => l.pick("界面与动效", "Appearance"),
+            Appearance => l.pick("界面", "Interface"),
             Release => l.pick("版本更新", "Updates"),
             About => l.pick("关于", "About"),
         }
@@ -115,7 +115,7 @@ pub(crate) fn switch(
                         .font_weight(FontWeight::MEDIUM)
                         .child(title.to_owned()),
                 )
-                .child(note(p, help)),
+                .when(!help.is_empty(), |label| label.child(note(p, help))),
         )
         .child(
             div()

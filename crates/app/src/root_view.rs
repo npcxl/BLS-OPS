@@ -19,7 +19,14 @@ impl Render for DesktopApp {
                 cx,
             );
         }
-        if self.applied_dark != Some(palette.dark) || self.applied_scale != Some(palette.scale) {
+        if self.applied_dark != Some(palette.dark)
+            || self.applied_scale != Some(palette.scale)
+            || self.applied_style != Some(self.config.ui.interface_style)
+        {
+            if self.applied_style.is_some() {
+                cx.refresh_windows();
+            }
+            self.applied_style = Some(self.config.ui.interface_style);
             self.workspace.memory.apply_theme(&palette, cx);
             self.applied_dark = Some(palette.dark);
             self.applied_scale = Some(palette.scale);
@@ -366,6 +373,14 @@ impl Render for DesktopApp {
                 self.settings_pending_focus = false;
             }
             root = root.child(self.render_settings(viewport_width, height, cx));
+        }
+        if let Some(transition) = &self.interface_transition {
+            if let Some(frame) = transition.frame(palette.dark, cx.reduce_motion()) {
+                window.request_animation_frame();
+                root = root.child(frame.overlay());
+            } else {
+                self.interface_transition = None;
+            }
         }
         root.when_some(
             self.notice_banner(viewport_width, height, cx),

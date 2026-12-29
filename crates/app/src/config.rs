@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use rust_ops_ui::theme::{Language, ThemeMode};
+use rust_ops_ui::theme::{InterfaceStyle, Language, ThemeMode};
 
 /// Current configuration schema version.
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
@@ -93,6 +93,10 @@ fn sanitize_dimension(value: f32, default: f32, min: f32, max: f32) -> f32 {
 pub struct UiConfig {
     /// Appearance theme mode.
     pub theme: ThemeMode,
+    /// Color family, independent of system / light / dark.
+    pub interface_style: InterfaceStyle,
+    /// Animate explicit style selections unless the OS requests reduced motion.
+    pub interface_motion: bool,
     /// Interface language.
     pub language: Language,
     /// Global font scale factor.
@@ -145,6 +149,8 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            interface_style: InterfaceStyle::Default,
+            interface_motion: true,
             language: Language::Zh,
             font_scale: 1.0,
             sidebar_visible: true,
@@ -361,6 +367,8 @@ mod tests {
             },
             ui: UiConfig {
                 theme: ThemeMode::Dark,
+                interface_style: InterfaceStyle::Autumn,
+                interface_motion: false,
                 language: Language::En,
                 font_scale: 1.15,
                 sidebar_visible: false,
@@ -389,6 +397,20 @@ mod tests {
         assert_eq!(ui.font_scale, 1.0);
         assert_eq!(ui.sidebar_width, 190.0);
         assert_eq!(ui.right_panel_width, 4096.0);
+    }
+
+    #[test]
+    fn old_and_unknown_styles_preserve_existing_preferences() {
+        for json in [
+            r#"{"theme":"dark","font_scale":1.15}"#,
+            r#"{"theme":"dark","font_scale":1.15,"interface_style":"future"}"#,
+        ] {
+            let ui: UiConfig = serde_json::from_str(json).unwrap();
+            assert_eq!(ui.theme, ThemeMode::Dark);
+            assert_eq!(ui.font_scale, 1.15);
+            assert_eq!(ui.interface_style, InterfaceStyle::Default);
+            assert!(ui.interface_motion);
+        }
     }
 
     #[test]

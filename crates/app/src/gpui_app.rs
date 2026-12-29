@@ -18,7 +18,7 @@ use rust_ops_common::paths::AppPaths;
 use rust_ops_storage::{AiProviderRecord, ServerRecord, Store};
 use rust_ops_ui::text_area::TextArea;
 use rust_ops_ui::text_input::{TextInput, TextInputEvent};
-use rust_ops_ui::theme::{Language, OpsPalette};
+use rust_ops_ui::theme::{InterfaceStyle, Language, OpsPalette};
 
 use crate::chat_state::ChatState;
 
@@ -188,6 +188,8 @@ pub struct DesktopApp {
     pub(crate) system_dark: bool,
     pub(crate) applied_dark: Option<bool>,
     pub(crate) applied_scale: Option<f32>,
+    pub(crate) applied_style: Option<InterfaceStyle>,
+    pub(crate) interface_transition: Option<crate::gpui_settings::motion::Transition>,
     pub(crate) applied_language: Option<Language>,
     pub(crate) chat_list: ListState,
     pub(crate) render_messages: Rc<RefCell<Vec<RenderMessage>>>,
@@ -218,7 +220,11 @@ impl DesktopApp {
         default_provider: Option<AiProviderRecord>,
         server_service: ServerService,
     ) -> Self {
-        let palette = OpsPalette::resolve(config.ui.theme, false).with_scale(config.ui.font_scale);
+        let palette = config
+            .ui
+            .interface_style
+            .palette(config.ui.theme, false)
+            .with_scale(config.ui.font_scale);
         let fg = palette.fg.into();
         let _ = rust_ops_common::network::configure(&config.ui.work.proxy, &config.ui.work.bypass);
         let lang = config.ui.language;
@@ -384,6 +390,8 @@ impl DesktopApp {
             system_dark: false,
             applied_dark: None,
             applied_scale: None,
+            applied_style: None,
+            interface_transition: None,
             applied_language: None,
             chat_list,
             render_messages: Rc::new(RefCell::new(Vec::new())),
@@ -414,7 +422,9 @@ impl DesktopApp {
 
     /// Current OPS palette resolved from preference, system appearance and scale.
     pub(crate) fn palette(&self) -> OpsPalette {
-        OpsPalette::resolve(self.config.ui.theme, self.system_dark)
+        let ui = &self.config.ui;
+        ui.interface_style
+            .palette(ui.theme, self.system_dark)
             .with_scale(self.config.ui.font_scale)
     }
 

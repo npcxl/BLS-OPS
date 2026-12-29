@@ -43,7 +43,7 @@ pub(crate) fn aliases(tab: SettingsTab) -> &'static str {
         Network => "网络 代理 proxy http socks5",
         Rules => "规则 审批 保护路径 deny allow ask policy",
         TerminalFiles => "终端 远程文件 粘贴 SFTP terminal",
-        Appearance => "主题 字体 语言 浅色 深色 language theme font",
+        Appearance => "主题 外观 字体 语言 浅色 深色 界面风格 动效 春夏秋冬 新芽 晴海 暖枫 霜雪 language theme appearance font style motion spring summer autumn winter",
         Model => "API Key GPT OpenAI 接口 供应商",
         OpsKey => "凭据 密码 密钥 令牌 保管库 password vault credentials token",
         Git => "SSH repository 仓库 授权",
@@ -392,6 +392,8 @@ mod tests {
         assert_eq!(first_match("数据删除"), Some(DataDeletion));
         assert!(matches(Git, "ssh"));
         assert!(matches(Execution, "重连"));
+        assert_eq!(first_match("秋 暖枫"), Some(Appearance));
+        assert_eq!(first_match("winter"), Some(Appearance));
         assert_eq!(first_match("  SSH  "), Some(Git));
         assert_eq!(first_match("GPT key"), Some(Model));
         assert_eq!(first_match("   "), None);

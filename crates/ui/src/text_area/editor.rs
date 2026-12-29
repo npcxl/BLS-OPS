@@ -63,8 +63,7 @@ impl TextArea {
             return;
         };
         let lang = name.rsplit('.').next().unwrap_or_default();
-        if !matches!(&history.syntax, Some((old,p)) if old == lang && p.dark == palette.dark && p.scale == palette.scale)
-        {
+        if !matches!(&history.syntax, Some((old,p)) if old == lang && *p == palette) {
             history.syntax = Some((lang.to_owned(), palette));
             cx.notify();
         }
